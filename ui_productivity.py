@@ -36,6 +36,8 @@ def normalize_project(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "project": str(data.get("page", "project")),
         "framework": data.get("framework"),
+        "qt_version": str(data.get("qt_version", "6")),
+        "lvgl_version": str(data.get("lvgl_version", "8")),
         "screen": copy.deepcopy(data.get("screen", {"width": 320, "height": 240})),
         "initial_page": str(data.get("page", "main")),
         "components": copy.deepcopy(data.get("components", [])),
@@ -58,6 +60,10 @@ def validate_project(data: dict[str, Any]) -> None:
         raise ValueError("project spec must contain a pages array")
     if data.get("framework") not in {"qt", "lvgl"}:
         raise ValueError("framework must be 'qt' or 'lvgl'")
+    if str(data.get("qt_version", "6")) not in {"5", "6"}:
+        raise ValueError("qt_version must be '5' or '6'")
+    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
+        raise ValueError("lvgl_version must be '8' or '9'")
     for key in ("width", "height"):
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
@@ -93,6 +99,10 @@ def validate_spec(data: dict[str, Any]) -> None:
         return
     if data.get("framework") not in {"qt", "lvgl"}:
         raise ValueError("framework must be 'qt' or 'lvgl'")
+    if str(data.get("qt_version", "6")) not in {"5", "6"}:
+        raise ValueError("qt_version must be '5' or '6'")
+    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
+        raise ValueError("lvgl_version must be '8' or '9'")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
         raise ValueError("page must be a valid C/C++ identifier")
     if not isinstance(data.get("widgets", []), list):
@@ -184,6 +194,10 @@ def component_class(name: str) -> str:
     return "".join(part.title() for part in name.split("_")) + "Component"
 
 
+def page_class(name: str) -> str:
+    return "".join(part.title() for part in f"page_{name}".split("_"))
+
+
 def qtype(widget: dict[str, Any]) -> str:
     if widget.get("component"):
         return component_class(str(widget["component"]))
@@ -207,7 +221,8 @@ def qt_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
             args = ", ".join(str(int(w.get(k, 0))) for k in ("width", "height"))
             lines.append(f"    {wid}_ = new {qtype(w)}(this, {args});")
         else:
-            lines.append(f"    {wid}_ = new {qtype(w)}(this);")
+            constructor = f"new {qtype(w)}(Qt::Horizontal, this)" if w.get("type") == "slider" else f"new {qtype(w)}(this)"
+            lines.append(f"    {wid}_ = {constructor};")
         lines.append(f"    {wid}_->setObjectName(\"{wid}\");")
         if "text" in w:
             lines.append(f"    {wid}_->setProperty(\"text\", QStringLiteral({json.dumps(str(w['text']))}));")
@@ -227,7 +242,9 @@ def qt_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
             elif clicked.get("action") == "back":
                 lines.append(f"    connect({wid}_, &QPushButton::clicked, this, [this]() {{ emit backRequested(); }});")
     generated = "\n".join(lines)
+    qt_version = str(spec.get("qt_version", "6"))
     header = f'''#pragma once
+// Target Qt version: {qt_version}
 #ifndef UI_EXPORT
 #if defined(_WIN32)
 #define UI_EXPORT __declspec(dllexport)
@@ -275,6 +292,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
         if w.get("type") == "image":
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
             image_declarations.append(f"LV_IMG_DECLARE({symbol});")
+    lvgl_version = str(spec.get("lvgl_version", "8"))
     lines = []
     router_callbacks = []
     for w in spec["widgets"]:
@@ -283,7 +301,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             creator = f"comp_{w['component']}_create"
             lines.append(f"    {wid} = {creator}(page, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
         else:
-            creator = {"label": "lv_label_create", "button": "lv_btn_create", "slider": "lv_slider_create", "image": "lv_img_create", "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
+            button_creator = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
+            creator = {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": "lv_img_create", "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
             lines.append(f"    {wid} = {creator}(page);")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") == "label" and "text" in w:
@@ -308,6 +327,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, LV_EVENT_CLICKED, router);")
     generated = "\n".join(lines)
     header = f'''#pragma once
+// Target LVGL version: {lvgl_version}
 #ifndef UI_EXPORT
 #if defined(_WIN32)
 #define UI_EXPORT __declspec(dllexport)
@@ -450,6 +470,8 @@ def _project_page_spec(project: dict[str, Any], page: dict[str, Any]) -> dict[st
     return {
         "page": f"page_{page['name']}",
         "framework": project["framework"],
+        "qt_version": str(project.get("qt_version", "6")),
+        "lvgl_version": str(project.get("lvgl_version", "8")),
         "screen": copy.deepcopy(project["screen"]),
         "components": copy.deepcopy(project.get("components", [])),
         "widgets": copy.deepcopy(page.get("widgets", [])),
@@ -459,16 +481,18 @@ def _project_page_spec(project: dict[str, Any], page: dict[str, Any]) -> dict[st
 def _qt_router_code(project: dict[str, Any]) -> tuple[str, str]:
     pages = project["pages"]
     includes = "\n".join(f'#include "page_{page["name"]}.h"' for page in pages)
-    members = "\n".join(f'    {component_class(page["name"])} *{page["name"]}_;' for page in pages)
+    members = "\n".join(f'    {page_class(page["name"])} *{page["name"]}_;' for page in pages)
     registrations = []
     connections = []
     for page in pages:
         name = page["name"]
-        cls = "".join(part.title() for part in f"page_{name}".split("_"))
+        cls = page_class(name)
         registrations += [f'    {name}_ = new {cls}(stack_);', f'    stack_->addWidget({name}_);', f'    pages_.insert(QStringLiteral("{name}"), {name}_);']
         connections += [f'    connect({name}_, &{cls}::navigateRequested, this, &UiRouter::navigate);', f'    connect({name}_, &{cls}::backRequested, this, &UiRouter::back);']
     initial = project["initial_page"]
+    qt_version = str(project.get("qt_version", "6"))
     header = '''#pragma once
+// Target Qt version: __QT_VERSION__
 #ifndef UI_EXPORT
 #if defined(_WIN32)
 #define UI_EXPORT __declspec(dllexport)
@@ -495,7 +519,7 @@ private:
     QHash<QString, QWidget *> pages_;
     QVector<QString> history_;
 '''+members+'''\n};
-'''
+'''.replace("__QT_VERSION__", qt_version)
     source = f'''#include "ui_router.h"
 {includes}
 
@@ -533,7 +557,11 @@ def _lvgl_router_code(project: dict[str, Any]) -> tuple[str, str]:
     includes = "\n".join(f'#include "page_{page["name"]}.h"' for page in pages)
     declarations = "\n".join(f'    if (strcmp(page, "{page["name"]}") == 0) return page_{page["name"]}_create(router->parent, router);' for page in pages)
     initial = project["initial_page"]
-    header = '''#pragma once
+    lvgl_version = str(project.get("lvgl_version", "8"))
+    allocator = "lv_mem_alloc" if lvgl_version == "8" else "lv_malloc"
+    deallocator = "lv_mem_free" if lvgl_version == "8" else "lv_free"
+    header = f'''#pragma once
+// Target LVGL version: {lvgl_version}
 #ifndef UI_EXPORT
 #if defined(_WIN32)
 #define UI_EXPORT __declspec(dllexport)
@@ -549,6 +577,7 @@ UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page);
 UI_EXPORT void ui_router_back(ui_router_t *router);
 UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page);
 UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router);
+UI_EXPORT void ui_router_destroy(ui_router_t *router);
 '''
     source = f'''#include "ui_router.h"
 #include <string.h>
@@ -570,7 +599,7 @@ static lv_obj_t *ui_router_create_page(ui_router_t *router, const char *page) {{
 }}
 
 UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent) {{
-    ui_router_t *router = (ui_router_t *)lv_mem_alloc(sizeof(ui_router_t));
+    ui_router_t *router = (ui_router_t *){allocator}(sizeof(ui_router_t));
     if (!router) return NULL;
     router->parent = parent;
     router->history_count = 0;
@@ -604,6 +633,12 @@ UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page) {{
 
 UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
     return router ? router->current : NULL;
+}}
+
+UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
+    if (!router) return;
+    if (router->current) lv_obj_del(router->current);
+    {deallocator}(router);
 }}
 {END}
 '''

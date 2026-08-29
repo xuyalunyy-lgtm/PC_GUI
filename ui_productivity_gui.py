@@ -31,9 +31,9 @@ LOG_PATH = Path(__file__).parent / "ui_productivity_gui.log"
 
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
-    "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen", "渲染": "Render",
+    "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen", "渲染": "Render", "自动预览": "Auto Preview",
     "微调 WIDGET.PROPERTY=VALUE:": "Tune WIDGET.PROPERTY=VALUE:", "预览微调": "Preview Tune", "应用微调": "Apply Tune",
-    "模式:": "Mode:", "语言:": "Language:", "设计模式": "Design", "运行模式": "Run", "最小化": "Minimize", "最大化/还原": "Maximize/Restore",
+    "模式:": "Mode:", "语言:": "Language:", "版本:": "Version:", "设计模式": "Design", "运行模式": "Run", "最小化": "Minimize", "最大化/还原": "Maximize/Restore",
     "隐藏左侧": "Hide Left", "显示左侧": "Show Left", "DSL JSON": "DSL JSON", "原生代码预览": "Native Code Preview",
     "页面": "Pages", "控件": "Widgets", "提示": "Help", "功能提示": "Help", "页面管理": "Page Management",
     "新建": "New", "复制": "Duplicate", "重命名": "Rename", "删除": "Delete", "设为初始": "Set Initial",
@@ -145,11 +145,19 @@ class UiProductivityApp(tk.Tk):
         self.run_mode = False
         self._runtime_history = []
         self._last_runtime_click = 0.0
+        self._preview_job = None
+        self._dirty = False
+        self._design_widgets = []
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
 
     def destroy(self) -> None:
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except tk.TclError:
+                pass
         for job in self._gif_jobs.values():
             try:
                 self.after_cancel(job)
@@ -161,6 +169,23 @@ class UiProductivityApp(tk.Tk):
         self._gif_cache = {}
         super().destroy()
 
+    def _register_design(self, widget):
+        """Track controls that are only meaningful while editing the DSL."""
+        try:
+            original_state = widget.cget("state")
+        except (tk.TclError, AttributeError):
+            original_state = "normal"
+        self._design_widgets.append((widget, original_state))
+        return widget
+
+    def _update_mode_controls(self) -> None:
+        state = "disabled" if self.run_mode else "normal"
+        for widget, original_state in self._design_widgets:
+            try:
+                widget.configure(state=state if self.run_mode else original_state)
+            except tk.TclError:
+                pass
+
     def _build(self) -> None:
         self.bind_all("<Control-z>", self._undo_edit)
         self.bind_all("<Control-y>", self._redo_edit)
@@ -170,13 +195,13 @@ class UiProductivityApp(tk.Tk):
         toolbar.pack(fill="x")
         mainbar = ttk.Frame(toolbar)
         mainbar.pack(fill="x", pady=(0, 3))
-        ttk.Button(mainbar, text="打开 DSL", command=self.open_spec).pack(side="left")
-        ttk.Button(mainbar, text="加载示例", command=lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))).pack(side="left", padx=4)
-        ttk.Button(mainbar, text="添加图片", command=self.add_image).pack(side="left")
-        ttk.Button(mainbar, text="重命名图片", command=self.rename_image).pack(side="left", padx=4)
-        ttk.Button(mainbar, text="保存 DSL", command=self.save_spec).pack(side="left")
-        ttk.Button(mainbar, text="校验", command=self.validate).pack(side="left", padx=4)
-        ttk.Button(mainbar, text="生成文件", command=self.generate_files).pack(side="left")
+        self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left")
+        self._register_design(ttk.Button(mainbar, text="加载示例", command=lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))).pack(side="left", padx=4)
+        self._register_design(ttk.Button(mainbar, text="添加图片", command=self.add_image)).pack(side="left")
+        self._register_design(ttk.Button(mainbar, text="重命名图片", command=self.rename_image)).pack(side="left", padx=4)
+        self._register_design(ttk.Button(mainbar, text="保存 DSL", command=self.save_spec)).pack(side="left")
+        self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=4)
+        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files)).pack(side="left")
         self.left_toggle_button = ttk.Button(mainbar, text="隐藏左侧", command=self._toggle_left_panel)
         self.left_toggle_button.pack(side="right")
         ttk.Button(mainbar, text="最大化/还原", command=self._toggle_maximize).pack(side="right", padx=4)
@@ -186,21 +211,28 @@ class UiProductivityApp(tk.Tk):
         settingsbar.pack(fill="x", pady=(0, 3))
         ttk.Label(settingsbar, text="Framework:").pack(side="left")
         self.framework_var = tk.StringVar(value="qt")
-        self.framework_combo = ttk.Combobox(settingsbar, textvariable=self.framework_var, values=("qt", "lvgl"), state="readonly", width=8)
+        self.framework_combo = self._register_design(ttk.Combobox(settingsbar, textvariable=self.framework_var, values=("qt", "lvgl"), state="readonly", width=8))
         self.framework_combo.pack(side="left")
         self.framework_combo.bind("<<ComboboxSelected>>", self._framework_changed)
+        ttk.Label(settingsbar, text="版本:").pack(side="left", padx=(10, 3))
+        self.target_version_var = tk.StringVar(value="Qt 6")
+        self.version_combo = self._register_design(ttk.Combobox(settingsbar, textvariable=self.target_version_var, values=("Qt 5", "Qt 6"), state="readonly", width=8))
+        self.version_combo.pack(side="left")
+        self.version_combo.bind("<<ComboboxSelected>>", self._version_changed)
         ttk.Label(settingsbar, text="语言:").pack(side="left", padx=(14, 3))
         self.language_var = tk.StringVar(value="中文")
         self.language_combo = ttk.Combobox(settingsbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
         self.language_combo.pack(side="left")
         self.language_combo.bind("<<ComboboxSelected>>", lambda _event: self._set_language())
         ttk.Label(settingsbar, text="屏幕:").pack(side="left", padx=(14, 4))
-        self.screen_width = ttk.Entry(settingsbar, width=6)
+        self.screen_width = self._register_design(ttk.Entry(settingsbar, width=6))
         self.screen_width.pack(side="left")
         ttk.Label(settingsbar, text="×").pack(side="left", padx=2)
-        self.screen_height = ttk.Entry(settingsbar, width=6)
+        self.screen_height = self._register_design(ttk.Entry(settingsbar, width=6))
         self.screen_height.pack(side="left")
-        ttk.Button(settingsbar, text="渲染", command=self.render_preview).pack(side="left", padx=6)
+        self._register_design(ttk.Button(settingsbar, text="渲染", command=self.render_preview)).pack(side="left", padx=6)
+        self.auto_preview_var = tk.BooleanVar(value=True)
+        self._register_design(ttk.Checkbutton(settingsbar, text="自动预览", variable=self.auto_preview_var)).pack(side="left")
         ttk.Label(settingsbar, text="模式:").pack(side="left", padx=(14, 3))
         self.mode_var = tk.StringVar(value="设计模式")
         self.mode_combo = ttk.Combobox(settingsbar, textvariable=self.mode_var, values=("设计模式", "运行模式"), state="readonly", width=9)
@@ -212,8 +244,9 @@ class UiProductivityApp(tk.Tk):
         ttk.Label(tunebar, text="微调 WIDGET.PROPERTY=VALUE:").pack(side="left")
         self.change = ttk.Entry(tunebar, width=32)
         self.change.pack(side="left", fill="x", expand=True)
-        ttk.Button(tunebar, text="预览微调", command=self.preview_tune).pack(side="left", padx=6)
-        ttk.Button(tunebar, text="应用微调", command=self.apply_tune).pack(side="left")
+        self._register_design(ttk.Button(tunebar, text="预览微调", command=self.preview_tune)).pack(side="left", padx=6)
+        self._register_design(ttk.Button(tunebar, text="应用微调", command=self.apply_tune)).pack(side="left")
+        self._register_design(self.change)
 
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -253,25 +286,25 @@ class UiProductivityApp(tk.Tk):
         ttk.Label(hint, text=hint_text, justify="left", anchor="w").pack(fill="x")
         page_frame = ttk.Labelframe(page_tab, text="页面管理", padding=(4, 3))
         page_frame.pack(fill="both", expand=True)
-        self.page_list = tk.Listbox(page_frame, height=4, exportselection=False)
+        self.page_list = self._register_design(tk.Listbox(page_frame, height=4, exportselection=False))
         self.page_list.pack(fill="x")
         self.page_list.bind("<<ListboxSelect>>", self._page_list_selected)
         page_buttons = ttk.Frame(page_frame)
         page_buttons.pack(fill="x", pady=(3, 0))
-        ttk.Button(page_buttons, text="新建", command=self._new_page).pack(side="left", expand=True, fill="x")
-        ttk.Button(page_buttons, text="复制", command=self._duplicate_page).pack(side="left", expand=True, fill="x", padx=2)
-        ttk.Button(page_buttons, text="重命名", command=self._rename_page).pack(side="left", expand=True, fill="x")
-        ttk.Button(page_buttons, text="删除", command=self._delete_page).pack(side="left", expand=True, fill="x")
-        ttk.Button(page_buttons, text="设为初始", command=self._set_initial_page).pack(side="left", expand=True, fill="x", padx=(2, 0))
+        self._register_design(ttk.Button(page_buttons, text="新建", command=self._new_page)).pack(side="left", expand=True, fill="x")
+        self._register_design(ttk.Button(page_buttons, text="复制", command=self._duplicate_page)).pack(side="left", expand=True, fill="x", padx=2)
+        self._register_design(ttk.Button(page_buttons, text="重命名", command=self._rename_page)).pack(side="left", expand=True, fill="x")
+        self._register_design(ttk.Button(page_buttons, text="删除", command=self._delete_page)).pack(side="left", expand=True, fill="x")
+        self._register_design(ttk.Button(page_buttons, text="设为初始", command=self._set_initial_page)).pack(side="left", expand=True, fill="x", padx=(2, 0))
         widget_buttons = ttk.Frame(page_frame)
         widget_buttons.pack(fill="x", pady=(3, 0))
         ttk.Label(widget_buttons, text="添加控件:").pack(side="left")
         for label, widget_type in (("文本", "label"), ("按钮", "button"), ("滑块", "slider"), ("容器", "container")):
-            ttk.Button(widget_buttons, text=label, command=lambda kind=widget_type: self._add_standard_widget(kind)).pack(side="left", expand=True, fill="x", padx=(2, 0))
-        ttk.Button(widget_buttons, text="图片", command=self.add_image).pack(side="left", expand=True, fill="x", padx=(2, 0))
+            self._register_design(ttk.Button(widget_buttons, text=label, command=lambda kind=widget_type: self._add_standard_widget(kind))).pack(side="left", expand=True, fill="x", padx=(2, 0))
+        self._register_design(ttk.Button(widget_buttons, text="图片", command=self.add_image)).pack(side="left", expand=True, fill="x", padx=(2, 0))
         tree_frame = ttk.Labelframe(widget_tab, text="控件列表", padding=(4, 3))
         tree_frame.pack(fill="x", pady=(0, 6))
-        self.widget_list = tk.Listbox(tree_frame, height=6, exportselection=False)
+        self.widget_list = self._register_design(tk.Listbox(tree_frame, height=6, exportselection=False))
         self.widget_list.pack(fill="x")
         self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
         property_frame = ttk.Labelframe(widget_tab, text="选中控件属性", padding=(4, 3))
@@ -279,7 +312,7 @@ class UiProductivityApp(tk.Tk):
         self.property_vars = {key: tk.StringVar() for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component")}
         for row, key in enumerate(("id", "type", "x", "y", "width", "height", "text", "asset", "component")):
             ttk.Label(property_frame, text=key, width=9).grid(row=row, column=0, sticky="w")
-            entry = ttk.Entry(property_frame, textvariable=self.property_vars[key], width=22)
+            entry = self._register_design(ttk.Entry(property_frame, textvariable=self.property_vars[key], width=22))
             entry.grid(row=row, column=1, sticky="ew", padx=(3, 0))
             if key in {"id", "type"}:
                 entry.configure(state="readonly")
@@ -287,14 +320,17 @@ class UiProductivityApp(tk.Tk):
         self.event_action_var = tk.StringVar(value="无")
         self.event_page_var = tk.StringVar()
         ttk.Label(property_frame, text="点击动作", width=9).grid(row=9, column=0, sticky="w")
-        self.event_action_combo = ttk.Combobox(property_frame, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=20)
+        self.event_action_combo = self._register_design(ttk.Combobox(property_frame, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=20))
         self.event_action_combo.grid(row=9, column=1, sticky="ew", padx=(3, 0))
         ttk.Label(property_frame, text="目标页面", width=9).grid(row=10, column=0, sticky="w")
-        self.event_page_combo = ttk.Combobox(property_frame, textvariable=self.event_page_var, state="readonly", width=20)
+        self.event_page_combo = self._register_design(ttk.Combobox(property_frame, textvariable=self.event_page_var, state="readonly", width=20))
         self.event_page_combo.grid(row=10, column=1, sticky="ew", padx=(3, 0))
-        ttk.Button(property_frame, text="应用属性", command=self._apply_properties).grid(row=11, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self._register_design(ttk.Button(property_frame, text="应用属性", command=self._apply_properties)).grid(row=11, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.editor = tk.Text(dsl_tab, undo=True, wrap="none", font=("Consolas", 10))
         self.editor.pack(fill="both", expand=True)
+        self.editor.bind("<KeyRelease>", self._schedule_auto_preview)
+        self.screen_width.bind("<KeyRelease>", self._schedule_auto_preview)
+        self.screen_height.bind("<KeyRelease>", self._schedule_auto_preview)
         self._subwindow_mode = "split"
         subwindow_toolbar = ttk.Frame(right)
         subwindow_toolbar.pack(fill="x", pady=(0, 4))
@@ -346,7 +382,7 @@ class UiProductivityApp(tk.Tk):
         language = self.language_var.get()
         for widget in self._walk_widgets(self):
             try:
-                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo}:
+                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo, self.version_combo}:
                     continue
                 text = widget.cget("text")
             except (tk.TclError, AttributeError):
@@ -393,6 +429,29 @@ class UiProductivityApp(tk.Tk):
             self.status.configure(text="已隐藏左侧编辑区；点击“显示左侧”恢复")
         self.update_idletasks()
 
+    def _set_dirty(self, dirty: bool = True) -> None:
+        self._dirty = dirty
+        self.title(("* " if dirty else "") + "UI 生产力工具")
+
+    def _schedule_auto_preview(self, _event: tk.Event | None = None) -> None:
+        if not self.auto_preview_var.get():
+            self._set_dirty(True)
+            return
+        self._set_dirty(True)
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except tk.TclError:
+                pass
+        self._preview_job = self.after(500, self._auto_preview)
+
+    def _auto_preview(self) -> None:
+        self._preview_job = None
+        try:
+            self.render_preview()
+        except tk.TclError:
+            pass
+
     def log(self, message: str, level: int = logging.INFO) -> None:
         self.logger.log(level, message)
         if hasattr(self, "log_view"):
@@ -411,6 +470,7 @@ class UiProductivityApp(tk.Tk):
             project = normalize_project(data)
             self.current_page = project["initial_page"]
             self.framework_var.set(data.get("framework", "qt"))
+            self._set_version_options(data.get("framework", "qt"), data)
             screen = data.get("screen", {"width": 320, "height": 240})
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, str(screen.get("width", 320)))
@@ -420,12 +480,13 @@ class UiProductivityApp(tk.Tk):
             pass
         self.log("已加载 DSL 内容")
         self.render_preview()
+        self._set_dirty(False)
 
     def _project_page(self, project: dict) -> dict:
         if not is_project_spec(project):
             return project
         page = next(item for item in project["pages"] if item.get("name") == self.current_page)
-        return {"page": f"page_{page['name']}", "framework": project["framework"], "screen": copy.deepcopy(project["screen"]), "components": copy.deepcopy(project.get("components", [])), "widgets": page.get("widgets", [])}
+        return {"page": f"page_{page['name']}", "framework": project["framework"], "qt_version": project.get("qt_version", "6"), "lvgl_version": project.get("lvgl_version", "8"), "screen": copy.deepcopy(project["screen"]), "components": copy.deepcopy(project.get("components", [])), "widgets": page.get("widgets", [])}
 
     def _active_widgets(self, spec: dict) -> list:
         return self._project_page(spec).get("widgets", [])
@@ -451,6 +512,10 @@ class UiProductivityApp(tk.Tk):
         self.page_list.see(index)
 
     def _page_list_selected(self, _event: tk.Event) -> None:
+        if self.run_mode:
+            self._refresh_page_list()
+            self.status.configure(text="运行模式为只读，请通过预览中的控件导航")
+            return
         selection = self.page_list.curselection()
         if not selection:
             return
@@ -466,6 +531,9 @@ class UiProductivityApp(tk.Tk):
             pass
 
     def _page_mutation(self, action) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
         try:
             raw = self.read_spec()
             project = normalize_project(raw)
@@ -561,6 +629,7 @@ class UiProductivityApp(tk.Tk):
         self._drag_state = None
         if not self.run_mode:
             self._runtime_history.clear()
+        self._update_mode_controls()
         self.status.configure(text="运行模式：点击控件执行导航" if self.run_mode else "设计模式：可拖动和调整控件")
         self._redraw_canvas()
 
@@ -629,16 +698,18 @@ class UiProductivityApp(tk.Tk):
         except (ValueError, TypeError, json.JSONDecodeError, IndexError):
             pass
 
-    def _snapshot(self) -> tuple[str, str, str, str]:
-        return (self.editor.get("1.0", "end"), self.framework_var.get(), self.screen_width.get(), self.screen_height.get())
+    def _snapshot(self) -> tuple[str, str, str, str, str]:
+        return (self.editor.get("1.0", "end"), self.framework_var.get(), self.target_version_var.get(), self.screen_width.get(), self.screen_height.get())
 
-    def _restore_snapshot(self, snapshot: tuple[str, str, str, str]) -> None:
+    def _restore_snapshot(self, snapshot: tuple[str, str, str, str, str]) -> None:
         self._history_suspended = True
         try:
-            content, framework, width, height = snapshot
+            content, framework, version, width, height = snapshot
             self.editor.delete("1.0", "end")
             self.editor.insert("1.0", content)
             self.framework_var.set(framework)
+            self._set_version_options(framework, {"qt_version": "5" if version == "Qt 5" else "6", "lvgl_version": "8" if version == "LVGL 8" else "9"})
+            self.target_version_var.set(version)
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, width)
             self.screen_height.delete(0, "end")
@@ -682,6 +753,9 @@ class UiProductivityApp(tk.Tk):
         return "break"
 
     def _apply_properties(self) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
         if not self.selected_widget:
             self.status.configure(text="请先选择一个控件")
             return
@@ -725,12 +799,18 @@ class UiProductivityApp(tk.Tk):
     def read_spec(self) -> dict:
         data = json.loads(self.editor.get("1.0", "end"))
         data["framework"] = self.framework_var.get()
+        if self.framework_var.get() == "qt":
+            data["qt_version"] = "5" if self.target_version_var.get() == "Qt 5" else "6"
+        else:
+            data["lvgl_version"] = "8" if self.target_version_var.get() == "LVGL 8" else "9"
         data["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
         validate_spec(data)
         return data
 
     def _framework_changed(self, _event: tk.Event) -> None:
         try:
+            raw = json.loads(self.editor.get("1.0", "end"))
+            self._set_version_options(self.framework_var.get(), raw)
             spec = self.read_spec()
             self._write_spec_to_editor(spec)
             self._redraw_canvas(spec)
@@ -738,6 +818,27 @@ class UiProductivityApp(tk.Tk):
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"框架切换失败: {exc}")
             self.log(f"框架切换失败: {exc}", logging.ERROR)
+
+    def _set_version_options(self, framework: str, data: dict | None = None) -> None:
+        data = data or {}
+        if framework == "lvgl":
+            values = ("LVGL 8", "LVGL 9")
+            selected = f"LVGL {data.get('lvgl_version', '8')}"
+        else:
+            values = ("Qt 5", "Qt 6")
+            selected = f"Qt {data.get('qt_version', '6')}"
+        self.version_combo.configure(values=values)
+        self.target_version_var.set(selected if selected in values else values[-1])
+
+    def _version_changed(self, _event: tk.Event) -> None:
+        try:
+            spec = self.read_spec()
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.log(f"切换目标版本: {self.target_version_var.get()}")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"版本切换失败: {exc}")
+            self.log(f"版本切换失败: {exc}", logging.ERROR)
 
     def _redraw_canvas(self, spec: dict | None = None) -> None:
         if not hasattr(self, "canvas") or self._redrawing:
@@ -975,7 +1076,13 @@ class UiProductivityApp(tk.Tk):
         return "break"
 
     def _delete_selected(self, event: tk.Event | None = None) -> str | None:
-        if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "Listbox", "Combobox"}:
+        if self.run_mode:
+            return "break"
+        # Text/Entry controls must keep Delete for normal text editing.  A
+        # Listbox selection, however, is a widget selection in the designer;
+        # blocking it here made Delete appear to do nothing after selecting
+        # an item from the widget list.
+        if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry"}:
             return None
         if not self.selected_widget:
             return None
@@ -999,6 +1106,8 @@ class UiProductivityApp(tk.Tk):
             return None
 
     def _duplicate_selected(self, event: tk.Event | None = None) -> str | None:
+        if self.run_mode:
+            return "break"
         if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "Listbox", "Combobox"}:
             return None
         if not self.selected_widget:
@@ -1054,6 +1163,7 @@ class UiProductivityApp(tk.Tk):
     def _write_spec_to_editor(self, spec: dict) -> None:
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
+        self._set_dirty(True)
 
     def validate(self) -> None:
         try:
@@ -1110,6 +1220,9 @@ class UiProductivityApp(tk.Tk):
             self.log(f"已打开 DSL: {path}")
 
     def add_image(self) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
         path = filedialog.askopenfilename(filetypes=[("Images", "*.png *.jpg *.jpeg *.gif *.bmp"), ("All files", "*.*")])
         if not path:
             return
@@ -1130,6 +1243,9 @@ class UiProductivityApp(tk.Tk):
             self.log(f"添加图片失败: {exc}", logging.ERROR)
 
     def _add_standard_widget(self, widget_type: str) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
         defaults = {
             "label": ("label", "新文本", 120, 28),
             "button": ("button", "按钮", 120, 36),
@@ -1168,6 +1284,9 @@ class UiProductivityApp(tk.Tk):
             self.log(f"添加控件失败: {exc}", logging.ERROR)
 
     def rename_image(self) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
         try:
             spec = self.read_spec()
             image_id = self.selected_image_widget
@@ -1199,6 +1318,7 @@ class UiProductivityApp(tk.Tk):
             path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON DSL", "*.json")])
             if path:
                 Path(path).write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                self._set_dirty(False)
                 self.status.configure(text=f"已保存: {path}")
                 self.log(f"已保存 DSL: {path}")
         except (ValueError, json.JSONDecodeError) as exc:

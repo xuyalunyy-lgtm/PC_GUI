@@ -49,6 +49,23 @@ class UiProductivityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_spec(project)
 
+    def test_router_destroy_and_target_versions(self):
+        project = {
+            "project": "demo", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 100, "height": 80}, "initial_page": "home",
+            "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            generate(project, Path(folder))
+            router = (Path(folder) / "ui_router.c").read_text(encoding="utf-8")
+            page = (Path(folder) / "page_home.c").read_text(encoding="utf-8")
+            self.assertIn("ui_router_destroy", router)
+            self.assertIn("lv_malloc", router)
+            self.assertIn("lv_free", router)
+            self.assertIn("lv_button_create", page)
+        with self.assertRaises(ValueError):
+            validate_spec({"page": "main", "framework": "qt", "qt_version": "7", "widgets": []})
+
     def test_legacy_spec_still_generates_single_page(self):
         spec = {"page": "main", "framework": "qt", "widgets": [{"id": "save", "type": "button"}]}
         with tempfile.TemporaryDirectory() as folder:
@@ -103,6 +120,8 @@ class UiProductivityTests(unittest.TestCase):
             qt_header, qt_source = __import__("ui_productivity").qt_code(qt_spec)
             self.assertIn("QMovie *anim_movie_", qt_header)
             self.assertIn("anim_movie_->start()", qt_source)
+            slider_header, slider_source = __import__("ui_productivity").qt_code({"page": "main", "framework": "qt", "widgets": [{"id": "volume", "type": "slider"}]})
+            self.assertIn("new QSlider(Qt::Horizontal, this)", slider_source)
 
     def test_static_verify_checks_markers_and_paths(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -298,6 +317,8 @@ class UiProductivityTests(unittest.TestCase):
             data = app.read_spec()
             self.assertEqual(data["pages"][0]["widgets"][0]["type"], "button")
             self.assertEqual(app.selected_widget, "button")
+            app._delete_selected()
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"], [])
         finally:
             app.destroy()
 
@@ -344,6 +365,27 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_gui_auto_preview_marks_dirty_and_run_mode_is_read_only(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._set_dirty(False)
+            app._schedule_auto_preview()
+            self.assertTrue(app._dirty)
+            self.assertIsNotNone(app._preview_job)
+            app.mode_var.set("运行模式")
+            self.assertEqual(str(app.screen_width.cget("state")), "disabled")
+            self.assertEqual(str(app.page_list.cget("state")), "disabled")
+            app.mode_var.set("设计模式")
+            self.assertNotEqual(str(app.screen_width.cget("state")), "disabled")
+            before = app.editor.get("1.0", "end")
+            app.run_mode = True
+            app._add_standard_widget("button")
+            self.assertEqual(app.editor.get("1.0", "end"), before)
+        finally:
+            app.destroy()
+
     def test_run_mode_navigates_and_ignores_double_click_selection(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()
@@ -371,6 +413,10 @@ class UiProductivityTests(unittest.TestCase):
             app.framework_var.set("lvgl")
             self.assertEqual(app.read_spec()["framework"], "lvgl")
             self.assertEqual(tuple(app.framework_combo["values"]), ("qt", "lvgl"))
+            app._set_version_options("lvgl", {"lvgl_version": "9"})
+            self.assertEqual(tuple(app.version_combo["values"]), ("LVGL 8", "LVGL 9"))
+            app.target_version_var.set("LVGL 9")
+            self.assertEqual(app.read_spec()["lvgl_version"], "9")
         finally:
             app.destroy()
 
