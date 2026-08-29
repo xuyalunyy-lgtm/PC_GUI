@@ -1,9 +1,7 @@
-2026-08-29 13:43:34 [INFO] 应用启动
-2026-08-29 13:43:34 [INFO] 已加载 DSL 内容
-2026-08-29 13:43:34 [INFO] 代码与屏幕预览已刷新
-2026-08-29 13:43:34 [INFO] 已加载 DSL 内容
-2026-08-29 13:43:34 [INFO] 代码与屏幕预览已刷新
-2026-08-29 13:43:34 [INFO] 代码与屏幕预览已刷新
-2026-08-29 13:43:34 [INFO] 运行导航: settings
-2026-08-29 13:43:34 [INFO] 代码与屏幕预览已刷新
-2026-08-29 13:43:34 [INFO] 运行返回: home
+2026-08-29 13:54:36 [INFO] 应用启动
+2026-08-29 13:54:36 [INFO] 已加载 DSL 内容
+2026-08-29 13:54:36 [INFO] 代码与屏幕预览已刷新
+2026-08-29 13:54:41 [INFO] 切换目标框架: lvgl
+2026-08-29 13:54:42 [INFO] 代码与屏幕预览已刷新
+2026-08-29 13:54:42 [INFO] 切换目标版本: LVGL 9
+2026-08-29 13:54:55 [INFO] 已生成文件: C:\Users\Administrator\Desktop\dashboard.h, C:\Users\Administrator\Desktop\dashboard.c, C:\Users\Administrator\Desktop\comp_meter.h, C:\Users\Administrator\Desktop\comp_meter.c

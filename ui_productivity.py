@@ -115,6 +115,7 @@ def validate_spec(data: dict[str, Any]) -> None:
             raise ValueError(f"screen.{key} must be a positive number")
     allowed = {"label", "button", "slider", "image", "container", "custom_container", "component"}
     ids = set()
+    image_symbols = set()
     for widget in data["widgets"]:
         wid = widget.get("id")
         if not isinstance(wid, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", wid):
@@ -132,6 +133,10 @@ def validate_spec(data: dict[str, Any]) -> None:
             asset = widget.get("asset")
             if not isinstance(asset, str) or not asset or Path(asset).is_absolute() or ".." in Path(asset).parts:
                 raise ValueError(f"{wid}.asset must be a relative asset path")
+            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
+            if symbol in image_symbols:
+                raise ValueError(f"duplicate LVGL image symbol: {symbol}")
+            image_symbols.add(symbol)
         for key in ("x", "y", "width", "height"):
             if not isinstance(widget.get(key, 0), (int, float)):
                 raise ValueError(f"{wid}.{key} must be numeric")
@@ -287,12 +292,18 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
     declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
+    lvgl_version = str(spec.get("lvgl_version", "8"))
+    image_declare = "LV_IMG_DECLARE" if lvgl_version == "8" else "LV_IMAGE_DECLARE"
+    image_creator = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
+    image_set_source = "lv_img_set_src" if lvgl_version == "8" else "lv_image_set_src"
     image_declarations = []
     for w in spec["widgets"]:
         if w.get("type") == "image":
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
-            image_declarations.append(f"LV_IMG_DECLARE({symbol});")
-    lvgl_version = str(spec.get("lvgl_version", "8"))
+            image_declarations.extend([
+                f"#define UI_ASSET_{symbol} {json.dumps(str(w['asset']))}",
+                f"{image_declare}({symbol});",
+            ])
     lines = []
     router_callbacks = []
     for w in spec["widgets"]:
@@ -302,14 +313,14 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             lines.append(f"    {wid} = {creator}(page, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
         else:
             button_creator = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
-            creator = {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": "lv_img_create", "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
+            creator = {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
             lines.append(f"    {wid} = {creator}(page);")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") == "label" and "text" in w:
             lines.append(f"    lv_label_set_text({wid}, {json.dumps(str(w['text']))});")
         if w.get("type") == "image":
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
-            lines.append(f"    lv_img_set_src({wid}, &{symbol});")
+            lines.append(f"    {image_set_source}({wid}, &{symbol});")
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
@@ -560,6 +571,7 @@ def _lvgl_router_code(project: dict[str, Any]) -> tuple[str, str]:
     lvgl_version = str(project.get("lvgl_version", "8"))
     allocator = "lv_mem_alloc" if lvgl_version == "8" else "lv_malloc"
     deallocator = "lv_mem_free" if lvgl_version == "8" else "lv_free"
+    object_delete = "lv_obj_del" if lvgl_version == "8" else "lv_obj_delete"
     header = f'''#pragma once
 // Target LVGL version: {lvgl_version}
 #ifndef UI_EXPORT
@@ -613,7 +625,7 @@ UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page) {{
     lv_obj_t *next = ui_router_create_page(router, page);
     if (!next) return;
     if (router->history_count < 16) router->history[router->history_count++] = router->current_name;
-    lv_obj_del(router->current);
+    {object_delete}(router->current);
     router->current = next;
     router->current_name = page;
 }}
@@ -622,13 +634,13 @@ UI_EXPORT void ui_router_back(ui_router_t *router) {{
     if (!router || router->history_count == 0) return;
     const char *page = router->history[--router->history_count];
     lv_obj_t *previous = ui_router_create_page(router, page);
-    if (previous) {{ lv_obj_del(router->current); router->current = previous; router->current_name = page; }}
+    if (previous) {{ {object_delete}(router->current); router->current = previous; router->current_name = page; }}
 }}
 
 UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page) {{
     if (!router || !page) return;
     lv_obj_t *next = ui_router_create_page(router, page);
-    if (next) {{ if (router->current) lv_obj_del(router->current); router->current = next; router->current_name = page; }}
+    if (next) {{ if (router->current) {object_delete}(router->current); router->current = next; router->current_name = page; }}
 }}
 
 UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
@@ -637,7 +649,7 @@ UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
 
 UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
     if (!router) return;
-    if (router->current) lv_obj_del(router->current);
+    if (router->current) {object_delete}(router->current);
     {deallocator}(router);
 }}
 {END}
@@ -705,6 +717,10 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Pa
 
 def sync(source: Path, output: Path) -> None:
     text = source.read_text(encoding="utf-8")
+    header_text = ""
+    header_path = source.with_suffix(".h")
+    if header_path.exists():
+        header_text = header_path.read_text(encoding="utf-8")
     widgets_by_id: dict[str, dict[str, Any]] = {}
     if source.suffix == ".cpp":
         type_map = {"QLabel": "label", "QPushButton": "button", "QSlider": "slider", "QWidget": "container"}
@@ -728,7 +744,11 @@ def sync(source: Path, output: Path) -> None:
             wid, x, y, width, height = match.groups()
             widgets_by_id.setdefault(wid.rstrip("_"), {"id": wid.rstrip("_"), "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
     else:
-        type_map = {"lv_label_create": "label", "lv_btn_create": "button", "lv_slider_create": "slider", "lv_img_create": "image", "lv_obj_create": "container"}
+        type_map = {
+            "lv_label_create": "label", "lv_btn_create": "button", "lv_button_create": "button",
+            "lv_slider_create": "slider", "lv_img_create": "image", "lv_image_create": "image",
+            "lv_obj_create": "container",
+        }
         creators = {match.group(1): type_map.get(match.group(2), "container") for match in re.finditer(r"(\w+)\s*=\s*(lv_\w+_create)\(page\)", text)}
         for wid, typ in creators.items():
             widgets_by_id[wid] = {"id": wid, "type": typ}
@@ -737,17 +757,32 @@ def sync(source: Path, output: Path) -> None:
         for match in re.finditer(r"lv_label_set_text\((\w+),\s*\"(.*?)\"\)", text):
             if match.group(1) in widgets_by_id:
                 widgets_by_id[match.group(1)]["text"] = match.group(2)
+        asset_metadata = {}
+        for match in re.finditer(r'#define\s+UI_ASSET_(ui_img_[A-Za-z0-9_]+)\s+("(?:\\.|[^"\\])*")', text):
+            try:
+                asset_metadata[match.group(1)] = json.loads(match.group(2))
+            except json.JSONDecodeError:
+                continue
+        for match in re.finditer(r"lv_(?:img|image)_set_src\((\w+),\s*&(ui_img_[A-Za-z0-9_]+)\)", text):
+            if match.group(1) in widgets_by_id:
+                asset = asset_metadata.get(match.group(2))
+                widgets_by_id[match.group(1)].update(type="image")
+                if asset:
+                    widgets_by_id[match.group(1)]["asset"] = asset
         for match in re.finditer(r"lv_obj_set_pos\((\w+),\s*(-?\d+),\s*(-?\d+)\)\s*;\s*lv_obj_set_size\(\1,\s*(\d+),\s*(\d+)\)", text):
             wid, x, y, width, height = match.groups()
             widgets_by_id.setdefault(wid, {"id": wid, "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
     widgets = list(widgets_by_id.values())
     output.parent.mkdir(parents=True, exist_ok=True)
     framework = "qt" if source.suffix == ".cpp" else "lvgl"
+    version_match = re.search(r"// Target (Qt|LVGL) version:\s*([0-9]+)", text + "\n" + header_text)
+    version_key = "qt_version" if version_match and version_match.group(1) == "Qt" else "lvgl_version"
+    version_data = {version_key: version_match.group(2)} if version_match else {}
     if source.stem.startswith("page_"):
         page_name = source.stem[len("page_"):]
-        result = {"project": output.stem, "framework": framework, "screen": {"width": 320, "height": 240}, "initial_page": page_name, "pages": [{"name": page_name, "widgets": widgets}]}
+        result = {"project": output.stem, "framework": framework, **version_data, "screen": {"width": 320, "height": 240}, "initial_page": page_name, "pages": [{"name": page_name, "widgets": widgets}]}
     else:
-        result = {"page": source.stem, "framework": framework, "widgets": widgets}
+        result = {"page": source.stem, "framework": framework, **version_data, "widgets": widgets}
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

@@ -53,7 +53,7 @@ class UiProductivityTests(unittest.TestCase):
         project = {
             "project": "demo", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 100, "height": 80}, "initial_page": "home",
-            "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}]}],
+            "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}, {"id": "hero", "type": "image", "asset": "hero.png"}]}],
         }
         with tempfile.TemporaryDirectory() as folder:
             generate(project, Path(folder))
@@ -62,9 +62,21 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("ui_router_destroy", router)
             self.assertIn("lv_malloc", router)
             self.assertIn("lv_free", router)
+            self.assertIn("lv_obj_delete", router)
             self.assertIn("lv_button_create", page)
+            self.assertIn("LV_IMAGE_DECLARE(ui_img_hero)", page)
+            self.assertIn("lv_image_create(page)", page)
+            self.assertIn("lv_image_set_src(hero, &ui_img_hero)", page)
+            from ui_productivity import sync
+            synced = Path(folder) / "synced.json"
+            sync(Path(folder) / "page_home.c", synced)
+            restored = json.loads(synced.read_text(encoding="utf-8"))
+            self.assertEqual(restored["lvgl_version"], "9")
+            self.assertEqual(restored["pages"][0]["widgets"][1]["asset"], "hero.png")
         with self.assertRaises(ValueError):
             validate_spec({"page": "main", "framework": "qt", "qt_version": "7", "widgets": []})
+        with self.assertRaises(ValueError):
+            validate_spec({"page": "main", "framework": "lvgl", "widgets": [{"id": "a", "type": "image", "asset": "hero.png"}, {"id": "b", "type": "image", "asset": "hero.jpg"}]})
 
     def test_legacy_spec_still_generates_single_page(self):
         spec = {"page": "main", "framework": "qt", "widgets": [{"id": "save", "type": "button"}]}

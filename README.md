@@ -47,11 +47,13 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 
 页面还可声明独立组件：`components: [{"name":"meter","width":120,"height":40}]`。生成结果为 `comp_meter.h/.cpp` 或 `comp_meter.h/.c`，组件代码与页面隔离，子节点布局基于宿主 `w/h`。
 
-图片控件使用 `{"type":"image","asset":"hero.png"}`：Qt 生成 `:/images/hero.png`，LVGL 生成文件级 `LV_IMG_DECLARE(ui_img_hero)`；`sync` 也会恢复图片类型与资产名；禁止绝对路径和 `..` 路径。
+图片控件使用 `{"type":"image","asset":"hero.png"}`：Qt 生成 `:/images/hero.png`；LVGL 8 生成 `LV_IMG_DECLARE(ui_img_hero)` / `lv_img_set_src`，LVGL 9 生成 `LV_IMAGE_DECLARE(ui_img_hero)` / `lv_image_set_src`。生成文件会保留资源元数据，因此 `sync` 能恢复图片类型、资产名和目标版本；禁止绝对路径、`..` 路径及会生成同一 `ui_img_*` 符号的重名图片。
 
 多页面项目使用 `pages` 数组和 `initial_page`：`python ui_productivity.py generate examples/multi_page.json -o build` 会生成各页面文件以及 `ui_router.h/.cpp` 或 `ui_router.h/.c`。按钮可通过 `events.clicked` 配置 `{"action":"navigate","page":"settings"}` 或 `{"action":"back"}`。GUI 中可在“页面”列表新建、复制、重命名、删除页面，并在“运行模式”中点击按钮测试页面导航。
 多页面项目使用 `PAGE.WIDGET.PROPERTY=VALUE` 形式执行 CLI 微调，例如 `python ui_productivity.py tune project.json --set home.settings_button.width=160 -o build`；对单页面 DSL 仍使用原来的 `WIDGET.PROPERTY=VALUE` 形式。
 
-项目可通过 `qt_version` 或 `lvgl_version` 指定生成目标版本，例如 `"qt_version": "5"`、`"lvgl_version": "9"`。GUI 顶部的“版本”下拉框会根据 Framework 自动切换可选项；Qt 版本会写入生成文件并保持 Qt 5/6 通用写法，LVGL 8/9 会选择对应的按钮创建和内存分配 API。
+项目可通过 `qt_version` 或 `lvgl_version` 指定生成目标版本，例如 `"qt_version": "5"`、`"lvgl_version": "9"`。GUI 顶部的“版本”下拉框会根据 Framework 自动切换可选项；Qt 版本会写入生成文件并保持 Qt 5/6 通用写法，LVGL 8/9 会选择对应的按钮、图片、对象销毁和内存分配 API。
 
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
+
+发布前请在目标 SDK 中执行真实编译：`compile-verify` 只进行单个源文件的语法检查，Qt 项目还必须启用 CMake 的 `CMAKE_AUTOMOC`（或等效 MOC 流程）并完成链接；LVGL 项目必须使用所选的 LVGL 8/9 头文件、`lv_conf.h` 与已转换的图片资源进行完整构建。

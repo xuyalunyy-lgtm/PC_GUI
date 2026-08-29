@@ -153,6 +153,13 @@ class UiProductivityApp(tk.Tk):
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
 
     def destroy(self) -> None:
+        # Let ttk finish its pending theme notifications before the Tcl
+        # interpreter disappears.  This keeps repeated GUI test sessions from
+        # emitting "application has been destroyed" callbacks on teardown.
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            pass
         if self._preview_job is not None:
             try:
                 self.after_cancel(self._preview_job)
