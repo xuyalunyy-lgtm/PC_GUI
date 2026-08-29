@@ -20,6 +20,12 @@ GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 
 在 Canvas 中点击控件可选中；拖动控件可移动，拖动选中框右下角可调整宽高，修改结果会同步回左侧 DSL。
 双击 Canvas 中的控件，会自动定位并高亮左侧 JSON 中对应的 widget 对象。
 左侧“控件列表”可快速选择控件；选中后可在“选中控件属性”面板修改位置、尺寸、文字、图片和组件引用。
+“页面”区域提供“添加控件”快捷按钮，可直接添加文本、按钮、滑块、容器和图片到当前页面；新控件会自动生成唯一 ID 并选中。
+右侧子窗口工具栏支持单独最大化 UI 预览、单独最大化代码预览，以及恢复双窗口布局，便于集中审查布局或生成代码。
+左侧编辑区已按“页面 / 控件 / DSL JSON / 提示”分页整理；顶部“隐藏左侧 / 显示左侧”只收起左侧编辑区，不会全屏，适合临时扩大右侧审查空间。
+顶部工具栏按“文件操作 / 预览设置 / 微调”分为三行，避免窗口较窄时控件互相挤压；右侧默认提高 UI 预览区域比例，便于边改边检查布局。
+顶部“语言”下拉框支持中文和 English 界面切换；语言设置只影响工具界面，不会修改 DSL 内容、图片名称或生成代码。
+多页面项目选中按钮后，可在同一属性面板的“点击动作”中选择“跳转页面”或“返回上一页”，选择目标页面后点击“应用属性”；对应的 `events.clicked` 会自动写入 DSL。
 支持 `Ctrl+Z` / `Ctrl+Y` 撤销和重做布局操作，`Ctrl+D` 复制选中控件，`Delete` 删除选中控件。
 校验会拒绝重复 ID、未知组件类型、非法标识符和负尺寸；“应用微调”会先更新编辑器中的 DSL，再由“保存 DSL”写入磁盘。
 
@@ -41,3 +47,6 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 页面还可声明独立组件：`components: [{"name":"meter","width":120,"height":40}]`。生成结果为 `comp_meter.h/.cpp` 或 `comp_meter.h/.c`，组件代码与页面隔离，子节点布局基于宿主 `w/h`。
 
 图片控件使用 `{"type":"image","asset":"hero.png"}`：Qt 生成 `:/images/hero.png`，LVGL 生成文件级 `LV_IMG_DECLARE(ui_img_hero)`；`sync` 也会恢复图片类型与资产名；禁止绝对路径和 `..` 路径。
+
+多页面项目使用 `pages` 数组和 `initial_page`：`python ui_productivity.py generate examples/multi_page.json -o build` 会生成各页面文件以及 `ui_router.h/.cpp` 或 `ui_router.h/.c`。按钮可通过 `events.clicked` 配置 `{"action":"navigate","page":"settings"}` 或 `{"action":"back"}`。GUI 中可在“页面”列表新建、复制、重命名、删除页面，并在“运行模式”中点击按钮测试页面导航。
+多页面项目使用 `PAGE.WIDGET.PROPERTY=VALUE` 形式执行 CLI 微调，例如 `python ui_productivity.py tune project.json --set home.settings_button.width=160 -o build`；对单页面 DSL 仍使用原来的 `WIDGET.PROPERTY=VALUE` 形式。

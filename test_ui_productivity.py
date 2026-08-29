@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ui_productivity import BEGIN, END, SLOT_BEGIN, parse_compile_diagnostics, validate_spec, verify_source
+from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
 from ui_productivity_gui import add_image_widget, english_asset_name, rename_image_asset
 
 ROOT = Path(__file__).parent
@@ -18,6 +18,53 @@ def run(*args):
 
 
 class UiProductivityTests(unittest.TestCase):
+    def test_multi_page_project_validation_and_generation(self):
+        project = {
+            "project": "demo", "framework": "qt", "screen": {"width": 320, "height": 240}, "initial_page": "home",
+            "pages": [
+                {"name": "home", "widgets": [{"id": "go", "type": "button", "events": {"clicked": {"action": "navigate", "page": "settings"}}}]},
+                {"name": "settings", "widgets": [{"id": "back", "type": "button", "events": {"clicked": {"action": "back"}}}]},
+            ],
+        }
+        validate_spec(project)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = generate(project, Path(folder))
+            names = {path.name for path in paths}
+            self.assertEqual(names, {"page_home.h", "page_home.cpp", "page_settings.h", "page_settings.cpp", "ui_router.h", "ui_router.cpp"})
+            home = (Path(folder) / "page_home.cpp").read_text(encoding="utf-8")
+            router = (Path(folder) / "ui_router.cpp").read_text(encoding="utf-8")
+            self.assertIn("navigateRequested", home)
+            self.assertIn('pages_.insert(QStringLiteral("settings")', router)
+            self.assertIn("QStackedWidget", router)
+            lvgl_project = dict(project)
+            lvgl_project["framework"] = "lvgl"
+            lvgl_folder = Path(folder) / "lvgl"
+            generate(lvgl_project, lvgl_folder)
+            lvgl_router = (lvgl_folder / "ui_router.c").read_text(encoding="utf-8")
+            self.assertIn("ui_router_navigate", lvgl_router)
+            self.assertIn("page_home_create(router->parent, router)", lvgl_router)
+
+    def test_multi_page_validation_rejects_bad_routes(self):
+        project = {"project": "demo", "framework": "lvgl", "screen": {"width": 320, "height": 240}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "events": {"clicked": {"action": "navigate", "page": "missing"}}}]}]}
+        with self.assertRaises(ValueError):
+            validate_spec(project)
+
+    def test_legacy_spec_still_generates_single_page(self):
+        spec = {"page": "main", "framework": "qt", "widgets": [{"id": "save", "type": "button"}]}
+        with tempfile.TemporaryDirectory() as folder:
+            paths = generate(spec, Path(folder))
+            self.assertEqual({path.name for path in paths}, {"main.h", "main.cpp"})
+
+    def test_sync_generated_page_returns_project_shape(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "page_home.cpp"
+            source.write_text('''#include "page_home.h"\nPageHome::PageHome(QWidget *parent) : QWidget(parent) {\n    save_ = new QPushButton(this);\n    save_->setGeometry(1, 2, 30, 20);\n}\n''', encoding="utf-8")
+            output = Path(folder) / "synced.json"
+            from ui_productivity import sync
+            sync(source, output)
+            data = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(data["pages"][0]["name"], "home")
+            self.assertEqual(data["pages"][0]["widgets"][0]["id"], "save")
     def test_spec_validation_rejects_duplicate_or_unknown_widgets(self):
         base = {"page": "main", "framework": "qt", "widgets": [{"id": "a", "type": "button"}]}
         validate_spec(base)
@@ -201,6 +248,99 @@ class UiProductivityTests(unittest.TestCase):
             self.assertNotIn("old log entry", log)
             self.assertIn("应用启动", log)
             self.assertIn("应用启动", app.log_view.get("1.0", "end"))
+        finally:
+            app.destroy()
+
+    def test_gui_multi_page_management(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            project = {"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": []}, {"name": "settings", "widgets": []}]}
+            app._load_text(json.dumps(project))
+            app.current_page = "settings"
+            app._new_page()
+            data = app.read_spec()
+            self.assertEqual(data["initial_page"], "home")
+            self.assertEqual({page["name"] for page in data["pages"]}, {"home", "settings", "page_2"})
+            app.current_page = "page_2"
+            app._set_initial_page()
+            self.assertEqual(app.read_spec()["initial_page"], "page_2")
+        finally:
+            app.destroy()
+
+    def test_gui_property_panel_adds_navigation_event(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            project = {"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}]}, {"name": "settings", "widgets": []}]}
+            app._load_text(json.dumps(project))
+            app.selected_widget = "go"
+            app._update_property_panel(project["pages"][0]["widgets"][0])
+            app.event_action_var.set("跳转页面")
+            app.event_page_var.set("settings")
+            app._apply_properties()
+            data = app.read_spec()
+            event = data["pages"][0]["widgets"][0]["events"]["clicked"]
+            self.assertEqual(event, {"action": "navigate", "page": "settings"})
+        finally:
+            app.destroy()
+
+    def test_gui_quick_add_standard_widget(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            project = {"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": []}]}
+            app._load_text(json.dumps(project))
+            app._add_standard_widget("button")
+            data = app.read_spec()
+            self.assertEqual(data["pages"][0]["widgets"][0]["type"], "button")
+            self.assertEqual(app.selected_widget, "button")
+        finally:
+            app.destroy()
+
+    def test_gui_subwindow_modes(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._set_subwindow_mode("canvas")
+            self.assertEqual(app._subwindow_mode, "canvas")
+            self.assertEqual(len(app.right_split.panes()), 1)
+            app._set_subwindow_mode("code")
+            self.assertEqual(app._subwindow_mode, "code")
+            self.assertEqual(len(app.right_split.panes()), 1)
+            app._set_subwindow_mode("split")
+            self.assertEqual(len(app.right_split.panes()), 2)
+        finally:
+            app.destroy()
+
+    def test_gui_language_switch_updates_interface(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.language_var.set("English")
+            app._set_language()
+            texts = []
+            for widget in app._walk_widgets(app):
+                try:
+                    texts.append(str(widget.cget("text")))
+                except Exception:
+                    pass
+            self.assertIn("Open DSL", texts)
+            self.assertEqual(tuple(app.mode_combo["values"]), ("Design", "Run"))
+            app.language_var.set("中文")
+            app._set_language()
+            restored = []
+            for widget in app._walk_widgets(app):
+                try:
+                    restored.append(str(widget.cget("text")))
+                except Exception:
+                    pass
+            self.assertIn("打开 DSL", restored)
         finally:
             app.destroy()
 

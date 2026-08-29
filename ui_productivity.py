@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import shutil
@@ -24,9 +25,72 @@ def load_spec(path: Path) -> dict[str, Any]:
     return data
 
 
+def is_project_spec(data: dict[str, Any]) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("pages"), list)
+
+
+def normalize_project(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the project form while keeping legacy page specs readable."""
+    if is_project_spec(data):
+        return copy.deepcopy(data)
+    return {
+        "project": str(data.get("page", "project")),
+        "framework": data.get("framework"),
+        "screen": copy.deepcopy(data.get("screen", {"width": 320, "height": 240})),
+        "initial_page": str(data.get("page", "main")),
+        "components": copy.deepcopy(data.get("components", [])),
+        "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
+        "_legacy": True,
+    }
+
+
+def _validate_event(widget: dict[str, Any], event: Any, page_names: set[str]) -> None:
+    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back"}:
+        raise ValueError(f"{widget.get('id')}.events.clicked must use navigate or back")
+    if event.get("action") == "navigate":
+        target = event.get("page")
+        if not isinstance(target, str) or target not in page_names:
+            raise ValueError(f"{widget.get('id')} navigates to unknown page: {target}")
+
+
+def validate_project(data: dict[str, Any]) -> None:
+    if not isinstance(data, dict) or not is_project_spec(data):
+        raise ValueError("project spec must contain a pages array")
+    if data.get("framework") not in {"qt", "lvgl"}:
+        raise ValueError("framework must be 'qt' or 'lvgl'")
+    for key in ("width", "height"):
+        if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
+            raise ValueError(f"screen.{key} must be a positive number")
+    page_names = set()
+    for page in data["pages"]:
+        name = page.get("name") if isinstance(page, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("each page name must be a valid identifier")
+        if name in page_names:
+            raise ValueError(f"duplicate page name: {name}")
+        page_names.add(name)
+    initial = data.get("initial_page")
+    if not isinstance(initial, str) or initial not in page_names:
+        raise ValueError(f"initial_page must reference an existing page: {initial}")
+    base = {"framework": data["framework"], "screen": data["screen"], "components": data.get("components", [])}
+    for page in data["pages"]:
+        page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
+        validate_spec(page_data)
+        for widget in page_data["widgets"]:
+            events = widget.get("events", {})
+            if events:
+                if not isinstance(events, dict):
+                    raise ValueError(f"{widget['id']}.events must be an object")
+                if "clicked" in events:
+                    _validate_event(widget, events["clicked"], page_names)
+
+
 def validate_spec(data: dict[str, Any]) -> None:
     if not isinstance(data, dict):
         raise ValueError("spec must be an object")
+    if is_project_spec(data):
+        validate_project(data)
+        return
     if data.get("framework") not in {"qt", "lvgl"}:
         raise ValueError("framework must be 'qt' or 'lvgl'")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
@@ -92,10 +156,20 @@ def parse_value(raw: str) -> Any:
 def set_property(spec: dict[str, Any], expression: str) -> None:
     try:
         path, raw = expression.split("=", 1)
-        widget_id, prop = path.split(".", 1)
+        parts = path.split(".")
+        if is_project_spec(spec):
+            if len(parts) != 3:
+                raise ValueError("project --set expects PAGE.WIDGET.PROPERTY=VALUE")
+            page_name, widget_id, prop = parts
+            widgets = next((page.get("widgets", []) for page in spec["pages"] if page.get("name") == page_name), None)
+            if widgets is None:
+                raise ValueError(f"unknown page: {page_name}")
+        else:
+            widget_id, prop = path.split(".", 1)
+            widgets = spec["widgets"]
     except ValueError as exc:
         raise ValueError("--set expects WIDGET.PROPERTY=VALUE") from exc
-    for widget in spec["widgets"]:
+    for widget in widgets:
         if widget.get("id") == widget_id:
             widget[prop] = parse_value(raw)
             return
@@ -116,7 +190,7 @@ def qtype(widget: dict[str, Any]) -> str:
     return {"label": "QLabel", "button": "QPushButton", "slider": "QSlider", "image": "QLabel", "container": "QWidget", "custom_container": "QWidget", "component": "QWidget"}.get(widget.get("type"), "QWidget")
 
 
-def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
+def qt_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
     page = spec["page"]
     cls = "".join(part.title() for part in page.split("_"))
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
@@ -146,6 +220,12 @@ def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
         lines.append(f"    {wid}_->setGeometry({geom});")
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
+        clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
+        if with_router and clicked:
+            if clicked.get("action") == "navigate":
+                lines.append(f'    connect({wid}_, &QPushButton::clicked, this, [this]() {{ emit navigateRequested(QStringLiteral("{clicked["page"]}")); }});')
+            elif clicked.get("action") == "back":
+                lines.append(f"    connect({wid}_, &QPushButton::clicked, this, [this]() {{ emit backRequested(); }});")
     generated = "\n".join(lines)
     header = f'''#pragma once
 #ifndef UI_EXPORT
@@ -169,6 +249,8 @@ public:
     explicit {cls}(QWidget *parent = nullptr);
 signals:
     void actionTriggered();
+    void navigateRequested(const QString &page);
+    void backRequested();
 private:
 {members}
 }};
@@ -184,7 +266,7 @@ private:
     return header, source
 
 
-def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
+def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
     declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
@@ -194,6 +276,7 @@ def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
             image_declarations.append(f"LV_IMG_DECLARE({symbol});")
     lines = []
+    router_callbacks = []
     for w in spec["widgets"]:
         wid = wname(w)
         if w.get("component"):
@@ -210,6 +293,19 @@ def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"    lv_img_set_src({wid}, &{symbol});")
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
+        clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
+        if with_router and clicked:
+            callback = f"{wid}_event_cb"
+            action = f'ui_router_navigate(router, "{clicked["page"]}");' if clicked.get("action") == "navigate" else "ui_router_back(router);"
+            router_callbacks.append(
+                f'''static void {callback}(lv_event_t *e) {{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
+        ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);
+        {action}
+    }}
+}}'''
+            )
+            lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, LV_EVENT_CLICKED, router);")
     generated = "\n".join(lines)
     header = f'''#pragma once
 #ifndef UI_EXPORT
@@ -220,13 +316,17 @@ def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
 #endif
 #endif
 #include "lvgl.h"
+{('typedef struct ui_router_t ui_router_t;' if with_router else '')}
 
-UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent);
+UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''});
 '''
     source = f'''#include "{page}.h"
 {component_includes}
+{('#include "ui_router.h"' if with_router else '')}
 
 {chr(10).join(image_declarations)}
+
+{chr(10).join(router_callbacks)}
 
 static void {page}_event_cb(lv_event_t *e) {{
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
@@ -235,7 +335,7 @@ static void {page}_event_cb(lv_event_t *e) {{
     }}
 }}
 
-lv_obj_t *{page}_create(lv_obj_t *parent) {{
+lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
     lv_obj_t *page = lv_obj_create(parent);
 {declarations}
 {BEGIN}
@@ -346,7 +446,206 @@ def preserve_regions(old: str, new: str) -> str:
     return result
 
 
+def _project_page_spec(project: dict[str, Any], page: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "page": f"page_{page['name']}",
+        "framework": project["framework"],
+        "screen": copy.deepcopy(project["screen"]),
+        "components": copy.deepcopy(project.get("components", [])),
+        "widgets": copy.deepcopy(page.get("widgets", [])),
+    }
+
+
+def _qt_router_code(project: dict[str, Any]) -> tuple[str, str]:
+    pages = project["pages"]
+    includes = "\n".join(f'#include "page_{page["name"]}.h"' for page in pages)
+    members = "\n".join(f'    {component_class(page["name"])} *{page["name"]}_;' for page in pages)
+    registrations = []
+    connections = []
+    for page in pages:
+        name = page["name"]
+        cls = "".join(part.title() for part in f"page_{name}".split("_"))
+        registrations += [f'    {name}_ = new {cls}(stack_);', f'    stack_->addWidget({name}_);', f'    pages_.insert(QStringLiteral("{name}"), {name}_);']
+        connections += [f'    connect({name}_, &{cls}::navigateRequested, this, &UiRouter::navigate);', f'    connect({name}_, &{cls}::backRequested, this, &UiRouter::back);']
+    initial = project["initial_page"]
+    header = '''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include <QHash>
+#include <QStackedWidget>
+#include <QString>
+#include <QVector>
+#include <QWidget>
+
+class UI_EXPORT UiRouter final : public QWidget {
+    Q_OBJECT
+public:
+    explicit UiRouter(QWidget *parent = nullptr);
+public slots:
+    void navigate(const QString &page);
+    void back();
+    void replace(const QString &page);
+private:
+    QStackedWidget *stack_;
+    QHash<QString, QWidget *> pages_;
+    QVector<QString> history_;
+'''+members+'''\n};
+'''
+    source = f'''#include "ui_router.h"
+{includes}
+
+UiRouter::UiRouter(QWidget *parent) : QWidget(parent), stack_(new QStackedWidget(this)) {{
+{BEGIN}
+    stack_->setGeometry(0, 0, {int(project["screen"]["width"])}, {int(project["screen"]["height"])});
+{chr(10).join(registrations)}
+{chr(10).join(connections)}
+    stack_->setCurrentWidget(pages_.value(QStringLiteral("{initial}")));
+{END}
+}}
+
+void UiRouter::navigate(const QString &page) {{
+    if (!pages_.contains(page) || stack_->currentWidget() == pages_.value(page)) return;
+    const QString current = pages_.key(stack_->currentWidget());
+    if (!current.isEmpty()) history_.append(current);
+    stack_->setCurrentWidget(pages_.value(page));
+}}
+
+void UiRouter::back() {{
+    if (history_.isEmpty()) return;
+    const QString page = history_.takeLast();
+    if (pages_.contains(page)) stack_->setCurrentWidget(pages_.value(page));
+}}
+
+void UiRouter::replace(const QString &page) {{
+    if (pages_.contains(page)) stack_->setCurrentWidget(pages_.value(page));
+}}
+'''
+    return header, source
+
+
+def _lvgl_router_code(project: dict[str, Any]) -> tuple[str, str]:
+    pages = project["pages"]
+    includes = "\n".join(f'#include "page_{page["name"]}.h"' for page in pages)
+    declarations = "\n".join(f'    if (strcmp(page, "{page["name"]}") == 0) return page_{page["name"]}_create(router->parent, router);' for page in pages)
+    initial = project["initial_page"]
+    header = '''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include "lvgl.h"
+
+typedef struct ui_router_t ui_router_t;
+UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent);
+UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page);
+UI_EXPORT void ui_router_back(ui_router_t *router);
+UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page);
+UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router);
+'''
+    source = f'''#include "ui_router.h"
+#include <string.h>
+{includes}
+
+struct ui_router_t {{
+    lv_obj_t *parent;
+    lv_obj_t *current;
+    const char *current_name;
+    const char *history[16];
+    uint8_t history_count;
+}};
+
+{BEGIN}
+
+static lv_obj_t *ui_router_create_page(ui_router_t *router, const char *page) {{
+{declarations}
+    return NULL;
+}}
+
+UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent) {{
+    ui_router_t *router = (ui_router_t *)lv_mem_alloc(sizeof(ui_router_t));
+    if (!router) return NULL;
+    router->parent = parent;
+    router->history_count = 0;
+    router->current = ui_router_create_page(router, "{initial}");
+    router->current_name = "{initial}";
+    return router;
+}}
+
+UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page) {{
+    if (!router || !page || router->current == NULL) return;
+    lv_obj_t *next = ui_router_create_page(router, page);
+    if (!next) return;
+    if (router->history_count < 16) router->history[router->history_count++] = router->current_name;
+    lv_obj_del(router->current);
+    router->current = next;
+    router->current_name = page;
+}}
+
+UI_EXPORT void ui_router_back(ui_router_t *router) {{
+    if (!router || router->history_count == 0) return;
+    const char *page = router->history[--router->history_count];
+    lv_obj_t *previous = ui_router_create_page(router, page);
+    if (previous) {{ lv_obj_del(router->current); router->current = previous; router->current_name = page; }}
+}}
+
+UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page) {{
+    if (!router || !page) return;
+    lv_obj_t *next = ui_router_create_page(router, page);
+    if (next) {{ if (router->current) lv_obj_del(router->current); router->current = next; router->current_name = page; }}
+}}
+
+UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
+    return router ? router->current : NULL;
+}}
+{END}
+'''
+    return header, source
+
+
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
+    project = normalize_project(spec)
+    validate_project(project)
+    out.mkdir(parents=True, exist_ok=True)
+    suffixes = ("h", "cpp") if project["framework"] == "qt" else ("h", "c")
+    paths = []
+    for page in project["pages"]:
+        page_spec = _project_page_spec(project, page)
+        header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True))
+        for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):
+            path = out / f"page_{page['name']}.{suffix}"
+            if preserve and path.exists():
+                content = preserve_regions(path.read_text(encoding="utf-8"), content)
+            path.write_text(content, encoding="utf-8", newline="\n")
+            paths.append(path)
+    router_header, router_source = _qt_router_code(project) if project["framework"] == "qt" else _lvgl_router_code(project)
+    for content, suffix in ((router_header, suffixes[0]), (router_source, suffixes[1])):
+        path = out / f"ui_router.{suffix}"
+        if preserve and path.exists():
+            content = preserve_regions(path.read_text(encoding="utf-8"), content)
+        path.write_text(content, encoding="utf-8", newline="\n")
+        paths.append(path)
+    for component in project.get("components", []):
+        comp_header, comp_source = component_code(project, component)
+        for content, suffix in ((comp_header, suffixes[0]), (comp_source, suffixes[1])):
+            path = out / f"comp_{component['name']}.{suffix}"
+            if preserve and path.exists():
+                content = preserve_regions(path.read_text(encoding="utf-8"), content)
+            path.write_text(content, encoding="utf-8", newline="\n")
+            paths.append(path)
+    return paths
+
+
 def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
+    if is_project_spec(spec):
+        return generate_project(spec, out, preserve)
     out.mkdir(parents=True, exist_ok=True)
     header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec)
     suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
@@ -408,7 +707,13 @@ def sync(source: Path, output: Path) -> None:
             widgets_by_id.setdefault(wid, {"id": wid, "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
     widgets = list(widgets_by_id.values())
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"page": source.stem, "framework": "qt" if source.suffix == ".cpp" else "lvgl", "widgets": widgets}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    framework = "qt" if source.suffix == ".cpp" else "lvgl"
+    if source.stem.startswith("page_"):
+        page_name = source.stem[len("page_"):]
+        result = {"project": output.stem, "framework": framework, "screen": {"width": 320, "height": 240}, "initial_page": page_name, "pages": [{"name": page_name, "widgets": widgets}]}
+    else:
+        result = {"page": source.stem, "framework": framework, "widgets": widgets}
+    output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def compile_verify(source: Path, compiler: str | None, include_dirs: list[str] | None = None, defines: list[str] | None = None) -> int:
