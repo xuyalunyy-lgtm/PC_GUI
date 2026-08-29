@@ -1,0 +1,347 @@
+import json
+import base64
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from ui_productivity import BEGIN, END, SLOT_BEGIN, parse_compile_diagnostics, validate_spec, verify_source
+from ui_productivity_gui import add_image_widget, english_asset_name, rename_image_asset
+
+ROOT = Path(__file__).parent
+CLI = ROOT / "ui_productivity.py"
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=ROOT, check=True, capture_output=True, text=True)
+
+
+class UiProductivityTests(unittest.TestCase):
+    def test_spec_validation_rejects_duplicate_or_unknown_widgets(self):
+        base = {"page": "main", "framework": "qt", "widgets": [{"id": "a", "type": "button"}]}
+        validate_spec(base)
+        duplicate = {**base, "widgets": [{"id": "a", "type": "button"}, {"id": "a", "type": "label"}]}
+        with self.assertRaises(ValueError):
+            validate_spec(duplicate)
+        unknown = {**base, "widgets": [{"id": "a", "type": "chart"}]}
+        with self.assertRaises(ValueError):
+            validate_spec(unknown)
+        unsafe = {**base, "widgets": [{"id": "hero", "type": "image", "asset": "C:/secret.png"}]}
+        with self.assertRaises(ValueError):
+            validate_spec(unsafe)
+        missing_component = {**base, "widgets": [{"id": "x", "type": "component"}]}
+        with self.assertRaises(ValueError):
+            validate_spec(missing_component)
+        invalid_screen = {**base, "screen": {"width": 0, "height": 240}}
+        with self.assertRaises(ValueError):
+            validate_spec(invalid_screen)
+
+    def test_image_assets_use_native_relative_references(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "qt", "widgets": [{"id": "hero", "type": "image", "asset": "hero.png", "width": 20, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            source = (out / "main.cpp").read_text(encoding="utf-8")
+            self.assertIn("QPixmap(\":/images/hero.png\")", source)
+            self.assertNotIn(str(tmp_path), source)
+            lvgl_spec = json.loads(json.dumps({"page": "main", "framework": "lvgl", "widgets": [{"id": "hero", "type": "image", "asset": "hero.png", "width": 20, "height": 20}]}))
+            from ui_productivity import lvgl_code
+            _, lvgl_source = lvgl_code(lvgl_spec)
+            self.assertLess(lvgl_source.index("LV_IMG_DECLARE"), lvgl_source.index("lv_img_set_src"))
+
+    def test_static_verify_checks_markers_and_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            valid = tmp_path / "valid.cpp"
+            valid.write_text(f"{BEGIN}\n{END}\n{SLOT_BEGIN}\n{SLOT_BEGIN.replace('BEGIN', 'END')}\n", encoding="utf-8")
+            self.assertEqual(verify_source(valid), 0)
+            invalid = tmp_path / "invalid.cpp"
+            invalid.write_text(f"{BEGIN}\nQPixmap(\"C:/secret.png\")\n", encoding="utf-8")
+            self.assertEqual(verify_source(invalid), 1)
+
+    def test_compile_diagnostics_are_structured(self):
+        diagnostics = parse_compile_diagnostics("main.cpp:12:7: error: expected ';'\nfoo.c(4,2): warning C4100: unused parameter\n")
+        self.assertEqual(diagnostics[0]["line"], 12)
+        self.assertEqual(diagnostics[0]["column"], 7)
+        self.assertEqual(diagnostics[0]["level"], "error")
+        self.assertEqual(diagnostics[1]["file"], "foo.c")
+        self.assertEqual(diagnostics[1]["line"], 4)
+
+    def test_doctor_reports_static_verification(self):
+        result = run("doctor")
+        self.assertIn("static-verify: available", result.stdout)
+
+    def test_generate_isolated_component(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "lvgl", "components": [{"name": "meter", "width": 120, "height": 40}], "widgets": []}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            component = (out / "comp_meter.c").read_text(encoding="utf-8")
+            self.assertIn("comp_meter_create", component)
+            self.assertIn("LV_PCT(100)", component)
+            self.assertIn("USER CUSTOM CODE VIA AGENT", component)
+            self.assertIn("UI_EXPORT lv_obj_t *comp_meter_create", (out / "comp_meter.h").read_text(encoding="utf-8"))
+
+    def test_page_mounts_declared_component(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "lvgl", "components": [{"name": "meter", "width": 120, "height": 40}], "widgets": [{"id": "meter_view", "type": "component", "component": "meter", "x": 4, "y": 8, "width": 120, "height": 40}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            source = (out / "main.c").read_text(encoding="utf-8")
+            self.assertIn('#include "comp_meter.h"', source)
+            self.assertIn("comp_meter_create(page, 120, 40)", source)
+
+    def test_export_macro_is_guarded(self):
+        spec = {"page": "main", "framework": "qt", "components": [{"name": "meter"}], "widgets": [{"id": "meter_view", "type": "component", "component": "meter"}]}
+        header, _ = __import__("ui_productivity").qt_code(spec)
+        self.assertIn("#ifndef UI_EXPORT", header)
+        self.assertIn("#endif\n#include <QWidget>", header)
+
+    def test_lvgl_example_generates_page_and_component(self):
+        out = ROOT / "_test_lvgl_output"
+        try:
+            run("generate", ROOT / "examples" / "lvgl_dashboard.json", "-o", out)
+            source = (out / "lv_dashboard.c").read_text(encoding="utf-8")
+            self.assertIn("lv_label_create(page)", source)
+            self.assertIn("comp_meter_create(page, 160, 48)", source)
+            self.assertTrue((out / "comp_meter.c").exists())
+        finally:
+            for path in (out / "lv_dashboard.c", out / "lv_dashboard.h", out / "comp_meter.c", out / "comp_meter.h"):
+                if path.exists():
+                    path.unlink()
+            if out.exists():
+                out.rmdir()
+
+    def test_dashboard_example_covers_all_widget_types(self):
+        data = json.loads((ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8"))
+        types = {widget["type"] for widget in data["widgets"]}
+        self.assertEqual(types, {"label", "button", "slider", "image", "container", "custom_container", "component"})
+
+    def test_add_image_widget_uses_relative_asset_and_unique_id(self):
+        spec = {"screen": {"width": 320, "height": 240}, "widgets": [{"id": "image_hero", "type": "image", "asset": "old.png"}]}
+        add_image_widget(spec, r"C:\\Pictures\\hero.png")
+        image = spec["widgets"][1]
+        self.assertEqual(image["id"], "image_hero_2")
+        self.assertEqual(image["asset"], "hero.png")
+        self.assertNotIn("\\", image["asset"])
+
+    def test_chinese_image_name_is_renamed_to_ascii(self):
+        renamed = english_asset_name("产品展示图.png")
+        self.assertRegex(renamed, r"^image_[0-9a-f]{8}\.png$")
+        self.assertEqual(english_asset_name("Hero Banner.JPG"), "hero_banner.jpg")
+        spec = {"screen": {"width": 320, "height": 240}, "widgets": []}
+        add_image_widget(spec, "产品展示图.png")
+        self.assertRegex(spec["widgets"][0]["asset"], r"^image_[0-9a-f]{8}\.png$")
+
+    def test_rename_image_updates_all_widget_references(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image_dir = Path(folder)
+            old = image_dir / "hero.png"
+            old.write_bytes(b"image")
+            spec = {"widgets": [{"id": "one", "type": "image", "asset": "hero.png"}, {"id": "two", "type": "image", "asset": "hero.png"}]}
+            renamed = rename_image_asset(spec, "hero.png", "主图.png", image_dir)
+            self.assertRegex(renamed, r"^image_[0-9a-f]{8}\.png$")
+            self.assertTrue((image_dir / renamed).exists())
+            self.assertEqual({item["asset"] for item in spec["widgets"]}, {renamed})
+
+    def test_gui_keeps_last_selected_image_for_rename(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            app.selected_image_widget = "hero"
+            app.selected_widget = "save_button"
+            spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "hero", "type": "image", "asset": "hero.png"}, {"id": "save_button", "type": "button"}]}
+            app._write_spec_to_editor(spec)
+            selected = next(item for item in app.read_spec()["widgets"] if item["id"] == app.selected_image_widget)
+            self.assertEqual(selected["type"], "image")
+        finally:
+            app.destroy()
+
+    def test_canvas_click_with_image_returns_promptly(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            spec = app.read_spec()
+            gui.add_image_widget(spec, "hero.png")
+            app._write_spec_to_editor(spec)
+            app.render_preview(spec)
+            app.update()
+            app.canvas.event_generate("<Button-1>", x=100, y=100)
+            app.update()
+            self.assertIn("image_hero", app.editor.get("1.0", "end"))
+        finally:
+            app.destroy()
+
+    def test_gui_start_clears_old_runtime_log(self):
+        import ui_productivity_gui as gui
+        gui.LOG_PATH.write_text("old log entry\n", encoding="utf-8")
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            log = gui.LOG_PATH.read_text(encoding="utf-8")
+            self.assertNotIn("old log entry", log)
+            self.assertIn("应用启动", log)
+            self.assertIn("应用启动", app.log_view.get("1.0", "end"))
+        finally:
+            app.destroy()
+
+    def test_framework_dropdown_controls_spec(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            app.framework_var.set("lvgl")
+            self.assertEqual(app.read_spec()["framework"], "lvgl")
+            self.assertEqual(tuple(app.framework_combo["values"]), ("qt", "lvgl"))
+        finally:
+            app.destroy()
+
+    def test_canvas_renders_png_image_when_asset_exists(self):
+        import ui_productivity_gui as gui
+        asset = gui.IMAGE_DIR / "zz_test_preview.png"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_image", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
+            app._write_spec_to_editor(spec)
+            app.render_preview(spec)
+            app.update()
+            self.assertIn("preview_image", app._image_refs)
+        finally:
+            app.destroy()
+            if asset.exists():
+                asset.unlink()
+
+    def test_canvas_renders_jpeg_when_optional_pillow_exists(self):
+        import ui_productivity_gui as gui
+        if gui.Image is None or gui.ImageTk is None:
+            self.skipTest("Pillow is not installed")
+        asset = gui.IMAGE_DIR / "zz_test_preview.jpg"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        gui.Image.new("RGB", (4, 4), (40, 120, 200)).save(asset, format="JPEG")
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_jpeg", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
+            app._write_spec_to_editor(spec)
+            app.render_preview(spec)
+            app.update()
+            self.assertIn("preview_jpeg", app._image_refs)
+        finally:
+            app.destroy()
+            if asset.exists():
+                asset.unlink()
+
+    def test_generate_tune_preserves_slot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "lvgl", "widgets": [{"id": "save", "type": "button", "x": 1, "y": 2, "width": 10, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            source = out / "main.c"
+            source.write_text(source.read_text(encoding="utf-8").replace(SLOT_BEGIN, SLOT_BEGIN + "\n        user_business_logic();"), encoding="utf-8")
+            run("tune", spec, "--set", "save.width=99", "-o", out)
+            tuned = source.read_text(encoding="utf-8")
+            self.assertIn("user_business_logic();", tuned)
+            self.assertIn("lv_obj_set_size(save, 99, 20);", tuned)
+
+
+    def test_sync(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            source = tmp_path / "page.cpp"
+            source.write_text("button_->setGeometry(3, 4, 50, 60);\n", encoding="utf-8")
+            target = tmp_path / "sync.json"
+            run("sync", source, "-o", target)
+            data = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(data["framework"], "qt")
+            self.assertEqual(data["widgets"][0]["width"], 50)
+
+    def test_sync_recovers_type_and_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "qt", "widgets": [{"id": "save", "type": "button", "text": "Save", "x": 1, "y": 2, "width": 10, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            target = tmp_path / "synced" / "page.json"
+            run("sync", out / "main.cpp", "-o", target)
+            widget = json.loads(target.read_text(encoding="utf-8"))["widgets"][0]
+            self.assertEqual(widget["type"], "button")
+            self.assertEqual(widget["text"], "Save")
+
+    def test_sync_recovers_image_asset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "qt", "widgets": [{"id": "hero", "type": "image", "asset": "hero.png", "width": 20, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            target = tmp_path / "synced.json"
+            run("sync", out / "main.cpp", "-o", target)
+            widget = json.loads(target.read_text(encoding="utf-8"))["widgets"][0]
+            self.assertEqual(widget["type"], "image")
+            self.assertEqual(widget["asset"], "hero.png")
+
+    def test_sync_recovers_component_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            for framework, suffix in (("qt", "cpp"), ("lvgl", "c")):
+                spec = tmp_path / f"{framework}.json"
+                spec.write_text(json.dumps({"page": "main", "framework": framework, "components": [{"name": "meter"}], "widgets": [{"id": "meter_view", "type": "component", "component": "meter", "width": 40, "height": 20}]}), encoding="utf-8")
+                out = tmp_path / framework
+                run("generate", spec, "-o", out)
+                target = tmp_path / f"{framework}_sync.json"
+                run("sync", out / f"main.{suffix}", "-o", target)
+                widget = json.loads(target.read_text(encoding="utf-8"))["widgets"][0]
+                self.assertEqual(widget["type"], "component")
+                self.assertEqual(widget["component"], "meter")
+
+    def test_tune_preserves_code_outside_generated_region(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "qt", "widgets": [{"id": "save", "type": "button", "x": 1, "y": 2, "width": 10, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            source = out / "main.cpp"
+            source.write_text(source.read_text(encoding="utf-8").replace("}\n", "    custom_user_logic();\n}\n"), encoding="utf-8")
+            run("tune", spec, "--set", "save.height=44", "-o", out)
+            tuned = source.read_text(encoding="utf-8")
+            self.assertIn("custom_user_logic();", tuned)
+            self.assertIn("setGeometry(1, 2, 10, 44);", tuned)
+
+    def test_tune_preserves_multiple_custom_container_zones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp_path = Path(folder)
+            spec = tmp_path / "page.json"
+            spec.write_text(json.dumps({"page": "main", "framework": "qt", "widgets": [{"id": "first", "type": "custom_container", "width": 10, "height": 10}, {"id": "second", "type": "custom_container", "width": 20, "height": 20}]}), encoding="utf-8")
+            out = tmp_path / "out"
+            run("generate", spec, "-o", out)
+            source = out / "main.cpp"
+            text = source.read_text(encoding="utf-8")
+            text = text.replace("    /* === USER CUSTOM CODE VIA AGENT BEGIN === */", "    /* === USER CUSTOM CODE VIA AGENT BEGIN === */\n    first_logic();", 1)
+            text = text.replace("    /* === USER CUSTOM CODE VIA AGENT BEGIN === */", "    /* === USER CUSTOM CODE VIA AGENT BEGIN === */\n    second_logic();", 1)
+            source.write_text(text, encoding="utf-8")
+            run("tune", spec, "--set", "first.width=99", "-o", out)
+            tuned = source.read_text(encoding="utf-8")
+            self.assertIn("first_logic();", tuned)
+            self.assertIn("second_logic();", tuned)

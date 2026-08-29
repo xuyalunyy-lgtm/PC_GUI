@@ -1,0 +1,12 @@
+{
+  "page": "lv_dashboard",
+  "framework": "lvgl",
+  "screen": {"width": 320, "height": 240},
+  "components": [
+    {"name": "meter", "width": 160, "height": 48}
+  ],
+  "widgets": [
+    {"id": "title", "type": "label", "text": "LVGL Dashboard", "x": 12, "y": 12, "width": 220, "height": 28},
+    {"id": "meter_view", "type": "component", "component": "meter", "x": 12, "y": 52, "width": 160, "height": 48}
+  ]
+}

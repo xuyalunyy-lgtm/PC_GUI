@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Zero-dependency native Qt/LVGL UI generator and tuner."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+BEGIN = "/* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */"
+END = "/* --- GUI GENERATED CODE END --- */"
+SLOT_BEGIN = "/* === USER SLOTS BEGIN === */"
+SLOT_END = "/* === USER SLOTS END === */"
+CUSTOM_BEGIN = "/* === USER CUSTOM CODE VIA AGENT BEGIN === */"
+CUSTOM_END = "/* === USER CUSTOM CODE VIA AGENT END === */"
+
+
+def load_spec(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    validate_spec(data)
+    return data
+
+
+def validate_spec(data: dict[str, Any]) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("spec must be an object")
+    if data.get("framework") not in {"qt", "lvgl"}:
+        raise ValueError("framework must be 'qt' or 'lvgl'")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
+        raise ValueError("page must be a valid C/C++ identifier")
+    if not isinstance(data.get("widgets", []), list):
+        raise ValueError("widgets must be an array")
+    screen = data.get("screen", {"width": 320, "height": 240})
+    if not isinstance(screen, dict):
+        raise ValueError("screen must be an object")
+    for key in ("width", "height"):
+        if not isinstance(screen.get(key), (int, float)) or screen[key] <= 0:
+            raise ValueError(f"screen.{key} must be a positive number")
+    allowed = {"label", "button", "slider", "image", "container", "custom_container", "component"}
+    ids = set()
+    for widget in data["widgets"]:
+        wid = widget.get("id")
+        if not isinstance(wid, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", wid):
+            raise ValueError("each widget id must be a valid identifier")
+        if wid in ids:
+            raise ValueError(f"duplicate widget id: {wid}")
+        ids.add(wid)
+        if widget.get("type") not in allowed:
+            raise ValueError(f"unsupported widget type: {widget.get('type')}")
+        if widget.get("type") == "component" and not widget.get("component"):
+            raise ValueError(f"{wid} of type component requires a component name")
+        if "component" in widget and not isinstance(widget["component"], str):
+            raise ValueError(f"{wid}.component must be a string")
+        if widget.get("type") == "image":
+            asset = widget.get("asset")
+            if not isinstance(asset, str) or not asset or Path(asset).is_absolute() or ".." in Path(asset).parts:
+                raise ValueError(f"{wid}.asset must be a relative asset path")
+        for key in ("x", "y", "width", "height"):
+            if not isinstance(widget.get(key, 0), (int, float)):
+                raise ValueError(f"{wid}.{key} must be numeric")
+        if widget.get("width", 0) < 0 or widget.get("height", 0) < 0:
+            raise ValueError(f"{wid} dimensions cannot be negative")
+    components = data.get("components", [])
+    if not isinstance(components, list):
+        raise ValueError("components must be an array")
+    component_names = set()
+    for component in components:
+        name = component.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("each component name must be a valid identifier")
+        if name in component_names:
+            raise ValueError(f"duplicate component name: {name}")
+        component_names.add(name)
+        for key in ("width", "height"):
+            if not isinstance(component.get(key, 0), (int, float)) or component.get(key, 0) < 0:
+                raise ValueError(f"{name}.{key} must be a non-negative number")
+    for widget in data["widgets"]:
+        if "component" in widget and widget["component"] not in component_names:
+            raise ValueError(f"{widget['id']} references unknown component: {widget['component']}")
+
+
+def parse_value(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def set_property(spec: dict[str, Any], expression: str) -> None:
+    try:
+        path, raw = expression.split("=", 1)
+        widget_id, prop = path.split(".", 1)
+    except ValueError as exc:
+        raise ValueError("--set expects WIDGET.PROPERTY=VALUE") from exc
+    for widget in spec["widgets"]:
+        if widget.get("id") == widget_id:
+            widget[prop] = parse_value(raw)
+            return
+    raise ValueError(f"unknown widget: {widget_id}")
+
+
+def wname(widget: dict[str, Any]) -> str:
+    return str(widget.get("id", "widget"))
+
+
+def component_class(name: str) -> str:
+    return "".join(part.title() for part in name.split("_")) + "Component"
+
+
+def qtype(widget: dict[str, Any]) -> str:
+    if widget.get("component"):
+        return component_class(str(widget["component"]))
+    return {"label": "QLabel", "button": "QPushButton", "slider": "QSlider", "image": "QLabel", "container": "QWidget", "custom_container": "QWidget", "component": "QWidget"}.get(widget.get("type"), "QWidget")
+
+
+def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
+    page = spec["page"]
+    cls = "".join(part.title() for part in page.split("_"))
+    component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
+    members = "\n".join(f"    {qtype(w)} *{wname(w)}_;" for w in spec["widgets"])
+    lines = []
+    for w in spec["widgets"]:
+        wid = wname(w)
+        if w.get("component"):
+            args = ", ".join(str(int(w.get(k, 0))) for k in ("width", "height"))
+            lines.append(f"    {wid}_ = new {qtype(w)}(this, {args});")
+        else:
+            lines.append(f"    {wid}_ = new {qtype(w)}(this);")
+        lines.append(f"    {wid}_->setObjectName(\"{wid}\");")
+        if "text" in w:
+            lines.append(f"    {wid}_->setProperty(\"text\", QStringLiteral({json.dumps(str(w['text']))}));")
+        if w.get("type") == "image":
+            lines.append(f"    {wid}_->setPixmap(QPixmap(\":/images/{w['asset']}\"));")
+        geom = ", ".join(str(int(w.get(k, 0))) for k in ("x", "y", "width", "height"))
+        lines.append(f"    {wid}_->setGeometry({geom});")
+        if w.get("type") == "custom_container":
+            lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
+    generated = "\n".join(lines)
+    header = f'''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include <QWidget>
+#include <QLabel>
+#include <QPushButton>
+#include <QSlider>
+#include <QPixmap>
+{component_includes}
+
+class UI_EXPORT {cls} final : public QWidget {{
+    Q_OBJECT
+public:
+    explicit {cls}(QWidget *parent = nullptr);
+signals:
+    void actionTriggered();
+private:
+{members}
+}};
+'''
+    source = f'''#include "{page}.h"
+
+{cls}::{cls}(QWidget *parent) : QWidget(parent) {{
+{BEGIN}
+{generated}
+{END}
+}}
+'''
+    return header, source
+
+
+def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
+    page = spec["page"]
+    component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
+    state = "\n".join(f"    lv_obj_t *{wname(w)};" for w in spec["widgets"])
+    image_declarations = []
+    for w in spec["widgets"]:
+        if w.get("type") == "image":
+            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
+            image_declarations.append(f"LV_IMG_DECLARE({symbol});")
+    lines = []
+    for w in spec["widgets"]:
+        wid = wname(w)
+        if w.get("component"):
+            creator = f"comp_{w['component']}_create"
+            lines.append(f"    {wid} = {creator}(page, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
+        else:
+            creator = {"label": "lv_label_create", "button": "lv_btn_create", "slider": "lv_slider_create", "image": "lv_img_create", "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
+            lines.append(f"    {wid} = {creator}(page);")
+        lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
+        if w.get("type") == "label" and "text" in w:
+            lines.append(f"    lv_label_set_text({wid}, {json.dumps(str(w['text']))});")
+        if w.get("type") == "image":
+            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
+            lines.append(f"    lv_img_set_src({wid}, &{symbol});")
+        if w.get("type") == "custom_container":
+            lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
+    generated = "\n".join(lines)
+    header = f'''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include "lvgl.h"
+
+UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent);
+'''
+    source = f'''#include "{page}.h"
+{component_includes}
+
+{chr(10).join(image_declarations)}
+
+typedef struct {{
+{state}
+}} {page}_state_t;
+
+static void {page}_event_cb(lv_event_t *e) {{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
+        {SLOT_BEGIN}
+        {SLOT_END}
+    }}
+}}
+
+lv_obj_t *{page}_create(lv_obj_t *parent) {{
+    lv_obj_t *page = lv_obj_create(parent);
+{BEGIN}
+{generated}
+{END}
+    return page;
+}}
+'''
+    return header, source
+
+
+def component_code(spec: dict[str, Any], component: dict[str, Any]) -> tuple[str, str]:
+    """Generate an isolated component whose child layout is relative to w/h."""
+    name = component["name"]
+    width, height = int(component.get("width", 0)), int(component.get("height", 0))
+    if spec["framework"] == "qt":
+        cls = "".join(part.title() for part in name.split("_")) + "Component"
+        header = f'''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include <QWidget>
+
+class UI_EXPORT {cls} final : public QWidget {{
+    Q_OBJECT
+public:
+    explicit {cls}(QWidget *parent = nullptr, int w = {width}, int h = {height});
+}};
+'''
+        source = f'''#include "comp_{name}.h"
+
+{cls}::{cls}(QWidget *parent, int w, int h) : QWidget(parent) {{
+    setFixedSize(w, h);
+{BEGIN}
+    // Child geometry must be calculated from w/h, never fixed to the page.
+    auto *content = new QWidget(this);
+    content->setGeometry(0, 0, w, h);
+    {CUSTOM_BEGIN}
+    {CUSTOM_END}
+{END}
+}}
+'''
+        return header, source
+    header = f'''#pragma once
+#ifndef UI_EXPORT
+#if defined(_WIN32)
+#define UI_EXPORT __declspec(dllexport)
+#else
+#define UI_EXPORT
+#endif
+#endif
+#include "lvgl.h"
+
+UI_EXPORT lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h);
+'''
+    source = f'''#include "comp_{name}.h"
+
+lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h) {{
+    lv_obj_t *root = lv_obj_create(parent);
+    lv_obj_set_size(root, w, h);
+{BEGIN}
+    // Child geometry is relative to the host dimensions.
+    lv_obj_t *content = lv_obj_create(root);
+    lv_obj_set_size(content, LV_PCT(100), LV_PCT(100));
+    {CUSTOM_BEGIN}
+    {CUSTOM_END}
+{END}
+    return root;
+}}
+'''
+    return header, source
+
+
+def preserve_slots(old: str, new: str) -> str:
+    match = re.search(re.escape(SLOT_BEGIN) + r"(.*?)" + re.escape(SLOT_END), old, re.S)
+    if not match:
+        return new
+    return re.sub(re.escape(SLOT_BEGIN) + r".*?" + re.escape(SLOT_END), SLOT_BEGIN + match.group(1) + SLOT_END, new, count=1, flags=re.S)
+
+
+def preserve_regions(old: str, new: str) -> str:
+    """Replace only generated regions, keeping hand-written code byte-for-byte."""
+    generated = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), new, re.S)
+    if not generated:
+        return new
+    old_generated = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), old, re.S)
+    if not old_generated:
+        return preserve_slots(old, new)
+    result = old[:old_generated.start()] + generated.group(0) + old[old_generated.end():]
+    # The generated region may contain a custom-container or slot fence. Restore
+    # all user-owned fenced blocks from the previous source after replacement.
+    for begin, end in ((SLOT_BEGIN, SLOT_END), (CUSTOM_BEGIN, CUSTOM_END)):
+        old_blocks = [match.group(1) for match in re.finditer(re.escape(begin) + r"(.*?)" + re.escape(end), old, re.S)]
+        if old_blocks:
+            index = 0
+            def restore(match: re.Match[str]) -> str:
+                nonlocal index
+                if index >= len(old_blocks):
+                    return match.group(0)
+                content = old_blocks[index]
+                index += 1
+                return begin + content + end
+            result = re.sub(re.escape(begin) + r".*?" + re.escape(end), restore, result, flags=re.S)
+    return result
+
+
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
+    out.mkdir(parents=True, exist_ok=True)
+    header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec)
+    suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
+    paths = []
+    for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):
+        path = out / f"{spec['page']}.{suffix}"
+        if preserve and path.exists():
+            content = preserve_regions(path.read_text(encoding="utf-8"), content)
+        path.write_text(content, encoding="utf-8", newline="\n")
+        paths.append(path)
+    component_suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
+    for component in spec.get("components", []):
+        comp_header, comp_source = component_code(spec, component)
+        for content, suffix in ((comp_header, component_suffixes[0]), (comp_source, component_suffixes[1])):
+            path = out / f"comp_{component['name']}.{suffix}"
+            if preserve and path.exists():
+                content = preserve_regions(path.read_text(encoding="utf-8"), content)
+            path.write_text(content, encoding="utf-8", newline="\n")
+            paths.append(path)
+    return paths
+
+
+def sync(source: Path, output: Path) -> None:
+    text = source.read_text(encoding="utf-8")
+    widgets_by_id: dict[str, dict[str, Any]] = {}
+    if source.suffix == ".cpp":
+        type_map = {"QLabel": "label", "QPushButton": "button", "QSlider": "slider", "QWidget": "container"}
+        for match in re.finditer(r"(\w+)_\s*=\s*new\s+(Q\w+)\(this\)", text):
+            widgets_by_id[match.group(1)] = {"id": match.group(1), "type": type_map.get(match.group(2), "container")}
+        for match in re.finditer(r"(\w+)_\s*=\s*new\s+(\w+Component)\(this,\s*\d+,\s*\d+\)", text):
+            class_name = match.group(2)
+            names = re.findall(r'#include\s+"comp_([A-Za-z_][A-Za-z0-9_]*)\.h"', text)
+            fallback = re.sub(r"Component$", "", class_name)
+            fallback = re.sub(r"(?<!^)(?=[A-Z])", "_", fallback).lower()
+            component = next((name for name in names if component_class(name) == class_name), fallback)
+            widgets_by_id[match.group(1)] = {"id": match.group(1), "type": "component", "component": component}
+        for match in re.finditer(r"(\w+)_?->setPixmap\(QPixmap\(\":/images/(.*?)\"\)\)", text):
+            wid = match.group(1).rstrip("_")
+            widget = widgets_by_id.setdefault(wid, {"id": wid, "type": "image"})
+            widget.update(type="image", asset=match.group(2))
+        for match in re.finditer(r"(\w+)_->setProperty\(\"text\",\s*QStringLiteral\(\"(.*?)\"\)\)", text):
+            if match.group(1) in widgets_by_id:
+                widgets_by_id[match.group(1)]["text"] = match.group(2)
+        for match in re.finditer(r"(\w+)_?->setGeometry\((-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+)\)", text):
+            wid, x, y, width, height = match.groups()
+            widgets_by_id.setdefault(wid.rstrip("_"), {"id": wid.rstrip("_"), "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
+    else:
+        type_map = {"lv_label_create": "label", "lv_btn_create": "button", "lv_slider_create": "slider", "lv_img_create": "image", "lv_obj_create": "container"}
+        creators = {match.group(1): type_map.get(match.group(2), "container") for match in re.finditer(r"(\w+)\s*=\s*(lv_\w+_create)\(page\)", text)}
+        for wid, typ in creators.items():
+            widgets_by_id[wid] = {"id": wid, "type": typ}
+        for match in re.finditer(r"(\w+)\s*=\s*comp_(\w+)_create\(page,\s*\d+,\s*\d+\)", text):
+            widgets_by_id[match.group(1)] = {"id": match.group(1), "type": "component", "component": match.group(2)}
+        for match in re.finditer(r"lv_label_set_text\((\w+),\s*\"(.*?)\"\)", text):
+            if match.group(1) in widgets_by_id:
+                widgets_by_id[match.group(1)]["text"] = match.group(2)
+        for match in re.finditer(r"lv_obj_set_pos\((\w+),\s*(-?\d+),\s*(-?\d+)\)\s*;\s*lv_obj_set_size\(\1,\s*(\d+),\s*(\d+)\)", text):
+            wid, x, y, width, height = match.groups()
+            widgets_by_id.setdefault(wid, {"id": wid, "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
+    widgets = list(widgets_by_id.values())
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps({"page": source.stem, "framework": "qt" if source.suffix == ".cpp" else "lvgl", "widgets": widgets}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def compile_verify(source: Path, compiler: str | None, include_dirs: list[str] | None = None, defines: list[str] | None = None) -> int:
+    """Run an explicitly selected compiler in syntax-only mode and report stderr."""
+    import shutil
+    import subprocess
+
+    command = compiler or ("c++" if source.suffix in {".cc", ".cpp", ".cxx"} else "cc")
+    executable = shutil.which(command) or (command if Path(command).exists() else None)
+    if not executable:
+        print(f"compiler not found: {command}")
+        return 127
+    include_dirs = include_dirs or []
+    defines = defines or []
+    is_msvc = Path(executable).stem.lower() in {"cl", "cl.exe"}
+    if is_msvc:
+        args = [executable, "/nologo", "/c", "/Zs"] + [f"/I{item}" for item in include_dirs] + [f"/D{item}" for item in defines] + [str(source)]
+    else:
+        args = [executable, "-fsyntax-only"] + [f"-I{item}" for item in include_dirs] + [f"-D{item}" for item in defines] + [str(source)]
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.stderr:
+        print(result.stderr, end="")
+        for diagnostic in parse_compile_diagnostics(result.stderr):
+            location = diagnostic["file"] + ":" + str(diagnostic["line"])
+            if diagnostic["column"] is not None:
+                location += ":" + str(diagnostic["column"])
+            print(f"diagnostic: {location}: {diagnostic['level']}: {diagnostic['message']}")
+    print(f"compile-verify: {'PASS' if result.returncode == 0 else 'FAIL'}")
+    return result.returncode
+
+
+def parse_compile_diagnostics(log: str) -> list[dict[str, Any]]:
+    """Extract common GCC/Clang and MSVC diagnostics for precise follow-up patches."""
+    result = []
+    pattern = re.compile(r"^(?P<file>.+?)(?:\((?P<msvc_line>\d+),(?P<msvc_col>\d+)\)|:(?P<line>\d+)(?::(?P<col>\d+))?):\s*(?:(?P<level>fatal error|error|warning)[: ]\s*)?(?P<message>.*)$", re.M | re.I)
+    for match in pattern.finditer(log):
+        line = match.group("line") or match.group("msvc_line")
+        if not line:
+            continue
+        result.append({"file": match.group("file"), "line": int(line), "column": int(match.group("col") or match.group("msvc_col")) if (match.group("col") or match.group("msvc_col")) else None, "level": (match.group("level") or "error").lower(), "message": match.group("message").strip()})
+    return result
+
+
+def verify_source(source: Path) -> int:
+    """Static guardrail for generated markers and forbidden absolute assets."""
+    text = source.read_text(encoding="utf-8")
+    errors = []
+    if text.count(BEGIN) != text.count(END):
+        errors.append("GUI GENERATED markers are unbalanced")
+    for begin, end, label in ((SLOT_BEGIN, SLOT_END, "USER SLOTS"), (CUSTOM_BEGIN, CUSTOM_END, "USER CUSTOM CODE")):
+        if text.count(begin) != text.count(end):
+            errors.append(f"{label} markers are unbalanced")
+    if re.search(r"(?:[A-Za-z]:[\\/]|/home/|/Users/|/tmp/)", text):
+        errors.append("absolute filesystem path found in generated source")
+    if errors:
+        for error in errors:
+            print(f"verify: FAIL: {error}")
+        return 1
+    print("verify: PASS")
+    return 0
+
+
+def doctor() -> int:
+    """Report local runtime/toolchain capabilities without changing the machine."""
+    print(f"python: {sys.version.split()[0]}")
+    try:
+        import tkinter  # noqa: F401
+        print("tkinter: available")
+    except ImportError:
+        print("tkinter: missing")
+    found = []
+    for name in ("cl", "clang-cl", "clang", "gcc", "g++", "c++", "cc"):
+        path = shutil.which(name)
+        if path:
+            found.append(f"{name}={path}")
+    print("compilers: " + (", ".join(found) if found else "none"))
+    print("static-verify: available")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Native Qt/LVGL UI productivity tool")
+    sub = parser.add_subparsers(dest="command", required=True)
+    gen = sub.add_parser("generate"); gen.add_argument("spec", type=Path); gen.add_argument("-o", "--output", type=Path, required=True)
+    tune = sub.add_parser("tune"); tune.add_argument("spec", type=Path); tune.add_argument("--set", dest="changes", action="append", required=True); tune.add_argument("-o", "--output", type=Path, required=True)
+    syn = sub.add_parser("sync"); syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
+    comp = sub.add_parser("compile-verify"); comp.add_argument("source", type=Path); comp.add_argument("--compiler"); comp.add_argument("-I", "--include-dir", action="append", default=[]); comp.add_argument("-D", "--define", action="append", default=[])
+    ver = sub.add_parser("verify"); ver.add_argument("source", type=Path)
+    sub.add_parser("doctor")
+    args = parser.parse_args()
+    try:
+        if args.command == "sync":
+            sync(args.source, args.output)
+            print(args.output)
+            return 0
+        if args.command == "compile-verify":
+            return compile_verify(args.source, args.compiler, args.include_dir, args.define)
+        if args.command == "verify":
+            return verify_source(args.source)
+        if args.command == "doctor":
+            return doctor()
+        spec = load_spec(args.spec)
+        if args.command == "tune":
+            for change in args.changes:
+                set_property(spec, change)
+            args.spec.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for path in generate(spec, args.output, args.command == "tune"):
+            print(path)
+        return 0
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        parser.error(str(exc))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

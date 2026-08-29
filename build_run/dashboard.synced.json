@@ -1,0 +1,22 @@
+{
+  "page": "dashboard",
+  "framework": "qt",
+  "widgets": [
+    {
+      "id": "title",
+      "type": "container",
+      "x": 24,
+      "y": 20,
+      "width": 240,
+      "height": 36
+    },
+    {
+      "id": "save_button",
+      "type": "container",
+      "x": 24,
+      "y": 80,
+      "width": 180,
+      "height": 40
+    }
+  ]
+}

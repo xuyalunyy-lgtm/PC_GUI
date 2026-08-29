@@ -1,0 +1,17 @@
+{
+  "page": "dashboard",
+  "framework": "qt",
+  "screen": {"width": 320, "height": 240},
+  "components": [
+    {"name": "meter", "width": 130, "height": 40}
+  ],
+  "widgets": [
+    {"id": "title", "type": "label", "text": "Dashboard", "x": 16, "y": 12, "width": 240, "height": 28},
+    {"id": "save_button", "type": "button", "text": "Save", "x": 16, "y": 52, "width": 120, "height": 36},
+    {"id": "volume", "type": "slider", "x": 16, "y": 98, "width": 180, "height": 24},
+    {"id": "hero_image", "type": "image", "asset": "hero.png", "x": 216, "y": 52, "width": 88, "height": 70},
+    {"id": "content_panel", "type": "container", "x": 16, "y": 132, "width": 288, "height": 38},
+    {"id": "custom_zone", "type": "custom_container", "x": 16, "y": 184, "width": 130, "height": 40},
+    {"id": "meter_view", "type": "component", "component": "meter", "x": 166, "y": 184, "width": 130, "height": 40}
+  ]
+}
