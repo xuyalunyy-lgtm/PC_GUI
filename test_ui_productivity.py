@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
 from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, rename_image_asset
+from lvgl_simulator import PORTABLE_TOOLCHAIN, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, runtime_profile_at
 
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
@@ -57,6 +58,58 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("图片未在 images/ 中找到", messages)
             self.assertIn("超出屏幕边界", messages)
 
+    def test_lvgl_simulator_preflight_and_project_generation(self):
+        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 100, "height": 80}, "widgets": []}
+        findings = simulator_preflight(spec, {"backend": "windows"})
+        self.assertTrue(any(item.level == "错误" for item in findings))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lvgl_root = root / "lvgl"
+            lvgl_root.mkdir()
+            (lvgl_root / "lvgl.h").write_text("/* test */\n", encoding="utf-8")
+            profile = {"backend": "windows", "lvgl_root": str(lvgl_root), "cmake": sys.executable, "compiler": "", "assets_dir": ""}
+            project = create_project(spec, root / "out", profile)
+            self.assertTrue((project.root / "CMakeLists.txt").exists())
+            simulator_main = (project.root / "simulator_main.c").read_text(encoding="utf-8")
+            self.assertIn("lv_windows_create_display", simulator_main)
+            self.assertIn("UI Productivity LVGL Simulator (100x80)", simulator_main)
+            self.assertIn("lv_lock();", simulator_main)
+            self.assertIn("lv_windows_acquire_pointer_indev", simulator_main)
+            self.assertIn("lv_display_set_default(display);", simulator_main)
+            self.assertIn("lv_display_get_screen_active(display)", simulator_main)
+            self.assertIn("ui_router_create", simulator_main)
+            reused, method = download_lvgl9(lvgl_root)
+            self.assertEqual(reused, lvgl_root.resolve())
+            self.assertEqual(method, "reuse")
+
+    def test_portable_toolchain_reuses_complete_cached_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for item in PORTABLE_TOOLCHAIN.values():
+                executable = root / item["directory"] / item["executable"]
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_text("test", encoding="utf-8")
+            profile, status = download_portable_toolchain(root)
+            self.assertTrue(profile["cmake"].endswith("cmake.exe"))
+            self.assertTrue(profile["ninja"].endswith("ninja.exe"))
+            self.assertTrue(profile["compiler"].endswith("clang.exe"))
+            self.assertTrue(all("已有缓存" in item for item in status))
+
+    def test_runtime_profile_requires_a_complete_embedded_runtime(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.assertEqual(runtime_profile_at(root), {})
+            lvgl = root / "lvgl-9.5.0"
+            lvgl.mkdir()
+            (lvgl / "lvgl.h").write_text("/* test */", encoding="utf-8")
+            for item in PORTABLE_TOOLCHAIN.values():
+                executable = root / "toolchain" / item["directory"] / item["executable"]
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_text("test", encoding="utf-8")
+            runtime = runtime_profile_at(root)
+            self.assertEqual(Path(runtime["lvgl_root"]), lvgl.resolve())
+            self.assertTrue(Path(runtime["cmake"]).is_file())
+
     def test_router_destroy_and_target_versions(self):
         project = {
             "project": "demo", "framework": "lvgl", "lvgl_version": "9",
@@ -72,6 +125,8 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("lv_free", router)
             self.assertIn("lv_obj_delete", router)
             self.assertIn("lv_button_create", page)
+            self.assertIn("lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));", page)
+            self.assertIn("lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);", page)
             self.assertIn("LV_IMAGE_DECLARE(ui_img_hero)", page)
             self.assertIn("lv_image_create(page)", page)
             self.assertIn("lv_image_set_src(hero, &ui_img_hero)", page)

@@ -1,3 +1,7 @@
 # User-imported image assets are local workspace files and should not be committed.
 /images/*
-
+/.ui_simulator/
+/.ui_simulator/**
+/.ui_dependencies/
+/runtime/
+/ui_productivity_settings.json

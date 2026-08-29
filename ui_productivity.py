@@ -368,6 +368,11 @@ static void {page}_event_cb(lv_event_t *e) {{
 
 lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
     lv_obj_t *page = lv_obj_create(parent);
+    lv_obj_remove_style_all(page);
+    lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_pos(page, 0, 0);
+    lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
 {declarations}
 {BEGIN}
 {generated}
@@ -431,10 +436,15 @@ UI_EXPORT lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h);
 lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h) {{
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, w, h);
+    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
 {BEGIN}
     // Child geometry is relative to the host dimensions.
     lv_obj_t *content = lv_obj_create(root);
+    lv_obj_remove_style_all(content);
     lv_obj_set_size(content, LV_PCT(100), LV_PCT(100));
+    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_OFF);
     {CUSTOM_BEGIN}
     {CUSTOM_END}
 {END}

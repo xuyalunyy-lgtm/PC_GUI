@@ -11,14 +11,17 @@ import os
 import re
 import unicodedata
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ui_productivity import compile_verify, generate, is_project_spec, normalize_project, qt_code, lvgl_code, set_property, validate_spec, verify_source
+from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at
 
 try:
     from PIL import Image, ImageSequence, ImageTk
@@ -200,9 +203,14 @@ class UiProductivityApp(tk.Tk):
         self._settings = self._load_settings()
         self.grid_enabled = tk.BooleanVar(value=bool(self._settings.get("grid_enabled", True)))
         self.grid_size_var = tk.StringVar(value=str(self._settings.get("grid_size", 8)))
+        self._simulator_project: SimulatorProject | None = None
+        self._simulator_process: subprocess.Popen[str] | None = None
+        self._simulator_building = False
+        self._runtime_init_job: str | None = None
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
+        self._runtime_init_job = self.after(250, self.initialize_embedded_runtime)
 
     def destroy(self) -> None:
         # Let ttk finish its pending theme notifications before the Tcl
@@ -212,11 +220,19 @@ class UiProductivityApp(tk.Tk):
             self.update_idletasks()
         except tk.TclError:
             pass
+        if self._simulator_process and self._simulator_process.poll() is None:
+            self._simulator_process.terminate()
         if self._preview_job is not None:
             try:
                 self.after_cancel(self._preview_job)
             except tk.TclError:
                 pass
+        if self._runtime_init_job is not None:
+            try:
+                self.after_cancel(self._runtime_init_job)
+            except tk.TclError:
+                pass
+            self._runtime_init_job = None
         for job in self._gif_jobs.values():
             try:
                 self.after_cancel(job)
@@ -343,6 +359,7 @@ class UiProductivityApp(tk.Tk):
         widget_tab = ttk.Frame(left_notebook, padding=6)
         dsl_tab = ttk.Frame(left_notebook, padding=6)
         delivery_tab = ttk.Frame(left_notebook, padding=6)
+        simulator_tab = ttk.Frame(left_notebook, padding=6)
         navigation_tab = ttk.Frame(left_notebook, padding=6)
         resources_tab = ttk.Frame(left_notebook, padding=6)
         components_tab = ttk.Frame(left_notebook, padding=6)
@@ -351,6 +368,7 @@ class UiProductivityApp(tk.Tk):
         left_notebook.add(widget_tab, text="控件")
         left_notebook.add(dsl_tab, text="DSL JSON")
         left_notebook.add(delivery_tab, text="交付")
+        left_notebook.add(simulator_tab, text="模拟器")
         left_notebook.add(navigation_tab, text="导航")
         left_notebook.add(resources_tab, text="资源")
         left_notebook.add(components_tab, text="组件库")
@@ -359,6 +377,7 @@ class UiProductivityApp(tk.Tk):
         self.dsl_tab = dsl_tab
         self.widget_tab = widget_tab
         self.delivery_tab = delivery_tab
+        self.simulator_tab = simulator_tab
         self.navigation_tab = navigation_tab
         self.resources_tab = resources_tab
         self.components_tab = components_tab
@@ -371,6 +390,19 @@ class UiProductivityApp(tk.Tk):
         ttk.Button(delivery_actions, text="一键编译", command=self.compile_generated).pack(side="left")
         self.generation_view = tk.Text(delivery_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
         self.generation_view.pack(fill="both", expand=True, pady=(6, 0))
+
+        simulator_actions = ttk.Frame(simulator_tab)
+        simulator_actions.pack(fill="x")
+        ttk.Button(simulator_actions, text="配置模拟器", command=self.configure_simulator).pack(side="left")
+        ttk.Button(simulator_actions, text="检查内置环境", command=self.show_embedded_runtime_status).pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="修复内置环境", command=self.initialize_embedded_runtime).pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="预检", command=self.simulator_preflight).pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="构建", command=self.build_simulator).pack(side="left")
+        ttk.Button(simulator_actions, text="运行", command=self.run_simulator).pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator).pack(side="left")
+        ttk.Button(simulator_actions, text="打开工程", command=self.open_simulator_project).pack(side="left", padx=3)
+        self.simulator_view = tk.Text(simulator_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
+        self.simulator_view.pack(fill="both", expand=True, pady=(6, 0))
 
         ttk.Button(navigation_tab, text="刷新导航图", command=self.refresh_navigation_graph).pack(fill="x")
         self.navigation_canvas = tk.Canvas(navigation_tab, background="#f3f5f7", height=260, highlightthickness=1, highlightbackground="#aab4bf")
@@ -1741,6 +1773,194 @@ class UiProductivityApp(tk.Tk):
             dialog.destroy()
             self.status.configure(text=f"已保存 {framework.upper()} SDK 编译配置")
         ttk.Button(dialog, text="保存", command=save).grid(row=3, column=1, sticky="e", padx=8, pady=8)
+
+    def _simulator_profile(self) -> dict:
+        profiles = self._settings.setdefault("simulator_profiles", {})
+        profile = profiles.setdefault("lvgl9_windows", {"version": "9", "backend": "windows", "lvgl_root": "", "assets_dir": "", "cmake": "cmake", "compiler": "", "ninja": ""})
+        profile.setdefault("ninja", "")
+        return profile
+
+    def _runtime_cache_directory(self) -> Path:
+        if getattr(sys, "frozen", False):
+            return Path(os.environ.get("LOCALAPPDATA", str(application_directory()))) / "UIProductivityTool" / "runtime"
+        return application_directory() / ".ui_dependencies"
+
+    def _apply_runtime_profile(self, values: dict[str, str], source: str) -> None:
+        profile = self._simulator_profile()
+        profile.update(values)
+        self._save_settings()
+        self.log(f"已使用{source}: {values['lvgl_root']}")
+
+    def show_embedded_runtime_status(self) -> None:
+        bundled = find_embedded_runtime()
+        cached = runtime_profile_at(self._runtime_cache_directory())
+        active = bundled or cached
+        location = "发行包 runtime/" if bundled else ("本地自动缓存" if cached else "未准备")
+        content = "内置模拟器环境状态\n\n"
+        content += f"来源: {location}\n"
+        if active:
+            content += "LVGL、CMake、Ninja、clang 均已就绪。\n\n" + "\n".join(f"{key}: {value}" for key, value in active.items())
+        elif self._simulator_building:
+            content += "正在由应用自动准备运行环境，请稍候。"
+        else:
+            content += "环境缺失。应用会在启动时自动准备；也可点击“修复内置环境”立即重试。"
+        self._set_readonly_text(self.simulator_view, content)
+        self.left_notebook.select(self.simulator_tab)
+
+    def initialize_embedded_runtime(self) -> None:
+        self._runtime_init_job = None
+        if self._simulator_building:
+            return
+        bundled = find_embedded_runtime()
+        cached = runtime_profile_at(self._runtime_cache_directory())
+        if bundled or cached:
+            self._apply_runtime_profile(bundled or cached, "发行包内置环境" if bundled else "本地自动缓存")
+            return
+        target = self._runtime_cache_directory()
+        self._simulator_building = True
+        self.log(f"开始自动准备内置模拟器环境: {target}")
+        self.status.configure(text="正在自动准备内置 LVGL 模拟器环境")
+        def worker():
+            try:
+                profile, result = prepare_embedded_runtime(target)
+                self.after(0, lambda: self._embedded_runtime_complete(profile, result, None))
+            except Exception as exc:
+                self.after(0, lambda error=exc: self._embedded_runtime_complete({}, [], error))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _embedded_runtime_complete(self, values: dict[str, str], result: list[str], error: Exception | None) -> None:
+        self._simulator_building = False
+        if error:
+            self.status.configure(text="内置模拟器环境准备失败")
+            self.log(f"内置模拟器环境准备失败: {error}", logging.ERROR)
+            return
+        self._apply_runtime_profile(values, "本地自动准备环境")
+        self.status.configure(text="内置 LVGL、CMake、Ninja 和 clang 已准备")
+        self.log("内置模拟器环境准备完成: " + "; ".join(result))
+
+    def configure_simulator(self) -> None:
+        profile = self._simulator_profile()
+        dialog = tk.Toplevel(self)
+        dialog.title("LVGL 9 Windows 模拟器配置")
+        dialog.transient(self)
+        dialog.grab_set()
+        values = {key: tk.StringVar(value=str(profile.get(key, ""))) for key in ("lvgl_root", "assets_dir", "cmake", "ninja", "compiler")}
+        labels = {
+            "lvgl_root": "LVGL 9 根目录（包含 lvgl.h）",
+            "assets_dir": "已转换图片 C 文件目录（无图片可留空）",
+            "cmake": "CMake 命令或路径",
+            "ninja": "Ninja 命令或路径（可留空）",
+            "compiler": "C/C++ 编译器（可留空，让 CMake 自动选择）",
+        }
+        for row, key in enumerate(values):
+            ttk.Label(dialog, text=labels[key]).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            ttk.Entry(dialog, textvariable=values[key], width=58).grid(row=row, column=1, padx=8, pady=5)
+        def save():
+            profile.update({key: value.get().strip() for key, value in values.items()})
+            self._save_settings()
+            dialog.destroy()
+            self.status.configure(text="已保存 LVGL 9 Windows 模拟器配置")
+        ttk.Button(dialog, text="保存", command=save).grid(row=len(values), column=1, sticky="e", padx=8, pady=8)
+
+    def _simulator_output_dir(self) -> Path | None:
+        if self.last_generated_dir and self.last_generated_dir.exists():
+            return self.last_generated_dir
+        folder = filedialog.askdirectory(title="选择模拟器输出目录")
+        return Path(folder) if folder else None
+
+    def simulator_preflight(self) -> bool:
+        try:
+            findings = simulator_preflight(self.read_spec(), self._simulator_profile())
+            content = "\n".join(f"[{item.level}] {item.message}" for item in findings)
+            self._set_readonly_text(self.simulator_view, content)
+            self.left_notebook.select(self.simulator_tab)
+            return not any(item.level == "错误" for item in findings)
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._set_readonly_text(self.simulator_view, f"[错误] {exc}")
+            return False
+
+    def build_simulator(self) -> None:
+        if self._simulator_building:
+            return
+        try:
+            spec = self.read_spec()
+            profile = copy.deepcopy(self._simulator_profile())
+            if not self.simulator_preflight():
+                self.status.configure(text="模拟器预检失败")
+                return
+            output_dir = self._simulator_output_dir()
+            if output_dir is None:
+                return
+            self._simulator_project = create_project(spec, output_dir, profile)
+            self._simulator_building = True
+            width, height = spec["screen"]["width"], spec["screen"]["height"]
+            self._set_readonly_text(self.simulator_view, f"正在构建 {width} × {height} 模拟器: {self._simulator_project.root}\n")
+            self.log(f"模拟器屏幕尺寸已同步: {width} × {height}")
+            def worker():
+                code, output = configure_and_build(self._simulator_project, profile)
+                self.after(0, lambda: self._simulator_build_complete(code, output))
+            threading.Thread(target=worker, daemon=True).start()
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"创建模拟器工程失败: {exc}")
+            self.log(f"创建模拟器工程失败: {exc}", logging.ERROR)
+
+    def _simulator_build_complete(self, code: int, output: str) -> None:
+        self._simulator_building = False
+        state = "构建成功" if code == 0 else f"构建失败（退出码 {code}）"
+        self._set_readonly_text(self.simulator_view, state + "\n\n" + output[-16000:])
+        self.status.configure(text=state)
+        self.log(state, logging.INFO if code == 0 else logging.ERROR)
+
+    def run_simulator(self) -> None:
+        if self._simulator_process and self._simulator_process.poll() is None:
+            self.status.configure(text="模拟器已在运行")
+            return
+        if not self._simulator_project:
+            self.status.configure(text="请先构建模拟器")
+            return
+        executable = find_executable(self._simulator_project)
+        if executable is None:
+            self.status.configure(text="未找到模拟器可执行文件；请先成功构建")
+            return
+        try:
+            log_path = self._simulator_project.root / "runtime.log"
+            log_file = log_path.open("w", encoding="utf-8")
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            self._simulator_process = subprocess.Popen([str(executable)], cwd=self._simulator_project.root, stdout=log_file, stderr=subprocess.STDOUT, text=True, creationflags=flags)
+            self.status.configure(text="LVGL 模拟器运行中")
+            self._set_readonly_text(self.simulator_view, f"运行中: {executable}\n日志: {log_path}")
+            self.after(500, self._poll_simulator)
+        except OSError as exc:
+            self.status.configure(text=f"启动模拟器失败: {exc}")
+
+    def _poll_simulator(self) -> None:
+        process = self._simulator_process
+        if not process:
+            return
+        code = process.poll()
+        if code is None:
+            self.after(500, self._poll_simulator)
+            return
+        self.status.configure(text=f"LVGL 模拟器已退出（{code}）")
+        self.log(f"LVGL 模拟器退出: {code}", logging.WARNING if code else logging.INFO)
+
+    def stop_simulator(self) -> None:
+        process = self._simulator_process
+        if not process or process.poll() is not None:
+            self.status.configure(text="没有正在运行的模拟器")
+            return
+        process.terminate()
+        self.status.configure(text="已请求停止 LVGL 模拟器")
+
+    def open_simulator_project(self) -> None:
+        if not self._simulator_project:
+            self.status.configure(text="尚未创建模拟器工程")
+            return
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(str(self._simulator_project.root))
+        except OSError as exc:
+            self.status.configure(text=f"打开模拟器工程失败: {exc}")
 
     def compile_generated(self) -> None:
         if not self.last_generated_paths:

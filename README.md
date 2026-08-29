@@ -60,3 +60,13 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
 
 发布前请在目标 SDK 中执行真实编译：`compile-verify` 只进行单个源文件的语法检查，Qt 项目还必须启用 CMake 的 `CMAKE_AUTOMOC`（或等效 MOC 流程）并完成链接；LVGL 项目必须使用所选的 LVGL 8/9 头文件、`lv_conf.h` 与已转换的图片资源进行完整构建。
+
+## LVGL 真实模拟器（第一版）
+
+“模拟器”页签现支持 `LVGL 9 + Windows Driver`：点击“下载 LVGL 9”可从官方 GitHub 拉取固定稳定版本 `v9.5.0`（优先 Git，失败时下载 ZIP），完成后自动填入 LVGL 根目录。
+
+发布版本采用“应用内置运行环境”：发行目录的 `runtime/` 内包含 LVGL、CMake 4.4.3、Ninja 1.13.2 与 LLVM-MinGW clang（x64 UCRT）。GUI 会优先直接使用它，用户无需安装或下载任何编译工具，也不需要修改系统 `PATH`。发布前由构建人员执行 `python prepare_runtime.py`，然后将生成的 `runtime/` 与应用程序一同交付（该目录体积较大，因此不提交 Git）。工具链来自 [CMake 官方发布](https://github.com/Kitware/CMake/releases)、[Ninja 官方发布](https://github.com/ninja-build/ninja/releases) 和 [LLVM-MinGW 官方发布](https://github.com/mstorsjo/llvm-mingw/releases)。
+
+开发版若没有随附 `runtime/`，应用会在后台自动准备本地缓存，仍不需要用户分别下载。模拟器页仅保留“检查内置环境”和“修复内置环境”；若项目有图片，还需填写由 LVGL 图片转换器输出的 `ui_img_*.c` 文件目录。
+
+完成后按“预检 → 构建 → 运行”即可启动真实 LVGL 窗口。模拟器工程会写入所选输出目录下的 `.ui_simulator/`；SDK、工具链缓存和模拟器工程均忽略 Git。“停止”会终止模拟器进程。SDL2、LVGL 8 和自动图片转换将在后续版本加入。
