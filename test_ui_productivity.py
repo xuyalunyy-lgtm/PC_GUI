@@ -52,6 +52,11 @@ class UiProductivityTests(unittest.TestCase):
             _, lvgl_source = lvgl_code(lvgl_spec)
             self.assertLess(lvgl_source.index("LV_IMG_DECLARE"), lvgl_source.index("lv_img_set_src"))
 
+            qt_spec = {"page": "main", "framework": "qt", "widgets": [{"id": "anim", "type": "image", "asset": "anim.gif"}]}
+            qt_header, qt_source = __import__("ui_productivity").qt_code(qt_spec)
+            self.assertIn("QMovie *anim_movie_", qt_header)
+            self.assertIn("anim_movie_->start()", qt_source)
+
     def test_static_verify_checks_markers_and_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             tmp_path = Path(folder)
@@ -244,6 +249,29 @@ class UiProductivityTests(unittest.TestCase):
             app.render_preview(spec)
             app.update()
             self.assertIn("preview_jpeg", app._image_refs)
+        finally:
+            app.destroy()
+            if asset.exists():
+                asset.unlink()
+
+    def test_canvas_animates_gif_when_optional_pillow_exists(self):
+        import ui_productivity_gui as gui
+        if gui.Image is None or gui.ImageTk is None:
+            self.skipTest("Pillow is not installed")
+        asset = gui.IMAGE_DIR / "zz_test_preview.gif"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        frames = [gui.Image.new("RGB", (4, 4), color) for color in ((255, 0, 0), (0, 0, 255))]
+        frames[0].save(asset, save_all=True, append_images=frames[1:], duration=30, loop=0, format="GIF")
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_gif", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
+            app._write_spec_to_editor(spec)
+            app.render_preview(spec)
+            app.update()
+            self.assertEqual(len(app._gif_items["preview_gif"][1]), 2)
+            app.update_idletasks()
         finally:
             app.destroy()
             if asset.exists():

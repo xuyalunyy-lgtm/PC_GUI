@@ -120,7 +120,12 @@ def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
     page = spec["page"]
     cls = "".join(part.title() for part in page.split("_"))
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
-    members = "\n".join(f"    {qtype(w)} *{wname(w)}_;" for w in spec["widgets"])
+    member_lines = []
+    for widget in spec["widgets"]:
+        member_lines.append(f"    {qtype(widget)} *{wname(widget)}_;")
+        if widget.get("type") == "image" and Path(str(widget.get("asset", ""))).suffix.lower() == ".gif":
+            member_lines.append(f"    QMovie *{wname(widget)}_movie_; ")
+    members = "\n".join(member_lines)
     lines = []
     for w in spec["widgets"]:
         wid = wname(w)
@@ -133,7 +138,10 @@ def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
         if "text" in w:
             lines.append(f"    {wid}_->setProperty(\"text\", QStringLiteral({json.dumps(str(w['text']))}));")
         if w.get("type") == "image":
-            lines.append(f"    {wid}_->setPixmap(QPixmap(\":/images/{w['asset']}\"));")
+            if Path(str(w["asset"])).suffix.lower() == ".gif":
+                lines += [f"    {wid}_movie_ = new QMovie(QStringLiteral(\":/images/{w['asset']}\"), QByteArray(), {wid}_);", f"    {wid}_->setMovie({wid}_movie_);", f"    {wid}_movie_->start();"]
+            else:
+                lines.append(f"    {wid}_->setPixmap(QPixmap(\":/images/{w['asset']}\"));")
         geom = ", ".join(str(int(w.get(k, 0))) for k in ("x", "y", "width", "height"))
         lines.append(f"    {wid}_->setGeometry({geom});")
         if w.get("type") == "custom_container":
@@ -152,6 +160,7 @@ def qt_code(spec: dict[str, Any]) -> tuple[str, str]:
 #include <QPushButton>
 #include <QSlider>
 #include <QPixmap>
+#include <QMovie>
 {component_includes}
 
 class UI_EXPORT {cls} final : public QWidget {{

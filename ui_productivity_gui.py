@@ -17,9 +17,10 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from ui_productivity import generate, qt_code, lvgl_code, set_property, validate_spec
 
 try:
-    from PIL import Image, ImageTk
+    from PIL import Image, ImageSequence, ImageTk
 except ImportError:  # Optional preview enhancement; generated code stays dependency-free.
     Image = None
+    ImageSequence = None
     ImageTk = None
 
 
@@ -107,9 +108,24 @@ class UiProductivityApp(tk.Tk):
         self._canvas_transform = (1.0, 0.0, 0.0)
         self._redrawing = False
         self._image_refs = {}
+        self._gif_cache = {}
+        self._gif_items = {}
+        self._gif_jobs = {}
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
+
+    def destroy(self) -> None:
+        for job in self._gif_jobs.values():
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._gif_jobs = {}
+        self._gif_items = {}
+        self._image_refs = {}
+        self._gif_cache = {}
+        super().destroy()
 
     def _build(self) -> None:
         toolbar = ttk.Frame(self, padding=8)
@@ -218,7 +234,7 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             self._write_spec_to_editor(spec)
-            self.render_preview(spec)
+            self._redraw_canvas(spec)
             self.log(f"切换目标框架: {spec['framework']}")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"框架切换失败: {exc}")
@@ -237,6 +253,13 @@ class UiProductivityApp(tk.Tk):
             screen_w, screen_h = width * scale, height * scale
             ox, oy = (self.canvas.winfo_width() - screen_w) / 2, (self.canvas.winfo_height() - screen_h) / 2
             self._canvas_transform = (scale, ox, oy)
+            for job in self._gif_jobs.values():
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+            self._gif_jobs = {}
+            self._gif_items = {}
             self.canvas.delete("all")
             self._image_refs = {}
             self.canvas.create_rectangle(ox, oy, ox + screen_w, oy + screen_h, fill="#f3f5f7", outline="#8b96a3", width=2)
@@ -253,14 +276,42 @@ class UiProductivityApp(tk.Tk):
                 elif widget.get("type") == "image":
                     image_path = IMAGE_DIR / english_asset_name(str(widget.get("asset", "")))
                     try:
+                        photo = None
                         if Image is not None and ImageTk is not None:
-                            image = Image.open(image_path).convert("RGBA")
-                            image.thumbnail((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
-                            photo = ImageTk.PhotoImage(image)
+                            source_image = Image.open(image_path)
+                            image = source_image
+                            target_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+                            if str(image_path).lower().endswith(".gif") and ImageSequence is not None and getattr(image, "n_frames", 1) > 1:
+                                cache_key = (str(image_path), image_path.stat().st_mtime_ns, target_size)
+                                cached = self._gif_cache.get(cache_key)
+                                if cached is None:
+                                    frames, durations = [], []
+                                    for frame in ImageSequence.Iterator(image):
+                                        rendered = frame.convert("RGBA")
+                                        rendered.thumbnail(target_size, Image.Resampling.LANCZOS)
+                                        frames.append(ImageTk.PhotoImage(rendered))
+                                        durations.append(max(20, int(frame.info.get("duration", 100))))
+                                    self._gif_cache[cache_key] = (frames, durations)
+                                else:
+                                    frames, durations = cached
+                                self._image_refs[widget.get("id")] = frames
+                                item = self.canvas.create_image(left, top, anchor="nw", image=frames[0], tags=(tag,))
+                                self._gif_items[widget.get("id")] = [item, frames, durations, 0]
+                                self._gif_jobs[widget.get("id")] = self.after(durations[0], lambda wid=widget.get("id"): self._animate_gif(wid))
+                            else:
+                                image = image.convert("RGBA")
+                                image.thumbnail(target_size, Image.Resampling.LANCZOS)
+                                photo = ImageTk.PhotoImage(image)
+                            source_image.close()
+                            if image is not source_image:
+                                image.close()
                         else:
                             photo = tk.PhotoImage(file=str(image_path))
-                        self._image_refs[widget.get("id")] = photo
-                        self.canvas.create_image(left, top, anchor="nw", image=photo, tags=(tag,))
+                        if photo is None:
+                            pass
+                        else:
+                            self._image_refs[widget.get("id")] = photo
+                            self.canvas.create_image(left, top, anchor="nw", image=photo, tags=(tag,))
                     except (OSError, tk.TclError, ValueError):
                         self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
                         self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text="图片无法读取", fill=text_color, tags=(tag,))
@@ -275,6 +326,20 @@ class UiProductivityApp(tk.Tk):
             self.canvas.delete("all")
         finally:
             self._redrawing = False
+
+    def _animate_gif(self, widget_id: str) -> None:
+        state = self._gif_items.get(widget_id)
+        if not state:
+            return
+        item, frames, durations, index = state
+        index = (index + 1) % len(frames)
+        state[3] = index
+        try:
+            self.canvas.itemconfigure(item, image=frames[index])
+            self._gif_jobs[widget_id] = self.after(durations[index], lambda: self._animate_gif(widget_id))
+        except tk.TclError:
+            self._gif_items.pop(widget_id, None)
+            self._gif_jobs.pop(widget_id, None)
 
     def _canvas_widget_at_pointer(self) -> str | None:
         current = self.canvas.find_withtag("current")
@@ -336,6 +401,7 @@ class UiProductivityApp(tk.Tk):
         if self._drag_state:
             self.status.configure(text=f"已更新 {self._drag_state['id']} 的布局；点击“保存 DSL”写入磁盘")
             self.log(f"完成布局调整: {self._drag_state['id']} ({self._drag_state['mode']})")
+            self.render_preview()
         self._drag_state = None
 
     def _canvas_double_click(self, _event: tk.Event) -> str:
