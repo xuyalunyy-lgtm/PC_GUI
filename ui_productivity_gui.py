@@ -111,6 +111,9 @@ class UiProductivityApp(tk.Tk):
         self._gif_cache = {}
         self._gif_items = {}
         self._gif_jobs = {}
+        self._history = []
+        self._redo_history = []
+        self._history_suspended = False
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
@@ -128,6 +131,10 @@ class UiProductivityApp(tk.Tk):
         super().destroy()
 
     def _build(self) -> None:
+        self.bind_all("<Control-z>", self._undo_edit)
+        self.bind_all("<Control-y>", self._redo_edit)
+        self.bind_all("<Control-d>", self._duplicate_selected)
+        self.bind_all("<Delete>", self._delete_selected)
         toolbar = ttk.Frame(self, padding=8)
         toolbar.pack(fill="x")
         ttk.Button(toolbar, text="打开 DSL", command=self.open_spec).pack(side="left")
@@ -174,6 +181,22 @@ class UiProductivityApp(tk.Tk):
             "拖动右侧控件可调整 x/y；拖右下角可调整 width/height。"
         )
         ttk.Label(hint, text=hint_text, justify="left", anchor="w").pack(fill="x")
+        tree_frame = ttk.Labelframe(left, text="控件列表", padding=(4, 3))
+        tree_frame.pack(fill="x", pady=(0, 6))
+        self.widget_list = tk.Listbox(tree_frame, height=6, exportselection=False)
+        self.widget_list.pack(fill="x")
+        self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
+        property_frame = ttk.Labelframe(left, text="选中控件属性", padding=(4, 3))
+        property_frame.pack(fill="x", pady=(0, 6))
+        self.property_vars = {key: tk.StringVar() for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component")}
+        for row, key in enumerate(("id", "type", "x", "y", "width", "height", "text", "asset", "component")):
+            ttk.Label(property_frame, text=key, width=9).grid(row=row, column=0, sticky="w")
+            entry = ttk.Entry(property_frame, textvariable=self.property_vars[key], width=22)
+            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0))
+            if key in {"id", "type"}:
+                entry.configure(state="readonly")
+        property_frame.columnconfigure(1, weight=1)
+        ttk.Button(property_frame, text="应用属性", command=self._apply_properties).grid(row=9, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.editor = tk.Text(left, undo=True, wrap="none", font=("Consolas", 10))
         self.editor.pack(fill="both", expand=True)
         right_split = ttk.PanedWindow(right, orient="vertical")
@@ -208,6 +231,8 @@ class UiProductivityApp(tk.Tk):
             self.log_view.configure(state="disabled")
 
     def _load_text(self, content: str) -> None:
+        self._history.clear()
+        self._redo_history.clear()
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", content)
         try:
@@ -222,6 +247,123 @@ class UiProductivityApp(tk.Tk):
             pass
         self.log("已加载 DSL 内容")
         self.render_preview()
+
+    def _refresh_widget_list(self, spec: dict | None = None) -> None:
+        if not hasattr(self, "widget_list"):
+            return
+        try:
+            spec = spec or self.read_spec()
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return
+        self.widget_list.delete(0, "end")
+        ids = []
+        for widget in spec.get("widgets", []):
+            widget_id = str(widget.get("id", ""))
+            ids.append(widget_id)
+            self.widget_list.insert("end", f"{widget_id}  [{widget.get('type', '')}]")
+        if self.selected_widget in ids:
+            index = ids.index(self.selected_widget)
+            self.widget_list.selection_set(index)
+            self.widget_list.see(index)
+            self._update_property_panel(spec.get("widgets", [])[index])
+
+    def _update_property_panel(self, widget: dict | None = None) -> None:
+        if not hasattr(self, "property_vars"):
+            return
+        for key, variable in self.property_vars.items():
+            variable.set("" if widget is None else str(widget.get(key, "")))
+
+    def _widget_list_selected(self, _event: tk.Event) -> None:
+        selection = self.widget_list.curselection()
+        if not selection:
+            return
+        try:
+            spec = self.read_spec()
+            widget = spec["widgets"][selection[0]]
+            self.selected_widget = widget.get("id")
+            if widget.get("type") == "image":
+                self.selected_image_widget = self.selected_widget
+            self._update_property_panel(widget)
+            self._select_widget_in_editor(self.selected_widget)
+            self._redraw_canvas(spec)
+        except (ValueError, TypeError, json.JSONDecodeError, IndexError):
+            pass
+
+    def _snapshot(self) -> tuple[str, str, str, str]:
+        return (self.editor.get("1.0", "end"), self.framework_var.get(), self.screen_width.get(), self.screen_height.get())
+
+    def _restore_snapshot(self, snapshot: tuple[str, str, str, str]) -> None:
+        self._history_suspended = True
+        try:
+            content, framework, width, height = snapshot
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", content)
+            self.framework_var.set(framework)
+            self.screen_width.delete(0, "end")
+            self.screen_width.insert(0, width)
+            self.screen_height.delete(0, "end")
+            self.screen_height.insert(0, height)
+            self.render_preview()
+        finally:
+            self._history_suspended = False
+
+    def _push_history(self) -> None:
+        if not self._history_suspended:
+            self._history.append(self._snapshot())
+            self._history = self._history[-50:]
+            self._redo_history.clear()
+
+    def _undo_edit(self, event: tk.Event | None = None) -> str | None:
+        if event is not None and event.widget is self.editor:
+            try:
+                self.editor.edit_undo()
+            except tk.TclError:
+                pass
+            return "break"
+        if not self._history:
+            return None
+        self._redo_history.append(self._snapshot())
+        self._restore_snapshot(self._history.pop())
+        self.status.configure(text="已撤销上一步操作")
+        return "break"
+
+    def _redo_edit(self, event: tk.Event | None = None) -> str | None:
+        if event is not None and event.widget is self.editor:
+            try:
+                self.editor.edit_redo()
+            except tk.TclError:
+                pass
+            return "break"
+        if not self._redo_history:
+            return None
+        self._history.append(self._snapshot())
+        self._restore_snapshot(self._redo_history.pop())
+        self.status.configure(text="已重做操作")
+        return "break"
+
+    def _apply_properties(self) -> None:
+        if not self.selected_widget:
+            self.status.configure(text="请先选择一个控件")
+            return
+        try:
+            spec = self.read_spec()
+            widget = next(item for item in spec["widgets"] if item.get("id") == self.selected_widget)
+            self._push_history()
+            for key in ("x", "y", "width", "height"):
+                widget[key] = int(self.property_vars[key].get())
+            for key in ("text", "asset", "component"):
+                value = self.property_vars[key].get()
+                if value:
+                    widget[key] = value
+                elif key in widget:
+                    widget.pop(key)
+            validate_spec(spec)
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"属性应用失败: {exc}")
+            self.log(f"属性应用失败: {exc}", logging.ERROR)
 
     def read_spec(self) -> dict:
         data = json.loads(self.editor.get("1.0", "end"))
@@ -246,6 +388,7 @@ class UiProductivityApp(tk.Tk):
         self._redrawing = True
         try:
             spec = spec or self.read_spec()
+            self._refresh_widget_list(spec)
             width, height = float(spec["screen"]["width"]), float(spec["screen"]["height"])
             available_w = max(self.canvas.winfo_width() - 24, 1)
             available_h = max(self.canvas.winfo_height() - 24, 1)
@@ -354,7 +497,9 @@ class UiProductivityApp(tk.Tk):
         widget_id = self._canvas_widget_at_pointer()
         if widget_id is None:
             self.selected_widget = None
+            self.selected_image_widget = None
             self._drag_state = None
+            self._update_property_panel()
             self._redraw_canvas()
             return
         try:
@@ -367,6 +512,9 @@ class UiProductivityApp(tk.Tk):
             self.selected_widget = widget_id
             if widget.get("type") == "image":
                 self.selected_image_widget = widget_id
+            else:
+                self.selected_image_widget = None
+            self._update_property_panel(widget)
             self._drag_state = {"id": widget_id, "mode": mode, "start_x": event.x, "start_y": event.y, "original": dict(widget), "spec": spec}
             self.status.configure(text=f"已选中 {widget_id}，拖动可移动，右下角可调整尺寸")
             self.log(f"选中控件: {widget_id} ({mode})")
@@ -382,6 +530,9 @@ class UiProductivityApp(tk.Tk):
         dx = (event.x - state["start_x"]) / max(scale, 0.001)
         dy = (event.y - state["start_y"]) / max(scale, 0.001)
         try:
+            if not state.get("history_saved"):
+                self._push_history()
+                state["history_saved"] = True
             spec = copy.deepcopy(state["spec"])
             widget = next(item for item in spec["widgets"] if item.get("id") == state["id"])
             original = state["original"]
@@ -408,11 +559,73 @@ class UiProductivityApp(tk.Tk):
         widget_id = self._canvas_widget_at_pointer()
         if widget_id:
             self.selected_widget = widget_id
+            try:
+                selected_spec = self.read_spec()
+                selected_widget = next(item for item in selected_spec["widgets"] if item.get("id") == widget_id)
+                self.selected_image_widget = widget_id if selected_widget.get("type") == "image" else None
+            except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+                pass
             self._select_widget_in_editor(widget_id)
+            try:
+                spec = self.read_spec()
+                self._update_property_panel(next(item for item in spec["widgets"] if item.get("id") == widget_id))
+            except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+                pass
             self.status.configure(text=f"已定位 DSL 中的 {widget_id}")
             self.log(f"双击定位 DSL: {widget_id}")
             self._redraw_canvas()
         return "break"
+
+    def _delete_selected(self, event: tk.Event | None = None) -> str | None:
+        if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "Listbox", "Combobox"}:
+            return None
+        if not self.selected_widget:
+            return None
+        try:
+            spec = self.read_spec()
+            self._push_history()
+            spec["widgets"] = [item for item in spec["widgets"] if item.get("id") != self.selected_widget]
+            deleted = self.selected_widget
+            self.selected_widget = None
+            self.selected_image_widget = None
+            self._update_property_panel()
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.status.configure(text=f"已删除控件 {deleted}")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def _duplicate_selected(self, event: tk.Event | None = None) -> str | None:
+        if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "Listbox", "Combobox"}:
+            return None
+        if not self.selected_widget:
+            return None
+        try:
+            spec = self.read_spec()
+            source = next(item for item in spec["widgets"] if item.get("id") == self.selected_widget)
+            self._push_history()
+            duplicate = copy.deepcopy(source)
+            base_id = str(source.get("id", "widget")) + "_copy"
+            new_id = base_id
+            index = 2
+            existing = {str(item.get("id")) for item in spec["widgets"]}
+            while new_id in existing:
+                new_id = f"{base_id}_{index}"
+                index += 1
+            duplicate["id"] = new_id
+            duplicate["x"] = max(0, min(int(spec["screen"]["width"]) - int(duplicate.get("width", 0)), int(duplicate.get("x", 0)) + 8))
+            duplicate["y"] = max(0, min(int(spec["screen"]["height"]) - int(duplicate.get("height", 0)), int(duplicate.get("y", 0)) + 8))
+            spec["widgets"].append(duplicate)
+            self.selected_widget = new_id
+            if duplicate.get("type") == "image":
+                self.selected_image_widget = new_id
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.status.configure(text=f"已复制控件为 {new_id}")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+            return None
 
     def _select_widget_in_editor(self, widget_id: str) -> None:
         """Select the complete JSON object containing the widget id."""

@@ -114,8 +114,10 @@ class UiProductivityTests(unittest.TestCase):
         try:
             run("generate", ROOT / "examples" / "lvgl_dashboard.json", "-o", out)
             source = (out / "lv_dashboard.c").read_text(encoding="utf-8")
+            self.assertIn("lv_obj_t *title = NULL;", source)
             self.assertIn("lv_label_create(page)", source)
             self.assertIn("comp_meter_create(page, 160, 48)", source)
+            self.assertNotIn("typedef struct", source)
             self.assertTrue((out / "comp_meter.c").exists())
         finally:
             for path in (out / "lv_dashboard.c", out / "lv_dashboard.h", out / "comp_meter.c", out / "comp_meter.h"):

@@ -187,7 +187,7 @@ private:
 def lvgl_code(spec: dict[str, Any]) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
-    state = "\n".join(f"    lv_obj_t *{wname(w)};" for w in spec["widgets"])
+    declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
     image_declarations = []
     for w in spec["widgets"]:
         if w.get("type") == "image":
@@ -228,10 +228,6 @@ UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent);
 
 {chr(10).join(image_declarations)}
 
-typedef struct {{
-{state}
-}} {page}_state_t;
-
 static void {page}_event_cb(lv_event_t *e) {{
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
         {SLOT_BEGIN}
@@ -241,6 +237,7 @@ static void {page}_event_cb(lv_event_t *e) {{
 
 lv_obj_t *{page}_create(lv_obj_t *parent) {{
     lv_obj_t *page = lv_obj_create(parent);
+{declarations}
 {BEGIN}
 {generated}
 {END}

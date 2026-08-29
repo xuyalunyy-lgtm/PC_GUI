@@ -13,12 +13,14 @@ python ui_productivity_gui.py
 选中渲染区中的图片后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
 每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](C:/Users/Administrator/Desktop/Agent_GUI/ui_productivity_gui.log)，界面底部也会显示本次运行日志。
 导入时会自动将中文或特殊字符文件名改为 ASCII 安全名（如 `产品展示图.png` → `image_eea54064.png`），扩展名保留，并在状态栏显示原文件名。
-GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 播放，LVGL 仍需目标工程自行提供 GIF 解码器配置。
+GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 播放，LVGL 生成代码中的 `LV_IMG_DECLARE` 需要目标工程先用 LVGL 图片转换工具生成并链接对应的 `ui_img_*` 资源，GIF 动画还需目标工程提供 GIF 解码器配置。
 顶部“屏幕”宽高会实时影响 Canvas 渲染比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
 顶部 `Framework` 下拉框可选择 `qt` 或 `lvgl`，切换后会立即刷新代码预览；保存和生成时使用当前下拉选择。
 “加载示例”包含全部支持的控件类型，适合直接观察每类控件的生成和渲染效果。
 在 Canvas 中点击控件可选中；拖动控件可移动，拖动选中框右下角可调整宽高，修改结果会同步回左侧 DSL。
 双击 Canvas 中的控件，会自动定位并高亮左侧 JSON 中对应的 widget 对象。
+左侧“控件列表”可快速选择控件；选中后可在“选中控件属性”面板修改位置、尺寸、文字、图片和组件引用。
+支持 `Ctrl+Z` / `Ctrl+Y` 撤销和重做布局操作，`Ctrl+D` 复制选中控件，`Delete` 删除选中控件。
 校验会拒绝重复 ID、未知组件类型、非法标识符和负尺寸；“应用微调”会先更新编辑器中的 DSL，再由“保存 DSL”写入磁盘。
 
 ```powershell

@@ -1,0 +1,3 @@
+# User-imported image assets are local workspace files and should not be committed.
+/images/*
+
