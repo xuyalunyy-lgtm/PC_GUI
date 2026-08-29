@@ -344,6 +344,24 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_run_mode_navigates_and_ignores_double_click_selection(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            project = {"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "events": {"clicked": {"action": "navigate", "page": "settings"}}}]}, {"name": "settings", "widgets": [{"id": "back", "type": "button", "events": {"clicked": {"action": "back"}}}]}]}
+            app._load_text(json.dumps(project))
+            app.run_mode = True
+            app._run_canvas_action("go")
+            self.assertEqual(app.current_page, "settings")
+            app._last_runtime_click = 0
+            app._run_canvas_action("back")
+            self.assertEqual(app.current_page, "home")
+            self.assertEqual(app._canvas_double_click(None), "break")
+            self.assertIsNone(app.selected_widget)
+        finally:
+            app.destroy()
+
     def test_framework_dropdown_controls_spec(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()

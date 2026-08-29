@@ -10,6 +10,7 @@ import re
 import unicodedata
 import shutil
 import sys
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -143,6 +144,7 @@ class UiProductivityApp(tk.Tk):
         self.current_page = None
         self.run_mode = False
         self._runtime_history = []
+        self._last_runtime_click = 0.0
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
@@ -885,6 +887,11 @@ class UiProductivityApp(tk.Tk):
     def _run_canvas_action(self, widget_id: str | None) -> None:
         if not widget_id:
             return
+        now = time.monotonic()
+        if now - self._last_runtime_click < 0.35:
+            self.log("运行点击被防抖忽略", logging.DEBUG)
+            return
+        self._last_runtime_click = now
         try:
             project = normalize_project(self.read_spec())
             widget = next(item for item in self._active_widgets(project) if item.get("id") == widget_id)
@@ -898,10 +905,16 @@ class UiProductivityApp(tk.Tk):
                     self.render_preview()
                     self.log(f"运行导航: {self.current_page}")
             elif event.get("action") == "back":
-                if getattr(self, "_runtime_history", []):
-                    self.current_page = self._runtime_history.pop()
+                target = self._runtime_history.pop() if self._runtime_history else project.get("initial_page")
+                if target and target != self.current_page:
+                    self.current_page = target
                     self._refresh_page_list(project)
                     self.render_preview()
+                    self.log(f"运行返回: {self.current_page}")
+                else:
+                    self.log("运行返回忽略: 没有可返回的页面", logging.WARNING)
+            else:
+                self.log(f"运行点击无动作: {widget_id}", logging.DEBUG)
         except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
             self.log(f"运行事件无效: {widget_id}", logging.WARNING)
 
@@ -939,6 +952,8 @@ class UiProductivityApp(tk.Tk):
         self._drag_state = None
 
     def _canvas_double_click(self, _event: tk.Event) -> str:
+        if self.run_mode:
+            return "break"
         widget_id = self._canvas_widget_at_pointer()
         if widget_id:
             self.selected_widget = widget_id
