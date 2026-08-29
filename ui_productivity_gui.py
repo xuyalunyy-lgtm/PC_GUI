@@ -20,8 +20,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from ui_productivity import compile_verify, generate, is_project_spec, normalize_project, qt_code, lvgl_code, set_property, validate_spec, verify_source
+from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, set_property, validate_spec, verify_source
 from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at
+from lvgl_assets import convert_image_to_lvgl, image_symbol
 
 try:
     from PIL import Image, ImageSequence, ImageTk
@@ -33,6 +34,7 @@ except ImportError:  # Optional preview enhancement; generated code stays depend
 
 EXAMPLE = Path(__file__).parent / "examples" / "dashboard.json"
 IMAGE_DIR = Path(__file__).parent / "images"
+LVGL_ASSET_DIR = Path(__file__).parent / "lvgl_assets"
 LOG_PATH = Path(__file__).parent / "ui_productivity_gui.log"
 SETTINGS_PATH = Path(__file__).parent / "ui_productivity_settings.json"
 COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
@@ -51,10 +53,12 @@ LANGUAGE_PAIRS = {
     "应用属性": "Apply Properties", "子窗口:": "Panels:", "UI 预览最大化": "Maximize UI Preview",
     "代码预览最大化": "Maximize Code Preview", "恢复双窗口": "Restore Split View", "屏幕渲染": "UI Preview",
     "原生代码": "Native Code", "运行日志": "Runtime Log", "就绪": "Ready", "(初始)": "(initial)",
-    "生成结果": "Generation Results", "SDK 配置": "SDK Settings", "一键编译": "Compile", "生成 Diff": "Generation Diff",
+    "生成结果": "Generation Results", "生成 Diff": "Generation Diff",
     "网格": "Grid", "交付": "Delivery", "导航": "Navigation", "资源": "Resources", "组件库": "Component Library", "问题": "Issues",
     "刷新结果": "Refresh Results", "打开目录": "Open Folder", "刷新导航图": "Refresh Navigation", "刷新资源": "Refresh Resources", "刷新问题": "Refresh Issues",
     "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
+    "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
+    "工作区": "Workspace", "高级微调": "Advanced Tune",
     "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
     "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
     "文本标签": "Text label", "按钮": "Button", "滑块": "Slider", "图片（需 asset）": "Image (needs asset)",
@@ -274,6 +278,34 @@ class UiProductivityApp(tk.Tk):
             except tk.TclError:
                 pass
 
+    def _add_toolbar_menu(self, parent: tk.Widget, label: str, entries: list[tuple[str, object]]) -> ttk.Menubutton:
+        """Create a compact toolbar menu; menus keep secondary actions out of the main row."""
+        button = self._register_design(ttk.Menubutton(parent, text=label))
+        menu = tk.Menu(button, tearoff=False)
+        for text, command in entries:
+            menu.add_command(label=text, command=command)
+        button.configure(menu=menu)
+        if not hasattr(self, "_toolbar_menus"):
+            self._toolbar_menus = []
+        self._toolbar_menus.append((menu, [text for text, _ in entries]))
+        button.pack(side="left", padx=(0, 3))
+        return button
+
+    def _select_workspace_panel(self, panel: tk.Widget) -> None:
+        """Reveal a nested workspace panel from any command callback."""
+        group, notebook = self._workspace_panels[str(panel)]
+        self.left_notebook.select(group)
+        notebook.select(panel)
+
+    def _toggle_tune_bar(self) -> None:
+        self._tune_bar_visible = not self._tune_bar_visible
+        if self._tune_bar_visible:
+            self.tunebar.pack(fill="x", pady=(0, 3), after=self.settingsbar)
+            self.status.configure(text="已展开高级微调")
+        else:
+            self.tunebar.pack_forget()
+            self.status.configure(text="已收起高级微调")
+
     def _build(self) -> None:
         self.bind_all("<Control-z>", self._undo_edit)
         self.bind_all("<Control-y>", self._redo_edit)
@@ -283,17 +315,13 @@ class UiProductivityApp(tk.Tk):
         toolbar.pack(fill="x")
         mainbar = ttk.Frame(toolbar)
         mainbar.pack(fill="x", pady=(0, 3))
-        self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left")
-        self._register_design(ttk.Button(mainbar, text="加载示例", command=lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))).pack(side="left", padx=4)
-        self._register_design(ttk.Button(mainbar, text="添加图片", command=self.add_image)).pack(side="left")
-        self._register_design(ttk.Button(mainbar, text="重命名图片", command=self.rename_image)).pack(side="left", padx=4)
-        self._register_design(ttk.Button(mainbar, text="保存 DSL", command=self.save_spec)).pack(side="left")
-        self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=4)
+        self._add_toolbar_menu(mainbar, "文件", [("保存 DSL", self.save_spec)])
+        self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 6))
+        self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))), ("高级微调", self._toggle_tune_bar)])
+        self._add_toolbar_menu(mainbar, "资源", [("添加图片", self.add_image), ("重命名图片", self.rename_image)])
+        self._add_toolbar_menu(mainbar, "交付", [("生成结果", self.show_generation_results), ("生成 Diff", self.preview_generation_diff)])
+        self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=(7, 3))
         self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files)).pack(side="left")
-        ttk.Button(mainbar, text="生成结果", command=self.show_generation_results).pack(side="left", padx=4)
-        ttk.Button(mainbar, text="SDK 配置", command=self.configure_sdk).pack(side="left")
-        ttk.Button(mainbar, text="一键编译", command=self.compile_generated).pack(side="left", padx=4)
-        self._register_design(ttk.Button(mainbar, text="生成 Diff", command=self.preview_generation_diff)).pack(side="left")
         self.left_toggle_button = ttk.Button(mainbar, text="隐藏左侧", command=self._toggle_left_panel)
         self.left_toggle_button.pack(side="right")
         ttk.Button(mainbar, text="最大化/还原", command=self._toggle_maximize).pack(side="right", padx=4)
@@ -301,16 +329,12 @@ class UiProductivityApp(tk.Tk):
 
         settingsbar = ttk.Frame(toolbar)
         settingsbar.pack(fill="x", pady=(0, 3))
-        ttk.Label(settingsbar, text="Framework:").pack(side="left")
-        self.framework_var = tk.StringVar(value="qt")
-        self.framework_combo = self._register_design(ttk.Combobox(settingsbar, textvariable=self.framework_var, values=("qt", "lvgl"), state="readonly", width=8))
-        self.framework_combo.pack(side="left")
-        self.framework_combo.bind("<<ComboboxSelected>>", self._framework_changed)
+        self.settingsbar = settingsbar
+        self.framework_var = tk.StringVar(value="lvgl")
+        ttk.Label(settingsbar, text="Framework: LVGL").pack(side="left")
         ttk.Label(settingsbar, text="版本:").pack(side="left", padx=(10, 3))
-        self.target_version_var = tk.StringVar(value="Qt 6")
-        self.version_combo = self._register_design(ttk.Combobox(settingsbar, textvariable=self.target_version_var, values=("Qt 5", "Qt 6"), state="readonly", width=8))
-        self.version_combo.pack(side="left")
-        self.version_combo.bind("<<ComboboxSelected>>", self._version_changed)
+        self.target_version_var = tk.StringVar(value="LVGL 9")
+        ttk.Label(settingsbar, text="LVGL 9").pack(side="left")
         ttk.Label(settingsbar, text="语言:").pack(side="left", padx=(14, 3))
         self.language_var = tk.StringVar(value="中文")
         self.language_combo = ttk.Combobox(settingsbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
@@ -334,7 +358,8 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Entry(settingsbar, textvariable=self.grid_size_var, width=3)).pack(side="left")
 
         tunebar = ttk.Frame(toolbar)
-        tunebar.pack(fill="x")
+        self.tunebar = tunebar
+        self._tune_bar_visible = False
         ttk.Label(tunebar, text="微调 WIDGET.PROPERTY=VALUE:").pack(side="left")
         self.change = ttk.Entry(tunebar, width=32)
         self.change.pack(side="left", fill="x", expand=True)
@@ -344,7 +369,7 @@ class UiProductivityApp(tk.Tk):
 
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        left = ttk.Labelframe(panes, text="DSL JSON", padding=6)
+        left = ttk.Labelframe(panes, text="工作区", padding=6)
         right = ttk.Labelframe(panes, text="原生代码预览", padding=6)
         self.panes = panes
         self.left_panel = left
@@ -354,26 +379,41 @@ class UiProductivityApp(tk.Tk):
         left_notebook = ttk.Notebook(left)
         left_notebook.pack(fill="both", expand=True)
         self.left_notebook = left_notebook
-        help_tab = ttk.Frame(left_notebook, padding=6)
-        page_tab = ttk.Frame(left_notebook, padding=6)
-        widget_tab = ttk.Frame(left_notebook, padding=6)
-        dsl_tab = ttk.Frame(left_notebook, padding=6)
-        delivery_tab = ttk.Frame(left_notebook, padding=6)
-        simulator_tab = ttk.Frame(left_notebook, padding=6)
-        navigation_tab = ttk.Frame(left_notebook, padding=6)
-        resources_tab = ttk.Frame(left_notebook, padding=6)
-        components_tab = ttk.Frame(left_notebook, padding=6)
-        issues_tab = ttk.Frame(left_notebook, padding=6)
-        left_notebook.add(page_tab, text="页面")
-        left_notebook.add(widget_tab, text="控件")
-        left_notebook.add(dsl_tab, text="DSL JSON")
-        left_notebook.add(delivery_tab, text="交付")
-        left_notebook.add(simulator_tab, text="模拟器")
-        left_notebook.add(navigation_tab, text="导航")
-        left_notebook.add(resources_tab, text="资源")
-        left_notebook.add(components_tab, text="组件库")
-        left_notebook.add(issues_tab, text="问题")
-        left_notebook.add(help_tab, text="提示")
+        design_group = ttk.Frame(left_notebook, padding=3)
+        project_group = ttk.Frame(left_notebook, padding=3)
+        delivery_group = ttk.Frame(left_notebook, padding=3)
+        resource_group = ttk.Frame(left_notebook, padding=3)
+        diagnostics_group = ttk.Frame(left_notebook, padding=3)
+        left_notebook.add(design_group, text="设计")
+        left_notebook.add(project_group, text="工程")
+        left_notebook.add(delivery_group, text="交付")
+        left_notebook.add(resource_group, text="资源")
+        left_notebook.add(diagnostics_group, text="诊断")
+        design_tabs = ttk.Notebook(design_group); design_tabs.pack(fill="both", expand=True)
+        project_tabs = ttk.Notebook(project_group); project_tabs.pack(fill="both", expand=True)
+        delivery_tabs = ttk.Notebook(delivery_group); delivery_tabs.pack(fill="both", expand=True)
+        resource_tabs = ttk.Notebook(resource_group); resource_tabs.pack(fill="both", expand=True)
+        diagnostics_tabs = ttk.Notebook(diagnostics_group); diagnostics_tabs.pack(fill="both", expand=True)
+        page_tab = ttk.Frame(design_tabs, padding=6)
+        widget_tab = ttk.Frame(design_tabs, padding=6)
+        dsl_tab = ttk.Frame(project_tabs, padding=6)
+        navigation_tab = ttk.Frame(project_tabs, padding=6)
+        delivery_tab = ttk.Frame(delivery_tabs, padding=6)
+        simulator_tab = ttk.Frame(delivery_tabs, padding=6)
+        resources_tab = ttk.Frame(resource_tabs, padding=6)
+        components_tab = ttk.Frame(resource_tabs, padding=6)
+        issues_tab = ttk.Frame(diagnostics_tabs, padding=6)
+        help_tab = ttk.Frame(diagnostics_tabs, padding=6)
+        design_tabs.add(page_tab, text="页面")
+        design_tabs.add(widget_tab, text="控件")
+        project_tabs.add(dsl_tab, text="DSL JSON")
+        project_tabs.add(navigation_tab, text="导航")
+        delivery_tabs.add(delivery_tab, text="生成结果")
+        delivery_tabs.add(simulator_tab, text="模拟器")
+        resource_tabs.add(resources_tab, text="图片资源")
+        resource_tabs.add(components_tab, text="组件库")
+        diagnostics_tabs.add(issues_tab, text="问题")
+        diagnostics_tabs.add(help_tab, text="提示")
         self.dsl_tab = dsl_tab
         self.widget_tab = widget_tab
         self.delivery_tab = delivery_tab
@@ -382,12 +422,18 @@ class UiProductivityApp(tk.Tk):
         self.resources_tab = resources_tab
         self.components_tab = components_tab
         self.issues_tab = issues_tab
+        self._workspace_panels = {
+            str(page_tab): (design_group, design_tabs), str(widget_tab): (design_group, design_tabs),
+            str(dsl_tab): (project_group, project_tabs), str(navigation_tab): (project_group, project_tabs),
+            str(delivery_tab): (delivery_group, delivery_tabs), str(simulator_tab): (delivery_group, delivery_tabs),
+            str(resources_tab): (resource_group, resource_tabs), str(components_tab): (resource_group, resource_tabs),
+            str(issues_tab): (diagnostics_group, diagnostics_tabs), str(help_tab): (diagnostics_group, diagnostics_tabs),
+        }
 
         delivery_actions = ttk.Frame(delivery_tab)
         delivery_actions.pack(fill="x")
         ttk.Button(delivery_actions, text="刷新结果", command=self.show_generation_results).pack(side="left")
         ttk.Button(delivery_actions, text="打开目录", command=self.open_generated_folder).pack(side="left", padx=4)
-        ttk.Button(delivery_actions, text="一键编译", command=self.compile_generated).pack(side="left")
         self.generation_view = tk.Text(delivery_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
         self.generation_view.pack(fill="both", expand=True, pady=(6, 0))
 
@@ -408,7 +454,10 @@ class UiProductivityApp(tk.Tk):
         self.navigation_canvas = tk.Canvas(navigation_tab, background="#f3f5f7", height=260, highlightthickness=1, highlightbackground="#aab4bf")
         self.navigation_canvas.pack(fill="both", expand=True, pady=(6, 0))
 
-        ttk.Button(resources_tab, text="刷新资源", command=self.refresh_resources).pack(fill="x")
+        resource_actions = ttk.Frame(resources_tab)
+        resource_actions.pack(fill="x")
+        ttk.Button(resource_actions, text="刷新资源", command=self.refresh_resources).pack(side="left", fill="x", expand=True)
+        self._register_design(ttk.Button(resource_actions, text="转换为 LVGL 资源", command=self.convert_lvgl_resources)).pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.resources_view = tk.Text(resources_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
         self.resources_view.pack(fill="both", expand=True, pady=(6, 0))
 
@@ -545,7 +594,7 @@ class UiProductivityApp(tk.Tk):
         language = self.language_var.get()
         for widget in self._walk_widgets(self):
             try:
-                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo, self.version_combo}:
+                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo}:
                     continue
                 text = widget.cget("text")
             except (tk.TclError, AttributeError):
@@ -558,6 +607,17 @@ class UiProductivityApp(tk.Tk):
         for tab in self.left_notebook.tabs():
             current = self.left_notebook.tab(tab, "text")
             self.left_notebook.tab(tab, text=localized_text(current, language))
+        seen_notebooks = set()
+        for _group, notebook in self._workspace_panels.values():
+            if str(notebook) in seen_notebooks:
+                continue
+            seen_notebooks.add(str(notebook))
+            for tab in notebook.tabs():
+                current = notebook.tab(tab, "text")
+                notebook.tab(tab, text=localized_text(current, language))
+        for menu, labels in getattr(self, "_toolbar_menus", []):
+            for index, label in enumerate(labels):
+                menu.entryconfigure(index, label=localized_text(label, language))
         if language == "English":
             self.mode_combo.configure(values=("Design", "Run"))
             if self.mode_var.get() in {"设计模式", "Design"}:
@@ -730,12 +790,43 @@ class UiProductivityApp(tk.Tk):
                     except OSError:
                         details += " | 无法读取"
                 uses = references.pop(path.name, [])
-                lines.append(details + (" | 引用: " + ", ".join(uses) if uses else " | 未使用"))
+                resource_file = LVGL_ASSET_DIR / f"{image_symbol(path.name)}.c"
+                conversion = "LVGL: 已转换" if resource_file.is_file() else "LVGL: 待转换"
+                lines.append(details + (" | 引用: " + ", ".join(uses) if uses else " | 未使用") + f" | {conversion}")
             for asset, uses in references.items():
                 lines.append(f"{asset} | 缺失文件 | 引用: {', '.join(uses)}")
             self._set_readonly_text(self.resources_view, "\n".join(lines) if lines else "暂无图片资源")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._set_readonly_text(self.resources_view, f"无法读取资源: {exc}")
+
+    def _convert_lvgl_resources(self, spec: dict) -> list[str]:
+        """Convert referenced local images and bind the simulator profile to them."""
+        project = normalize_project(spec)
+        assets = sorted({Path(str(widget.get("asset", ""))).name for page in project["pages"] for widget in page.get("widgets", []) if widget.get("type") == "image" and widget.get("asset")})
+        if not assets:
+            return []
+        converted = []
+        for asset in assets:
+            result = convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset))
+            gif_note = "（GIF 已导出首帧）" if result.gif_first_frame else ""
+            converted.append(f"{asset} -> {result.output.name} {result.width}×{result.height}{gif_note}")
+        profile = self._simulator_profile()
+        profile["assets_dir"] = str(LVGL_ASSET_DIR)
+        self._save_settings()
+        return converted
+
+    def convert_lvgl_resources(self) -> None:
+        try:
+            converted = self._convert_lvgl_resources(self.read_spec())
+            self.refresh_resources()
+            if converted:
+                self.status.configure(text=f"已转换 {len(converted)} 个 LVGL 图片资源")
+                self.log("LVGL 图片资源已转换: " + "; ".join(converted))
+            else:
+                self.status.configure(text="当前项目没有引用图片")
+        except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"转换 LVGL 图片资源失败: {exc}")
+            self.log(f"转换 LVGL 图片资源失败: {exc}", logging.ERROR)
 
     def refresh_issues(self) -> None:
         try:
@@ -769,7 +860,7 @@ class UiProductivityApp(tk.Tk):
             library.append(copy.deepcopy(component))
             COMPONENT_LIBRARY_PATH.write_text(json.dumps(library, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             self._refresh_component_library()
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"收藏组件失败: {exc}")
 
     def add_favorite_component(self) -> None:
@@ -843,8 +934,10 @@ class UiProductivityApp(tk.Tk):
             data = json.loads(content)
             project = normalize_project(data)
             self.current_page = project["initial_page"]
-            self.framework_var.set(data.get("framework", "qt"))
-            self._set_version_options(data.get("framework", "qt"), data)
+            # The desktop tool is focused on the built-in LVGL 9 simulator.
+            # Older Qt/LVGL 8 DSL remains readable and is migrated on use.
+            self.framework_var.set("lvgl")
+            self.target_version_var.set("LVGL 9")
             screen = data.get("screen", {"width": 320, "height": 240})
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, str(screen.get("width", 320)))
@@ -860,7 +953,7 @@ class UiProductivityApp(tk.Tk):
         if not is_project_spec(project):
             return project
         page = next(item for item in project["pages"] if item.get("name") == self.current_page)
-        return {"page": f"page_{page['name']}", "framework": project["framework"], "qt_version": project.get("qt_version", "6"), "lvgl_version": project.get("lvgl_version", "8"), "screen": copy.deepcopy(project["screen"]), "components": copy.deepcopy(project.get("components", [])), "widgets": page.get("widgets", [])}
+        return {"page": f"page_{page['name']}", "framework": "lvgl", "lvgl_version": "9", "screen": copy.deepcopy(project["screen"]), "components": copy.deepcopy(project.get("components", [])), "widgets": page.get("widgets", [])}
 
     def _active_widgets(self, spec: dict) -> list:
         return self._project_page(spec).get("widgets", [])
@@ -1066,7 +1159,7 @@ class UiProductivityApp(tk.Tk):
             else:
                 self.selected_image_widget = None
             self._update_property_panel(widget)
-            self.left_notebook.select(self.widget_tab)
+            self._select_workspace_panel(self.widget_tab)
             self._select_widget_in_editor(self.selected_widget)
             self._redraw_canvas(spec)
         except (ValueError, TypeError, json.JSONDecodeError, IndexError):
@@ -1078,12 +1171,11 @@ class UiProductivityApp(tk.Tk):
     def _restore_snapshot(self, snapshot: tuple[str, str, str, str, str]) -> None:
         self._history_suspended = True
         try:
-            content, framework, version, width, height = snapshot
+            content, _framework, _version, width, height = snapshot
             self.editor.delete("1.0", "end")
             self.editor.insert("1.0", content)
-            self.framework_var.set(framework)
-            self._set_version_options(framework, {"qt_version": "5" if version == "Qt 5" else "6", "lvgl_version": "8" if version == "LVGL 8" else "9"})
-            self.target_version_var.set(version)
+            self.framework_var.set("lvgl")
+            self.target_version_var.set("LVGL 9")
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, width)
             self.screen_height.delete(0, "end")
@@ -1172,47 +1264,12 @@ class UiProductivityApp(tk.Tk):
 
     def read_spec(self) -> dict:
         data = json.loads(self.editor.get("1.0", "end"))
-        data["framework"] = self.framework_var.get()
-        if self.framework_var.get() == "qt":
-            data["qt_version"] = "5" if self.target_version_var.get() == "Qt 5" else "6"
-        else:
-            data["lvgl_version"] = "8" if self.target_version_var.get() == "LVGL 8" else "9"
+        data["framework"] = "lvgl"
+        data["lvgl_version"] = "9"
+        data.pop("qt_version", None)
         data["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
         validate_spec(data)
         return data
-
-    def _framework_changed(self, _event: tk.Event) -> None:
-        try:
-            raw = json.loads(self.editor.get("1.0", "end"))
-            self._set_version_options(self.framework_var.get(), raw)
-            spec = self.read_spec()
-            self._write_spec_to_editor(spec)
-            self._redraw_canvas(spec)
-            self.log(f"切换目标框架: {spec['framework']}")
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            self.status.configure(text=f"框架切换失败: {exc}")
-            self.log(f"框架切换失败: {exc}", logging.ERROR)
-
-    def _set_version_options(self, framework: str, data: dict | None = None) -> None:
-        data = data or {}
-        if framework == "lvgl":
-            values = ("LVGL 8", "LVGL 9")
-            selected = f"LVGL {data.get('lvgl_version', '8')}"
-        else:
-            values = ("Qt 5", "Qt 6")
-            selected = f"Qt {data.get('qt_version', '6')}"
-        self.version_combo.configure(values=values)
-        self.target_version_var.set(selected if selected in values else values[-1])
-
-    def _version_changed(self, _event: tk.Event) -> None:
-        try:
-            spec = self.read_spec()
-            self._write_spec_to_editor(spec)
-            self.render_preview(spec)
-            self.log(f"切换目标版本: {self.target_version_var.get()}")
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            self.status.configure(text=f"版本切换失败: {exc}")
-            self.log(f"版本切换失败: {exc}", logging.ERROR)
 
     def _redraw_canvas(self, spec: dict | None = None) -> None:
         if not hasattr(self, "canvas") or self._redrawing:
@@ -1362,7 +1419,7 @@ class UiProductivityApp(tk.Tk):
             else:
                 self.selected_image_widget = None
             self._update_property_panel(widget)
-            self.left_notebook.select(self.widget_tab)
+            self._select_workspace_panel(self.widget_tab)
             self._drag_state = {"id": widget_id, "mode": mode, "start_x": event.x, "start_y": event.y, "original": dict(widget), "spec": spec}
             self.status.configure(text=f"已选中 {widget_id}，拖动可移动，右下角可调整尺寸")
             self.log(f"选中控件: {widget_id} ({mode})")
@@ -1526,7 +1583,7 @@ class UiProductivityApp(tk.Tk):
     def _select_widget_in_editor(self, widget_id: str) -> None:
         """Select the complete JSON object containing the widget id."""
         if hasattr(self, "left_notebook"):
-            self.left_notebook.select(self.dsl_tab)
+            self._select_workspace_panel(self.dsl_tab)
         self.editor.tag_remove("json_selection", "1.0", "end")
         needle = f'"id": "{widget_id}"'
         match = self.editor.search(needle, "1.0", "end")
@@ -1564,7 +1621,7 @@ class UiProductivityApp(tk.Tk):
             spec = spec or self.read_spec()
             self._refresh_page_list(spec)
             page_spec = self._project_page(spec)
-            header, source = qt_code(page_spec) if page_spec["framework"] == "qt" else lvgl_code(page_spec)
+            header, source = lvgl_code(page_spec)
             content = header + "\n" + source
             self._redraw_canvas(spec)
             self.refresh_navigation_graph()
@@ -1623,11 +1680,14 @@ class UiProductivityApp(tk.Tk):
             shutil.copy2(path, IMAGE_DIR / asset_name)
             add_image_widget(self._project_page(spec), asset_name)
             self._write_spec_to_editor(spec)
+            converted = self._convert_lvgl_resources(spec)
             self.render_preview(spec)
             rename_note = f"（原名 {original_name}）" if original_name != asset_name else ""
             self.status.configure(text=f"图片已加入 images/{asset_name}{rename_note}，并添加到 JSON")
             self.log(f"已添加图片: {original_name} -> images/{asset_name}")
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            if converted:
+                self.log("已自动生成 LVGL 资源: " + "; ".join(converted))
+        except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
             messagebox.showerror("添加图片失败", str(exc))
             self.log(f"添加图片失败: {exc}", logging.ERROR)
 
@@ -1733,7 +1793,7 @@ class UiProductivityApp(tk.Tk):
         for path, state in self._record_generation_results(self.last_generated_paths):
             lines.append(f"[{state}] {path.name} ({path.stat().st_size if path.exists() else 0} B)")
         self._set_readonly_text(self.generation_view, "\n".join(lines))
-        self.left_notebook.select(self.delivery_tab)
+        self._select_workspace_panel(self.delivery_tab)
 
     def open_generated_folder(self) -> None:
         if not self.last_generated_dir or not self.last_generated_dir.exists():
@@ -1747,32 +1807,6 @@ class UiProductivityApp(tk.Tk):
                 subprocess.Popen(["xdg-open", str(self.last_generated_dir)])
         except OSError as exc:
             self.status.configure(text=f"打开目录失败: {exc}")
-
-    def configure_sdk(self) -> None:
-        framework = self.framework_var.get()
-        profiles = self._settings.setdefault("sdk_profiles", {})
-        profile = profiles.setdefault(framework, {})
-        dialog = tk.Toplevel(self)
-        dialog.title(f"{framework.upper()} SDK 编译配置")
-        dialog.transient(self)
-        dialog.grab_set()
-        compiler_var = tk.StringVar(value=str(profile.get("compiler", "")))
-        include_var = tk.StringVar(value=";".join(profile.get("include_dirs", [])))
-        define_var = tk.StringVar(value=";".join(profile.get("defines", [])))
-        for row, (label, variable, hint) in enumerate((("编译器", compiler_var, "例如 clang / gcc / cl"), ("包含目录", include_var, "多个目录用 ; 分隔"), ("宏定义", define_var, "多个宏用 ; 分隔"))):
-            ttk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=5)
-            ttk.Entry(dialog, textvariable=variable, width=54).grid(row=row, column=1, padx=8, pady=5)
-            ttk.Label(dialog, text=hint).grid(row=row, column=2, sticky="w")
-        def save():
-            profiles[framework] = {
-                "compiler": compiler_var.get().strip(),
-                "include_dirs": [item.strip() for item in include_var.get().split(";") if item.strip()],
-                "defines": [item.strip() for item in define_var.get().split(";") if item.strip()],
-            }
-            self._save_settings()
-            dialog.destroy()
-            self.status.configure(text=f"已保存 {framework.upper()} SDK 编译配置")
-        ttk.Button(dialog, text="保存", command=save).grid(row=3, column=1, sticky="e", padx=8, pady=8)
 
     def _simulator_profile(self) -> dict:
         profiles = self._settings.setdefault("simulator_profiles", {})
@@ -1805,7 +1839,7 @@ class UiProductivityApp(tk.Tk):
         else:
             content += "环境缺失。应用会在启动时自动准备；也可点击“修复内置环境”立即重试。"
         self._set_readonly_text(self.simulator_view, content)
-        self.left_notebook.select(self.simulator_tab)
+        self._select_workspace_panel(self.simulator_tab)
 
     def initialize_embedded_runtime(self) -> None:
         self._runtime_init_job = None
@@ -1873,7 +1907,7 @@ class UiProductivityApp(tk.Tk):
             findings = simulator_preflight(self.read_spec(), self._simulator_profile())
             content = "\n".join(f"[{item.level}] {item.message}" for item in findings)
             self._set_readonly_text(self.simulator_view, content)
-            self.left_notebook.select(self.simulator_tab)
+            self._select_workspace_panel(self.simulator_tab)
             return not any(item.level == "错误" for item in findings)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._set_readonly_text(self.simulator_view, f"[错误] {exc}")
@@ -1884,6 +1918,7 @@ class UiProductivityApp(tk.Tk):
             return
         try:
             spec = self.read_spec()
+            converted = self._convert_lvgl_resources(spec)
             profile = copy.deepcopy(self._simulator_profile())
             if not self.simulator_preflight():
                 self.status.configure(text="模拟器预检失败")
@@ -1896,11 +1931,13 @@ class UiProductivityApp(tk.Tk):
             width, height = spec["screen"]["width"], spec["screen"]["height"]
             self._set_readonly_text(self.simulator_view, f"正在构建 {width} × {height} 模拟器: {self._simulator_project.root}\n")
             self.log(f"模拟器屏幕尺寸已同步: {width} × {height}")
+            if converted:
+                self.log("模拟器构建前已同步图片资源: " + "; ".join(converted))
             def worker():
                 code, output = configure_and_build(self._simulator_project, profile)
                 self.after(0, lambda: self._simulator_build_complete(code, output))
             threading.Thread(target=worker, daemon=True).start()
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"创建模拟器工程失败: {exc}")
             self.log(f"创建模拟器工程失败: {exc}", logging.ERROR)
 
@@ -1962,26 +1999,6 @@ class UiProductivityApp(tk.Tk):
         except OSError as exc:
             self.status.configure(text=f"打开模拟器工程失败: {exc}")
 
-    def compile_generated(self) -> None:
-        if not self.last_generated_paths:
-            self.status.configure(text="请先生成文件")
-            return
-        profile = self._settings.get("sdk_profiles", {}).get(self.framework_var.get(), {})
-        compiler = profile.get("compiler") or None
-        sources = [path for path in self.last_generated_paths if path.suffix in {".c", ".cpp"}]
-        if not sources:
-            self.status.configure(text="生成结果中没有可编译源文件")
-            return
-        results = []
-        include_dirs = [str(self.last_generated_dir)] + [item for item in profile.get("include_dirs", []) if item != str(self.last_generated_dir)]
-        for source in sources:
-            code = compile_verify(source, compiler, include_dirs, profile.get("defines", []))
-            results.append((source.name, code))
-        self.show_generation_results()
-        summary = ", ".join(f"{name}: {'PASS' if code == 0 else 'FAIL'}" for name, code in results)
-        self.status.configure(text="编译检查 " + summary)
-        self.log("编译检查: " + summary, logging.INFO if all(code == 0 for _, code in results) else logging.ERROR)
-
     def preview_generation_diff(self) -> None:
         try:
             spec = self.read_spec()
@@ -1999,7 +2016,7 @@ class UiProductivityApp(tk.Tk):
                     if diff:
                         diffs.extend(diff)
                 self._set_readonly_text(self.generation_view, "\n".join(diffs) if diffs else "生成结果与当前目录中的文件一致。")
-                self.left_notebook.select(self.delivery_tab)
+                self._select_workspace_panel(self.delivery_tab)
                 self.status.configure(text="已生成 Diff 预览；未写入输出目录")
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"生成 Diff 失败: {exc}")
@@ -2011,7 +2028,7 @@ class UiProductivityApp(tk.Tk):
             findings = analyze_project_issues(spec)
             self.refresh_issues()
             if any(level == "错误" for level, _ in findings):
-                self.left_notebook.select(self.issues_tab)
+                self._select_workspace_panel(self.issues_tab)
                 self.status.configure(text="生成已阻止：请先处理问题面板中的错误")
                 return
             folder = filedialog.askdirectory(title="选择输出目录")

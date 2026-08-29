@@ -495,19 +495,16 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
-    def test_framework_dropdown_controls_spec(self):
+    def test_gui_is_fixed_to_lvgl9(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()
         try:
             app.withdraw()
             app.update()
-            app.framework_var.set("lvgl")
+            app._load_text(json.dumps({"page": "legacy", "framework": "qt", "qt_version": "5", "screen": {"width": 100, "height": 80}, "widgets": []}))
             self.assertEqual(app.read_spec()["framework"], "lvgl")
-            self.assertEqual(tuple(app.framework_combo["values"]), ("qt", "lvgl"))
-            app._set_version_options("lvgl", {"lvgl_version": "9"})
-            self.assertEqual(tuple(app.version_combo["values"]), ("LVGL 8", "LVGL 9"))
-            app.target_version_var.set("LVGL 9")
             self.assertEqual(app.read_spec()["lvgl_version"], "9")
+            self.assertNotIn("qt_version", app.read_spec())
         finally:
             app.destroy()
 

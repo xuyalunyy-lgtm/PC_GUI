@@ -13,7 +13,7 @@ python ui_productivity_gui.py
 选中渲染区中的图片后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
 每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](C:/Users/Administrator/Desktop/Agent_GUI/ui_productivity_gui.log)，界面底部也会显示本次运行日志。
 导入时会自动将中文或特殊字符文件名改为 ASCII 安全名（如 `产品展示图.png` → `image_eea54064.png`），扩展名保留，并在状态栏显示原文件名。
-GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 播放，LVGL 生成代码中的 `LV_IMG_DECLARE` 需要目标工程先用 LVGL 图片转换工具生成并链接对应的 `ui_img_*` 资源，GIF 动画还需目标工程提供 GIF 解码器配置。
+GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 播放。模拟器会在添加图片或构建前自动把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`；GIF 会导出首帧作为 LVGL 静态资源（完整动画仍需要目标工程提供 GIF 解码器配置）。
 顶部“屏幕”宽高会实时影响 Canvas 渲染比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
 顶部 `Framework` 下拉框可选择 `qt` 或 `lvgl`，切换后会立即刷新代码预览；保存和生成时使用当前下拉选择。
 “加载示例”包含全部支持的控件类型，适合直接观察每类控件的生成和渲染效果。
@@ -24,7 +24,7 @@ GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 
 右侧子窗口工具栏支持单独最大化 UI 预览、单独最大化代码预览，以及恢复双窗口布局，便于集中审查布局或生成代码。
 左侧编辑区已按“页面 / 控件 / DSL JSON / 提示”分页整理；顶部“隐藏左侧 / 显示左侧”只收起左侧编辑区，不会全屏，适合临时扩大右侧审查空间。
 顶部工具栏按“文件操作 / 预览设置 / 微调”分为三行，避免窗口较窄时控件互相挤压；右侧默认提高 UI 预览区域比例，便于边改边检查布局。
-“生成结果”会显示本次输出文件、大小和静态校验状态，并可直接打开输出目录；“SDK 配置”可保存 Qt/LVGL 的编译器、包含目录和宏定义，“一键编译”会对本次生成的全部源文件执行语法检查。
+“生成结果”会显示本次输出文件、大小和静态校验状态，并可直接打开输出目录。真实构建统一在“模拟器”中通过“预检 → 构建 → 运行”完成，不需要单独配置 SDK。
 “生成 Diff”会在写入前比较目标目录与计划生成文件；不会修改输出目录。左侧“交付 / 导航 / 资源 / 组件库 / 问题”页签分别用于审查生成结果、页面跳转和孤立页面、图片引用/尺寸/GIF 帧数、收藏组件和生成前问题。
 Canvas 支持网格、拖动吸附、单控件对齐以及多控件等距分布；页面区提供主页、设置、列表和弹窗模板。
 顶部“语言”下拉框支持中文和 English 界面切换；语言设置只影响工具界面，不会修改 DSL 内容、图片名称或生成代码。
@@ -55,7 +55,7 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 多页面项目使用 `pages` 数组和 `initial_page`：`python ui_productivity.py generate examples/multi_page.json -o build` 会生成各页面文件以及 `ui_router.h/.cpp` 或 `ui_router.h/.c`。按钮可通过 `events.clicked` 配置 `{"action":"navigate","page":"settings"}` 或 `{"action":"back"}`。GUI 中可在“页面”列表新建、复制、重命名、删除页面，并在“运行模式”中点击按钮测试页面导航。
 多页面项目使用 `PAGE.WIDGET.PROPERTY=VALUE` 形式执行 CLI 微调，例如 `python ui_productivity.py tune project.json --set home.settings_button.width=160 -o build`；对单页面 DSL 仍使用原来的 `WIDGET.PROPERTY=VALUE` 形式。
 
-项目可通过 `qt_version` 或 `lvgl_version` 指定生成目标版本，例如 `"qt_version": "5"`、`"lvgl_version": "9"`。GUI 顶部的“版本”下拉框会根据 Framework 自动切换可选项；Qt 版本会写入生成文件并保持 Qt 5/6 通用写法，LVGL 8/9 会选择对应的按钮、图片、对象销毁和内存分配 API。
+GUI 固定使用 LVGL 9：顶部会直接显示 `Framework: LVGL` 与 `LVGL 9`，不再提供 Qt 或 LVGL 8 选择。打开旧 Qt/LVGL 8 DSL 后，预览、生成和保存都会转换为 LVGL 9。CLI 仍保留多框架兼容能力，便于维护已有项目。
 
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
 
@@ -67,6 +67,6 @@ LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不�
 
 发布版本采用“应用内置运行环境”：发行目录的 `runtime/` 内包含 LVGL、CMake 4.4.3、Ninja 1.13.2 与 LLVM-MinGW clang（x64 UCRT）。GUI 会优先直接使用它，用户无需安装或下载任何编译工具，也不需要修改系统 `PATH`。发布前由构建人员执行 `python prepare_runtime.py`，然后将生成的 `runtime/` 与应用程序一同交付（该目录体积较大，因此不提交 Git）。工具链来自 [CMake 官方发布](https://github.com/Kitware/CMake/releases)、[Ninja 官方发布](https://github.com/ninja-build/ninja/releases) 和 [LLVM-MinGW 官方发布](https://github.com/mstorsjo/llvm-mingw/releases)。
 
-开发版若没有随附 `runtime/`，应用会在后台自动准备本地缓存，仍不需要用户分别下载。模拟器页仅保留“检查内置环境”和“修复内置环境”；若项目有图片，还需填写由 LVGL 图片转换器输出的 `ui_img_*.c` 文件目录。
+开发版若没有随附 `runtime/`，应用会在后台自动准备本地缓存，仍不需要用户分别下载。模拟器页仅保留“检查内置环境”和“修复内置环境”；项目图片会自动转换，也可以在“资源 → 图片资源”点击“转换为 LVGL 资源”手动刷新。
 
-完成后按“预检 → 构建 → 运行”即可启动真实 LVGL 窗口。模拟器工程会写入所选输出目录下的 `.ui_simulator/`；SDK、工具链缓存和模拟器工程均忽略 Git。“停止”会终止模拟器进程。SDL2、LVGL 8 和自动图片转换将在后续版本加入。
+完成后按“预检 → 构建 → 运行”即可启动真实 LVGL 窗口。模拟器工程会写入所选输出目录下的 `.ui_simulator/`；SDK、工具链缓存、图片源文件、转换后的 `lvgl_assets/` 和模拟器工程均忽略 Git。“停止”会终止模拟器进程。SDL2 与 LVGL 8 将在后续版本加入。
