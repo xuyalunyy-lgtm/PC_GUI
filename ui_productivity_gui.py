@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import copy
+import difflib
 import hashlib
 import json
 import logging
+import os
 import re
 import unicodedata
 import shutil
 import sys
+import tempfile
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from ui_productivity import generate, is_project_spec, normalize_project, qt_code, lvgl_code, set_property, validate_spec
+from ui_productivity import compile_verify, generate, is_project_spec, normalize_project, qt_code, lvgl_code, set_property, validate_spec, verify_source
 
 try:
     from PIL import Image, ImageSequence, ImageTk
@@ -28,6 +31,8 @@ except ImportError:  # Optional preview enhancement; generated code stays depend
 EXAMPLE = Path(__file__).parent / "examples" / "dashboard.json"
 IMAGE_DIR = Path(__file__).parent / "images"
 LOG_PATH = Path(__file__).parent / "ui_productivity_gui.log"
+SETTINGS_PATH = Path(__file__).parent / "ui_productivity_settings.json"
+COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
 
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
@@ -43,6 +48,12 @@ LANGUAGE_PAIRS = {
     "应用属性": "Apply Properties", "子窗口:": "Panels:", "UI 预览最大化": "Maximize UI Preview",
     "代码预览最大化": "Maximize Code Preview", "恢复双窗口": "Restore Split View", "屏幕渲染": "UI Preview",
     "原生代码": "Native Code", "运行日志": "Runtime Log", "就绪": "Ready", "(初始)": "(initial)",
+    "生成结果": "Generation Results", "SDK 配置": "SDK Settings", "一键编译": "Compile", "生成 Diff": "Generation Diff",
+    "网格": "Grid", "交付": "Delivery", "导航": "Navigation", "资源": "Resources", "组件库": "Component Library", "问题": "Issues",
+    "刷新结果": "Refresh Results", "打开目录": "Open Folder", "刷新导航图": "Refresh Navigation", "刷新资源": "Refresh Resources", "刷新问题": "Refresh Issues",
+    "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
+    "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
+    "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
     "文本标签": "Text label", "按钮": "Button", "滑块": "Slider", "图片（需 asset）": "Image (needs asset)",
     "普通容器": "Container", "自定义代码防区": "Custom code zone", "已声明组件（需 component）": "Declared component (needs component)",
 }
@@ -122,6 +133,42 @@ def rename_image_asset(spec: dict, old_asset: str, requested_name: str, image_di
     return new_name
 
 
+def analyze_project_issues(spec: dict, image_dir: Path = IMAGE_DIR) -> list[tuple[str, str]]:
+    """Return non-destructive preflight findings as (level, message)."""
+    findings: list[tuple[str, str]] = []
+    try:
+        validate_spec(spec)
+    except ValueError as exc:
+        return [("错误", str(exc))]
+    project = normalize_project(spec)
+    referenced_assets = set()
+    connected_pages = {project["initial_page"]}
+    for page in project["pages"]:
+        for widget in page.get("widgets", []):
+            event = widget.get("events", {}).get("clicked", {})
+            if isinstance(event, dict) and event.get("action") == "navigate":
+                connected_pages.update({page["name"], event.get("page")})
+            if widget.get("type") == "image":
+                asset = str(widget.get("asset", ""))
+                referenced_assets.add(Path(asset).name)
+                if not (image_dir / Path(asset).name).exists():
+                    findings.append(("警告", f"{page['name']}.{widget.get('id')}: 图片未在 images/ 中找到: {asset}"))
+            x, y = float(widget.get("x", 0)), float(widget.get("y", 0))
+            width, height = float(widget.get("width", 0)), float(widget.get("height", 0))
+            if x < 0 or y < 0 or x + width > float(project["screen"]["width"]) or y + height > float(project["screen"]["height"]):
+                findings.append(("警告", f"{page['name']}.{widget.get('id')}: 控件超出屏幕边界"))
+    for page in project["pages"]:
+        if page["name"] not in connected_pages:
+            findings.append(("提示", f"孤立页面: {page['name']}"))
+    if image_dir.exists():
+        for asset in sorted(path.name for path in image_dir.iterdir() if path.is_file()):
+            if asset not in referenced_assets:
+                findings.append(("提示", f"未使用资源: images/{asset}"))
+    if not findings:
+        findings.append(("通过", "未发现生成前问题"))
+    return findings
+
+
 class UiProductivityApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -148,6 +195,11 @@ class UiProductivityApp(tk.Tk):
         self._preview_job = None
         self._dirty = False
         self._design_widgets = []
+        self.last_generated_paths: list[Path] = []
+        self.last_generated_dir: Path | None = None
+        self._settings = self._load_settings()
+        self.grid_enabled = tk.BooleanVar(value=bool(self._settings.get("grid_enabled", True)))
+        self.grid_size_var = tk.StringVar(value=str(self._settings.get("grid_size", 8)))
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
@@ -185,6 +237,19 @@ class UiProductivityApp(tk.Tk):
         self._design_widgets.append((widget, original_state))
         return widget
 
+    def _load_settings(self) -> dict:
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _save_settings(self) -> None:
+        try:
+            SETTINGS_PATH.write_text(json.dumps(self._settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            self.log(f"保存工具设置失败: {exc}", logging.WARNING)
+
     def _update_mode_controls(self) -> None:
         state = "disabled" if self.run_mode else "normal"
         for widget, original_state in self._design_widgets:
@@ -209,6 +274,10 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Button(mainbar, text="保存 DSL", command=self.save_spec)).pack(side="left")
         self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=4)
         self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files)).pack(side="left")
+        ttk.Button(mainbar, text="生成结果", command=self.show_generation_results).pack(side="left", padx=4)
+        ttk.Button(mainbar, text="SDK 配置", command=self.configure_sdk).pack(side="left")
+        ttk.Button(mainbar, text="一键编译", command=self.compile_generated).pack(side="left", padx=4)
+        self._register_design(ttk.Button(mainbar, text="生成 Diff", command=self.preview_generation_diff)).pack(side="left")
         self.left_toggle_button = ttk.Button(mainbar, text="隐藏左侧", command=self._toggle_left_panel)
         self.left_toggle_button.pack(side="right")
         ttk.Button(mainbar, text="最大化/还原", command=self._toggle_maximize).pack(side="right", padx=4)
@@ -245,6 +314,8 @@ class UiProductivityApp(tk.Tk):
         self.mode_combo = ttk.Combobox(settingsbar, textvariable=self.mode_var, values=("设计模式", "运行模式"), state="readonly", width=9)
         self.mode_combo.pack(side="left")
         self.mode_var.trace_add("write", lambda *_: self._mode_changed())
+        self._register_design(ttk.Checkbutton(settingsbar, text="网格", variable=self.grid_enabled, command=self._grid_changed)).pack(side="left", padx=(10, 2))
+        self._register_design(ttk.Entry(settingsbar, textvariable=self.grid_size_var, width=3)).pack(side="left")
 
         tunebar = ttk.Frame(toolbar)
         tunebar.pack(fill="x")
@@ -271,12 +342,56 @@ class UiProductivityApp(tk.Tk):
         page_tab = ttk.Frame(left_notebook, padding=6)
         widget_tab = ttk.Frame(left_notebook, padding=6)
         dsl_tab = ttk.Frame(left_notebook, padding=6)
+        delivery_tab = ttk.Frame(left_notebook, padding=6)
+        navigation_tab = ttk.Frame(left_notebook, padding=6)
+        resources_tab = ttk.Frame(left_notebook, padding=6)
+        components_tab = ttk.Frame(left_notebook, padding=6)
+        issues_tab = ttk.Frame(left_notebook, padding=6)
         left_notebook.add(page_tab, text="页面")
         left_notebook.add(widget_tab, text="控件")
         left_notebook.add(dsl_tab, text="DSL JSON")
+        left_notebook.add(delivery_tab, text="交付")
+        left_notebook.add(navigation_tab, text="导航")
+        left_notebook.add(resources_tab, text="资源")
+        left_notebook.add(components_tab, text="组件库")
+        left_notebook.add(issues_tab, text="问题")
         left_notebook.add(help_tab, text="提示")
         self.dsl_tab = dsl_tab
         self.widget_tab = widget_tab
+        self.delivery_tab = delivery_tab
+        self.navigation_tab = navigation_tab
+        self.resources_tab = resources_tab
+        self.components_tab = components_tab
+        self.issues_tab = issues_tab
+
+        delivery_actions = ttk.Frame(delivery_tab)
+        delivery_actions.pack(fill="x")
+        ttk.Button(delivery_actions, text="刷新结果", command=self.show_generation_results).pack(side="left")
+        ttk.Button(delivery_actions, text="打开目录", command=self.open_generated_folder).pack(side="left", padx=4)
+        ttk.Button(delivery_actions, text="一键编译", command=self.compile_generated).pack(side="left")
+        self.generation_view = tk.Text(delivery_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
+        self.generation_view.pack(fill="both", expand=True, pady=(6, 0))
+
+        ttk.Button(navigation_tab, text="刷新导航图", command=self.refresh_navigation_graph).pack(fill="x")
+        self.navigation_canvas = tk.Canvas(navigation_tab, background="#f3f5f7", height=260, highlightthickness=1, highlightbackground="#aab4bf")
+        self.navigation_canvas.pack(fill="both", expand=True, pady=(6, 0))
+
+        ttk.Button(resources_tab, text="刷新资源", command=self.refresh_resources).pack(fill="x")
+        self.resources_view = tk.Text(resources_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
+        self.resources_view.pack(fill="both", expand=True, pady=(6, 0))
+
+        component_actions = ttk.Frame(components_tab)
+        component_actions.pack(fill="x")
+        self._register_design(ttk.Button(component_actions, text="收藏已声明组件", command=self.save_declared_component)).pack(side="left")
+        self._register_design(ttk.Button(component_actions, text="加入项目", command=self.add_favorite_component)).pack(side="left", padx=4)
+        self.component_list = tk.Listbox(components_tab, height=8, exportselection=False)
+        self.component_list.pack(fill="both", expand=True, pady=(6, 0))
+
+        issue_actions = ttk.Frame(issues_tab)
+        issue_actions.pack(fill="x")
+        ttk.Button(issue_actions, text="刷新问题", command=self.refresh_issues).pack(side="left")
+        self.issues_view = tk.Text(issues_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
+        self.issues_view.pack(fill="both", expand=True, pady=(6, 0))
         hint = ttk.Labelframe(help_tab, text="功能提示", padding=(6, 4))
         hint.pack(fill="x", pady=(0, 6))
         hint_text = (
@@ -309,9 +424,14 @@ class UiProductivityApp(tk.Tk):
         for label, widget_type in (("文本", "label"), ("按钮", "button"), ("滑块", "slider"), ("容器", "container")):
             self._register_design(ttk.Button(widget_buttons, text=label, command=lambda kind=widget_type: self._add_standard_widget(kind))).pack(side="left", expand=True, fill="x", padx=(2, 0))
         self._register_design(ttk.Button(widget_buttons, text="图片", command=self.add_image)).pack(side="left", expand=True, fill="x", padx=(2, 0))
+        template_buttons = ttk.Frame(page_frame)
+        template_buttons.pack(fill="x", pady=(8, 0))
+        ttk.Label(template_buttons, text="页面模板:").pack(side="left")
+        for label, template in (("主页", "home"), ("设置", "settings"), ("列表", "list"), ("弹窗", "dialog")):
+            self._register_design(ttk.Button(template_buttons, text=label, command=lambda kind=template: self.create_page_template(kind))).pack(side="left", expand=True, fill="x", padx=(2, 0))
         tree_frame = ttk.Labelframe(widget_tab, text="控件列表", padding=(4, 3))
         tree_frame.pack(fill="x", pady=(0, 6))
-        self.widget_list = self._register_design(tk.Listbox(tree_frame, height=6, exportselection=False))
+        self.widget_list = self._register_design(tk.Listbox(tree_frame, height=6, exportselection=False, selectmode="extended"))
         self.widget_list.pack(fill="x")
         self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
         property_frame = ttk.Labelframe(widget_tab, text="选中控件属性", padding=(4, 3))
@@ -333,6 +453,10 @@ class UiProductivityApp(tk.Tk):
         self.event_page_combo = self._register_design(ttk.Combobox(property_frame, textvariable=self.event_page_var, state="readonly", width=20))
         self.event_page_combo.grid(row=10, column=1, sticky="ew", padx=(3, 0))
         self._register_design(ttk.Button(property_frame, text="应用属性", command=self._apply_properties)).grid(row=11, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        align_frame = ttk.Labelframe(widget_tab, text="对齐与分布", padding=(4, 3))
+        align_frame.pack(fill="x")
+        for label, command in (("左", "left"), ("水平居中", "hcenter"), ("右", "right"), ("上", "top"), ("垂直居中", "vcenter"), ("下", "bottom"), ("水平等距", "hspace"), ("垂直等距", "vspace")):
+            self._register_design(ttk.Button(align_frame, text=label, command=lambda value=command: self.align_widgets(value))).pack(side="left", expand=True, fill="x", padx=1)
         self.editor = tk.Text(dsl_tab, undo=True, wrap="none", font=("Consolas", 10))
         self.editor.pack(fill="both", expand=True)
         self.editor.bind("<KeyRelease>", self._schedule_auto_preview)
@@ -417,6 +541,217 @@ class UiProductivityApp(tk.Tk):
             self.event_action_combo.configure(values=("无", "跳转页面", "返回上一页"))
             self.event_action_var.set({"None": "无", "Navigate": "跳转页面", "Back": "返回上一页"}.get(self.event_action_var.get(), self.event_action_var.get()))
         self._refresh_page_list()
+
+    def _set_readonly_text(self, widget: tk.Text, content: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", content)
+        widget.configure(state="disabled")
+
+    def _grid_changed(self) -> None:
+        try:
+            grid_size = max(1, int(self.grid_size_var.get()))
+            self._settings.update(grid_enabled=self.grid_enabled.get(), grid_size=grid_size)
+            self._save_settings()
+            self._redraw_canvas()
+        except ValueError:
+            self.status.configure(text="网格大小必须是正整数")
+
+    def _grid_size(self) -> int:
+        try:
+            return max(1, int(self.grid_size_var.get()))
+        except (ValueError, tk.TclError):
+            return 8
+
+    def _snap(self, value: int) -> int:
+        grid = self._grid_size()
+        return int(round(value / grid) * grid) if self.grid_enabled.get() else value
+
+    def _selected_widgets(self, spec: dict) -> list[dict]:
+        widgets = self._active_widgets(spec)
+        indexes = self.widget_list.curselection() if hasattr(self, "widget_list") else ()
+        selected = [widgets[index] for index in indexes if index < len(widgets)]
+        if selected:
+            return selected
+        return [widget for widget in widgets if widget.get("id") == self.selected_widget]
+
+    def align_widgets(self, mode: str) -> None:
+        if self.run_mode:
+            return
+        try:
+            spec = self.read_spec()
+            widgets = self._selected_widgets(spec)
+            if not widgets:
+                raise ValueError("请先在控件列表中选择一个或多个控件")
+            self._push_history()
+            screen = spec["screen"]
+            if mode in {"left", "hcenter", "right"}:
+                for widget in widgets:
+                    width = int(widget.get("width", 0))
+                    value = 0 if mode == "left" else ((int(screen["width"]) - width) // 2 if mode == "hcenter" else int(screen["width"]) - width)
+                    widget["x"] = max(0, self._snap(value))
+            elif mode in {"top", "vcenter", "bottom"}:
+                for widget in widgets:
+                    height = int(widget.get("height", 0))
+                    value = 0 if mode == "top" else ((int(screen["height"]) - height) // 2 if mode == "vcenter" else int(screen["height"]) - height)
+                    widget["y"] = max(0, self._snap(value))
+            elif mode in {"hspace", "vspace"}:
+                if len(widgets) < 3:
+                    raise ValueError("等距分布至少需要选择三个控件")
+                axis, size = ("x", "width") if mode == "hspace" else ("y", "height")
+                ordered = sorted(widgets, key=lambda item: int(item.get(axis, 0)))
+                first, last = ordered[0], ordered[-1]
+                start = int(first.get(axis, 0)) + int(first.get(size, 0))
+                end = int(last.get(axis, 0))
+                gap = (end - start - sum(int(item.get(size, 0)) for item in ordered[1:-1])) / (len(ordered) - 1)
+                cursor = start
+                for widget in ordered[1:-1]:
+                    cursor += gap
+                    widget[axis] = self._snap(int(round(cursor)))
+                    cursor += int(widget.get(size, 0))
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.status.configure(text="已应用对齐/分布")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"对齐失败: {exc}")
+
+    def create_page_template(self, template: str) -> None:
+        templates = {
+            "home": [("title", "label", "主页", 16, 12, 180, 28), ("settings", "button", "设置", 16, 52, 120, 36)],
+            "settings": [("title", "label", "设置", 16, 12, 180, 28), ("back", "button", "返回", 16, 52, 120, 36)],
+            "list": [("title", "label", "列表", 16, 12, 180, 28), ("list_panel", "container", "", 16, 50, 240, 130)],
+            "dialog": [("dialog", "container", "", 30, 40, 240, 140), ("title", "label", "提示", 48, 58, 160, 28), ("confirm", "button", "确认", 48, 130, 90, 32)],
+        }
+        if template not in templates:
+            return
+        def action(project):
+            names = {page["name"] for page in project["pages"]}
+            name, index = template, 2
+            while name in names:
+                name = f"{template}_{index}"
+                index += 1
+            widgets = []
+            for wid, typ, text, x, y, width, height in templates[template]:
+                item = {"id": wid, "type": typ, "x": x, "y": y, "width": width, "height": height}
+                if text:
+                    item["text"] = text
+                widgets.append(item)
+            if template == "home" and any(page["name"] == "settings" for page in project["pages"]):
+                widgets[1]["events"] = {"clicked": {"action": "navigate", "page": "settings"}}
+            if template == "settings":
+                widgets[1]["events"] = {"clicked": {"action": "back"}}
+            project["pages"].append({"name": name, "widgets": widgets})
+            self.current_page = name
+        self._page_mutation(action)
+
+    def refresh_navigation_graph(self) -> None:
+        canvas = self.navigation_canvas
+        canvas.delete("all")
+        try:
+            project = normalize_project(self.read_spec())
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return
+        pages = project["pages"]
+        connected_pages = {project["initial_page"]}
+        for page in pages:
+            for widget in page.get("widgets", []):
+                event = widget.get("events", {}).get("clicked", {})
+                if event.get("action") == "navigate" and event.get("page") in {item["name"] for item in pages}:
+                    connected_pages.update({page["name"], event["page"]})
+        width = max(canvas.winfo_width(), 300)
+        positions = {page["name"]: (40 + (index % 3) * max(105, (width - 80) // 3), 30 + (index // 3) * 90) for index, page in enumerate(pages)}
+        for page in pages:
+            for widget in page.get("widgets", []):
+                event = widget.get("events", {}).get("clicked", {})
+                if event.get("action") == "navigate" and event.get("page") in positions:
+                    x1, y1 = positions[page["name"]]; x2, y2 = positions[event["page"]]
+                    canvas.create_line(x1 + 70, y1 + 25, x2 + 70, y2 + 25, arrow="last", fill="#3478c9")
+                elif event.get("action") == "back":
+                    x1, y1 = positions[page["name"]]
+                    canvas.create_text(x1 + 70, y1 + 62, text="← back", fill="#7a5b1c")
+        for page in pages:
+            x, y = positions[page["name"]]
+            isolated = page["name"] not in connected_pages
+            fill = "#d8ebff" if page["name"] == project["initial_page"] else ("#fff0d8" if isolated else "#ffffff")
+            canvas.create_rectangle(x, y, x + 140, y + 50, fill=fill, outline="#c27a18" if isolated else "#3478c9")
+            suffix = " (初始)" if page["name"] == project["initial_page"] else (" (孤立)" if isolated else "")
+            canvas.create_text(x + 70, y + 25, text=page["name"] + suffix)
+
+    def refresh_resources(self) -> None:
+        try:
+            spec = self.read_spec()
+            project = normalize_project(spec)
+            references = {}
+            for page in project["pages"]:
+                for widget in page.get("widgets", []):
+                    if widget.get("type") == "image":
+                        references.setdefault(Path(str(widget.get("asset", ""))).name, []).append(f"{page['name']}.{widget.get('id')}")
+            lines = []
+            for path in sorted(IMAGE_DIR.iterdir()) if IMAGE_DIR.exists() else []:
+                if not path.is_file():
+                    continue
+                details = f"{path.name} | {path.suffix.lower()} | {path.stat().st_size} B"
+                if Image is not None:
+                    try:
+                        with Image.open(path) as image:
+                            details += f" | {image.width}×{image.height}" + (f" | {getattr(image, 'n_frames', 1)} 帧" if getattr(image, "n_frames", 1) > 1 else "")
+                    except OSError:
+                        details += " | 无法读取"
+                uses = references.pop(path.name, [])
+                lines.append(details + (" | 引用: " + ", ".join(uses) if uses else " | 未使用"))
+            for asset, uses in references.items():
+                lines.append(f"{asset} | 缺失文件 | 引用: {', '.join(uses)}")
+            self._set_readonly_text(self.resources_view, "\n".join(lines) if lines else "暂无图片资源")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._set_readonly_text(self.resources_view, f"无法读取资源: {exc}")
+
+    def refresh_issues(self) -> None:
+        try:
+            findings = analyze_project_issues(self.read_spec())
+            self._set_readonly_text(self.issues_view, "\n".join(f"[{level}] {message}" for level, message in findings))
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._set_readonly_text(self.issues_view, f"[错误] {exc}")
+
+    def _load_component_library(self) -> list[dict]:
+        try:
+            data = json.loads(COMPONENT_LIBRARY_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except (OSError, json.JSONDecodeError):
+            return []
+
+    def _refresh_component_library(self) -> None:
+        self.component_list.delete(0, "end")
+        for component in self._load_component_library():
+            self.component_list.insert("end", f"{component.get('name', 'component')}  {component.get('width', 0)}×{component.get('height', 0)}")
+
+    def save_declared_component(self) -> None:
+        try:
+            components = self.read_spec().get("components", [])
+            if not components:
+                raise ValueError("当前项目没有已声明组件")
+            name = simpledialog.askstring("收藏组件", "输入要收藏的组件名称：", initialvalue=str(components[0].get("name", "")), parent=self)
+            component = next((item for item in components if item.get("name") == name), None)
+            if component is None:
+                raise ValueError("未找到该组件")
+            library = [item for item in self._load_component_library() if item.get("name") != component["name"]]
+            library.append(copy.deepcopy(component))
+            COMPONENT_LIBRARY_PATH.write_text(json.dumps(library, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self._refresh_component_library()
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"收藏组件失败: {exc}")
+
+    def add_favorite_component(self) -> None:
+        selection = self.component_list.curselection()
+        if not selection:
+            self.status.configure(text="请先选择收藏组件")
+            return
+        library = self._load_component_library()
+        component = copy.deepcopy(library[selection[0]])
+        def action(project):
+            if any(item.get("name") == component.get("name") for item in project.get("components", [])):
+                raise ValueError("项目已包含同名组件")
+            project.setdefault("components", []).append(component)
+        self._page_mutation(action)
 
     def _walk_widgets(self, widget):
         yield widget
@@ -872,6 +1207,17 @@ class UiProductivityApp(tk.Tk):
             self.canvas.delete("all")
             self._image_refs = {}
             self.canvas.create_rectangle(ox, oy, ox + screen_w, oy + screen_h, fill="#f3f5f7", outline="#8b96a3", width=2)
+            if self.grid_enabled.get():
+                grid = self._grid_size() * scale
+                if grid >= 3:
+                    x = ox + grid
+                    while x < ox + screen_w:
+                        self.canvas.create_line(x, oy, x, oy + screen_h, fill="#dbe1e7")
+                        x += grid
+                    y = oy + grid
+                    while y < oy + screen_h:
+                        self.canvas.create_line(ox, y, ox + screen_w, y, fill="#dbe1e7")
+                        y += grid
             self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)}", fill="#d9e1e8")
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
             for widget in spec.get("widgets", []):
@@ -1041,12 +1387,12 @@ class UiProductivityApp(tk.Tk):
             widget = next(item for item in self._active_widgets(spec) if item.get("id") == state["id"])
             original = state["original"]
             if state["mode"] == "resize":
-                widget["width"] = max(4, int(round(float(original.get("width", 0)) + dx)))
-                widget["height"] = max(4, int(round(float(original.get("height", 0)) + dy)))
+                widget["width"] = max(4, self._snap(int(round(float(original.get("width", 0)) + dx))))
+                widget["height"] = max(4, self._snap(int(round(float(original.get("height", 0)) + dy))))
             else:
                 screen = spec["screen"]
-                widget["x"] = max(0, min(int(screen["width"] - widget.get("width", 0)), int(round(float(original.get("x", 0)) + dx))))
-                widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), int(round(float(original.get("y", 0)) + dy))))
+                widget["x"] = max(0, min(int(screen["width"] - widget.get("width", 0)), self._snap(int(round(float(original.get("x", 0)) + dx)))))
+                widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), self._snap(int(round(float(original.get("y", 0)) + dy)))))
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
         except (ValueError, TypeError, json.JSONDecodeError):
@@ -1189,6 +1535,10 @@ class UiProductivityApp(tk.Tk):
             header, source = qt_code(page_spec) if page_spec["framework"] == "qt" else lvgl_code(page_spec)
             content = header + "\n" + source
             self._redraw_canvas(spec)
+            self.refresh_navigation_graph()
+            self.refresh_resources()
+            self.refresh_issues()
+            self._refresh_component_library()
             self.log("代码与屏幕预览已刷新")
         except (ValueError, json.JSONDecodeError) as exc:
             content = f"无法预览：{exc}"
@@ -1332,14 +1682,131 @@ class UiProductivityApp(tk.Tk):
             messagebox.showerror("DSL 错误", str(exc))
             self.log(f"保存 DSL 失败: {exc}", logging.ERROR)
 
+    def _record_generation_results(self, paths: list[Path]) -> list[tuple[Path, str]]:
+        results = []
+        for path in paths:
+            if not path.exists() or path.stat().st_size == 0:
+                results.append((path, "缺失或为空"))
+            else:
+                results.append((path, "静态校验通过" if verify_source(path) == 0 else "静态校验失败"))
+        self.last_generated_paths = paths
+        self.last_generated_dir = paths[0].parent if paths else None
+        return results
+
+    def show_generation_results(self) -> None:
+        if not self.last_generated_paths:
+            self._set_readonly_text(self.generation_view, "尚未在本次会话生成文件。")
+            return
+        lines = [f"输出目录: {self.last_generated_dir}", ""]
+        for path, state in self._record_generation_results(self.last_generated_paths):
+            lines.append(f"[{state}] {path.name} ({path.stat().st_size if path.exists() else 0} B)")
+        self._set_readonly_text(self.generation_view, "\n".join(lines))
+        self.left_notebook.select(self.delivery_tab)
+
+    def open_generated_folder(self) -> None:
+        if not self.last_generated_dir or not self.last_generated_dir.exists():
+            self.status.configure(text="没有可打开的生成目录")
+            return
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(str(self.last_generated_dir))
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", str(self.last_generated_dir)])
+        except OSError as exc:
+            self.status.configure(text=f"打开目录失败: {exc}")
+
+    def configure_sdk(self) -> None:
+        framework = self.framework_var.get()
+        profiles = self._settings.setdefault("sdk_profiles", {})
+        profile = profiles.setdefault(framework, {})
+        dialog = tk.Toplevel(self)
+        dialog.title(f"{framework.upper()} SDK 编译配置")
+        dialog.transient(self)
+        dialog.grab_set()
+        compiler_var = tk.StringVar(value=str(profile.get("compiler", "")))
+        include_var = tk.StringVar(value=";".join(profile.get("include_dirs", [])))
+        define_var = tk.StringVar(value=";".join(profile.get("defines", [])))
+        for row, (label, variable, hint) in enumerate((("编译器", compiler_var, "例如 clang / gcc / cl"), ("包含目录", include_var, "多个目录用 ; 分隔"), ("宏定义", define_var, "多个宏用 ; 分隔"))):
+            ttk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            ttk.Entry(dialog, textvariable=variable, width=54).grid(row=row, column=1, padx=8, pady=5)
+            ttk.Label(dialog, text=hint).grid(row=row, column=2, sticky="w")
+        def save():
+            profiles[framework] = {
+                "compiler": compiler_var.get().strip(),
+                "include_dirs": [item.strip() for item in include_var.get().split(";") if item.strip()],
+                "defines": [item.strip() for item in define_var.get().split(";") if item.strip()],
+            }
+            self._save_settings()
+            dialog.destroy()
+            self.status.configure(text=f"已保存 {framework.upper()} SDK 编译配置")
+        ttk.Button(dialog, text="保存", command=save).grid(row=3, column=1, sticky="e", padx=8, pady=8)
+
+    def compile_generated(self) -> None:
+        if not self.last_generated_paths:
+            self.status.configure(text="请先生成文件")
+            return
+        profile = self._settings.get("sdk_profiles", {}).get(self.framework_var.get(), {})
+        compiler = profile.get("compiler") or None
+        sources = [path for path in self.last_generated_paths if path.suffix in {".c", ".cpp"}]
+        if not sources:
+            self.status.configure(text="生成结果中没有可编译源文件")
+            return
+        results = []
+        include_dirs = [str(self.last_generated_dir)] + [item for item in profile.get("include_dirs", []) if item != str(self.last_generated_dir)]
+        for source in sources:
+            code = compile_verify(source, compiler, include_dirs, profile.get("defines", []))
+            results.append((source.name, code))
+        self.show_generation_results()
+        summary = ", ".join(f"{name}: {'PASS' if code == 0 else 'FAIL'}" for name, code in results)
+        self.status.configure(text="编译检查 " + summary)
+        self.log("编译检查: " + summary, logging.INFO if all(code == 0 for _, code in results) else logging.ERROR)
+
+    def preview_generation_diff(self) -> None:
+        try:
+            spec = self.read_spec()
+            folder = filedialog.askdirectory(title="选择要比较的输出目录")
+            if not folder:
+                return
+            with tempfile.TemporaryDirectory() as temp_folder:
+                planned = generate(spec, Path(temp_folder))
+                diffs = []
+                for planned_path in planned:
+                    existing = Path(folder) / planned_path.name
+                    old = existing.read_text(encoding="utf-8").splitlines() if existing.exists() else []
+                    new = planned_path.read_text(encoding="utf-8").splitlines()
+                    diff = list(difflib.unified_diff(old, new, fromfile=f"当前/{planned_path.name}", tofile=f"生成后/{planned_path.name}", lineterm=""))
+                    if diff:
+                        diffs.extend(diff)
+                self._set_readonly_text(self.generation_view, "\n".join(diffs) if diffs else "生成结果与当前目录中的文件一致。")
+                self.left_notebook.select(self.delivery_tab)
+                self.status.configure(text="已生成 Diff 预览；未写入输出目录")
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"生成 Diff 失败: {exc}")
+            self.log(f"生成 Diff 失败: {exc}", logging.ERROR)
+
     def generate_files(self) -> None:
         try:
             spec = self.read_spec()
+            findings = analyze_project_issues(spec)
+            self.refresh_issues()
+            if any(level == "错误" for level, _ in findings):
+                self.left_notebook.select(self.issues_tab)
+                self.status.configure(text="生成已阻止：请先处理问题面板中的错误")
+                return
             folder = filedialog.askdirectory(title="选择输出目录")
             if folder:
                 paths = generate(spec, Path(folder))
-                self.status.configure(text="已生成: " + ", ".join(str(p) for p in paths))
-                self.log("已生成文件: " + ", ".join(str(p) for p in paths))
+                results = self._record_generation_results(paths)
+                failed = [path.name for path, state in results if state != "静态校验通过"]
+                self.refresh_issues()
+                self.show_generation_results()
+                if failed:
+                    self.status.configure(text="生成完成，但校验失败: " + ", ".join(failed))
+                    self.log("生成后校验失败: " + ", ".join(failed), logging.ERROR)
+                else:
+                    self.status.configure(text="已生成并通过静态校验: " + ", ".join(path.name for path in paths))
+                    self.log("已生成文件: " + ", ".join(str(p) for p in paths))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             messagebox.showerror("生成失败", str(exc))
             self.log(f"生成失败: {exc}", logging.ERROR)

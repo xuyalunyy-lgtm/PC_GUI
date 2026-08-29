@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
-from ui_productivity_gui import add_image_widget, english_asset_name, rename_image_asset
+from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, rename_image_asset
 
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
@@ -48,6 +48,14 @@ class UiProductivityTests(unittest.TestCase):
         project = {"project": "demo", "framework": "lvgl", "screen": {"width": 320, "height": 240}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "events": {"clicked": {"action": "navigate", "page": "missing"}}}]}]}
         with self.assertRaises(ValueError):
             validate_spec(project)
+
+    def test_preflight_reports_missing_assets_and_bounds(self):
+        spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "hero", "type": "image", "asset": "missing.png", "x": 80, "y": 60, "width": 30, "height": 30}]}
+        with tempfile.TemporaryDirectory() as folder:
+            findings = analyze_project_issues(spec, Path(folder))
+            messages = "\n".join(message for _, message in findings)
+            self.assertIn("图片未在 images/ 中找到", messages)
+            self.assertIn("超出屏幕边界", messages)
 
     def test_router_destroy_and_target_versions(self):
         project = {
@@ -331,6 +339,22 @@ class UiProductivityTests(unittest.TestCase):
             self.assertEqual(app.selected_widget, "button")
             app._delete_selected()
             self.assertEqual(app.read_spec()["pages"][0]["widgets"], [])
+        finally:
+            app.destroy()
+
+    def test_gui_template_and_alignment_tools(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._load_text(json.dumps({"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "a", "type": "button", "x": 10, "y": 5, "width": 20, "height": 10}]}]}))
+            app.widget_list.selection_set(0)
+            app.align_widgets("right")
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"][0]["x"], 80)
+            app.create_page_template("settings")
+            self.assertTrue(any(page["name"] == "settings" for page in app.read_spec()["pages"]))
+            self.assertTrue(hasattr(app, "generation_view"))
+            self.assertTrue(hasattr(app, "resources_view"))
         finally:
             app.destroy()
 
