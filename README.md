@@ -13,7 +13,7 @@ python ui_productivity_gui.py
 选中渲染区中的图片后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
 每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](C:/Users/Administrator/Desktop/Agent_GUI/ui_productivity_gui.log)，界面底部也会显示本次运行日志。
 导入时会自动将中文或特殊字符文件名改为 ASCII 安全名（如 `产品展示图.png` → `image_eea54064.png`），扩展名保留，并在状态栏显示原文件名。
-GIF 在桌面预览中会按帧循环播放；Qt 生成代码可使用 `QMovie` 播放。模拟器会在添加图片或构建前自动把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`；GIF 会导出首帧作为 LVGL 静态资源（完整动画仍需要目标工程提供 GIF 解码器配置）。
+GIF 在桌面预览中会按帧循环播放；模拟器会在添加图片或构建前自动把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`。多帧 GIF 使用 LVGL 9 `lv_gif` 解码器播放；由于该解码器最大支持 480 px 宽度，超出时工具会保留动画、帧时长和循环设置并自动缩放到 480 px 宽。目标工程需启用 `LV_USE_GIF=1`。
 顶部“屏幕”宽高会实时影响 Canvas 渲染比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
 顶部 `Framework` 下拉框可选择 `qt` 或 `lvgl`，切换后会立即刷新代码预览；保存和生成时使用当前下拉选择。
 “加载示例”包含全部支持的控件类型，适合直接观察每类控件的生成和渲染效果。

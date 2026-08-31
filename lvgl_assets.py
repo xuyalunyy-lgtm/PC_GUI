@@ -1,21 +1,24 @@
-"""Convert project image files into small, self-contained LVGL 9 C assets.
+"""Convert project image files into self-contained LVGL 9 C assets.
 
-The simulator deliberately does not depend on filesystem image decoders.  Keeping
-the conversion here makes generated projects portable and lets the simulator use
-exactly the same ``LV_IMAGE_DECLARE(ui_img_...)`` references as generated code.
-GIF files are converted using their first frame; animated GIF playback needs an
-additional LVGL GIF decoder and is therefore intentionally not implied here.
+Static images become ARGB8888 descriptors. Animated GIFs retain their original
+GIF byte stream as an LV_COLOR_FORMAT_RAW descriptor so LVGL's ``lv_gif`` widget
+can decode and play every frame without a filesystem dependency.
 """
 from __future__ import annotations
 
 import re
+from io import BytesIO
 from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageSequence
 except ImportError:  # pragma: no cover - reported to the GUI as a useful error
     Image = None
+    ImageSequence = None
+
+
+LVGL_GIF_MAX_WIDTH = 480
 
 
 @dataclass(frozen=True)
@@ -26,7 +29,8 @@ class LvglAsset:
     width: int
     height: int
     frame_count: int
-    gif_first_frame: bool
+    animated_gif: bool
+    gif_scaled: bool
 
 
 def image_symbol(asset: str | Path) -> str:
@@ -52,11 +56,61 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
 
     with Image.open(source) as opened:
         frame_count = int(getattr(opened, "n_frames", 1))
-        # seek(0) is explicit for GIF and harmless for ordinary images.
-        opened.seek(0)
-        rgba = opened.convert("RGBA")
-        width, height = rgba.size
-        raw_rgba = rgba.tobytes()
+        width, height = opened.size
+        animated_gif = source.suffix.lower() == ".gif" and frame_count > 1
+        if animated_gif:
+            source_width, source_height = width, height
+            scale = min(1.0, LVGL_GIF_MAX_WIDTH / max(1, source_width))
+            width, height = max(1, round(source_width * scale)), max(1, round(source_height * scale))
+            frames, durations = [], []
+            for frame in ImageSequence.Iterator(opened):
+                rgba = frame.convert("RGBA")
+                if scale < 1.0:
+                    rgba = rgba.resize((width, height), Image.Resampling.LANCZOS)
+                frames.append(rgba)
+                durations.append(max(20, int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)))
+            encoded = BytesIO()
+            frames[0].save(encoded, format="GIF", save_all=True, append_images=frames[1:], duration=durations,
+                           loop=int(opened.info.get("loop", 0)), disposal=2, optimize=False)
+            raw_gif = encoded.getvalue()
+            gif_scaled = (width, height) != (source_width, source_height)
+            for frame in frames:
+                frame.close()
+        else:
+            raw_gif = b""
+            gif_scaled = False
+        if not animated_gif:
+            opened.seek(0)
+            rgba = opened.convert("RGBA")
+            raw_rgba = rgba.tobytes()
+
+    destination_dir = Path(destination_dir)
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    output = destination_dir / f"{symbol}.c"
+    if animated_gif:
+        rows = []
+        for offset in range(0, len(raw_gif), 16):
+            rows.append("    " + ", ".join(f"0x{value:02X}" for value in raw_gif[offset : offset + 16]) + ",")
+        byte_lines = "\n".join(rows)
+        output.write_text(
+            f'''/* Generated from animated {source.name}; do not edit manually. */
+#include "lvgl.h"
+
+const uint8_t {symbol}_map[] = {{
+{byte_lines}
+}};
+
+const lv_image_dsc_t {symbol} = {{
+    .header = {{
+        .cf = LV_COLOR_FORMAT_RAW,
+        .w = 0,
+        .h = 0,
+    }},
+    .data_size = sizeof({symbol}_map),
+    .data = {symbol}_map,
+}};
+''', encoding="utf-8")
+        return LvglAsset(source, output, symbol, width, height, frame_count, True, gif_scaled)
 
     # LV_COLOR_FORMAT_ARGB8888 is represented in native little-endian memory as
     # B,G,R,A.  Generate rows directly to keep the resource independent of PIL.
@@ -65,9 +119,6 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         red, green, blue, alpha = raw_rgba[offset : offset + 4]
         data[offset : offset + 4] = bytes((blue, green, red, alpha))
 
-    destination_dir = Path(destination_dir)
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    output = destination_dir / f"{symbol}.c"
     rows = []
     for offset in range(0, len(data), 16):
         rows.append("    " + ", ".join(f"0x{value:02X}" for value in data[offset : offset + 16]) + ",")
@@ -95,4 +146,4 @@ const lv_image_dsc_t {symbol} = {{
 '''.replace("\n+const", "\nconst"),
         encoding="utf-8",
     )
-    return LvglAsset(source, output, symbol, width, height, frame_count, frame_count > 1 and source.suffix.lower() == ".gif")
+    return LvglAsset(source, output, symbol, width, height, frame_count, False, False)

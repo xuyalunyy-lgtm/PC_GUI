@@ -114,6 +114,8 @@ def validate_spec(data: dict[str, Any]) -> None:
         if not isinstance(screen.get(key), (int, float)) or screen[key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
     allowed = {"label", "button", "slider", "image", "container", "custom_container", "component"}
+    style_colors = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
+    style_numbers = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255), "pad_all": (0, 32767)}
     ids = set()
     image_symbols = set()
     for widget in data["widgets"]:
@@ -137,6 +139,27 @@ def validate_spec(data: dict[str, Any]) -> None:
             if symbol in image_symbols:
                 raise ValueError(f"duplicate LVGL image symbol: {symbol}")
             image_symbols.add(symbol)
+            image_align = widget.get("image_align", "contain")
+            if image_align not in {"contain", "stretch", "cover", "center"}:
+                raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
+        if widget.get("type") == "slider":
+            minimum = widget.get("min_value", 0)
+            maximum = widget.get("max_value", 100)
+            value = widget.get("value", minimum)
+            if not all(isinstance(item, (int, float)) for item in (minimum, maximum, value)) or minimum > maximum or not minimum <= value <= maximum:
+                raise ValueError(f"{wid} slider range/value is invalid")
+        style = widget.get("style", {})
+        if not isinstance(style, dict):
+            raise ValueError(f"{wid}.style must be an object")
+        unsupported_style = set(style) - style_colors - set(style_numbers)
+        if unsupported_style:
+            raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported_style))}")
+        for key in style_colors:
+            if key in style and (not isinstance(style[key], str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", style[key])):
+                raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
+        for key, (minimum, maximum) in style_numbers.items():
+            if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
+                raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
         for key in ("x", "y", "width", "height"):
             if not isinstance(widget.get(key, 0), (int, float)):
                 raise ValueError(f"{wid}.{key} must be numeric")
@@ -296,6 +319,27 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
     image_declare = "LV_IMG_DECLARE" if lvgl_version == "8" else "LV_IMAGE_DECLARE"
     image_creator = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
     image_set_source = "lv_img_set_src" if lvgl_version == "8" else "lv_image_set_src"
+
+    def color_hex(value: str) -> str:
+        return "0x" + value[1:].upper()
+
+    def style_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
+        style = widget.get("style", {})
+        if not style:
+            return []
+        result = []
+        for key, api in (("bg_color", "bg_color"), ("text_color", "text_color"), ("border_color", "border_color")):
+            if key in style:
+                result.append(f"    lv_obj_set_style_{api}({widget_id}, lv_color_hex({color_hex(style[key])}), LV_PART_MAIN);")
+        for key, api in (("border_width", "border_width"), ("radius", "radius"), ("opa", "opa"), ("pad_all", "pad_all")):
+            if key in style:
+                result.append(f"    lv_obj_set_style_{api}({widget_id}, {int(style[key])}, LV_PART_MAIN);")
+        if widget.get("type") == "slider":
+            if "indicator_color" in style:
+                result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(style['indicator_color'])}), LV_PART_INDICATOR);")
+            if "knob_color" in style:
+                result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(style['knob_color'])}), LV_PART_KNOB);")
+        return result
     image_declarations = []
     for w in spec["widgets"]:
         if w.get("type") == "image":
@@ -308,19 +352,31 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
     router_callbacks = []
     for w in spec["widgets"]:
         wid = wname(w)
+        is_animated_gif = lvgl_version == "9" and w.get("type") == "image" and Path(str(w.get("asset", ""))).suffix.lower() == ".gif"
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
             lines.append(f"    {wid} = {creator}(page, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
         else:
             button_creator = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
-            creator = {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
+            creator = "lv_gif_create" if is_animated_gif else {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
             lines.append(f"    {wid} = {creator}(page);")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") == "label" and "text" in w:
             lines.append(f"    lv_label_set_text({wid}, {json.dumps(str(w['text']))});")
         if w.get("type") == "image":
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
-            lines.append(f"    {image_set_source}({wid}, &{symbol});")
+            if is_animated_gif:
+                lines.append(f"    lv_gif_set_color_format({wid}, LV_COLOR_FORMAT_ARGB8888);")
+                lines.append(f"    lv_gif_set_src({wid}, &{symbol});")
+            else:
+                lines.append(f"    {image_set_source}({wid}, &{symbol});")
+            if lvgl_version == "9":
+                align = {"contain": "LV_IMAGE_ALIGN_CONTAIN", "stretch": "LV_IMAGE_ALIGN_STRETCH", "cover": "LV_IMAGE_ALIGN_COVER", "center": "LV_IMAGE_ALIGN_CENTER"}.get(w.get("image_align", "contain"), "LV_IMAGE_ALIGN_CONTAIN")
+                lines.append(f"    lv_image_set_inner_align({wid}, {align});")
+        if w.get("type") == "slider":
+            lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
+            lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
+        lines.extend(style_lines(wid, w))
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None

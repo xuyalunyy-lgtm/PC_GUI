@@ -283,6 +283,8 @@ def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
     return f'''cmake_minimum_required(VERSION 3.20)
 {compiler_line}project(ui_lvgl_simulator C)
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Simulator does not build LVGL examples" FORCE)
 add_subdirectory("{lvgl_root}" lvgl_build)
 file(GLOB UI_GENERATED_SOURCES "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/*.c")
 {assets_glob}
@@ -292,11 +294,29 @@ target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl)
 '''
 
 
-def _lv_conf_text() -> str:
-    return '''#ifndef LV_CONF_H
+def simulator_memory_budget(width: int, height: int) -> int:
+    """Return simulator heap bytes for double buffering plus GIF/layer headroom."""
+    frame_bytes = max(1, int(width)) * max(1, int(height)) * 4  # XRGB/ARGB8888
+    double_buffer_bytes = frame_bytes * 2
+    # A third frame covers GIF decode/transform work; 2 MiB covers widgets,
+    # styles and temporary layers on small screens.  Never use less than 4 MiB.
+    return max(4 * 1024 * 1024, double_buffer_bytes + frame_bytes + 2 * 1024 * 1024)
+
+
+def _lv_conf_text(width: int, height: int) -> str:
+    frame_bytes = width * height * 4
+    memory_bytes = simulator_memory_budget(width, height)
+    return f'''#ifndef LV_CONF_H
 #define LV_CONF_H
 #define LV_USE_WINDOWS 1
 #define LV_USE_OS LV_OS_WINDOWS
+/* Generated from the configured {width} x {height} screen.
+ * The heap covers two display buffers, one GIF/decode frame, and 2 MiB UI headroom. */
+#define UI_SIMULATOR_FRAME_BYTES ({frame_bytes}U)
+#define UI_SIMULATOR_DOUBLE_BUFFER_BYTES ({frame_bytes * 2}U)
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
+#define LV_MEM_SIZE ({memory_bytes}U)
+#define LV_USE_GIF 1
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #endif
@@ -306,15 +326,43 @@ def _lv_conf_text() -> str:
 def _main_text(project: dict[str, Any]) -> str:
     width, height = int(project["screen"]["width"]), int(project["screen"]["height"])
     return f'''#include <windows.h>
+#include <stdio.h>
 #include "lvgl.h"
 #include "ui_router.h"
 
+static void ui_simulator_write_diagnostics(ui_router_t *router) {{
+    FILE *file = fopen("diagnostic.log", "w");
+    if (!file) return;
+    lv_obj_t *page = ui_router_current(router);
+    fprintf(file, "page=%p children=%d\\n", (void *)page, page ? (int)lv_obj_get_child_count(page) : 0);
+#if LV_USE_GIF
+    if (page) {{
+        uint32_t count = lv_obj_get_child_count(page);
+        for (uint32_t index = 0; index < count; index++) {{
+            lv_obj_t *child = lv_obj_get_child(page, (int32_t)index);
+            if (lv_obj_check_type(child, &lv_gif_class)) {{
+                fprintf(file, "gif[%u]: loaded=%d frames=%d frame=%d\\n", (unsigned)index,
+                        (int)lv_gif_is_loaded(child), (int)lv_gif_get_frame_count(child),
+                        (int)lv_gif_get_current_frame_index(child));
+            }}
+        }}
+    }}
+#endif
+    fclose(file);
+}}
+
 int main(void) {{
     lv_init();
-    /* Application mode is used because the LVGL 9 Windows driver's fixed simulator
-       mode can skip the first framebuffer refresh on some Windows configurations. */
+    /* Application mode refreshes reliably with the LVGL 9 Windows driver.  Make
+       its native window fixed-size instead of using the driver's simulator mode. */
     lv_display_t *display = lv_windows_create_display(L"UI Productivity LVGL Simulator ({width}x{height})", {width}, {height}, 100, false, false);
     if (!display) return 2;
+    HWND hwnd = lv_windows_get_display_window_handle(display);
+    if (hwnd) {{
+        LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+        SetWindowLongPtr(hwnd, GWL_STYLE, style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    }}
     lv_lock();
     lv_display_set_default(display);
     lv_indev_t *pointer = lv_windows_acquire_pointer_indev(display);
@@ -328,6 +376,7 @@ int main(void) {{
     if (router) {{
         lv_obj_invalidate(ui_router_current(router));
         lv_refr_now(display);
+        ui_simulator_write_diagnostics(router);
     }}
     lv_unlock();
     if (!router) return 4;
@@ -354,7 +403,8 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     generate(project_spec, generated_dir)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     (root / "CMakeLists.txt").write_text(_cmake_text(project, profile), encoding="utf-8", newline="\n")
-    (root / "lv_conf.h").write_text(_lv_conf_text(), encoding="utf-8", newline="\n")
+    width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
+    (root / "lv_conf.h").write_text(_lv_conf_text(width, height), encoding="utf-8", newline="\n")
     (root / "simulator_main.c").write_text(_main_text(project_spec), encoding="utf-8", newline="\n")
     (root / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return project

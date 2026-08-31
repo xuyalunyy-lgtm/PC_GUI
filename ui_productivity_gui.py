@@ -59,6 +59,7 @@ LANGUAGE_PAIRS = {
     "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
     "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
     "工作区": "Workspace", "高级微调": "Advanced Tune",
+    "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
     "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
     "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
     "文本标签": "Text label", "按钮": "Button", "滑块": "Slider", "图片（需 asset）": "Image (needs asset)",
@@ -515,8 +516,14 @@ class UiProductivityApp(tk.Tk):
         self.widget_list = self._register_design(tk.Listbox(tree_frame, height=6, exportselection=False, selectmode="extended"))
         self.widget_list.pack(fill="x")
         self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
-        property_frame = ttk.Labelframe(widget_tab, text="选中控件属性", padding=(4, 3))
-        property_frame.pack(fill="x", pady=(0, 6))
+        property_tabs = ttk.Notebook(widget_tab)
+        property_tabs.pack(fill="both", expand=True, pady=(0, 6))
+        property_frame = ttk.Frame(property_tabs, padding=5)
+        style_frame = ttk.Frame(property_tabs, padding=5)
+        behavior_frame = ttk.Frame(property_tabs, padding=5)
+        property_tabs.add(property_frame, text="属性")
+        property_tabs.add(style_frame, text="样式")
+        property_tabs.add(behavior_frame, text="行为")
         self.property_vars = {key: tk.StringVar() for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component")}
         for row, key in enumerate(("id", "type", "x", "y", "width", "height", "text", "asset", "component")):
             ttk.Label(property_frame, text=key, width=9).grid(row=row, column=0, sticky="w")
@@ -525,15 +532,30 @@ class UiProductivityApp(tk.Tk):
             if key in {"id", "type"}:
                 entry.configure(state="readonly")
         property_frame.columnconfigure(1, weight=1)
+        ttk.Label(style_frame, text="主部件样式（LVGL PART_MAIN）", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
+        for row, key in enumerate(("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color"), start=1):
+            ttk.Label(style_frame, text=key, width=16).grid(row=row, column=0, sticky="w")
+            self._register_design(ttk.Entry(style_frame, textvariable=self.style_vars[key], width=22)).grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+        style_frame.columnconfigure(1, weight=1)
+        ttk.Label(style_frame, text="颜色用 #RRGGBB；indicator/knob 仅滑块使用", foreground="#65707b", wraplength=250).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
+        for row, key in enumerate(("min_value", "max_value", "value")):
+            ttk.Label(behavior_frame, text=key, width=12).grid(row=row, column=0, sticky="w")
+            self._register_design(ttk.Entry(behavior_frame, textvariable=self.slider_vars[key], width=20)).grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+        self.image_align_var = tk.StringVar(value="contain")
+        ttk.Label(behavior_frame, text="image_align", width=12).grid(row=3, column=0, sticky="w")
+        self._register_design(ttk.Combobox(behavior_frame, textvariable=self.image_align_var, values=("contain", "stretch", "cover", "center"), state="readonly", width=18)).grid(row=3, column=1, sticky="ew", padx=(3, 0), pady=1)
         self.event_action_var = tk.StringVar(value="无")
         self.event_page_var = tk.StringVar()
-        ttk.Label(property_frame, text="点击动作", width=9).grid(row=9, column=0, sticky="w")
-        self.event_action_combo = self._register_design(ttk.Combobox(property_frame, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=20))
-        self.event_action_combo.grid(row=9, column=1, sticky="ew", padx=(3, 0))
-        ttk.Label(property_frame, text="目标页面", width=9).grid(row=10, column=0, sticky="w")
-        self.event_page_combo = self._register_design(ttk.Combobox(property_frame, textvariable=self.event_page_var, state="readonly", width=20))
-        self.event_page_combo.grid(row=10, column=1, sticky="ew", padx=(3, 0))
-        self._register_design(ttk.Button(property_frame, text="应用属性", command=self._apply_properties)).grid(row=11, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        ttk.Label(behavior_frame, text="点击动作", width=12).grid(row=4, column=0, sticky="w", pady=(8, 0))
+        self.event_action_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=20))
+        self.event_action_combo.grid(row=4, column=1, sticky="ew", padx=(3, 0), pady=(8, 0))
+        ttk.Label(behavior_frame, text="目标页面", width=12).grid(row=5, column=0, sticky="w")
+        self.event_page_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.event_page_var, state="readonly", width=20))
+        self.event_page_combo.grid(row=5, column=1, sticky="ew", padx=(3, 0))
+        self._register_design(ttk.Button(behavior_frame, text="应用全部属性", command=self._apply_properties)).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        behavior_frame.columnconfigure(1, weight=1)
         align_frame = ttk.Labelframe(widget_tab, text="对齐与分布", padding=(4, 3))
         align_frame.pack(fill="x")
         for label, command in (("左", "left"), ("水平居中", "hcenter"), ("右", "right"), ("上", "top"), ("垂直居中", "vcenter"), ("下", "bottom"), ("水平等距", "hspace"), ("垂直等距", "vspace")):
@@ -808,7 +830,8 @@ class UiProductivityApp(tk.Tk):
         converted = []
         for asset in assets:
             result = convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset))
-            gif_note = "（GIF 已导出首帧）" if result.gif_first_frame else ""
+            gif_note = (f"（GIF 动画已缩放为 {result.width}×{result.height}）" if result.animated_gif and result.gif_scaled
+                        else "（保留 GIF 动画）" if result.animated_gif else "")
             converted.append(f"{asset} -> {result.output.name} {result.width}×{result.height}{gif_note}")
         profile = self._simulator_profile()
         profile["assets_dir"] = str(LVGL_ASSET_DIR)
@@ -1134,6 +1157,13 @@ class UiProductivityApp(tk.Tk):
         for key, variable in self.property_vars.items():
             default = 0 if key in {"x", "y", "width", "height"} else ""
             variable.set("" if widget is None else str(widget.get(key, default)))
+        style = widget.get("style", {}) if widget else {}
+        for key, variable in self.style_vars.items():
+            variable.set("" if not widget else str(style.get(key, "")))
+        for key, variable in self.slider_vars.items():
+            defaults = {"min_value": 0, "max_value": 100, "value": 0}
+            variable.set("" if not widget or widget.get("type") != "slider" else str(widget.get(key, defaults[key])))
+        self.image_align_var.set("contain" if not widget or widget.get("type") != "image" else str(widget.get("image_align", "contain")))
         events = widget.get("events", {}) if widget else {}
         action = events.get("clicked", {}) if isinstance(events, dict) else {}
         if action.get("action") == "navigate":
@@ -1237,6 +1267,25 @@ class UiProductivityApp(tk.Tk):
                     widget[key] = value
                 elif key in widget:
                     widget.pop(key)
+            style = {}
+            for key, variable in self.style_vars.items():
+                value = variable.get().strip()
+                if not value:
+                    continue
+                style[key] = int(value) if key in {"border_width", "radius", "opa", "pad_all"} else value
+            if style:
+                widget["style"] = style
+            else:
+                widget.pop("style", None)
+            if widget.get("type") == "slider":
+                for key, variable in self.slider_vars.items():
+                    value = variable.get().strip()
+                    if value:
+                        widget[key] = int(value)
+                    else:
+                        widget.pop(key, None)
+            if widget.get("type") == "image":
+                widget["image_align"] = self.image_align_var.get().strip() or "contain"
             action_name = self.event_action_var.get()
             if action_name not in {"无", "None"}:
                 if not is_project_spec(spec):
@@ -1314,6 +1363,9 @@ class UiProductivityApp(tk.Tk):
                 w, h = float(widget.get("width", 0)), float(widget.get("height", 0))
                 left, top, right, bottom = ox + x * scale, oy + y * scale, ox + (x + w) * scale, oy + (y + h) * scale
                 fill, text_color = colors.get(widget.get("type"), colors["container"])
+                style = widget.get("style", {}) if isinstance(widget.get("style", {}), dict) else {}
+                fill = style.get("bg_color", fill)
+                text_color = style.get("text_color", text_color)
                 tag = f"widget:{widget.get('id')}"
                 if widget.get("type") == "label":
                     self.canvas.create_text(left, top + max(h * scale / 2, 8), anchor="w", text=str(widget.get("text", widget.get("id", ""))), fill=text_color, tags=(tag,))
@@ -1359,6 +1411,20 @@ class UiProductivityApp(tk.Tk):
                     except (OSError, tk.TclError, ValueError):
                         self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
                         self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text="图片无法读取", fill=text_color, tags=(tag,))
+                elif widget.get("type") == "slider":
+                    border = style.get("border_color", "#3478c9")
+                    track_top = top + max(2, (bottom - top) * 0.3)
+                    track_bottom = bottom - max(2, (bottom - top) * 0.3)
+                    self.canvas.create_rectangle(left, track_top, right, track_bottom, fill=fill, outline=border, tags=(tag,))
+                    minimum, maximum = float(widget.get("min_value", 0)), float(widget.get("max_value", 100))
+                    value = float(widget.get("value", minimum))
+                    progress = 0 if maximum <= minimum else min(1, max(0, (value - minimum) / (maximum - minimum)))
+                    knob_x = left + (right - left) * progress
+                    indicator = style.get("indicator_color", "#3478c9")
+                    self.canvas.create_rectangle(left, track_top, knob_x, track_bottom, fill=indicator, outline="", tags=(tag,))
+                    radius = max(4, min((bottom - top) / 2, 10))
+                    knob = style.get("knob_color", indicator)
+                    self.canvas.create_oval(knob_x - radius, (top + bottom) / 2 - radius, knob_x + radius, (top + bottom) / 2 + radius, fill=knob, outline=knob, tags=(tag,))
                 else:
                     self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, dash=(4, 2) if widget.get("type") in {"component", "custom_container"} else None, tags=(tag,))
                     label = widget.get("text", widget.get("asset", widget.get("component", widget.get("id", ""))))
