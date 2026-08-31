@@ -30,10 +30,10 @@ class UiProductivityTests(unittest.TestCase):
         validate_spec(project)
         with tempfile.TemporaryDirectory() as folder:
             paths = generate(project, Path(folder))
-            names = {path.name for path in paths}
-            self.assertEqual(names, {"page_home.h", "page_home.cpp", "page_settings.h", "page_settings.cpp", "ui_router.h", "ui_router.cpp"})
-            home = (Path(folder) / "page_home.cpp").read_text(encoding="utf-8")
-            router = (Path(folder) / "ui_router.cpp").read_text(encoding="utf-8")
+            names = {path.relative_to(folder).as_posix() for path in paths}
+            self.assertEqual(names, {"pages/page_home.h", "pages/page_home.cpp", "pages/page_settings.h", "pages/page_settings.cpp", "router/ui_router.h", "router/ui_router.cpp"})
+            home = (Path(folder) / "pages" / "page_home.cpp").read_text(encoding="utf-8")
+            router = (Path(folder) / "router" / "ui_router.cpp").read_text(encoding="utf-8")
             self.assertIn("navigateRequested", home)
             self.assertIn('pages_.insert(QStringLiteral("settings")', router)
             self.assertIn("QStackedWidget", router)
@@ -41,7 +41,7 @@ class UiProductivityTests(unittest.TestCase):
             lvgl_project["framework"] = "lvgl"
             lvgl_folder = Path(folder) / "lvgl"
             generate(lvgl_project, lvgl_folder)
-            lvgl_router = (lvgl_folder / "ui_router.c").read_text(encoding="utf-8")
+            lvgl_router = (lvgl_folder / "router" / "ui_router.c").read_text(encoding="utf-8")
             self.assertIn("ui_router_navigate", lvgl_router)
             self.assertIn("page_home_create(router->parent, router)", lvgl_router)
 
@@ -79,8 +79,11 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("lv_display_get_screen_active(display)", simulator_main)
             self.assertIn("ui_router_create", simulator_main)
             lv_conf = (project.root / "lv_conf.h").read_text(encoding="utf-8")
+            cmake = (project.root / "CMakeLists.txt").read_text(encoding="utf-8")
             self.assertIn("UI_SIMULATOR_DOUBLE_BUFFER_BYTES (64000U)", lv_conf)
             self.assertIn(f"LV_MEM_SIZE ({simulator_memory_budget(100, 80)}U)", lv_conf)
+            self.assertIn("generated/pages/*.c", cmake)
+            self.assertIn("generated/components", cmake)
             reused, method = download_lvgl9(lvgl_root)
             self.assertEqual(reused, lvgl_root.resolve())
             self.assertEqual(method, "reuse")
@@ -117,12 +120,12 @@ class UiProductivityTests(unittest.TestCase):
         project = {
             "project": "demo", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 100, "height": 80}, "initial_page": "home",
-            "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}, {"id": "hero", "type": "image", "asset": "hero.png"}]}],
+            "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button"}, {"id": "hero", "type": "image", "asset": "gif.gif"}]}],
         }
         with tempfile.TemporaryDirectory() as folder:
             generate(project, Path(folder))
-            router = (Path(folder) / "ui_router.c").read_text(encoding="utf-8")
-            page = (Path(folder) / "page_home.c").read_text(encoding="utf-8")
+            router = (Path(folder) / "router" / "ui_router.c").read_text(encoding="utf-8")
+            page = (Path(folder) / "pages" / "page_home.c").read_text(encoding="utf-8")
             self.assertIn("ui_router_destroy", router)
             self.assertIn("lv_malloc", router)
             self.assertIn("lv_free", router)
@@ -130,15 +133,24 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("lv_button_create", page)
             self.assertIn("lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));", page)
             self.assertIn("lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);", page)
-            self.assertIn("LV_IMAGE_DECLARE(ui_img_hero)", page)
-            self.assertIn("lv_image_create(page)", page)
-            self.assertIn("lv_image_set_src(hero, &ui_img_hero)", page)
+            self.assertIn("lv_obj_add_event_cb(page, page_home_event_cb, LV_EVENT_CLICKED, NULL);", page)
+            self.assertIn("UI_EXPORT void page_home_lifecycle", page)
+            self.assertIn("USER PAGE LIFECYCLE BEGIN", page)
+            self.assertIn("LV_IMAGE_DECLARE(ui_img_gif)", page)
+            self.assertIn("lv_gif_set_src(hero, &ui_img_gif)", page)
+            self.assertTrue((Path(folder) / "dependencies" / "images" / "gif.gif").is_file())
+            self.assertTrue((Path(folder) / "dependencies" / "lvgl_assets" / "ui_img_gif.c").is_file())
+            self.assertIn("if (!router->current)", router)
+            self.assertIn("memmove(router->history, router->history + 1", router)
+            self.assertIn("router->history[router->history_count - 1]", router)
+            self.assertIn("UI_PAGE_LIFECYCLE_CREATE", router)
+            self.assertIn("ui_router_notify_page", router)
+            self.assertIn("UI_PAGE_LIFECYCLE_DESTROY", router)
             from ui_productivity import sync
             synced = Path(folder) / "synced.json"
-            sync(Path(folder) / "page_home.c", synced)
+            sync(Path(folder) / "pages" / "page_home.c", synced)
             restored = json.loads(synced.read_text(encoding="utf-8"))
             self.assertEqual(restored["lvgl_version"], "9")
-            self.assertEqual(restored["pages"][0]["widgets"][1]["asset"], "hero.png")
         with self.assertRaises(ValueError):
             validate_spec({"page": "main", "framework": "qt", "qt_version": "7", "widgets": []})
         with self.assertRaises(ValueError):

@@ -26,3 +26,14 @@ class LvglStyleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "#RRGGBB"):
             validate_spec({"page": "main", "framework": "lvgl", "widgets": [{"id": "button", "type": "button", "style": {"bg_color": "blue"}}]})
 
+    def test_generates_centered_label_for_button_text(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [{"id": "confirm", "type": "button", "text": "确认", "x": 1, "y": 2, "width": 80, "height": 32}],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertIn("confirm = lv_button_create(page);", source)
+        self.assertIn("lv_obj_t *confirm_label = lv_label_create(confirm);", source)
+        self.assertIn("lv_label_set_text(confirm_label,", source)
+        self.assertIn("lv_obj_center(confirm_label);", source)

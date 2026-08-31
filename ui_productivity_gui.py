@@ -8,8 +8,10 @@ import difflib
 import hashlib
 import json
 import logging
+import mmap
 import os
 import re
+import struct
 import unicodedata
 import shutil
 import socket
@@ -70,6 +72,8 @@ LANGUAGE_PAIRS = {
     "标准流程：": "Workflow:", "一键运行": "Build & Run", "仅构建": "Build Only", "停止": "Stop", "更多 ▾": "More ▾",
     "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder", "查看视觉对比": "View Visual Diff",
     "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
+    "预览与代码": "Preview & Code", "预览布局:": "Layout:", "放大预览": "Preview", "放大代码": "Code", "双窗口": "Split",
+    "自动重建": "Auto Rebuild", "TK 编辑": "TK Edit", "等待 LVGL": "Waiting LVGL", "LVGL 同步中": "LVGL Syncing", "LVGL 实时": "LVGL Live",
     "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
     "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
     "文本标签": "Text label", "按钮": "Button", "滑块": "Slider", "图片（需 asset）": "Image (needs asset)",
@@ -333,12 +337,20 @@ class UiProductivityApp(tk.Tk):
         self._settings = self._load_settings()
         self.grid_enabled = tk.BooleanVar(value=bool(self._settings.get("grid_enabled", True)))
         self.grid_size_var = tk.StringVar(value=str(self._settings.get("grid_size", 8)))
+        self.auto_rebuild_var = tk.BooleanVar(value=bool(self._settings.get("auto_rebuild_simulator", True)))
         self._simulator_project: SimulatorProject | None = None
         self._simulator_process: subprocess.Popen[str] | None = None
         self._simulator_building = False
         self._run_after_build = False
         self._simulator_ipc_port: int | None = None
         self._last_live_update = 0.0
+        self._ipc_sequence = 0
+        self._frame_mapping = None
+        self._frame_mapping_name: str | None = None
+        self._frame_mapping_size = 0
+        self._auto_rebuild_job: str | None = None
+        self._auto_rebuild_output_dir: Path | None = None
+        self._auto_rebuild_process: subprocess.Popen[str] | None = None
         self._comparison_dialog: tk.Toplevel | None = None
         self._comparison_images = []
         self._runtime_init_job: str | None = None
@@ -350,9 +362,11 @@ class UiProductivityApp(tk.Tk):
     def _configure_visual_style(self) -> None:
         """Apply a compact, calm visual language without adding dependencies."""
         colors = {
-            "background": "#f4f7fb", "surface": "#ffffff", "text": "#172033",
-            "muted": "#667085", "accent": "#2563eb", "accent_active": "#1d4ed8",
-            "border": "#d7dee9", "selection": "#dbeafe",
+            "background": "#edf2f8", "surface": "#ffffff", "text": "#14213d",
+            "muted": "#64748b", "accent": "#2563eb", "accent_active": "#1d4ed8",
+            "border": "#cbd5e1", "selection": "#dbeafe", "navy": "#16325c",
+            "success": "#059669", "success_active": "#047857", "danger": "#dc2626",
+            "warning": "#d97706", "cyan": "#0891b2",
         }
         self.configure(background=colors["background"])
         self.option_add("*Font", (self.preview_font_family, 9))
@@ -367,13 +381,18 @@ class UiProductivityApp(tk.Tk):
             pass
         style.configure(".", background=colors["background"], foreground=colors["text"], font=(self.preview_font_family, 9))
         style.configure("TFrame", background=colors["background"])
+        style.configure("Toolbar.TFrame", background="#e4ebf5")
         style.configure("TLabelframe", background=colors["background"], bordercolor=colors["border"], relief="solid")
         style.configure("TLabelframe.Label", background=colors["background"], foreground=colors["muted"], font=(self.preview_font_family, 9, "bold"))
         style.configure("TLabel", background=colors["background"], foreground=colors["text"])
-        style.configure("TButton", padding=(9, 4), borderwidth=0, relief="flat")
-        style.map("TButton", background=[("active", "#e7efff"), ("pressed", "#dbeafe")], foreground=[("disabled", "#98a2b3")])
+        style.configure("TButton", background="#f8fafc", foreground=colors["text"], padding=(9, 5), borderwidth=1, relief="flat")
+        style.map("TButton", background=[("active", "#e2e8f0"), ("pressed", "#dbeafe")], foreground=[("disabled", "#98a2b3")])
         style.configure("Accent.TButton", background=colors["accent"], foreground="#ffffff", padding=(10, 4))
         style.map("Accent.TButton", background=[("active", colors["accent_active"]), ("pressed", "#1e40af"), ("disabled", "#a9c3f5")])
+        style.configure("Run.TButton", background=colors["success"], foreground="#ffffff", padding=(11, 5))
+        style.map("Run.TButton", background=[("active", colors["success_active"]), ("pressed", "#065f46")])
+        style.configure("Danger.TButton", background="#fee2e2", foreground="#991b1b", padding=(10, 5))
+        style.map("Danger.TButton", background=[("active", "#fecaca"), ("pressed", "#fca5a5")])
         style.configure("TEntry", fieldbackground=colors["surface"], bordercolor=colors["border"], padding=3)
         style.configure("TCombobox", fieldbackground=colors["surface"], padding=3)
         style.configure("TCheckbutton", background=colors["background"], padding=(3, 1))
@@ -381,6 +400,11 @@ class UiProductivityApp(tk.Tk):
         style.configure("TNotebook.Tab", padding=(11, 5), background="#e9eef6", foreground=colors["muted"])
         style.map("TNotebook.Tab", background=[("selected", colors["surface"]), ("active", "#edf3ff")], foreground=[("selected", colors["accent"]), ("active", colors["text"])])
         style.configure("Status.TLabel", background="#eaf1ff", foreground="#254171", padding=(10, 5))
+        style.configure("Brand.TLabel", background="#e4ebf5", foreground=colors["navy"], font=(self.preview_font_family, 11, "bold"), padding=(2, 3))
+        style.configure("PreviewTk.TLabel", background="#e2e8f0", foreground="#475569", padding=(8, 3))
+        style.configure("PreviewWait.TLabel", background="#fef3c7", foreground="#92400e", padding=(8, 3))
+        style.configure("PreviewLive.TLabel", background="#d1fae5", foreground="#065f46", padding=(8, 3))
+        style.configure("PreviewSync.TLabel", background="#cffafe", foreground="#155e75", padding=(8, 3))
         # The stock clam theme draws a dotted focus rectangle inside tabs and
         # buttons.  It reads as a second, noisy selection state in a designer,
         # so use layouts with the focus element removed while retaining normal
@@ -424,6 +448,7 @@ class UiProductivityApp(tk.Tk):
             pass
         if self._simulator_process and self._simulator_process.poll() is None:
             self._simulator_process.terminate()
+        self._close_frame_mapping()
         if self._preview_job is not None:
             try:
                 self.after_cancel(self._preview_job)
@@ -435,6 +460,12 @@ class UiProductivityApp(tk.Tk):
             except tk.TclError:
                 pass
             self._runtime_init_job = None
+        if self._auto_rebuild_job is not None:
+            try:
+                self.after_cancel(self._auto_rebuild_job)
+            except tk.TclError:
+                pass
+            self._auto_rebuild_job = None
         for job in self._gif_jobs.values():
             try:
                 self.after_cancel(job)
@@ -507,10 +538,11 @@ class UiProductivityApp(tk.Tk):
         self.bind_all("<Control-y>", self._redo_edit)
         self.bind_all("<Control-d>", self._duplicate_selected)
         self.bind_all("<Delete>", self._delete_selected)
-        toolbar = ttk.Frame(self, padding=8)
+        toolbar = ttk.Frame(self, padding=(10, 8), style="Toolbar.TFrame")
         toolbar.pack(fill="x")
-        mainbar = ttk.Frame(toolbar)
+        mainbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
         mainbar.pack(fill="x", pady=(0, 3))
+        ttk.Label(mainbar, text="LVGL UI Studio", style="Brand.TLabel").pack(side="left", padx=(0, 12))
         self._add_toolbar_menu(mainbar, "文件", [("保存 DSL", self.save_spec)])
         self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 6))
         self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))])
@@ -518,7 +550,7 @@ class UiProductivityApp(tk.Tk):
         self._add_toolbar_menu(mainbar, "交付", [("生成结果", self.show_generation_results), ("生成 Diff", self.preview_generation_diff)])
         self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=(7, 3))
         self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left")
-        settingsbar = ttk.Frame(toolbar)
+        settingsbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
         settingsbar.pack(fill="x", pady=(0, 3))
         self.settingsbar = settingsbar
         self.framework_var = tk.StringVar(value="lvgl")
@@ -540,6 +572,7 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Button(settingsbar, text="渲染", command=self.render_preview)).pack(side="left", padx=6)
         self.auto_preview_var = tk.BooleanVar(value=True)
         self._register_design(ttk.Checkbutton(settingsbar, text="自动预览", variable=self.auto_preview_var)).pack(side="left")
+        ttk.Checkbutton(settingsbar, text="自动重建", variable=self.auto_rebuild_var, command=self._auto_rebuild_changed).pack(side="left", padx=(7, 0))
         ttk.Label(settingsbar, text="模式:").pack(side="left", padx=(14, 3))
         self.mode_var = tk.StringVar(value="设计模式")
         self.mode_combo = ttk.Combobox(settingsbar, textvariable=self.mode_var, values=("设计模式", "运行模式"), state="readonly", width=9)
@@ -551,7 +584,7 @@ class UiProductivityApp(tk.Tk):
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         left = ttk.Labelframe(panes, text="工作区", padding=6)
-        right = ttk.Labelframe(panes, text="原生代码预览", padding=6)
+        right = ttk.Labelframe(panes, text="预览与代码", padding=6)
         self.panes = panes
         self.left_panel = left
         self.right_panel = right
@@ -620,9 +653,9 @@ class UiProductivityApp(tk.Tk):
         simulator_actions = ttk.Frame(simulator_tab)
         simulator_actions.pack(fill="x")
         ttk.Label(simulator_actions, text="标准流程：").pack(side="left")
-        ttk.Button(simulator_actions, text="一键运行", command=self.build_and_run_simulator, style="Accent.TButton").pack(side="left", padx=(4, 3))
+        ttk.Button(simulator_actions, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(4, 3))
         ttk.Button(simulator_actions, text="仅构建", command=self.build_simulator).pack(side="left")
-        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator).pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left", padx=3)
         simulator_more = ttk.Menubutton(simulator_actions, text="更多 ▾")
         simulator_menu = tk.Menu(simulator_more, tearoff=False)
         for label, command in (("预检", self.simulator_preflight), ("检查内置环境", self.show_embedded_runtime_status),
@@ -770,10 +803,12 @@ class UiProductivityApp(tk.Tk):
         self._subwindow_mode = "split"
         subwindow_toolbar = ttk.Frame(right)
         subwindow_toolbar.pack(fill="x", pady=(0, 4))
-        ttk.Label(subwindow_toolbar, text="子窗口:").pack(side="left")
-        ttk.Button(subwindow_toolbar, text="UI 预览最大化", command=lambda: self._set_subwindow_mode("canvas")).pack(side="left", padx=(4, 0))
-        ttk.Button(subwindow_toolbar, text="代码预览最大化", command=lambda: self._set_subwindow_mode("code")).pack(side="left", padx=(4, 0))
-        ttk.Button(subwindow_toolbar, text="恢复双窗口", command=lambda: self._set_subwindow_mode("split")).pack(side="left", padx=(4, 0))
+        self.preview_state_label = ttk.Label(subwindow_toolbar, text="TK 编辑", style="PreviewTk.TLabel")
+        self.preview_state_label.pack(side="right")
+        ttk.Label(subwindow_toolbar, text="预览布局:").pack(side="left")
+        ttk.Button(subwindow_toolbar, text="放大预览", command=lambda: self._set_subwindow_mode("canvas")).pack(side="left", padx=(4, 0))
+        ttk.Button(subwindow_toolbar, text="放大代码", command=lambda: self._set_subwindow_mode("code")).pack(side="left", padx=(4, 0))
+        ttk.Button(subwindow_toolbar, text="双窗口", command=lambda: self._set_subwindow_mode("split")).pack(side="left", padx=(4, 0))
         right_split = ttk.PanedWindow(right, orient="vertical")
         self.right_split = right_split
         self.canvas_frame = ttk.Labelframe(right_split, text="屏幕渲染", padding=6)
@@ -819,6 +854,19 @@ class UiProductivityApp(tk.Tk):
         labels = {"canvas": "已最大化 UI 预览", "code": "已最大化代码预览", "split": "已恢复 UI/代码双窗口"}
         self.status.configure(text=labels[mode])
         self.update_idletasks()
+
+    def _set_preview_badge(self, state: str) -> None:
+        if not hasattr(self, "preview_state_label"):
+            return
+        labels = {
+            "tk": ("TK 编辑", "PreviewTk.TLabel"),
+            "waiting": ("等待 LVGL", "PreviewWait.TLabel"),
+            "syncing": ("LVGL 同步中", "PreviewSync.TLabel"),
+            "live": ("LVGL 实时", "PreviewLive.TLabel"),
+        }
+        text, style = labels.get(state, labels["tk"])
+        language = self.language_var.get() if hasattr(self, "language_var") else "中文"
+        self.preview_state_label.configure(text=localized_text(text, language), style=style)
 
     def _set_language(self) -> None:
         language = self.language_var.get()
@@ -878,6 +926,10 @@ class UiProductivityApp(tk.Tk):
             self._redraw_canvas()
         except ValueError:
             self.status.configure(text="网格大小必须是正整数")
+
+    def _auto_rebuild_changed(self) -> None:
+        self._settings["auto_rebuild_simulator"] = bool(self.auto_rebuild_var.get())
+        self._save_settings()
 
     def _grid_size(self) -> int:
         try:
@@ -1530,7 +1582,10 @@ class UiProductivityApp(tk.Tk):
                 self._schedule_live_snapshot_refresh(120, "应用控件属性")
             self.render_preview(spec)
             if simulator_was_running and not self._simulator_running():
-                self.status.configure(text=f"已应用 {self.selected_widget} 属性；模拟器已关闭，请重新构建运行")
+                if self._auto_rebuild_job is not None or self._simulator_building:
+                    self.status.configure(text=f"已应用 {self.selected_widget} 属性；正在自动重建模拟器")
+                else:
+                    self.status.configure(text=f"已应用 {self.selected_widget} 属性；模拟器已关闭，请重新构建运行")
             else:
                 self.status.configure(text=f"已应用 {self.selected_widget} 属性")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -1617,6 +1672,7 @@ class UiProductivityApp(tk.Tk):
             preview_session = self._preview_session
             snapshot_stale = preview_session.snapshot is not None and preview_session.snapshot_key != snapshot_key
             if preview_session.use_live_frame(snapshot_key, self._force_tk_preview) and ImageTk is not None:
+                self._set_preview_badge(preview_session.state)
                 image = preview_session.snapshot.resize((max(1, int(round(screen_w))), max(1, int(round(screen_h)))), Image.Resampling.LANCZOS)
                 photo = ImageTk.PhotoImage(image)
                 self._image_refs["lvgl_snapshot"] = photo
@@ -1642,10 +1698,13 @@ class UiProductivityApp(tk.Tk):
             scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
             canvas_font_size = max(7, int(round(14 * scale)))
             if preview_session.state == "waiting":
+                self._set_preview_badge("waiting")
                 mode_text = "Tk 编辑预览 · 等待 LVGL"
             elif snapshot_stale and self._simulator_process and self._simulator_process.poll() is None:
+                self._set_preview_badge("tk")
                 mode_text = "Tk 编辑预览 · 修改未同步"
             else:
+                self._set_preview_badge("tk")
                 mode_text = "Tk 编辑预览"
             self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {mode_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
@@ -1759,6 +1818,7 @@ class UiProductivityApp(tk.Tk):
                                             fill="#7893ad", tags=("selection", tag))
         except (ValueError, TypeError, json.JSONDecodeError):
             self.canvas.delete("all")
+            self._set_preview_badge("tk")
         finally:
             self._redrawing = False
 
@@ -2072,15 +2132,41 @@ class UiProductivityApp(tk.Tk):
         current_key = self._lvgl_preview_key(page_spec)
         if session.snapshot_key == current_key:
             return False
+        rebuild_output = self._simulator_project.root.parent if self._simulator_project else None
         process = self._simulator_process
         if process and process.poll() is None:
             process.terminate()
+            self._auto_rebuild_process = process
         self._simulator_process = None
         self._simulator_ipc_port = None
+        self._close_frame_mapping()
         session.reset("DSL 已改变，需要重新构建模拟器")
-        self.status.configure(text="属性已应用；LVGL 模拟器已关闭，请重新构建运行")
+        if self.auto_rebuild_var.get() and rebuild_output is not None:
+            self._auto_rebuild_output_dir = rebuild_output
+            if self._auto_rebuild_job is not None:
+                try:
+                    self.after_cancel(self._auto_rebuild_job)
+                except tk.TclError:
+                    pass
+            self._auto_rebuild_job = self.after(350, self._auto_rebuild_stale_simulator)
+            self.status.configure(text="DSL 已改变；正在自动重建 LVGL 模拟器")
+        else:
+            self.status.configure(text="属性已应用；LVGL 模拟器已关闭，请重新构建运行")
         self.log("当前 DSL 无法实时同步，已关闭过期的 LVGL 模拟器", logging.INFO)
         return True
+
+    def _auto_rebuild_stale_simulator(self) -> None:
+        self._auto_rebuild_job = None
+        if self._auto_rebuild_process is not None and self._auto_rebuild_process.poll() is None:
+            self._auto_rebuild_job = self.after(100, self._auto_rebuild_stale_simulator)
+            return
+        self._auto_rebuild_process = None
+        output_dir = self._auto_rebuild_output_dir
+        self._auto_rebuild_output_dir = None
+        if output_dir is None or self._simulator_running():
+            return
+        self.log("开始自动重建并重启 LVGL 模拟器")
+        self.build_simulator(run_when_ready=True, output_dir=output_dir)
 
     def open_spec(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("JSON DSL", "*.json"), ("All files", "*.*")])
@@ -2343,7 +2429,7 @@ class UiProductivityApp(tk.Tk):
             return
         self.build_simulator(run_when_ready=True)
 
-    def build_simulator(self, run_when_ready: bool = False) -> None:
+    def build_simulator(self, run_when_ready: bool = False, output_dir: Path | None = None) -> None:
         if self._simulator_building:
             self.status.configure(text="模拟器正在构建，请稍候")
             return
@@ -2355,7 +2441,7 @@ class UiProductivityApp(tk.Tk):
             if not self.simulator_preflight():
                 self.status.configure(text="模拟器预检失败")
                 return
-            output_dir = self._simulator_output_dir()
+            output_dir = output_dir or self._simulator_output_dir()
             if output_dir is None:
                 return
             self._simulator_project = create_project(spec, output_dir, profile)
@@ -2473,10 +2559,15 @@ class UiProductivityApp(tk.Tk):
         return captured.crop(crop)
 
     def _capture_simulator_client(self, activate_only: bool = False) -> "Image.Image | None":
-        if ImageGrab is None or Image is None or not self._simulator_project:
+        if Image is None or not self._simulator_project:
             return None
         try:
             spec = self.read_spec()
+            if not activate_only:
+                shared_frame = self._capture_shared_frame()
+                if shared_frame is not None:
+                    width, height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
+                    return shared_frame.resize((width, height), Image.Resampling.LANCZOS)
             title = f"UI Productivity LVGL Simulator ({int(spec['screen']['width'])}x{int(spec['screen']['height'])})"
             user32 = ctypes.windll.user32
             hwnd = user32.FindWindowW(None, title)
@@ -2596,6 +2687,66 @@ class UiProductivityApp(tk.Tk):
             probe.bind(("127.0.0.1", 0))
             return int(probe.getsockname()[1])
 
+    def _open_frame_mapping(self, width: int, height: int) -> str:
+        """Create a per-run shared-memory surface for direct LVGL frames."""
+        self._close_frame_mapping()
+        self._frame_mapping_name = f"Local\\UIProductivityFrame_{os.getpid()}_{time.monotonic_ns()}"
+        self._frame_mapping_size = 24 + int(width) * int(height) * 4
+        self._frame_mapping = mmap.mmap(-1, self._frame_mapping_size, tagname=self._frame_mapping_name, access=mmap.ACCESS_WRITE)
+        self._frame_mapping.seek(0)
+        self._frame_mapping.write(b"\0" * 24)
+        return self._frame_mapping_name
+
+    def _close_frame_mapping(self) -> None:
+        mapping = getattr(self, "_frame_mapping", None)
+        self._frame_mapping = None
+        self._frame_mapping_name = None
+        self._frame_mapping_size = 0
+        if mapping is not None:
+            try:
+                mapping.close()
+            except (BufferError, OSError):
+                pass
+
+    def _send_live_command(self, command: str, wait_ack: bool = False) -> bool:
+        """Send one revisioned command and optionally confirm simulator execution."""
+        if not self._simulator_running() or not self._simulator_ipc_port:
+            return False
+        self._ipc_sequence += 1
+        sequence = self._ipc_sequence
+        operation, separator, arguments = command.partition(" ")
+        wire = f"{operation} {sequence}{separator}{arguments}".encode("ascii")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                if wait_ack:
+                    client.settimeout(0.35)
+                client.sendto(wire, ("127.0.0.1", self._simulator_ipc_port))
+                if not wait_ack:
+                    return True
+                while True:
+                    reply = client.recv(96).decode("ascii", "replace").split()
+                    if len(reply) >= 2 and reply[1] == str(sequence):
+                        return reply[0] == "ACK"
+        except (OSError, UnicodeEncodeError):
+            return False
+
+    def _capture_shared_frame(self) -> "Image.Image | None":
+        """Request and read an LVGL ARGB8888 frame without screen capture."""
+        if Image is None or self._frame_mapping is None or not self._send_live_command("FRAME", wait_ack=True):
+            return None
+        try:
+            self._frame_mapping.seek(0)
+            header = self._frame_mapping.read(24)
+            magic, width, height, stride, sequence, data_size = struct.unpack("<6I", header)
+            if magic != 0x55494652 or width <= 0 or height <= 0 or stride < width * 4 or data_size < stride * height:
+                return None
+            raw = self._frame_mapping.read(data_size)
+            if len(raw) != data_size:
+                return None
+            return Image.frombytes("RGBA", (width, height), raw, "raw", "BGRA", stride, 1).convert("RGB")
+        except (OSError, ValueError, struct.error):
+            return None
+
     def _send_live_geometry(self, widget: dict, force: bool = False) -> bool:
         """Coalesce high-frequency drag updates for the simulator's LVGL thread."""
         process = self._simulator_process
@@ -2610,10 +2761,9 @@ class UiProductivityApp(tk.Tk):
         else:
             first, second = int(widget.get("x", 0)), int(widget.get("y", 0))
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                client.sendto(f"{command} {widget.get('id')} {first} {second}".encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
+            acknowledged = self._send_live_command(f"{command} {widget.get('id')} {first} {second}", wait_ack=force)
             self._last_live_update = now
-            return True
+            return acknowledged
         except OSError:
             return False
 
@@ -2621,17 +2771,11 @@ class UiProductivityApp(tk.Tk):
         """Apply position and size entered in the property panel as one update."""
         if not self._simulator_running() or not self._simulator_ipc_port:
             return False
-        messages = (
+        commands = (
             f"MOVE {widget.get('id')} {int(widget.get('x', 0))} {int(widget.get('y', 0))}",
             f"SIZE {widget.get('id')} {int(widget.get('width', 0))} {int(widget.get('height', 0))}",
         )
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                for message in messages:
-                    client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
-            return True
-        except (OSError, UnicodeEncodeError):
-            return False
+        return all(self._send_live_command(command, wait_ack=True) for command in commands)
 
     def _send_live_styles(self, widget: dict, previous_style: dict | None = None) -> bool:
         """Apply or clear supported styles in the running LVGL simulator via IPC."""
@@ -2641,23 +2785,15 @@ class UiProductivityApp(tk.Tk):
         style = widget.get("style", {})
         if not isinstance(style, dict):
             return False
-        sent = False
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                for key in STYLE_PROPERTY_LABELS:
-                    value = style.get(key)
-                    if value in (None, ""):
-                        if previous_style and previous_style.get(key) not in (None, ""):
-                            message = f"STYLE_CLEAR {widget.get('id')} {key}"
-                            client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
-                            sent = True
-                        continue
-                    message = f"STYLE {widget.get('id')} {key} {value}"
-                    client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
-                    sent = True
-        except (OSError, UnicodeEncodeError):
-            return False
-        return sent
+        commands = []
+        for key in STYLE_PROPERTY_LABELS:
+            value = style.get(key)
+            if value in (None, ""):
+                if previous_style and previous_style.get(key) not in (None, ""):
+                    commands.append(f"STYLE_CLEAR {widget.get('id')} {key}")
+                continue
+            commands.append(f"STYLE {widget.get('id')} {key} {value}")
+        return bool(commands) and all(self._send_live_command(command, wait_ack=True) for command in commands)
 
     def _schedule_live_snapshot_refresh(self, delay_ms: int, reason: str) -> None:
         """Coalesce edits into a revisioned LVGL screenshot refresh."""
@@ -2726,11 +2862,17 @@ class UiProductivityApp(tk.Tk):
             return
         try:
             reference = self._capture_canvas_preview()
+            spec = self.read_spec()
             self._simulator_ipc_port = self._open_live_preview_port()
+            frame_map_name = self._open_frame_mapping(int(spec["screen"]["width"]), int(spec["screen"]["height"]))
             log_path = self._simulator_project.root / "runtime.log"
             log_file = log_path.open("w", encoding="utf-8")
             flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            self._simulator_process = subprocess.Popen([str(executable), "--ipc-port", str(self._simulator_ipc_port)], cwd=self._simulator_project.root, stdout=log_file, stderr=subprocess.STDOUT, text=True, creationflags=flags)
+            self._simulator_process = subprocess.Popen(
+                [str(executable), "--ipc-port", str(self._simulator_ipc_port), "--frame-map", frame_map_name],
+                cwd=self._simulator_project.root, stdout=log_file, stderr=subprocess.STDOUT,
+                text=True, creationflags=flags,
+            )
             revision = self._preview_session.begin_waiting(reference)
             self._redraw_canvas()
             self.status.configure(text="LVGL 模拟器运行中")
@@ -2739,6 +2881,7 @@ class UiProductivityApp(tk.Tk):
             self.after(700, lambda rev=revision: self._capture_visual_regression(rev))
         except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
             self._simulator_ipc_port = None
+            self._close_frame_mapping()
             self._clear_live_preview(redraw=True)
             self.status.configure(text=f"启动模拟器失败: {exc}")
 
@@ -2753,6 +2896,7 @@ class UiProductivityApp(tk.Tk):
         self._simulator_process = None
         self.status.configure(text=f"LVGL 模拟器已退出（{code}）")
         self._simulator_ipc_port = None
+        self._close_frame_mapping()
         self._clear_live_preview(redraw=True)
         self.log(f"LVGL 模拟器退出: {code}", logging.WARNING if code else logging.INFO)
 
@@ -2764,6 +2908,7 @@ class UiProductivityApp(tk.Tk):
             return
         process.terminate()
         self._simulator_ipc_port = None
+        self._close_frame_mapping()
         self._clear_live_preview(redraw=True)
         self.status.configure(text="已请求停止 LVGL 模拟器")
 
@@ -2813,6 +2958,7 @@ class UiProductivityApp(tk.Tk):
             if folder:
                 paths = generate(spec, Path(folder))
                 results = self._record_generation_results(paths)
+                self.last_generated_dir = Path(folder)
                 failed = [path.name for path, state in results if state != "静态校验通过"]
                 self.refresh_issues()
                 self.show_generation_results()

@@ -294,10 +294,17 @@ set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Simulator does not build LVGL examples" FORCE)
 add_subdirectory("{lvgl_root}" lvgl_build)
-file(GLOB UI_GENERATED_SOURCES "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/*.c")
+file(GLOB UI_GENERATED_SOURCES
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages/*.c"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components/*.c"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router/*.c")
 {assets_glob}
 add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
-target_include_directories({project.executable_name[:-4]} PRIVATE "${{CMAKE_CURRENT_SOURCE_DIR}}/generated" "{assets_dir}")
+target_include_directories({project.executable_name[:-4]} PRIVATE
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
+    "{assets_dir}")
 target_compile_definitions({project.executable_name[:-4]} PRIVATE UI_LIVE_PREVIEW=1)
 target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl ws2_32)
 '''
@@ -326,6 +333,7 @@ def _lv_conf_text(width: int, height: int) -> str:
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
 #define LV_MEM_SIZE ({memory_bytes}U)
 #define LV_USE_GIF 1
+#define LV_USE_SNAPSHOT 1
 /* Match the desktop preview's bundled Source Han Sans family.  LVGL ships
  * this compact CJK subset, so no filesystem font loading is needed at run time. */
 #define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1
@@ -348,10 +356,17 @@ def _main_text(project: dict[str, Any]) -> str:
 #include "ui_router.h"
 
 #define UI_LIVE_MAX_OBJECTS 128
+#define UI_FRAME_MAGIC 0x55494652U
 typedef struct {{ char id[64]; lv_obj_t *obj; }} ui_live_object_t;
+typedef struct {{
+    uint32_t magic, width, height, stride, sequence, data_size;
+    uint8_t pixels[{width * height * 4}];
+}} ui_frame_mapping_t;
 static ui_live_object_t ui_live_objects[UI_LIVE_MAX_OBJECTS];
 static unsigned ui_live_object_count = 0;
 static SOCKET ui_live_socket = INVALID_SOCKET;
+static HANDLE ui_frame_handle = NULL;
+static ui_frame_mapping_t *ui_frame_mapping = NULL;
 
 void ui_live_register(const char *id, lv_obj_t *obj) {{
     if (!id || !obj) return;
@@ -407,6 +422,38 @@ static void ui_live_clear_style(lv_obj_t *obj, const char *property) {{
     else if (strcmp(property, "knob_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_KNOB);
 }}
 
+static void ui_frame_open(const char *name) {{
+    if (!name || !name[0]) return;
+    wchar_t wide_name[160];
+    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, (int)(sizeof(wide_name) / sizeof(wide_name[0])))) return;
+    ui_frame_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(ui_frame_mapping_t), wide_name);
+    if (!ui_frame_handle) return;
+    ui_frame_mapping = (ui_frame_mapping_t *)MapViewOfFile(ui_frame_handle, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ui_frame_mapping_t));
+    if (ui_frame_mapping) memset(ui_frame_mapping, 0, sizeof(ui_frame_mapping_t));
+}}
+
+static bool ui_frame_publish(void) {{
+    if (!ui_frame_mapping) return false;
+    lv_refr_now(NULL);
+    lv_draw_buf_t *snapshot = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_ARGB8888);
+    if (!snapshot || snapshot->header.w != {width} || snapshot->header.h != {height}) {{
+        if (snapshot) lv_draw_buf_destroy(snapshot);
+        return false;
+    }}
+    const uint32_t row_bytes = {width}U * 4U;
+    for (uint32_t row = 0; row < {height}U; row++)
+        memcpy(ui_frame_mapping->pixels + row * row_bytes, snapshot->data + row * snapshot->header.stride, row_bytes);
+    ui_frame_mapping->width = {width}U;
+    ui_frame_mapping->height = {height}U;
+    ui_frame_mapping->stride = row_bytes;
+    ui_frame_mapping->data_size = row_bytes * {height}U;
+    ui_frame_mapping->sequence++;
+    MemoryBarrier();
+    ui_frame_mapping->magic = UI_FRAME_MAGIC;
+    lv_draw_buf_destroy(snapshot);
+    return true;
+}}
+
 static void ui_live_open(unsigned short port) {{
     if (!port || WSAStartup(MAKEWORD(2, 2), &(WSADATA){{0}}) != 0) return;
     ui_live_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -420,26 +467,41 @@ static void ui_live_open(unsigned short port) {{
     if (bind(ui_live_socket, (struct sockaddr *)&address, sizeof(address)) == SOCKET_ERROR) {{ closesocket(ui_live_socket); ui_live_socket = INVALID_SOCKET; }}
 }}
 
+static void ui_live_reply(const struct sockaddr_in *peer, int peer_size, const char *state, const char *sequence) {{
+    char reply[96];
+    _snprintf_s(reply, sizeof(reply), _TRUNCATE, "%s %s", state, sequence ? sequence : "0");
+    sendto(ui_live_socket, reply, (int)strlen(reply), 0, (const struct sockaddr *)peer, peer_size);
+}}
+
 static void ui_live_poll(void) {{
     if (ui_live_socket == INVALID_SOCKET) return;
     char buffer[192];
     while (1) {{
-        int length = recv(ui_live_socket, buffer, sizeof(buffer) - 1, 0);
+        struct sockaddr_in peer = {{0}};
+        int peer_size = sizeof(peer);
+        int length = recvfrom(ui_live_socket, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&peer, &peer_size);
         if (length <= 0) break;
         buffer[length] = '\\0';
         char *context = NULL;
         char *op = strtok_s(buffer, " \\t\\r\\n", &context);
+        char *sequence = strtok_s(NULL, " \\t\\r\\n", &context);
+        if (!op || !sequence) continue;
+        if (strcmp(op, "FRAME") == 0) {{
+            ui_live_reply(&peer, peer_size, ui_frame_publish() ? "ACK" : "ERR", sequence);
+            continue;
+        }}
         char *id = strtok_s(NULL, " \\t\\r\\n", &context);
         char *first = strtok_s(NULL, " \\t\\r\\n", &context);
         char *second = strtok_s(NULL, " \\t\\r\\n", &context);
         lv_obj_t *obj = id ? ui_live_find(id) : NULL;
-        if (!obj || !op || !first) continue;
-        if (strcmp(op, "MOVE") == 0 && second) lv_obj_set_pos(obj, atoi(first), atoi(second));
-        else if (strcmp(op, "SIZE") == 0 && second) lv_obj_set_size(obj, atoi(first), atoi(second));
-        else if (strcmp(op, "STYLE") == 0 && second) ui_live_set_style(obj, first, second);
-        else if (strcmp(op, "STYLE_CLEAR") == 0) ui_live_clear_style(obj, first);
-        else continue;
+        bool handled = false;
+        if (obj && first && strcmp(op, "MOVE") == 0 && second) {{ lv_obj_set_pos(obj, atoi(first), atoi(second)); handled = true; }}
+        else if (obj && first && strcmp(op, "SIZE") == 0 && second) {{ lv_obj_set_size(obj, atoi(first), atoi(second)); handled = true; }}
+        else if (obj && first && strcmp(op, "STYLE") == 0 && second) {{ ui_live_set_style(obj, first, second); handled = true; }}
+        else if (obj && first && strcmp(op, "STYLE_CLEAR") == 0) {{ ui_live_clear_style(obj, first); handled = true; }}
+        if (!handled) {{ ui_live_reply(&peer, peer_size, "ERR", sequence); continue; }}
         lv_obj_invalidate(obj);
+        ui_live_reply(&peer, peer_size, "ACK", sequence);
     }}
 }}
 
@@ -466,8 +528,10 @@ static void ui_simulator_write_diagnostics(ui_router_t *router) {{
 
 int main(int argc, char **argv) {{
     unsigned short ipc_port = 0;
+    const char *frame_map_name = NULL;
     for (int index = 1; index + 1 < argc; index++) {{
         if (strcmp(argv[index], "--ipc-port") == 0) ipc_port = (unsigned short)atoi(argv[++index]);
+        else if (strcmp(argv[index], "--frame-map") == 0) frame_map_name = argv[++index];
     }}
     lv_init();
     /* Application mode refreshes reliably with the LVGL 9 Windows driver.  Make
@@ -497,6 +561,7 @@ int main(int argc, char **argv) {{
     }}
     lv_unlock();
     if (!router) return 4;
+    ui_frame_open(frame_map_name);
     ui_live_open(ipc_port);
     while (1) {{
         lv_lock();
@@ -523,11 +588,13 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     root.mkdir(parents=True, exist_ok=True)
     generate(project_spec, generated_dir)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
-    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, profile))
+    delivery_profile = dict(profile)
+    delivery_profile["assets_dir"] = str(generated_dir / "dependencies" / "lvgl_assets")
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
     _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height))
     _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec))
-    _write_text_if_changed(root / "profile.json", json.dumps(profile, ensure_ascii=False, indent=2) + "\n")
+    _write_text_if_changed(root / "profile.json", json.dumps(delivery_profile, ensure_ascii=False, indent=2) + "\n")
     return project
 
 

@@ -15,6 +15,8 @@ BEGIN = "/* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */"
 END = "/* --- GUI GENERATED CODE END --- */"
 SLOT_BEGIN = "/* === USER SLOTS BEGIN === */"
 SLOT_END = "/* === USER SLOTS END === */"
+LIFECYCLE_BEGIN = "/* === USER PAGE LIFECYCLE BEGIN === */"
+LIFECYCLE_END = "/* === USER PAGE LIFECYCLE END === */"
 CUSTOM_BEGIN = "/* === USER CUSTOM CODE VIA AGENT BEGIN === */"
 CUSTOM_END = "/* === USER CUSTOM CODE VIA AGENT END === */"
 
@@ -363,6 +365,17 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") == "label" and "text" in w:
             lines.append(f"    lv_label_set_text({wid}, {json.dumps(str(w['text']))});")
+        if w.get("type") == "button" and "text" in w:
+            # LVGL buttons are containers.  Unlike the Tk preview, they do not
+            # render a widget-level text property, so create a centered label
+            # child for the button caption.
+            lines += [
+                "    {",
+                f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
+                f"        lv_label_set_text({wid}_label, {json.dumps(str(w['text']))});",
+                f"        lv_obj_center({wid}_label);",
+                "    }",
+            ]
         if w.get("type") == "image":
             symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
             if is_animated_gif:
@@ -396,6 +409,15 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             )
             lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, LV_EVENT_CLICKED, router);")
     generated = "\n".join(lines)
+    lifecycle_declaration = f"UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase);" if with_router else ""
+    lifecycle_source = f'''UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase) {{
+    (void)page;
+    (void)router;
+    /* phase: UI_PAGE_LIFECYCLE_CREATE / SHOW / HIDE / DESTROY */
+    {LIFECYCLE_BEGIN}
+    {LIFECYCLE_END}
+}}
+''' if with_router else ""
     header = f'''#pragma once
 // Target LVGL version: {lvgl_version}
 #ifndef UI_EXPORT
@@ -409,6 +431,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
 {('typedef struct ui_router_t ui_router_t;' if with_router else '')}
 
 UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''});
+{lifecycle_declaration}
 '''
     source = f'''#include "{page}.h"
 {component_includes}
@@ -429,6 +452,8 @@ static void {page}_event_cb(lv_event_t *e) {{
     }}
 }}
 
+{lifecycle_source}
+
 lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
     lv_obj_t *page = lv_obj_create(parent);
     lv_obj_remove_style_all(page);
@@ -436,6 +461,7 @@ lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router 
     lv_obj_set_pos(page, 0, 0);
     lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(page, {page}_event_cb, LV_EVENT_CLICKED, NULL);
 {declarations}
 {BEGIN}
 {generated}
@@ -535,7 +561,7 @@ def preserve_regions(old: str, new: str) -> str:
     result = old[:old_generated.start()] + generated.group(0) + old[old_generated.end():]
     # The generated region may contain a custom-container or slot fence. Restore
     # all user-owned fenced blocks from the previous source after replacement.
-    for begin, end in ((SLOT_BEGIN, SLOT_END), (CUSTOM_BEGIN, CUSTOM_END)):
+    for begin, end in ((SLOT_BEGIN, SLOT_END), (LIFECYCLE_BEGIN, LIFECYCLE_END), (CUSTOM_BEGIN, CUSTOM_END)):
         old_blocks = [match.group(1) for match in re.finditer(re.escape(begin) + r"(.*?)" + re.escape(end), old, re.S)]
         if old_blocks:
             index = 0
@@ -639,7 +665,8 @@ void UiRouter::replace(const QString &page) {{
 def _lvgl_router_code(project: dict[str, Any]) -> tuple[str, str]:
     pages = project["pages"]
     includes = "\n".join(f'#include "page_{page["name"]}.h"' for page in pages)
-    declarations = "\n".join(f'    if (strcmp(page, "{page["name"]}") == 0) return page_{page["name"]}_create(router->parent, router);' for page in pages)
+    routes = "\n".join(f'    if (strcmp(page, "{page["name"]}") == 0) created = page_{page["name"]}_create(router->parent, router);' for page in pages)
+    lifecycle_routes = "\n".join(f'    if (strcmp(name, "{page["name"]}") == 0) {{ page_{page["name"]}_lifecycle(page, router, phase); return; }}' for page in pages)
     initial = project["initial_page"]
     lvgl_version = str(project.get("lvgl_version", "8"))
     allocator = "lv_mem_alloc" if lvgl_version == "8" else "lv_malloc"
@@ -657,6 +684,12 @@ def _lvgl_router_code(project: dict[str, Any]) -> tuple[str, str]:
 #include "lvgl.h"
 
 typedef struct ui_router_t ui_router_t;
+typedef enum {{
+    UI_PAGE_LIFECYCLE_CREATE = 0,
+    UI_PAGE_LIFECYCLE_SHOW,
+    UI_PAGE_LIFECYCLE_HIDE,
+    UI_PAGE_LIFECYCLE_DESTROY,
+}} ui_page_lifecycle_t;
 UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent);
 UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page);
 UI_EXPORT void ui_router_back(ui_router_t *router);
@@ -678,9 +711,16 @@ struct ui_router_t {{
 
 {BEGIN}
 
+static void ui_router_notify_page(ui_router_t *router, lv_obj_t *page, const char *name, uint8_t phase) {{
+    if (!router || !page || !name) return;
+{lifecycle_routes}
+}}
+
 static lv_obj_t *ui_router_create_page(ui_router_t *router, const char *page) {{
-{declarations}
-    return NULL;
+    lv_obj_t *created = NULL;
+{routes}
+    if (created) ui_router_notify_page(router, created, page, UI_PAGE_LIFECYCLE_CREATE);
+    return created;
 }}
 
 UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent) {{
@@ -689,31 +729,60 @@ UI_EXPORT ui_router_t *ui_router_create(lv_obj_t *parent) {{
     router->parent = parent;
     router->history_count = 0;
     router->current = ui_router_create_page(router, "{initial}");
+    if (!router->current) {{
+        {deallocator}(router);
+        return NULL;
+    }}
     router->current_name = "{initial}";
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_SHOW);
     return router;
 }}
 
 UI_EXPORT void ui_router_navigate(ui_router_t *router, const char *page) {{
     if (!router || !page || router->current == NULL) return;
+    if (router->current_name && strcmp(router->current_name, page) == 0) return;
     lv_obj_t *next = ui_router_create_page(router, page);
     if (!next) return;
-    if (router->history_count < 16) router->history[router->history_count++] = router->current_name;
+    if (router->history_count == 16) {{
+        memmove(router->history, router->history + 1, sizeof(router->history[0]) * 15);
+        router->history_count--;
+    }}
+    router->history[router->history_count++] = router->current_name;
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_HIDE);
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_DESTROY);
     {object_delete}(router->current);
     router->current = next;
     router->current_name = page;
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_SHOW);
 }}
 
 UI_EXPORT void ui_router_back(ui_router_t *router) {{
     if (!router || router->history_count == 0) return;
-    const char *page = router->history[--router->history_count];
+    const char *page = router->history[router->history_count - 1];
     lv_obj_t *previous = ui_router_create_page(router, page);
-    if (previous) {{ {object_delete}(router->current); router->current = previous; router->current_name = page; }}
+    if (!previous) return;
+    router->history_count--;
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_HIDE);
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_DESTROY);
+    {object_delete}(router->current);
+    router->current = previous;
+    router->current_name = page;
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_SHOW);
 }}
 
 UI_EXPORT void ui_router_replace(ui_router_t *router, const char *page) {{
     if (!router || !page) return;
+    if (router->current_name && strcmp(router->current_name, page) == 0) return;
     lv_obj_t *next = ui_router_create_page(router, page);
-    if (next) {{ if (router->current) {object_delete}(router->current); router->current = next; router->current_name = page; }}
+    if (!next) return;
+    if (router->current) {{
+        ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_HIDE);
+        ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_DESTROY);
+        {object_delete}(router->current);
+    }}
+    router->current = next;
+    router->current_name = page;
+    ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_SHOW);
 }}
 
 UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
@@ -722,7 +791,11 @@ UI_EXPORT lv_obj_t *ui_router_current(ui_router_t *router) {{
 
 UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
     if (!router) return;
-    if (router->current) {object_delete}(router->current);
+    if (router->current) {{
+        ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_HIDE);
+        ui_router_notify_page(router, router->current, router->current_name, UI_PAGE_LIFECYCLE_DESTROY);
+        {object_delete}(router->current);
+    }}
     {deallocator}(router);
 }}
 {END}
@@ -732,10 +805,45 @@ UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
 
 def _write_if_changed(path: Path, content: str) -> bool:
     """Avoid touching generated files when their semantic content is unchanged."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.read_text(encoding="utf-8") == content:
         return False
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
+
+
+def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple[Path, ...] = ()) -> list[Path]:
+    """Copy image inputs and LVGL-ready resources into a portable delivery tree."""
+    project = normalize_project(spec)
+    images_dir = out / "dependencies" / "images"
+    lvgl_assets_dir = out / "dependencies" / "lvgl_assets"
+    default_images = Path(__file__).resolve().parent / "images"
+    roots = tuple(Path(root) for root in image_roots) + (default_images,)
+    copied: list[Path] = []
+    seen: set[str] = set()
+    for page in project["pages"]:
+        for widget in page.get("widgets", []):
+            if widget.get("type") != "image":
+                continue
+            asset = str(widget.get("asset", ""))
+            if not asset or asset in seen:
+                continue
+            seen.add(asset)
+            source = Path(asset)
+            candidates = (source,) + tuple(root / asset for root in roots)
+            source = next((candidate for candidate in candidates if candidate.is_file()), None)
+            if source is None:
+                raise FileNotFoundError(f"找不到图片依赖: {asset}")
+            images_dir.mkdir(parents=True, exist_ok=True)
+            copied_image = images_dir / Path(asset).name
+            if not copied_image.exists() or copied_image.read_bytes() != source.read_bytes():
+                shutil.copy2(source, copied_image)
+            copied.append(copied_image)
+            if project["framework"] == "lvgl":
+                from lvgl_assets import convert_image_to_lvgl
+                converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir)
+                copied.extend((converted.output, converted.output.with_suffix(".meta.json")))
+    return copied
 
 
 def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
@@ -743,19 +851,22 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
     validate_project(project)
     out.mkdir(parents=True, exist_ok=True)
     suffixes = ("h", "cpp") if project["framework"] == "qt" else ("h", "c")
+    page_dir = out / "pages"
+    component_dir = out / "components"
+    router_dir = out / "router"
     paths = []
     for page in project["pages"]:
         page_spec = _project_page_spec(project, page)
         header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True))
         for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):
-            path = out / f"page_{page['name']}.{suffix}"
+            path = page_dir / f"page_{page['name']}.{suffix}"
             if preserve and path.exists():
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
     router_header, router_source = _qt_router_code(project) if project["framework"] == "qt" else _lvgl_router_code(project)
     for content, suffix in ((router_header, suffixes[0]), (router_source, suffixes[1])):
-        path = out / f"ui_router.{suffix}"
+        path = router_dir / f"ui_router.{suffix}"
         if preserve and path.exists():
             content = preserve_regions(path.read_text(encoding="utf-8"), content)
         _write_if_changed(path, content)
@@ -763,12 +874,12 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
     for component in project.get("components", []):
         comp_header, comp_source = component_code(project, component)
         for content, suffix in ((comp_header, suffixes[0]), (comp_source, suffixes[1])):
-            path = out / f"comp_{component['name']}.{suffix}"
+            path = component_dir / f"comp_{component['name']}.{suffix}"
             if preserve and path.exists():
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
-    return paths
+    return paths + materialize_dependencies(project, out)
 
 
 def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:

@@ -1,9 +1,18 @@
 import unittest
 
 from ui_productivity_gui import PreviewSession
+from lvgl_simulator import _lv_conf_text, _main_text
 
 
 class PreviewSessionTests(unittest.TestCase):
+    def test_simulator_protocol_has_ack_and_shared_frame(self):
+        source = _main_text({"screen": {"width": 320, "height": 240}})
+        self.assertIn('strcmp(op, "FRAME")', source)
+        self.assertIn('ui_live_reply(&peer, peer_size, "ACK"', source)
+        self.assertIn("CreateFileMappingW", source)
+        self.assertIn("lv_snapshot_take(lv_screen_active()", source)
+        self.assertIn("#define LV_USE_SNAPSHOT 1", _lv_conf_text(320, 240))
+
     def test_waiting_accepts_only_current_revision(self):
         session = PreviewSession()
         old_revision = session.begin_waiting(reference="tk-frame")
