@@ -313,7 +313,29 @@ private:
     return header, source
 
 
-def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
+def c_utf8_string(value: str) -> str:
+    """Return a C string literal with explicit UTF-8 bytes for LVGL."""
+    encoded = str(value).encode("utf-8")
+    parts = []
+    for byte in encoded:
+        if 0x20 <= byte <= 0x7E and byte not in (0x22, 0x5C):
+            parts.append(chr(byte))
+        elif byte == 0x22:
+            parts.append('\\"')
+        elif byte == 0x5C:
+            parts.append('\\\\')
+        elif byte == 0x0A:
+            parts.append('\\n')
+        elif byte == 0x0D:
+            parts.append('\\r')
+        elif byte == 0x09:
+            parts.append('\\t')
+        else:
+            parts.append(f"\\x{byte:02X}")
+    return '"' + "".join(parts) + '"'
+
+
+def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
     declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
@@ -364,7 +386,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             lines.append(f"    {wid} = {creator}(page);")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") == "label" and "text" in w:
-            lines.append(f"    lv_label_set_text({wid}, {json.dumps(str(w['text']))});")
+            lines.append(f"    lv_label_set_text({wid}, {c_utf8_string(str(w['text']))});")
         if w.get("type") == "button" and "text" in w:
             # LVGL buttons are containers.  Unlike the Tk preview, they do not
             # render a widget-level text property, so create a centered label
@@ -372,7 +394,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             lines += [
                 "    {",
                 f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
-                f"        lv_label_set_text({wid}_label, {json.dumps(str(w['text']))});",
+                f"        lv_label_set_text({wid}_label, {c_utf8_string(str(w['text']))});",
                 f"        lv_obj_center({wid}_label);",
                 "    }",
             ]
@@ -433,7 +455,20 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
 UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''});
 {lifecycle_declaration}
 '''
+    font_include = f'#include "{font_header}"\n' if font_header else ""
+    font_apply = ""
+    if font_header:
+        font_apply = '''\nstatic void ui_apply_project_font(lv_obj_t *obj) {
+    if (!obj) return;
+    lv_obj_set_style_text_font(obj, &ui_project_font, LV_PART_MAIN);
+    uint32_t child_count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < child_count; index++)
+        ui_apply_project_font(lv_obj_get_child(obj, (int32_t)index));
+}
+'''
+        generated += "\n    ui_apply_project_font(page);"
     source = f'''#include "{page}.h"
+{font_include}
 {component_includes}
 {('#include "ui_router.h"' if with_router else '')}
 
@@ -453,6 +488,7 @@ static void {page}_event_cb(lv_event_t *e) {{
 }}
 
 {lifecycle_source}
+{font_apply}
 
 lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
     lv_obj_t *page = lv_obj_create(parent);
@@ -846,7 +882,7 @@ def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple
     return copied
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
     out.mkdir(parents=True, exist_ok=True)
@@ -857,7 +893,8 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
     paths = []
     for page in project["pages"]:
         page_spec = _project_page_spec(project, page)
-        header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True))
+        font_header = "../dependencies/fonts/ui_project_font.h" if embed_lvgl_font and project["framework"] == "lvgl" else None
+        header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True, font_header))
         for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):
             path = page_dir / f"page_{page['name']}.{suffix}"
             if preserve and path.exists():
@@ -882,11 +919,12 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
     return paths + materialize_dependencies(project, out)
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False) -> list[Path]:
     if is_project_spec(spec):
-        return generate_project(spec, out, preserve)
+        return generate_project(spec, out, preserve, embed_lvgl_font)
     out.mkdir(parents=True, exist_ok=True)
-    header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec)
+    font_header = "dependencies/fonts/ui_project_font.h" if embed_lvgl_font and spec["framework"] == "lvgl" else None
+    header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec, font_header=font_header)
     suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
     paths = []
     for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):

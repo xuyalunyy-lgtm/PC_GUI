@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -311,14 +312,37 @@ def prepare_embedded_runtime(destination: Path) -> tuple[dict[str, str], list[st
 
 
 def project_text(spec: dict[str, Any]) -> str:
-    """Collect visible DSL text for a compact project-specific LVGL font."""
+    """Collect visible text from widget properties and declared components.
+
+    The GUI edits widget properties, while imported/component-based projects
+    may keep them under a nested ``properties``/``attrs`` object.  Walking the
+    normalized project prevents the generated subset font from silently
+    omitting those labels.
+    """
     project = normalize_project(spec)
-    values = []
-    for page in project["pages"]:
-        for widget in page.get("widgets", []):
-            if widget.get("text") is not None:
-                values.append(str(widget["text"]))
+    values: list[str] = []
+    visible_keys = {"text", "title", "placeholder", "hint"}
+
+    def collect(value: Any, key: str | None = None) -> None:
+        if isinstance(value, dict):
+            for child_key, child_value in value.items():
+                collect(child_value, str(child_key))
+        elif isinstance(value, list):
+            for child in value:
+                collect(child, key)
+        elif key in visible_keys and value is not None:
+            values.append(str(value))
+
+    collect(project)
     return "".join(sorted(set("".join(values) + "\x20")))
+
+
+def project_font_manifest(spec: dict[str, Any]) -> str:
+    """Return an auditable one-codepoint-per-line manifest for visible DSL text."""
+    chars = project_text(spec)
+    lines = ["# UI font manifest; generated from visible DSL text", f"# glyphs: {len(chars)}"]
+    lines.extend(f"U+{ord(char):04X}\t{char if char != ' ' else '<space>'}" for char in chars)
+    return "\n".join(lines) + "\n"
 
 
 def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str]) -> Path | None:
@@ -327,12 +351,16 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
     header = generated_dir / "dependencies" / "fonts" / "ui_project_font.h"
     header.parent.mkdir(parents=True, exist_ok=True)
+    _write_text_if_changed(header.with_suffix(".chars.txt"), project_font_manifest(spec))
     if not (node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file()):
         _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\n#define ui_project_font lv_font_source_han_sans_sc_14_cjk\n")
         return None
     destination = generated_dir / "dependencies" / "fonts" / "ui_project_font.c"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    command = [node, converter, "--font", str(font), "--size", "14", "--bpp", "4", "--format", "lvgl", "-o", str(destination)]
+    # LVGL's Windows simulator keeps compressed-font support off by default.
+    # Emit plain bitmaps so the generated subset works in both the simulator
+    # and ordinary LVGL 9 projects without an extra lv_conf requirement.
+    command = [node, converter, "--font", str(font), "--size", "14", "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination)]
     for char in project_text(spec):
         command.extend(["--range", f"0x{ord(char):X}"])
     result = subprocess.run(command, capture_output=True, text=True)
@@ -342,6 +370,19 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     # sources relocatable and compatible with the absolute-path verifier.
     generated_text = destination.read_text(encoding="utf-8")
     generated_text = generated_text.replace(str(font), font.name).replace(str(destination), destination.name)
+    if ".fallback =" in generated_text:
+        generated_text = re.sub(
+            r"\s*\.fallback\s*=\s*[^,]+,",
+            "\n    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
+            generated_text,
+            count=1,
+        )
+    else:
+        generated_text = generated_text.replace(
+            "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */",
+            "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */\n"
+            "    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
+        )
     destination.write_text(generated_text, encoding="utf-8", newline="\n")
     _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\nextern const lv_font_t ui_project_font;\n")
     return destination
@@ -481,8 +522,28 @@ static SOCKET ui_live_socket = INVALID_SOCKET;
 static HANDLE ui_frame_handle = NULL;
 static ui_frame_mapping_t *ui_frame_mapping = NULL;
 
+static void ui_live_apply_font_tree(lv_obj_t *obj) {{
+    if (!obj) return;
+    /* The generated project font contains every visible DSL character.  Its
+       fallback covers any text added later by user slots. */
+    lv_obj_set_style_text_font(obj, &ui_project_font, LV_PART_MAIN);
+    /* A page is generated with remove_style_all(); make text explicitly
+       opaque so it cannot inherit an invisible text style from that page. */
+    lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+    uint32_t child_count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < child_count; index++) {{
+        ui_live_apply_font_tree(lv_obj_get_child(obj, (int32_t)index));
+    }}
+}}
+
 void ui_live_register(const char *id, lv_obj_t *obj) {{
     if (!id || !obj) return;
+    /* Apply the project font directly to every registered control.  Generated
+       pages may clear their local styles, so relying only on screen inheritance
+       can otherwise make text disappear after a page refresh. */
+    /* Buttons and containers can create labels as children.  Apply the font
+       recursively so child labels do not fall back to an unavailable font. */
+    ui_live_apply_font_tree(obj);
     for (unsigned index = 0; index < ui_live_object_count; index++) {{
         if (strcmp(ui_live_objects[index].id, id) == 0) {{ ui_live_objects[index].obj = obj; return; }}
     }}
@@ -623,6 +684,12 @@ static void ui_simulator_write_diagnostics(ui_router_t *router) {{
     if (!file) return;
     lv_obj_t *page = ui_router_current(router);
     fprintf(file, "page=%p children=%d\\n", (void *)page, page ? (int)lv_obj_get_child_count(page) : 0);
+    const lv_font_t *page_font = page ? lv_obj_get_style_text_font(page, LV_PART_MAIN) : NULL;
+    lv_font_glyph_dsc_t glyph = {{0}};
+    bool glyph_d = page_font && lv_font_get_glyph_dsc(page_font, &glyph, 'D', 0);
+    fprintf(file, "font_project=%p font_simulator=%p page_font=%p glyph_D=%d glyph_box=%dx%d\\n",
+            (void *)&ui_project_font, (void *)LV_FONT_DEFAULT, (void *)page_font, (int)glyph_d,
+            glyph_d ? (int)glyph.box_w : 0, glyph_d ? (int)glyph.box_h : 0);
 #if LV_USE_GIF
     if (page) {{
         uint32_t count = lv_obj_get_child_count(page);
@@ -668,7 +735,7 @@ int main(int argc, char **argv) {{
     }}
     ui_router_t *router = ui_router_create(lv_display_get_screen_active(display));
     if (router) {{
-        lv_obj_set_style_text_font(lv_display_get_screen_active(display), &ui_project_font, LV_PART_MAIN);
+        ui_live_apply_font_tree(lv_display_get_screen_active(display));
         lv_obj_invalidate(ui_router_current(router));
         lv_refr_now(display);
         ui_simulator_write_diagnostics(router);
@@ -700,7 +767,7 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     generated_dir = root / "generated"
     build_dir = root / "build"
     root.mkdir(parents=True, exist_ok=True)
-    generate(project_spec, generated_dir)
+    generate(project_spec, generated_dir, embed_lvgl_font=True)
     generate_project_font(project_spec, generated_dir, profile)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)

@@ -28,7 +28,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
 from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, validate_spec, verify_source
-from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at
+from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, generate_project_font, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at, project_text
 from lvgl_assets import convert_image_to_lvgl, image_symbol
 
 try:
@@ -1055,6 +1055,9 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             project = normalize_project(spec)
+            chars = project_text(project)
+            font_lines = [f"当前 UI 字体清单：{len(chars)} 个字形", "（模拟器将根据清单生成项目字体）", ""]
+            font_lines.extend(f"U+{ord(char):04X}  {char if char != ' ' else '<space>'}" for char in chars)
             references = {}
             for page in project["pages"]:
                 for widget in page.get("widgets", []):
@@ -1077,7 +1080,8 @@ class UiProductivityApp(tk.Tk):
                 lines.append(details + (" | 引用: " + ", ".join(uses) if uses else " | 未使用") + f" | {conversion}")
             for asset, uses in references.items():
                 lines.append(f"{asset} | 缺失文件 | 引用: {', '.join(uses)}")
-            self._set_readonly_text(self.resources_view, "\n".join(lines) if lines else "暂无图片资源")
+            image_text = "\n".join(lines) if lines else "暂无图片资源"
+            self._set_readonly_text(self.resources_view, "\n".join(font_lines) + "\n\n图片资源\n" + image_text)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._set_readonly_text(self.resources_view, f"无法读取资源: {exc}")
 
@@ -2288,6 +2292,8 @@ class UiProductivityApp(tk.Tk):
         for path in paths:
             if not path.exists() or path.stat().st_size == 0:
                 results.append((path, "缺失或为空"))
+            elif path.suffix.lower() not in {".c", ".h", ".cpp", ".hpp"}:
+                results.append((path, "资源已生成"))
             else:
                 results.append((path, "静态校验通过" if verify_source(path) == 0 else "静态校验失败"))
         self.last_generated_paths = paths
@@ -2956,7 +2962,16 @@ class UiProductivityApp(tk.Tk):
                 return
             folder = filedialog.askdirectory(title="选择输出目录")
             if folder:
-                paths = generate(spec, Path(folder))
+                output_dir = Path(folder)
+                embed_font = spec.get("framework") == "lvgl"
+                paths = generate(spec, output_dir, embed_lvgl_font=embed_font)
+                if embed_font:
+                    profile = find_embedded_runtime() or runtime_profile_at(self._runtime_cache_directory())
+                    if not profile:
+                        raise ValueError("内置 LVGL 字体转换环境未准备完成，请稍后重试")
+                    font_source = generate_project_font(spec, output_dir, profile)
+                    font_dir = output_dir / "dependencies" / "fonts"
+                    paths.extend(path for path in (font_source, font_dir / "ui_project_font.h", font_dir / "ui_project_font.chars.txt") if path and path.exists())
                 results = self._record_generation_results(paths)
                 self.last_generated_dir = Path(folder)
                 failed = [path.name for path, state in results if state != "静态校验通过"]

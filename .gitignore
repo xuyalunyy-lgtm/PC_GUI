@@ -10,3 +10,13 @@
 /runtime/
 /ui_productivity_settings.json
 /09_SourceHanSansSC.zip
+
+# Generated verification/build output; source files remain under the project
+# root and should be committed normally.
+/verify_out/
+/lvgl_check/
+/all_components_check/
+/build*/
+/tmp_verify_lvgl9/
+/diagnostic.log
+*.pyc

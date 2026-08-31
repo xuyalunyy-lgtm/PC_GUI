@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
 from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, rename_image_asset
-from lvgl_simulator import PORTABLE_TOOLCHAIN, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, runtime_profile_at, simulator_memory_budget
+from lvgl_simulator import PORTABLE_TOOLCHAIN, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_text, runtime_profile_at, simulator_memory_budget
 
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
@@ -78,6 +78,8 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("lv_display_set_default(display);", simulator_main)
             self.assertIn("lv_display_get_screen_active(display)", simulator_main)
             self.assertIn("ui_router_create", simulator_main)
+            self.assertIn("ui_live_apply_font_tree", simulator_main)
+            self.assertIn("lv_font_get_glyph_dsc", simulator_main)
             lv_conf = (project.root / "lv_conf.h").read_text(encoding="utf-8")
             cmake = (project.root / "CMakeLists.txt").read_text(encoding="utf-8")
             self.assertIn("UI_SIMULATOR_DOUBLE_BUFFER_BYTES (64000U)", lv_conf)
@@ -87,6 +89,18 @@ class UiProductivityTests(unittest.TestCase):
             reused, method = download_lvgl9(lvgl_root)
             self.assertEqual(reused, lvgl_root.resolve())
             self.assertEqual(method, "reuse")
+
+    def test_project_font_collects_nested_component_properties(self):
+        spec = {
+            "project": "fontcheck", "framework": "lvgl", "screen": {"width": 100, "height": 80},
+            "pages": [{"name": "home", "widgets": [{"id": "button", "type": "button", "properties": {"text": "确认"}}]}],
+            "components": [{"name": "dialog", "widgets": [{"id": "caption", "type": "label", "attrs": {"text": "提示"}}]}],
+        }
+        chars = project_text(spec)
+        self.assertIn("确", chars)
+        self.assertIn("认", chars)
+        self.assertIn("提", chars)
+        self.assertIn("示", chars)
 
     def test_portable_toolchain_reuses_complete_cached_tools(self):
         with tempfile.TemporaryDirectory() as folder:
