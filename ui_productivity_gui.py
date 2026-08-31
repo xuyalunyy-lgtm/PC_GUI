@@ -20,7 +20,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, set_property, validate_spec, verify_source
+from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, validate_spec, verify_source
 from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at
 from lvgl_assets import convert_image_to_lvgl, image_symbol
 
@@ -42,9 +42,8 @@ COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
     "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen", "渲染": "Render", "自动预览": "Auto Preview",
-    "微调 WIDGET.PROPERTY=VALUE:": "Tune WIDGET.PROPERTY=VALUE:", "预览微调": "Preview Tune", "应用微调": "Apply Tune",
-    "模式:": "Mode:", "语言:": "Language:", "版本:": "Version:", "设计模式": "Design", "运行模式": "Run", "最小化": "Minimize", "最大化/还原": "Maximize/Restore",
-    "隐藏左侧": "Hide Left", "显示左侧": "Show Left", "DSL JSON": "DSL JSON", "原生代码预览": "Native Code Preview",
+    "模式:": "Mode:", "语言:": "Language:", "版本:": "Version:", "设计模式": "Design", "运行模式": "Run",
+    "DSL JSON": "DSL JSON", "原生代码预览": "Native Code Preview",
     "页面": "Pages", "控件": "Widgets", "提示": "Help", "功能提示": "Help", "页面管理": "Page Management",
     "新建": "New", "复制": "Duplicate", "重命名": "Rename", "删除": "Delete", "设为初始": "Set Initial",
     "添加控件:": "Add widget:", "文本": "Label", "按钮": "Button", "滑块": "Slider", "容器": "Container",
@@ -58,7 +57,9 @@ LANGUAGE_PAIRS = {
     "刷新结果": "Refresh Results", "打开目录": "Open Folder", "刷新导航图": "Refresh Navigation", "刷新资源": "Refresh Resources", "刷新问题": "Refresh Issues",
     "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
     "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
-    "工作区": "Workspace", "高级微调": "Advanced Tune",
+    "工作区": "Workspace",
+    "标准流程：": "Workflow:", "一键运行": "Build & Run", "仅构建": "Build Only", "停止": "Stop", "更多 ▾": "More ▾",
+    "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder",
     "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
     "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
     "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
@@ -184,6 +185,7 @@ class UiProductivityApp(tk.Tk):
         self.title("UI 生产力工具")
         self.geometry("1100x700")
         self.minsize(820, 520)
+        self._configure_visual_style()
         self.selected_widget = None
         self.selected_image_widget = None
         self._drag_state = None
@@ -211,11 +213,79 @@ class UiProductivityApp(tk.Tk):
         self._simulator_project: SimulatorProject | None = None
         self._simulator_process: subprocess.Popen[str] | None = None
         self._simulator_building = False
+        self._run_after_build = False
         self._runtime_init_job: str | None = None
         self._build()
         self.log("应用启动")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
         self._runtime_init_job = self.after(250, self.initialize_embedded_runtime)
+
+    def _configure_visual_style(self) -> None:
+        """Apply a compact, calm visual language without adding dependencies."""
+        colors = {
+            "background": "#f4f7fb", "surface": "#ffffff", "text": "#172033",
+            "muted": "#667085", "accent": "#2563eb", "accent_active": "#1d4ed8",
+            "border": "#d7dee9", "selection": "#dbeafe",
+        }
+        self.configure(background=colors["background"])
+        self.option_add("*Font", ("Microsoft YaHei UI", 9))
+        self.option_add("*Listbox.background", colors["surface"])
+        self.option_add("*Listbox.foreground", colors["text"])
+        self.option_add("*Listbox.selectBackground", colors["accent"])
+        self.option_add("*Listbox.selectForeground", "#ffffff")
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=colors["background"], foreground=colors["text"], font=("Microsoft YaHei UI", 9))
+        style.configure("TFrame", background=colors["background"])
+        style.configure("TLabelframe", background=colors["background"], bordercolor=colors["border"], relief="solid")
+        style.configure("TLabelframe.Label", background=colors["background"], foreground=colors["muted"], font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("TLabel", background=colors["background"], foreground=colors["text"])
+        style.configure("TButton", padding=(9, 4), borderwidth=0, relief="flat")
+        style.map("TButton", background=[("active", "#e7efff"), ("pressed", "#dbeafe")], foreground=[("disabled", "#98a2b3")])
+        style.configure("Accent.TButton", background=colors["accent"], foreground="#ffffff", padding=(10, 4))
+        style.map("Accent.TButton", background=[("active", colors["accent_active"]), ("pressed", "#1e40af"), ("disabled", "#a9c3f5")])
+        style.configure("TEntry", fieldbackground=colors["surface"], bordercolor=colors["border"], padding=3)
+        style.configure("TCombobox", fieldbackground=colors["surface"], padding=3)
+        style.configure("TCheckbutton", background=colors["background"], padding=(3, 1))
+        style.configure("TNotebook", background=colors["background"], borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(11, 5), background="#e9eef6", foreground=colors["muted"])
+        style.map("TNotebook.Tab", background=[("selected", colors["surface"]), ("active", "#edf3ff")], foreground=[("selected", colors["accent"]), ("active", colors["text"])])
+        style.configure("Status.TLabel", background="#eaf1ff", foreground="#254171", padding=(10, 5))
+        # The stock clam theme draws a dotted focus rectangle inside tabs and
+        # buttons.  It reads as a second, noisy selection state in a designer,
+        # so use layouts with the focus element removed while retaining normal
+        # selected/active colours and keyboard accessibility.
+        style.layout("TNotebook.Tab", [
+            ("Notebook.tab", {"sticky": "nswe", "children": [
+                ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
+                    ("Notebook.label", {"side": "top", "sticky": ""})
+                ]})
+            ]})
+        ])
+        style.layout("TButton", [
+            ("Button.border", {"sticky": "nswe", "border": "1", "children": [
+                ("Button.padding", {"sticky": "nswe", "children": [
+                    ("Button.label", {"sticky": "nswe"})
+                ]})
+            ]})
+        ])
+        style.layout("TMenubutton", [
+            ("Menubutton.border", {"sticky": "nswe", "children": [
+                ("Menubutton.indicator", {"side": "right", "sticky": ""}),
+                ("Menubutton.padding", {"sticky": "we", "children": [
+                    ("Menubutton.label", {"side": "left", "sticky": ""})
+                ]})
+            ]})
+        ])
+        style.layout("TCheckbutton", [
+            ("Checkbutton.padding", {"sticky": "nswe", "children": [
+                ("Checkbutton.indicator", {"side": "left", "sticky": ""}),
+                ("Checkbutton.label", {"side": "left", "sticky": "w"})
+            ]})
+        ])
 
     def destroy(self) -> None:
         # Let ttk finish its pending theme notifications before the Tcl
@@ -278,6 +348,13 @@ class UiProductivityApp(tk.Tk):
                 widget.configure(state=state if self.run_mode else original_state)
             except tk.TclError:
                 pass
+        if not self.run_mode and self.selected_widget:
+            try:
+                spec = self.read_spec()
+                selected = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
+                self._update_property_panel(selected)
+            except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+                pass
 
     def _add_toolbar_menu(self, parent: tk.Widget, label: str, entries: list[tuple[str, object]]) -> ttk.Menubutton:
         """Create a compact toolbar menu; menus keep secondary actions out of the main row."""
@@ -298,15 +375,6 @@ class UiProductivityApp(tk.Tk):
         self.left_notebook.select(group)
         notebook.select(panel)
 
-    def _toggle_tune_bar(self) -> None:
-        self._tune_bar_visible = not self._tune_bar_visible
-        if self._tune_bar_visible:
-            self.tunebar.pack(fill="x", pady=(0, 3), after=self.settingsbar)
-            self.status.configure(text="已展开高级微调")
-        else:
-            self.tunebar.pack_forget()
-            self.status.configure(text="已收起高级微调")
-
     def _build(self) -> None:
         self.bind_all("<Control-z>", self._undo_edit)
         self.bind_all("<Control-y>", self._redo_edit)
@@ -318,16 +386,11 @@ class UiProductivityApp(tk.Tk):
         mainbar.pack(fill="x", pady=(0, 3))
         self._add_toolbar_menu(mainbar, "文件", [("保存 DSL", self.save_spec)])
         self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 6))
-        self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))), ("高级微调", self._toggle_tune_bar)])
+        self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))])
         self._add_toolbar_menu(mainbar, "资源", [("添加图片", self.add_image), ("重命名图片", self.rename_image)])
         self._add_toolbar_menu(mainbar, "交付", [("生成结果", self.show_generation_results), ("生成 Diff", self.preview_generation_diff)])
         self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=(7, 3))
-        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files)).pack(side="left")
-        self.left_toggle_button = ttk.Button(mainbar, text="隐藏左侧", command=self._toggle_left_panel)
-        self.left_toggle_button.pack(side="right")
-        ttk.Button(mainbar, text="最大化/还原", command=self._toggle_maximize).pack(side="right", padx=4)
-        ttk.Button(mainbar, text="最小化", command=self.iconify).pack(side="right")
-
+        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left")
         settingsbar = ttk.Frame(toolbar)
         settingsbar.pack(fill="x", pady=(0, 3))
         self.settingsbar = settingsbar
@@ -358,16 +421,6 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Checkbutton(settingsbar, text="网格", variable=self.grid_enabled, command=self._grid_changed)).pack(side="left", padx=(10, 2))
         self._register_design(ttk.Entry(settingsbar, textvariable=self.grid_size_var, width=3)).pack(side="left")
 
-        tunebar = ttk.Frame(toolbar)
-        self.tunebar = tunebar
-        self._tune_bar_visible = False
-        ttk.Label(tunebar, text="微调 WIDGET.PROPERTY=VALUE:").pack(side="left")
-        self.change = ttk.Entry(tunebar, width=32)
-        self.change.pack(side="left", fill="x", expand=True)
-        self._register_design(ttk.Button(tunebar, text="预览微调", command=self.preview_tune)).pack(side="left", padx=6)
-        self._register_design(ttk.Button(tunebar, text="应用微调", command=self.apply_tune)).pack(side="left")
-        self._register_design(self.change)
-
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         left = ttk.Labelframe(panes, text="工作区", padding=6)
@@ -375,7 +428,6 @@ class UiProductivityApp(tk.Tk):
         self.panes = panes
         self.left_panel = left
         self.right_panel = right
-        self._left_panel_hidden = False
         panes.add(left, weight=1); panes.add(right, weight=2)
         left_notebook = ttk.Notebook(left)
         left_notebook.pack(fill="both", expand=True)
@@ -440,14 +492,18 @@ class UiProductivityApp(tk.Tk):
 
         simulator_actions = ttk.Frame(simulator_tab)
         simulator_actions.pack(fill="x")
-        ttk.Button(simulator_actions, text="配置模拟器", command=self.configure_simulator).pack(side="left")
-        ttk.Button(simulator_actions, text="检查内置环境", command=self.show_embedded_runtime_status).pack(side="left", padx=3)
-        ttk.Button(simulator_actions, text="修复内置环境", command=self.initialize_embedded_runtime).pack(side="left", padx=3)
-        ttk.Button(simulator_actions, text="预检", command=self.simulator_preflight).pack(side="left", padx=3)
-        ttk.Button(simulator_actions, text="构建", command=self.build_simulator).pack(side="left")
-        ttk.Button(simulator_actions, text="运行", command=self.run_simulator).pack(side="left", padx=3)
-        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator).pack(side="left")
-        ttk.Button(simulator_actions, text="打开工程", command=self.open_simulator_project).pack(side="left", padx=3)
+        ttk.Label(simulator_actions, text="标准流程：").pack(side="left")
+        ttk.Button(simulator_actions, text="一键运行", command=self.build_and_run_simulator, style="Accent.TButton").pack(side="left", padx=(4, 3))
+        ttk.Button(simulator_actions, text="仅构建", command=self.build_simulator).pack(side="left")
+        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator).pack(side="left", padx=3)
+        simulator_more = ttk.Menubutton(simulator_actions, text="更多 ▾")
+        simulator_menu = tk.Menu(simulator_more, tearoff=False)
+        for label, command in (("预检", self.simulator_preflight), ("检查内置环境", self.show_embedded_runtime_status),
+                               ("修复内置环境", self.initialize_embedded_runtime), ("配置模拟器", self.configure_simulator),
+                               ("打开工程目录", self.open_simulator_project)):
+            simulator_menu.add_command(label=label, command=command)
+        simulator_more.configure(menu=simulator_menu)
+        simulator_more.pack(side="left")
         self.simulator_view = tk.Text(simulator_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
         self.simulator_view.pack(fill="both", expand=True, pady=(6, 0))
 
@@ -459,6 +515,10 @@ class UiProductivityApp(tk.Tk):
         resource_actions.pack(fill="x")
         ttk.Button(resource_actions, text="刷新资源", command=self.refresh_resources).pack(side="left", fill="x", expand=True)
         self._register_design(ttk.Button(resource_actions, text="转换为 LVGL 资源", command=self.convert_lvgl_resources)).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.gif_quality_var = tk.StringVar(value=str(self._settings.get("gif_quality", "平衡（320px）")))
+        ttk.Label(resources_tab, text="GIF 质量:").pack(anchor="w", pady=(6, 0))
+        self._register_design(ttk.Combobox(resources_tab, textvariable=self.gif_quality_var,
+            values=("省内存（240px）", "平衡（320px）", "清晰（480px）"), state="readonly", width=18)).pack(anchor="w")
         self.resources_view = tk.Text(resources_tab, height=18, wrap="word", font=("Consolas", 9), state="disabled")
         self.resources_view.pack(fill="both", expand=True, pady=(6, 0))
 
@@ -525,27 +585,36 @@ class UiProductivityApp(tk.Tk):
         property_tabs.add(style_frame, text="样式")
         property_tabs.add(behavior_frame, text="行为")
         self.property_vars = {key: tk.StringVar() for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component")}
+        self.property_entries = {}
         for row, key in enumerate(("id", "type", "x", "y", "width", "height", "text", "asset", "component")):
             ttk.Label(property_frame, text=key, width=9).grid(row=row, column=0, sticky="w")
             entry = self._register_design(ttk.Entry(property_frame, textvariable=self.property_vars[key], width=22))
             entry.grid(row=row, column=1, sticky="ew", padx=(3, 0))
+            self.property_entries[key] = entry
             if key in {"id", "type"}:
                 entry.configure(state="readonly")
         property_frame.columnconfigure(1, weight=1)
         ttk.Label(style_frame, text="主部件样式（LVGL PART_MAIN）", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
+        self.style_entries = {}
         for row, key in enumerate(("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color"), start=1):
             ttk.Label(style_frame, text=key, width=16).grid(row=row, column=0, sticky="w")
-            self._register_design(ttk.Entry(style_frame, textvariable=self.style_vars[key], width=22)).grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            entry = self._register_design(ttk.Entry(style_frame, textvariable=self.style_vars[key], width=22))
+            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            self.style_entries[key] = entry
         style_frame.columnconfigure(1, weight=1)
         ttk.Label(style_frame, text="颜色用 #RRGGBB；indicator/knob 仅滑块使用", foreground="#65707b", wraplength=250).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
+        self.slider_entries = {}
         for row, key in enumerate(("min_value", "max_value", "value")):
             ttk.Label(behavior_frame, text=key, width=12).grid(row=row, column=0, sticky="w")
-            self._register_design(ttk.Entry(behavior_frame, textvariable=self.slider_vars[key], width=20)).grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            entry = self._register_design(ttk.Entry(behavior_frame, textvariable=self.slider_vars[key], width=20))
+            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            self.slider_entries[key] = entry
         self.image_align_var = tk.StringVar(value="contain")
         ttk.Label(behavior_frame, text="image_align", width=12).grid(row=3, column=0, sticky="w")
-        self._register_design(ttk.Combobox(behavior_frame, textvariable=self.image_align_var, values=("contain", "stretch", "cover", "center"), state="readonly", width=18)).grid(row=3, column=1, sticky="ew", padx=(3, 0), pady=1)
+        self.image_align_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.image_align_var, values=("contain", "stretch", "cover", "center"), state="readonly", width=18))
+        self.image_align_combo.grid(row=3, column=1, sticky="ew", padx=(3, 0), pady=1)
         self.event_action_var = tk.StringVar(value="无")
         self.event_page_var = tk.StringVar()
         ttk.Label(behavior_frame, text="点击动作", width=12).grid(row=4, column=0, sticky="w", pady=(8, 0))
@@ -577,8 +646,11 @@ class UiProductivityApp(tk.Tk):
         self.canvas_frame = ttk.Labelframe(right_split, text="屏幕渲染", padding=6)
         self.code_frame = ttk.Labelframe(right_split, text="原生代码", padding=6)
         right_split.pack(fill="both", expand=True)
-        right_split.add(self.canvas_frame, weight=3)
-        right_split.add(self.code_frame, weight=2)
+        # The canvas is the design reference.  Give it priority so common
+        # 320×240 screens are shown at 1:1 whenever the window permits it.
+        # Source remains one click away through the code-maximize control.
+        right_split.add(self.canvas_frame, weight=5)
+        right_split.add(self.code_frame, weight=1)
         self.canvas = tk.Canvas(self.canvas_frame, background="#20252b", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _event: self._redraw_canvas())
@@ -586,14 +658,17 @@ class UiProductivityApp(tk.Tk):
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
         self.canvas.bind("<Double-1>", self._canvas_double_click)
-        self.preview = tk.Text(self.code_frame, wrap="none", font=("Consolas", 10), state="disabled")
+        self.preview = tk.Text(self.code_frame, wrap="none", font=("Consolas", 10), state="disabled",
+                               background="#111827", foreground="#d7e1f3", insertbackground="#ffffff",
+                               selectbackground="#315a9e", relief="flat", padx=8, pady=8)
         self.preview.pack(fill="both", expand=True)
         self.editor.tag_configure("json_selection", background="#ffe8a3", foreground="#20252b")
         log_frame = ttk.Labelframe(self, text="运行日志", padding=(6, 3))
         log_frame.pack(fill="x", padx=8, pady=(0, 4))
-        self.log_view = tk.Text(log_frame, height=5, wrap="none", font=("Consolas", 9), state="disabled")
+        self.log_view = tk.Text(log_frame, height=5, wrap="none", font=("Consolas", 9), state="disabled",
+                                background="#ffffff", foreground="#344054", relief="flat", padx=7, pady=5)
         self.log_view.pack(fill="x")
-        self.status = ttk.Label(self, text="就绪", anchor="w", padding=(8, 4))
+        self.status = ttk.Label(self, text="就绪", anchor="w", style="Status.TLabel")
         self.status.pack(fill="x")
 
     def _set_subwindow_mode(self, mode: str) -> None:
@@ -827,9 +902,12 @@ class UiProductivityApp(tk.Tk):
         assets = sorted({Path(str(widget.get("asset", ""))).name for page in project["pages"] for widget in page.get("widgets", []) if widget.get("type") == "image" and widget.get("asset")})
         if not assets:
             return []
+        gif_limits = {"省内存（240px）": 240, "平衡（320px）": 320, "清晰（480px）": 480}
+        gif_max_width = gif_limits.get(self.gif_quality_var.get(), 320)
+        self._settings["gif_quality"] = self.gif_quality_var.get()
         converted = []
         for asset in assets:
-            result = convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset))
+            result = convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset), gif_max_width)
             gif_note = (f"（GIF 动画已缩放为 {result.width}×{result.height}）" if result.animated_gif and result.gif_scaled
                         else "（保留 GIF 动画）" if result.animated_gif else "")
             converted.append(f"{asset} -> {result.output.name} {result.width}×{result.height}{gif_note}")
@@ -903,19 +981,6 @@ class UiProductivityApp(tk.Tk):
         yield widget
         for child in widget.winfo_children():
             yield from self._walk_widgets(child)
-
-    def _toggle_left_panel(self) -> None:
-        if self._left_panel_hidden:
-            self.panes.insert(0, self.left_panel, weight=1)
-            self.left_toggle_button.configure(text="隐藏左侧")
-            self._left_panel_hidden = False
-            self.status.configure(text="已显示左侧编辑区")
-        else:
-            self.panes.forget(self.left_panel)
-            self.left_toggle_button.configure(text="显示左侧")
-            self._left_panel_hidden = True
-            self.status.configure(text="已隐藏左侧编辑区；点击“显示左侧”恢复")
-        self.update_idletasks()
 
     def _set_dirty(self, dirty: bool = True) -> None:
         self._dirty = dirty
@@ -1123,14 +1188,6 @@ class UiProductivityApp(tk.Tk):
         self.status.configure(text="运行模式：点击控件执行导航" if self.run_mode else "设计模式：可拖动和调整控件")
         self._redraw_canvas()
 
-    def _toggle_maximize(self) -> None:
-        """Toggle the native application window between maximized and normal size."""
-        try:
-            self.state("normal" if self.state() == "zoomed" else "zoomed")
-        except tk.TclError:
-            fullscreen = self.attributes("-fullscreen") in (1, True, "1", "true")
-            self.attributes("-fullscreen", not fullscreen)
-
     def _refresh_widget_list(self, spec: dict | None = None) -> None:
         if not hasattr(self, "widget_list"):
             return
@@ -1175,6 +1232,25 @@ class UiProductivityApp(tk.Tk):
         else:
             self.event_action_var.set("None" if self.language_var.get() == "English" else "无")
             self.event_page_var.set("")
+        widget_type = str(widget.get("type", "")) if widget else ""
+        def set_enabled(control: tk.Widget, enabled: bool, readonly: bool = False) -> None:
+            try:
+                control.configure(state=("readonly" if enabled and readonly else "normal" if enabled else "disabled"))
+            except tk.TclError:
+                pass
+        for key in ("text", "asset", "component"):
+            set_enabled(self.property_entries[key], bool(widget) and (
+                (key == "text" and widget_type in {"label", "button"}) or
+                (key == "asset" and widget_type == "image") or
+                (key == "component" and widget_type == "component")
+            ))
+        for key, entry in self.style_entries.items():
+            set_enabled(entry, bool(widget) and (key not in {"indicator_color", "knob_color"} or widget_type == "slider"))
+        for entry in self.slider_entries.values():
+            set_enabled(entry, widget_type == "slider")
+        set_enabled(self.image_align_combo, widget_type == "image", readonly=True)
+        set_enabled(self.event_action_combo, widget_type == "button", readonly=True)
+        set_enabled(self.event_page_combo, widget_type == "button", readonly=True)
 
     def _widget_list_selected(self, _event: tk.Event) -> None:
         selection = self.widget_list.curselection()
@@ -1356,7 +1432,9 @@ class UiProductivityApp(tk.Tk):
                     while y < oy + screen_h:
                         self.canvas.create_line(ox, y, ox + screen_w, y, fill="#dbe1e7")
                         y += grid
-            self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)}", fill="#d9e1e8")
+            scale_percent = int(round(scale * 100))
+            scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
+            self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {scale_text}", fill="#d9e1e8")
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
             for widget in spec.get("widgets", []):
                 x, y = float(widget.get("x", 0)), float(widget.get("y", 0))
@@ -1377,26 +1455,36 @@ class UiProductivityApp(tk.Tk):
                             source_image = Image.open(image_path)
                             image = source_image
                             target_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+                            image_align = str(widget.get("image_align", "contain"))
                             if str(image_path).lower().endswith(".gif") and ImageSequence is not None and getattr(image, "n_frames", 1) > 1:
-                                cache_key = (str(image_path), image_path.stat().st_mtime_ns, target_size)
+                                cache_key = (str(image_path), image_path.stat().st_mtime_ns, target_size, image_align)
                                 cached = self._gif_cache.get(cache_key)
                                 if cached is None:
                                     frames, durations = [], []
                                     for frame in ImageSequence.Iterator(image):
                                         rendered = frame.convert("RGBA")
-                                        rendered.thumbnail(target_size, Image.Resampling.LANCZOS)
+                                        if image_align == "stretch":
+                                            rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
+                                        else:
+                                            rendered.thumbnail(target_size, Image.Resampling.LANCZOS)
                                         frames.append(ImageTk.PhotoImage(rendered))
                                         durations.append(max(20, int(frame.info.get("duration", 100))))
                                     self._gif_cache[cache_key] = (frames, durations)
                                 else:
                                     frames, durations = cached
                                 self._image_refs[widget.get("id")] = frames
-                                item = self.canvas.create_image(left, top, anchor="nw", image=frames[0], tags=(tag,))
+                                frame_width, frame_height = frames[0].width(), frames[0].height()
+                                image_x = left + (target_size[0] - frame_width) / 2 if image_align == "contain" else left
+                                image_y = top + (target_size[1] - frame_height) / 2 if image_align == "contain" else top
+                                item = self.canvas.create_image(image_x, image_y, anchor="nw", image=frames[0], tags=(tag,))
                                 self._gif_items[widget.get("id")] = [item, frames, durations, 0]
                                 self._gif_jobs[widget.get("id")] = self.after(durations[0], lambda wid=widget.get("id"): self._animate_gif(wid))
                             else:
                                 image = image.convert("RGBA")
-                                image.thumbnail(target_size, Image.Resampling.LANCZOS)
+                                if image_align == "stretch":
+                                    image = image.resize(target_size, Image.Resampling.LANCZOS)
+                                else:
+                                    image.thumbnail(target_size, Image.Resampling.LANCZOS)
                                 photo = ImageTk.PhotoImage(image)
                             source_image.close()
                             if image is not source_image:
@@ -1407,7 +1495,9 @@ class UiProductivityApp(tk.Tk):
                             pass
                         else:
                             self._image_refs[widget.get("id")] = photo
-                            self.canvas.create_image(left, top, anchor="nw", image=photo, tags=(tag,))
+                            image_x = left + (target_size[0] - photo.width()) / 2 if image_align == "contain" else left
+                            image_y = top + (target_size[1] - photo.height()) / 2 if image_align == "contain" else top
+                            self.canvas.create_image(image_x, image_y, anchor="nw", image=photo, tags=(tag,))
                     except (OSError, tk.TclError, ValueError):
                         self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
                         self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text="图片无法读取", fill=text_color, tags=(tag,))
@@ -1426,12 +1516,26 @@ class UiProductivityApp(tk.Tk):
                     knob = style.get("knob_color", indicator)
                     self.canvas.create_oval(knob_x - radius, (top + bottom) / 2 - radius, knob_x + radius, (top + bottom) / 2 + radius, fill=knob, outline=knob, tags=(tag,))
                 else:
-                    self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, dash=(4, 2) if widget.get("type") in {"component", "custom_container"} else None, tags=(tag,))
+                    self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
                     label = widget.get("text", widget.get("asset", widget.get("component", widget.get("id", ""))))
                     self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text=str(label), fill=text_color, tags=(tag,))
                 if widget.get("id") == self.selected_widget:
-                    self.canvas.create_rectangle(left - 2, top - 2, right + 2, bottom + 2, outline="#e85d75", width=2, tags=("selection", tag))
-                    self.canvas.create_rectangle(right - 5, bottom - 5, right + 5, bottom + 5, fill="#e85d75", outline="#e85d75", tags=("selection", tag))
+                    # A recessed bevel is quieter than a dashed/red outline and
+                    # still makes the selected item feel physically pressed in.
+                    self.canvas.create_rectangle(left - 3, top - 3, right + 3, bottom + 3,
+                                                 outline="#1f3b5b", width=2, tags=("selection", tag))
+                    self.canvas.create_line(left - 2, bottom + 2, right + 2, bottom + 2,
+                                            fill="#8aa4bf", width=2, tags=("selection", tag))
+                    self.canvas.create_line(right + 2, top - 2, right + 2, bottom + 2,
+                                            fill="#8aa4bf", width=2, tags=("selection", tag))
+                    self.canvas.create_line(left - 2, top - 2, right + 1, top - 2,
+                                            fill="#ffffff", width=1, tags=("selection", tag))
+                    self.canvas.create_line(left - 2, top - 2, left - 2, bottom + 1,
+                                            fill="#ffffff", width=1, tags=("selection", tag))
+                    self.canvas.create_rectangle(right - 5, bottom - 5, right + 5, bottom + 5,
+                                                 fill="#d7e7f7", outline="#1f3b5b", width=1, tags=("selection", tag))
+                    self.canvas.create_line(right - 4, bottom + 4, right + 4, bottom + 4,
+                                            fill="#7893ad", tags=("selection", tag))
         except (ValueError, TypeError, json.JSONDecodeError):
             self.canvas.delete("all")
         finally:
@@ -1548,16 +1652,21 @@ class UiProductivityApp(tk.Tk):
                 screen = spec["screen"]
                 widget["x"] = max(0, min(int(screen["width"] - widget.get("width", 0)), self._snap(int(round(float(original.get("x", 0)) + dx)))))
                 widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), self._snap(int(round(float(original.get("y", 0)) + dy)))))
-            self._write_spec_to_editor(spec)
-            self.render_preview(spec)
+            # Rendering code, diagnostics, resources and JSON are expensive on
+            # a high-frequency pointer event.  Keep the draft in memory and
+            # redraw only the canvas until the user releases the mouse.
+            state["spec"] = spec
+            self._redraw_canvas(spec)
         except (ValueError, TypeError, json.JSONDecodeError):
             pass
 
     def _canvas_release(self, _event: tk.Event) -> None:
         if self._drag_state:
-            self.status.configure(text=f"已更新 {self._drag_state['id']} 的布局；点击“保存 DSL”写入磁盘")
-            self.log(f"完成布局调整: {self._drag_state['id']} ({self._drag_state['mode']})")
-            self.render_preview()
+            state = self._drag_state
+            self._write_spec_to_editor(state["spec"])
+            self.status.configure(text=f"已更新 {state['id']} 的布局；点击“保存 DSL”写入磁盘")
+            self.log(f"完成布局调整: {state['id']} ({state['mode']})")
+            self.render_preview(state["spec"])
         self._drag_state = None
 
     def _canvas_double_click(self, _event: tk.Event) -> str:
@@ -1702,28 +1811,6 @@ class UiProductivityApp(tk.Tk):
         self.preview.delete("1.0", "end")
         self.preview.insert("1.0", content)
         self.preview.configure(state="disabled")
-
-    def preview_tune(self) -> None:
-        try:
-            spec = copy.deepcopy(self.read_spec())
-            set_property(spec, self.change.get().strip())
-            self.render_preview(spec)
-            self.status.configure(text="微调预览已更新；未写入文件")
-            self.log(f"微调预览: {self.change.get().strip()}")
-        except (ValueError, json.JSONDecodeError) as exc:
-            self.status.configure(text=f"微调失败: {exc}")
-            self.log(f"微调失败: {exc}", logging.ERROR)
-
-    def apply_tune(self) -> None:
-        try:
-            spec = self.read_spec()
-            set_property(spec, self.change.get().strip())
-            self._load_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
-            self.status.configure(text="微调已应用到 DSL；尚未写入磁盘")
-            self.log(f"已应用微调: {self.change.get().strip()}")
-        except (ValueError, json.JSONDecodeError) as exc:
-            self.status.configure(text=f"微调失败: {exc}")
-            self.log(f"应用微调失败: {exc}", logging.ERROR)
 
     def open_spec(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("JSON DSL", "*.json"), ("All files", "*.*")])
@@ -1979,9 +2066,18 @@ class UiProductivityApp(tk.Tk):
             self._set_readonly_text(self.simulator_view, f"[错误] {exc}")
             return False
 
-    def build_simulator(self) -> None:
-        if self._simulator_building:
+    def build_and_run_simulator(self) -> None:
+        """Run the normal simulator workflow: preflight, build, then launch."""
+        if self._simulator_process and self._simulator_process.poll() is None:
+            self.status.configure(text="模拟器已在运行")
             return
+        self.build_simulator(run_when_ready=True)
+
+    def build_simulator(self, run_when_ready: bool = False) -> None:
+        if self._simulator_building:
+            self.status.configure(text="模拟器正在构建，请稍候")
+            return
+        self._run_after_build = False
         try:
             spec = self.read_spec()
             converted = self._convert_lvgl_resources(spec)
@@ -1994,6 +2090,7 @@ class UiProductivityApp(tk.Tk):
                 return
             self._simulator_project = create_project(spec, output_dir, profile)
             self._simulator_building = True
+            self._run_after_build = run_when_ready
             width, height = spec["screen"]["width"], spec["screen"]["height"]
             self._set_readonly_text(self.simulator_view, f"正在构建 {width} × {height} 模拟器: {self._simulator_project.root}\n")
             self.log(f"模拟器屏幕尺寸已同步: {width} × {height}")
@@ -2004,15 +2101,20 @@ class UiProductivityApp(tk.Tk):
                 self.after(0, lambda: self._simulator_build_complete(code, output))
             threading.Thread(target=worker, daemon=True).start()
         except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._run_after_build = False
             self.status.configure(text=f"创建模拟器工程失败: {exc}")
             self.log(f"创建模拟器工程失败: {exc}", logging.ERROR)
 
     def _simulator_build_complete(self, code: int, output: str) -> None:
         self._simulator_building = False
+        run_after_build = self._run_after_build
+        self._run_after_build = False
         state = "构建成功" if code == 0 else f"构建失败（退出码 {code}）"
         self._set_readonly_text(self.simulator_view, state + "\n\n" + output[-16000:])
         self.status.configure(text=state)
         self.log(state, logging.INFO if code == 0 else logging.ERROR)
+        if code == 0 and run_after_build:
+            self.run_simulator()
 
     def run_simulator(self) -> None:
         if self._simulator_process and self._simulator_process.poll() is None:

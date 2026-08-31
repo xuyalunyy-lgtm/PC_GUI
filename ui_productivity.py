@@ -723,6 +723,14 @@ UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
     return header, source
 
 
+def _write_if_changed(path: Path, content: str) -> bool:
+    """Avoid touching generated files when their semantic content is unchanged."""
+    if path.exists() and path.read_text(encoding="utf-8") == content:
+        return False
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
+
+
 def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
@@ -736,14 +744,14 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
             path = out / f"page_{page['name']}.{suffix}"
             if preserve and path.exists():
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
-            path.write_text(content, encoding="utf-8", newline="\n")
+            _write_if_changed(path, content)
             paths.append(path)
     router_header, router_source = _qt_router_code(project) if project["framework"] == "qt" else _lvgl_router_code(project)
     for content, suffix in ((router_header, suffixes[0]), (router_source, suffixes[1])):
         path = out / f"ui_router.{suffix}"
         if preserve and path.exists():
             content = preserve_regions(path.read_text(encoding="utf-8"), content)
-        path.write_text(content, encoding="utf-8", newline="\n")
+        _write_if_changed(path, content)
         paths.append(path)
     for component in project.get("components", []):
         comp_header, comp_source = component_code(project, component)
@@ -751,7 +759,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False) ->
             path = out / f"comp_{component['name']}.{suffix}"
             if preserve and path.exists():
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
-            path.write_text(content, encoding="utf-8", newline="\n")
+            _write_if_changed(path, content)
             paths.append(path)
     return paths
 
@@ -767,7 +775,7 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Pa
         path = out / f"{spec['page']}.{suffix}"
         if preserve and path.exists():
             content = preserve_regions(path.read_text(encoding="utf-8"), content)
-        path.write_text(content, encoding="utf-8", newline="\n")
+        _write_if_changed(path, content)
         paths.append(path)
     component_suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
     for component in spec.get("components", []):
@@ -776,7 +784,7 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False) -> list[Pa
             path = out / f"comp_{component['name']}.{suffix}"
             if preserve and path.exists():
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
-            path.write_text(content, encoding="utf-8", newline="\n")
+            _write_if_changed(path, content)
             paths.append(path)
     return paths
 

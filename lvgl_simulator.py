@@ -59,6 +59,14 @@ class SimulatorProject:
     executable_name: str = "ui_lvgl_simulator.exe"
 
 
+def _write_text_if_changed(path: Path, content: str) -> bool:
+    """Avoid invalidating Ninja's dependency graph for unchanged inputs."""
+    if path.is_file() and path.read_text(encoding="utf-8") == content:
+        return False
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
+
+
 def application_directory() -> Path:
     """Return the install directory, including a frozen application build."""
     if getattr(sys, "frozen", False):
@@ -402,11 +410,11 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     root.mkdir(parents=True, exist_ok=True)
     generate(project_spec, generated_dir)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
-    (root / "CMakeLists.txt").write_text(_cmake_text(project, profile), encoding="utf-8", newline="\n")
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, profile))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
-    (root / "lv_conf.h").write_text(_lv_conf_text(width, height), encoding="utf-8", newline="\n")
-    (root / "simulator_main.c").write_text(_main_text(project_spec), encoding="utf-8", newline="\n")
-    (root / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height))
+    _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec))
+    _write_text_if_changed(root / "profile.json", json.dumps(profile, ensure_ascii=False, indent=2) + "\n")
     return project
 
 
