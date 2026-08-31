@@ -57,6 +57,10 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 
 GUI 固定使用 LVGL 9：顶部会直接显示 `Framework: LVGL` 与 `LVGL 9`，不再提供 Qt 或 LVGL 8 选择。打开旧 Qt/LVGL 8 DSL 后，预览、生成和保存都会转换为 LVGL 9。CLI 仍保留多框架兼容能力，便于维护已有项目。
 
+## 内置字体
+
+应用内置 `fonts/SourceHanSansSC-Regular.otf`（Source Han Sans SC，SIL Open Font License 1.1）。GUI 以 Windows 私有字体方式加载它，不会安装或修改系统字体；完整许可证位于 `fonts/LICENSE-SourceHanSansSC.txt`。LVGL 模拟器默认启用随 LVGL 提供的 Source Han Sans SC 14px CJK 子集，以减少嵌入式字体资源占用。当前子集覆盖常见中英文；项目如需完整字符覆盖，后续可按 DSL 实际文本生成专用 LVGL 字体资源。
+
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
 
 发布前请在目标 SDK 中执行真实编译：`compile-verify` 只进行单个源文件的语法检查，Qt 项目还必须启用 CMake 的 `CMAKE_AUTOMOC`（或等效 MOC 流程）并完成链接；LVGL 项目必须使用所选的 LVGL 8/9 头文件、`lv_conf.h` 与已转换的图片资源进行完整构建。

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import difflib
 import hashlib
 import json
@@ -11,23 +12,30 @@ import os
 import re
 import unicodedata
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import tkinter as tk
+from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont
 
 from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, validate_spec, verify_source
 from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at
 from lvgl_assets import convert_image_to_lvgl, image_symbol
 
 try:
-    from PIL import Image, ImageSequence, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageGrab, ImageSequence, ImageTk
 except ImportError:  # Optional preview enhancement; generated code stays dependency-free.
     Image = None
+    ImageChops = None
+    ImageDraw = None
+    ImageGrab = None
     ImageSequence = None
     ImageTk = None
 
@@ -38,6 +46,7 @@ LVGL_ASSET_DIR = Path(__file__).parent / "lvgl_assets"
 LOG_PATH = Path(__file__).parent / "ui_productivity_gui.log"
 SETTINGS_PATH = Path(__file__).parent / "ui_productivity_settings.json"
 COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
+EMBEDDED_FONT_PATH = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
 
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
@@ -59,13 +68,106 @@ LANGUAGE_PAIRS = {
     "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
     "工作区": "Workspace",
     "标准流程：": "Workflow:", "一键运行": "Build & Run", "仅构建": "Build Only", "停止": "Stop", "更多 ▾": "More ▾",
-    "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder",
+    "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder", "查看视觉对比": "View Visual Diff",
     "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
     "主页": "Home", "设置": "Settings", "列表": "List", "弹窗": "Dialog", "对齐与分布": "Align & Distribute",
     "左": "Left", "右": "Right", "上": "Top", "下": "Bottom", "水平居中": "Center H", "垂直居中": "Center V", "水平等距": "Space H", "垂直等距": "Space V",
     "文本标签": "Text label", "按钮": "Button", "滑块": "Slider", "图片（需 asset）": "Image (needs asset)",
     "普通容器": "Container", "自定义代码防区": "Custom code zone", "已声明组件（需 component）": "Declared component (needs component)",
 }
+
+# Editable combobox presets: users can pick a common value or type any valid
+# LVGL value directly. Chinese descriptions keep the property panel approachable
+# without hiding the DSL field names used by generated code.
+STYLE_PROPERTY_LABELS = {
+    "bg_color": "背景色",
+    "text_color": "文字色",
+    "border_color": "边框色",
+    "border_width": "边框宽度",
+    "radius": "圆角半径",
+    "opa": "不透明度（0–255）",
+    "pad_all": "内边距",
+    "indicator_color": "滑块进度色",
+    "knob_color": "滑块旋钮色",
+}
+
+STYLE_VALUE_PRESETS = {
+    "bg_color": ("#FFFFFF", "#F3F5F7", "#3478C9", "#2196F3", "#20252B", "#000000"),
+    "text_color": ("#20252B", "#303943", "#FFFFFF", "#3478C9", "#000000"),
+    "border_color": ("#D7DEE9", "#8B96A3", "#3478C9", "#303943", "#FFFFFF"),
+    "border_width": ("0", "1", "2", "3", "4"),
+    "radius": ("0", "4", "8", "12", "16", "999"),
+    "opa": ("0", "64", "128", "192", "255"),
+    "pad_all": ("0", "4", "8", "12", "16", "24"),
+    "indicator_color": ("#3478C9", "#2196F3", "#52B788", "#F59E0B", "#E53935", "#D7DEE9"),
+    "knob_color": ("#FFFFFF", "#3478C9", "#2196F3", "#20252B", "#D7DEE9"),
+}
+
+
+@dataclass
+class PreviewSession:
+    """Single source of truth for Tk/LVGL preview lifecycle.
+
+    ``revision`` invalidates delayed Tk callbacks from older simulator runs or
+    older edits, preventing a late screenshot from replacing a newer frame.
+    """
+
+    state: str = "tk"
+    snapshot: object | None = None
+    snapshot_key: str | None = None
+    reference: object | None = None
+    revision: int = 0
+    reason: str = ""
+
+    def reset(self, reason: str = "") -> int:
+        self.revision += 1
+        self.state = "tk"
+        self.snapshot = None
+        self.snapshot_key = None
+        self.reference = None
+        self.reason = reason
+        return self.revision
+
+    def begin_waiting(self, reference: object | None = None, reason: str = "启动模拟器") -> int:
+        self.revision += 1
+        self.state = "waiting"
+        self.snapshot = None
+        self.snapshot_key = None
+        self.reference = reference
+        self.reason = reason
+        return self.revision
+
+    def begin_sync(self, reason: str, reference: object | None = None) -> int:
+        self.revision += 1
+        self.state = "syncing" if self.snapshot is not None else "waiting"
+        if reference is not None:
+            self.reference = reference
+        self.reason = reason
+        return self.revision
+
+    def accepts(self, revision: int) -> bool:
+        return revision == self.revision and self.state in {"waiting", "syncing"}
+
+    def accept(self, revision: int, snapshot: object, snapshot_key: str) -> bool:
+        if not self.accepts(revision):
+            return False
+        self.snapshot = snapshot
+        self.snapshot_key = snapshot_key
+        self.reference = None
+        self.state = "live"
+        self.reason = ""
+        return True
+
+    def fail(self, revision: int, reason: str) -> bool:
+        if not self.accepts(revision):
+            return False
+        self.reset(reason)
+        return True
+
+    def use_live_frame(self, snapshot_key: str, force_tk: bool = False) -> bool:
+        if force_tk or self.snapshot is None or self.state not in {"live", "syncing"}:
+            return False
+        return self.snapshot_key == snapshot_key or self.state == "syncing"
 
 
 def localized_text(value: str, language: str) -> str:
@@ -74,6 +176,24 @@ def localized_text(value: str, language: str) -> str:
     for source, target in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
         result = result.replace(source, target)
     return result
+
+
+def load_embedded_preview_font(root: tk.Misc) -> str:
+    """Register the bundled Source Han font privately for this GUI process."""
+    fallback = "Microsoft YaHei UI"
+    if os.name != "nt" or not EMBEDDED_FONT_PATH.is_file():
+        return fallback
+    try:
+        # FR_PRIVATE keeps the font available only to this process and avoids
+        # permanently installing anything on the user's Windows system.
+        ctypes.windll.gdi32.AddFontResourceExW(str(EMBEDDED_FONT_PATH), 0x10, None)
+        families = set(tkfont.families(root))
+        for family in ("Source Han Sans SC", "Source Han Sans CN", "思源黑体"):
+            if family in families:
+                return family
+    except (AttributeError, tk.TclError, OSError):
+        pass
+    return fallback
 
 
 def configure_runtime_log() -> logging.Logger:
@@ -185,6 +305,7 @@ class UiProductivityApp(tk.Tk):
         self.title("UI 生产力工具")
         self.geometry("1100x700")
         self.minsize(820, 520)
+        self.preview_font_family = load_embedded_preview_font(self)
         self._configure_visual_style()
         self.selected_widget = None
         self.selected_image_widget = None
@@ -195,6 +316,8 @@ class UiProductivityApp(tk.Tk):
         self._gif_cache = {}
         self._gif_items = {}
         self._gif_jobs = {}
+        self._preview_session = PreviewSession()
+        self._force_tk_preview = False
         self._history = []
         self._redo_history = []
         self._history_suspended = False
@@ -214,9 +337,13 @@ class UiProductivityApp(tk.Tk):
         self._simulator_process: subprocess.Popen[str] | None = None
         self._simulator_building = False
         self._run_after_build = False
+        self._simulator_ipc_port: int | None = None
+        self._last_live_update = 0.0
+        self._comparison_dialog: tk.Toplevel | None = None
+        self._comparison_images = []
         self._runtime_init_job: str | None = None
         self._build()
-        self.log("应用启动")
+        self.log(f"应用启动；预览字体: {self.preview_font_family}")
         self._load_text(EXAMPLE.read_text(encoding="utf-8"))
         self._runtime_init_job = self.after(250, self.initialize_embedded_runtime)
 
@@ -228,7 +355,7 @@ class UiProductivityApp(tk.Tk):
             "border": "#d7dee9", "selection": "#dbeafe",
         }
         self.configure(background=colors["background"])
-        self.option_add("*Font", ("Microsoft YaHei UI", 9))
+        self.option_add("*Font", (self.preview_font_family, 9))
         self.option_add("*Listbox.background", colors["surface"])
         self.option_add("*Listbox.foreground", colors["text"])
         self.option_add("*Listbox.selectBackground", colors["accent"])
@@ -238,10 +365,10 @@ class UiProductivityApp(tk.Tk):
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure(".", background=colors["background"], foreground=colors["text"], font=("Microsoft YaHei UI", 9))
+        style.configure(".", background=colors["background"], foreground=colors["text"], font=(self.preview_font_family, 9))
         style.configure("TFrame", background=colors["background"])
         style.configure("TLabelframe", background=colors["background"], bordercolor=colors["border"], relief="solid")
-        style.configure("TLabelframe.Label", background=colors["background"], foreground=colors["muted"], font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("TLabelframe.Label", background=colors["background"], foreground=colors["muted"], font=(self.preview_font_family, 9, "bold"))
         style.configure("TLabel", background=colors["background"], foreground=colors["text"])
         style.configure("TButton", padding=(9, 4), borderwidth=0, relief="flat")
         style.map("TButton", background=[("active", "#e7efff"), ("pressed", "#dbeafe")], foreground=[("disabled", "#98a2b3")])
@@ -500,7 +627,7 @@ class UiProductivityApp(tk.Tk):
         simulator_menu = tk.Menu(simulator_more, tearoff=False)
         for label, command in (("预检", self.simulator_preflight), ("检查内置环境", self.show_embedded_runtime_status),
                                ("修复内置环境", self.initialize_embedded_runtime), ("配置模拟器", self.configure_simulator),
-                               ("打开工程目录", self.open_simulator_project)):
+                               ("打开工程目录", self.open_simulator_project), ("查看视觉对比", self.compare_last_simulator)):
             simulator_menu.add_command(label=label, command=command)
         simulator_more.configure(menu=simulator_menu)
         simulator_more.pack(side="left")
@@ -598,12 +725,18 @@ class UiProductivityApp(tk.Tk):
         self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
         self.style_entries = {}
         for row, key in enumerate(("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color"), start=1):
-            ttk.Label(style_frame, text=key, width=16).grid(row=row, column=0, sticky="w")
-            entry = self._register_design(ttk.Entry(style_frame, textvariable=self.style_vars[key], width=22))
+            ttk.Label(style_frame, text=f"{key}（{STYLE_PROPERTY_LABELS[key]}）", width=25).grid(row=row, column=0, sticky="w")
+            entry = self._register_design(ttk.Combobox(
+                style_frame,
+                textvariable=self.style_vars[key],
+                values=STYLE_VALUE_PRESETS[key],
+                width=22,
+                state="normal",
+            ))
             entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
             self.style_entries[key] = entry
         style_frame.columnconfigure(1, weight=1)
-        ttk.Label(style_frame, text="颜色用 #RRGGBB；indicator/knob 仅滑块使用", foreground="#65707b", wraplength=250).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ttk.Label(style_frame, text="可从下拉选择常用值，也可直接输入；颜色用 #RRGGBB；滑块进度色/旋钮色仅滑块使用", foreground="#65707b", wraplength=420).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
         self.slider_entries = {}
         for row, key in enumerate(("min_value", "max_value", "value")):
@@ -1331,9 +1464,13 @@ class UiProductivityApp(tk.Tk):
         if not self.selected_widget:
             self.status.configure(text="请先选择一个控件")
             return
+        simulator_was_running = self._simulator_running()
         try:
             spec = self.read_spec()
             widget = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
+            previous_widget = copy.deepcopy(widget)
+            previous_style = copy.deepcopy(widget.get("style", {})) if isinstance(widget.get("style", {}), dict) else {}
+            live_base_matches = self._live_preview_matches(spec)
             self._push_history()
             for key in ("x", "y", "width", "height"):
                 widget[key] = int(self.property_vars[key].get())
@@ -1381,8 +1518,21 @@ class UiProductivityApp(tk.Tk):
                     widget.pop("events")
             validate_spec(spec)
             self._write_spec_to_editor(spec)
+            changed_fields = {key for key in set(previous_widget) | set(widget) if previous_widget.get(key) != widget.get(key)}
+            live_supported = live_base_matches and changed_fields <= {"x", "y", "width", "height", "style"}
+            live_updated = False
+            if live_supported:
+                if changed_fields & {"x", "y", "width", "height"}:
+                    live_updated = self._send_live_geometry_pair(widget) or live_updated
+                if "style" in changed_fields:
+                    live_updated = self._send_live_styles(widget, previous_style) or live_updated
+            if live_updated:
+                self._schedule_live_snapshot_refresh(120, "应用控件属性")
             self.render_preview(spec)
-            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+            if simulator_was_running and not self._simulator_running():
+                self.status.configure(text=f"已应用 {self.selected_widget} 属性；模拟器已关闭，请重新构建运行")
+            else:
+                self.status.configure(text=f"已应用 {self.selected_widget} 属性")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"属性应用失败: {exc}")
             self.log(f"属性应用失败: {exc}", logging.ERROR)
@@ -1395,6 +1545,48 @@ class UiProductivityApp(tk.Tk):
         data["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
         validate_spec(data)
         return data
+
+    @staticmethod
+    def _lvgl_preview_key(page_spec: dict) -> str:
+        """Fingerprint the exact page data represented by a simulator frame."""
+        relevant = {key: page_spec.get(key) for key in ("page", "screen", "components", "widgets")}
+        return hashlib.sha256(json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def _live_preview_matches(self, spec: dict) -> bool:
+        """Return whether the running simulator represents this exact DSL page."""
+        if not self._simulator_running() or self._preview_session.state != "live":
+            return False
+        return self._preview_session.snapshot_key == self._lvgl_preview_key(self._project_page(spec))
+
+    def _draw_design_overlay(self, page_spec: dict, ox: float, oy: float, scale: float, show_grid: bool = True) -> None:
+        """Draw editor-only grid and selection over a real LVGL frame."""
+        width, height = float(page_spec["screen"]["width"]), float(page_spec["screen"]["height"])
+        if show_grid and self.grid_enabled.get():
+            grid = self._grid_size() * scale
+            if grid >= 3:
+                x = ox + grid
+                while x < ox + width * scale:
+                    self.canvas.create_line(x, oy, x, oy + height * scale, fill="#8ea3ba", tags=("design_overlay",))
+                    x += grid
+                y = oy + grid
+                while y < oy + height * scale:
+                    self.canvas.create_line(ox, y, ox + width * scale, y, fill="#8ea3ba", tags=("design_overlay",))
+                    y += grid
+        selected = next((item for item in page_spec.get("widgets", []) if item.get("id") == self.selected_widget), None)
+        if not selected:
+            return
+        left = ox + float(selected.get("x", 0)) * scale
+        top = oy + float(selected.get("y", 0)) * scale
+        right = left + float(selected.get("width", 0)) * scale
+        bottom = top + float(selected.get("height", 0)) * scale
+        tag = f"widget:{selected.get('id')}"
+        self.canvas.create_rectangle(left - 3, top - 3, right + 3, bottom + 3, outline="#1f3b5b", width=2, tags=("selection", tag))
+        self.canvas.create_line(left - 2, bottom + 2, right + 2, bottom + 2, fill="#8aa4bf", width=2, tags=("selection", tag))
+        self.canvas.create_line(right + 2, top - 2, right + 2, bottom + 2, fill="#8aa4bf", width=2, tags=("selection", tag))
+        self.canvas.create_line(left - 2, top - 2, right + 1, top - 2, fill="#ffffff", width=1, tags=("selection", tag))
+        self.canvas.create_line(left - 2, top - 2, left - 2, bottom + 1, fill="#ffffff", width=1, tags=("selection", tag))
+        self.canvas.create_rectangle(right - 5, bottom - 5, right + 5, bottom + 5, fill="#d7e7f7", outline="#1f3b5b", width=1, tags=("selection", tag))
+        self.canvas.create_line(right - 4, bottom + 4, right + 4, bottom + 4, fill="#7893ad", tags=("selection", tag))
 
     def _redraw_canvas(self, spec: dict | None = None) -> None:
         if not hasattr(self, "canvas") or self._redrawing:
@@ -1421,6 +1613,20 @@ class UiProductivityApp(tk.Tk):
             self.canvas.delete("all")
             self._image_refs = {}
             self.canvas.create_rectangle(ox, oy, ox + screen_w, oy + screen_h, fill="#f3f5f7", outline="#8b96a3", width=2)
+            snapshot_key = self._lvgl_preview_key(spec)
+            preview_session = self._preview_session
+            snapshot_stale = preview_session.snapshot is not None and preview_session.snapshot_key != snapshot_key
+            if preview_session.use_live_frame(snapshot_key, self._force_tk_preview) and ImageTk is not None:
+                image = preview_session.snapshot.resize((max(1, int(round(screen_w))), max(1, int(round(screen_h)))), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(image)
+                self._image_refs["lvgl_snapshot"] = photo
+                self.canvas.create_image(ox, oy, anchor="nw", image=photo, tags=("lvgl_snapshot",))
+                self._draw_design_overlay(spec, ox, oy, scale, show_grid=False)
+                scale_percent = int(round(scale * 100))
+                scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
+                state_text = "真实 LVGL · 同步中" if preview_session.state == "syncing" else "真实 LVGL"
+                self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {state_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
+                return
             if self.grid_enabled.get():
                 grid = self._grid_size() * scale
                 if grid >= 3:
@@ -1434,7 +1640,14 @@ class UiProductivityApp(tk.Tk):
                         y += grid
             scale_percent = int(round(scale * 100))
             scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
-            self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {scale_text}", fill="#d9e1e8")
+            canvas_font_size = max(7, int(round(14 * scale)))
+            if preview_session.state == "waiting":
+                mode_text = "Tk 编辑预览 · 等待 LVGL"
+            elif snapshot_stale and self._simulator_process and self._simulator_process.poll() is None:
+                mode_text = "Tk 编辑预览 · 修改未同步"
+            else:
+                mode_text = "Tk 编辑预览"
+            self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {mode_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
             for widget in spec.get("widgets", []):
                 x, y = float(widget.get("x", 0)), float(widget.get("y", 0))
@@ -1446,7 +1659,11 @@ class UiProductivityApp(tk.Tk):
                 text_color = style.get("text_color", text_color)
                 tag = f"widget:{widget.get('id')}"
                 if widget.get("type") == "label":
-                    self.canvas.create_text(left, top + max(h * scale / 2, 8), anchor="w", text=str(widget.get("text", widget.get("id", ""))), fill=text_color, tags=(tag,))
+                    # LVGL labels are empty unless the DSL explicitly provides
+                    # text; an id is metadata, never display content.
+                    label_text = str(widget.get("text", ""))
+                    if label_text:
+                        self.canvas.create_text(left, top + max(h * scale / 2, 8), anchor="w", text=label_text, fill=text_color, font=(self.preview_font_family, canvas_font_size), tags=(tag,))
                 elif widget.get("type") == "image":
                     image_path = IMAGE_DIR / english_asset_name(str(widget.get("asset", "")))
                     try:
@@ -1500,7 +1717,7 @@ class UiProductivityApp(tk.Tk):
                             self.canvas.create_image(image_x, image_y, anchor="nw", image=photo, tags=(tag,))
                     except (OSError, tk.TclError, ValueError):
                         self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
-                        self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text="图片无法读取", fill=text_color, tags=(tag,))
+                        self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text="图片无法读取", fill=text_color, font=(self.preview_font_family, canvas_font_size), tags=(tag,))
                 elif widget.get("type") == "slider":
                     border = style.get("border_color", "#3478c9")
                     track_top = top + max(2, (bottom - top) * 0.3)
@@ -1517,8 +1734,12 @@ class UiProductivityApp(tk.Tk):
                     self.canvas.create_oval(knob_x - radius, (top + bottom) / 2 - radius, knob_x + radius, (top + bottom) / 2 + radius, fill=knob, outline=knob, tags=(tag,))
                 else:
                     self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
-                    label = widget.get("text", widget.get("asset", widget.get("component", widget.get("id", ""))))
-                    self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text=str(label), fill=text_color, tags=(tag,))
+                    # Containers and declared components are structural LVGL
+                    # objects.  They do not receive text in generated code, so
+                    # never paint their id as a preview-only placeholder.
+                    label = str(widget.get("text", "")) if widget.get("type") == "button" else ""
+                    if label:
+                        self.canvas.create_text((left + right) / 2, (top + bottom) / 2, text=label, fill=text_color, font=(self.preview_font_family, canvas_font_size), tags=(tag,))
                 if widget.get("id") == self.selected_widget:
                     # A recessed bevel is quieter than a dashed/red outline and
                     # still makes the selected item feel physically pressed in.
@@ -1555,17 +1776,30 @@ class UiProductivityApp(tk.Tk):
             self._gif_items.pop(widget_id, None)
             self._gif_jobs.pop(widget_id, None)
 
-    def _canvas_widget_at_pointer(self) -> str | None:
+    def _canvas_widget_at_pointer(self, event: tk.Event | None = None) -> str | None:
+        """Resolve a widget by canvas tags or, for a LVGL snapshot, DSL geometry."""
         current = self.canvas.find_withtag("current")
-        if not current:
-            return None
-        for tag in self.canvas.gettags(current[0]):
-            if tag.startswith("widget:"):
-                return tag.split(":", 1)[1]
+        if current:
+            for tag in self.canvas.gettags(current[0]):
+                if tag.startswith("widget:"):
+                    return tag.split(":", 1)[1]
+        try:
+            pointer_x = event.x if event is not None else self.canvas.winfo_pointerx() - self.canvas.winfo_rootx()
+            pointer_y = event.y if event is not None else self.canvas.winfo_pointery() - self.canvas.winfo_rooty()
+            scale, ox, oy = self._canvas_transform
+            x, y = (pointer_x - ox) / max(scale, 0.001), (pointer_y - oy) / max(scale, 0.001)
+            # Later widgets are visually on top in LVGL and should win a hit.
+            for widget in reversed(self._active_widgets(self.read_spec())):
+                left, top = float(widget.get("x", 0)), float(widget.get("y", 0))
+                right, bottom = left + float(widget.get("width", 0)), top + float(widget.get("height", 0))
+                if left <= x <= right and top <= y <= bottom:
+                    return str(widget.get("id", ""))
+        except (ValueError, TypeError, json.JSONDecodeError, tk.TclError):
+            pass
         return None
 
     def _canvas_press(self, event: tk.Event) -> None:
-        widget_id = self._canvas_widget_at_pointer()
+        widget_id = self._canvas_widget_at_pointer(event)
         if self.run_mode:
             self._run_canvas_action(widget_id)
             return
@@ -1590,7 +1824,8 @@ class UiProductivityApp(tk.Tk):
                 self.selected_image_widget = None
             self._update_property_panel(widget)
             self._select_workspace_panel(self.widget_tab)
-            self._drag_state = {"id": widget_id, "mode": mode, "start_x": event.x, "start_y": event.y, "original": dict(widget), "spec": spec}
+            self._drag_state = {"id": widget_id, "mode": mode, "start_x": event.x, "start_y": event.y, "original": dict(widget), "spec": spec,
+                                "live_sync": self._live_preview_matches(spec)}
             self.status.configure(text=f"已选中 {widget_id}，拖动可移动，右下角可调整尺寸")
             self.log(f"选中控件: {widget_id} ({mode})")
             self._redraw_canvas(spec)
@@ -1652,6 +1887,8 @@ class UiProductivityApp(tk.Tk):
                 screen = spec["screen"]
                 widget["x"] = max(0, min(int(screen["width"] - widget.get("width", 0)), self._snap(int(round(float(original.get("x", 0)) + dx)))))
                 widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), self._snap(int(round(float(original.get("y", 0)) + dy)))))
+            if state.get("live_sync"):
+                self._send_live_geometry(widget)
             # Rendering code, diagnostics, resources and JSON are expensive on
             # a high-frequency pointer event.  Keep the draft in memory and
             # redraw only the canvas until the user releases the mouse.
@@ -1663,16 +1900,24 @@ class UiProductivityApp(tk.Tk):
     def _canvas_release(self, _event: tk.Event) -> None:
         if self._drag_state:
             state = self._drag_state
+            try:
+                widget = next(item for item in self._active_widgets(state["spec"]) if item.get("id") == state["id"])
+                if state.get("live_sync"):
+                    self._send_live_geometry(widget, force=True)
+            except (ValueError, TypeError, StopIteration):
+                pass
             self._write_spec_to_editor(state["spec"])
             self.status.configure(text=f"已更新 {state['id']} 的布局；点击“保存 DSL”写入磁盘")
             self.log(f"完成布局调整: {state['id']} ({state['mode']})")
+            if state.get("live_sync") and self._simulator_running():
+                self._schedule_live_snapshot_refresh(180, "调整控件布局")
             self.render_preview(state["spec"])
         self._drag_state = None
 
-    def _canvas_double_click(self, _event: tk.Event) -> str:
+    def _canvas_double_click(self, event: tk.Event) -> str:
         if self.run_mode:
             return "break"
-        widget_id = self._canvas_widget_at_pointer()
+        widget_id = self._canvas_widget_at_pointer(event)
         if widget_id:
             self.selected_widget = widget_id
             try:
@@ -1798,6 +2043,7 @@ class UiProductivityApp(tk.Tk):
             page_spec = self._project_page(spec)
             header, source = lvgl_code(page_spec)
             content = header + "\n" + source
+            self._close_stale_simulator(page_spec)
             self._redraw_canvas(spec)
             self.refresh_navigation_graph()
             self.refresh_resources()
@@ -1811,6 +2057,30 @@ class UiProductivityApp(tk.Tk):
         self.preview.delete("1.0", "end")
         self.preview.insert("1.0", content)
         self.preview.configure(state="disabled")
+
+    def _close_stale_simulator(self, page_spec: dict) -> bool:
+        """Stop a simulator that can no longer represent the current DSL.
+
+        A syncing session deliberately keeps its previous frame while an IPC
+        update is in flight.  A live session with a different fingerprint,
+        however, requires generated code changes and must not remain running
+        behind a Tk fallback preview.
+        """
+        session = self._preview_session
+        if not self._simulator_running() or session.state != "live" or session.snapshot is None:
+            return False
+        current_key = self._lvgl_preview_key(page_spec)
+        if session.snapshot_key == current_key:
+            return False
+        process = self._simulator_process
+        if process and process.poll() is None:
+            process.terminate()
+        self._simulator_process = None
+        self._simulator_ipc_port = None
+        session.reset("DSL 已改变，需要重新构建模拟器")
+        self.status.configure(text="属性已应用；LVGL 模拟器已关闭，请重新构建运行")
+        self.log("当前 DSL 无法实时同步，已关闭过期的 LVGL 模拟器", logging.INFO)
+        return True
 
     def open_spec(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("JSON DSL", "*.json"), ("All files", "*.*")])
@@ -2116,6 +2386,333 @@ class UiProductivityApp(tk.Tk):
         if code == 0 and run_after_build:
             self.run_simulator()
 
+    def _capture_canvas_preview(self) -> "Image.Image":
+        """Capture only the rendered device area, normalized to DSL pixels."""
+        if ImageGrab is None or Image is None:
+            raise RuntimeError("缺少 Pillow ImageGrab，无法捕获 GUI 预览")
+        spec = self.read_spec()
+        width, height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
+        selected, grid = self.selected_widget, self.grid_enabled.get()
+        force_tk_preview = self._force_tk_preview
+        try:
+            # A visual comparison needs the editable Tk reference, not a cached
+            # LVGL screenshot. This flag affects drawing only and never mutates
+            # the live-preview session or invalidates asynchronous callbacks.
+            self._force_tk_preview = True
+            self.deiconify()
+            self.lift()
+            # Selection handles and the editor grid are design aids, not pixels
+            # produced by LVGL, so hide them for a meaningful comparison.
+            self.selected_widget = None
+            self.grid_enabled.set(False)
+            self._redraw_canvas(spec)
+            self.update_idletasks()
+            scale, ox, oy = self._canvas_transform
+            left = int(round(self.canvas.winfo_rootx() + ox))
+            top = int(round(self.canvas.winfo_rooty() + oy))
+            right = int(round(left + width * scale))
+            bottom = int(round(top + height * scale))
+            hwnd = ctypes.windll.user32.GetAncestor(self.winfo_id(), 2)  # GA_ROOT
+            image = self._grab_window_region(hwnd, (left, top, right, bottom))
+            if image is None:
+                raise RuntimeError("无法捕获 GUI 预览窗口")
+            return image.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        finally:
+            self.selected_widget = selected
+            self.grid_enabled.set(grid)
+            self._force_tk_preview = force_tk_preview
+            self._redraw_canvas(spec)
+
+    @staticmethod
+    def _grab_window_region(hwnd: int, screen_box: tuple[int, int, int, int]) -> "Image.Image | None":
+        """Capture a target HWND and crop a region expressed in screen coordinates.
+
+        Pillow's ``window=`` path asks Windows to render that specific window,
+        avoiding unrelated desktop pixels when another application overlaps it.
+        """
+        if not hwnd or ImageGrab is None:
+            return None
+        user32 = ctypes.windll.user32
+        window_rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(window_rect)):
+            return None
+        client_rect = wintypes.RECT()
+        client_origin = wintypes.POINT(0, 0)
+        has_client = bool(
+            user32.GetClientRect(hwnd, ctypes.byref(client_rect))
+            and user32.ClientToScreen(hwnd, ctypes.byref(client_origin))
+        )
+        try:
+            captured = ImageGrab.grab(window=hwnd, include_layered_windows=True).convert("RGB")
+        except (OSError, TypeError):
+            return None
+        window_width = max(1, window_rect.right - window_rect.left)
+        window_height = max(1, window_rect.bottom - window_rect.top)
+        client_width = max(1, client_rect.right - client_rect.left)
+        client_height = max(1, client_rect.bottom - client_rect.top)
+        # Pillow 12 captures an HWND's client area on Windows.  Retain a
+        # window-area fallback for older Pillow builds and non-standard HWNDs.
+        client_capture = has_client and abs(captured.width / client_width - captured.height / client_height) < 0.02
+        if client_capture:
+            origin_x, origin_y = client_origin.x, client_origin.y
+            reference_width, reference_height = client_width, client_height
+        else:
+            origin_x, origin_y = window_rect.left, window_rect.top
+            reference_width, reference_height = window_width, window_height
+        scale_x = captured.width / reference_width
+        scale_y = captured.height / reference_height
+        left, top, right, bottom = screen_box
+        crop = (
+            max(0, int(round((left - origin_x) * scale_x))),
+            max(0, int(round((top - origin_y) * scale_y))),
+            min(captured.width, int(round((right - origin_x) * scale_x))),
+            min(captured.height, int(round((bottom - origin_y) * scale_y))),
+        )
+        if crop[2] <= crop[0] or crop[3] <= crop[1]:
+            return None
+        return captured.crop(crop)
+
+    def _capture_simulator_client(self, activate_only: bool = False) -> "Image.Image | None":
+        if ImageGrab is None or Image is None or not self._simulator_project:
+            return None
+        try:
+            spec = self.read_spec()
+            title = f"UI Productivity LVGL Simulator ({int(spec['screen']['width'])}x{int(spec['screen']['height'])})"
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW(None, title)
+            if not hwnd:
+                return None
+            if activate_only:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                return None
+            rect = wintypes.RECT()
+            if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+                return None
+            point = wintypes.POINT(0, 0)
+            if not user32.ClientToScreen(hwnd, ctypes.byref(point)):
+                return None
+            width, height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
+            image = self._grab_window_region(hwnd, (point.x, point.y, point.x + rect.right - rect.left, point.y + rect.bottom - rect.top))
+            if image is None:
+                return None
+            return image.resize((width, height), Image.Resampling.LANCZOS)
+        except (AttributeError, OSError, tk.TclError):
+            return None
+
+    def _visual_diff(self, preview: "Image.Image", actual: "Image.Image", spec: dict) -> tuple["Image.Image", int, int]:
+        """Return a red heatmap and the count of meaningful differing pixels."""
+        width, height = preview.size
+        ignored = Image.new("1", (width, height), 0)
+        drawer = ImageDraw.Draw(ignored)
+        for widget in self._active_widgets(spec):
+            if widget.get("type") == "image" and str(widget.get("asset", "")).lower().endswith(".gif"):
+                x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+                drawer.rectangle((x, y, x + int(widget.get("width", 0)), y + int(widget.get("height", 0))), fill=1)
+        output = actual.copy()
+        output_pixels, preview_pixels, actual_pixels, ignored_pixels = output.load(), preview.load(), actual.load(), ignored.load()
+        changed = 0
+        tolerance = 18
+        for y in range(height):
+            for x in range(width):
+                if ignored_pixels[x, y]:
+                    continue
+                delta = max(abs(preview_pixels[x, y][channel] - actual_pixels[x, y][channel]) for channel in range(3))
+                if delta > tolerance:
+                    changed += 1
+                    red, green, blue = actual_pixels[x, y]
+                    output_pixels[x, y] = (min(255, (red + 255) // 2), green // 3, blue // 3)
+        return output, changed, width * height
+
+    def _show_visual_comparison(self, preview: "Image.Image", actual: "Image.Image", heatmap: "Image.Image", changed: int, total: int, output_dir: Path) -> None:
+        if ImageTk is None:
+            return
+        if self._comparison_dialog and self._comparison_dialog.winfo_exists():
+            self._comparison_dialog.destroy()
+        dialog = tk.Toplevel(self)
+        self._comparison_dialog = dialog
+        dialog.title("LVGL 视觉一致性对比")
+        dialog.transient(self)
+        dialog.geometry("1040x390")
+        ttk.Label(dialog, text=f"差异像素：{changed:,} / {total:,}（{changed / max(1, total) * 100:.2f}%）；GIF 动画区域已忽略", style="Status.TLabel").pack(fill="x", padx=10, pady=(10, 6))
+        row = ttk.Frame(dialog, padding=(10, 0, 10, 10))
+        row.pack(fill="both", expand=True)
+        self._comparison_images = []
+        for label, image in (("GUI 预览", preview), ("LVGL 模拟器", actual), ("差异热图（红色）", heatmap)):
+            card = ttk.Labelframe(row, text=label, padding=6)
+            card.pack(side="left", fill="both", expand=True, padx=4)
+            photo = ImageTk.PhotoImage(image)
+            self._comparison_images.append(photo)
+            ttk.Label(card, image=photo).pack(expand=True)
+        ttk.Label(dialog, text=f"输出目录：{output_dir}", foreground="#667085").pack(anchor="w", padx=12, pady=(0, 8))
+
+    def _simulator_running(self) -> bool:
+        return bool(self._simulator_process and self._simulator_process.poll() is None)
+
+    def _capture_visual_regression(self, revision: int, attempts: int = 0, show_dialog: bool = True) -> None:
+        """Capture one simulator session; callbacks from older revisions are ignored."""
+        if not self._preview_session.accepts(revision):
+            return
+        if not self._simulator_running():
+            if self._preview_session.fail(revision, "模拟器已退出"):
+                self._redraw_canvas()
+            return
+        actual = self._capture_simulator_client()
+        if actual is None:
+            if attempts < 12:
+                self.after(200, lambda rev=revision, retry=attempts + 1: self._capture_visual_regression(rev, retry, show_dialog))
+            else:
+                self._preview_session.fail(revision, "无法捕获模拟器窗口")
+                self._redraw_canvas()
+                self.log("视觉对比跳过：无法找到模拟器窗口", logging.WARNING)
+            return
+        try:
+            preview = self._preview_session.reference or self._capture_canvas_preview()
+            spec = self.read_spec()
+            heatmap, changed, total = self._visual_diff(preview, actual, spec)
+            output_dir = self._simulator_project.root / "visual_compare"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            preview.save(output_dir / "gui_preview.png")
+            actual.save(output_dir / "lvgl_simulator.png")
+            heatmap.save(output_dir / "difference_heatmap.png")
+            (output_dir / "summary.json").write_text(json.dumps({"changed_pixels": changed, "total_pixels": total,
+                "difference_percent": round(changed / max(1, total) * 100, 3), "gif_regions_ignored": True}, indent=2) + "\n", encoding="utf-8")
+            snapshot_key = self._lvgl_preview_key(self._project_page(spec))
+            if not self._preview_session.accept(revision, actual.copy(), snapshot_key):
+                return
+            self._redraw_canvas(spec)
+            if show_dialog:
+                self._show_visual_comparison(preview, actual, heatmap, changed, total, output_dir)
+            self.log(f"视觉对比完成：{changed}/{total} 像素不同；输出: {output_dir}")
+        except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError, tk.TclError) as exc:
+            self._preview_session.fail(revision, str(exc))
+            self._redraw_canvas()
+            self.log(f"视觉对比失败: {exc}", logging.WARNING)
+
+    def _open_live_preview_port(self) -> int:
+        """Reserve a loopback UDP port for the short-lived simulator session."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            return int(probe.getsockname()[1])
+
+    def _send_live_geometry(self, widget: dict, force: bool = False) -> bool:
+        """Coalesce high-frequency drag updates for the simulator's LVGL thread."""
+        process = self._simulator_process
+        if not process or process.poll() is not None or not self._simulator_ipc_port:
+            return False
+        now = time.monotonic()
+        if not force and now - self._last_live_update < 1 / 45:
+            return False
+        command = "SIZE" if self._drag_state and self._drag_state.get("mode") == "resize" else "MOVE"
+        if command == "SIZE":
+            first, second = int(widget.get("width", 0)), int(widget.get("height", 0))
+        else:
+            first, second = int(widget.get("x", 0)), int(widget.get("y", 0))
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                client.sendto(f"{command} {widget.get('id')} {first} {second}".encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
+            self._last_live_update = now
+            return True
+        except OSError:
+            return False
+
+    def _send_live_geometry_pair(self, widget: dict) -> bool:
+        """Apply position and size entered in the property panel as one update."""
+        if not self._simulator_running() or not self._simulator_ipc_port:
+            return False
+        messages = (
+            f"MOVE {widget.get('id')} {int(widget.get('x', 0))} {int(widget.get('y', 0))}",
+            f"SIZE {widget.get('id')} {int(widget.get('width', 0))} {int(widget.get('height', 0))}",
+        )
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                for message in messages:
+                    client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
+            return True
+        except (OSError, UnicodeEncodeError):
+            return False
+
+    def _send_live_styles(self, widget: dict, previous_style: dict | None = None) -> bool:
+        """Apply or clear supported styles in the running LVGL simulator via IPC."""
+        process = self._simulator_process
+        if not process or process.poll() is not None or not self._simulator_ipc_port:
+            return False
+        style = widget.get("style", {})
+        if not isinstance(style, dict):
+            return False
+        sent = False
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                for key in STYLE_PROPERTY_LABELS:
+                    value = style.get(key)
+                    if value in (None, ""):
+                        if previous_style and previous_style.get(key) not in (None, ""):
+                            message = f"STYLE_CLEAR {widget.get('id')} {key}"
+                            client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
+                            sent = True
+                        continue
+                    message = f"STYLE {widget.get('id')} {key} {value}"
+                    client.sendto(message.encode("ascii"), ("127.0.0.1", self._simulator_ipc_port))
+                    sent = True
+        except (OSError, UnicodeEncodeError):
+            return False
+        return sent
+
+    def _schedule_live_snapshot_refresh(self, delay_ms: int, reason: str) -> None:
+        """Coalesce edits into a revisioned LVGL screenshot refresh."""
+        if not self._simulator_running():
+            return
+        revision = self._preview_session.begin_sync(reason)
+        self.after(delay_ms, lambda rev=revision: self._refresh_live_snapshot(rev))
+
+    def _refresh_live_snapshot(self, revision: int, attempts: int = 0) -> None:
+        """Replace the editor base image only if this is still the newest edit."""
+        if not self._preview_session.accepts(revision):
+            return
+        if not self._simulator_running():
+            self._clear_live_preview(redraw=True)
+            return
+        image = self._capture_simulator_client()
+        if image is None:
+            if attempts < 6:
+                self.after(120, lambda rev=revision, retry=attempts + 1: self._refresh_live_snapshot(rev, retry))
+            else:
+                self._preview_session.fail(revision, "实时画面捕获失败")
+                self._redraw_canvas()
+            return
+        try:
+            spec = self.read_spec()
+            snapshot_key = self._lvgl_preview_key(self._project_page(spec))
+            sync_reason = self._preview_session.reason
+            if self._preview_session.accept(revision, image, snapshot_key):
+                self._redraw_canvas(spec)
+                self.log(f"LVGL 实时画面已同步: {sync_reason or '完成'}", logging.DEBUG)
+        except (ValueError, TypeError, json.JSONDecodeError, tk.TclError):
+            self._preview_session.fail(revision, "DSL 状态无效")
+
+    def _clear_live_preview(self, redraw: bool = False) -> None:
+        """Discard the captured simulator frame and return to the Tk design preview."""
+        changed = self._preview_session.state != "tk" or self._preview_session.snapshot is not None
+        self._preview_session.reset("模拟器未运行")
+        if redraw and changed:
+            try:
+                self._redraw_canvas()
+            except (ValueError, TypeError, json.JSONDecodeError, tk.TclError):
+                pass
+
+    def compare_last_simulator(self) -> None:
+        """Manually refresh a comparison while the simulator is running."""
+        if not self._simulator_process or self._simulator_process.poll() is not None:
+            self.status.configure(text="请先运行 LVGL 模拟器，再执行视觉对比")
+            return
+        try:
+            reference = self._capture_canvas_preview()
+            revision = self._preview_session.begin_sync("手动视觉对比", reference)
+            self._capture_visual_regression(revision)
+        except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
+            self.status.configure(text=f"视觉对比不可用: {exc}")
+
     def run_simulator(self) -> None:
         if self._simulator_process and self._simulator_process.poll() is None:
             self.status.configure(text="模拟器已在运行")
@@ -2128,33 +2725,46 @@ class UiProductivityApp(tk.Tk):
             self.status.configure(text="未找到模拟器可执行文件；请先成功构建")
             return
         try:
+            reference = self._capture_canvas_preview()
+            self._simulator_ipc_port = self._open_live_preview_port()
             log_path = self._simulator_project.root / "runtime.log"
             log_file = log_path.open("w", encoding="utf-8")
             flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            self._simulator_process = subprocess.Popen([str(executable)], cwd=self._simulator_project.root, stdout=log_file, stderr=subprocess.STDOUT, text=True, creationflags=flags)
+            self._simulator_process = subprocess.Popen([str(executable), "--ipc-port", str(self._simulator_ipc_port)], cwd=self._simulator_project.root, stdout=log_file, stderr=subprocess.STDOUT, text=True, creationflags=flags)
+            revision = self._preview_session.begin_waiting(reference)
+            self._redraw_canvas()
             self.status.configure(text="LVGL 模拟器运行中")
             self._set_readonly_text(self.simulator_view, f"运行中: {executable}\n日志: {log_path}")
-            self.after(500, self._poll_simulator)
-        except OSError as exc:
+            self.after(500, lambda process=self._simulator_process: self._poll_simulator(process))
+            self.after(700, lambda rev=revision: self._capture_visual_regression(rev))
+        except (OSError, RuntimeError, ValueError, tk.TclError) as exc:
+            self._simulator_ipc_port = None
+            self._clear_live_preview(redraw=True)
             self.status.configure(text=f"启动模拟器失败: {exc}")
 
-    def _poll_simulator(self) -> None:
-        process = self._simulator_process
-        if not process:
+    def _poll_simulator(self, process: subprocess.Popen[str] | None = None) -> None:
+        process = process or self._simulator_process
+        if not process or process is not self._simulator_process:
             return
         code = process.poll()
         if code is None:
-            self.after(500, self._poll_simulator)
+            self.after(500, lambda current=process: self._poll_simulator(current))
             return
+        self._simulator_process = None
         self.status.configure(text=f"LVGL 模拟器已退出（{code}）")
+        self._simulator_ipc_port = None
+        self._clear_live_preview(redraw=True)
         self.log(f"LVGL 模拟器退出: {code}", logging.WARNING if code else logging.INFO)
 
     def stop_simulator(self) -> None:
         process = self._simulator_process
         if not process or process.poll() is not None:
+            self._clear_live_preview(redraw=True)
             self.status.configure(text="没有正在运行的模拟器")
             return
         process.terminate()
+        self._simulator_ipc_port = None
+        self._clear_live_preview(redraw=True)
         self.status.configure(text="已请求停止 LVGL 模拟器")
 
     def open_simulator_project(self) -> None:

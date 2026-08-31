@@ -298,7 +298,8 @@ file(GLOB UI_GENERATED_SOURCES "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/*.c")
 {assets_glob}
 add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE "${{CMAKE_CURRENT_SOURCE_DIR}}/generated" "{assets_dir}")
-target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl)
+target_compile_definitions({project.executable_name[:-4]} PRIVATE UI_LIVE_PREVIEW=1)
+target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl ws2_32)
 '''
 
 
@@ -325,6 +326,10 @@ def _lv_conf_text(width: int, height: int) -> str:
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
 #define LV_MEM_SIZE ({memory_bytes}U)
 #define LV_USE_GIF 1
+/* Match the desktop preview's bundled Source Han Sans family.  LVGL ships
+ * this compact CJK subset, so no filesystem font loading is needed at run time. */
+#define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1
+#define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #endif
@@ -333,10 +338,110 @@ def _lv_conf_text(width: int, height: int) -> str:
 
 def _main_text(project: dict[str, Any]) -> str:
     width, height = int(project["screen"]["width"]), int(project["screen"]["height"])
-    return f'''#include <windows.h>
+    return f'''#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "lvgl.h"
 #include "ui_router.h"
+
+#define UI_LIVE_MAX_OBJECTS 128
+typedef struct {{ char id[64]; lv_obj_t *obj; }} ui_live_object_t;
+static ui_live_object_t ui_live_objects[UI_LIVE_MAX_OBJECTS];
+static unsigned ui_live_object_count = 0;
+static SOCKET ui_live_socket = INVALID_SOCKET;
+
+void ui_live_register(const char *id, lv_obj_t *obj) {{
+    if (!id || !obj) return;
+    for (unsigned index = 0; index < ui_live_object_count; index++) {{
+        if (strcmp(ui_live_objects[index].id, id) == 0) {{ ui_live_objects[index].obj = obj; return; }}
+    }}
+    if (ui_live_object_count >= UI_LIVE_MAX_OBJECTS) return;
+    strncpy(ui_live_objects[ui_live_object_count].id, id, sizeof(ui_live_objects[0].id) - 1);
+    ui_live_objects[ui_live_object_count].id[sizeof(ui_live_objects[0].id) - 1] = '\\0';
+    ui_live_objects[ui_live_object_count++].obj = obj;
+}}
+
+static lv_obj_t *ui_live_find(const char *id) {{
+    for (unsigned index = 0; index < ui_live_object_count; index++) {{
+        if (strcmp(ui_live_objects[index].id, id) == 0) return ui_live_objects[index].obj;
+    }}
+    return NULL;
+}}
+
+static uint32_t ui_live_color(const char *value) {{
+    if (!value) return 0;
+    return (uint32_t)strtoul(value[0] == '#' ? value + 1 : value, NULL, 16);
+}}
+
+static void ui_live_set_style(lv_obj_t *obj, const char *property, const char *value) {{
+    if (!obj || !property || !value) return;
+    if (strcmp(property, "bg_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
+    else if (strcmp(property, "text_color") == 0) lv_obj_set_style_text_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
+    else if (strcmp(property, "border_color") == 0) lv_obj_set_style_border_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
+    else if (strcmp(property, "border_width") == 0) lv_obj_set_style_border_width(obj, atoi(value), LV_PART_MAIN);
+    else if (strcmp(property, "radius") == 0) lv_obj_set_style_radius(obj, atoi(value), LV_PART_MAIN);
+    else if (strcmp(property, "opa") == 0) lv_obj_set_style_opa(obj, (lv_opa_t)atoi(value), LV_PART_MAIN);
+    else if (strcmp(property, "pad_all") == 0) lv_obj_set_style_pad_all(obj, atoi(value), LV_PART_MAIN);
+    else if (strcmp(property, "indicator_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_INDICATOR);
+    else if (strcmp(property, "knob_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_KNOB);
+}}
+
+static void ui_live_clear_style(lv_obj_t *obj, const char *property) {{
+    if (!obj || !property) return;
+    if (strcmp(property, "bg_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_MAIN);
+    else if (strcmp(property, "text_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
+    else if (strcmp(property, "border_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_COLOR, LV_PART_MAIN);
+    else if (strcmp(property, "border_width") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_WIDTH, LV_PART_MAIN);
+    else if (strcmp(property, "radius") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_RADIUS, LV_PART_MAIN);
+    else if (strcmp(property, "opa") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_OPA, LV_PART_MAIN);
+    else if (strcmp(property, "pad_all") == 0) {{
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_TOP, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_BOTTOM, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_LEFT, LV_PART_MAIN);
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_RIGHT, LV_PART_MAIN);
+    }}
+    else if (strcmp(property, "indicator_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
+    else if (strcmp(property, "knob_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_KNOB);
+}}
+
+static void ui_live_open(unsigned short port) {{
+    if (!port || WSAStartup(MAKEWORD(2, 2), &(WSADATA){{0}}) != 0) return;
+    ui_live_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (ui_live_socket == INVALID_SOCKET) return;
+    u_long nonblocking = 1;
+    ioctlsocket(ui_live_socket, FIONBIO, &nonblocking);
+    struct sockaddr_in address = {{0}};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    if (bind(ui_live_socket, (struct sockaddr *)&address, sizeof(address)) == SOCKET_ERROR) {{ closesocket(ui_live_socket); ui_live_socket = INVALID_SOCKET; }}
+}}
+
+static void ui_live_poll(void) {{
+    if (ui_live_socket == INVALID_SOCKET) return;
+    char buffer[192];
+    while (1) {{
+        int length = recv(ui_live_socket, buffer, sizeof(buffer) - 1, 0);
+        if (length <= 0) break;
+        buffer[length] = '\\0';
+        char *context = NULL;
+        char *op = strtok_s(buffer, " \\t\\r\\n", &context);
+        char *id = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *first = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *second = strtok_s(NULL, " \\t\\r\\n", &context);
+        lv_obj_t *obj = id ? ui_live_find(id) : NULL;
+        if (!obj || !op || !first) continue;
+        if (strcmp(op, "MOVE") == 0 && second) lv_obj_set_pos(obj, atoi(first), atoi(second));
+        else if (strcmp(op, "SIZE") == 0 && second) lv_obj_set_size(obj, atoi(first), atoi(second));
+        else if (strcmp(op, "STYLE") == 0 && second) ui_live_set_style(obj, first, second);
+        else if (strcmp(op, "STYLE_CLEAR") == 0) ui_live_clear_style(obj, first);
+        else continue;
+        lv_obj_invalidate(obj);
+    }}
+}}
 
 static void ui_simulator_write_diagnostics(ui_router_t *router) {{
     FILE *file = fopen("diagnostic.log", "w");
@@ -359,7 +464,11 @@ static void ui_simulator_write_diagnostics(ui_router_t *router) {{
     fclose(file);
 }}
 
-int main(void) {{
+int main(int argc, char **argv) {{
+    unsigned short ipc_port = 0;
+    for (int index = 1; index + 1 < argc; index++) {{
+        if (strcmp(argv[index], "--ipc-port") == 0) ipc_port = (unsigned short)atoi(argv[++index]);
+    }}
     lv_init();
     /* Application mode refreshes reliably with the LVGL 9 Windows driver.  Make
        its native window fixed-size instead of using the driver's simulator mode. */
@@ -388,7 +497,11 @@ int main(void) {{
     }}
     lv_unlock();
     if (!router) return 4;
+    ui_live_open(ipc_port);
     while (1) {{
+        lv_lock();
+        ui_live_poll();
+        lv_unlock();
         uint32_t delay = lv_timer_handler();
         if (delay == LV_NO_TIMER_READY) delay = LV_DEF_REFR_PERIOD;
         Sleep(delay);

@@ -377,6 +377,9 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str
             lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
             lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
         lines.extend(style_lines(wid, w))
+        lines.append(f'''#ifdef UI_LIVE_PREVIEW
+    ui_live_register("{wid}", {wid});
+#endif''')
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
@@ -410,6 +413,10 @@ UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if wi
     source = f'''#include "{page}.h"
 {component_includes}
 {('#include "ui_router.h"' if with_router else '')}
+
+#ifdef UI_LIVE_PREVIEW
+void ui_live_register(const char *id, lv_obj_t *obj);
+#endif
 
 {chr(10).join(image_declarations)}
 
