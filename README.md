@@ -59,7 +59,7 @@ GUI 固定使用 LVGL 9：顶部会直接显示 `Framework: LVGL` 与 `LVGL 9`�
 
 ## 内置字体
 
-应用内置 `fonts/SourceHanSansSC-Regular.otf`（Source Han Sans SC，SIL Open Font License 1.1）。GUI 以 Windows 私有字体方式加载它，不会安装或修改系统字体；完整许可证位于 `fonts/LICENSE-SourceHanSansSC.txt`。LVGL 模拟器默认启用随 LVGL 提供的 Source Han Sans SC 14px CJK 子集，以减少嵌入式字体资源占用。当前子集覆盖常见中英文；项目如需完整字符覆盖，后续可按 DSL 实际文本生成专用 LVGL 字体资源。
+应用内置 `fonts/SourceHanSansSC-Regular.otf`（Source Han Sans SC，SIL Open Font License 1.1）。GUI 以 Windows 私有字体方式加载它，不会安装或修改系统字体；完整许可证位于 `fonts/LICENSE-SourceHanSansSC.txt`。内置运行时同时包含 Node 与官方 `lv_font_conv`，模拟器构建时会扫描 DSL 文本并生成 `dependencies/fonts/ui_project_font.c`，因此项目中实际使用的中文不会受 LVGL 默认 CJK 子集限制。
 
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
 

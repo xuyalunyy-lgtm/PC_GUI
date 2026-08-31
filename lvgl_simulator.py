@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -41,6 +42,21 @@ PORTABLE_TOOLCHAIN = {
         "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-x86_64.zip",
         "directory": "llvm-mingw-20260616-ucrt-x86_64",
         "executable": "bin/clang.exe",
+    },
+}
+
+FONT_CONVERTER = {
+    "node": {
+        "version": "24.11.1",
+        "url": "https://nodejs.org/dist/v24.11.1/node-v24.11.1-win-x64.zip",
+        "directory": "node-v24.11.1-win-x64",
+        "executable": "node.exe",
+    },
+    "lv_font_conv": {
+        "version": "1.5.3",
+        "url": "https://registry.npmjs.org/lv_font_conv/-/lv_font_conv-1.5.3.tgz",
+        "directory": "lv_font_conv-1.5.3",
+        "executable": "lv_font_conv.js",
     },
 }
 
@@ -92,7 +108,14 @@ def runtime_profile_at(root: Path) -> dict[str, str]:
     }
     if not (paths["lvgl_root"] / "lvgl.h").is_file() or not all(path.is_file() for key, path in paths.items() if key != "lvgl_root"):
         return {}
-    return {key: str(path) for key, path in paths.items()}
+    result = {key: str(path) for key, path in paths.items()}
+    optional = {
+        "font_node": root / "font_tools" / str(FONT_CONVERTER["node"]["directory"]) / str(FONT_CONVERTER["node"]["executable"]),
+        "font_converter": root / "font_tools" / str(FONT_CONVERTER["lv_font_conv"]["directory"]) / str(FONT_CONVERTER["lv_font_conv"]["executable"]),
+    }
+    if all(path.is_file() for path in optional.values()):
+        result.update({key: str(path) for key, path in optional.items()})
+    return result
 
 
 def find_embedded_runtime() -> dict[str, str]:
@@ -227,14 +250,101 @@ def download_portable_toolchain(destination: Path) -> tuple[dict[str, str], list
     return profile, status
 
 
+def download_font_converter(destination: Path) -> tuple[dict[str, str], list[str]]:
+    """Prepare the bundled Node + lv_font_conv pair used for project fonts."""
+    destination = destination.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    profile: dict[str, str] = {}
+    status: list[str] = []
+    node = FONT_CONVERTER["node"]
+    node_root = destination / str(node["directory"])
+    node_exe = node_root / str(node["executable"])
+    if not node_exe.is_file():
+        archive = destination / ".node.zip"
+        _download_zip(str(node["url"]), archive)
+        try:
+            _extract_zip(archive, node_root, str(node["executable"]))
+            status.append("字体转换器 Node: 下载完成")
+        finally:
+            if archive.exists(): archive.unlink()
+    else:
+        status.append("字体转换器 Node: 已有缓存")
+    converter = FONT_CONVERTER["lv_font_conv"]
+    converter_root = destination / str(converter["directory"])
+    converter_script = converter_root / str(converter["executable"])
+    if not converter_script.is_file():
+        archive = destination / ".lv_font_conv.tgz"
+        request = urllib.request.Request(str(converter["url"]), headers=DOWNLOAD_HEADERS)
+        with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        try:
+            destination_root = destination.resolve()
+            with tarfile.open(archive, "r:gz") as bundle:
+                for member in bundle.getmembers():
+                    target = (destination_root / member.name).resolve()
+                    if not str(target).startswith(str(destination_root) + "\\"):
+                        raise ValueError("字体转换器压缩包包含不安全路径")
+                bundle.extractall(destination)
+            extracted = destination / "package"
+            if extracted.is_dir() and not converter_root.exists():
+                extracted.rename(converter_root)
+            if not converter_script.is_file():
+                raise FileNotFoundError("字体转换器压缩包中未找到 lv_font_conv.js")
+            status.append("lv_font_conv: 下载完成")
+        finally:
+            if archive.exists(): archive.unlink()
+    else:
+        status.append("lv_font_conv: 已有缓存")
+    profile.update({"font_node": str(node_exe), "font_converter": str(converter_script)})
+    return profile, status
+
+
 def prepare_embedded_runtime(destination: Path) -> tuple[dict[str, str], list[str]]:
     """Populate a distributable runtime directory with all simulator prerequisites."""
     destination = destination.resolve()
     lvgl, method = download_lvgl9(destination / f"lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}")
     tools, result = download_portable_toolchain(destination / "toolchain")
-    profile = {"lvgl_root": str(lvgl), **tools}
+    font_tools, font_result = download_font_converter(destination / "font_tools")
+    profile = {"lvgl_root": str(lvgl), **tools, **font_tools}
     source = "已有缓存" if method == "reuse" else "下载完成"
-    return profile, [f"lvgl: {source}", *result]
+    return profile, [f"lvgl: {source}", *result, *font_result]
+
+
+def project_text(spec: dict[str, Any]) -> str:
+    """Collect visible DSL text for a compact project-specific LVGL font."""
+    project = normalize_project(spec)
+    values = []
+    for page in project["pages"]:
+        for widget in page.get("widgets", []):
+            if widget.get("text") is not None:
+                values.append(str(widget["text"]))
+    return "".join(sorted(set("".join(values) + "\x20")))
+
+
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str]) -> Path | None:
+    """Convert only DSL characters with the bundled lv_font_conv executable."""
+    node, converter = profile.get("font_node"), profile.get("font_converter")
+    font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
+    header = generated_dir / "dependencies" / "fonts" / "ui_project_font.h"
+    header.parent.mkdir(parents=True, exist_ok=True)
+    if not (node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file()):
+        _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\n#define ui_project_font lv_font_source_han_sans_sc_14_cjk\n")
+        return None
+    destination = generated_dir / "dependencies" / "fonts" / "ui_project_font.c"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    command = [node, converter, "--font", str(font), "--size", "14", "--bpp", "4", "--format", "lvgl", "-o", str(destination)]
+    for char in project_text(spec):
+        command.extend(["--range", f"0x{ord(char):X}"])
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError("LVGL 字体转换失败: " + (result.stderr or result.stdout).strip())
+    # lv_font_conv records its command line in a comment. Keep generated
+    # sources relocatable and compatible with the absolute-path verifier.
+    generated_text = destination.read_text(encoding="utf-8")
+    generated_text = generated_text.replace(str(font), font.name).replace(str(destination), destination.name)
+    destination.write_text(generated_text, encoding="utf-8", newline="\n")
+    _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\nextern const lv_font_t ui_project_font;\n")
+    return destination
 
 
 def _image_symbol(asset: str) -> str:
@@ -297,13 +407,15 @@ add_subdirectory("{lvgl_root}" lvgl_build)
 file(GLOB UI_GENERATED_SOURCES
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages/*.c"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components/*.c"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router/*.c")
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router/*.c"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts/*.c")
 {assets_glob}
 add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
     "{assets_dir}")
 target_compile_definitions({project.executable_name[:-4]} PRIVATE UI_LIVE_PREVIEW=1)
 target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl ws2_32)
@@ -354,6 +466,7 @@ def _main_text(project: dict[str, Any]) -> str:
 #include <string.h>
 #include "lvgl.h"
 #include "ui_router.h"
+#include "ui_project_font.h"
 
 #define UI_LIVE_MAX_OBJECTS 128
 #define UI_FRAME_MAGIC 0x55494652U
@@ -555,6 +668,7 @@ int main(int argc, char **argv) {{
     }}
     ui_router_t *router = ui_router_create(lv_display_get_screen_active(display));
     if (router) {{
+        lv_obj_set_style_text_font(lv_display_get_screen_active(display), &ui_project_font, LV_PART_MAIN);
         lv_obj_invalidate(ui_router_current(router));
         lv_refr_now(display);
         ui_simulator_write_diagnostics(router);
@@ -587,6 +701,7 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     build_dir = root / "build"
     root.mkdir(parents=True, exist_ok=True)
     generate(project_spec, generated_dir)
+    generate_project_font(project_spec, generated_dir, profile)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
     delivery_profile["assets_dir"] = str(generated_dir / "dependencies" / "lvgl_assets")
