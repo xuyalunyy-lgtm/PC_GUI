@@ -490,11 +490,39 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                 f"{image_declare}({symbol});",
             ])
     lines = []
+    # A container has two LVGL objects: a styled visual frame and an unstyled
+    # layout host. Children use the host so their DSL coordinates always start
+    # at the outer container origin, regardless of visual padding.
+    layout_parents: dict[str, str] = {}
     router_callbacks = []
     for w in ordered_widgets(spec["widgets"]):
         wid = wname(w)
-        parent_c = widget_parent_id(w) or "page"
+        parent_id = widget_parent_id(w)
+        parent_c = layout_parents.get(parent_id, parent_id or "page")
         is_animated_gif = lvgl_version == "9" and w.get("type") == "image" and Path(str(w.get("asset", ""))).suffix.lower() == ".gif"
+        if w.get("type") == "container":
+            frame = f"{wid}__visual"
+            lines += [
+                f"    lv_obj_t *{frame} = lv_obj_create({parent_c});",
+                f"    lv_obj_set_pos({frame}, {int(w.get('x', 0))}, {int(w.get('y', 0))});",
+                f"    lv_obj_set_size({frame}, {int(w.get('width', 0))}, {int(w.get('height', 0))});",
+                f"    lv_obj_remove_flag({frame}, LV_OBJ_FLAG_SCROLLABLE);",
+                f"    lv_obj_set_scrollbar_mode({frame}, LV_SCROLLBAR_MODE_OFF);",
+                f"    {wid} = lv_obj_create({parent_c});",
+                f"    lv_obj_remove_style_all({wid});",
+                f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});",
+                f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});",
+                f"    lv_obj_set_style_pad_all({wid}, 0, LV_PART_MAIN);",
+            ]
+            layout_parents[str(w.get("id"))] = wid
+            if w.get("scrollable"):
+                lines += [f"    lv_obj_add_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_AUTO);"]
+            else:
+                lines += [f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);"]
+            lines.extend(style_lines(frame, w))
+            if live_preview:
+                lines += [f'    ui_live_register("{wid}", {wid});', f'    ui_live_register("{wid}__visual", {frame});']
+            continue
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
             lines.append(f"    {wid} = {creator}({parent_c}, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
@@ -504,10 +532,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines.append(f"    {wid} = {creator}({parent_c});")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") in CONTAINER_TYPES:
-            # DSL child positions are relative to the container's outer
-            # origin.  LVGL containers otherwise contribute theme padding to
-            # their content origin, producing a mismatch with the Tk canvas.
-            # An explicit DSL pad_all remains authoritative.
+            # custom_container keeps its established single-object semantics;
+            # normal containers take the visual/layout split above.
             if "pad_all" not in (w.get("style", {}) if isinstance(w.get("style"), dict) else {}):
                 lines.append(f"    lv_obj_set_style_pad_all({wid}, 0, LV_PART_MAIN);")
             # Default off: layout frames should not show an inner scrollbar.

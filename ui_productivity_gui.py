@@ -624,6 +624,7 @@ class UiProductivityApp(tk.Tk):
         self._canvas_scale_mode = "fit"
         self._log_expanded = False
         self._force_tk_preview = False
+        self._preview_display_mode = "design"  # design | device | compare
         self._history = []
         self._redo_history = []
         self._history_suspended = False
@@ -657,6 +658,7 @@ class UiProductivityApp(tk.Tk):
         self._auto_rebuild_process: subprocess.Popen[str] | None = None
         self._comparison_dialog: tk.Toplevel | None = None
         self._comparison_images = []
+        self._visual_report: dict = {"difference_percent": 0.0, "status": "unknown", "findings": []}
         self._runtime_init_job: str | None = None
         self._build()
         self.log(f"应用启动；预览字体: {self.preview_font_family}")
@@ -946,6 +948,9 @@ class UiProductivityApp(tk.Tk):
         self.bind_all("<Control-v>", self._paste_selected)
         self.bind_all("<Control-g>", self._group_selected)
         self.bind_all("<Control-Shift-G>", self._ungroup_selected)
+        self.bind_all("<Control-1>", lambda _event: self._set_preview_display_mode("design"))
+        self.bind_all("<Control-2>", lambda _event: self._set_preview_display_mode("device"))
+        self.bind_all("<Control-3>", lambda _event: self._set_preview_display_mode("compare"))
         self.bind_all("<Delete>", self._delete_selected)
         self.bind_all("<Escape>", self._escape_pressed)
         for key in ("Left", "Right", "Up", "Down"):
@@ -1284,13 +1289,22 @@ class UiProductivityApp(tk.Tk):
         self.editor.bind("<KeyRelease>", self._schedule_json_import)
         canvas_chrome = ttk.Frame(canvas_column, style="Chrome.TFrame", padding=(8, 6))
         canvas_chrome.pack(fill="x")
-        self.design_mode_btn = ttk.Button(canvas_chrome, text="设计", command=lambda: self._set_run_mode(False), style="SegmentOn.TButton")
-        self.design_mode_btn.pack(side="left")
-        self.run_mode_btn = ttk.Button(canvas_chrome, text="运行", command=lambda: self._set_run_mode(True), style="Segment.TButton")
-        self.run_mode_btn.pack(side="left", padx=(2, 10))
-        self._register_design(ttk.Button(canvas_chrome, text="组合", command=self._group_selected, style="Quiet.TButton")).pack(side="left")
-        self._register_design(ttk.Button(canvas_chrome, text="解除", command=self._ungroup_selected, style="Quiet.TButton")).pack(side="left", padx=(2, 8))
-        self._register_design(ttk.Button(canvas_chrome, text="同尺寸", command=self._match_selected_size, style="Quiet.TButton")).pack(side="left", padx=(0, 8))
+        interaction_group = ttk.Frame(canvas_chrome, style="Chrome.TFrame")
+        interaction_group.pack(side="left", padx=(0, 8))
+        ttk.Label(interaction_group, text="交互", style="Chrome.TLabel").pack(side="left")
+        self.design_mode_btn = ttk.Button(interaction_group, text="编辑", command=lambda: self._set_run_mode(False), style="SegmentOn.TButton")
+        self.design_mode_btn.pack(side="left", padx=(4, 2))
+        self.run_mode_btn = ttk.Button(interaction_group, text="运行", command=lambda: self._set_run_mode(True), style="Segment.TButton")
+        self.run_mode_btn.pack(side="left")
+        preview_group = ttk.Frame(canvas_chrome, style="Chrome.TFrame")
+        preview_group.pack(side="left", padx=(0, 8))
+        ttk.Label(preview_group, text="预览", style="Chrome.TLabel").pack(side="left")
+        self.preview_design_btn = ttk.Button(preview_group, text="画布", command=lambda: self._set_preview_display_mode("design"), style="SegmentOn.TButton")
+        self.preview_design_btn.pack(side="left", padx=(4, 2))
+        self.preview_device_btn = ttk.Button(preview_group, text="设备", command=lambda: self._set_preview_display_mode("device"), style="Segment.TButton")
+        self.preview_device_btn.pack(side="left", padx=(0, 2))
+        self.preview_compare_btn = ttk.Button(preview_group, text="叠加", command=lambda: self._set_preview_display_mode("compare"), style="Segment.TButton")
+        self.preview_compare_btn.pack(side="left")
         ttk.Label(canvas_chrome, text="屏幕", style="Chrome.TLabel").pack(side="left")
         self.screen_width = self._register_design(ttk.Entry(canvas_chrome, width=5))
         self.screen_width.pack(side="left", padx=(4, 0))
@@ -1340,6 +1354,7 @@ class UiProductivityApp(tk.Tk):
         self.chrome_summary = ttk.Label(status_bar, text="", anchor="e", style="Status.TLabel")
         self.chrome_summary.pack(side="right", padx=(0, 8))
         self._refresh_mode_buttons()
+        self._refresh_preview_mode_buttons()
         self._refresh_scale_buttons()
         self._refresh_place_buttons()
         self._refresh_chrome_summary()
@@ -1389,6 +1404,26 @@ class UiProductivityApp(tk.Tk):
             return
         self._subwindow_mode = "canvas"
         self.status.configure(text="画布预览")
+
+    def _set_preview_display_mode(self, mode: str) -> str:
+        """Choose the canvas source independently of design/run interaction."""
+        if mode not in {"design", "device", "compare"}:
+            return "break"
+        self._preview_display_mode = mode
+        self._refresh_preview_mode_buttons()
+        self._redraw_canvas()
+        labels = {"design": "设计画布", "device": "真实 LVGL 设备画面", "compare": "设计与 LVGL 叠加对比"}
+        self.status.configure(text=labels[mode] + "（Ctrl+1/2/3）")
+        return "break"
+
+    def _refresh_preview_mode_buttons(self) -> None:
+        if not hasattr(self, "preview_design_btn"):
+            return
+        for mode, button in (("design", self.preview_design_btn), ("device", self.preview_device_btn), ("compare", self.preview_compare_btn)):
+            try:
+                button.configure(style="SegmentOn.TButton" if mode == self._preview_display_mode else "Segment.TButton")
+            except tk.TclError:
+                pass
 
     def _advanced_tab_changed(self) -> None:
         try:
@@ -2801,6 +2836,24 @@ class UiProductivityApp(tk.Tk):
         caption = f"{int(selected.get('x', 0))},{int(selected.get('y', 0))}  {int(selected.get('width', 0))}×{int(selected.get('height', 0))}"
         self.canvas.create_text(left, max(oy + 4, top - 8), anchor="sw", text=caption, fill="#ffe08a", font=(self.preview_font_family, 9), tags=("selection", "geometry_readout", tag))
 
+    def _draw_live_compare_overlay(self, page_spec: dict, ox: float, oy: float, scale: float, snapshot_key: str) -> None:
+        """Lay the real device frame over the editable canvas without taking it over."""
+        session = self._preview_session
+        if Image is None or ImageTk is None or session.snapshot is None or session.state not in {"live", "syncing"}:
+            return
+        if self._simulator_structure_key != lvgl_structure_key(page_spec):
+            return
+        width, height = max(1, int(round(float(page_spec["screen"]["width"]) * scale))), max(1, int(round(float(page_spec["screen"]["height"]) * scale)))
+        image = session.snapshot.resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
+        image.putalpha(105)
+        photo = ImageTk.PhotoImage(image)
+        self._image_refs["lvgl_compare_overlay"] = photo
+        self.canvas.create_image(ox, oy, anchor="nw", image=photo, tags=("lvgl_compare_overlay",))
+        self.canvas.create_rectangle(ox, oy, ox + width, oy + height, outline="#f2bd4b", width=1, dash=(4, 3), tags=("lvgl_compare_overlay",))
+        self.canvas.create_text(ox + 6, oy + 6, anchor="nw", text="LVGL 叠加 41%", fill="#7a5511", font=(self.preview_font_family, max(7, int(round(10 * scale)))), tags=("lvgl_compare_overlay",))
+        # Restore selection handles above the translucent device frame.
+        self._draw_design_overlay(page_spec, ox, oy, scale, show_grid=False)
+
     def _redraw_canvas(self, spec: dict | None = None) -> None:
         if not hasattr(self, "canvas") or self._redrawing:
             return
@@ -2833,13 +2886,14 @@ class UiProductivityApp(tk.Tk):
             preview_session = self._preview_session
             structure_live = (
                 not self._force_tk_preview
+                and self._preview_display_mode == "device"
                 and preview_session.snapshot is not None
                 and ImageTk is not None
                 and preview_session.state in {"live", "syncing"}
                 and self._simulator_structure_key == lvgl_structure_key(spec)
             )
             snapshot_stale = preview_session.snapshot is not None and preview_session.snapshot_key != snapshot_key
-            if (preview_session.use_live_frame(snapshot_key, self._force_tk_preview) or structure_live) and ImageTk is not None:
+            if self._preview_display_mode == "device" and (preview_session.use_live_frame(snapshot_key, self._force_tk_preview) or structure_live) and ImageTk is not None:
                 self._set_preview_badge("syncing" if preview_session.state == "syncing" or snapshot_stale else preview_session.state)
                 photo_key = (id(preview_session.snapshot), int(screen_w), int(screen_h))
                 if self._live_photo_key != photo_key or self._live_photo is None:
@@ -2872,6 +2926,9 @@ class UiProductivityApp(tk.Tk):
             if preview_session.state == "waiting":
                 self._set_preview_badge("waiting")
                 mode_text = "Tk 编辑预览 · 等待 LVGL"
+            elif self._preview_display_mode == "design" and preview_session.snapshot is not None and self._simulator_running():
+                self._set_preview_badge("syncing" if snapshot_stale or preview_session.state == "syncing" else "live")
+                mode_text = "Tk 编辑预览 · LVGL 同步中" if snapshot_stale or preview_session.state == "syncing" else "Tk 编辑预览 · LVGL 已同步"
             elif snapshot_stale and self._simulator_process and self._simulator_process.poll() is None:
                 self._set_preview_badge("tk")
                 mode_text = "Tk 编辑预览 · 修改未同步"
@@ -2978,6 +3035,9 @@ class UiProductivityApp(tk.Tk):
                     self.canvas.create_oval(knob_x - radius, (top + bottom) / 2 - radius, knob_x + radius, (top + bottom) / 2 + radius, fill=knob, outline=knob, tags=(tag,))
                 else:
                     self.canvas.create_rectangle(left, top, right, bottom, fill=fill, outline=text_color, tags=(tag,))
+                    if widget.get("type") == "container" and int(style.get("pad_all", 0) or 0) > 0:
+                        inset = float(style["pad_all"]) * scale
+                        self.canvas.create_rectangle(left + inset, top + inset, right - inset, bottom - inset, outline="#8aa4bf", dash=(3, 2), tags=(tag, "container_padding"))
                     # Containers and declared components are structural LVGL
                     # objects.  They do not receive text in generated code, so
                     # never paint their id as a preview-only placeholder.
@@ -2990,6 +3050,8 @@ class UiProductivityApp(tk.Tk):
                         self._draw_primary_selection(left, top, right, bottom, tag, widget, ox, oy)
                     else:
                         self.canvas.create_rectangle(left - 2, top - 2, right + 2, bottom + 2, outline="#5b8def", width=1, tags=("selection", tag))
+            if self._preview_display_mode == "compare" and not self._force_tk_preview:
+                self._draw_live_compare_overlay(spec, ox, oy, scale, snapshot_key)
         except (ValueError, TypeError, json.JSONDecodeError):
             self.canvas.delete("all")
             self._set_preview_badge("tk")
@@ -4317,14 +4379,15 @@ class UiProductivityApp(tk.Tk):
         except (AttributeError, OSError, tk.TclError):
             return None
 
-    def _visual_diff(self, preview: "Image.Image", actual: "Image.Image", spec: dict) -> tuple["Image.Image", int, int]:
+    def _visual_diff(self, preview: "Image.Image", actual: "Image.Image", spec: dict) -> tuple["Image.Image", int, int, list[dict]]:
         """Return a red heatmap and the count of meaningful differing pixels."""
         width, height = preview.size
         ignored = Image.new("1", (width, height), 0)
         drawer = ImageDraw.Draw(ignored)
-        for widget in self._active_widgets(spec):
+        widgets = self._active_widgets(spec)
+        for widget in widgets:
             if widget.get("type") == "image" and str(widget.get("asset", "")).lower().endswith(".gif"):
-                x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+                x, y = widget_abs_xy(widget, widgets)
                 drawer.rectangle((x, y, x + int(widget.get("width", 0)), y + int(widget.get("height", 0))), fill=1)
         output = actual.copy()
         output_pixels, preview_pixels, actual_pixels, ignored_pixels = output.load(), preview.load(), actual.load(), ignored.load()
@@ -4339,9 +4402,22 @@ class UiProductivityApp(tk.Tk):
                     changed += 1
                     red, green, blue = actual_pixels[x, y]
                     output_pixels[x, y] = (min(255, (red + 255) // 2), green // 3, blue // 3)
-        return output, changed, width * height
+        findings = []
+        for widget in widgets:
+            wid = str(widget.get("id", ""))
+            clip = self._widget_clip_rect(widget, widgets)
+            if not wid or clip is None:
+                continue
+            left, top, right, bottom = (max(0, int(clip[0])), max(0, int(clip[1])), min(width, int(clip[2])), min(height, int(clip[3])))
+            area = max(1, (right - left) * (bottom - top))
+            local_changed = sum(1 for py in range(top, bottom) for px in range(left, right) if not ignored_pixels[px, py] and max(abs(preview_pixels[px, py][channel] - actual_pixels[px, py][channel]) for channel in range(3)) > tolerance)
+            ratio = local_changed / area * 100
+            if local_changed and ratio >= 8:
+                kind = "图片" if widget.get("type") == "image" else "文本/原生样式" if widget.get("type") in {"label", "button"} else "布局/容器样式" if widget.get("type") in CONTAINER_TYPES else "控件样式"
+                findings.append({"id": wid, "type": kind, "changed_pixels": local_changed, "difference_percent": round(ratio, 2)})
+        return output, changed, width * height, sorted(findings, key=lambda item: item["changed_pixels"], reverse=True)
 
-    def _show_visual_comparison(self, preview: "Image.Image", actual: "Image.Image", heatmap: "Image.Image", changed: int, total: int, output_dir: Path) -> None:
+    def _show_visual_comparison(self, preview: "Image.Image", actual: "Image.Image", heatmap: "Image.Image", changed: int, total: int, output_dir: Path, findings: list[dict]) -> None:
         if ImageTk is None:
             return
         if self._comparison_dialog and self._comparison_dialog.winfo_exists():
@@ -4350,8 +4426,10 @@ class UiProductivityApp(tk.Tk):
         self._comparison_dialog = dialog
         dialog.title("LVGL 视觉一致性对比")
         dialog.transient(self)
-        dialog.geometry("1040x390")
-        ttk.Label(dialog, text=f"差异像素：{changed:,} / {total:,}（{changed / max(1, total) * 100:.2f}%）；GIF 动画区域已忽略", style="Status.TLabel").pack(fill="x", padx=10, pady=(10, 6))
+        dialog.geometry("1040x520")
+        percent = changed / max(1, total) * 100
+        state = "存在差异" if percent > 5 else "已同步"
+        ttk.Label(dialog, text=f"{state} · 差异像素：{changed:,} / {total:,}（{percent:.2f}%）；GIF 动画区域已忽略", style="Status.TLabel").pack(fill="x", padx=10, pady=(10, 6))
         row = ttk.Frame(dialog, padding=(10, 0, 10, 10))
         row.pack(fill="both", expand=True)
         self._comparison_images = []
@@ -4361,7 +4439,22 @@ class UiProductivityApp(tk.Tk):
             photo = ImageTk.PhotoImage(image)
             self._comparison_images.append(photo)
             ttk.Label(card, image=photo).pack(expand=True)
+        issues = ttk.Labelframe(dialog, text="问题控件（点击定位）", padding=6)
+        issues.pack(fill="x", padx=10, pady=(0, 8))
+        if findings:
+            for item in findings[:8]:
+                ttk.Button(issues, text=f"{item['id']} · {item['type']} · {item['difference_percent']:.1f}%", command=lambda wid=item["id"]: self._focus_visual_finding(wid), style="Quiet.TButton").pack(side="left", padx=(0, 5))
+        else:
+            ttk.Label(issues, text="未发现超过控件阈值的局部差异").pack(anchor="w")
         ttk.Label(dialog, text=f"输出目录：{output_dir}", foreground="#667085").pack(anchor="w", padx=12, pady=(0, 8))
+
+    def _focus_visual_finding(self, widget_id: str) -> None:
+        try:
+            spec = self.read_spec(); widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
+            self.selected_widget, self.selected_ids = widget_id, [widget_id]
+            self._update_property_panel(widget); self._select_workspace_panel(self.widget_tab); self._redraw_canvas(spec)
+        except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+            return
 
     def _simulator_running(self) -> bool:
         return bool(self._simulator_process and self._simulator_process.poll() is None)
@@ -4386,21 +4479,25 @@ class UiProductivityApp(tk.Tk):
         try:
             preview = self._preview_session.reference or self._capture_canvas_preview()
             spec = self.read_spec()
-            heatmap, changed, total = self._visual_diff(preview, actual, spec)
+            heatmap, changed, total, findings = self._visual_diff(preview, actual, spec)
             output_dir = self._simulator_project.root / "visual_compare"
             output_dir.mkdir(parents=True, exist_ok=True)
             preview.save(output_dir / "gui_preview.png")
             actual.save(output_dir / "lvgl_simulator.png")
             heatmap.save(output_dir / "difference_heatmap.png")
-            (output_dir / "summary.json").write_text(json.dumps({"changed_pixels": changed, "total_pixels": total,
-                "difference_percent": round(changed / max(1, total) * 100, 3), "gif_regions_ignored": True}, indent=2) + "\n", encoding="utf-8")
+            difference_percent = round(changed / max(1, total) * 100, 3)
+            self._visual_report = {"changed_pixels": changed, "total_pixels": total, "difference_percent": difference_percent,
+                "status": "warning" if difference_percent > 5 else "synced", "findings": findings, "gif_regions_ignored": True}
+            (output_dir / "summary.json").write_text(json.dumps(self._visual_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             snapshot_key = self._lvgl_preview_key(self._project_page(spec))
             if not self._preview_session.accept(revision, actual.copy(), snapshot_key):
                 return
             self._redraw_canvas(spec)
             if show_dialog:
-                self._show_visual_comparison(preview, actual, heatmap, changed, total, output_dir)
-            self.log(f"视觉对比完成：{changed}/{total} 像素不同；输出: {output_dir}")
+                self._show_visual_comparison(preview, actual, heatmap, changed, total, output_dir, findings)
+            status = "存在差异" if difference_percent > 5 else "已同步"
+            self.status.configure(text=f"LVGL 视觉{status}：{difference_percent:.2f}%")
+            self.log(f"视觉对比完成：{changed}/{total} 像素不同；{status}；输出: {output_dir}")
         except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError, tk.TclError) as exc:
             self._preview_session.fail(revision, str(exc))
             self._redraw_canvas()
@@ -4486,7 +4583,10 @@ class UiProductivityApp(tk.Tk):
         else:
             first, second = int(widget.get("x", 0)), int(widget.get("y", 0))
         try:
-            acknowledged = self._send_live_command(f"{command} {widget.get('id')} {first} {second}", wait_ack=force)
+            identifiers = [str(widget.get("id"))]
+            if widget.get("type") == "container":
+                identifiers.append(f"{widget.get('id')}__visual")
+            acknowledged = all(self._send_live_command(f"{command} {item} {first} {second}", wait_ack=force) for item in identifiers)
             self._last_live_update = now
             return acknowledged
         except OSError:
@@ -4496,10 +4596,13 @@ class UiProductivityApp(tk.Tk):
         """Apply position and size entered in the property panel as one update."""
         if not self._simulator_running() or not self._simulator_ipc_port:
             return False
-        commands = (
-            f"MOVE {widget.get('id')} {int(widget.get('x', 0))} {int(widget.get('y', 0))}",
-            f"SIZE {widget.get('id')} {int(widget.get('width', 0))} {int(widget.get('height', 0))}",
-        )
+        identifiers = [str(widget.get("id"))]
+        if widget.get("type") == "container":
+            identifiers.append(f"{widget.get('id')}__visual")
+        commands = tuple(command for item in identifiers for command in (
+            f"MOVE {item} {int(widget.get('x', 0))} {int(widget.get('y', 0))}",
+            f"SIZE {item} {int(widget.get('width', 0))} {int(widget.get('height', 0))}",
+        ))
         return all(self._send_live_command(command, wait_ack=True) for command in commands)
 
     def _send_live_styles(self, widget: dict, previous_style: dict | None = None) -> bool:
@@ -4511,13 +4614,14 @@ class UiProductivityApp(tk.Tk):
         if not isinstance(style, dict):
             return False
         commands = []
+        target_id = f"{widget.get('id')}__visual" if widget.get("type") == "container" else widget.get("id")
         for key in STYLE_PROPERTY_LABELS:
             value = style.get(key)
             if value in (None, ""):
                 if previous_style and previous_style.get(key) not in (None, ""):
-                    commands.append(f"STYLE_CLEAR {widget.get('id')} {key}")
+                    commands.append(f"STYLE_CLEAR {target_id} {key}")
                 continue
-            commands.append(f"STYLE {widget.get('id')} {key} {value}")
+            commands.append(f"STYLE {target_id} {key} {value}")
         return bool(commands) and all(self._send_live_command(command, wait_ack=True) for command in commands)
 
     def _send_live_text(self, widget: dict) -> bool:

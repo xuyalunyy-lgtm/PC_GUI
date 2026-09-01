@@ -4,6 +4,22 @@ from ui_productivity import lvgl_code, validate_spec
 
 
 class LvglStyleTests(unittest.TestCase):
+
+    def test_container_splits_visual_frame_from_layout_host(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "panel", "type": "container", "x": 10, "y": 12, "width": 160, "height": 80,
+                 "style": {"bg_color": "#FFFFFF", "pad_all": 12}},
+                {"id": "child", "type": "button", "parent": "panel", "x": 20, "y": 8, "width": 120, "height": 36},
+            ],
+        }
+        _, source = lvgl_code(spec, live_preview=True)
+        self.assertIn("lv_obj_t *panel__visual = lv_obj_create(page);", source)
+        self.assertIn("panel = lv_obj_create(page);", source)
+        self.assertIn("lv_obj_remove_style_all(panel);", source)
+        self.assertIn("child = lv_button_create(panel);", source)
+        self.assertIn('ui_live_register("panel__visual", panel__visual);', source)
     def test_generates_lvgl9_style_slider_and_image_apis(self):
         spec = {
             "page": "main", "framework": "lvgl", "lvgl_version": "9",

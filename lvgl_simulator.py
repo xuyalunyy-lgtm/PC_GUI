@@ -769,7 +769,9 @@ int main(int argc, char **argv) {{
     if (hwnd) {{
         LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
         SetWindowLongPtr(hwnd, GWL_STYLE, style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
-        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        /* Keep the running device above the editor without activating it.
+           This makes a generated popup usable while the main tool is maximized. */
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }}
     lv_lock();
     lv_display_set_default(display);

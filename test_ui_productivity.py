@@ -76,6 +76,7 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("UI Productivity LVGL Simulator (100x80)", simulator_main)
             self.assertIn("lv_lock();", simulator_main)
             self.assertIn("lv_windows_acquire_pointer_indev", simulator_main)
+            self.assertIn("SetWindowPos(hwnd, HWND_TOPMOST", simulator_main)
             self.assertIn("lv_display_set_default(display);", simulator_main)
             self.assertIn("lv_display_get_screen_active(display)", simulator_main)
             self.assertIn("ui_router_create", simulator_main)
@@ -742,6 +743,21 @@ class UiProductivityTests(unittest.TestCase):
             self.assertEqual(str(app.advanced_tabs.select()), str(app.code_tab))
             app._set_subwindow_mode("canvas")
             self.assertEqual(app._subwindow_mode, "canvas")
+        finally:
+            app.destroy()
+
+    def test_gui_preview_modes_keep_design_canvas_as_default(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            self.assertEqual(app._preview_display_mode, "design")
+            self.assertEqual(app._set_preview_display_mode("device"), "break")
+            self.assertEqual(app._preview_display_mode, "device")
+            self.assertEqual(app._set_preview_display_mode("compare"), "break")
+            self.assertEqual(app._preview_display_mode, "compare")
+            self.assertEqual(app._set_preview_display_mode("invalid"), "break")
+            self.assertEqual(app._preview_display_mode, "compare")
         finally:
             app.destroy()
 
