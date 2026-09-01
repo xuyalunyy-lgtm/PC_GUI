@@ -416,14 +416,46 @@ class UiProductivityTests(unittest.TestCase):
         app = gui.UiProductivityApp()
         try:
             app.withdraw()
+            app.update_idletasks()
             project = {"project": "demo", "framework": "qt", "screen": {"width": 100, "height": 80}, "initial_page": "home", "pages": [{"name": "home", "widgets": []}]}
             app._load_text(json.dumps(project))
             app._add_standard_widget("button")
             data = app.read_spec()
             self.assertEqual(data["pages"][0]["widgets"][0]["type"], "button")
             self.assertEqual(app.selected_widget, "button")
+            app.update()
+            app.canvas.event_generate("<Configure>", width=400, height=300)
+            app.update_idletasks()
+            app.update()
+            app.canvas.event_generate("<Configure>", width=640, height=400)
+            app.update_idletasks()
+            app.update()
+            self.assertTrue(app.winfo_exists())
             app._delete_selected()
             self.assertEqual(app.read_spec()["pages"][0]["widgets"], [])
+        finally:
+            app.destroy()
+
+    def test_gui_place_widget_on_canvas_click(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(False)
+            app._load_text(json.dumps({"project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120}, "initial_page": "home", "pages": [{"name": "home", "widgets": []}]}))
+            app._start_widget_placement("button")
+            self.assertEqual(app._place_tool["type"], "button")
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"], [])
+            app._place_widget_at(24, 36)
+            placed = app.read_spec()["pages"][0]["widgets"][0]
+            self.assertEqual(placed["type"], "button")
+            self.assertEqual(placed["x"], 24)
+            self.assertEqual(placed["y"], 36)
+            self.assertIsNone(app._place_tool)
+            app._start_widget_placement("label")
+            app._cancel_widget_placement()
+            self.assertIsNone(app._place_tool)
+            self.assertEqual(len(app.read_spec()["pages"][0]["widgets"]), 1)
         finally:
             app.destroy()
 
@@ -467,6 +499,85 @@ class UiProductivityTests(unittest.TestCase):
             self.assertEqual(placed["x"], 74)
             self.assertEqual(placed["y"], 16)
             self.assertEqual(app.read_spec()["pages"][0]["widgets"][1]["x"], 40)
+        finally:
+            app.destroy()
+
+    def test_gui_arrow_keys_nudge_selected_widget(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(False)
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "a", "type": "button", "x": 8, "y": 10, "width": 20, "height": 10},
+                ]}],
+            }))
+            app.selected_widget = "a"
+            app.widget_list.selection_set(0)
+            event = type("Event", (), {"widget": app.canvas, "keysym": "Right", "state": 0})()
+            self.assertEqual(app._nudge_selected(event), "break")
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"][0]["x"], 9)
+            event.keysym = "Down"
+            event.state = 1
+            app._nudge_selected(event)
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"][0]["y"], 20)
+        finally:
+            app.destroy()
+
+    def test_gui_double_click_edits_button_text(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "a", "type": "button", "x": 8, "y": 10, "width": 40, "height": 16, "text": "Save"},
+                ]}],
+            }))
+            app.selected_widget = "a"
+            widget = app.read_spec()["pages"][0]["widgets"][0]
+            app._begin_inline_text_edit(widget)
+            self.assertIsNotNone(app._inline_edit)
+            app._inline_edit["entry"].delete(0, "end")
+            app._inline_edit["entry"].insert(0, "OK")
+            app._close_inline_text_edit(commit=True)
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"][0]["text"], "OK")
+            self.assertIsNone(app._inline_edit)
+        finally:
+            app.destroy()
+
+    def test_gui_asset_combobox_and_empty_inspector(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._update_property_panel()
+            self.assertTrue(str(app.inspector_hint.grid_info()))
+            self.assertEqual(app.property_entries["asset"].winfo_class(), "TCombobox")
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "a", "type": "button", "x": 8, "y": 10, "width": 20, "height": 10, "text": "A"},
+                    {"id": "b", "type": "button", "x": 40, "y": 10, "width": 20, "height": 10, "text": "B"},
+                ]}],
+            }))
+            event = type("Event", (), {"x": 18, "y": 18, "state": 0, "widget": app.canvas})()
+            app._canvas_transform = (1.0, 0.0, 0.0)
+            app.selected_widget = "a"
+            app.selected_ids = ["a"]
+            app._canvas_press(type("Event", (), {"x": 48, "y": 18, "state": 1, "widget": app.canvas})())
+            self.assertIn("b", app.selected_ids)
+            self.assertEqual(app.selected_widget, "b")
+            app._start_widget_placement("label")
+            self.assertEqual(app._palette_buttons["label"].cget("style"), "SegmentOn.TButton")
+            app._cancel_widget_placement()
+            self.assertIn("×", app.chrome_summary.cget("text"))
         finally:
             app.destroy()
 
