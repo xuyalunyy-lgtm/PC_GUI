@@ -167,6 +167,12 @@ def validate_spec(data: dict[str, Any]) -> None:
                 raise ValueError(f"{wid}.{key} must be numeric")
         if widget.get("width", 0) < 0 or widget.get("height", 0) < 0:
             raise ValueError(f"{wid} dimensions cannot be negative")
+        if "scrollable" in widget:
+            if widget.get("type") not in {"container", "custom_container"}:
+                raise ValueError(f"{wid}.scrollable is only valid on containers")
+            if not isinstance(widget.get("scrollable"), bool):
+                raise ValueError(f"{wid}.scrollable must be a boolean")
+    _validate_widget_parents(data["widgets"])
     components = data.get("components", [])
     if not isinstance(components, list):
         raise ValueError("components must be an array")
@@ -216,6 +222,99 @@ def set_property(spec: dict[str, Any], expression: str) -> None:
     raise ValueError(f"unknown widget: {widget_id}")
 
 
+CONTAINER_TYPES = frozenset({"container", "custom_container"})
+
+
+def widget_parent_id(widget: dict[str, Any] | None) -> str:
+    if not widget:
+        return ""
+    parent = widget.get("parent")
+    if not isinstance(parent, str) or not parent.strip():
+        return ""
+    return parent
+
+
+def widgets_by_id(widgets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {str(widget.get("id")): widget for widget in widgets if widget.get("id")}
+
+
+def ordered_widgets(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Parents before children; sibling order follows the original list."""
+    children: dict[str, list[dict[str, Any]]] = {}
+    roots: list[dict[str, Any]] = []
+    for widget in widgets:
+        parent = widget_parent_id(widget)
+        if parent:
+            children.setdefault(parent, []).append(widget)
+        else:
+            roots.append(widget)
+    result: list[dict[str, Any]] = []
+
+    def walk(nodes: list[dict[str, Any]]) -> None:
+        for node in nodes:
+            result.append(node)
+            walk(children.get(str(node.get("id")), []))
+
+    walk(roots)
+    if len(result) != len(widgets):
+        seen = {id(item) for item in result}
+        result.extend(item for item in widgets if id(item) not in seen)
+    return result
+
+
+def widget_abs_xy(widget: dict[str, Any], widgets: list[dict[str, Any]]) -> tuple[int, int]:
+    by_id = widgets_by_id(widgets)
+    x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+    seen: set[str] = set()
+    parent = widget_parent_id(widget)
+    while parent and parent not in seen:
+        seen.add(parent)
+        node = by_id.get(parent)
+        if node is None:
+            break
+        x += int(node.get("x", 0))
+        y += int(node.get("y", 0))
+        parent = widget_parent_id(node)
+    return x, y
+
+
+def descendant_ids(widget_id: str, widgets: list[dict[str, Any]]) -> set[str]:
+    ids = {widget_id}
+    changed = True
+    while changed:
+        changed = False
+        for widget in widgets:
+            wid = str(widget.get("id", ""))
+            if wid and widget_parent_id(widget) in ids and wid not in ids:
+                ids.add(wid)
+                changed = True
+    return ids
+
+
+def _validate_widget_parents(widgets: list[dict[str, Any]]) -> None:
+    by_id = widgets_by_id(widgets)
+    for widget in widgets:
+        wid = str(widget.get("id", ""))
+        parent = widget.get("parent")
+        if parent is None or parent == "":
+            continue
+        if not isinstance(parent, str):
+            raise ValueError(f"{wid}.parent must be a widget id")
+        if parent == wid:
+            raise ValueError(f"{wid} cannot parent itself")
+        if parent not in by_id:
+            raise ValueError(f"{wid} parent does not exist: {parent}")
+        if by_id[parent].get("type") not in CONTAINER_TYPES:
+            raise ValueError(f"{wid} parent must be a container")
+        seen: set[str] = set()
+        current = parent
+        while current:
+            if current == wid or current in seen:
+                raise ValueError(f"{wid} parent cycle")
+            seen.add(current)
+            current = widget_parent_id(by_id.get(current))
+
+
 def wname(widget: dict[str, Any]) -> str:
     return str(widget.get("id", "widget"))
 
@@ -245,13 +344,14 @@ def qt_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
             member_lines.append(f"    QMovie *{wname(widget)}_movie_; ")
     members = "\n".join(member_lines)
     lines = []
-    for w in spec["widgets"]:
+    for w in ordered_widgets(spec["widgets"]):
         wid = wname(w)
+        parent_expr = f"{widget_parent_id(w)}_" if widget_parent_id(w) else "this"
         if w.get("component"):
             args = ", ".join(str(int(w.get(k, 0))) for k in ("width", "height"))
-            lines.append(f"    {wid}_ = new {qtype(w)}(this, {args});")
+            lines.append(f"    {wid}_ = new {qtype(w)}({parent_expr}, {args});")
         else:
-            constructor = f"new {qtype(w)}(Qt::Horizontal, this)" if w.get("type") == "slider" else f"new {qtype(w)}(this)"
+            constructor = f"new {qtype(w)}(Qt::Horizontal, {parent_expr})" if w.get("type") == "slider" else f"new {qtype(w)}({parent_expr})"
             lines.append(f"    {wid}_ = {constructor};")
         lines.append(f"    {wid}_->setObjectName(\"{wid}\");")
         if "text" in w:
@@ -391,17 +491,30 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             ])
     lines = []
     router_callbacks = []
-    for w in spec["widgets"]:
+    for w in ordered_widgets(spec["widgets"]):
         wid = wname(w)
+        parent_c = widget_parent_id(w) or "page"
         is_animated_gif = lvgl_version == "9" and w.get("type") == "image" and Path(str(w.get("asset", ""))).suffix.lower() == ".gif"
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
-            lines.append(f"    {wid} = {creator}(page, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
+            lines.append(f"    {wid} = {creator}({parent_c}, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
         else:
             button_creator = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
             creator = "lv_gif_create" if is_animated_gif else {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
-            lines.append(f"    {wid} = {creator}(page);")
+            lines.append(f"    {wid} = {creator}({parent_c});")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
+        if w.get("type") in CONTAINER_TYPES:
+            # Default off: layout frames should not show an inner scrollbar.
+            if w.get("scrollable"):
+                lines += [
+                    f"    lv_obj_add_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);",
+                    f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_AUTO);",
+                ]
+            else:
+                lines += [
+                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);",
+                    f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);",
+                ]
         if w.get("type") == "label" and "text" in w:
             lines.append(f"    lv_label_set_text({wid}, {c_utf8_string(str(w['text']))});")
         if w.get("type") == "button" and "text" in w:

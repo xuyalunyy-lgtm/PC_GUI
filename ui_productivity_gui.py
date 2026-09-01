@@ -27,7 +27,7 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
-from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, validate_spec, verify_source
+from ui_productivity import CONTAINER_TYPES, descendant_ids, generate, is_project_spec, lvgl_code, normalize_project, ordered_widgets, validate_spec, verify_source, widget_abs_xy, widget_parent_id, widgets_by_id
 from lvgl_simulator import LVGL9_SIMULATOR_TAG, SimulatorProject, application_directory, configure_and_build, create_project, find_embedded_runtime, find_executable, generate_project_font, prepare_embedded_runtime, preflight as simulator_preflight, runtime_profile_at, project_text
 from lvgl_assets import convert_image_to_lvgl, image_symbol
 
@@ -51,7 +51,7 @@ COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
 EMBEDDED_FONT_PATH = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
 
 LANGUAGE_PAIRS = {
-    "打开 DSL": "Open DSL", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
+    "打开 DSL": "Open DSL", "打开": "Open", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
     "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen", "渲染": "Render", "自动预览": "Auto Preview",
     "模式:": "Mode:", "语言:": "Language:", "版本:": "Version:", "设计模式": "Design", "运行模式": "Run",
     "DSL JSON": "DSL JSON", "原生代码预览": "Native Code Preview",
@@ -70,7 +70,10 @@ LANGUAGE_PAIRS = {
     "工作区": "Workspace", "高级": "Advanced", "保存": "Save", "打开": "Open", "日志": "Log",
     "添加": "Add", "属性": "Properties", "名称": "Name", "未保存": "Unsaved", "已保存": "Saved",
     "浏览…": "Browse…", "点击画布或左侧列表选择控件": "Click the canvas or widget list to select",
-    "适应": "Fit", "实际大小": "100%", "运行": "Run", "编号": "ID", "类型": "Type",
+    "适应": "Fit", "实际大小": "100%", "1:1": "1:1", "运行": "Run", "编号": "ID", "类型": "Type",
+    "父容器": "Parent", "（页面）": "(Page)", "置于顶层": "Bring to Front", "置于底层": "Send to Back",
+    "可滚动": "Scrollable", "关闭": "Off", "开启": "On",
+    "从顶栏点类型，再点画布放置": "Click a type in the toolbar, then click the canvas",
     "文字": "Text", "图片": "Image", "组件": "Component", "宽": "W", "高": "H", "对齐 ▾": "Align ▾",
     "相对": "Relative", "偏移": "Offset", "应用对齐": "Align",
     "左对齐": "Align Left", "右对齐": "Align Right", "顶对齐": "Align Top", "底对齐": "Align Bottom",
@@ -108,9 +111,12 @@ STYLE_PROPERTY_LABELS = {
     "knob_color": "滑块旋钮色",
 }
 
+PAGE_PARENT_LABEL = "（页面）"
+
 PROPERTY_FIELD_LABELS = {
     "id": "编号",
     "type": "类型",
+    "parent": "父容器",
     "x": "X",
     "y": "Y",
     "width": "宽",
@@ -122,6 +128,7 @@ PROPERTY_FIELD_LABELS = {
     "max_value": "最大值",
     "value": "当前值",
     "image_align": "缩放方式",
+    "scrollable": "可滚动",
 }
 
 WIDGET_TYPE_LABELS = {
@@ -135,6 +142,7 @@ WIDGET_TYPE_LABELS = {
 }
 
 IMAGE_ALIGN_CHOICES = (("contain", "包含"), ("stretch", "铺满"), ("cover", "裁切"), ("center", "居中"))
+SCROLLABLE_CHOICES = (("off", "关闭"), ("on", "开启"))
 ALIGN_MODE_CHOICES = (
     ("outside_right", "放到右侧"),
     ("outside_left", "放到左侧"),
@@ -483,8 +491,22 @@ class SidebarList(ttk.Frame):
 
         return _Guard()
 
-    def insert(self, _index, text: str, values: tuple = (), tags: tuple = ()) -> str:
-        return self._tree.insert("", "end", text=text, values=values, tags=tags)
+    def _flatten_iids(self) -> list[str]:
+        result: list[str] = []
+
+        def walk(parent: str) -> None:
+            for iid in self._tree.get_children(parent):
+                result.append(iid)
+                walk(iid)
+
+        walk("")
+        return result
+
+    def insert(self, _index, text: str, values: tuple = (), tags: tuple = (), parent: str = "") -> str:
+        item = self._tree.insert(parent or "", "end", iid=text, text=text, values=values, tags=tags)
+        if parent:
+            self._tree.item(parent, open=True)
+        return item
 
     def delete(self, first, last=None) -> None:
         with self.syncing():
@@ -492,14 +514,14 @@ class SidebarList(ttk.Frame):
                 for iid in self._tree.get_children():
                     self._tree.delete(iid)
                 return
-            children = self._tree.get_children()
+            children = self._flatten_iids()
             self._tree.delete(children[int(first)])
 
     def selection_set(self, index) -> None:
         self.selection_set_indexes((int(index),))
 
     def selection_set_indexes(self, indexes) -> None:
-        children = self._tree.get_children()
+        children = self._flatten_iids()
         iids = [children[int(index)] for index in indexes if 0 <= int(index) < len(children)]
         current = tuple(self._tree.selection())
         if tuple(iids) == current and (not iids or self._tree.focus() == iids[-1]):
@@ -512,11 +534,11 @@ class SidebarList(ttk.Frame):
                 self._tree.selection_remove(*current)
 
     def curselection(self) -> tuple[int, ...]:
-        children = list(self._tree.get_children())
+        children = self._flatten_iids()
         return tuple(children.index(iid) for iid in self._tree.selection() if iid in children)
 
     def see(self, index) -> None:
-        children = self._tree.get_children()
+        children = self._flatten_iids()
         if 0 <= int(index) < len(children):
             self._tree.see(children[int(index)])
 
@@ -552,8 +574,8 @@ class SidebarList(ttk.Frame):
         self._tree.heading(column, text=text)
 
     def index_of(self, text: str) -> int | None:
-        for index, iid in enumerate(self._tree.get_children()):
-            if self._tree.item(iid, "text") == text:
+        for index, iid in enumerate(self._flatten_iids()):
+            if iid == text or self._tree.item(iid, "text") == text:
                 return index
         return None
 
@@ -602,6 +624,7 @@ class UiProductivityApp(tk.Tk):
         self._history = []
         self._redo_history = []
         self._history_suspended = False
+        self._nudge_stamp = None
         self.current_page = None
         self.run_mode = False
         self._runtime_history = []
@@ -924,12 +947,10 @@ class UiProductivityApp(tk.Tk):
         toolbar.pack(fill="x")
         mainbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
         mainbar.pack(fill="x", pady=(0, 3))
-        ttk.Label(mainbar, text="LVGL UI Studio", style="Brand.TLabel").pack(side="left", padx=(0, 10))
-        self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 4))
+        self._register_design(ttk.Button(mainbar, text="打开", command=self.open_spec)).pack(side="left", padx=(0, 4))
         self._register_design(ttk.Button(mainbar, text="保存", command=self.save_spec)).pack(side="left", padx=(0, 10))
         palette = ttk.Frame(mainbar, style="Toolbar.TFrame")
         palette.pack(side="left", padx=(0, 10))
-        ttk.Label(palette, text="添加", style="Brand.TLabel").pack(side="left", padx=(0, 4))
         self._palette_buttons = {}
         for label, widget_type in (("文本", "label"), ("按钮", "button"), ("滑块", "slider"), ("容器", "container")):
             button = self._register_design(ttk.Button(palette, text=label, command=lambda kind=widget_type: self._start_widget_placement(kind)))
@@ -941,16 +962,16 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left")
+        self.language_var = tk.StringVar(value="中文")
+        self.language_combo = ttk.Combobox(mainbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
+        self.language_combo.bind("<<ComboboxSelected>>", lambda _event: self._set_language())
         self._add_toolbar_menu(mainbar, "更多 ▾", [
             ("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))),
             ("重命名图片", self.rename_image),
             ("自动重建", self._toggle_auto_rebuild),
+            ("中文", lambda: self._choose_language("中文")),
+            ("English", lambda: self._choose_language("English")),
         ])
-        self.language_var = tk.StringVar(value="中文")
-        self.language_combo = ttk.Combobox(mainbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
-        self.language_combo.pack(side="right")
-        self.language_combo.bind("<<ComboboxSelected>>", lambda _event: self._set_language())
-        ttk.Label(mainbar, text="语言:", style="Brand.TLabel").pack(side="right", padx=(0, 4))
         self.framework_var = tk.StringVar(value="lvgl")
         self.target_version_var = tk.StringVar(value="LVGL 9")
         self.auto_preview_var = tk.BooleanVar(value=True)
@@ -1103,6 +1124,7 @@ class UiProductivityApp(tk.Tk):
         widget_head = ttk.Frame(design_group, style="Left.TFrame")
         widget_head.pack(fill="x", pady=(12, 0))
         ttk.Label(widget_head, text="控件", style="SidebarHead.TLabel").pack(side="left")
+        self.widget_list_hint = ttk.Label(design_group, text="从顶栏点类型，再点画布放置", style="Card.TLabel", wraplength=220, justify="left")
         self.widget_list = self._register_design(SidebarList(design_group, columns=("kind",), headings=("名称", "类型"), height=14, selectmode="extended"))
         self.widget_list.pack(fill="both", expand=True, pady=(6, 0))
         self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
@@ -1164,6 +1186,10 @@ class UiProductivityApp(tk.Tk):
             self.property_entries[key] = entry
             entry.configure(state="readonly")
             add_inspector_row(key, entry)
+        self.parent_var = tk.StringVar(value=PAGE_PARENT_LABEL)
+        self.parent_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.parent_var, values=(PAGE_PARENT_LABEL,), state="readonly", width=16))
+        self.parent_combo.bind("<<ComboboxSelected>>", self._commit_properties)
+        add_inspector_row("parent", self.parent_combo)
         geometry = ttk.Frame(inspector, style="Card.TFrame")
         geometry.columnconfigure(1, weight=1)
         geometry.columnconfigure(3, weight=1)
@@ -1221,6 +1247,10 @@ class UiProductivityApp(tk.Tk):
         self.image_align_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.image_align_var, values=tuple(label for _value, label in IMAGE_ALIGN_CHOICES), state="readonly", width=16))
         self.image_align_combo.bind("<<ComboboxSelected>>", self._commit_properties)
         add_inspector_row("image_align", self.image_align_combo)
+        self.scrollable_var = tk.StringVar(value="关闭")
+        self.scrollable_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.scrollable_var, values=tuple(label for _value, label in SCROLLABLE_CHOICES), state="readonly", width=16))
+        self.scrollable_combo.bind("<<ComboboxSelected>>", self._commit_properties)
+        add_inspector_row("scrollable", self.scrollable_combo)
         self.event_action_var = tk.StringVar(value="无")
         self.event_page_var = tk.StringVar()
         self.event_action_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=16))
@@ -1250,7 +1280,7 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Entry(canvas_chrome, textvariable=self.grid_size_var, width=3)).pack(side="left")
         self.fit_scale_btn = ttk.Button(canvas_chrome, text="适应", command=lambda: self._set_canvas_scale_mode("fit"), style="SegmentOn.TButton")
         self.fit_scale_btn.pack(side="left", padx=(10, 2))
-        self.actual_scale_btn = ttk.Button(canvas_chrome, text="实际大小", command=lambda: self._set_canvas_scale_mode("actual"), style="Segment.TButton")
+        self.actual_scale_btn = ttk.Button(canvas_chrome, text="1:1", command=lambda: self._set_canvas_scale_mode("actual"), style="Segment.TButton")
         self.actual_scale_btn.pack(side="left")
         self.preview_state_label = ttk.Label(canvas_chrome, text="TK 编辑", style="PreviewTk.TLabel")
         self.preview_state_label.pack(side="right")
@@ -1366,11 +1396,15 @@ class UiProductivityApp(tk.Tk):
         self._preview_badge_key = key
         self.preview_state_label.configure(text=label, style=style)
 
+    def _choose_language(self, language: str) -> None:
+        self.language_var.set(language)
+        self._set_language()
+
     def _set_language(self) -> None:
         language = self.language_var.get()
         for widget in self._walk_widgets(self):
             try:
-                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo, getattr(self, "image_align_combo", None), getattr(self, "align_mode_combo", None), getattr(self, "align_target_combo", None)}:
+                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo, getattr(self, "image_align_combo", None), getattr(self, "scrollable_combo", None), getattr(self, "align_mode_combo", None), getattr(self, "align_target_combo", None), getattr(self, "parent_combo", None)}:
                     continue
                 text = widget.cget("text")
             except (tk.TclError, AttributeError):
@@ -1409,6 +1443,7 @@ class UiProductivityApp(tk.Tk):
             self.event_action_combo.configure(values=("无", "跳转页面", "返回上一页"))
             self.event_action_var.set({"None": "无", "Navigate": "跳转页面", "Back": "返回上一页"}.get(self.event_action_var.get(), self.event_action_var.get()))
         self._sync_image_align_combo()
+        self._sync_scrollable_combo()
         self._sync_align_mode_combo()
         self._refresh_mode_buttons()
         self._refresh_page_list()
@@ -1589,6 +1624,25 @@ class UiProductivityApp(tk.Tk):
         self.image_align_combo.configure(values=labels)
         self.image_align_var.set(self._image_align_label(current))
 
+    def _scrollable_label(self, value: str) -> str:
+        mapping = {key: localized_text(label, self.language_var.get()) for key, label in SCROLLABLE_CHOICES}
+        return mapping.get(value, mapping["off"])
+
+    def _scrollable_key(self, displayed: str) -> str:
+        english = {localized_text(label, "English"): key for key, label in SCROLLABLE_CHOICES}
+        chinese = {label: key for key, label in SCROLLABLE_CHOICES}
+        if displayed in {"off", "on"}:
+            return displayed
+        return english.get(displayed) or chinese.get(displayed) or "off"
+
+    def _sync_scrollable_combo(self) -> None:
+        if not hasattr(self, "scrollable_combo"):
+            return
+        labels = tuple(localized_text(label, self.language_var.get()) for _key, label in SCROLLABLE_CHOICES)
+        current = self._scrollable_key(self.scrollable_var.get())
+        self.scrollable_combo.configure(values=labels)
+        self.scrollable_var.set(self._scrollable_label(current))
+
     def _align_mode_label(self, value: str) -> str:
         mapping = {key: localized_text(label, self.language_var.get()) for key, label in ALIGN_MODE_CHOICES}
         return mapping.get(value, mapping["outside_right"])
@@ -1621,18 +1675,17 @@ class UiProductivityApp(tk.Tk):
     def _refresh_align_targets(self, spec: dict) -> None:
         if not hasattr(self, "align_target_combo"):
             return
-        ids = [str(widget.get("id", "")) for widget in self._active_widgets(spec)]
+        widgets = self._active_widgets(spec)
+        ids = [str(widget.get("id", "")) for widget in ordered_widgets(widgets)]
         screen = localized_text("屏幕", self.language_var.get())
         values = (screen,) + tuple(ids)
         current = self.align_target_var.get()
         if current in {"屏幕", "Screen"}:
             current = screen
+        parent = widget_parent_id(widgets_by_id(widgets).get(str(self.selected_widget or "")))
+        if parent and current == screen and len(self.selected_ids or [self.selected_widget]) <= 1:
+            current = parent
         self.align_target_combo.configure(values=values)
-        indexes = self.widget_list.curselection() if hasattr(self, "widget_list") else ()
-        if len(indexes) >= 2:
-            last_id = ids[indexes[-1]] if indexes[-1] < len(ids) else ""
-            if last_id and current in {screen, *[ids[index] for index in indexes if index < len(ids)]}:
-                current = last_id
         self.align_target_var.set(current if current in values else screen)
 
     def _grid_size(self) -> int:
@@ -1647,8 +1700,14 @@ class UiProductivityApp(tk.Tk):
 
     def _selected_widgets(self, spec: dict) -> list[dict]:
         widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        if self.selected_ids:
+            found = [by_id[item] for item in self.selected_ids if item in by_id]
+            if found:
+                return found
+        ordered = ordered_widgets(widgets)
         indexes = self.widget_list.curselection() if hasattr(self, "widget_list") else ()
-        selected = [widgets[index] for index in indexes if index < len(widgets)]
+        selected = [ordered[index] for index in indexes if index < len(ordered)]
         if selected:
             return selected
         return [widget for widget in widgets if widget.get("id") == self.selected_widget]
@@ -1656,6 +1715,8 @@ class UiProductivityApp(tk.Tk):
     def align_widgets(self, mode: str | None = None) -> None:
         if self.run_mode:
             return
+        if mode is not None and not isinstance(mode, str):
+            mode = None
         try:
             spec = self.read_spec()
             widgets = self._selected_widgets(spec)
@@ -1665,33 +1726,55 @@ class UiProductivityApp(tk.Tk):
             ox = self._align_offset(self.align_offset_x) if hasattr(self, "align_offset_x") else 0
             oy = self._align_offset(self.align_offset_y) if hasattr(self, "align_offset_y") else 0
             self._push_history()
-            screen = spec["screen"]
             if mode in {"hspace", "vspace"}:
                 if len(widgets) < 3:
                     raise ValueError("等距分布至少需要选择三个控件")
+                all_widgets = self._active_widgets(spec)
                 axis, size = ("x", "width") if mode == "hspace" else ("y", "height")
-                ordered = sorted(widgets, key=lambda item: int(item.get(axis, 0)))
+                ordered = sorted(widgets, key=lambda item: widget_abs_xy(item, all_widgets)[0 if axis == "x" else 1])
                 first, last = ordered[0], ordered[-1]
-                start = int(first.get(axis, 0)) + int(first.get(size, 0))
-                end = int(last.get(axis, 0))
+                first_abs = widget_abs_xy(first, all_widgets)
+                last_abs = widget_abs_xy(last, all_widgets)
+                start = (first_abs[0] if axis == "x" else first_abs[1]) + int(first.get(size, 0))
+                end = last_abs[0] if axis == "x" else last_abs[1]
                 gap = (end - start - sum(int(item.get(size, 0)) for item in ordered[1:-1])) / (len(ordered) - 1)
                 cursor = start
                 for widget in ordered[1:-1]:
                     cursor += gap
-                    widget[axis] = self._snap(int(round(cursor)))
+                    ax, ay = widget_abs_xy(widget, all_widgets)
+                    if axis == "x":
+                        self._set_abs_xy(widget, all_widgets, self._snap(int(round(cursor))), ay)
+                    else:
+                        self._set_abs_xy(widget, all_widgets, ax, self._snap(int(round(cursor))))
                     cursor += int(widget.get(size, 0))
             else:
                 movers, reference = self._align_movers_and_reference(spec, widgets)
                 horizontal = mode in {"left", "hcenter", "right", "outside_left", "outside_right"}
                 vertical = mode in {"top", "vcenter", "bottom", "outside_top", "outside_bottom"}
+                all_widgets = self._active_widgets(spec)
                 for widget in movers:
-                    x, y = aligned_widget_xy(widget, reference, mode, ox, oy)
+                    ax, ay = widget_abs_xy(widget, all_widgets)
+                    abs_widget = dict(widget)
+                    abs_widget["x"], abs_widget["y"] = ax, ay
+                    abs_ref = dict(reference)
+                    if reference.get("id"):
+                        rx, ry = widget_abs_xy(reference, all_widgets)
+                        abs_ref["x"], abs_ref["y"] = rx, ry
+                    nx, ny = aligned_widget_xy(abs_widget, abs_ref, mode, ox, oy)
+                    if not (horizontal or ox):
+                        nx = ax
+                    if not (vertical or oy):
+                        ny = ay
+                    self._set_abs_xy(widget, all_widgets, nx, ny)
                     if horizontal or ox:
-                        widget["x"] = max(0, min(int(screen["width"]) - int(widget.get("width", 0)), self._snap(x)))
+                        widget["x"] = self._snap(int(widget.get("x", 0)))
                     if vertical or oy:
-                        widget["y"] = max(0, min(int(screen["height"]) - int(widget.get("height", 0)), self._snap(y)))
+                        widget["y"] = self._snap(int(widget.get("y", 0)))
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
+            current = next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
+            if current is not None:
+                self._update_property_panel(current)
             self.status.configure(text="已应用对齐")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"对齐失败: {exc}")
@@ -2014,6 +2097,111 @@ class UiProductivityApp(tk.Tk):
     def _active_widgets(self, spec: dict) -> list:
         return self._project_page(spec).get("widgets", [])
 
+    def _widget_abs_xy(self, widget: dict, widgets: list | None = None) -> tuple[int, int]:
+        return widget_abs_xy(widget, widgets if widgets is not None else [widget])
+
+    @staticmethod
+    def _intersect_rect(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> tuple[float, float, float, float] | None:
+        left = max(first[0], second[0])
+        top = max(first[1], second[1])
+        right = min(first[2], second[2])
+        bottom = min(first[3], second[3])
+        if left >= right or top >= bottom:
+            return None
+        return (left, top, right, bottom)
+
+    def _widget_clip_rect(self, widget: dict, widgets: list) -> tuple[float, float, float, float] | None:
+        ax, ay = widget_abs_xy(widget, widgets)
+        box = (float(ax), float(ay), float(ax) + float(widget.get("width", 0)), float(ay) + float(widget.get("height", 0)))
+        parent = widget_parent_id(widget)
+        by_id = widgets_by_id(widgets)
+        while parent:
+            node = by_id.get(parent)
+            if node is None:
+                break
+            px, py = widget_abs_xy(node, widgets)
+            clipped = self._intersect_rect(box, (float(px), float(py), float(px) + float(node.get("width", 0)), float(py) + float(node.get("height", 0))))
+            if clipped is None:
+                return None
+            box = clipped
+            parent = widget_parent_id(node)
+        return box
+
+    def _set_abs_xy(self, widget: dict, widgets: list, abs_x: float, abs_y: float) -> None:
+        parent = widget_parent_id(widget)
+        if parent:
+            node = widgets_by_id(widgets).get(parent)
+            px, py = widget_abs_xy(node, widgets) if node else (0, 0)
+            widget["x"] = int(round(abs_x - px))
+            widget["y"] = int(round(abs_y - py))
+        else:
+            widget["x"] = int(round(abs_x))
+            widget["y"] = int(round(abs_y))
+
+    def _set_parent_keeping_abs(self, widget: dict, widgets: list, parent_id: str | None) -> None:
+        ax, ay = widget_abs_xy(widget, widgets)
+        if parent_id:
+            widget["parent"] = parent_id
+        else:
+            widget.pop("parent", None)
+        self._set_abs_xy(widget, widgets, ax, ay)
+
+    def _deepest_container_at(self, widgets: list, x: float, y: float, exclude: set[str] | None = None) -> dict | None:
+        exclude = exclude or set()
+        hit = None
+        for widget in ordered_widgets(widgets):
+            if widget.get("type") not in CONTAINER_TYPES:
+                continue
+            wid = str(widget.get("id", ""))
+            if wid in exclude:
+                continue
+            clip = self._widget_clip_rect(widget, widgets)
+            if clip and clip[0] <= x <= clip[2] and clip[1] <= y <= clip[3]:
+                hit = widget
+        return hit
+
+    def _parent_bounds(self, widget: dict, spec: dict) -> tuple[int, int]:
+        widgets = self._active_widgets(spec)
+        parent = widgets_by_id(widgets).get(widget_parent_id(widget))
+        if parent:
+            return int(parent.get("width", 0)), int(parent.get("height", 0))
+        screen = spec["screen"]
+        return int(screen["width"]), int(screen["height"])
+
+    def _page_parent_label(self) -> str:
+        language = self.language_var.get() if hasattr(self, "language_var") else "中文"
+        return localized_text(PAGE_PARENT_LABEL, language)
+
+    def _refresh_parent_choices(self, widget: dict | None, spec: dict | None = None) -> None:
+        if not hasattr(self, "parent_combo"):
+            return
+        page_label = self._page_parent_label()
+        if widget is None:
+            self.parent_combo.configure(values=(page_label,))
+            self.parent_var.set(page_label)
+            return
+        try:
+            spec = spec or self.read_spec()
+        except (ValueError, TypeError, json.JSONDecodeError):
+            spec = None
+        widgets = self._active_widgets(spec) if spec else []
+        forbid = descendant_ids(str(widget.get("id", "")), widgets)
+        choices = [page_label]
+        for item in widgets:
+            if item.get("type") in CONTAINER_TYPES and str(item.get("id", "")) not in forbid:
+                choices.append(str(item.get("id")))
+        self.parent_combo.configure(values=tuple(choices))
+        parent = widget_parent_id(widget)
+        self.parent_var.set(parent if parent in choices else page_label)
+
+    def _show_widget_list_hint(self, empty: bool) -> None:
+        if not hasattr(self, "widget_list_hint"):
+            return
+        if empty:
+            self.widget_list_hint.pack(fill="x", pady=(4, 0), before=self.widget_list)
+        else:
+            self.widget_list_hint.pack_forget()
+
     def _refresh_page_list(self, spec: dict | None = None) -> None:
         if not hasattr(self, "page_list"):
             return
@@ -2025,16 +2213,16 @@ class UiProductivityApp(tk.Tk):
         names = [str(page.get("name")) for page in project["pages"]]
         with self.page_list.syncing():
             self.page_list.delete(0, "end")
-            for name in names:
-                initial = name == project["initial_page"]
-                suffix = "  (initial)" if initial and self.language_var.get() == "English" else ("  (初始)" if initial else "")
-                self.page_list.insert("end", name + suffix, tags=("initial",) if initial else ())
-            self.event_page_combo.configure(values=tuple(names))
-            if self.current_page not in names:
-                self.current_page = project["initial_page"]
-            index = names.index(self.current_page)
-            self.page_list.selection_set(index)
-            self.page_list.see(index)
+        for name in names:
+            initial = name == project["initial_page"]
+            suffix = "  (initial)" if initial and self.language_var.get() == "English" else ("  (初始)" if initial else "")
+            self.page_list.insert("end", name + suffix, tags=("initial",) if initial else ())
+        self.event_page_combo.configure(values=tuple(names))
+        if self.current_page not in names:
+            self.current_page = project["initial_page"]
+        index = names.index(self.current_page)
+        self.page_list.selection_set(index)
+        self.page_list.see(index)
 
     def _page_list_selected(self, _event: tk.Event) -> None:
         if self.run_mode:
@@ -2173,34 +2361,35 @@ class UiProductivityApp(tk.Tk):
             spec = spec or self.read_spec()
         except (ValueError, TypeError, json.JSONDecodeError):
             return
-        ids = []
         widgets = self._active_widgets(spec)
         language = self.language_var.get() if hasattr(self, "language_var") else "中文"
         with self.widget_list.syncing():
             self.widget_list.delete(0, "end")
-            for widget in widgets:
+            for widget in ordered_widgets(widgets):
                 widget_id = str(widget.get("id", ""))
-                ids.append(widget_id)
                 type_name = WIDGET_TYPE_LABELS.get(str(widget.get("type", "")), str(widget.get("type", "")))
                 kind = localized_text(type_name, language)
-                self.widget_list.insert("end", widget_id, values=(kind,), tags=(str(widget.get("type", "")),))
-            if hasattr(self.widget_list, "set_heading"):
-                self.widget_list.set_heading("#0", localized_text("名称", language))
-                self.widget_list.set_heading("kind", localized_text("类型", language))
-            if self.selected_widget and self.selected_widget not in self.selected_ids:
-                self.selected_ids = [self.selected_widget]
-            keep = [widget_id for widget_id in self.selected_ids if widget_id in ids]
-            if self.selected_widget in ids and self.selected_widget not in keep:
-                keep.append(self.selected_widget)
-            self.selected_ids = keep
-            if self.selected_widget not in ids:
-                self.selected_widget = keep[-1] if keep else None
-            indexes = tuple(ids.index(widget_id) for widget_id in keep)
-            if indexes:
-                self.widget_list.selection_set_indexes(indexes)
-                self.widget_list.see(indexes[-1])
+                self.widget_list.insert("end", widget_id, values=(kind,), tags=(str(widget.get("type", "")),), parent=widget_parent_id(widget))
+        self._show_widget_list_hint(not widgets)
+        ids = [str(widget.get("id", "")) for widget in ordered_widgets(widgets)]
+        if hasattr(self.widget_list, "set_heading"):
+            self.widget_list.set_heading("#0", localized_text("名称", language))
+            self.widget_list.set_heading("kind", localized_text("类型", language))
+        if self.selected_widget and self.selected_widget not in self.selected_ids:
+            self.selected_ids = [self.selected_widget]
+        keep = [widget_id for widget_id in self.selected_ids if widget_id in ids]
+        if self.selected_widget in ids and self.selected_widget not in keep:
+            keep.append(self.selected_widget)
+        self.selected_ids = keep
+        if self.selected_widget not in ids:
+            self.selected_widget = keep[-1] if keep else None
+        indexes = tuple(ids.index(widget_id) for widget_id in keep)
+        if indexes:
+            self.widget_list.selection_set_indexes(indexes)
+            self.widget_list.see(indexes[-1])
         if self.selected_widget in ids:
-            self._update_property_panel(widgets[ids.index(self.selected_widget)])
+            by_id = widgets_by_id(widgets)
+            self._update_property_panel(by_id.get(self.selected_widget))
         self._refresh_align_targets(spec)
 
     def _update_property_panel(self, widget: dict | None = None) -> None:
@@ -2221,6 +2410,7 @@ class UiProductivityApp(tk.Tk):
                 variable.set(localized_text(type_name, self.language_var.get()))
             else:
                 variable.set(value)
+        self._refresh_parent_choices(widget)
         style = widget.get("style", {}) if widget else {}
         for key, variable in self.style_vars.items():
             variable.set("" if not widget else str(style.get(key, "")))
@@ -2229,6 +2419,8 @@ class UiProductivityApp(tk.Tk):
             variable.set("" if not widget or widget.get("type") != "slider" else str(widget.get(key, defaults[key])))
         align = "contain" if not widget or widget.get("type") != "image" else str(widget.get("image_align", "contain"))
         self.image_align_var.set(self._image_align_label(align))
+        scrollable = "on" if widget and widget.get("type") in CONTAINER_TYPES and widget.get("scrollable") else "off"
+        self.scrollable_var.set(self._scrollable_label(scrollable))
         events = widget.get("events", {}) if widget else {}
         action = events.get("clicked", {}) if isinstance(events, dict) else {}
         if action.get("action") == "navigate":
@@ -2252,7 +2444,7 @@ class UiProductivityApp(tk.Tk):
                 self.apply_properties_button.grid_remove()
             else:
                 self.apply_properties_button.grid()
-        for key in ("id", "type", "geometry"):
+        for key in ("id", "type", "geometry", "parent"):
             self._set_inspector_row_visible(key, not empty)
         def set_enabled(control: tk.Widget, enabled: bool, readonly: bool = False) -> None:
             try:
@@ -2269,6 +2461,7 @@ class UiProductivityApp(tk.Tk):
             "indicator_color": widget_type == "slider",
             "knob_color": widget_type == "slider",
             "image_align": widget_type == "image",
+            "scrollable": widget_type in CONTAINER_TYPES,
             "clicked": widget_type == "button",
             "target_page": widget_type == "button",
         }
@@ -2280,6 +2473,7 @@ class UiProductivityApp(tk.Tk):
             self._refresh_asset_choices(str(widget.get("asset", "")))
         for key in ("id", "type", "x", "y", "width", "height"):
             set_enabled(self.property_entries[key], not empty, readonly=key in {"id", "type"})
+        set_enabled(self.parent_combo, not empty, readonly=True)
         for key in ("text", "asset", "component"):
             set_enabled(self.property_entries[key], bool(widget) and visibility.get(key, False))
         for key, entry in self.style_entries.items():
@@ -2287,6 +2481,7 @@ class UiProductivityApp(tk.Tk):
         for entry in self.slider_entries.values():
             set_enabled(entry, widget_type == "slider")
         set_enabled(self.image_align_combo, widget_type == "image", readonly=True)
+        set_enabled(self.scrollable_combo, widget_type in CONTAINER_TYPES, readonly=True)
         set_enabled(self.event_action_combo, widget_type == "button", readonly=True)
         set_enabled(self.event_page_combo, widget_type == "button", readonly=True)
         self._refresh_color_swatches()
@@ -2298,8 +2493,9 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             widgets = self._active_widgets(spec)
-            self.selected_ids = [str(widgets[index].get("id", "")) for index in selection if index < len(widgets)]
-            widget = widgets[selection[-1]]
+            ordered = ordered_widgets(widgets)
+            self.selected_ids = [str(ordered[index].get("id", "")) for index in selection if index < len(ordered)]
+            widget = ordered[selection[-1]]
             self.selected_widget = widget.get("id")
             if widget.get("type") == "image":
                 self.selected_image_widget = self.selected_widget
@@ -2383,6 +2579,11 @@ class UiProductivityApp(tk.Tk):
             previous_style = copy.deepcopy(widget.get("style", {})) if isinstance(widget.get("style", {}), dict) else {}
             live_base_matches = self._live_preview_matches(spec)
             self._push_history()
+            page_label = self._page_parent_label()
+            chosen = self.parent_var.get() if hasattr(self, "parent_var") else page_label
+            new_parent = None if chosen in {page_label, PAGE_PARENT_LABEL, "(Page)", ""} else chosen
+            if widget_parent_id(widget) != (new_parent or ""):
+                self._set_parent_keeping_abs(widget, self._active_widgets(spec), new_parent)
             for key in ("x", "y", "width", "height"):
                 widget[key] = int(self.property_vars[key].get())
             for key in ("text", "asset", "component"):
@@ -2410,6 +2611,11 @@ class UiProductivityApp(tk.Tk):
                         widget.pop(key, None)
             if widget.get("type") == "image":
                 widget["image_align"] = self._image_align_key(self.image_align_var.get())
+            if widget.get("type") in CONTAINER_TYPES:
+                if self._scrollable_key(self.scrollable_var.get()) == "on":
+                    widget["scrollable"] = True
+                else:
+                    widget.pop("scrollable", None)
             action_name = self.event_action_var.get()
             if action_name not in {"无", "None"}:
                 if not is_project_spec(spec):
@@ -2495,14 +2701,16 @@ class UiProductivityApp(tk.Tk):
                     self.canvas.create_line(ox, y, ox + width * scale, y, fill="#8ea3ba", tags=("design_overlay",))
                     y += grid
         selected_ids = self.selected_ids or ([self.selected_widget] if self.selected_widget else [])
-        widgets = {str(item.get("id")): item for item in page_spec.get("widgets", [])}
+        widgets_list = page_spec.get("widgets", [])
+        widgets = {str(item.get("id")): item for item in widgets_list}
         primary = widgets.get(str(self.selected_widget)) if self.selected_widget else None
         for widget_id in selected_ids:
             item = widgets.get(str(widget_id))
             if not item:
                 continue
-            left = ox + float(item.get("x", 0)) * scale
-            top = oy + float(item.get("y", 0)) * scale
+            ax, ay = widget_abs_xy(item, widgets_list)
+            left = ox + float(ax) * scale
+            top = oy + float(ay) * scale
             right = left + float(item.get("width", 0)) * scale
             bottom = top + float(item.get("height", 0)) * scale
             tag = f"widget:{item.get('id')}"
@@ -2572,7 +2780,7 @@ class UiProductivityApp(tk.Tk):
                 self.canvas.create_image(ox, oy, anchor="nw", image=photo, tags=("lvgl_snapshot",))
                 self._draw_design_overlay(spec, ox, oy, scale, show_grid=False)
                 scale_percent = int(round(scale * 100))
-                scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
+                scale_text = "1:1" if scale_percent == 100 else f"适配 {scale_percent}%"
                 state_text = "真实 LVGL · 同步中" if preview_session.state == "syncing" else "真实 LVGL"
                 self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {state_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
                 return
@@ -2588,7 +2796,7 @@ class UiProductivityApp(tk.Tk):
                         self.canvas.create_line(ox, y, ox + screen_w, y, fill="#dbe1e7")
                         y += grid
             scale_percent = int(round(scale * 100))
-            scale_text = "实际大小" if scale_percent == 100 else f"适配 {scale_percent}%"
+            scale_text = "1:1" if scale_percent == 100 else f"适配 {scale_percent}%"
             canvas_font_size = max(7, int(round(14 * scale)))
             if preview_session.state == "waiting":
                 self._set_preview_badge("waiting")
@@ -2601,10 +2809,17 @@ class UiProductivityApp(tk.Tk):
                 mode_text = "Tk 编辑预览"
             self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {mode_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
-            for widget in spec.get("widgets", []):
-                x, y = float(widget.get("x", 0)), float(widget.get("y", 0))
+            for widget in ordered_widgets(spec.get("widgets", [])):
+                clip = self._widget_clip_rect(widget, spec.get("widgets", []))
+                if clip is None:
+                    continue
+                x, y = widget_abs_xy(widget, spec.get("widgets", []))
                 w, h = float(widget.get("width", 0)), float(widget.get("height", 0))
                 left, top, right, bottom = ox + x * scale, oy + y * scale, ox + (x + w) * scale, oy + (y + h) * scale
+                clip_left, clip_top, clip_right, clip_bottom = ox + clip[0] * scale, oy + clip[1] * scale, ox + clip[2] * scale, oy + clip[3] * scale
+                left, top, right, bottom = max(left, clip_left), max(top, clip_top), min(right, clip_right), min(bottom, clip_bottom)
+                if right - left < 1 or bottom - top < 1:
+                    continue
                 fill, text_color = colors.get(widget.get("type"), colors["container"])
                 style = widget.get("style", {}) if isinstance(widget.get("style", {}), dict) else {}
                 fill = style.get("bg_color", fill)
@@ -2737,11 +2952,10 @@ class UiProductivityApp(tk.Tk):
             pointer_y = event.y if event is not None else self.canvas.winfo_pointery() - self.canvas.winfo_rooty()
             scale, ox, oy = self._canvas_transform
             x, y = (pointer_x - ox) / max(scale, 0.001), (pointer_y - oy) / max(scale, 0.001)
-            # Later widgets are visually on top in LVGL and should win a hit.
-            for widget in reversed(self._active_widgets(self.read_spec())):
-                left, top = float(widget.get("x", 0)), float(widget.get("y", 0))
-                right, bottom = left + float(widget.get("width", 0)), top + float(widget.get("height", 0))
-                if left <= x <= right and top <= y <= bottom:
+            widgets = self._active_widgets(self.read_spec())
+            for widget in reversed(ordered_widgets(widgets)):
+                clip = self._widget_clip_rect(widget, widgets)
+                if clip and clip[0] <= x <= clip[2] and clip[1] <= y <= clip[3]:
                     return str(widget.get("id", ""))
         except (ValueError, TypeError, json.JSONDecodeError, tk.TclError):
             pass
@@ -2770,8 +2984,9 @@ class UiProductivityApp(tk.Tk):
             spec = self.read_spec()
             widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
             scale, ox, oy = self._canvas_transform
-            right = ox + (float(widget.get("x", 0)) + float(widget.get("width", 0))) * scale
-            bottom = oy + (float(widget.get("y", 0)) + float(widget.get("height", 0))) * scale
+            ax, ay = widget_abs_xy(widget, self._active_widgets(spec))
+            right = ox + (float(ax) + float(widget.get("width", 0))) * scale
+            bottom = oy + (float(ay) + float(widget.get("height", 0))) * scale
             mode = "resize" if abs(event.x - right) <= 10 and abs(event.y - bottom) <= 10 else "move"
             shift = bool(int(getattr(event, "state", 0)) & 0x0001)
             if shift:
@@ -2866,12 +3081,17 @@ class UiProductivityApp(tk.Tk):
             movers = self._selected_widgets(spec)
             if not movers:
                 return None
-            screen = spec["screen"]
-            self._push_history()
+            now = time.monotonic()
+            stamp = getattr(self, "_nudge_stamp", None)
+            if stamp is None or now - stamp[0] > 0.4 or stamp[1] != event.keysym:
+                self._push_history()
+            self._nudge_stamp = (now, event.keysym)
             live = self._live_preview_matches(spec)
+            widgets = self._active_widgets(spec)
             for widget in movers:
-                widget["x"] = max(0, min(int(screen["width"]) - int(widget.get("width", 0)), self._snap(int(widget.get("x", 0)) + dx)))
-                widget["y"] = max(0, min(int(screen["height"]) - int(widget.get("height", 0)), self._snap(int(widget.get("y", 0)) + dy)))
+                bound_w, bound_h = self._parent_bounds(widget, spec)
+                widget["x"] = max(0, min(bound_w - int(widget.get("width", 0)), self._snap(int(widget.get("x", 0)) + dx)))
+                widget["y"] = max(0, min(bound_h - int(widget.get("height", 0)), self._snap(int(widget.get("y", 0)) + dy)))
                 if live:
                     self._send_live_geometry(widget)
             self._write_spec_to_editor(spec)
@@ -2889,8 +3109,11 @@ class UiProductivityApp(tk.Tk):
         original = state["original"]
         dx = (float(widget.get("x", 0)) - float(original.get("x", 0))) * scale
         dy = (float(widget.get("y", 0)) - float(original.get("y", 0))) * scale
-        tag = f"widget:{state['id']}"
-        self.canvas.move(tag, dx - state.get("last_dx", 0.0), dy - state.get("last_dy", 0.0))
+        step_x = dx - state.get("last_dx", 0.0)
+        step_y = dy - state.get("last_dy", 0.0)
+        widgets = self._active_widgets(state["spec"])
+        for wid in descendant_ids(str(state["id"]), widgets):
+            self.canvas.move(f"widget:{wid}", step_x, step_y)
         state["last_dx"] = dx
         state["last_dy"] = dy
         self.canvas.delete("selection")
@@ -2915,9 +3138,8 @@ class UiProductivityApp(tk.Tk):
                 widget["width"] = max(4, self._snap(int(round(float(original.get("width", 0)) + dx))))
                 widget["height"] = max(4, self._snap(int(round(float(original.get("height", 0)) + dy))))
             else:
-                screen = spec["screen"]
-                widget["x"] = max(0, min(int(screen["width"] - widget.get("width", 0)), self._snap(int(round(float(original.get("x", 0)) + dx)))))
-                widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), self._snap(int(round(float(original.get("y", 0)) + dy)))))
+                widget["x"] = self._snap(int(round(float(original.get("x", 0)) + dx)))
+                widget["y"] = self._snap(int(round(float(original.get("y", 0)) + dy)))
             if state.get("live_sync"):
                 self._send_live_geometry(widget)
             state["spec"] = spec
@@ -2933,7 +3155,17 @@ class UiProductivityApp(tk.Tk):
             state = self._drag_state
             widget = None
             try:
-                widget = next(item for item in self._active_widgets(state["spec"]) if item.get("id") == state["id"])
+                widgets = self._active_widgets(state["spec"])
+                widget = next(item for item in widgets if item.get("id") == state["id"])
+                if state.get("mode") == "move":
+                    ax, ay = widget_abs_xy(widget, widgets)
+                    cx = ax + float(widget.get("width", 0)) / 2
+                    cy = ay + float(widget.get("height", 0)) / 2
+                    exclude = descendant_ids(str(widget.get("id")), widgets)
+                    host = self._deepest_container_at(widgets, cx, cy, exclude)
+                    new_parent = str(host.get("id")) if host else None
+                    if (new_parent or "") != widget_parent_id(widget):
+                        self._set_parent_keeping_abs(widget, widgets, new_parent)
                 if state.get("live_sync"):
                     self._send_live_geometry(widget, force=True)
             except (ValueError, TypeError, StopIteration):
@@ -2979,8 +3211,13 @@ class UiProductivityApp(tk.Tk):
     def _begin_inline_text_edit(self, widget: dict) -> None:
         self._close_inline_text_edit(commit=False)
         scale, ox, oy = self._canvas_transform
-        left = ox + float(widget.get("x", 0)) * scale
-        top = oy + float(widget.get("y", 0)) * scale
+        try:
+            widgets = self._active_widgets(self.read_spec())
+        except (ValueError, TypeError, json.JSONDecodeError):
+            widgets = [widget]
+        ax, ay = widget_abs_xy(widget, widgets)
+        left = ox + float(ax) * scale
+        top = oy + float(ay) * scale
         width = max(48, float(widget.get("width", 80)) * scale)
         entry = ttk.Entry(self.canvas)
         entry.insert(0, str(widget.get("text", "")))
@@ -3039,11 +3276,12 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             self._push_history()
+            drop = descendant_ids(str(self.selected_widget), self._active_widgets(spec))
             if is_project_spec(spec):
                 page = next(item for item in spec["pages"] if item.get("name") == self.current_page)
-                page["widgets"] = [item for item in page.get("widgets", []) if item.get("id") != self.selected_widget]
+                page["widgets"] = [item for item in page.get("widgets", []) if str(item.get("id")) not in drop]
             else:
-                spec["widgets"] = [item for item in spec["widgets"] if item.get("id") != self.selected_widget]
+                spec["widgets"] = [item for item in spec["widgets"] if str(item.get("id")) not in drop]
             deleted = self.selected_widget
             self.selected_widget = None
             self.selected_ids = []
@@ -3065,23 +3303,40 @@ class UiProductivityApp(tk.Tk):
             return None
         try:
             spec = self.read_spec()
-            source = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
+            widgets = self._active_widgets(spec)
+            source = next(item for item in widgets if item.get("id") == self.selected_widget)
             self._push_history()
-            duplicate = copy.deepcopy(source)
-            base_id = str(source.get("id", "widget")) + "_copy"
-            new_id = base_id
-            index = 2
-            existing = {str(item.get("id")) for item in spec["widgets"]}
-            while new_id in existing:
-                new_id = f"{base_id}_{index}"
-                index += 1
-            duplicate["id"] = new_id
-            duplicate["x"] = max(0, min(int(spec["screen"]["width"]) - int(duplicate.get("width", 0)), int(duplicate.get("x", 0)) + 8))
-            duplicate["y"] = max(0, min(int(spec["screen"]["height"]) - int(duplicate.get("height", 0)), int(duplicate.get("y", 0)) + 8))
-            self._active_widgets(spec).append(duplicate)
+            tree_ids = descendant_ids(str(source.get("id")), widgets)
+            existing = {str(item.get("id")) for item in widgets}
+            mapping: dict[str, str] = {}
+            for old_id in tree_ids:
+                base_id = old_id + "_copy"
+                new_id = base_id
+                index = 2
+                while new_id in existing or new_id in mapping.values():
+                    new_id = f"{base_id}_{index}"
+                    index += 1
+                mapping[old_id] = new_id
+            copies = []
+            for item in widgets:
+                wid = str(item.get("id"))
+                if wid not in tree_ids:
+                    continue
+                duplicate = copy.deepcopy(item)
+                duplicate["id"] = mapping[wid]
+                parent = widget_parent_id(duplicate)
+                if parent in mapping:
+                    duplicate["parent"] = mapping[parent]
+                if wid == str(source.get("id")):
+                    bound_w, bound_h = self._parent_bounds(duplicate, spec)
+                    duplicate["x"] = max(0, min(bound_w - int(duplicate.get("width", 0)), int(duplicate.get("x", 0)) + 8))
+                    duplicate["y"] = max(0, min(bound_h - int(duplicate.get("height", 0)), int(duplicate.get("y", 0)) + 8))
+                copies.append(duplicate)
+            widgets.extend(copies)
+            new_id = mapping[str(source.get("id"))]
             self.selected_widget = new_id
             self.selected_ids = [new_id]
-            if duplicate.get("type") == "image":
+            if source.get("type") == "image":
                 self.selected_image_widget = new_id
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
@@ -3089,6 +3344,25 @@ class UiProductivityApp(tk.Tk):
             return "break"
         except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
             return None
+
+    def _reorder_sibling(self, to_front: bool) -> None:
+        if self.run_mode or not self.selected_widget:
+            return
+        try:
+            spec = self.read_spec()
+            widgets = self._active_widgets(spec)
+            widget = next(item for item in widgets if item.get("id") == self.selected_widget)
+            parent = widget_parent_id(widget)
+            self._push_history()
+            widgets.remove(widget)
+            indexes = [index for index, item in enumerate(widgets) if widget_parent_id(item) == parent]
+            insert_at = (indexes[-1] + 1 if indexes else len(widgets)) if to_front else (indexes[0] if indexes else 0)
+            widgets.insert(insert_at, widget)
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+            self.status.configure(text=f"{'已置于顶层' if to_front else '已置于底层'}: {widget.get('id')}")
+        except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+            pass
 
     def _select_widget_in_editor(self, widget_id: str) -> None:
         """Highlight the widget object in the JSON view without leaving design."""
@@ -3354,11 +3628,42 @@ class UiProductivityApp(tk.Tk):
             return "break"
         return None
 
-    def _canvas_right_click(self, _event: tk.Event) -> str | None:
+    def _canvas_right_click(self, event: tk.Event) -> str | None:
         if self._place_tool:
             self._cancel_widget_placement()
             return "break"
-        return None
+        if self.run_mode:
+            return "break"
+        widget_id = self._canvas_widget_at_pointer(event)
+        if widget_id:
+            try:
+                spec = self.read_spec()
+                widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
+            except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
+                return "break"
+            self.selected_widget = widget_id
+            self.selected_ids = [widget_id]
+            self.selected_image_widget = widget_id if widget.get("type") == "image" else None
+            self._update_property_panel(widget)
+            index = self.widget_list.index_of(widget_id) if hasattr(self, "widget_list") else None
+            if index is not None and hasattr(self.widget_list, "selection_set_indexes"):
+                self.widget_list.selection_set_indexes((index,))
+            self._redraw_canvas(spec)
+        language = self.language_var.get() if hasattr(self, "language_var") else "中文"
+        menu = tk.Menu(self, tearoff=False)
+        if widget_id:
+            menu.add_command(label=localized_text("置于顶层", language), command=lambda: self._reorder_sibling(True))
+            menu.add_command(label=localized_text("置于底层", language), command=lambda: self._reorder_sibling(False))
+            menu.add_separator()
+            menu.add_command(label=localized_text("复制", language), command=self._duplicate_selected)
+            menu.add_command(label=localized_text("删除", language), command=self._delete_selected)
+        else:
+            return "break"
+        try:
+            menu.tk_popup(int(getattr(event, "x_root", 0)), int(getattr(event, "y_root", 0)))
+        finally:
+            menu.grab_release()
+        return "break"
 
     def _canvas_to_spec_xy(self, event: tk.Event) -> tuple[int, int]:
         scale, ox, oy = self._canvas_transform
@@ -3371,6 +3676,17 @@ class UiProductivityApp(tk.Tk):
             return
         self._place_hover = self._canvas_to_spec_xy(event)
         self._draw_place_ghost()
+
+    def _resolve_place_parent(self, spec: dict, x: float, y: float, width: int, height: int) -> tuple[str | None, int, int, int, int]:
+        widgets = self._active_widgets(spec)
+        host = self._deepest_container_at(widgets, x, y)
+        if host:
+            px, py = widget_abs_xy(host, widgets)
+            rel_x = self._snap(int(round(x - px)))
+            rel_y = self._snap(int(round(y - py)))
+            return str(host.get("id")), rel_x, rel_y, px + rel_x, py + rel_y
+        placed_x, placed_y = self._clamped_place_xy(spec, width, height, x, y)
+        return None, placed_x, placed_y, placed_x, placed_y
 
     def _clamped_place_xy(self, spec: dict, width: int, height: int, x: float, y: float) -> tuple[int, int]:
         screen = spec["screen"]
@@ -3390,7 +3706,7 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             _prefix, _text, width, height = self._widget_place_defaults(self._place_tool["type"], spec, self._place_tool.get("asset"))
-            x, y = self._clamped_place_xy(spec, width, height, *self._place_hover)
+            _parent, _rel_x, _rel_y, x, y = self._resolve_place_parent(spec, *self._place_hover, width, height)
             scale, ox, oy = self._canvas_transform
             left, top = ox + x * scale, oy + y * scale
             self.canvas.create_rectangle(left, top, left + width * scale, top + height * scale, outline="#f5c542", width=2, dash=(4, 3), tags=("place_ghost",))
@@ -3409,14 +3725,14 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             _prefix, _text, width, height = self._widget_place_defaults(tool["type"], spec, tool.get("asset"))
-            placed_x, placed_y = self._clamped_place_xy(spec, width, height, x, y)
-            self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=tool.get("asset"))
+            parent, placed_x, placed_y, _abs_x, _abs_y = self._resolve_place_parent(spec, x, y, width, height)
+            self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=tool.get("asset"), parent=parent)
             self._cancel_widget_placement(silent=True)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"添加控件失败: {exc}")
             self.log(f"添加控件失败: {exc}", logging.ERROR)
 
-    def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None) -> None:
+    def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None, parent: str | None = None) -> None:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         self._push_history()
@@ -3428,6 +3744,8 @@ class UiProductivityApp(tk.Tk):
             index += 1
             widget_id = f"{prefix}_{index}"
         widget = {"id": widget_id, "type": widget_type, "x": x, "y": y, "width": width, "height": height}
+        if parent:
+            widget["parent"] = parent
         if text:
             widget["text"] = text
         if widget_type == "image":

@@ -205,6 +205,39 @@ class UiProductivityTests(unittest.TestCase):
         invalid_screen = {**base, "screen": {"width": 0, "height": 240}}
         with self.assertRaises(ValueError):
             validate_spec(invalid_screen)
+        nested = {**base, "widgets": [
+            {"id": "panel", "type": "container", "x": 0, "y": 0, "width": 100, "height": 80},
+            {"id": "title", "type": "label", "parent": "panel", "x": 4, "y": 4, "width": 40, "height": 16},
+        ]}
+        validate_spec(nested)
+        cycle = {**base, "widgets": [
+            {"id": "a", "type": "container", "parent": "b", "width": 10, "height": 10},
+            {"id": "b", "type": "container", "parent": "a", "width": 10, "height": 10},
+        ]}
+        with self.assertRaises(ValueError):
+            validate_spec(cycle)
+        bad_parent = {**base, "widgets": [
+            {"id": "a", "type": "button", "width": 10, "height": 10},
+            {"id": "b", "type": "label", "parent": "a", "width": 10, "height": 10},
+        ]}
+        with self.assertRaises(ValueError):
+            validate_spec(bad_parent)
+
+    def test_lvgl_and_qt_create_child_on_parent(self):
+        from ui_productivity import lvgl_code, qt_code
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "title", "type": "label", "parent": "panel", "x": 4, "y": 6, "width": 40, "height": 16},
+                {"id": "panel", "type": "container", "x": 8, "y": 8, "width": 120, "height": 80},
+            ],
+        }
+        _, source = lvgl_code(spec)
+        self.assertLess(source.index("panel = lv_obj_create(page)"), source.index("title = lv_label_create(panel)"))
+        self.assertIn("lv_obj_set_pos(title, 4, 6)", source)
+        _, qt_source = qt_code({**spec, "framework": "qt"})
+        self.assertIn("panel_ = new QWidget(this)", qt_source)
+        self.assertIn("title_ = new QLabel(panel_)", qt_source)
 
     def test_image_assets_use_native_relative_references(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -502,6 +535,75 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_gui_align_centers_child_inside_parent(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(False)
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 320, "height": 240},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "container", "type": "container", "x": 20, "y": 30, "width": 200, "height": 80},
+                    {"id": "save_button", "type": "button", "parent": "container", "x": 16, "y": 15, "width": 120, "height": 35},
+                ]}],
+            }))
+            app.selected_widget = "save_button"
+            app.selected_ids = ["save_button"]
+            app.align_target_var.set("container")
+            app.align_widgets("hcenter")
+            child = next(item for item in app.read_spec()["pages"][0]["widgets"] if item["id"] == "save_button")
+            self.assertEqual(child["x"], 40)
+            self.assertEqual(child["y"], 15)
+            self.assertEqual(child["parent"], "container")
+            parent = next(item for item in app.read_spec()["pages"][0]["widgets"] if item["id"] == "container")
+            self.assertEqual(parent["x"], 20)
+        finally:
+            app.destroy()
+
+    def test_lvgl_containers_disable_scroll_by_default(self):
+        from ui_productivity import lvgl_code
+        _, source = lvgl_code({
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "panel", "type": "container", "x": 0, "y": 0, "width": 100, "height": 60},
+                {"id": "child", "type": "button", "parent": "panel", "x": 4, "y": 4, "width": 80, "height": 30},
+            ],
+        })
+        self.assertIn("lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);", source)
+        self.assertIn("lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_OFF);", source)
+        _, scrollable = lvgl_code({
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [{"id": "panel", "type": "container", "scrollable": True, "x": 0, "y": 0, "width": 100, "height": 60}],
+        })
+        self.assertIn("lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);", scrollable)
+        self.assertIn("lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_AUTO);", scrollable)
+
+    def test_gui_container_scrollable_property(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "panel", "type": "container", "x": 8, "y": 8, "width": 100, "height": 60},
+                ]}],
+            }))
+            app.selected_widget = "panel"
+            app._update_property_panel(app.read_spec()["pages"][0]["widgets"][0])
+            self.assertEqual(app._scrollable_key(app.scrollable_var.get()), "off")
+            app.scrollable_var.set("开启")
+            app._apply_properties()
+            self.assertTrue(app.read_spec()["pages"][0]["widgets"][0].get("scrollable"))
+            app.scrollable_var.set("关闭")
+            app._apply_properties()
+            self.assertNotIn("scrollable", app.read_spec()["pages"][0]["widgets"][0])
+        finally:
+            app.destroy()
+
     def test_gui_arrow_keys_nudge_selected_widget(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()
@@ -609,7 +711,7 @@ class UiProductivityTests(unittest.TestCase):
                     texts.append(str(widget.cget("text")))
                 except Exception:
                     pass
-            self.assertIn("Open DSL", texts)
+            self.assertIn("Open", texts)
             self.assertEqual(tuple(app.mode_combo["values"]), ("Design", "Run"))
             app.language_var.set("中文")
             app._set_language()
@@ -619,7 +721,7 @@ class UiProductivityTests(unittest.TestCase):
                     restored.append(str(widget.cget("text")))
                 except Exception:
                     pass
-            self.assertIn("打开 DSL", restored)
+            self.assertIn("打开", restored)
         finally:
             app.destroy()
 
@@ -911,5 +1013,42 @@ class UiProductivityTests(unittest.TestCase):
             event = type("Event", (), {"x": 18, "y": 16})()
             app._canvas_drag(event)
             self.assertFalse(any(args and args[0] == "all" for args in wiped))
+        finally:
+            app.destroy()
+
+    def test_gui_nests_widget_in_container_and_nudge_coalesces(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(False)
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "panel", "type": "container", "x": 10, "y": 10, "width": 80, "height": 60},
+                ]}],
+            }))
+            app._start_widget_placement("label")
+            app._place_widget_at(18, 22)
+            child = next(item for item in app.read_spec()["pages"][0]["widgets"] if item["id"] != "panel")
+            self.assertEqual(child["parent"], "panel")
+            self.assertEqual(child["x"], 8)
+            self.assertEqual(child["y"], 12)
+            app.selected_widget = child["id"]
+            event = type("Event", (), {"widget": app.canvas, "keysym": "Right", "state": 0})()
+            before = len(app._history)
+            app._nudge_selected(event)
+            app._nudge_selected(event)
+            self.assertEqual(len(app._history), before + 1)
+            self.assertTrue(app.widget_list._tree.get_children("panel"))
+            self.assertIn("从顶栏点类型", app.widget_list_hint.cget("text"))
+            app.selected_widget = "panel"
+            app._reorder_sibling(False)
+            ids = [item["id"] for item in app.read_spec()["pages"][0]["widgets"]]
+            self.assertEqual(ids[0], "panel")
+            app._reorder_sibling(True)
+            ids = [item["id"] for item in app.read_spec()["pages"][0]["widgets"]]
+            self.assertEqual(ids[-1], "panel")
         finally:
             app.destroy()
