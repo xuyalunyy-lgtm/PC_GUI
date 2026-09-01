@@ -443,6 +443,33 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_gui_relative_align_uses_reference_and_offset(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(False)
+            app._load_text(json.dumps({
+                "project": "demo", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "a", "type": "button", "x": 8, "y": 10, "width": 20, "height": 10},
+                    {"id": "b", "type": "button", "x": 40, "y": 20, "width": 30, "height": 12},
+                ]}],
+            }))
+            app.selected_widget = "a"
+            app.widget_list.selection_set(0)
+            app.align_target_var.set("b")
+            app.align_offset_x.set("4")
+            app.align_offset_y.set("6")
+            app.align_widgets("outside_right")
+            placed = app.read_spec()["pages"][0]["widgets"][0]
+            self.assertEqual(placed["x"], 74)
+            self.assertEqual(placed["y"], 16)
+            self.assertEqual(app.read_spec()["pages"][0]["widgets"][1]["x"], 40)
+        finally:
+            app.destroy()
+
     def test_gui_subwindow_modes(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()

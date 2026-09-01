@@ -24,7 +24,7 @@ import tkinter as tk
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
 from ui_productivity import generate, is_project_spec, normalize_project, lvgl_code, validate_spec, verify_source
@@ -60,15 +60,26 @@ LANGUAGE_PAIRS = {
     "添加控件:": "Add widget:", "文本": "Label", "按钮": "Button", "滑块": "Slider", "容器": "Container",
     "控件列表": "Widget List", "选中控件属性": "Selected Widget Properties", "点击动作": "Click Action",
     "目标页面": "Target Page", "无": "None", "跳转页面": "Navigate", "返回上一页": "Back",
-    "应用属性": "Apply Properties", "子窗口:": "Panels:", "UI 预览最大化": "Maximize UI Preview",
-    "代码预览最大化": "Maximize Code Preview", "恢复双窗口": "Restore Split View", "屏幕渲染": "UI Preview",
+    "应用属性": "Apply Properties", "屏幕渲染": "UI Preview",
     "原生代码": "Native Code", "运行日志": "Runtime Log", "就绪": "Ready", "(初始)": "(initial)",
     "生成结果": "Generation Results", "生成 Diff": "Generation Diff",
     "网格": "Grid", "交付": "Delivery", "导航": "Navigation", "资源": "Resources", "组件库": "Component Library", "问题": "Issues",
     "刷新结果": "Refresh Results", "打开目录": "Open Folder", "刷新导航图": "Refresh Navigation", "刷新资源": "Refresh Resources", "刷新问题": "Refresh Issues",
     "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
     "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
-    "工作区": "Workspace", "高级": "Advanced",
+    "工作区": "Workspace", "高级": "Advanced", "保存": "Save", "打开": "Open", "日志": "Log",
+    "适应": "Fit", "实际大小": "100%", "运行": "Run", "编号": "ID", "类型": "Type",
+    "文字": "Text", "图片": "Image", "组件": "Component", "宽": "W", "高": "H", "对齐 ▾": "Align ▾",
+    "相对": "Relative", "偏移": "Offset", "应用对齐": "Align",
+    "左对齐": "Align Left", "右对齐": "Align Right", "顶对齐": "Align Top", "底对齐": "Align Bottom",
+    "放到左侧": "Place Left", "放到右侧": "Place Right", "放到上方": "Place Above", "放到下方": "Place Below",
+    "屏幕": "Screen",
+    "最小值": "Min", "最大值": "Max", "当前值": "Value", "选中控件": "Selected", "缩放方式": "Scale",
+    "包含": "Contain", "铺满": "Stretch", "裁切": "Cover", "居中": "Center",
+    "背景色": "Fill", "文字色": "Text Color", "边框色": "Border Color", "边框宽度": "Border Width",
+    "圆角半径": "Radius", "不透明度（0–255）": "Opacity (0–255)", "内边距": "Padding",
+    "滑块进度色": "Slider Fill", "滑块旋钮色": "Knob Color",
+
     "标准流程：": "Workflow:", "一键运行": "Build & Run", "仅构建": "Build Only", "停止": "Stop", "更多 ▾": "More ▾",
     "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder", "查看视觉对比": "View Visual Diff",
     "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
@@ -94,6 +105,49 @@ STYLE_PROPERTY_LABELS = {
     "indicator_color": "滑块进度色",
     "knob_color": "滑块旋钮色",
 }
+
+PROPERTY_FIELD_LABELS = {
+    "id": "编号",
+    "type": "类型",
+    "x": "X",
+    "y": "Y",
+    "width": "宽",
+    "height": "高",
+    "text": "文字",
+    "asset": "图片",
+    "component": "组件",
+    "min_value": "最小值",
+    "max_value": "最大值",
+    "value": "当前值",
+    "image_align": "缩放方式",
+}
+
+WIDGET_TYPE_LABELS = {
+    "label": "文本",
+    "button": "按钮",
+    "slider": "滑块",
+    "image": "图片",
+    "container": "容器",
+    "custom_container": "自定义容器",
+    "component": "组件",
+}
+
+IMAGE_ALIGN_CHOICES = (("contain", "包含"), ("stretch", "铺满"), ("cover", "裁切"), ("center", "居中"))
+ALIGN_MODE_CHOICES = (
+    ("outside_right", "放到右侧"),
+    ("outside_left", "放到左侧"),
+    ("outside_bottom", "放到下方"),
+    ("outside_top", "放到上方"),
+    ("left", "左对齐"),
+    ("hcenter", "水平居中"),
+    ("right", "右对齐"),
+    ("top", "顶对齐"),
+    ("vcenter", "垂直居中"),
+    ("bottom", "底对齐"),
+    ("hspace", "水平等距"),
+    ("vspace", "垂直等距"),
+)
+COLOR_STYLE_KEYS = ("bg_color", "text_color", "border_color", "indicator_color", "knob_color")
 
 STYLE_VALUE_PRESETS = {
     "bg_color": ("#FFFFFF", "#F3F5F7", "#3478C9", "#2196F3", "#20252B", "#000000"),
@@ -172,6 +226,35 @@ class PreviewSession:
         if force_tk or self.snapshot is None or self.state not in {"live", "syncing"}:
             return False
         return self.snapshot_key == snapshot_key or self.state == "syncing"
+
+
+def aligned_widget_xy(widget: dict, reference: dict, mode: str, offset_x: int = 0, offset_y: int = 0) -> tuple[int, int]:
+    """Compute x/y as if calling lv_obj_align_to, then baking the result into absolute coords."""
+    x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+    width, height = int(widget.get("width", 0)), int(widget.get("height", 0))
+    rx, ry = int(reference.get("x", 0)), int(reference.get("y", 0))
+    rw, rh = int(reference.get("width", 0)), int(reference.get("height", 0))
+    if mode == "left":
+        x = rx
+    elif mode == "hcenter":
+        x = rx + (rw - width) // 2
+    elif mode == "right":
+        x = rx + rw - width
+    elif mode == "top":
+        y = ry
+    elif mode == "vcenter":
+        y = ry + (rh - height) // 2
+    elif mode == "bottom":
+        y = ry + rh - height
+    elif mode == "outside_left":
+        x = rx - width
+    elif mode == "outside_right":
+        x = rx + rw
+    elif mode == "outside_top":
+        y = ry - height
+    elif mode == "outside_bottom":
+        y = ry + rh
+    return x + offset_x, y + offset_y
 
 
 LIVE_HOT_FIELDS = {"x", "y", "width", "height", "text", "style", "min_value", "max_value", "value"}
@@ -374,6 +457,8 @@ class UiProductivityApp(tk.Tk):
         self._live_photo = None
         self._live_photo_key = None
         self._simulator_structure_key = None
+        self._canvas_scale_mode = "fit"
+        self._log_expanded = False
         self._force_tk_preview = False
         self._history = []
         self._redo_history = []
@@ -580,10 +665,17 @@ class UiProductivityApp(tk.Tk):
         return button
 
     def _select_workspace_panel(self, panel: tk.Widget) -> None:
-        """Reveal a nested workspace panel from any command callback."""
-        group, notebook = self._workspace_panels[str(panel)]
+        """Reveal a workspace panel; design group has no nested notebook."""
+        mapping = self._workspace_panels.get(str(panel))
+        if mapping is None:
+            return
+        group, notebook = mapping
         self.left_notebook.select(group)
-        notebook.select(panel)
+        if notebook is not None and notebook is not self.left_notebook:
+            try:
+                notebook.select(panel)
+            except tk.TclError:
+                pass
 
     def _build(self) -> None:
         self.bind_all("<Control-z>", self._undo_edit)
@@ -595,43 +687,28 @@ class UiProductivityApp(tk.Tk):
         mainbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
         mainbar.pack(fill="x", pady=(0, 3))
         ttk.Label(mainbar, text="LVGL UI Studio", style="Brand.TLabel").pack(side="left", padx=(0, 12))
-        self._add_toolbar_menu(mainbar, "文件", [("保存 DSL", self.save_spec)])
         self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 6))
-        self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))])
-        self._add_toolbar_menu(mainbar, "资源", [("添加图片", self.add_image), ("重命名图片", self.rename_image)])
-        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left", padx=(6, 3))
+        self._register_design(ttk.Button(mainbar, text="保存", command=self.save_spec)).pack(side="left", padx=(0, 6))
+        self._register_design(ttk.Button(mainbar, text="添加图片", command=self.add_image)).pack(side="left", padx=(0, 6))
+        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left")
-        settingsbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
-        settingsbar.pack(fill="x", pady=(0, 3))
-        self.settingsbar = settingsbar
-        self.framework_var = tk.StringVar(value="lvgl")
-        ttk.Label(settingsbar, text="Framework: LVGL").pack(side="left")
-        ttk.Label(settingsbar, text="版本:").pack(side="left", padx=(10, 3))
-        self.target_version_var = tk.StringVar(value="LVGL 9")
-        ttk.Label(settingsbar, text="LVGL 9").pack(side="left")
-        ttk.Label(settingsbar, text="语言:").pack(side="left", padx=(14, 3))
+        self._add_toolbar_menu(mainbar, "更多 ▾", [
+            ("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))),
+            ("重命名图片", self.rename_image),
+            ("自动重建", self._toggle_auto_rebuild),
+        ])
         self.language_var = tk.StringVar(value="中文")
-        self.language_combo = ttk.Combobox(settingsbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
-        self.language_combo.pack(side="left")
+        self.language_combo = ttk.Combobox(mainbar, textvariable=self.language_var, values=("中文", "English"), state="readonly", width=9)
+        self.language_combo.pack(side="right")
         self.language_combo.bind("<<ComboboxSelected>>", lambda _event: self._set_language())
-        ttk.Label(settingsbar, text="屏幕:").pack(side="left", padx=(14, 4))
-        self.screen_width = self._register_design(ttk.Entry(settingsbar, width=6))
-        self.screen_width.pack(side="left")
-        ttk.Label(settingsbar, text="×").pack(side="left", padx=2)
-        self.screen_height = self._register_design(ttk.Entry(settingsbar, width=6))
-        self.screen_height.pack(side="left")
-        self._register_design(ttk.Button(settingsbar, text="渲染", command=self.render_preview)).pack(side="left", padx=6)
+        ttk.Label(mainbar, text="语言:", style="Brand.TLabel").pack(side="right", padx=(0, 4))
+        self.framework_var = tk.StringVar(value="lvgl")
+        self.target_version_var = tk.StringVar(value="LVGL 9")
         self.auto_preview_var = tk.BooleanVar(value=True)
-        self._register_design(ttk.Checkbutton(settingsbar, text="自动预览", variable=self.auto_preview_var)).pack(side="left")
-        ttk.Checkbutton(settingsbar, text="自动重建", variable=self.auto_rebuild_var, command=self._auto_rebuild_changed).pack(side="left", padx=(7, 0))
-        ttk.Label(settingsbar, text="模式:").pack(side="left", padx=(14, 3))
         self.mode_var = tk.StringVar(value="设计模式")
-        self.mode_combo = ttk.Combobox(settingsbar, textvariable=self.mode_var, values=("设计模式", "运行模式"), state="readonly", width=9)
-        self.mode_combo.pack(side="left")
+        self.mode_combo = ttk.Combobox(mainbar, textvariable=self.mode_var, values=("设计模式", "运行模式"), state="readonly", width=9)
         self.mode_var.trace_add("write", lambda *_: self._mode_changed())
-        self._register_design(ttk.Checkbutton(settingsbar, text="网格", variable=self.grid_enabled, command=self._grid_changed)).pack(side="left", padx=(10, 2))
-        self._register_design(ttk.Entry(settingsbar, textvariable=self.grid_size_var, width=3)).pack(side="left")
 
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -648,10 +725,7 @@ class UiProductivityApp(tk.Tk):
         advanced_group = ttk.Frame(left_notebook, padding=3)
         left_notebook.add(design_group, text="设计")
         left_notebook.add(advanced_group, text="高级")
-        design_tabs = ttk.Notebook(design_group); design_tabs.pack(fill="both", expand=True)
         advanced_tabs = ttk.Notebook(advanced_group); advanced_tabs.pack(fill="both", expand=True)
-        page_tab = ttk.Frame(design_tabs, padding=6)
-        widget_tab = ttk.Frame(design_tabs, padding=6)
         dsl_tab = ttk.Frame(advanced_tabs, padding=6)
         code_tab = ttk.Frame(advanced_tabs, padding=6)
         navigation_tab = ttk.Frame(advanced_tabs, padding=6)
@@ -661,8 +735,6 @@ class UiProductivityApp(tk.Tk):
         components_tab = ttk.Frame(advanced_tabs, padding=6)
         issues_tab = ttk.Frame(advanced_tabs, padding=6)
         help_tab = ttk.Frame(advanced_tabs, padding=6)
-        design_tabs.add(page_tab, text="页面")
-        design_tabs.add(widget_tab, text="控件")
         advanced_tabs.add(dsl_tab, text="DSL JSON")
         advanced_tabs.add(code_tab, text="原生代码")
         advanced_tabs.add(delivery_tab, text="生成结果")
@@ -673,7 +745,8 @@ class UiProductivityApp(tk.Tk):
         advanced_tabs.add(issues_tab, text="问题")
         advanced_tabs.add(help_tab, text="提示")
         self.dsl_tab = dsl_tab
-        self.widget_tab = widget_tab
+        self.page_tab = design_group
+        self.widget_tab = design_group
         self.code_tab = code_tab
         self.delivery_tab = delivery_tab
         self.simulator_tab = simulator_tab
@@ -683,7 +756,7 @@ class UiProductivityApp(tk.Tk):
         self.issues_tab = issues_tab
         self.advanced_tabs = advanced_tabs
         self._workspace_panels = {
-            str(page_tab): (design_group, design_tabs), str(widget_tab): (design_group, design_tabs),
+            str(design_group): (design_group, left_notebook),
             str(dsl_tab): (advanced_group, advanced_tabs), str(code_tab): (advanced_group, advanced_tabs),
             str(navigation_tab): (advanced_group, advanced_tabs),
             str(delivery_tab): (advanced_group, advanced_tabs), str(simulator_tab): (advanced_group, advanced_tabs),
@@ -701,9 +774,7 @@ class UiProductivityApp(tk.Tk):
         simulator_actions = ttk.Frame(simulator_tab)
         simulator_actions.pack(fill="x")
         ttk.Label(simulator_actions, text="标准流程：").pack(side="left")
-        ttk.Button(simulator_actions, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(4, 3))
-        ttk.Button(simulator_actions, text="仅构建", command=self.build_simulator).pack(side="left")
-        ttk.Button(simulator_actions, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left", padx=3)
+        ttk.Button(simulator_actions, text="仅构建", command=self.build_simulator).pack(side="left", padx=(4, 3))
         simulator_more = ttk.Menubutton(simulator_actions, text="更多 ▾")
         simulator_menu = tk.Menu(simulator_more, tearoff=False)
         for label, command in (("预检", self.simulator_preflight), ("检查内置环境", self.show_embedded_runtime_status),
@@ -756,113 +827,154 @@ class UiProductivityApp(tk.Tk):
             "拖动右侧控件可调整 x/y；拖右下角可调整 width/height。"
         )
         ttk.Label(hint, text=hint_text, justify="left", anchor="w").pack(fill="x")
-        page_frame = ttk.Labelframe(page_tab, text="页面管理", padding=(4, 3))
-        page_frame.pack(fill="both", expand=True)
-        self.page_list = self._register_design(tk.Listbox(page_frame, height=4, exportselection=False))
+        page_frame = ttk.Labelframe(design_group, text="页面", padding=(4, 3))
+        page_frame.pack(fill="x")
+        self.page_list = self._register_design(tk.Listbox(page_frame, height=3, exportselection=False))
         self.page_list.pack(fill="x")
         self.page_list.bind("<<ListboxSelect>>", self._page_list_selected)
         page_buttons = ttk.Frame(page_frame)
         page_buttons.pack(fill="x", pady=(3, 0))
         self._register_design(ttk.Button(page_buttons, text="新建", command=self._new_page)).pack(side="left", expand=True, fill="x")
         self._register_design(ttk.Button(page_buttons, text="复制", command=self._duplicate_page)).pack(side="left", expand=True, fill="x", padx=2)
-        self._register_design(ttk.Button(page_buttons, text="重命名", command=self._rename_page)).pack(side="left", expand=True, fill="x")
         self._register_design(ttk.Button(page_buttons, text="删除", command=self._delete_page)).pack(side="left", expand=True, fill="x")
-        self._register_design(ttk.Button(page_buttons, text="设为初始", command=self._set_initial_page)).pack(side="left", expand=True, fill="x", padx=(2, 0))
-        widget_buttons = ttk.Frame(page_frame)
-        widget_buttons.pack(fill="x", pady=(3, 0))
+        page_more = self._add_toolbar_menu(page_buttons, "更多 ▾", [
+            ("重命名", self._rename_page),
+            ("设为初始", self._set_initial_page),
+            ("主页", lambda: self.create_page_template("home")),
+            ("设置", lambda: self.create_page_template("settings")),
+            ("列表", lambda: self.create_page_template("list")),
+            ("弹窗", lambda: self.create_page_template("dialog")),
+        ])
+        page_more.pack_forget()
+        page_more.pack(side="left", padx=(2, 0))
+        widget_buttons = ttk.Frame(design_group)
+        widget_buttons.pack(fill="x", pady=(6, 0))
         ttk.Label(widget_buttons, text="添加控件:").pack(side="left")
         for label, widget_type in (("文本", "label"), ("按钮", "button"), ("滑块", "slider"), ("容器", "container")):
             self._register_design(ttk.Button(widget_buttons, text=label, command=lambda kind=widget_type: self._add_standard_widget(kind))).pack(side="left", expand=True, fill="x", padx=(2, 0))
         self._register_design(ttk.Button(widget_buttons, text="图片", command=self.add_image)).pack(side="left", expand=True, fill="x", padx=(2, 0))
-        template_buttons = ttk.Frame(page_frame)
-        template_buttons.pack(fill="x", pady=(8, 0))
-        ttk.Label(template_buttons, text="页面模板:").pack(side="left")
-        for label, template in (("主页", "home"), ("设置", "settings"), ("列表", "list"), ("弹窗", "dialog")):
-            self._register_design(ttk.Button(template_buttons, text=label, command=lambda kind=template: self.create_page_template(kind))).pack(side="left", expand=True, fill="x", padx=(2, 0))
-        tree_frame = ttk.Labelframe(widget_tab, text="控件列表", padding=(4, 3))
-        tree_frame.pack(fill="x", pady=(0, 6))
+        tree_frame = ttk.Labelframe(design_group, text="控件列表", padding=(4, 3))
+        tree_frame.pack(fill="x", pady=(6, 4))
         self.widget_list = self._register_design(tk.Listbox(tree_frame, height=6, exportselection=False, selectmode="extended"))
         self.widget_list.pack(fill="x")
         self.widget_list.bind("<<ListboxSelect>>", self._widget_list_selected)
-        property_tabs = ttk.Notebook(widget_tab)
-        property_tabs.pack(fill="both", expand=True, pady=(0, 6))
-        property_frame = ttk.Frame(property_tabs, padding=5)
-        style_frame = ttk.Frame(property_tabs, padding=5)
-        behavior_frame = ttk.Frame(property_tabs, padding=5)
-        property_tabs.add(property_frame, text="属性")
-        property_tabs.add(style_frame, text="样式")
-        property_tabs.add(behavior_frame, text="行为")
+        align_row = ttk.Frame(tree_frame)
+        align_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(align_row, text="相对").pack(side="left")
+        self.align_target_var = tk.StringVar(value="屏幕")
+        self.align_target_combo = self._register_design(ttk.Combobox(align_row, textvariable=self.align_target_var, values=("屏幕",), state="readonly", width=12))
+        self.align_target_combo.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        align_row2 = ttk.Frame(tree_frame)
+        align_row2.pack(fill="x", pady=(3, 0))
+        self.align_mode_var = tk.StringVar(value="放到右侧")
+        self.align_mode_combo = self._register_design(ttk.Combobox(align_row2, textvariable=self.align_mode_var, values=tuple(label for _key, label in ALIGN_MODE_CHOICES), state="readonly", width=10))
+        self.align_mode_combo.pack(side="left")
+        ttk.Label(align_row2, text="X").pack(side="left", padx=(6, 2))
+        self.align_offset_x = tk.StringVar(value="0")
+        self._register_design(ttk.Entry(align_row2, textvariable=self.align_offset_x, width=4)).pack(side="left")
+        ttk.Label(align_row2, text="Y").pack(side="left", padx=(4, 2))
+        self.align_offset_y = tk.StringVar(value="0")
+        self._register_design(ttk.Entry(align_row2, textvariable=self.align_offset_y, width=4)).pack(side="left")
+        self._register_design(ttk.Button(align_row2, text="应用对齐", command=self.align_widgets)).pack(side="left", padx=(6, 0))
+        inspector = ttk.Labelframe(design_group, text="选中控件", padding=(4, 3))
+        inspector.pack(fill="both", expand=True)
+        inspector.columnconfigure(1, weight=1)
+        self.inspector_frame = inspector
+        self._inspector_rows = {}
+        self._color_swatches = {}
+        self.property_labels = {}
         self.property_vars = {key: tk.StringVar() for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component")}
         self.property_entries = {}
-        for row, key in enumerate(("id", "type", "x", "y", "width", "height", "text", "asset", "component")):
-            ttk.Label(property_frame, text=key, width=9).grid(row=row, column=0, sticky="w")
-            entry = self._register_design(ttk.Entry(property_frame, textvariable=self.property_vars[key], width=22))
-            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0))
+        self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
+        self.style_entries = {}
+        self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
+        self.slider_entries = {}
+        inspector_row = 0
+
+        def add_inspector_row(key: str, control: tk.Widget, extra: tk.Widget | None = None, label_text: str | None = None) -> None:
+            nonlocal inspector_row
+            label = ttk.Label(inspector, text=label_text or PROPERTY_FIELD_LABELS.get(key, STYLE_PROPERTY_LABELS.get(key, key)), width=8)
+            label.grid(row=inspector_row, column=0, sticky="w")
+            control.grid(row=inspector_row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            parts = [label, control]
+            if extra is not None:
+                extra.grid(row=inspector_row, column=2, padx=(4, 0))
+                parts.append(extra)
+            self._inspector_rows[key] = parts
+            self.property_labels[key] = label
+            inspector_row += 1
+
+        for key in ("id", "type", "x", "y", "width", "height", "text", "asset", "component"):
+            entry = self._register_design(ttk.Entry(inspector, textvariable=self.property_vars[key], width=18))
             self.property_entries[key] = entry
             if key in {"id", "type"}:
                 entry.configure(state="readonly")
             else:
                 entry.bind("<Return>", self._commit_properties)
                 entry.bind("<FocusOut>", self._commit_properties)
-        property_frame.columnconfigure(1, weight=1)
-        ttk.Label(style_frame, text="主部件样式（LVGL PART_MAIN）", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
-        self.style_entries = {}
-        for row, key in enumerate(("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color"), start=1):
-            ttk.Label(style_frame, text=f"{key}（{STYLE_PROPERTY_LABELS[key]}）", width=25).grid(row=row, column=0, sticky="w")
+            add_inspector_row(key, entry)
+        for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color"):
             entry = self._register_design(ttk.Combobox(
-                style_frame,
+                inspector,
                 textvariable=self.style_vars[key],
                 values=STYLE_VALUE_PRESETS[key],
-                width=22,
+                width=16,
                 state="normal",
             ))
-            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
             self.style_entries[key] = entry
             entry.bind("<Return>", self._commit_properties)
             entry.bind("<FocusOut>", self._commit_properties)
             entry.bind("<<ComboboxSelected>>", self._commit_properties)
-        style_frame.columnconfigure(1, weight=1)
-        ttk.Label(style_frame, text="可从下拉选择常用值，也可直接输入；颜色用 #RRGGBB；滑块进度色/旋钮色仅滑块使用", foreground="#65707b", wraplength=420).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
-        self.slider_entries = {}
-        for row, key in enumerate(("min_value", "max_value", "value")):
-            ttk.Label(behavior_frame, text=key, width=12).grid(row=row, column=0, sticky="w")
-            entry = self._register_design(ttk.Entry(behavior_frame, textvariable=self.slider_vars[key], width=20))
-            entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
+            swatch = None
+            if key in COLOR_STYLE_KEYS:
+                swatch = tk.Frame(inspector, width=16, height=16, background="#cccccc", relief="solid", bd=1, cursor="hand2")
+                swatch.grid_propagate(False)
+                swatch.bind("<Button-1>", lambda _event, style_key=key: self._pick_color(style_key))
+                self._color_swatches[key] = swatch
+            add_inspector_row(key, entry, swatch)
+        for key in ("min_value", "max_value", "value"):
+            entry = self._register_design(ttk.Entry(inspector, textvariable=self.slider_vars[key], width=18))
             self.slider_entries[key] = entry
             entry.bind("<Return>", self._commit_properties)
             entry.bind("<FocusOut>", self._commit_properties)
-        self.image_align_var = tk.StringVar(value="contain")
-        ttk.Label(behavior_frame, text="image_align", width=12).grid(row=3, column=0, sticky="w")
-        self.image_align_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.image_align_var, values=("contain", "stretch", "cover", "center"), state="readonly", width=18))
-        self.image_align_combo.grid(row=3, column=1, sticky="ew", padx=(3, 0), pady=1)
+            add_inspector_row(key, entry)
+        self.image_align_var = tk.StringVar(value="包含")
+        self.image_align_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.image_align_var, values=tuple(label for _value, label in IMAGE_ALIGN_CHOICES), state="readonly", width=16))
+        self.image_align_combo.bind("<<ComboboxSelected>>", self._commit_properties)
+        add_inspector_row("image_align", self.image_align_combo)
         self.event_action_var = tk.StringVar(value="无")
         self.event_page_var = tk.StringVar()
-        ttk.Label(behavior_frame, text="点击动作", width=12).grid(row=4, column=0, sticky="w", pady=(8, 0))
-        self.event_action_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=20))
-        self.event_action_combo.grid(row=4, column=1, sticky="ew", padx=(3, 0), pady=(8, 0))
-        ttk.Label(behavior_frame, text="目标页面", width=12).grid(row=5, column=0, sticky="w")
-        self.event_page_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.event_page_var, state="readonly", width=20))
-        self.event_page_combo.grid(row=5, column=1, sticky="ew", padx=(3, 0))
-        self._register_design(ttk.Button(behavior_frame, text="应用全部属性", command=self._apply_properties)).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        behavior_frame.columnconfigure(1, weight=1)
-        align_frame = ttk.Labelframe(widget_tab, text="对齐与分布", padding=(4, 3))
-        align_frame.pack(fill="x")
-        for label, command in (("左", "left"), ("水平居中", "hcenter"), ("右", "right"), ("上", "top"), ("垂直居中", "vcenter"), ("下", "bottom"), ("水平等距", "hspace"), ("垂直等距", "vspace")):
-            self._register_design(ttk.Button(align_frame, text=label, command=lambda value=command: self.align_widgets(value))).pack(side="left", expand=True, fill="x", padx=1)
+        self.event_action_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.event_action_var, values=("无", "跳转页面", "返回上一页"), state="readonly", width=16))
+        self.event_page_combo = self._register_design(ttk.Combobox(inspector, textvariable=self.event_page_var, state="readonly", width=16))
+        add_inspector_row("clicked", self.event_action_combo, label_text="点击动作")
+        add_inspector_row("target_page", self.event_page_combo, label_text="目标页面")
+        apply_button = self._register_design(ttk.Button(inspector, text="应用属性", command=self._apply_properties))
+        apply_button.grid(row=inspector_row, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self.editor = tk.Text(dsl_tab, undo=True, wrap="none", font=("Consolas", 10))
         self.editor.pack(fill="both", expand=True)
         self.editor.bind("<KeyRelease>", self._schedule_json_import)
+        canvas_chrome = ttk.Frame(right)
+        canvas_chrome.pack(fill="x", pady=(0, 4))
+        self.design_mode_btn = ttk.Button(canvas_chrome, text="设计", command=lambda: self._set_run_mode(False))
+        self.design_mode_btn.pack(side="left")
+        self.run_mode_btn = ttk.Button(canvas_chrome, text="运行", command=lambda: self._set_run_mode(True))
+        self.run_mode_btn.pack(side="left", padx=(2, 8))
+        ttk.Label(canvas_chrome, text="屏幕").pack(side="left")
+        self.screen_width = self._register_design(ttk.Entry(canvas_chrome, width=5))
+        self.screen_width.pack(side="left", padx=(4, 0))
+        ttk.Label(canvas_chrome, text="×").pack(side="left", padx=2)
+        self.screen_height = self._register_design(ttk.Entry(canvas_chrome, width=5))
+        self.screen_height.pack(side="left")
+        self._register_design(ttk.Checkbutton(canvas_chrome, text="网格", variable=self.grid_enabled, command=self._grid_changed)).pack(side="left", padx=(10, 2))
+        self._register_design(ttk.Entry(canvas_chrome, textvariable=self.grid_size_var, width=3)).pack(side="left")
+        self.fit_scale_btn = ttk.Button(canvas_chrome, text="适应", command=lambda: self._set_canvas_scale_mode("fit"))
+        self.fit_scale_btn.pack(side="left", padx=(10, 2))
+        self.actual_scale_btn = ttk.Button(canvas_chrome, text="实际大小", command=lambda: self._set_canvas_scale_mode("actual"))
+        self.actual_scale_btn.pack(side="left")
+        self.preview_state_label = ttk.Label(canvas_chrome, text="TK 编辑", style="PreviewTk.TLabel")
+        self.preview_state_label.pack(side="right")
         self.screen_width.bind("<KeyRelease>", self._schedule_auto_preview)
         self.screen_height.bind("<KeyRelease>", self._schedule_auto_preview)
-        self._subwindow_mode = "canvas"
-        subwindow_toolbar = ttk.Frame(right)
-        subwindow_toolbar.pack(fill="x", pady=(0, 4))
-        self.preview_state_label = ttk.Label(subwindow_toolbar, text="TK 编辑", style="PreviewTk.TLabel")
-        self.preview_state_label.pack(side="right")
-        ttk.Button(subwindow_toolbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left")
-        ttk.Button(subwindow_toolbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left", padx=(4, 0))
         self.canvas_frame = ttk.Labelframe(right, text="屏幕渲染", padding=6)
         self.canvas_frame.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(self.canvas_frame, background="#20252b", highlightthickness=0)
@@ -881,16 +993,20 @@ class UiProductivityApp(tk.Tk):
         self.editor.tag_configure("json_selection", background="#ffe8a3", foreground="#20252b")
         self.advanced_tabs.bind("<<NotebookTabChanged>>", lambda _event: self._advanced_tab_changed())
         self.left_notebook.bind("<<NotebookTabChanged>>", lambda _event: self._advanced_tab_changed())
-        log_frame = ttk.Labelframe(self, text="运行日志", padding=(6, 3))
-        log_frame.pack(fill="x", padx=8, pady=(0, 4))
-        self.log_view = tk.Text(log_frame, height=5, wrap="none", font=("Consolas", 9), state="disabled",
+        self.log_frame = ttk.Labelframe(self, text="运行日志", padding=(6, 3))
+        self.log_view = tk.Text(self.log_frame, height=8, wrap="none", font=("Consolas", 9), state="disabled",
                                 background="#ffffff", foreground="#344054", relief="flat", padx=7, pady=5)
         self.log_view.pack(fill="x")
-        self.status = ttk.Label(self, text="就绪", anchor="w", style="Status.TLabel")
-        self.status.pack(fill="x")
+        status_bar = ttk.Frame(self)
+        status_bar.pack(fill="x")
+        self.status = ttk.Label(status_bar, text="就绪", anchor="w", style="Status.TLabel")
+        self.status.pack(side="left", fill="x", expand=True)
+        ttk.Button(status_bar, text="日志", command=self._toggle_log).pack(side="right", padx=(0, 8), pady=2)
+        self._refresh_mode_buttons()
+        self._refresh_scale_buttons()
 
     def _set_subwindow_mode(self, mode: str) -> None:
-        """Keep the canvas as the design surface; code lives under Advanced."""
+        """Internal compatibility hook for opening the code workspace."""
         if mode == "code":
             self._select_workspace_panel(self.code_tab)
             self._refresh_code_preview()
@@ -925,7 +1041,7 @@ class UiProductivityApp(tk.Tk):
         language = self.language_var.get()
         for widget in self._walk_widgets(self):
             try:
-                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo}:
+                if widget in {self.language_combo, self.mode_combo, self.event_action_combo, self.event_page_combo, getattr(self, "image_align_combo", None), getattr(self, "align_mode_combo", None), getattr(self, "align_target_combo", None)}:
                     continue
                 text = widget.cget("text")
             except (tk.TclError, AttributeError):
@@ -963,6 +1079,9 @@ class UiProductivityApp(tk.Tk):
             self.mode_var.set({"Design": "设计模式", "Run": "运行模式"}.get(self.mode_var.get(), self.mode_var.get()))
             self.event_action_combo.configure(values=("无", "跳转页面", "返回上一页"))
             self.event_action_var.set({"None": "无", "Navigate": "跳转页面", "Back": "返回上一页"}.get(self.event_action_var.get(), self.event_action_var.get()))
+        self._sync_image_align_combo()
+        self._sync_align_mode_combo()
+        self._refresh_mode_buttons()
         self._refresh_page_list()
 
     def _set_readonly_text(self, widget: tk.Text, content: str) -> None:
@@ -984,6 +1103,153 @@ class UiProductivityApp(tk.Tk):
         self._settings["auto_rebuild_simulator"] = bool(self.auto_rebuild_var.get())
         self._save_settings()
 
+    def _toggle_auto_rebuild(self) -> None:
+        self.auto_rebuild_var.set(not self.auto_rebuild_var.get())
+        self._auto_rebuild_changed()
+
+    def _set_run_mode(self, run: bool) -> None:
+        english = self.language_var.get() == "English"
+        if run:
+            self.mode_var.set("Run" if english else "运行模式")
+        else:
+            self.mode_var.set("Design" if english else "设计模式")
+
+    def _refresh_mode_buttons(self) -> None:
+        if not hasattr(self, "design_mode_btn"):
+            return
+        running = self.mode_var.get() in {"运行模式", "Run"}
+        try:
+            self.design_mode_btn.state(["pressed"] if not running else ["!pressed"])
+            self.run_mode_btn.state(["pressed"] if running else ["!pressed"])
+        except tk.TclError:
+            pass
+
+    def _set_canvas_scale_mode(self, mode: str) -> None:
+        self._canvas_scale_mode = "actual" if mode == "actual" else "fit"
+        self._refresh_scale_buttons()
+        self._redraw_canvas()
+
+    def _refresh_scale_buttons(self) -> None:
+        if not hasattr(self, "fit_scale_btn"):
+            return
+        actual = self._canvas_scale_mode == "actual"
+        try:
+            self.fit_scale_btn.state(["pressed"] if not actual else ["!pressed"])
+            self.actual_scale_btn.state(["pressed"] if actual else ["!pressed"])
+        except tk.TclError:
+            pass
+
+    def _show_log(self) -> None:
+        if self._log_expanded or not hasattr(self, "log_frame"):
+            return
+        self._log_expanded = True
+        self.log_frame.pack(fill="x", padx=8, pady=(0, 4), before=self.status.master)
+
+    def _hide_log(self) -> None:
+        self._log_expanded = False
+        if hasattr(self, "log_frame"):
+            self.log_frame.pack_forget()
+
+    def _toggle_log(self) -> None:
+        if self._log_expanded:
+            self._hide_log()
+        else:
+            self._show_log()
+
+    def _pick_color(self, key: str) -> None:
+        if self.run_mode:
+            return
+        current = self.style_vars[key].get().strip() or "#FFFFFF"
+        _rgb, chosen = colorchooser.askcolor(color=current, parent=self, title=STYLE_PROPERTY_LABELS.get(key, key))
+        if not chosen:
+            return
+        self.style_vars[key].set(str(chosen).upper())
+        self._refresh_color_swatches()
+        self._commit_properties()
+
+    def _refresh_color_swatches(self) -> None:
+        for key, swatch in getattr(self, "_color_swatches", {}).items():
+            color = self.style_vars[key].get().strip() or "#cccccc"
+            try:
+                swatch.configure(background=color)
+            except tk.TclError:
+                try:
+                    swatch.configure(background="#cccccc")
+                except tk.TclError:
+                    pass
+
+    def _set_inspector_row_visible(self, key: str, visible: bool) -> None:
+        for widget in self._inspector_rows.get(key, ()):
+            if visible:
+                widget.grid()
+            else:
+                widget.grid_remove()
+
+    def _image_align_label(self, value: str) -> str:
+        mapping = {key: localized_text(label, self.language_var.get()) for key, label in IMAGE_ALIGN_CHOICES}
+        return mapping.get(value, mapping["contain"])
+
+    def _image_align_key(self, displayed: str) -> str:
+        english = {localized_text(label, "English"): key for key, label in IMAGE_ALIGN_CHOICES}
+        chinese = {label: key for key, label in IMAGE_ALIGN_CHOICES}
+        if displayed in {"contain", "stretch", "cover", "center"}:
+            return displayed
+        return english.get(displayed) or chinese.get(displayed) or "contain"
+
+    def _sync_image_align_combo(self) -> None:
+        if not hasattr(self, "image_align_combo"):
+            return
+        labels = tuple(localized_text(label, self.language_var.get()) for _key, label in IMAGE_ALIGN_CHOICES)
+        current = self._image_align_key(self.image_align_var.get())
+        self.image_align_combo.configure(values=labels)
+        self.image_align_var.set(self._image_align_label(current))
+
+    def _align_mode_label(self, value: str) -> str:
+        mapping = {key: localized_text(label, self.language_var.get()) for key, label in ALIGN_MODE_CHOICES}
+        return mapping.get(value, mapping["outside_right"])
+
+    def _align_mode_key(self, displayed: str) -> str:
+        english = {localized_text(label, "English"): key for key, label in ALIGN_MODE_CHOICES}
+        chinese = {label: key for key, label in ALIGN_MODE_CHOICES}
+        keys = {key for key, _label in ALIGN_MODE_CHOICES}
+        if displayed in keys:
+            return displayed
+        return english.get(displayed) or chinese.get(displayed) or "outside_right"
+
+    def _sync_align_mode_combo(self) -> None:
+        if not hasattr(self, "align_mode_combo"):
+            return
+        labels = tuple(localized_text(label, self.language_var.get()) for _key, label in ALIGN_MODE_CHOICES)
+        current = self._align_mode_key(self.align_mode_var.get())
+        self.align_mode_combo.configure(values=labels)
+        self.align_mode_var.set(self._align_mode_label(current))
+        screen = localized_text("屏幕", self.language_var.get())
+        if self.align_target_var.get() in {"屏幕", "Screen"}:
+            self.align_target_var.set(screen)
+
+    def _align_offset(self, variable: tk.StringVar) -> int:
+        try:
+            return int(str(variable.get()).strip() or "0")
+        except (TypeError, ValueError, tk.TclError):
+            return 0
+
+    def _refresh_align_targets(self, spec: dict) -> None:
+        if not hasattr(self, "align_target_combo"):
+            return
+        ids = [str(widget.get("id", "")) for widget in self._active_widgets(spec)]
+        screen = localized_text("屏幕", self.language_var.get())
+        values = (screen,) + tuple(ids)
+        current = self.align_target_var.get()
+        if current in {"屏幕", "Screen"}:
+            current = screen
+        self.align_target_combo.configure(values=values)
+        indexes = self.widget_list.curselection() if hasattr(self, "widget_list") else ()
+        if len(indexes) >= 2:
+            last_id = ids[indexes[-1]] if indexes[-1] < len(ids) else ""
+            if last_id and current in {screen, *[ids[index] for index in indexes if index < len(ids)]}:
+                current = last_id
+        self.align_target_var.set(current if current in values else screen)
+
     def _grid_size(self) -> int:
         try:
             return max(1, int(self.grid_size_var.get()))
@@ -1002,7 +1268,7 @@ class UiProductivityApp(tk.Tk):
             return selected
         return [widget for widget in widgets if widget.get("id") == self.selected_widget]
 
-    def align_widgets(self, mode: str) -> None:
+    def align_widgets(self, mode: str | None = None) -> None:
         if self.run_mode:
             return
         try:
@@ -1010,19 +1276,12 @@ class UiProductivityApp(tk.Tk):
             widgets = self._selected_widgets(spec)
             if not widgets:
                 raise ValueError("请先在控件列表中选择一个或多个控件")
+            mode = mode or self._align_mode_key(self.align_mode_var.get())
+            ox = self._align_offset(self.align_offset_x) if hasattr(self, "align_offset_x") else 0
+            oy = self._align_offset(self.align_offset_y) if hasattr(self, "align_offset_y") else 0
             self._push_history()
             screen = spec["screen"]
-            if mode in {"left", "hcenter", "right"}:
-                for widget in widgets:
-                    width = int(widget.get("width", 0))
-                    value = 0 if mode == "left" else ((int(screen["width"]) - width) // 2 if mode == "hcenter" else int(screen["width"]) - width)
-                    widget["x"] = max(0, self._snap(value))
-            elif mode in {"top", "vcenter", "bottom"}:
-                for widget in widgets:
-                    height = int(widget.get("height", 0))
-                    value = 0 if mode == "top" else ((int(screen["height"]) - height) // 2 if mode == "vcenter" else int(screen["height"]) - height)
-                    widget["y"] = max(0, self._snap(value))
-            elif mode in {"hspace", "vspace"}:
+            if mode in {"hspace", "vspace"}:
                 if len(widgets) < 3:
                     raise ValueError("等距分布至少需要选择三个控件")
                 axis, size = ("x", "width") if mode == "hspace" else ("y", "height")
@@ -1036,11 +1295,35 @@ class UiProductivityApp(tk.Tk):
                     cursor += gap
                     widget[axis] = self._snap(int(round(cursor)))
                     cursor += int(widget.get(size, 0))
+            else:
+                movers, reference = self._align_movers_and_reference(spec, widgets)
+                horizontal = mode in {"left", "hcenter", "right", "outside_left", "outside_right"}
+                vertical = mode in {"top", "vcenter", "bottom", "outside_top", "outside_bottom"}
+                for widget in movers:
+                    x, y = aligned_widget_xy(widget, reference, mode, ox, oy)
+                    if horizontal or ox:
+                        widget["x"] = max(0, min(int(screen["width"]) - int(widget.get("width", 0)), self._snap(x)))
+                    if vertical or oy:
+                        widget["y"] = max(0, min(int(screen["height"]) - int(widget.get("height", 0)), self._snap(y)))
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
-            self.status.configure(text="已应用对齐/分布")
+            self.status.configure(text="已应用对齐")
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"对齐失败: {exc}")
+
+    def _align_movers_and_reference(self, spec: dict, widgets: list[dict]) -> tuple[list[dict], dict]:
+        screen = spec["screen"]
+        screen_box = {"x": 0, "y": 0, "width": int(screen["width"]), "height": int(screen["height"])}
+        target = self.align_target_var.get() if hasattr(self, "align_target_var") else "屏幕"
+        if target in {"屏幕", "Screen", localized_text("屏幕", self.language_var.get())}:
+            return widgets, screen_box
+        reference = next((item for item in self._active_widgets(spec) if str(item.get("id")) == target), None)
+        if reference is None:
+            raise ValueError("请选择对齐参照控件")
+        movers = [item for item in widgets if item.get("id") != reference.get("id")]
+        if not movers:
+            raise ValueError("请另选一个控件作为要对齐的对象；参照物本身不会移动")
+        return movers, reference
 
     def create_page_template(self, template: str) -> None:
         templates = {
@@ -1295,6 +1578,8 @@ class UiProductivityApp(tk.Tk):
                 self.log_view.delete("1.0", "200.0")
             self.log_view.see("end")
             self.log_view.configure(state="disabled")
+            if level >= logging.ERROR:
+                self._show_log()
 
     def _load_text(self, content: str) -> None:
         self._history.clear()
@@ -1480,6 +1765,7 @@ class UiProductivityApp(tk.Tk):
         self._drag_state = None
         if not self.run_mode:
             self._runtime_history.clear()
+        self._refresh_mode_buttons()
         self._update_mode_controls()
         self.status.configure(text="运行模式：点击控件执行导航" if self.run_mode else "设计模式：可拖动和调整控件")
         self._redraw_canvas()
@@ -1497,12 +1783,15 @@ class UiProductivityApp(tk.Tk):
         for widget in widgets:
             widget_id = str(widget.get("id", ""))
             ids.append(widget_id)
-            self.widget_list.insert("end", f"{widget_id}  [{widget.get('type', '')}]")
+            type_name = WIDGET_TYPE_LABELS.get(str(widget.get("type", "")), str(widget.get("type", "")))
+            language = self.language_var.get() if hasattr(self, "language_var") else "中文"
+            self.widget_list.insert("end", f"{widget_id}  [{localized_text(type_name, language)}]")
         if self.selected_widget in ids:
             index = ids.index(self.selected_widget)
             self.widget_list.selection_set(index)
             self.widget_list.see(index)
             self._update_property_panel(widgets[index])
+        self._refresh_align_targets(spec)
 
     def _update_property_panel(self, widget: dict | None = None) -> None:
         if not hasattr(self, "property_vars"):
@@ -1516,14 +1805,20 @@ class UiProductivityApp(tk.Tk):
     def _fill_property_panel(self, widget: dict | None = None) -> None:
         for key, variable in self.property_vars.items():
             default = 0 if key in {"x", "y", "width", "height"} else ""
-            variable.set("" if widget is None else str(widget.get(key, default)))
+            value = "" if widget is None else str(widget.get(key, default))
+            if key == "type" and widget is not None:
+                type_name = WIDGET_TYPE_LABELS.get(value, value)
+                variable.set(localized_text(type_name, self.language_var.get()))
+            else:
+                variable.set(value)
         style = widget.get("style", {}) if widget else {}
         for key, variable in self.style_vars.items():
             variable.set("" if not widget else str(style.get(key, "")))
         for key, variable in self.slider_vars.items():
             defaults = {"min_value": 0, "max_value": 100, "value": 0}
             variable.set("" if not widget or widget.get("type") != "slider" else str(widget.get(key, defaults[key])))
-        self.image_align_var.set("contain" if not widget or widget.get("type") != "image" else str(widget.get("image_align", "contain")))
+        align = "contain" if not widget or widget.get("type") != "image" else str(widget.get("image_align", "contain"))
+        self.image_align_var.set(self._image_align_label(align))
         events = widget.get("events", {}) if widget else {}
         action = events.get("clicked", {}) if isinstance(events, dict) else {}
         if action.get("action") == "navigate":
@@ -1541,12 +1836,23 @@ class UiProductivityApp(tk.Tk):
                 control.configure(state=("readonly" if enabled and readonly else "normal" if enabled else "disabled"))
             except tk.TclError:
                 pass
+        visibility = {
+            "text": widget_type in {"label", "button"},
+            "asset": widget_type == "image",
+            "component": widget_type == "component",
+            "min_value": widget_type == "slider",
+            "max_value": widget_type == "slider",
+            "value": widget_type == "slider",
+            "indicator_color": widget_type == "slider",
+            "knob_color": widget_type == "slider",
+            "image_align": widget_type == "image",
+            "clicked": widget_type == "button",
+            "target_page": widget_type == "button",
+        }
+        for key, visible in visibility.items():
+            self._set_inspector_row_visible(key, visible)
         for key in ("text", "asset", "component"):
-            set_enabled(self.property_entries[key], bool(widget) and (
-                (key == "text" and widget_type in {"label", "button"}) or
-                (key == "asset" and widget_type == "image") or
-                (key == "component" and widget_type == "component")
-            ))
+            set_enabled(self.property_entries[key], bool(widget) and visibility.get(key, False))
         for key, entry in self.style_entries.items():
             set_enabled(entry, bool(widget) and (key not in {"indicator_color", "knob_color"} or widget_type == "slider"))
         for entry in self.slider_entries.values():
@@ -1554,6 +1860,7 @@ class UiProductivityApp(tk.Tk):
         set_enabled(self.image_align_combo, widget_type == "image", readonly=True)
         set_enabled(self.event_action_combo, widget_type == "button", readonly=True)
         set_enabled(self.event_page_combo, widget_type == "button", readonly=True)
+        self._refresh_color_swatches()
 
     def _widget_list_selected(self, _event: tk.Event) -> None:
         selection = self.widget_list.curselection()
@@ -1671,7 +1978,7 @@ class UiProductivityApp(tk.Tk):
                     else:
                         widget.pop(key, None)
             if widget.get("type") == "image":
-                widget["image_align"] = self.image_align_var.get().strip() or "contain"
+                widget["image_align"] = self._image_align_key(self.image_align_var.get())
             action_name = self.event_action_var.get()
             if action_name not in {"无", "None"}:
                 if not is_project_spec(spec):
@@ -1771,6 +2078,8 @@ class UiProductivityApp(tk.Tk):
         self.canvas.create_line(left - 2, top - 2, left - 2, bottom + 1, fill="#ffffff", width=1, tags=("selection", tag))
         self.canvas.create_rectangle(right - 5, bottom - 5, right + 5, bottom + 5, fill="#d7e7f7", outline="#1f3b5b", width=1, tags=("selection", tag))
         self.canvas.create_line(right - 4, bottom + 4, right + 4, bottom + 4, fill="#7893ad", tags=("selection", tag))
+        caption = f"{int(selected.get('x', 0))},{int(selected.get('y', 0))}  {int(selected.get('width', 0))}×{int(selected.get('height', 0))}"
+        self.canvas.create_text(left, max(oy + 4, top - 8), anchor="sw", text=caption, fill="#ffe08a", font=(self.preview_font_family, 9), tags=("selection", "geometry_readout", tag))
 
     def _redraw_canvas(self, spec: dict | None = None) -> None:
         if not hasattr(self, "canvas") or self._redrawing:
@@ -1783,9 +2092,13 @@ class UiProductivityApp(tk.Tk):
             width, height = float(spec["screen"]["width"]), float(spec["screen"]["height"])
             available_w = max(self.canvas.winfo_width() - 24, 1)
             available_h = max(self.canvas.winfo_height() - 24, 1)
-            scale = min(available_w / width, available_h / height)
+            if self._canvas_scale_mode == "actual":
+                scale = 1.0
+                ox, oy = 12.0, 12.0
+            else:
+                scale = min(available_w / width, available_h / height)
+                ox, oy = (self.canvas.winfo_width() - width * scale) / 2, (self.canvas.winfo_height() - height * scale) / 2
             screen_w, screen_h = width * scale, height * scale
-            ox, oy = (self.canvas.winfo_width() - screen_w) / 2, (self.canvas.winfo_height() - screen_h) / 2
             self._canvas_transform = (scale, ox, oy)
             for job in self._gif_jobs.values():
                 try:
