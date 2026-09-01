@@ -335,7 +335,13 @@ def c_utf8_string(value: str) -> str:
     return '"' + "".join(parts) + '"'
 
 
-def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None) -> tuple[str, str]:
+def _main_style_items(style: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """Return hashable MAIN-part style items used for shared lv_style_t pooling."""
+    keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+    return tuple((key, style[key]) for key in keys if key in style)
+
+
+def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: bool = False) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
     declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
@@ -347,17 +353,28 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
     def color_hex(value: str) -> str:
         return "0x" + value[1:].upper()
 
+    pooled_styles: dict[tuple[tuple[str, Any], ...], str] = {}
+    style_init_lines: list[str] = []
+    for widget in spec["widgets"]:
+        items = _main_style_items(widget.get("style", {}) if isinstance(widget.get("style"), dict) else {})
+        if items and items not in pooled_styles:
+            name = f"ui_style_{len(pooled_styles)}"
+            pooled_styles[items] = name
+            style_init_lines.append(f"    lv_style_init(&{name});")
+            for key, value in items:
+                if key in {"bg_color", "text_color", "border_color"}:
+                    style_init_lines.append(f"    lv_style_set_{key}(&{name}, lv_color_hex({color_hex(value)}));")
+                else:
+                    style_init_lines.append(f"    lv_style_set_{key}(&{name}, {int(value)});")
+
     def style_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
         style = widget.get("style", {})
-        if not style:
+        if not isinstance(style, dict) or not style:
             return []
         result = []
-        for key, api in (("bg_color", "bg_color"), ("text_color", "text_color"), ("border_color", "border_color")):
-            if key in style:
-                result.append(f"    lv_obj_set_style_{api}({widget_id}, lv_color_hex({color_hex(style[key])}), LV_PART_MAIN);")
-        for key, api in (("border_width", "border_width"), ("radius", "radius"), ("opa", "opa"), ("pad_all", "pad_all")):
-            if key in style:
-                result.append(f"    lv_obj_set_style_{api}({widget_id}, {int(style[key])}, LV_PART_MAIN);")
+        items = _main_style_items(style)
+        if items:
+            result.append(f"    lv_obj_add_style({widget_id}, &{pooled_styles[items]}, LV_PART_MAIN);")
         if widget.get("type") == "slider":
             if "indicator_color" in style:
                 result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(style['indicator_color'])}), LV_PART_INDICATOR);")
@@ -412,9 +429,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
             lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
         lines.extend(style_lines(wid, w))
-        lines.append(f'''#ifdef UI_LIVE_PREVIEW
-    ui_live_register("{wid}", {wid});
-#endif''')
+        if live_preview:
+            lines.append(f'    ui_live_register("{wid}", {wid});')
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
@@ -456,27 +472,27 @@ UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if wi
 {lifecycle_declaration}
 '''
     font_include = f'#include "{font_header}"\n' if font_header else ""
-    font_apply = ""
     if font_header:
-        font_apply = '''\nstatic void ui_apply_project_font(lv_obj_t *obj) {
-    if (!obj) return;
-    lv_obj_set_style_text_font(obj, &ui_project_font, LV_PART_MAIN);
-    uint32_t child_count = lv_obj_get_child_count(obj);
-    for (uint32_t index = 0; index < child_count; index++)
-        ui_apply_project_font(lv_obj_get_child(obj, (int32_t)index));
-}
+        generated += "\n    lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);"
+    style_declarations = "\n".join(f"static lv_style_t {name};" for name in pooled_styles.values())
+    style_init = ""
+    if pooled_styles:
+        style_init = f'''
+static uint8_t ui_styles_ready = 0;
+static void ui_init_shared_styles(void) {{
+    if (ui_styles_ready) return;
+{chr(10).join(style_init_lines)}
+    ui_styles_ready = 1;
+}}
 '''
-        generated += "\n    ui_apply_project_font(page);"
+        generated = "    ui_init_shared_styles();\n" + generated
+    live_prototype = "void ui_live_register(const char *id, lv_obj_t *obj);\n" if live_preview else ""
     source = f'''#include "{page}.h"
 {font_include}
 {component_includes}
 {('#include "ui_router.h"' if with_router else '')}
 
-#ifdef UI_LIVE_PREVIEW
-void ui_live_register(const char *id, lv_obj_t *obj);
-#endif
-
-{chr(10).join(image_declarations)}
+{live_prototype}{chr(10).join(image_declarations)}
 
 {chr(10).join(router_callbacks)}
 
@@ -488,7 +504,8 @@ static void {page}_event_cb(lv_event_t *e) {{
 }}
 
 {lifecycle_source}
-{font_apply}
+{style_declarations}
+{style_init}
 
 lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
     lv_obj_t *page = lv_obj_create(parent);
@@ -882,7 +899,7 @@ def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple
     return copied
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
     out.mkdir(parents=True, exist_ok=True)
@@ -894,7 +911,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     for page in project["pages"]:
         page_spec = _project_page_spec(project, page)
         font_header = "../dependencies/fonts/ui_project_font.h" if embed_lvgl_font and project["framework"] == "lvgl" else None
-        header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True, font_header))
+        header, source = (qt_code(page_spec, True) if project["framework"] == "qt" else lvgl_code(page_spec, True, font_header, live_preview))
         for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):
             path = page_dir / f"page_{page['name']}.{suffix}"
             if preserve and path.exists():
@@ -919,12 +936,12 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     return paths + materialize_dependencies(project, out)
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
     if is_project_spec(spec):
-        return generate_project(spec, out, preserve, embed_lvgl_font)
+        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview)
     out.mkdir(parents=True, exist_ok=True)
     font_header = "dependencies/fonts/ui_project_font.h" if embed_lvgl_font and spec["framework"] == "lvgl" else None
-    header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec, font_header=font_header)
+    header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec, font_header=font_header, live_preview=live_preview)
     suffixes = ("h", "cpp") if spec["framework"] == "qt" else ("h", "c")
     paths = []
     for content, suffix in ((header, suffixes[0]), (source, suffixes[1])):

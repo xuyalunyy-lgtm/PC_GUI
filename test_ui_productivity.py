@@ -1,4 +1,5 @@
 import json
+import copy
 import base64
 import subprocess
 import sys
@@ -7,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
-from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, rename_image_asset
-from lvgl_simulator import PORTABLE_TOOLCHAIN, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_text, runtime_profile_at, simulator_memory_budget
+from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, lvgl_structure_key, rename_image_asset
+from lvgl_simulator import PORTABLE_TOOLCHAIN, SimulatorProject, _needs_cmake_configure, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_text, runtime_profile_at, simulator_memory_budget
 
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
@@ -84,7 +85,7 @@ class UiProductivityTests(unittest.TestCase):
             cmake = (project.root / "CMakeLists.txt").read_text(encoding="utf-8")
             self.assertIn("UI_SIMULATOR_DOUBLE_BUFFER_BYTES (64000U)", lv_conf)
             self.assertIn(f"LV_MEM_SIZE ({simulator_memory_budget(100, 80)}U)", lv_conf)
-            self.assertIn("generated/pages/*.c", cmake)
+            self.assertIn("generated/pages", cmake)
             self.assertIn("generated/components", cmake)
             reused, method = download_lvgl9(lvgl_root)
             self.assertEqual(reused, lvgl_root.resolve())
@@ -447,14 +448,13 @@ class UiProductivityTests(unittest.TestCase):
         app = gui.UiProductivityApp()
         try:
             app.withdraw()
+            self.assertEqual(len(app.left_notebook.tabs()), 2)
+            self.assertTrue(app.canvas.winfo_exists())
+            self.assertTrue(app.preview.winfo_exists())
+            app._set_subwindow_mode("code")
+            self.assertEqual(str(app.advanced_tabs.select()), str(app.code_tab))
             app._set_subwindow_mode("canvas")
             self.assertEqual(app._subwindow_mode, "canvas")
-            self.assertEqual(len(app.right_split.panes()), 1)
-            app._set_subwindow_mode("code")
-            self.assertEqual(app._subwindow_mode, "code")
-            self.assertEqual(len(app.right_split.panes()), 1)
-            app._set_subwindow_mode("split")
-            self.assertEqual(len(app.right_split.panes()), 2)
         finally:
             app.destroy()
 
@@ -696,3 +696,82 @@ class UiProductivityTests(unittest.TestCase):
             tuned = source.read_text(encoding="utf-8")
             self.assertIn("first_logic();", tuned)
             self.assertIn("second_logic();", tuned)
+
+    def test_generate_delivery_omits_live_preview_hooks(self):
+        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "Go"}]}
+        with tempfile.TemporaryDirectory() as folder:
+            paths = generate(spec, Path(folder))
+            source = next(path for path in paths if path.suffix == ".c")
+            text = source.read_text(encoding="utf-8")
+            self.assertNotIn("ui_live_register", text)
+
+    def test_hot_fields_do_not_change_structure_key(self):
+        page = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "A", "x": 1, "y": 2, "width": 10, "height": 10, "style": {"bg_color": "#FFFFFF"}}]}
+        moved = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "B", "x": 8, "y": 9, "width": 12, "height": 14, "style": {"bg_color": "#000000"}}]}
+        self.assertEqual(lvgl_structure_key(page), lvgl_structure_key(moved))
+        added = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": page["widgets"] + [{"id": "extra", "type": "label"}]}
+        self.assertNotEqual(lvgl_structure_key(page), lvgl_structure_key(added))
+
+    def test_skip_cmake_configure_when_cache_is_fresh(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build = root / "build"
+            build.mkdir()
+            cmake_lists = root / "CMakeLists.txt"
+            cmake_lists.write_text("project(t)\n", encoding="utf-8")
+            (root / "lv_conf.h").write_text("/* conf */\n", encoding="utf-8")
+            cache = build / "CMakeCache.txt"
+            cache.write_text("cache\n", encoding="utf-8")
+            now = time.time()
+            os.utime(cmake_lists, (now - 20, now - 20))
+            os.utime(root / "lv_conf.h", (now - 20, now - 20))
+            os.utime(cache, (now, now))
+            project = SimulatorProject(root=root, generated_dir=root / "generated", build_dir=build)
+            self.assertFalse(_needs_cmake_configure(project))
+            os.utime(cmake_lists, (now + 5, now + 5))
+            self.assertTrue(_needs_cmake_configure(project))
+
+    def test_invalid_json_keeps_document_spec(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            before = copy.deepcopy(app.read_spec())
+            app.editor.delete("1.0", "end")
+            app.editor.insert("1.0", "{ not json")
+            app._import_json_from_editor()
+            self.assertEqual(app.read_spec()["screen"], before["screen"])
+            self.assertIsNotNone(app._document.json_error)
+        finally:
+            app.destroy()
+
+    def test_canvas_move_does_not_delete_all(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            spec = app.read_spec()
+            widgets = app._active_widgets(spec)
+            widget = widgets[0]
+            app.selected_widget = widget.get("id")
+            app._redraw_canvas(spec)
+            app.update()
+            wiped = []
+            original = app.canvas.delete
+            def spy(*args, **kwargs):
+                wiped.append(args)
+                return original(*args, **kwargs)
+            app.canvas.delete = spy
+            app._drag_state = {
+                "id": widget.get("id"), "mode": "move", "start_x": 10, "start_y": 10,
+                "original": dict(widget), "spec": spec, "live_sync": False, "last_dx": 0.0, "last_dy": 0.0, "history_saved": True,
+            }
+            event = type("Event", (), {"x": 18, "y": 16})()
+            app._canvas_drag(event)
+            self.assertFalse(any(args and args[0] == "all" for args in wiped))
+        finally:
+            app.destroy()

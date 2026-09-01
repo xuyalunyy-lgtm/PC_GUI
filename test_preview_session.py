@@ -7,7 +7,9 @@ from lvgl_simulator import _lv_conf_text, _main_text
 class PreviewSessionTests(unittest.TestCase):
     def test_simulator_protocol_has_ack_and_shared_frame(self):
         source = _main_text({"screen": {"width": 320, "height": 240}})
-        self.assertIn('strcmp(op, "FRAME")', source)
+        self.assertIn('strcmp(op, "TEXT")', source)
+        self.assertIn("ui_live_set_text", source)
+        self.assertIn('strcmp(op, "SLIDER")', source)
         self.assertIn('ui_live_reply(&peer, peer_size, "ACK"', source)
         self.assertIn("CreateFileMappingW", source)
         self.assertIn("lv_snapshot_take(lv_screen_active()", source)

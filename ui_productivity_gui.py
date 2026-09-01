@@ -68,7 +68,7 @@ LANGUAGE_PAIRS = {
     "刷新结果": "Refresh Results", "打开目录": "Open Folder", "刷新导航图": "Refresh Navigation", "刷新资源": "Refresh Resources", "刷新问题": "Refresh Issues",
     "收藏已声明组件": "Save Declared Component", "加入项目": "Add to Project", "页面模板:": "Page Templates:",
     "文件": "File", "项目": "Project", "设计": "Design", "工程": "Project", "交付": "Delivery", "资源": "Resources", "诊断": "Diagnostics",
-    "工作区": "Workspace",
+    "工作区": "Workspace", "高级": "Advanced",
     "标准流程：": "Workflow:", "一键运行": "Build & Run", "仅构建": "Build Only", "停止": "Stop", "更多 ▾": "More ▾",
     "预检": "Preflight", "检查内置环境": "Check Runtime", "修复内置环境": "Repair Runtime", "配置模拟器": "Simulator Settings", "打开工程目录": "Open Project Folder", "查看视觉对比": "View Visual Diff",
     "属性": "Properties", "样式": "Style", "行为": "Behavior", "应用全部属性": "Apply All Properties",
@@ -172,6 +172,49 @@ class PreviewSession:
         if force_tk or self.snapshot is None or self.state not in {"live", "syncing"}:
             return False
         return self.snapshot_key == snapshot_key or self.state == "syncing"
+
+
+LIVE_HOT_FIELDS = {"x", "y", "width", "height", "text", "style", "min_value", "max_value", "value"}
+
+
+@dataclass
+class ProjectDocument:
+    """In-memory LVGL project. JSON text is a view, not the source of truth."""
+
+    spec: dict
+    json_error: str | None = None
+    revision: int = 0
+
+    def replace(self, spec: dict) -> dict:
+        self.spec = spec
+        self.json_error = None
+        self.revision += 1
+        return spec
+
+
+def lvgl_structure_key(page_spec: dict) -> str:
+    """Fingerprint that ignores hot-updated fields (geometry, text, style, slider)."""
+    widgets = []
+    for widget in page_spec.get("widgets", []):
+        widgets.append({key: widget.get(key) for key in widget if key not in LIVE_HOT_FIELDS})
+    relevant = {
+        "page": page_spec.get("page"),
+        "screen": page_spec.get("screen"),
+        "components": page_spec.get("components"),
+        "widgets": widgets,
+    }
+    return hashlib.sha256(json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _empty_project() -> dict:
+    return {
+        "project": "project",
+        "framework": "lvgl",
+        "lvgl_version": "9",
+        "screen": {"width": 320, "height": 240},
+        "initial_page": "main",
+        "pages": [{"name": "main", "widgets": []}],
+    }
 
 
 def localized_text(value: str, language: str) -> str:
@@ -321,6 +364,16 @@ class UiProductivityApp(tk.Tk):
         self._gif_items = {}
         self._gif_jobs = {}
         self._preview_session = PreviewSession()
+        self._document = ProjectDocument(spec=_empty_project())
+        self._json_sync_guard = False
+        self._json_import_job = None
+        self._code_preview_job = None
+        self._diagnostics_job = None
+        self._property_panel_lock = False
+        self._photo_cache = {}
+        self._live_photo = None
+        self._live_photo_key = None
+        self._simulator_structure_key = None
         self._force_tk_preview = False
         self._history = []
         self._redo_history = []
@@ -439,9 +492,25 @@ class UiProductivityApp(tk.Tk):
         ])
 
     def destroy(self) -> None:
-        # Let ttk finish its pending theme notifications before the Tcl
-        # interpreter disappears.  This keeps repeated GUI test sessions from
-        # emitting "application has been destroyed" callbacks on teardown.
+        # Cancel delayed callbacks before draining Tcl events so a pending
+        # preview refresh cannot run against a half-destroyed window.
+        for job_name in ("_preview_job", "_runtime_init_job", "_auto_rebuild_job", "_json_import_job", "_code_preview_job", "_diagnostics_job"):
+            job = getattr(self, job_name, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, job_name, None)
+        try:
+            pending = self.tk.call("after", "info")
+            for ident in pending.split() if isinstance(pending, str) else list(pending):
+                try:
+                    self.after_cancel(ident)
+                except tk.TclError:
+                    pass
+        except tk.TclError:
+            pass
         try:
             self.update_idletasks()
         except tk.TclError:
@@ -449,23 +518,6 @@ class UiProductivityApp(tk.Tk):
         if self._simulator_process and self._simulator_process.poll() is None:
             self._simulator_process.terminate()
         self._close_frame_mapping()
-        if self._preview_job is not None:
-            try:
-                self.after_cancel(self._preview_job)
-            except tk.TclError:
-                pass
-        if self._runtime_init_job is not None:
-            try:
-                self.after_cancel(self._runtime_init_job)
-            except tk.TclError:
-                pass
-            self._runtime_init_job = None
-        if self._auto_rebuild_job is not None:
-            try:
-                self.after_cancel(self._auto_rebuild_job)
-            except tk.TclError:
-                pass
-            self._auto_rebuild_job = None
         for job in self._gif_jobs.values():
             try:
                 self.after_cancel(job)
@@ -547,9 +599,9 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Button(mainbar, text="打开 DSL", command=self.open_spec)).pack(side="left", padx=(0, 6))
         self._add_toolbar_menu(mainbar, "项目", [("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8")))])
         self._add_toolbar_menu(mainbar, "资源", [("添加图片", self.add_image), ("重命名图片", self.rename_image)])
-        self._add_toolbar_menu(mainbar, "交付", [("生成结果", self.show_generation_results), ("生成 Diff", self.preview_generation_diff)])
-        self._register_design(ttk.Button(mainbar, text="校验", command=self.validate)).pack(side="left", padx=(7, 3))
-        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left")
+        self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left", padx=(6, 3))
+        ttk.Button(mainbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(0, 3))
+        ttk.Button(mainbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left")
         settingsbar = ttk.Frame(toolbar, style="Toolbar.TFrame")
         settingsbar.pack(fill="x", pady=(0, 3))
         self.settingsbar = settingsbar
@@ -584,63 +636,59 @@ class UiProductivityApp(tk.Tk):
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         left = ttk.Labelframe(panes, text="工作区", padding=6)
-        right = ttk.Labelframe(panes, text="预览与代码", padding=6)
+        right = ttk.Labelframe(panes, text="屏幕渲染", padding=6)
         self.panes = panes
         self.left_panel = left
         self.right_panel = right
-        panes.add(left, weight=1); panes.add(right, weight=2)
+        panes.add(left, weight=1); panes.add(right, weight=3)
         left_notebook = ttk.Notebook(left)
         left_notebook.pack(fill="both", expand=True)
         self.left_notebook = left_notebook
         design_group = ttk.Frame(left_notebook, padding=3)
-        project_group = ttk.Frame(left_notebook, padding=3)
-        delivery_group = ttk.Frame(left_notebook, padding=3)
-        resource_group = ttk.Frame(left_notebook, padding=3)
-        diagnostics_group = ttk.Frame(left_notebook, padding=3)
+        advanced_group = ttk.Frame(left_notebook, padding=3)
         left_notebook.add(design_group, text="设计")
-        left_notebook.add(project_group, text="工程")
-        left_notebook.add(delivery_group, text="交付")
-        left_notebook.add(resource_group, text="资源")
-        left_notebook.add(diagnostics_group, text="诊断")
+        left_notebook.add(advanced_group, text="高级")
         design_tabs = ttk.Notebook(design_group); design_tabs.pack(fill="both", expand=True)
-        project_tabs = ttk.Notebook(project_group); project_tabs.pack(fill="both", expand=True)
-        delivery_tabs = ttk.Notebook(delivery_group); delivery_tabs.pack(fill="both", expand=True)
-        resource_tabs = ttk.Notebook(resource_group); resource_tabs.pack(fill="both", expand=True)
-        diagnostics_tabs = ttk.Notebook(diagnostics_group); diagnostics_tabs.pack(fill="both", expand=True)
+        advanced_tabs = ttk.Notebook(advanced_group); advanced_tabs.pack(fill="both", expand=True)
         page_tab = ttk.Frame(design_tabs, padding=6)
         widget_tab = ttk.Frame(design_tabs, padding=6)
-        dsl_tab = ttk.Frame(project_tabs, padding=6)
-        navigation_tab = ttk.Frame(project_tabs, padding=6)
-        delivery_tab = ttk.Frame(delivery_tabs, padding=6)
-        simulator_tab = ttk.Frame(delivery_tabs, padding=6)
-        resources_tab = ttk.Frame(resource_tabs, padding=6)
-        components_tab = ttk.Frame(resource_tabs, padding=6)
-        issues_tab = ttk.Frame(diagnostics_tabs, padding=6)
-        help_tab = ttk.Frame(diagnostics_tabs, padding=6)
+        dsl_tab = ttk.Frame(advanced_tabs, padding=6)
+        code_tab = ttk.Frame(advanced_tabs, padding=6)
+        navigation_tab = ttk.Frame(advanced_tabs, padding=6)
+        delivery_tab = ttk.Frame(advanced_tabs, padding=6)
+        simulator_tab = ttk.Frame(advanced_tabs, padding=6)
+        resources_tab = ttk.Frame(advanced_tabs, padding=6)
+        components_tab = ttk.Frame(advanced_tabs, padding=6)
+        issues_tab = ttk.Frame(advanced_tabs, padding=6)
+        help_tab = ttk.Frame(advanced_tabs, padding=6)
         design_tabs.add(page_tab, text="页面")
         design_tabs.add(widget_tab, text="控件")
-        project_tabs.add(dsl_tab, text="DSL JSON")
-        project_tabs.add(navigation_tab, text="导航")
-        delivery_tabs.add(delivery_tab, text="生成结果")
-        delivery_tabs.add(simulator_tab, text="模拟器")
-        resource_tabs.add(resources_tab, text="图片资源")
-        resource_tabs.add(components_tab, text="组件库")
-        diagnostics_tabs.add(issues_tab, text="问题")
-        diagnostics_tabs.add(help_tab, text="提示")
+        advanced_tabs.add(dsl_tab, text="DSL JSON")
+        advanced_tabs.add(code_tab, text="原生代码")
+        advanced_tabs.add(delivery_tab, text="生成结果")
+        advanced_tabs.add(simulator_tab, text="模拟器")
+        advanced_tabs.add(navigation_tab, text="导航")
+        advanced_tabs.add(resources_tab, text="图片资源")
+        advanced_tabs.add(components_tab, text="组件库")
+        advanced_tabs.add(issues_tab, text="问题")
+        advanced_tabs.add(help_tab, text="提示")
         self.dsl_tab = dsl_tab
         self.widget_tab = widget_tab
+        self.code_tab = code_tab
         self.delivery_tab = delivery_tab
         self.simulator_tab = simulator_tab
         self.navigation_tab = navigation_tab
         self.resources_tab = resources_tab
         self.components_tab = components_tab
         self.issues_tab = issues_tab
+        self.advanced_tabs = advanced_tabs
         self._workspace_panels = {
             str(page_tab): (design_group, design_tabs), str(widget_tab): (design_group, design_tabs),
-            str(dsl_tab): (project_group, project_tabs), str(navigation_tab): (project_group, project_tabs),
-            str(delivery_tab): (delivery_group, delivery_tabs), str(simulator_tab): (delivery_group, delivery_tabs),
-            str(resources_tab): (resource_group, resource_tabs), str(components_tab): (resource_group, resource_tabs),
-            str(issues_tab): (diagnostics_group, diagnostics_tabs), str(help_tab): (diagnostics_group, diagnostics_tabs),
+            str(dsl_tab): (advanced_group, advanced_tabs), str(code_tab): (advanced_group, advanced_tabs),
+            str(navigation_tab): (advanced_group, advanced_tabs),
+            str(delivery_tab): (advanced_group, advanced_tabs), str(simulator_tab): (advanced_group, advanced_tabs),
+            str(resources_tab): (advanced_group, advanced_tabs), str(components_tab): (advanced_group, advanced_tabs),
+            str(issues_tab): (advanced_group, advanced_tabs), str(help_tab): (advanced_group, advanced_tabs),
         }
 
         delivery_actions = ttk.Frame(delivery_tab)
@@ -753,6 +801,9 @@ class UiProductivityApp(tk.Tk):
             self.property_entries[key] = entry
             if key in {"id", "type"}:
                 entry.configure(state="readonly")
+            else:
+                entry.bind("<Return>", self._commit_properties)
+                entry.bind("<FocusOut>", self._commit_properties)
         property_frame.columnconfigure(1, weight=1)
         ttk.Label(style_frame, text="主部件样式（LVGL PART_MAIN）", anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.style_vars = {key: tk.StringVar() for key in ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all", "indicator_color", "knob_color")}
@@ -768,6 +819,9 @@ class UiProductivityApp(tk.Tk):
             ))
             entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
             self.style_entries[key] = entry
+            entry.bind("<Return>", self._commit_properties)
+            entry.bind("<FocusOut>", self._commit_properties)
+            entry.bind("<<ComboboxSelected>>", self._commit_properties)
         style_frame.columnconfigure(1, weight=1)
         ttk.Label(style_frame, text="可从下拉选择常用值，也可直接输入；颜色用 #RRGGBB；滑块进度色/旋钮色仅滑块使用", foreground="#65707b", wraplength=420).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.slider_vars = {key: tk.StringVar() for key in ("min_value", "max_value", "value")}
@@ -777,6 +831,8 @@ class UiProductivityApp(tk.Tk):
             entry = self._register_design(ttk.Entry(behavior_frame, textvariable=self.slider_vars[key], width=20))
             entry.grid(row=row, column=1, sticky="ew", padx=(3, 0), pady=1)
             self.slider_entries[key] = entry
+            entry.bind("<Return>", self._commit_properties)
+            entry.bind("<FocusOut>", self._commit_properties)
         self.image_align_var = tk.StringVar(value="contain")
         ttk.Label(behavior_frame, text="image_align", width=12).grid(row=3, column=0, sticky="w")
         self.image_align_combo = self._register_design(ttk.Combobox(behavior_frame, textvariable=self.image_align_var, values=("contain", "stretch", "cover", "center"), state="readonly", width=18))
@@ -797,28 +853,18 @@ class UiProductivityApp(tk.Tk):
             self._register_design(ttk.Button(align_frame, text=label, command=lambda value=command: self.align_widgets(value))).pack(side="left", expand=True, fill="x", padx=1)
         self.editor = tk.Text(dsl_tab, undo=True, wrap="none", font=("Consolas", 10))
         self.editor.pack(fill="both", expand=True)
-        self.editor.bind("<KeyRelease>", self._schedule_auto_preview)
+        self.editor.bind("<KeyRelease>", self._schedule_json_import)
         self.screen_width.bind("<KeyRelease>", self._schedule_auto_preview)
         self.screen_height.bind("<KeyRelease>", self._schedule_auto_preview)
-        self._subwindow_mode = "split"
+        self._subwindow_mode = "canvas"
         subwindow_toolbar = ttk.Frame(right)
         subwindow_toolbar.pack(fill="x", pady=(0, 4))
         self.preview_state_label = ttk.Label(subwindow_toolbar, text="TK 编辑", style="PreviewTk.TLabel")
         self.preview_state_label.pack(side="right")
-        ttk.Label(subwindow_toolbar, text="预览布局:").pack(side="left")
-        ttk.Button(subwindow_toolbar, text="放大预览", command=lambda: self._set_subwindow_mode("canvas")).pack(side="left", padx=(4, 0))
-        ttk.Button(subwindow_toolbar, text="放大代码", command=lambda: self._set_subwindow_mode("code")).pack(side="left", padx=(4, 0))
-        ttk.Button(subwindow_toolbar, text="双窗口", command=lambda: self._set_subwindow_mode("split")).pack(side="left", padx=(4, 0))
-        right_split = ttk.PanedWindow(right, orient="vertical")
-        self.right_split = right_split
-        self.canvas_frame = ttk.Labelframe(right_split, text="屏幕渲染", padding=6)
-        self.code_frame = ttk.Labelframe(right_split, text="原生代码", padding=6)
-        right_split.pack(fill="both", expand=True)
-        # The canvas is the design reference.  Give it priority so common
-        # 320×240 screens are shown at 1:1 whenever the window permits it.
-        # Source remains one click away through the code-maximize control.
-        right_split.add(self.canvas_frame, weight=5)
-        right_split.add(self.code_frame, weight=1)
+        ttk.Button(subwindow_toolbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left")
+        ttk.Button(subwindow_toolbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left", padx=(4, 0))
+        self.canvas_frame = ttk.Labelframe(right, text="屏幕渲染", padding=6)
+        self.canvas_frame.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(self.canvas_frame, background="#20252b", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _event: self._redraw_canvas())
@@ -826,11 +872,15 @@ class UiProductivityApp(tk.Tk):
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
         self.canvas.bind("<Double-1>", self._canvas_double_click)
-        self.preview = tk.Text(self.code_frame, wrap="none", font=("Consolas", 10), state="disabled",
+        self.preview = tk.Text(code_tab, wrap="none", font=("Consolas", 10), state="disabled",
                                background="#111827", foreground="#d7e1f3", insertbackground="#ffffff",
                                selectbackground="#315a9e", relief="flat", padx=8, pady=8)
         self.preview.pack(fill="both", expand=True)
+        self.code_frame = code_tab
+        self.right_split = None
         self.editor.tag_configure("json_selection", background="#ffe8a3", foreground="#20252b")
+        self.advanced_tabs.bind("<<NotebookTabChanged>>", lambda _event: self._advanced_tab_changed())
+        self.left_notebook.bind("<<NotebookTabChanged>>", lambda _event: self._advanced_tab_changed())
         log_frame = ttk.Labelframe(self, text="运行日志", padding=(6, 3))
         log_frame.pack(fill="x", padx=8, pady=(0, 4))
         self.log_view = tk.Text(log_frame, height=5, wrap="none", font=("Consolas", 9), state="disabled",
@@ -840,20 +890,23 @@ class UiProductivityApp(tk.Tk):
         self.status.pack(fill="x")
 
     def _set_subwindow_mode(self, mode: str) -> None:
-        """Show one internal preview pane or restore the split layout."""
-        if mode not in {"canvas", "code", "split"}:
+        """Keep the canvas as the design surface; code lives under Advanced."""
+        if mode == "code":
+            self._select_workspace_panel(self.code_tab)
+            self._refresh_code_preview()
+            self.status.configure(text="已打开原生代码")
             return
-        for pane in (self.canvas_frame, self.code_frame):
-            if str(pane) in self.right_split.panes():
-                self.right_split.forget(pane)
-        if mode in {"canvas", "split"}:
-            self.right_split.add(self.canvas_frame, weight=3 if mode == "split" else 1)
-        if mode in {"code", "split"}:
-            self.right_split.add(self.code_frame, weight=2 if mode == "split" else 1)
-        self._subwindow_mode = mode
-        labels = {"canvas": "已最大化 UI 预览", "code": "已最大化代码预览", "split": "已恢复 UI/代码双窗口"}
-        self.status.configure(text=labels[mode])
-        self.update_idletasks()
+        self._subwindow_mode = "canvas"
+        self.status.configure(text="画布预览")
+
+    def _advanced_tab_changed(self) -> None:
+        try:
+            if str(self.advanced_tabs.select()) == str(self.code_tab):
+                self._refresh_code_preview()
+            elif str(self.advanced_tabs.select()) in {str(self.issues_tab), str(self.navigation_tab), str(self.resources_tab)}:
+                self._refresh_diagnostics()
+        except (tk.TclError, AttributeError):
+            pass
 
     def _set_preview_badge(self, state: str) -> None:
         if not hasattr(self, "preview_state_label"):
@@ -1185,13 +1238,51 @@ class UiProductivityApp(tk.Tk):
                 self.after_cancel(self._preview_job)
             except tk.TclError:
                 pass
-        self._preview_job = self.after(500, self._auto_preview)
+        self._preview_job = self.after(200, self._auto_preview)
+
+    def _schedule_json_import(self, _event: tk.Event | None = None) -> None:
+        if self._json_sync_guard or self._history_suspended:
+            return
+        self._set_dirty(True)
+        if self._json_import_job is not None:
+            try:
+                self.after_cancel(self._json_import_job)
+            except tk.TclError:
+                pass
+        self._json_import_job = self.after(400, self._import_json_from_editor)
+
+    def _import_json_from_editor(self) -> None:
+        self._json_import_job = None
+        try:
+            data = json.loads(self.editor.get("1.0", "end"))
+            data["framework"] = "lvgl"
+            data["lvgl_version"] = "9"
+            data.pop("qt_version", None)
+            try:
+                data["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
+            except ValueError:
+                pass
+            validate_spec(data)
+            self._document.replace(data)
+            if is_project_spec(data):
+                names = [page.get("name") for page in data["pages"]]
+                if self.current_page not in names:
+                    self.current_page = data.get("initial_page")
+            self.render_preview(data)
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._document.json_error = str(exc)
+            self.status.configure(text=f"JSON 未完成，画布保留上一份页面: {exc}")
 
     def _auto_preview(self) -> None:
         self._preview_job = None
         try:
-            self.render_preview()
+            spec = self.read_spec()
+            self._refresh_page_list(spec)
+            self._close_stale_simulator(self._project_page(spec))
+            self._redraw_canvas(spec)
         except tk.TclError:
+            pass
+        except (ValueError, json.JSONDecodeError):
             pass
 
     def log(self, message: str, level: int = logging.INFO) -> None:
@@ -1199,20 +1290,28 @@ class UiProductivityApp(tk.Tk):
         if hasattr(self, "log_view"):
             self.log_view.configure(state="normal")
             self.log_view.insert("end", message + "\n")
+            line_count = int(float(self.log_view.index("end-1c")))
+            if line_count > 2000:
+                self.log_view.delete("1.0", "200.0")
             self.log_view.see("end")
             self.log_view.configure(state="disabled")
 
     def _load_text(self, content: str) -> None:
         self._history.clear()
         self._redo_history.clear()
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", content)
+        self._json_sync_guard = True
+        try:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", content)
+        finally:
+            self._json_sync_guard = False
         try:
             data = json.loads(content)
+            data["framework"] = "lvgl"
+            data["lvgl_version"] = "9"
+            data.pop("qt_version", None)
             project = normalize_project(data)
             self.current_page = project["initial_page"]
-            # The desktop tool is focused on the built-in LVGL 9 simulator.
-            # Older Qt/LVGL 8 DSL remains readable and is migrated on use.
             self.framework_var.set("lvgl")
             self.target_version_var.set("LVGL 9")
             screen = data.get("screen", {"width": 320, "height": 240})
@@ -1220,8 +1319,16 @@ class UiProductivityApp(tk.Tk):
             self.screen_width.insert(0, str(screen.get("width", 320)))
             self.screen_height.delete(0, "end")
             self.screen_height.insert(0, str(screen.get("height", 240)))
-        except (ValueError, json.JSONDecodeError):
-            pass
+            data["screen"] = {"width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
+            try:
+                validate_spec(data)
+            except ValueError:
+                data["framework"] = "lvgl"
+                data["lvgl_version"] = "9"
+                validate_spec(data)
+            self._document.replace(data)
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._document.json_error = str(exc)
         self.log("已加载 DSL 内容")
         self.render_preview()
         self._set_dirty(False)
@@ -1400,6 +1507,13 @@ class UiProductivityApp(tk.Tk):
     def _update_property_panel(self, widget: dict | None = None) -> None:
         if not hasattr(self, "property_vars"):
             return
+        self._property_panel_lock = True
+        try:
+            self._fill_property_panel(widget)
+        finally:
+            self._property_panel_lock = False
+
+    def _fill_property_panel(self, widget: dict | None = None) -> None:
         for key, variable in self.property_vars.items():
             default = 0 if key in {"x", "y", "width", "height"} else ""
             variable.set("" if widget is None else str(widget.get(key, default)))
@@ -1460,22 +1574,20 @@ class UiProductivityApp(tk.Tk):
         except (ValueError, TypeError, json.JSONDecodeError, IndexError):
             pass
 
-    def _snapshot(self) -> tuple[str, str, str, str, str]:
-        return (self.editor.get("1.0", "end"), self.framework_var.get(), self.target_version_var.get(), self.screen_width.get(), self.screen_height.get())
+    def _snapshot(self) -> tuple:
+        return (copy.deepcopy(self._document.spec), self.screen_width.get(), self.screen_height.get(), self.current_page)
 
-    def _restore_snapshot(self, snapshot: tuple[str, str, str, str, str]) -> None:
+    def _restore_snapshot(self, snapshot: tuple) -> None:
         self._history_suspended = True
         try:
-            content, _framework, _version, width, height = snapshot
-            self.editor.delete("1.0", "end")
-            self.editor.insert("1.0", content)
-            self.framework_var.set("lvgl")
-            self.target_version_var.set("LVGL 9")
+            spec, width, height, page = snapshot
+            self.current_page = page
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, width)
             self.screen_height.delete(0, "end")
             self.screen_height.insert(0, height)
-            self.render_preview()
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
         finally:
             self._history_suspended = False
 
@@ -1512,6 +1624,11 @@ class UiProductivityApp(tk.Tk):
         self._restore_snapshot(self._redo_history.pop())
         self.status.configure(text="已重做操作")
         return "break"
+
+    def _commit_properties(self, _event: tk.Event | None = None) -> None:
+        if self._property_panel_lock or self.run_mode or not self.selected_widget:
+            return
+        self._apply_properties()
 
     def _apply_properties(self) -> None:
         if self.run_mode:
@@ -1575,13 +1692,17 @@ class UiProductivityApp(tk.Tk):
             validate_spec(spec)
             self._write_spec_to_editor(spec)
             changed_fields = {key for key in set(previous_widget) | set(widget) if previous_widget.get(key) != widget.get(key)}
-            live_supported = live_base_matches and changed_fields <= {"x", "y", "width", "height", "style"}
+            live_supported = live_base_matches and changed_fields <= LIVE_HOT_FIELDS
             live_updated = False
             if live_supported:
                 if changed_fields & {"x", "y", "width", "height"}:
                     live_updated = self._send_live_geometry_pair(widget) or live_updated
                 if "style" in changed_fields:
                     live_updated = self._send_live_styles(widget, previous_style) or live_updated
+                if "text" in changed_fields:
+                    live_updated = self._send_live_text(widget) or live_updated
+                if changed_fields & {"min_value", "max_value", "value"}:
+                    live_updated = self._send_live_slider(widget) or live_updated
             if live_updated:
                 self._schedule_live_snapshot_refresh(120, "应用控件属性")
             self.render_preview(spec)
@@ -1597,13 +1718,17 @@ class UiProductivityApp(tk.Tk):
             self.log(f"属性应用失败: {exc}", logging.ERROR)
 
     def read_spec(self) -> dict:
-        data = json.loads(self.editor.get("1.0", "end"))
-        data["framework"] = "lvgl"
-        data["lvgl_version"] = "9"
-        data.pop("qt_version", None)
-        data["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
-        validate_spec(data)
-        return data
+        spec = copy.deepcopy(self._document.spec)
+        spec["framework"] = "lvgl"
+        spec["lvgl_version"] = "9"
+        spec.pop("qt_version", None)
+        try:
+            spec["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
+            self._document.spec["screen"] = spec["screen"]
+        except (ValueError, tk.TclError):
+            spec["screen"] = copy.deepcopy(self._document.spec.get("screen", {"width": 320, "height": 240}))
+        validate_spec(spec)
+        return spec
 
     @staticmethod
     def _lvgl_preview_key(page_spec: dict) -> str:
@@ -1612,10 +1737,10 @@ class UiProductivityApp(tk.Tk):
         return hashlib.sha256(json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
     def _live_preview_matches(self, spec: dict) -> bool:
-        """Return whether the running simulator represents this exact DSL page."""
-        if not self._simulator_running() or self._preview_session.state != "live":
+        """Return whether the running simulator can accept hot IPC for this page."""
+        if not self._simulator_running() or self._preview_session.state not in {"live", "syncing"}:
             return False
-        return self._preview_session.snapshot_key == self._lvgl_preview_key(self._project_page(spec))
+        return self._simulator_structure_key == lvgl_structure_key(self._project_page(spec))
 
     def _draw_design_overlay(self, page_spec: dict, ox: float, oy: float, scale: float, show_grid: bool = True) -> None:
         """Draw editor-only grid and selection over a real LVGL frame."""
@@ -1674,11 +1799,22 @@ class UiProductivityApp(tk.Tk):
             self.canvas.create_rectangle(ox, oy, ox + screen_w, oy + screen_h, fill="#f3f5f7", outline="#8b96a3", width=2)
             snapshot_key = self._lvgl_preview_key(spec)
             preview_session = self._preview_session
+            structure_live = (
+                not self._force_tk_preview
+                and preview_session.snapshot is not None
+                and ImageTk is not None
+                and preview_session.state in {"live", "syncing"}
+                and self._simulator_structure_key == lvgl_structure_key(spec)
+            )
             snapshot_stale = preview_session.snapshot is not None and preview_session.snapshot_key != snapshot_key
-            if preview_session.use_live_frame(snapshot_key, self._force_tk_preview) and ImageTk is not None:
-                self._set_preview_badge(preview_session.state)
-                image = preview_session.snapshot.resize((max(1, int(round(screen_w))), max(1, int(round(screen_h)))), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(image)
+            if (preview_session.use_live_frame(snapshot_key, self._force_tk_preview) or structure_live) and ImageTk is not None:
+                self._set_preview_badge("syncing" if preview_session.state == "syncing" or snapshot_stale else preview_session.state)
+                photo_key = (id(preview_session.snapshot), int(screen_w), int(screen_h))
+                if self._live_photo_key != photo_key or self._live_photo is None:
+                    image = preview_session.snapshot.resize((max(1, int(round(screen_w))), max(1, int(round(screen_h)))), Image.Resampling.LANCZOS)
+                    self._live_photo = ImageTk.PhotoImage(image)
+                    self._live_photo_key = photo_key
+                photo = self._live_photo
                 self._image_refs["lvgl_snapshot"] = photo
                 self.canvas.create_image(ox, oy, anchor="nw", image=photo, tags=("lvgl_snapshot",))
                 self._draw_design_overlay(spec, ox, oy, scale, show_grid=False)
@@ -1760,15 +1896,17 @@ class UiProductivityApp(tk.Tk):
                                 self._gif_items[widget.get("id")] = [item, frames, durations, 0]
                                 self._gif_jobs[widget.get("id")] = self.after(durations[0], lambda wid=widget.get("id"): self._animate_gif(wid))
                             else:
-                                image = image.convert("RGBA")
-                                if image_align == "stretch":
-                                    image = image.resize(target_size, Image.Resampling.LANCZOS)
-                                else:
-                                    image.thumbnail(target_size, Image.Resampling.LANCZOS)
-                                photo = ImageTk.PhotoImage(image)
+                                cache_key = (str(image_path), image_path.stat().st_mtime_ns, target_size, image_align)
+                                photo = self._photo_cache.get(cache_key)
+                                if photo is None:
+                                    image = image.convert("RGBA")
+                                    if image_align == "stretch":
+                                        image = image.resize(target_size, Image.Resampling.LANCZOS)
+                                    else:
+                                        image.thumbnail(target_size, Image.Resampling.LANCZOS)
+                                    photo = ImageTk.PhotoImage(image)
+                                    self._photo_cache[cache_key] = photo
                             source_image.close()
-                            if image is not source_image:
-                                image.close()
                         else:
                             photo = tk.PhotoImage(file=str(image_path))
                         if photo is None:
@@ -1889,7 +2027,7 @@ class UiProductivityApp(tk.Tk):
             self._update_property_panel(widget)
             self._select_workspace_panel(self.widget_tab)
             self._drag_state = {"id": widget_id, "mode": mode, "start_x": event.x, "start_y": event.y, "original": dict(widget), "spec": spec,
-                                "live_sync": self._live_preview_matches(spec)}
+                                "live_sync": self._live_preview_matches(spec), "last_dx": 0.0, "last_dy": 0.0}
             self.status.configure(text=f"已选中 {widget_id}，拖动可移动，右下角可调整尺寸")
             self.log(f"选中控件: {widget_id} ({mode})")
             self._redraw_canvas(spec)
@@ -1930,6 +2068,20 @@ class UiProductivityApp(tk.Tk):
         except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
             self.log(f"运行事件无效: {widget_id}", logging.WARNING)
 
+    def _nudge_widget_on_canvas(self, state: dict, widget: dict) -> None:
+        """Move existing canvas items instead of wiping the design surface."""
+        scale, ox, oy = self._canvas_transform
+        original = state["original"]
+        dx = (float(widget.get("x", 0)) - float(original.get("x", 0))) * scale
+        dy = (float(widget.get("y", 0)) - float(original.get("y", 0))) * scale
+        tag = f"widget:{state['id']}"
+        self.canvas.move(tag, dx - state.get("last_dx", 0.0), dy - state.get("last_dy", 0.0))
+        state["last_dx"] = dx
+        state["last_dy"] = dy
+        self.canvas.delete("selection")
+        page_spec = self._project_page(state["spec"])
+        self._draw_design_overlay(page_spec, ox, oy, scale, show_grid=False)
+
     def _canvas_drag(self, event: tk.Event) -> None:
         if not self._drag_state:
             return
@@ -1953,17 +2105,18 @@ class UiProductivityApp(tk.Tk):
                 widget["y"] = max(0, min(int(screen["height"] - widget.get("height", 0)), self._snap(int(round(float(original.get("y", 0)) + dy)))))
             if state.get("live_sync"):
                 self._send_live_geometry(widget)
-            # Rendering code, diagnostics, resources and JSON are expensive on
-            # a high-frequency pointer event.  Keep the draft in memory and
-            # redraw only the canvas until the user releases the mouse.
             state["spec"] = spec
-            self._redraw_canvas(spec)
+            if state["mode"] == "move":
+                self._nudge_widget_on_canvas(state, widget)
+            else:
+                self._redraw_canvas(spec)
         except (ValueError, TypeError, json.JSONDecodeError):
             pass
 
     def _canvas_release(self, _event: tk.Event) -> None:
         if self._drag_state:
             state = self._drag_state
+            widget = None
             try:
                 widget = next(item for item in self._active_widgets(state["spec"]) if item.get("id") == state["id"])
                 if state.get("live_sync"):
@@ -1975,7 +2128,10 @@ class UiProductivityApp(tk.Tk):
             self.log(f"完成布局调整: {state['id']} ({state['mode']})")
             if state.get("live_sync") and self._simulator_running():
                 self._schedule_live_snapshot_refresh(180, "调整控件布局")
-            self.render_preview(state["spec"])
+            self._refresh_page_list(state["spec"])
+            self._redraw_canvas(state["spec"])
+            if widget is not None:
+                self._update_property_panel(widget)
         self._drag_state = None
 
     def _canvas_double_click(self, event: tk.Event) -> str:
@@ -2065,9 +2221,7 @@ class UiProductivityApp(tk.Tk):
             return None
 
     def _select_widget_in_editor(self, widget_id: str) -> None:
-        """Select the complete JSON object containing the widget id."""
-        if hasattr(self, "left_notebook"):
-            self._select_workspace_panel(self.dsl_tab)
+        """Highlight the widget object in the JSON view without leaving design."""
         self.editor.tag_remove("json_selection", "1.0", "end")
         needle = f'"id": "{widget_id}"'
         match = self.editor.search(needle, "1.0", "end")
@@ -2087,8 +2241,17 @@ class UiProductivityApp(tk.Tk):
         self.editor.focus_set()
 
     def _write_spec_to_editor(self, spec: dict) -> None:
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
+        spec = copy.deepcopy(spec)
+        spec["framework"] = "lvgl"
+        spec["lvgl_version"] = "9"
+        spec.pop("qt_version", None)
+        self._document.replace(spec)
+        self._json_sync_guard = True
+        try:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
+        finally:
+            self._json_sync_guard = False
         self._set_dirty(True)
 
     def validate(self) -> None:
@@ -2105,22 +2268,59 @@ class UiProductivityApp(tk.Tk):
             spec = spec or self.read_spec()
             self._refresh_page_list(spec)
             page_spec = self._project_page(spec)
-            header, source = lvgl_code(page_spec)
-            content = header + "\n" + source
             self._close_stale_simulator(page_spec)
             self._redraw_canvas(spec)
+            self._schedule_code_preview()
+            self._schedule_diagnostics()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.log(f"预览失败: {exc}", logging.ERROR)
+            self.status.configure(text=f"预览失败: {exc}")
+
+    def _schedule_code_preview(self) -> None:
+        if self._code_preview_job is not None:
+            try:
+                self.after_cancel(self._code_preview_job)
+            except tk.TclError:
+                pass
+        delay = 0 if self._code_tab_visible() else 1000
+        self._code_preview_job = self.after(delay, self._refresh_code_preview)
+
+    def _code_tab_visible(self) -> bool:
+        try:
+            return str(self.left_notebook.select()) == str(self.left_notebook.nametowidget(self.left_notebook.tabs()[1])) and str(self.advanced_tabs.select()) == str(self.code_tab)
+        except (tk.TclError, IndexError, AttributeError):
+            return False
+
+    def _refresh_code_preview(self) -> None:
+        self._code_preview_job = None
+        if not self.winfo_exists() or not hasattr(self, "preview"):
+            return
+        try:
+            spec = self.read_spec()
+            header, source = lvgl_code(self._project_page(spec))
+            content = header + "\n" + source
+        except (ValueError, json.JSONDecodeError, tk.TclError) as exc:
+            content = f"无法预览：{exc}"
+        if hasattr(self, "preview"):
+            self._set_readonly_text(self.preview, content)
+
+    def _schedule_diagnostics(self) -> None:
+        if self._diagnostics_job is not None:
+            try:
+                self.after_cancel(self._diagnostics_job)
+            except tk.TclError:
+                pass
+        self._diagnostics_job = self.after(800, self._refresh_diagnostics)
+
+    def _refresh_diagnostics(self) -> None:
+        self._diagnostics_job = None
+        try:
             self.refresh_navigation_graph()
             self.refresh_resources()
             self.refresh_issues()
             self._refresh_component_library()
-            self.log("代码与屏幕预览已刷新")
-        except (ValueError, json.JSONDecodeError) as exc:
-            content = f"无法预览：{exc}"
-            self.log(f"预览失败: {exc}", logging.ERROR)
-        self.preview.configure(state="normal")
-        self.preview.delete("1.0", "end")
-        self.preview.insert("1.0", content)
-        self.preview.configure(state="disabled")
+        except (tk.TclError, ValueError, TypeError, json.JSONDecodeError):
+            pass
 
     def _close_stale_simulator(self, page_spec: dict) -> bool:
         """Stop a simulator that can no longer represent the current DSL.
@@ -2131,10 +2331,9 @@ class UiProductivityApp(tk.Tk):
         behind a Tk fallback preview.
         """
         session = self._preview_session
-        if not self._simulator_running() or session.state != "live" or session.snapshot is None:
+        if not self._simulator_running() or session.state not in {"live", "syncing"}:
             return False
-        current_key = self._lvgl_preview_key(page_spec)
-        if session.snapshot_key == current_key:
+        if self._simulator_structure_key == lvgl_structure_key(page_spec):
             return False
         rebuild_output = self._simulator_project.root.parent if self._simulator_project else None
         process = self._simulator_process
@@ -2145,6 +2344,8 @@ class UiProductivityApp(tk.Tk):
         self._simulator_ipc_port = None
         self._close_frame_mapping()
         session.reset("DSL 已改变，需要重新构建模拟器")
+        self._simulator_structure_key = None
+        self._live_photo = None
         if self.auto_rebuild_var.get() and rebuild_output is not None:
             self._auto_rebuild_output_dir = rebuild_output
             if self._auto_rebuild_job is not None:
@@ -2721,7 +2922,7 @@ class UiProductivityApp(tk.Tk):
         self._ipc_sequence += 1
         sequence = self._ipc_sequence
         operation, separator, arguments = command.partition(" ")
-        wire = f"{operation} {sequence}{separator}{arguments}".encode("ascii")
+        wire = f"{operation} {sequence}{separator}{arguments}".encode("utf-8")
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
                 if wait_ack:
@@ -2801,6 +3002,16 @@ class UiProductivityApp(tk.Tk):
             commands.append(f"STYLE {widget.get('id')} {key} {value}")
         return bool(commands) and all(self._send_live_command(command, wait_ack=True) for command in commands)
 
+    def _send_live_text(self, widget: dict) -> bool:
+        text = str(widget.get("text", "")).replace("\n", " ")
+        return self._send_live_command(f"TEXT {widget.get('id')} {text}", wait_ack=True)
+
+    def _send_live_slider(self, widget: dict) -> bool:
+        minimum = int(widget.get("min_value", 0))
+        maximum = int(widget.get("max_value", 100))
+        value = int(widget.get("value", minimum))
+        return self._send_live_command(f"SLIDER {widget.get('id')} {minimum} {maximum} {value}", wait_ack=True)
+
     def _schedule_live_snapshot_refresh(self, delay_ms: int, reason: str) -> None:
         """Coalesce edits into a revisioned LVGL screenshot refresh."""
         if not self._simulator_running():
@@ -2837,6 +3048,9 @@ class UiProductivityApp(tk.Tk):
         """Discard the captured simulator frame and return to the Tk design preview."""
         changed = self._preview_session.state != "tk" or self._preview_session.snapshot is not None
         self._preview_session.reset("模拟器未运行")
+        self._simulator_structure_key = None
+        self._live_photo = None
+        self._live_photo_key = None
         if redraw and changed:
             try:
                 self._redraw_canvas()
@@ -2869,6 +3083,7 @@ class UiProductivityApp(tk.Tk):
         try:
             reference = self._capture_canvas_preview()
             spec = self.read_spec()
+            self._simulator_structure_key = lvgl_structure_key(self._project_page(spec))
             self._simulator_ipc_port = self._open_live_preview_port()
             frame_map_name = self._open_frame_mapping(int(spec["screen"]["width"]), int(spec["screen"]["height"]))
             log_path = self._simulator_project.root / "runtime.log"

@@ -20,7 +20,30 @@ class LvglStyleTests(unittest.TestCase):
         _, source = lvgl_code(spec)
         self.assertIn("lv_slider_set_range(volume, 0, 10);", source)
         self.assertIn("lv_obj_set_style_bg_color(volume, lv_color_hex(0x3478C9), LV_PART_INDICATOR);", source)
-        self.assertIn("lv_image_set_inner_align(picture, LV_IMAGE_ALIGN_CONTAIN);", source)
+        self.assertIn("lv_obj_add_style(volume, &ui_style_0, LV_PART_MAIN);", source)
+        self.assertIn("static lv_style_t ui_style_0;", source)
+        self.assertNotIn("ui_live_register", source)
+        self.assertNotIn("ui_apply_project_font", source)
+
+    def test_shared_styles_are_pooled_and_live_preview_is_opt_in(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 160, "height": 80},
+            "widgets": [
+                {"id": "one", "type": "button", "x": 0, "y": 0, "width": 40, "height": 20, "style": {"bg_color": "#3478C9", "radius": 8}},
+                {"id": "two", "type": "button", "x": 50, "y": 0, "width": 40, "height": 20, "style": {"bg_color": "#3478C9", "radius": 8}},
+            ],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertEqual(source.count("static lv_style_t ui_style_0;"), 1)
+        self.assertNotIn("ui_style_1", source)
+        self.assertNotIn("ui_live_register", source)
+        _, live = lvgl_code(spec, live_preview=True)
+        self.assertIn('ui_live_register("one", one);', live)
+        _, with_font = lvgl_code(spec, font_header="ui_project_font.h")
+        self.assertIn("lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);", with_font)
+        self.assertNotIn("ui_apply_project_font", with_font)
 
     def test_rejects_invalid_style_color(self):
         with self.assertRaisesRegex(ValueError, "#RRGGBB"):

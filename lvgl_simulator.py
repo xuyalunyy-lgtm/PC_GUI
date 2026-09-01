@@ -351,12 +351,16 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
     header = generated_dir / "dependencies" / "fonts" / "ui_project_font.h"
     header.parent.mkdir(parents=True, exist_ok=True)
-    _write_text_if_changed(header.with_suffix(".chars.txt"), project_font_manifest(spec))
+    destination = generated_dir / "dependencies" / "fonts" / "ui_project_font.c"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    manifest = project_font_manifest(spec)
+    chars_path = header.with_suffix(".chars.txt")
+    if destination.is_file() and header.is_file() and chars_path.is_file() and chars_path.read_text(encoding="utf-8") == manifest:
+        return destination
+    _write_text_if_changed(chars_path, manifest)
     if not (node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file()):
         _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\n#define ui_project_font lv_font_source_han_sans_sc_14_cjk\n")
         return None
-    destination = generated_dir / "dependencies" / "fonts" / "ui_project_font.c"
-    destination.parent.mkdir(parents=True, exist_ok=True)
     # LVGL's Windows simulator keeps compressed-font support off by default.
     # Emit plain bitmaps so the generated subset works in both the simulator
     # and ordinary LVGL 9 projects without an extra lv_conf requirement.
@@ -436,28 +440,39 @@ def preflight(spec: dict[str, Any], profile: dict[str, Any]) -> list[PreflightFi
 
 def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
     lvgl_root = Path(str(profile["lvgl_root"])).as_posix()
-    assets_dir = Path(str(profile.get("assets_dir", ""))).as_posix()
+    assets_dir = Path(str(profile.get("assets_dir", "")))
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
-    assets_glob = f'file(GLOB UI_ASSET_SOURCES "{assets_dir}/*.c")' if assets_dir else "set(UI_ASSET_SOURCES)"
+    generated_sources = []
+    for folder in ("pages", "components", "router"):
+        root = project.generated_dir / folder
+        if root.is_dir():
+            generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in root.glob("*.c")))
+    font_dir = project.generated_dir / "dependencies" / "fonts"
+    if font_dir.is_dir():
+        generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in font_dir.glob("*.c")))
+    source_lines = "\n    ".join(f'"{item}"' for item in generated_sources) or ""
+    asset_sources = []
+    if assets_dir.is_dir():
+        asset_sources = sorted(path.as_posix() for path in assets_dir.glob("*.c"))
+    asset_lines = "\n    ".join(f'"{item}"' for item in asset_sources)
+    assets_set = f"set(UI_ASSET_SOURCES\n    {asset_lines}\n)" if asset_lines else "set(UI_ASSET_SOURCES)"
     return f'''cmake_minimum_required(VERSION 3.20)
 {compiler_line}project(ui_lvgl_simulator C)
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Simulator does not build LVGL examples" FORCE)
 add_subdirectory("{lvgl_root}" lvgl_build)
-file(GLOB UI_GENERATED_SOURCES
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages/*.c"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components/*.c"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router/*.c"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts/*.c")
-{assets_glob}
+set(UI_GENERATED_SOURCES
+    {source_lines}
+)
+{assets_set}
 add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
-    "{assets_dir}")
+    "{assets_dir.as_posix() if assets_dir.as_posix() != "." else ""}")
 target_compile_definitions({project.executable_name[:-4]} PRIVATE UI_LIVE_PREVIEW=1)
 target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl ws2_32)
 '''
@@ -560,6 +575,23 @@ static lv_obj_t *ui_live_find(const char *id) {{
     return NULL;
 }}
 
+static void ui_live_set_text(lv_obj_t *obj, const char *text) {{
+    if (!obj) return;
+    text = text ? text : "";
+    if (lv_obj_check_type(obj, &lv_label_class)) {{
+        lv_label_set_text(obj, text);
+        return;
+    }}
+    uint32_t count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < count; index++) {{
+        lv_obj_t *child = lv_obj_get_child(obj, (int32_t)index);
+        if (lv_obj_check_type(child, &lv_label_class)) {{
+            lv_label_set_text(child, text);
+            return;
+        }}
+    }}
+}}
+
 static uint32_t ui_live_color(const char *value) {{
     if (!value) return 0;
     return (uint32_t)strtoul(value[0] == '#' ? value + 1 : value, NULL, 16);
@@ -649,7 +681,7 @@ static void ui_live_reply(const struct sockaddr_in *peer, int peer_size, const c
 
 static void ui_live_poll(void) {{
     if (ui_live_socket == INVALID_SOCKET) return;
-    char buffer[192];
+    char buffer[1024];
     while (1) {{
         struct sockaddr_in peer = {{0}};
         int peer_size = sizeof(peer);
@@ -665,14 +697,29 @@ static void ui_live_poll(void) {{
             continue;
         }}
         char *id = strtok_s(NULL, " \\t\\r\\n", &context);
-        char *first = strtok_s(NULL, " \\t\\r\\n", &context);
-        char *second = strtok_s(NULL, " \\t\\r\\n", &context);
         lv_obj_t *obj = id ? ui_live_find(id) : NULL;
         bool handled = false;
-        if (obj && first && strcmp(op, "MOVE") == 0 && second) {{ lv_obj_set_pos(obj, atoi(first), atoi(second)); handled = true; }}
-        else if (obj && first && strcmp(op, "SIZE") == 0 && second) {{ lv_obj_set_size(obj, atoi(first), atoi(second)); handled = true; }}
-        else if (obj && first && strcmp(op, "STYLE") == 0 && second) {{ ui_live_set_style(obj, first, second); handled = true; }}
-        else if (obj && first && strcmp(op, "STYLE_CLEAR") == 0) {{ ui_live_clear_style(obj, first); handled = true; }}
+        if (obj && strcmp(op, "TEXT") == 0) {{
+            const char *text = context ? context : "";
+            while (*text == ' ' || *text == '\\t') text++;
+            ui_live_set_text(obj, text);
+            handled = true;
+        }} else {{
+            char *first = strtok_s(NULL, " \\t\\r\\n", &context);
+            char *second = strtok_s(NULL, " \\t\\r\\n", &context);
+            if (obj && first && strcmp(op, "MOVE") == 0 && second) {{ lv_obj_set_pos(obj, atoi(first), atoi(second)); handled = true; }}
+            else if (obj && first && strcmp(op, "SIZE") == 0 && second) {{ lv_obj_set_size(obj, atoi(first), atoi(second)); handled = true; }}
+            else if (obj && first && strcmp(op, "STYLE") == 0 && second) {{ ui_live_set_style(obj, first, second); handled = true; }}
+            else if (obj && first && strcmp(op, "STYLE_CLEAR") == 0) {{ ui_live_clear_style(obj, first); handled = true; }}
+            else if (obj && first && second && strcmp(op, "SLIDER") == 0) {{
+                char *third = strtok_s(NULL, " \\t\\r\\n", &context);
+                if (third) {{
+                    lv_slider_set_range(obj, atoi(first), atoi(second));
+                    lv_slider_set_value(obj, atoi(third), LV_ANIM_OFF);
+                    handled = true;
+                }}
+            }}
+        }}
         if (!handled) {{ ui_live_reply(&peer, peer_size, "ERR", sequence); continue; }}
         lv_obj_invalidate(obj);
         ui_live_reply(&peer, peer_size, "ACK", sequence);
@@ -767,7 +814,7 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     generated_dir = root / "generated"
     build_dir = root / "build"
     root.mkdir(parents=True, exist_ok=True)
-    generate(project_spec, generated_dir, embed_lvgl_font=True)
+    generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=True)
     generate_project_font(project_spec, generated_dir, profile)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
@@ -780,19 +827,34 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     return project
 
 
+def _needs_cmake_configure(project: SimulatorProject) -> bool:
+    cache = project.build_dir / "CMakeCache.txt"
+    if not cache.is_file():
+        return True
+    cache_mtime = cache.stat().st_mtime
+    for path in (project.root / "CMakeLists.txt", project.root / "lv_conf.h"):
+        if path.is_file() and path.stat().st_mtime > cache_mtime + 1e-3:
+            return True
+    return False
+
+
 def configure_and_build(project: SimulatorProject, profile: dict[str, Any]) -> tuple[int, str]:
     cmake = str(profile.get("cmake", "cmake"))
-    configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
-    ninja = str(profile.get("ninja", ""))
-    if ninja and _tool_available(ninja):
-        configure_command.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"])
-    compiler = str(profile.get("compiler", ""))
-    if compiler and _tool_available(compiler):
-        configure_command.append(f"-DCMAKE_C_COMPILER={compiler}")
-    configure = subprocess.run(configure_command, capture_output=True, text=True)
-    output = configure.stdout + configure.stderr
-    if configure.returncode:
-        return configure.returncode, output
+    output = ""
+    if _needs_cmake_configure(project):
+        configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
+        ninja = str(profile.get("ninja", ""))
+        if ninja and _tool_available(ninja):
+            configure_command.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"])
+        compiler = str(profile.get("compiler", ""))
+        if compiler and _tool_available(compiler):
+            configure_command.append(f"-DCMAKE_C_COMPILER={compiler}")
+        configure = subprocess.run(configure_command, capture_output=True, text=True)
+        output = configure.stdout + configure.stderr
+        if configure.returncode:
+            return configure.returncode, output
+    else:
+        output = "skip cmake configure: existing build directory\n"
     build = subprocess.run([cmake, "--build", str(project.build_dir), "--config", "Debug"], capture_output=True, text=True)
     return build.returncode, output + build.stdout + build.stderr
 
