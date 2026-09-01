@@ -504,6 +504,12 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines.append(f"    {wid} = {creator}({parent_c});")
         lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
         if w.get("type") in CONTAINER_TYPES:
+            # DSL child positions are relative to the container's outer
+            # origin.  LVGL containers otherwise contribute theme padding to
+            # their content origin, producing a mismatch with the Tk canvas.
+            # An explicit DSL pad_all remains authoritative.
+            if "pad_all" not in (w.get("style", {}) if isinstance(w.get("style"), dict) else {}):
+                lines.append(f"    lv_obj_set_style_pad_all({wid}, 0, LV_PART_MAIN);")
             # Default off: layout frames should not show an inner scrollbar.
             if w.get("scrollable"):
                 lines += [

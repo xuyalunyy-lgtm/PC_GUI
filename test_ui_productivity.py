@@ -377,6 +377,32 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_gui_group_ungroup_and_clipboard_preserve_absolute_layout(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._load_text(json.dumps({
+                "page": "main", "framework": "lvgl", "screen": {"width": 200, "height": 120},
+                "widgets": [
+                    {"id": "one", "type": "label", "text": "1", "x": 12, "y": 18, "width": 30, "height": 20},
+                    {"id": "two", "type": "button", "text": "2", "x": 60, "y": 34, "width": 50, "height": 24},
+                ],
+            }))
+            app.selected_ids, app.selected_widget = ["one", "two"], "two"
+            app._group_selected()
+            spec = app.read_spec(); group = next(item for item in spec["widgets"] if item["type"] == "container")
+            self.assertEqual((group["x"], group["y"], group["width"], group["height"]), (12, 18, 98, 40))
+            app._ungroup_selected()
+            spec = app.read_spec(); positions = {item["id"]: (item["x"], item["y"]) for item in spec["widgets"]}
+            self.assertEqual(positions, {"one": (12, 18), "two": (60, 34)})
+            app.selected_ids, app.selected_widget = ["one", "two"], "two"
+            app._copy_selected(); app._paste_selected()
+            self.assertEqual(len(app.read_spec()["widgets"]), 4)
+            validate_spec(app.read_spec())
+        finally:
+            app.destroy()
+
     def test_canvas_click_with_image_returns_promptly(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()
@@ -562,6 +588,26 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_gui_align_keeps_precise_child_center_when_grid_is_enabled(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.grid_enabled.set(True)
+            app.grid_size_var.set("8")
+            app._load_text(json.dumps({"page": "main", "framework": "lvgl", "screen": {"width": 320, "height": 240}, "widgets": [
+                {"id": "container", "type": "container", "x": 40, "y": 20, "width": 160, "height": 80},
+                {"id": "child", "type": "button", "parent": "container", "x": 0, "y": 8, "width": 120, "height": 36},
+            ]}))
+            app.selected_widget, app.selected_ids = "child", ["child"]
+            app.align_target_var.set("container")
+            app.align_widgets("hcenter")
+            child = next(item for item in app.read_spec()["widgets"] if item["id"] == "child")
+            self.assertEqual(child["x"], 20)
+            self.assertEqual(child["y"], 8)
+        finally:
+            app.destroy()
+
     def test_lvgl_containers_disable_scroll_by_default(self):
         from ui_productivity import lvgl_code
         _, source = lvgl_code({
@@ -572,6 +618,7 @@ class UiProductivityTests(unittest.TestCase):
             ],
         })
         self.assertIn("lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);", source)
+        self.assertIn("lv_obj_set_style_pad_all(panel, 0, LV_PART_MAIN);", source)
         self.assertIn("lv_obj_set_scrollbar_mode(panel, LV_SCROLLBAR_MODE_OFF);", source)
         _, scrollable = lvgl_code({
             "page": "main", "framework": "lvgl", "lvgl_version": "9",

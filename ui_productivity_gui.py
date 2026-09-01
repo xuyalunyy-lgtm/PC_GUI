@@ -594,6 +594,9 @@ class UiProductivityApp(tk.Tk):
         self._configure_visual_style()
         self.selected_widget = None
         self.selected_ids: list[str] = []
+        self._clipboard_widgets: list[dict] = []
+        # Kept outside the DSL deliberately: these flags only affect editing.
+        self._editor_state: dict[str, dict[str, bool]] = {}
         self.selected_image_widget = None
         self._place_tool = None
         self._place_hover = None
@@ -635,6 +638,7 @@ class UiProductivityApp(tk.Tk):
         self.last_generated_paths: list[Path] = []
         self.last_generated_dir: Path | None = None
         self._settings = self._load_settings()
+        self._editor_state = self._settings.get("editor_state", {}) if isinstance(self._settings.get("editor_state", {}), dict) else {}
         self.grid_enabled = tk.BooleanVar(value=bool(self._settings.get("grid_enabled", True)))
         self.grid_size_var = tk.StringVar(value=str(self._settings.get("grid_size", 8)))
         self.auto_rebuild_var = tk.BooleanVar(value=bool(self._settings.get("auto_rebuild_simulator", True)))
@@ -938,6 +942,10 @@ class UiProductivityApp(tk.Tk):
         self.bind_all("<Control-z>", self._undo_edit)
         self.bind_all("<Control-y>", self._redo_edit)
         self.bind_all("<Control-d>", self._duplicate_selected)
+        self.bind_all("<Control-c>", self._copy_selected)
+        self.bind_all("<Control-v>", self._paste_selected)
+        self.bind_all("<Control-g>", self._group_selected)
+        self.bind_all("<Control-Shift-G>", self._ungroup_selected)
         self.bind_all("<Delete>", self._delete_selected)
         self.bind_all("<Escape>", self._escape_pressed)
         for key in ("Left", "Right", "Up", "Down"):
@@ -959,6 +967,11 @@ class UiProductivityApp(tk.Tk):
         image_button = self._register_design(ttk.Button(palette, text="图片", command=self.add_image))
         image_button.pack(side="left")
         self._palette_buttons["image"] = image_button
+        edit_menu = self._add_toolbar_menu(mainbar, "编辑 ▾", [
+            ("组合为容器 (Ctrl+G)", self._group_selected), ("解除组合 (Ctrl+Shift+G)", self._ungroup_selected),
+            ("复制 (Ctrl+C)", self._copy_selected), ("粘贴 (Ctrl+V)", self._paste_selected),
+            ("锁定/解锁", self._toggle_selected_state), ("显示/隐藏", lambda: self._toggle_selected_state("hidden")),
+        ])
         self._register_design(ttk.Button(mainbar, text="生成文件", command=self.generate_files, style="Accent.TButton")).pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="一键运行", command=self.build_and_run_simulator, style="Run.TButton").pack(side="left", padx=(0, 3))
         ttk.Button(mainbar, text="停止", command=self.stop_simulator, style="Danger.TButton").pack(side="left")
@@ -1078,7 +1091,12 @@ class UiProductivityApp(tk.Tk):
         self._register_design(ttk.Button(component_actions, text="收藏已声明组件", command=self.save_declared_component)).pack(side="left")
         self._register_design(ttk.Button(component_actions, text="加入项目", command=self.add_favorite_component)).pack(side="left", padx=4)
         self.component_list = tk.Listbox(components_tab, height=8, exportselection=False)
+        self.component_filter_var = tk.StringVar()
+        self.component_filter_var.trace_add("write", lambda *_: self._refresh_component_library())
+        ttk.Entry(components_tab, textvariable=self.component_filter_var).pack(fill="x", pady=(6, 0))
+        ttk.Label(components_tab, text="搜索组件；双击或“加入项目”后可在画布中选择组件放置", style="Card.TLabel", wraplength=220).pack(fill="x", pady=(4, 0))
         self.component_list.pack(fill="both", expand=True, pady=(6, 0))
+        self.component_list.bind("<Double-1>", lambda _event: self.add_favorite_component(place=True))
 
         issue_actions = ttk.Frame(issues_tab, style="Left.TFrame")
         issue_actions.pack(fill="x")
@@ -1270,6 +1288,9 @@ class UiProductivityApp(tk.Tk):
         self.design_mode_btn.pack(side="left")
         self.run_mode_btn = ttk.Button(canvas_chrome, text="运行", command=lambda: self._set_run_mode(True), style="Segment.TButton")
         self.run_mode_btn.pack(side="left", padx=(2, 10))
+        self._register_design(ttk.Button(canvas_chrome, text="组合", command=self._group_selected, style="Quiet.TButton")).pack(side="left")
+        self._register_design(ttk.Button(canvas_chrome, text="解除", command=self._ungroup_selected, style="Quiet.TButton")).pack(side="left", padx=(2, 8))
+        self._register_design(ttk.Button(canvas_chrome, text="同尺寸", command=self._match_selected_size, style="Quiet.TButton")).pack(side="left", padx=(0, 8))
         ttk.Label(canvas_chrome, text="屏幕", style="Chrome.TLabel").pack(side="left")
         self.screen_width = self._register_design(ttk.Entry(canvas_chrome, width=5))
         self.screen_width.pack(side="left", padx=(4, 0))
@@ -1743,9 +1764,9 @@ class UiProductivityApp(tk.Tk):
                     cursor += gap
                     ax, ay = widget_abs_xy(widget, all_widgets)
                     if axis == "x":
-                        self._set_abs_xy(widget, all_widgets, self._snap(int(round(cursor))), ay)
+                        self._set_abs_xy(widget, all_widgets, int(round(cursor)), ay)
                     else:
-                        self._set_abs_xy(widget, all_widgets, ax, self._snap(int(round(cursor))))
+                        self._set_abs_xy(widget, all_widgets, ax, int(round(cursor)))
                     cursor += int(widget.get(size, 0))
             else:
                 movers, reference = self._align_movers_and_reference(spec, widgets)
@@ -1766,12 +1787,17 @@ class UiProductivityApp(tk.Tk):
                     if not (vertical or oy):
                         ny = ay
                     self._set_abs_xy(widget, all_widgets, nx, ny)
-                    if horizontal or ox:
-                        widget["x"] = self._snap(int(widget.get("x", 0)))
-                    if vertical or oy:
-                        widget["y"] = self._snap(int(widget.get("y", 0)))
+            # Alignment mutates geometry just like a drag or property edit.
+            # Keep an already-running LVGL preview in sync instead of leaving
+            # its shared frame at the pre-alignment position.
+            live_updated = False
+            if self._live_preview_matches(spec):
+                for widget in widgets:
+                    live_updated = self._send_live_geometry_pair(widget) or live_updated
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
+            if live_updated:
+                self._schedule_live_snapshot_refresh(120, "应用对齐")
             current = next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
             if current is not None:
                 self._update_property_panel(current)
@@ -1938,8 +1964,16 @@ class UiProductivityApp(tk.Tk):
 
     def _refresh_component_library(self) -> None:
         self.component_list.delete(0, "end")
-        for component in self._load_component_library():
-            self.component_list.insert("end", f"{component.get('name', 'component')}  {component.get('width', 0)}×{component.get('height', 0)}")
+        query = self.component_filter_var.get().strip().lower() if hasattr(self, "component_filter_var") else ""
+        self._visible_library_components = [item for item in self._load_component_library() if not query or query in str(item.get("name", "")).lower()]
+        try:
+            project = self.read_spec()
+            references = [str(w.get("component", "")) for w in self._active_widgets(project) if w.get("type") == "component"]
+        except (ValueError, TypeError, json.JSONDecodeError):
+            references = []
+        for component in self._visible_library_components:
+            name = str(component.get("name", "component"))
+            self.component_list.insert("end", f"{name}  {component.get('width', 0)}×{component.get('height', 0)}  · 已引用 {references.count(name)}")
 
     def save_declared_component(self) -> None:
         try:
@@ -1957,18 +1991,27 @@ class UiProductivityApp(tk.Tk):
         except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"收藏组件失败: {exc}")
 
-    def add_favorite_component(self) -> None:
+    def add_favorite_component(self, place: bool = False) -> None:
         selection = self.component_list.curselection()
         if not selection:
             self.status.configure(text="请先选择收藏组件")
             return
-        library = self._load_component_library()
+        library = getattr(self, "_visible_library_components", self._load_component_library())
         component = copy.deepcopy(library[selection[0]])
         def action(project):
-            if any(item.get("name") == component.get("name") for item in project.get("components", [])):
-                raise ValueError("项目已包含同名组件")
-            project.setdefault("components", []).append(component)
+            if not any(item.get("name") == component.get("name") for item in project.get("components", [])):
+                project.setdefault("components", []).append(component)
         self._page_mutation(action)
+        if place:
+            self._start_component_placement(str(component.get("name", "")))
+
+    def _start_component_placement(self, name: str) -> None:
+        if not name or self.run_mode:
+            return
+        self._place_tool = {"type": "component", "component": name}
+        self.canvas.configure(cursor="crosshair")
+        self._refresh_place_buttons()
+        self.status.configure(text=f"在画布点击放置组件「{name}」")
 
     def _walk_widgets(self, widget):
         yield widget
@@ -2402,9 +2445,15 @@ class UiProductivityApp(tk.Tk):
             self._property_panel_lock = False
 
     def _fill_property_panel(self, widget: dict | None = None) -> None:
+        try:
+            selected = self._selected_widgets(self.read_spec()) if widget is not None else []
+        except (ValueError, TypeError, json.JSONDecodeError):
+            selected = []
+        multi = len(selected) > 1
         for key, variable in self.property_vars.items():
             default = 0 if key in {"x", "y", "width", "height"} else ""
-            value = "" if widget is None else str(widget.get(key, default))
+            values = [item.get(key, default) for item in selected] if multi else []
+            value = "" if widget is None else (str(values[0]) if values and all(item == values[0] for item in values) else "" if values else str(widget.get(key, default)))
             if key == "type" and widget is not None:
                 type_name = WIDGET_TYPE_LABELS.get(value, value)
                 variable.set(localized_text(type_name, self.language_var.get()))
@@ -2413,7 +2462,8 @@ class UiProductivityApp(tk.Tk):
         self._refresh_parent_choices(widget)
         style = widget.get("style", {}) if widget else {}
         for key, variable in self.style_vars.items():
-            variable.set("" if not widget else str(style.get(key, "")))
+            values = [item.get("style", {}).get(key, "") if isinstance(item.get("style", {}), dict) else "" for item in selected] if multi else []
+            variable.set("" if not widget else (str(values[0]) if values and all(item == values[0] for item in values) else "" if values else str(style.get(key, ""))))
         for key, variable in self.slider_vars.items():
             defaults = {"min_value": 0, "max_value": 100, "value": 0}
             variable.set("" if not widget or widget.get("type") != "slider" else str(widget.get(key, defaults[key])))
@@ -2575,6 +2625,27 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             widget = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
+            targets = self._selected_widgets(spec)
+            if len(targets) > 1:
+                self._push_history()
+                for key in ("x", "y", "width", "height"):
+                    value = self.property_vars[key].get().strip()
+                    if value:
+                        for target in targets:
+                            target[key] = int(value)
+                style_values = {key: variable.get().strip() for key, variable in self.style_vars.items()}
+                for target in targets:
+                    style = copy.deepcopy(target.get("style", {})) if isinstance(target.get("style", {}), dict) else {}
+                    for key, value in style_values.items():
+                        if value:
+                            style[key] = int(value) if key in {"border_width", "radius", "opa", "pad_all"} else value
+                    if style:
+                        target["style"] = style
+                validate_spec(spec)
+                self._write_spec_to_editor(spec)
+                self.render_preview(spec)
+                self.status.configure(text=f"已批量应用布局/样式到 {len(targets)} 个控件")
+                return
             previous_widget = copy.deepcopy(widget)
             previous_style = copy.deepcopy(widget.get("style", {})) if isinstance(widget.get("style", {}), dict) else {}
             live_base_matches = self._live_preview_matches(spec)
@@ -2810,6 +2881,8 @@ class UiProductivityApp(tk.Tk):
             self.canvas.create_text(ox + 6, oy - 10, anchor="sw", text=f"{int(width)} × {int(height)} · {mode_text} · {scale_text}", fill="#d9e1e8", font=(self.preview_font_family, max(7, int(round(10 * scale)))))
             colors = {"label": ("", "#20252b"), "button": ("#3478c9", "#ffffff"), "slider": ("#dbe4ed", "#3478c9"), "image": ("#d7dde4", "#303943"), "component": ("#eadcf8", "#5b3b78"), "custom_container": ("#e8e1cf", "#635734"), "container": ("#e4e8ec", "#303943")}
             for widget in ordered_widgets(spec.get("widgets", [])):
+                if self._editor_state.get(str(widget.get("id")), {}).get("hidden"):
+                    continue
                 clip = self._widget_clip_rect(widget, spec.get("widgets", []))
                 if clip is None:
                     continue
@@ -2818,7 +2891,9 @@ class UiProductivityApp(tk.Tk):
                 left, top, right, bottom = ox + x * scale, oy + y * scale, ox + (x + w) * scale, oy + (y + h) * scale
                 clip_left, clip_top, clip_right, clip_bottom = ox + clip[0] * scale, oy + clip[1] * scale, ox + clip[2] * scale, oy + clip[3] * scale
                 left, top, right, bottom = max(left, clip_left), max(top, clip_top), min(right, clip_right), min(bottom, clip_bottom)
-                if right - left < 1 or bottom - top < 1:
+                # A withdrawn Tk window reports a 1px canvas during automated
+                # checks.  Keep image resources alive even at that scale.
+                if (right - left < 1 or bottom - top < 1) and widget.get("type") != "image":
                     continue
                 fill, text_color = colors.get(widget.get("type"), colors["container"])
                 style = widget.get("style", {}) if isinstance(widget.get("style", {}), dict) else {}
@@ -2954,6 +3029,8 @@ class UiProductivityApp(tk.Tk):
             x, y = (pointer_x - ox) / max(scale, 0.001), (pointer_y - oy) / max(scale, 0.001)
             widgets = self._active_widgets(self.read_spec())
             for widget in reversed(ordered_widgets(widgets)):
+                if self._editor_state.get(str(widget.get("id")), {}).get("hidden"):
+                    continue
                 clip = self._widget_clip_rect(widget, widgets)
                 if clip and clip[0] <= x <= clip[2] and clip[1] <= y <= clip[3]:
                     return str(widget.get("id", ""))
@@ -2983,6 +3060,9 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
+            if self._editor_state.get(widget_id, {}).get("locked"):
+                self.status.configure(text=f"控件 {widget_id} 已锁定")
+                return
             scale, ox, oy = self._canvas_transform
             ax, ay = widget_abs_xy(widget, self._active_widgets(spec))
             right = ox + (float(ax) + float(widget.get("width", 0))) * scale
@@ -3345,6 +3425,122 @@ class UiProductivityApp(tk.Tk):
         except (ValueError, TypeError, json.JSONDecodeError, StopIteration):
             return None
 
+    def _copy_selected(self, event: tk.Event | None = None) -> str | None:
+        if event is not None and event.widget.winfo_class() in {"Text", "Entry", "TEntry", "TCombobox"}:
+            return None
+        try:
+            spec = self.read_spec()
+            selected = self._selected_widgets(spec)
+            if not selected:
+                return None
+            widgets = self._active_widgets(spec)
+            roots = [item for item in selected if widget_parent_id(item) not in {str(node.get("id")) for node in selected}]
+            ids: set[str] = set()
+            for root in roots:
+                ids.update(descendant_ids(str(root.get("id")), widgets))
+            self._clipboard_widgets = [copy.deepcopy(item) for item in widgets if str(item.get("id")) in ids]
+            self.status.configure(text=f"已复制 {len(roots)} 个控件")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def _paste_selected(self, event: tk.Event | None = None) -> str | None:
+        if self.run_mode or not self._clipboard_widgets:
+            return None
+        try:
+            spec = self.read_spec(); widgets = self._active_widgets(spec)
+            self._push_history()
+            existing = {str(item.get("id")) for item in widgets}; mapping: dict[str, str] = {}
+            for item in self._clipboard_widgets:
+                old = str(item["id"]); candidate = old + "_copy"; n = 2
+                while candidate in existing or candidate in mapping.values():
+                    candidate = f"{old}_copy_{n}"; n += 1
+                mapping[old] = candidate
+            copies = []
+            for item in self._clipboard_widgets:
+                duplicate = copy.deepcopy(item); old = str(duplicate["id"]); duplicate["id"] = mapping[old]
+                parent = widget_parent_id(duplicate)
+                if parent in mapping: duplicate["parent"] = mapping[parent]
+                elif parent: duplicate.pop("parent", None)
+                if parent not in mapping:
+                    duplicate["x"] = int(duplicate.get("x", 0)) + 8; duplicate["y"] = int(duplicate.get("y", 0)) + 8
+                copies.append(duplicate)
+            widgets.extend(copies); validate_spec(spec)
+            self.selected_ids = [mapping[str(item["id"])] for item in self._clipboard_widgets if widget_parent_id(item) not in mapping]
+            self.selected_widget = self.selected_ids[-1] if self.selected_ids else None
+            self._write_spec_to_editor(spec); self.render_preview(spec)
+            self.status.configure(text=f"已粘贴 {len(self.selected_ids)} 个控件")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+
+    def _group_selected(self, _event: tk.Event | None = None) -> str | None:
+        if self.run_mode:
+            return "break"
+        try:
+            spec = self.read_spec(); widgets = self._selected_widgets(spec)
+            if len(widgets) < 2: raise ValueError("组合至少需要选择两个控件")
+            all_widgets = self._active_widgets(spec)
+            # Do not group both a parent and its descendant: the parent already owns it.
+            roots = [item for item in widgets if not any(str(item.get("id")) in descendant_ids(str(other.get("id")), all_widgets) - {str(other.get("id"))} for other in widgets)]
+            parent_ids = {widget_parent_id(item) for item in roots}
+            if len(parent_ids) != 1: raise ValueError("组合的控件必须位于同一父容器")
+            bounds = [(widget_abs_xy(item, all_widgets), int(item.get("width", 0)), int(item.get("height", 0))) for item in roots]
+            left, top = min(x for (x, _y), _w, _h in bounds), min(y for (_x, y), _w, _h in bounds)
+            right, bottom = max(x + w for (x, _y), w, _h in bounds), max(y + h for (_x, y), _w, h in bounds)
+            existing = {str(item.get("id")) for item in all_widgets}; index = 1; group_id = "group"
+            while group_id in existing: index += 1; group_id = f"group_{index}"
+            self._push_history()
+            group = {"id": group_id, "type": "container", "x": left, "y": top, "width": right-left, "height": bottom-top}
+            parent = parent_ids.pop()
+            if parent: group["parent"] = parent
+            all_widgets.append(group)
+            for item in roots: self._set_parent_keeping_abs(item, all_widgets, group_id)
+            validate_spec(spec); self.selected_widget = group_id; self.selected_ids = [group_id]
+            self._write_spec_to_editor(spec); self.render_preview(spec); self.status.configure(text=f"已组合为容器 {group_id}")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"组合失败: {exc}"); return "break"
+
+    def _match_selected_size(self) -> None:
+        try:
+            spec = self.read_spec(); items = self._selected_widgets(spec)
+            if len(items) < 2: raise ValueError("请至少选择两个控件")
+            reference = next(item for item in items if item.get("id") == self.selected_widget) or items[-1]
+            self._push_history()
+            for item in items:
+                if item is not reference:
+                    item["width"], item["height"] = int(reference.get("width", 0)), int(reference.get("height", 0))
+            validate_spec(spec); self._write_spec_to_editor(spec); self.render_preview(spec)
+            self.status.configure(text="已统一选中控件尺寸")
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"统一尺寸失败: {exc}")
+
+    def _ungroup_selected(self, _event: tk.Event | None = None) -> str | None:
+        try:
+            spec = self.read_spec(); all_widgets = self._active_widgets(spec)
+            group = next(item for item in all_widgets if item.get("id") == self.selected_widget)
+            if group.get("type") != "container": raise ValueError("请选择容器")
+            children = [item for item in all_widgets if widget_parent_id(item) == str(group.get("id"))]
+            if not children: raise ValueError("该容器没有直接子控件")
+            self._push_history(); parent = widget_parent_id(group) or None
+            for child in children: self._set_parent_keeping_abs(child, all_widgets, parent)
+            all_widgets.remove(group); validate_spec(spec)
+            self.selected_ids = [str(item["id"]) for item in children]; self.selected_widget = self.selected_ids[-1]
+            self._write_spec_to_editor(spec); self.render_preview(spec); self.status.configure(text="已解除组合")
+            return "break"
+        except (ValueError, TypeError, json.JSONDecodeError, StopIteration) as exc:
+            self.status.configure(text=f"解除组合失败: {exc}"); return "break"
+
+    def _toggle_selected_state(self, field: str = "locked") -> None:
+        ids = list(self.selected_ids or ([self.selected_widget] if self.selected_widget else []))
+        if not ids: return
+        turn_on = not all(self._editor_state.get(item, {}).get(field, False) for item in ids)
+        for item in ids: self._editor_state.setdefault(item, {})[field] = turn_on
+        self._settings["editor_state"] = self._editor_state; self._save_settings(); self._redraw_canvas()
+        action = ("隐藏" if turn_on else "显示") if field == "hidden" else ("锁定" if turn_on else "解锁")
+        self.status.configure(text=f"已{action} {len(ids)} 个控件")
+
     def _reorder_sibling(self, to_front: bool) -> None:
         if self.run_mode or not self.selected_widget:
             return
@@ -3573,6 +3769,7 @@ class UiProductivityApp(tk.Tk):
             "slider": ("slider", "", 160, 24),
             "container": ("container", "", 160, 60),
             "image": ("image", "", min(100, int(screen["width"])), min(80, int(screen["height"]))),
+            "component": ("component", "", 120, 48),
         }
         if widget_type not in defaults:
             raise ValueError(f"未知控件类型: {widget_type}")
@@ -3589,7 +3786,7 @@ class UiProductivityApp(tk.Tk):
         if self.run_mode:
             self.status.configure(text="运行模式为只读，请切换到设计模式")
             return
-        if widget_type not in {"label", "button", "slider", "container", "image"}:
+        if widget_type not in {"label", "button", "slider", "container", "image", "component"}:
             return
         if self._place_tool and self._place_tool.get("type") == widget_type and self._place_tool.get("asset") == asset:
             self._cancel_widget_placement()
@@ -3725,14 +3922,19 @@ class UiProductivityApp(tk.Tk):
         try:
             spec = self.read_spec()
             _prefix, _text, width, height = self._widget_place_defaults(tool["type"], spec, tool.get("asset"))
+            if tool["type"] == "component":
+                component = next((item for item in spec.get("components", []) if item.get("name") == tool.get("component")), None)
+                if component is None:
+                    raise ValueError("组件不在当前项目中")
+                width, height = int(component.get("width", width)), int(component.get("height", height))
             parent, placed_x, placed_y, _abs_x, _abs_y = self._resolve_place_parent(spec, x, y, width, height)
-            self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=tool.get("asset"), parent=parent)
+            self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=tool.get("asset"), parent=parent, component=tool.get("component"))
             self._cancel_widget_placement(silent=True)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.status.configure(text=f"添加控件失败: {exc}")
             self.log(f"添加控件失败: {exc}", logging.ERROR)
 
-    def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None, parent: str | None = None) -> None:
+    def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None, parent: str | None = None, component: str | None = None) -> None:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         self._push_history()
@@ -3750,6 +3952,8 @@ class UiProductivityApp(tk.Tk):
             widget["text"] = text
         if widget_type == "image":
             widget["asset"] = english_asset_name(asset or "")
+        if widget_type == "component":
+            widget["component"] = component or ""
         widgets.append(widget)
         validate_spec(spec)
         self.selected_widget = widget_id
