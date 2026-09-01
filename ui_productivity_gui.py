@@ -47,6 +47,7 @@ IMAGE_DIR = Path(__file__).parent / "images"
 LVGL_ASSET_DIR = Path(__file__).parent / "lvgl_assets"
 LOG_PATH = Path(__file__).parent / "ui_productivity_gui.log"
 SETTINGS_PATH = Path(__file__).parent / "ui_productivity_settings.json"
+SESSION_PATH = Path(__file__).parent / ".ui_productivity_session.json"
 COMPONENT_LIBRARY_PATH = Path(__file__).parent / "component_library.json"
 EMBEDDED_FONT_PATH = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
 
@@ -662,7 +663,8 @@ class UiProductivityApp(tk.Tk):
         self._runtime_init_job: str | None = None
         self._build()
         self.log(f"应用启动；预览字体: {self.preview_font_family}")
-        self._load_text(EXAMPLE.read_text(encoding="utf-8"))
+        if not self._restore_last_session():
+            self._load_text(EXAMPLE.read_text(encoding="utf-8"))
         self._runtime_init_job = self.after(250, self.initialize_embedded_runtime)
 
     def _configure_visual_style(self) -> None:
@@ -837,6 +839,7 @@ class UiProductivityApp(tk.Tk):
         ])
 
     def destroy(self) -> None:
+        self._persist_last_session()
         # Cancel delayed callbacks before draining Tcl events so a pending
         # preview refresh cannot run against a half-destroyed window.
         for job_name in ("_preview_job", "_runtime_init_job", "_auto_rebuild_job", "_json_import_job", "_code_preview_job", "_diagnostics_job"):
@@ -895,6 +898,59 @@ class UiProductivityApp(tk.Tk):
             SETTINGS_PATH.write_text(json.dumps(self._settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             self.log(f"保存工具设置失败: {exc}", logging.WARNING)
+
+    def _remember_session_enabled(self) -> bool:
+        return bool(self._settings.get("remember_last_project", False))
+
+    def _toggle_remember_session(self) -> None:
+        enabled = not self._remember_session_enabled()
+        self._settings["remember_last_project"] = enabled
+        if not enabled:
+            try:
+                SESSION_PATH.unlink(missing_ok=True)
+            except OSError as exc:
+                self.log(f"删除会话草稿失败: {exc}", logging.WARNING)
+        else:
+            self._persist_last_session()
+        self._save_settings()
+        self.status.configure(text="已开启：退出后恢复上次项目" if enabled else "已关闭：下次启动加载示例项目")
+
+    def _persist_last_session(self) -> None:
+        if not self._remember_session_enabled() or not hasattr(self, "editor"):
+            return
+        try:
+            payload = {
+                "spec": self.read_spec(),
+                "current_page": self.current_page,
+                "preview_display_mode": self._preview_display_mode,
+            }
+            SESSION_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, tk.TclError) as exc:
+            self.log(f"保存会话草稿失败: {exc}", logging.WARNING)
+
+    def _restore_last_session(self) -> bool:
+        if not self._remember_session_enabled():
+            return False
+        try:
+            payload = json.loads(SESSION_PATH.read_text(encoding="utf-8"))
+            spec = payload.get("spec") if isinstance(payload, dict) else None
+            if not isinstance(spec, dict):
+                return False
+            self._load_text(json.dumps(spec, ensure_ascii=False))
+            page = payload.get("current_page")
+            if isinstance(page, str) and any(item.get("name") == page for item in normalize_project(self.read_spec())["pages"]):
+                self.current_page = page
+            mode = payload.get("preview_display_mode")
+            if mode in {"design", "device", "compare"}:
+                self._preview_display_mode = mode
+                self._refresh_preview_mode_buttons()
+            self.render_preview()
+            self.status.configure(text="已恢复上次项目草稿")
+            self.log("已恢复上次项目草稿")
+            return True
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, tk.TclError) as exc:
+            self.log(f"恢复会话草稿失败，已加载示例: {exc}", logging.WARNING)
+            return False
 
     def _update_mode_controls(self) -> None:
         state = "disabled" if self.run_mode else "normal"
@@ -985,6 +1041,7 @@ class UiProductivityApp(tk.Tk):
         self.language_combo.bind("<<ComboboxSelected>>", lambda _event: self._set_language())
         self._add_toolbar_menu(mainbar, "更多 ▾", [
             ("加载示例", lambda: self._load_text(EXAMPLE.read_text(encoding="utf-8"))),
+            ("保留上次项目：" + ("开" if self._remember_session_enabled() else "关"), self._toggle_remember_session),
             ("重命名图片", self.rename_image),
             ("自动重建", self._toggle_auto_rebuild),
             ("中文", lambda: self._choose_language("中文")),

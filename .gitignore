@@ -9,6 +9,7 @@
 /.ui_dependencies/
 /runtime/
 /ui_productivity_settings.json
+/.ui_productivity_session.json
 /09_SourceHanSansSC.zip
 
 # Generated verification/build output; source files remain under the project
