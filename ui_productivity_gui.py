@@ -3738,13 +3738,18 @@ class UiProductivityApp(tk.Tk):
             return
         if wtype == "image" and node.get("asset_url") and Image is not None and ImageTk is not None:
             try:
-                with Image.open(node["asset_url"]) as opened:
-                    if getattr(opened, "is_animated", False):
-                        opened.seek(0)
-                    image = opened.convert("RGBA").resize((max(1, int(width)), max(1, int(height))), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(image, master=self.canvas)
-                self._image_refs[str(node.get("id"))] = photo
-                self.canvas.create_image(left, top, anchor="nw", image=photo, tags=("widget", tag))
+                frames, durations = self._load_preview_image_frames(node["asset_url"], int(width), int(height))
+                if not frames:
+                    raise OSError("empty image")
+                item = self.canvas.create_image(left, top, anchor="nw", image=frames[0], tags=("widget", tag))
+                widget_id = str(node.get("id"))
+                self._image_refs[widget_id] = frames
+                if len(frames) > 1:
+                    self._gif_items[widget_id] = [item, frames, durations, 0]
+                    self._gif_jobs[widget_id] = self.after(
+                        durations[0],
+                        lambda wid=widget_id: self._animate_gif(wid),
+                    )
                 return
             except OSError:
                 pass
@@ -3889,6 +3894,47 @@ class UiProductivityApp(tk.Tk):
             except tk.TclError:
                 pass
             self._redrawing = False
+
+    def _load_preview_image_frames(self, path: str, width: int, height: int) -> tuple[list, list[int]]:
+        """Decode a still image or animated GIF into Tk PhotoImages for the instant canvas."""
+        width = max(1, int(width))
+        height = max(1, int(height))
+        source = Path(path)
+        try:
+            stamp = source.stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        cache_key = (str(source), width, height, stamp)
+        cached = self._gif_cache.get(cache_key)
+        if cached:
+            return cached
+        frames: list = []
+        durations: list[int] = []
+        with Image.open(source) as opened:
+            nframes = int(getattr(opened, "n_frames", 1) or 1)
+            animated = bool(getattr(opened, "is_animated", False)) and nframes > 1 and ImageSequence is not None
+            if not animated:
+                image = opened.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+                frames = [ImageTk.PhotoImage(image, master=self.canvas)]
+                durations = [100]
+            else:
+                canvas = Image.new("RGBA", opened.size)
+                for frame in ImageSequence.Iterator(opened):
+                    duration = max(40, int(frame.info.get("duration") or 100))
+                    current = frame.convert("RGBA")
+                    if current.size != canvas.size:
+                        canvas = current.copy()
+                    else:
+                        canvas.paste(current, (0, 0), current)
+                    resized = canvas.resize((width, height), Image.Resampling.LANCZOS)
+                    frames.append(ImageTk.PhotoImage(resized, master=self.canvas))
+                    durations.append(duration)
+                    if frame.info.get("disposal") == 2:
+                        canvas = Image.new("RGBA", opened.size)
+        if len(self._gif_cache) > 12:
+            self._gif_cache.pop(next(iter(self._gif_cache)))
+        self._gif_cache[cache_key] = (frames, durations)
+        return frames, durations
 
     def _animate_gif(self, widget_id: str) -> None:
         state = self._gif_items.get(widget_id)

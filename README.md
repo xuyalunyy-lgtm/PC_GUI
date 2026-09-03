@@ -28,7 +28,7 @@ python ui_productivity_gui.py
 选中控件后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
 每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](ui_productivity_gui.log)，界面底部也会显示本次运行日志。
 导入时会自动将中文或特殊字符文件名改为 ASCII 安全名（如 `产品展示图.png` → `image_eea54064.png`），扩展名保留，并在状态栏显示原文件名。
-GIF 在即时画布显示首帧；在 LVGL 验证模拟器中由 LVGL 9 `lv_gif` 解码器播放（最大宽度 480 px，超出自动缩放）。模拟器会在构建前把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`。目标工程需启用 `LV_USE_GIF=1`。
+GIF 在即时画布按帧播放；LVGL 验证模拟器由 LVGL 9 `lv_gif` 解码器播放（最大宽度 480 px，超出自动缩放）。模拟器会在构建前把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`。目标工程需启用 `LV_USE_GIF=1`。
 顶部“屏幕”宽高会实时影响主预览与布局比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
 顶部固定显示 `Framework: LVGL` 与 `LVGL 9`，保存、生成和模拟器使用同一目标版本。
 “加载示例”包含全部支持的控件类型，适合在即时画布中观察，并用「验证 LVGL」核对原生效果。

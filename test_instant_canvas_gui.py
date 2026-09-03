@@ -10,7 +10,7 @@ import tkinter as tk
 
 from canvas_bridge import CanvasState
 from run_pipeline import RunStage
-from ui_productivity_gui import UiProductivityApp
+from ui_productivity_gui import Image, ImageTk, UiProductivityApp
 
 
 ROOT = Path(__file__).resolve().parent
@@ -99,6 +99,35 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertIn("即时预览就绪", badge)
         image = self.app._render_scene_image()
         self.assertIsNotNone(image)
+
+    def test_instant_canvas_animates_gif(self) -> None:
+        if Image is None or ImageTk is None:
+            self.skipTest("Pillow is not installed")
+        asset = ROOT / "images" / "zz_test_preview.gif"
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        frames = [Image.new("RGB", (8, 8), color) for color in ((255, 0, 0), (0, 0, 255), (0, 255, 0))]
+        frames[0].save(asset, save_all=True, append_images=frames[1:], duration=40, loop=0, format="GIF")
+        spec = {
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 120, "height": 80},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "hero", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30},
+            ]}],
+        }
+        try:
+            self.app.current_page = "main"
+            self.app._write_spec_to_editor(spec)
+            self.app.render_preview(spec)
+            self.app.update_idletasks()
+            self.assertIn("hero", self.app._gif_items)
+            item, photos, durations, index = self.app._gif_items["hero"]
+            self.assertGreater(len(photos), 1)
+            self.assertIn("hero", self.app._gif_jobs)
+        finally:
+            if asset.exists():
+                asset.unlink()
 
     def test_webview_unavailable_keeps_tk_preview(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
