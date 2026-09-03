@@ -1,19 +1,21 @@
-"""Build and run a local LVGL 9 Windows Driver simulator project."""
+"""Build and run a local LVGL 9 simulator project (SDL2 default, Windows Driver optional)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from ui_productivity import generate, normalize_project, validate_spec
+from ui_productivity import CONTAINER_TYPES, generate, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
 
 
 LVGL9_SIMULATOR_TAG = "v9.5.0"
@@ -61,6 +63,62 @@ FONT_CONVERTER = {
     },
 }
 
+PREVIEW_BACKEND_SDL = "sdl"
+PREVIEW_BACKEND_WINDOWS = "windows_legacy"
+DEFAULT_PREVIEW_BACKEND = PREVIEW_BACKEND_SDL
+
+# Official SDL2 2.32.10 MinGW x64 development package.  SHA-256 is of the
+# GitHub release asset SDL2-devel-2.32.10-mingw.tar.gz.
+SDL2_RUNTIME = {
+    "version": "2.32.10",
+    "url": "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz",
+    "sha256": "83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2",
+    "directory": "SDL2-2.32.10",
+    "header": "x86_64-w64-mingw32/include/SDL2/SDL.h",
+    "include": "x86_64-w64-mingw32/include",
+    "import_lib": "x86_64-w64-mingw32/lib/libSDL2.dll.a",
+    "dll": "x86_64-w64-mingw32/bin/SDL2.dll",
+}
+
+LIVE_GEOMETRY_FIELDS = {"x", "y", "width", "height"}
+LIVE_HOT_FIELDS = LIVE_GEOMETRY_FIELDS | {"text", "style", "styles", "min_value", "max_value", "value"}
+
+
+def normalize_preview_backend(value: str | None) -> str:
+    raw = str(value or DEFAULT_PREVIEW_BACKEND).strip().lower()
+    if raw in {"windows", "windows_legacy", "win32", "windows_driver"}:
+        return PREVIEW_BACKEND_WINDOWS
+    if raw in {"sdl", "sdl2"}:
+        return PREVIEW_BACKEND_SDL
+    return raw
+
+
+def live_hot_fields_for(widget: dict[str, Any]) -> set[str]:
+    """Fields that leaf widgets may mutate over IPC.  Containers rebuild instead."""
+    if widget.get("type") in CONTAINER_TYPES:
+        return LIVE_HOT_FIELDS - LIVE_GEOMETRY_FIELDS
+    return LIVE_HOT_FIELDS
+
+
+def lvgl_structure_key(spec: dict[str, Any]) -> str:
+    """Fingerprint generated C structure; hot leaf fields stay out of the hash."""
+    project = normalize_project(spec)
+    pages = []
+    for page in project.get("pages", []):
+        widgets = [{key: widget.get(key) for key in widget if key not in live_hot_fields_for(widget)} for widget in page.get("widgets", [])]
+        pages.append({"name": page.get("name"), "widgets": widgets})
+    relevant = {
+        "screen": project.get("screen"),
+        "components": project.get("components"),
+        "pages": pages,
+        "font_sizes": project_font_sizes(project),
+    }
+    return hashlib.sha256(json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def dsl_ipc_fingerprint(spec: dict[str, Any]) -> str:
+    return lvgl_structure_key(spec)[:16]
+
 
 @dataclass(frozen=True)
 class PreflightFinding:
@@ -74,6 +132,222 @@ class SimulatorProject:
     generated_dir: Path
     build_dir: Path
     executable_name: str = "ui_lvgl_simulator.exe"
+
+
+class OperationCancelled(RuntimeError):
+    """Raised when a GUI preview operation has been superseded or stopped."""
+
+
+ProgressCallback = Callable[[str], None]
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise OperationCancelled("操作已取消")
+
+
+def _report(callback: ProgressCallback | None, message: str) -> None:
+    if callback is not None:
+        callback(message)
+
+
+# #region agent log
+def _agent_dbg(hypothesis_id: str, location: str, message: str, data: dict[str, Any]) -> None:
+    try:
+        with open(Path(__file__).resolve().parent / "debug-6e9b57.log", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"sessionId": "6e9b57", "hypothesisId": hypothesis_id, "location": location, "message": message, "data": data, "timestamp": int(__import__("time").time() * 1000)}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _ninja_log_lock_state(build_dir: Path) -> dict[str, Any]:
+    log_path = build_dir / ".ninja_log"
+    restat = (build_dir / ".ninja_log.restat").is_file()
+    locked = None
+    if log_path.is_file():
+        try:
+            with log_path.open("r+b"):
+                locked = False
+        except OSError as exc:
+            locked = True
+            return {"exists": True, "locked": locked, "restat": restat, "error": str(exc)}
+    return {"exists": log_path.is_file(), "locked": locked, "restat": restat}
+
+
+def _tool_pids(names: tuple[str, ...]) -> list[dict[str, Any]]:
+    try:
+        created = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace", timeout=5)
+    except OSError:
+        return []
+    found: list[dict[str, Any]] = []
+    for line in (created.stdout or "").splitlines():
+        parts = [item.strip().strip('"') for item in line.split(",")]
+        if len(parts) >= 2 and parts[0].lower() in names:
+            found.append({"name": parts[0], "pid": parts[1]})
+    return found
+# #endregion
+
+
+def _kill_process_tree(pid: int) -> None:
+    """Stop a helper and every child.  Windows terminate() leaves ninja holding .ninja_log."""
+    if pid <= 0:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=15)
+        return
+    try:
+        subprocess.run(["kill", "-TERM", str(pid)], capture_output=True, timeout=5)
+    except OSError:
+        pass
+
+
+def _build_helper_pids(build_dir: Path) -> list[int]:
+    """Return cmake/ninja PIDs for this simulator build.
+
+    Ninja's command line is often just the exe path (no build dir).  Match the
+    portable toolchain path as well.  Discovery uses WMIC because ``powershell``
+    is frequently missing from the GUI process PATH.
+    """
+    resolved = str(build_dir.resolve())
+    markers = (
+        resolved.lower(),
+        resolved.replace("\\", "/").lower(),
+        ".ui_simulator\\build".lower(),
+        ".ui_simulator/build".lower(),
+    )
+    toolchain = str((application_directory() / "runtime" / "toolchain").resolve()).lower()
+    try:
+        listing = subprocess.run(
+            ["wmic", "process", "where", "\"Name='ninja.exe' or Name='cmake.exe'\"", "get", "ProcessId,CommandLine,ExecutablePath", "/FORMAT:LIST"],
+            capture_output=True, text=True, errors="replace", timeout=15,
+        )
+        blob = listing.stdout
+    except OSError as exc:
+        blob = ""
+        listing = type("R", (), {"returncode": -1, "stderr": str(exc)})()
+    records: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in blob.splitlines():
+        if not line.strip():
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        current[key.strip()] = value.strip()
+    if current:
+        records.append(current)
+    # WMIC is removed from current Windows releases.  It is also commonly
+    # absent from the frozen application's PATH, so fall back to the Windows
+    # PowerShell installed with the OS rather than silently treating live
+    # CMake/Ninja helpers as gone.
+    if not records and sys.platform == "win32":
+        powershell = Path(__import__("os").environ.get("SystemRoot", r"C:\\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        try:
+            fallback = subprocess.run(
+                [str(powershell), "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name = 'ninja.exe' OR Name = 'cmake.exe'\" | Select-Object ProcessId,CommandLine,ExecutablePath | ConvertTo-Json -Compress"],
+                capture_output=True, text=True, errors="replace", timeout=15,
+            )
+            parsed = json.loads(fallback.stdout or "[]")
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            records = [
+                {"ProcessId": str(item.get("ProcessId", "")), "CommandLine": str(item.get("CommandLine", "")), "ExecutablePath": str(item.get("ExecutablePath", ""))}
+                for item in parsed if isinstance(item, dict)
+            ]
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    pids: list[int] = []
+    for record in records:
+        text = f"{record.get('CommandLine', '')} {record.get('ExecutablePath', '')}".lower()
+        if not (any(marker in text for marker in markers) or toolchain in text):
+            continue
+        try:
+            pids.append(int(record["ProcessId"]))
+        except (KeyError, ValueError):
+            continue
+    # #region agent log
+    _agent_dbg("F", "lvgl_simulator.py:_build_helper_pids", "helper discovery", {"runId": "post-fix", "pids": pids, "records": len(records), "wmic_code": getattr(listing, "returncode", None), "stderr": (getattr(listing, "stderr", "") or "")[:200]})
+    # #endregion
+    return pids
+
+
+def _stop_stale_build_processes(build_dir: Path) -> list[int]:
+    """Free .ninja_log so CMake restat / Ninja can reopen it."""
+    pids = _build_helper_pids(build_dir)
+    for pid in pids:
+        _kill_process_tree(pid)
+    restat = build_dir / ".ninja_log.restat"
+    if restat.is_file():
+        try:
+            restat.unlink()
+        except OSError:
+            pass
+    return pids
+
+
+def _reset_ninja_metadata(build_dir: Path) -> list[str]:
+    """Discard only Ninja's rebuild bookkeeping after a failed recompaction.
+
+    ``ninja -t restat`` rewrites ``.ninja_log`` atomically.  On Windows a
+    cancelled/stale Ninja (or an endpoint scanner) can leave that replacement
+    unavailable, which makes CMake's *generate* step fail before compilation.
+    These files are derived build metadata, so removing them is safe: the
+    next Ninja invocation recreates them and rechecks the real inputs.
+    """
+    removed: list[str] = []
+    for name in (".ninja_log.restat", ".ninja_log", ".ninja_deps"):
+        path = build_dir / name
+        if not path.is_file():
+            continue
+        try:
+            path.unlink()
+            removed.append(name)
+        except OSError:
+            # The retry below remains useful when a short-lived lock clears;
+            # keep the original diagnostic if it does not.
+            continue
+    return removed
+
+
+def _is_ninja_recompaction_failure(output: str) -> bool:
+    return "failed recompaction" in output.lower() and "ninja" in output.lower()
+
+
+def _run_cancellable(command: list[str], *, cancel_event: threading.Event | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a tool while giving the UI a cooperative, polling cancellation point."""
+    _check_cancel(cancel_event)
+    process = subprocess.Popen(
+        command, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace",
+    )
+    # #region agent log
+    _agent_dbg("D", "lvgl_simulator.py:_run_cancellable", "started subprocess", {"runId": "post-fix", "pid": process.pid, "cmd0": Path(command[0]).name if command else "", "args": command[-4:], "cwd": str(cwd) if cwd else ""})
+    # #endregion
+    while True:
+        try:
+            # communicate() drains both pipes, unlike poll(), so verbose
+            # compilers cannot deadlock once their stdout buffer fills.
+            stdout, stderr = process.communicate(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel_event is not None and cancel_event.is_set():
+                # #region agent log
+                _agent_dbg("A", "lvgl_simulator.py:_run_cancellable", "cancel kill process tree", {"runId": "post-fix", "pid": process.pid, "helpers_before": _tool_pids(("ninja.exe", "cmake.exe"))})
+                # #endregion
+                _kill_process_tree(process.pid)
+                try:
+                    stdout, stderr = process.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout, stderr = process.communicate()
+                # #region agent log
+                _agent_dbg("A", "lvgl_simulator.py:_run_cancellable", "after kill tree", {"runId": "post-fix", "pid": process.pid, "helpers_after": _tool_pids(("ninja.exe", "cmake.exe"))})
+                # #endregion
+                raise OperationCancelled("操作已取消")
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def _write_text_if_changed(path: Path, content: str) -> bool:
@@ -96,6 +370,25 @@ def bundled_runtime_directory() -> Path:
     return application_directory() / "runtime"
 
 
+def sdl2_paths_at(root: Path) -> dict[str, str]:
+    """Return SDL2 header, import library and runtime DLL paths if they exist."""
+    root = root.resolve()
+    package = root / "sdl2" / str(SDL2_RUNTIME["directory"])
+    header = package / str(SDL2_RUNTIME["header"])
+    include = package / str(SDL2_RUNTIME["include"])
+    import_lib = package / str(SDL2_RUNTIME["import_lib"])
+    dll = package / str(SDL2_RUNTIME["dll"])
+    if not (header.is_file() and import_lib.is_file() and dll.is_file() and include.is_dir()):
+        return {}
+    return {
+        "sdl_root": str(package),
+        "sdl_include": str(include),
+        "sdl_import": str(import_lib),
+        "sdl_dll": str(dll),
+        "sdl_version": str(SDL2_RUNTIME["version"]),
+    }
+
+
 def runtime_profile_at(root: Path) -> dict[str, str]:
     """Discover a complete runtime directory without changing files."""
     root = root.resolve()
@@ -116,6 +409,7 @@ def runtime_profile_at(root: Path) -> dict[str, str]:
     }
     if all(path.is_file() for path in optional.values()):
         result.update({key: str(path) for key, path in optional.items()})
+    result.update(sdl2_paths_at(root))
     return result
 
 
@@ -128,16 +422,48 @@ def _tool_available(command: str) -> bool:
     return bool(command and (shutil.which(command) or Path(command).exists()))
 
 
-def _download_zip(url: str, archive: Path) -> None:
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_file(url: str, archive: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> None:
+    last_error: Exception | None = None
+    for _attempt in range(1, 4):
+        try:
+            _check_cancel(cancel_event)
+            if archive.exists():
+                archive.unlink()
+            _report(progress_callback, f"下载: {archive.name}")
+            request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
+            with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
+                while chunk := response.read(1024 * 1024):
+                    _check_cancel(cancel_event)
+                    output.write(chunk)
+            return
+        except (OSError, ValueError) as exc:
+            last_error = exc
+            if archive.exists():
+                archive.unlink()
+    raise OSError(f"下载失败（已重试 3 次）: {last_error}")
+
+
+def _download_zip(url: str, archive: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> None:
     """Download a GitHub release archive and reject HTML/error responses early."""
     last_error: Exception | None = None
     for attempt in range(1, 4):
         try:
+            _check_cancel(cancel_event)
             if archive.exists():
                 archive.unlink()
+            _report(progress_callback, f"下载: {archive.name}")
             request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
             with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
                 while chunk := response.read(1024 * 1024):
+                    _check_cancel(cancel_event)
                     output.write(chunk)
             with archive.open("rb") as downloaded:
                 if downloaded.read(4) != b"PK\x03\x04":
@@ -150,7 +476,7 @@ def _download_zip(url: str, archive: Path) -> None:
     raise OSError(f"下载失败（已重试 3 次）: {last_error}")
 
 
-def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG) -> tuple[Path, str]:
+def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[Path, str]:
     """Fetch a pinned LVGL 9 release from GitHub without overwriting an existing SDK."""
     destination = destination.resolve()
     if (destination / "lvgl.h").is_file():
@@ -163,7 +489,8 @@ def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG) -> tuple[P
     destination.parent.mkdir(parents=True, exist_ok=True)
     git = shutil.which("git")
     if git:
-        result = subprocess.run([git, "clone", "--depth", "1", "--branch", tag, LVGL_GITHUB_URL, str(destination)], capture_output=True, text=True)
+        _report(progress_callback, "下载 LVGL 9")
+        result = _run_cancellable([git, "clone", "--depth", "1", "--branch", tag, LVGL_GITHUB_URL, str(destination)], cancel_event=cancel_event)
         if result.returncode == 0 and (destination / "lvgl.h").is_file():
             return destination, "git"
         if destination.exists():
@@ -171,7 +498,7 @@ def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG) -> tuple[P
     archive_url = f"https://github.com/lvgl/lvgl/archive/refs/tags/{tag}.zip"
     archive = destination.parent / f"{destination.name}-{tag}.zip"
     try:
-        _download_zip(archive_url, archive)
+        _download_zip(archive_url, archive, cancel_event=cancel_event, progress_callback=progress_callback)
         with zipfile.ZipFile(archive) as bundle:
             extract_root = destination.parent.resolve()
             for item in bundle.infolist():
@@ -220,7 +547,62 @@ def _extract_zip(archive: Path, destination: Path, expected_file: str) -> None:
             shutil.rmtree(staging)
 
 
-def download_portable_toolchain(destination: Path) -> tuple[dict[str, str], list[str]]:
+def _extract_tarball(archive: Path, destination: Path, expected_file: str) -> None:
+    staging = destination.parent / f".{destination.name}.extracting"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    try:
+        with tarfile.open(archive, "r:gz") as bundle:
+            staging_root = staging.resolve()
+            for member in bundle.getmembers():
+                target = (staging_root / member.name).resolve()
+                if not str(target).startswith(str(staging_root) + "\\") and target != staging_root:
+                    raise ValueError("下载的 SDL2 压缩包包含不安全路径")
+            bundle.extractall(staging)
+        source = staging
+        if not (source / expected_file).is_file():
+            children = [item for item in staging.iterdir() if item.is_dir()]
+            if len(children) == 1 and (children[0] / expected_file).is_file():
+                source = children[0]
+        if not (source / expected_file).is_file():
+            raise FileNotFoundError(f"SDL2 压缩包中未找到 {expected_file}")
+        if destination.exists():
+            raise FileExistsError(f"目标目录非空，拒绝覆盖: {destination}")
+        shutil.move(str(source), str(destination))
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
+def prepare_sdl2_runtime(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
+    """Download and cache the pinned SDL2 x64 MinGW runtime used by PC preview."""
+    destination = destination.resolve()
+    existing = sdl2_paths_at(destination)
+    if existing:
+        return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
+    package_root = destination / "sdl2"
+    package_root.mkdir(parents=True, exist_ok=True)
+    target = package_root / str(SDL2_RUNTIME["directory"])
+    if target.exists() and any(target.iterdir()):
+        raise FileExistsError(f"SDL2 目录不完整，拒绝覆盖: {target}")
+    archive = package_root / f".{SDL2_RUNTIME['directory']}.tar.gz"
+    try:
+        _download_file(str(SDL2_RUNTIME["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
+        digest = _sha256_file(archive)
+        if digest.lower() != str(SDL2_RUNTIME["sha256"]).lower():
+            raise ValueError(f"SDL2 校验失败: 期望 {SDL2_RUNTIME['sha256']}，实际 {digest}")
+        _extract_tarball(archive, target, str(SDL2_RUNTIME["header"]))
+    finally:
+        if archive.exists():
+            archive.unlink()
+    paths = sdl2_paths_at(destination)
+    if not paths:
+        raise FileNotFoundError("SDL2 解压后缺少头文件、导入库或运行 DLL")
+    return paths, [f"sdl2 {SDL2_RUNTIME['version']}: 下载完成"]
+
+
+def download_portable_toolchain(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
     """Download or reuse portable CMake, Ninja and LLVM-MinGW.
 
     The return value is ready to merge into the simulator profile and a list
@@ -231,6 +613,7 @@ def download_portable_toolchain(destination: Path) -> tuple[dict[str, str], list
     profile: dict[str, str] = {}
     status: list[str] = []
     for key, item in PORTABLE_TOOLCHAIN.items():
+        _check_cancel(cancel_event)
         target = destination / str(item["directory"])
         executable = target / str(item["executable"])
         if executable.is_file():
@@ -241,7 +624,7 @@ def download_portable_toolchain(destination: Path) -> tuple[dict[str, str], list
             raise FileExistsError(f"工具链目录不完整，拒绝覆盖: {target}")
         archive = destination / f".{item['directory']}.zip"
         try:
-            _download_zip(str(item["url"]), archive)
+            _download_zip(str(item["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
             _extract_zip(archive, target, str(item["executable"]))
             profile[key] = str(executable)
             status.append(f"{key}: 下载完成")
@@ -251,7 +634,7 @@ def download_portable_toolchain(destination: Path) -> tuple[dict[str, str], list
     return profile, status
 
 
-def download_font_converter(destination: Path) -> tuple[dict[str, str], list[str]]:
+def download_font_converter(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
     """Prepare the bundled Node + lv_font_conv pair used for project fonts."""
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -262,7 +645,7 @@ def download_font_converter(destination: Path) -> tuple[dict[str, str], list[str
     node_exe = node_root / str(node["executable"])
     if not node_exe.is_file():
         archive = destination / ".node.zip"
-        _download_zip(str(node["url"]), archive)
+        _download_zip(str(node["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
         try:
             _extract_zip(archive, node_root, str(node["executable"]))
             status.append("字体转换器 Node: 下载完成")
@@ -277,7 +660,9 @@ def download_font_converter(destination: Path) -> tuple[dict[str, str], list[str
         archive = destination / ".lv_font_conv.tgz"
         request = urllib.request.Request(str(converter["url"]), headers=DOWNLOAD_HEADERS)
         with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
-            shutil.copyfileobj(response, output)
+            while chunk := response.read(1024 * 1024):
+                _check_cancel(cancel_event)
+                output.write(chunk)
         try:
             destination_root = destination.resolve()
             with tarfile.open(archive, "r:gz") as bundle:
@@ -300,15 +685,17 @@ def download_font_converter(destination: Path) -> tuple[dict[str, str], list[str
     return profile, status
 
 
-def prepare_embedded_runtime(destination: Path) -> tuple[dict[str, str], list[str]]:
+def prepare_embedded_runtime(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
     """Populate a distributable runtime directory with all simulator prerequisites."""
     destination = destination.resolve()
-    lvgl, method = download_lvgl9(destination / f"lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}")
-    tools, result = download_portable_toolchain(destination / "toolchain")
-    font_tools, font_result = download_font_converter(destination / "font_tools")
-    profile = {"lvgl_root": str(lvgl), **tools, **font_tools}
+    _report(progress_callback, "准备 LVGL 模拟器环境")
+    lvgl, method = download_lvgl9(destination / f"lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}", cancel_event=cancel_event, progress_callback=progress_callback)
+    tools, result = download_portable_toolchain(destination / "toolchain", cancel_event=cancel_event, progress_callback=progress_callback)
+    font_tools, font_result = download_font_converter(destination / "font_tools", cancel_event=cancel_event, progress_callback=progress_callback)
+    sdl_tools, sdl_result = prepare_sdl2_runtime(destination, cancel_event=cancel_event, progress_callback=progress_callback)
+    profile = {"lvgl_root": str(lvgl), **tools, **font_tools, **sdl_tools}
     source = "已有缓存" if method == "reuse" else "下载完成"
-    return profile, [f"lvgl: {source}", *result, *font_result]
+    return profile, [f"lvgl: {source}", *result, *font_result, *sdl_result]
 
 
 def project_text(spec: dict[str, Any]) -> str:
@@ -334,62 +721,104 @@ def project_text(spec: dict[str, Any]) -> str:
             values.append(str(value))
 
     collect(project)
-    return "".join(sorted(set("".join(values) + "\x20")))
+    # Roller/dropdown options use "\\n" as a separator.  Control characters are
+    # not in Source Han Sans, and lv_font_conv fails on an empty range like 0xa.
+    glyphs = {char for char in "".join(values) if char.isprintable()}
+    glyphs.add(" ")
+    return "".join(sorted(glyphs))
 
 
 def project_font_manifest(spec: dict[str, Any]) -> str:
     """Return an auditable one-codepoint-per-line manifest for visible DSL text."""
     chars = project_text(spec)
-    lines = ["# UI font manifest; generated from visible DSL text", f"# glyphs: {len(chars)}"]
+    sizes = project_font_sizes(spec)
+    lines = [
+        "# UI font manifest; generated from visible DSL text",
+        f"# glyphs: {len(chars)}",
+        f"# sizes: {','.join(str(size) for size in sizes)}",
+    ]
     lines.extend(f"U+{ord(char):04X}\t{char if char != ' ' else '<space>'}" for char in chars)
     return "\n".join(lines) + "\n"
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str]) -> Path | None:
-    """Convert only DSL characters with the bundled lv_font_conv executable."""
-    node, converter = profile.get("font_node"), profile.get("font_converter")
-    font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
-    header = generated_dir / "dependencies" / "fonts" / "ui_project_font.h"
-    header.parent.mkdir(parents=True, exist_ok=True)
-    destination = generated_dir / "dependencies" / "fonts" / "ui_project_font.c"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    manifest = project_font_manifest(spec)
-    chars_path = header.with_suffix(".chars.txt")
-    if destination.is_file() and header.is_file() and chars_path.is_file() and chars_path.read_text(encoding="utf-8") == manifest:
-        return destination
-    _write_text_if_changed(chars_path, manifest)
-    if not (node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file()):
-        _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\n#define ui_project_font lv_font_source_han_sans_sc_14_cjk\n")
-        return None
-    # LVGL's Windows simulator keeps compressed-font support off by default.
-    # Emit plain bitmaps so the generated subset works in both the simulator
-    # and ordinary LVGL 9 projects without an extra lv_conf requirement.
-    command = [node, converter, "--font", str(font), "--size", "14", "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination)]
-    for char in project_text(spec):
-        command.extend(["--range", f"0x{ord(char):X}"])
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError("LVGL 字体转换失败: " + (result.stderr or result.stdout).strip())
-    # lv_font_conv records its command line in a comment. Keep generated
-    # sources relocatable and compatible with the absolute-path verifier.
-    generated_text = destination.read_text(encoding="utf-8")
-    generated_text = generated_text.replace(str(font), font.name).replace(str(destination), destination.name)
-    if ".fallback =" in generated_text:
-        generated_text = re.sub(
+def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
+    text = text.replace(str(font), font.name).replace(str(destination), destination.name)
+    if ".fallback =" in text:
+        return re.sub(
             r"\s*\.fallback\s*=\s*[^,]+,",
             "\n    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
-            generated_text,
+            text,
             count=1,
         )
-    else:
-        generated_text = generated_text.replace(
-            "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */",
-            "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */\n"
-            "    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
-        )
-    destination.write_text(generated_text, encoding="utf-8", newline="\n")
-    _write_text_if_changed(header, "#pragma once\n#include \"lvgl.h\"\nextern const lv_font_t ui_project_font;\n")
-    return destination
+    return text.replace(
+        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */",
+        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */\n"
+        "    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
+    )
+
+
+def _project_font_header_text(spec: dict[str, Any], converted: bool) -> str:
+    sizes = project_font_sizes(spec)
+    default = project_font_symbol(project_default_font_size(spec))
+    if converted:
+        externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
+        return f"#pragma once\n#include \"lvgl.h\"\n{externs}\n#define ui_project_font {default}\n"
+    aliases = "\n".join(f"#define {project_font_symbol(size)} lv_font_source_han_sans_sc_14_cjk" for size in sizes)
+    return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
+
+
+def _font_range_args(chars: str) -> list[str]:
+    """Turn codepoints into compact lv_font_conv --range arguments."""
+    codes = sorted({ord(char) for char in chars})
+    args: list[str] = []
+    start = prev = None
+    for code in codes:
+        if start is None:
+            start = prev = code
+        elif code == prev + 1:
+            prev = code
+        else:
+            args.extend(["--range", f"0x{start:X}-0x{prev:X}"])
+            start = prev = code
+    if start is not None:
+        args.extend(["--range", f"0x{start:X}-0x{prev:X}"])
+    return args
+
+
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> Path | None:
+    """Convert DSL characters at every requested pixel size with lv_font_conv."""
+    node, converter = profile.get("font_node"), profile.get("font_converter")
+    font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
+    font_dir = generated_dir / "dependencies" / "fonts"
+    font_dir.mkdir(parents=True, exist_ok=True)
+    header = font_dir / "ui_project_font.h"
+    dest_files = [font_dir / f"{project_font_symbol(size)}.c" for size in project_font_sizes(spec)]
+    manifest = project_font_manifest(spec)
+    chars_path = header.with_suffix(".chars.txt")
+    if header.is_file() and chars_path.is_file() and chars_path.read_text(encoding="utf-8") == manifest and all(path.is_file() for path in dest_files):
+        return dest_files[0]
+    _write_text_if_changed(chars_path, manifest)
+    converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
+    if not converter_ready:
+        _write_text_if_changed(header, _project_font_header_text(spec, converted=False))
+        return None
+    for size, destination in zip(project_font_sizes(spec), dest_files):
+        _check_cancel(cancel_event)
+        _report(progress_callback, f"生成 {size}px 项目字体")
+        command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination), *_font_range_args(project_text(spec))]
+        result = _run_cancellable(command, cancel_event=cancel_event)
+        if result.returncode:
+            raise RuntimeError(f"LVGL 字体转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
+        destination.write_text(_patch_converted_font_c(destination.read_text(encoding="utf-8"), font, destination), encoding="utf-8", newline="\n")
+    leftover = font_dir / "ui_project_font.c"
+    if leftover.is_file():
+        leftover.unlink()
+    wanted = {path.name for path in dest_files}
+    for stale in font_dir.glob("ui_project_font_*.c"):
+        if stale.name not in wanted:
+            stale.unlink()
+    _write_text_if_changed(header, _project_font_header_text(spec, converted=True))
+    return dest_files[0]
 
 
 def _image_symbol(asset: str) -> str:
@@ -409,8 +838,15 @@ def preflight(spec: dict[str, Any], profile: dict[str, Any]) -> list[PreflightFi
         findings.append(PreflightFinding("错误", "真实模拟器第一版仅支持 LVGL 项目"))
     if str(project.get("lvgl_version", "8")) != "9":
         findings.append(PreflightFinding("错误", "真实模拟器第一版仅支持 LVGL 9"))
-    if profile.get("backend", "windows") != "windows":
-        findings.append(PreflightFinding("错误", "当前实现仅支持 Windows Driver 后端"))
+    backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
+    if backend not in {PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS}:
+        findings.append(PreflightFinding("错误", f"未知预览后端: {backend}（支持 sdl 或 windows_legacy）"))
+    if backend == PREVIEW_BACKEND_SDL:
+        header = Path(str(profile.get("sdl_include", ""))) / "SDL2" / "SDL.h"
+        import_lib = Path(str(profile.get("sdl_import", "")))
+        dll = Path(str(profile.get("sdl_dll", "")))
+        if not header.is_file() or not import_lib.is_file() or not dll.is_file():
+            findings.append(PreflightFinding("错误", "SDL2 运行时未就绪：需要头文件、导入库和 SDL2.dll"))
     lvgl_root = Path(str(profile.get("lvgl_root", "")))
     if not lvgl_root.is_dir() or not (lvgl_root / "lvgl.h").is_file():
         findings.append(PreflightFinding("错误", "LVGL 根目录无效：需要选择包含 lvgl.h 的 LVGL 9 源码目录"))
@@ -434,7 +870,8 @@ def preflight(spec: dict[str, Any], profile: dict[str, Any]) -> list[PreflightFi
                 if not (assets_dir / f"{symbol}.c").is_file():
                     findings.append(PreflightFinding("错误", f"缺少转换资源: {assets_dir / (symbol + '.c')}"))
     if not findings:
-        findings.append(PreflightFinding("通过", "LVGL 9 Windows Driver 模拟器预检通过"))
+        backend_name = "SDL2" if backend == PREVIEW_BACKEND_SDL else "Windows Driver 兼容"
+        findings.append(PreflightFinding("通过", f"LVGL 9 {backend_name} 模拟器预检通过"))
     return findings
 
 
@@ -456,13 +893,35 @@ def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
         asset_sources = sorted(path.as_posix() for path in assets_dir.glob("*.c"))
     asset_lines = "\n    ".join(f'"{item}"' for item in asset_sources)
     assets_set = f"set(UI_ASSET_SOURCES\n    {asset_lines}\n)" if asset_lines else "set(UI_ASSET_SOURCES)"
+    backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
+    extra_includes = ""
+    extra_defs = "UI_LIVE_PREVIEW=1"
+    extra_libs = "lvgl ws2_32 user32"
+    post_build = ""
+    if backend == PREVIEW_BACKEND_SDL:
+        include = Path(str(profile.get("sdl_include", ""))).as_posix()
+        import_lib = Path(str(profile.get("sdl_import", ""))).as_posix()
+        dll = Path(str(profile.get("sdl_dll", ""))).as_posix()
+        extra_includes = f'\n    "{include}"'
+        # LVGL itself compiles src/drivers/sdl/*.c when LV_USE_SDL=1; those
+        # objects belong to the lvgl target, not ui_lvgl_simulator.
+        lvgl_sdl_includes = f'target_include_directories(lvgl PUBLIC "{include}")\n'
+        extra_defs += " SDL_MAIN_HANDLED=1 UI_PREVIEW_SDL=1"
+        extra_libs = f'lvgl "{import_lib}" ws2_32 user32'
+        post_build = f'''
+add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
+    COMMAND ${{CMAKE_COMMAND}} -E copy_if_different "{dll}" "$<TARGET_FILE_DIR:{project.executable_name[:-4]}>")
+'''
+    else:
+        lvgl_sdl_includes = ""
+        extra_defs += " UI_PREVIEW_WINDOWS=1"
     return f'''cmake_minimum_required(VERSION 3.20)
 {compiler_line}project(ui_lvgl_simulator C)
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Simulator does not build LVGL examples" FORCE)
 add_subdirectory("{lvgl_root}" lvgl_build)
-set(UI_GENERATED_SOURCES
+{lvgl_sdl_includes}set(UI_GENERATED_SOURCES
     {source_lines}
 )
 {assets_set}
@@ -472,30 +931,44 @@ target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
-    "{assets_dir.as_posix() if assets_dir.as_posix() != "." else ""}")
-target_compile_definitions({project.executable_name[:-4]} PRIVATE UI_LIVE_PREVIEW=1)
-target_link_libraries({project.executable_name[:-4]} PRIVATE lvgl ws2_32)
-'''
+    "{assets_dir.as_posix() if assets_dir.as_posix() != "." else ""}"{extra_includes})
+target_compile_definitions({project.executable_name[:-4]} PRIVATE {extra_defs})
+target_link_libraries({project.executable_name[:-4]} PRIVATE {extra_libs})
+{post_build}'''
 
 
 def simulator_memory_budget(width: int, height: int) -> int:
     """Return simulator heap bytes for double buffering plus GIF/layer headroom."""
     frame_bytes = max(1, int(width)) * max(1, int(height)) * 4  # XRGB/ARGB8888
     double_buffer_bytes = frame_bytes * 2
-    # A third frame covers GIF decode/transform work; 2 MiB covers widgets,
-    # styles and temporary layers on small screens.  Never use less than 4 MiB.
-    return max(4 * 1024 * 1024, double_buffer_bytes + frame_bytes + 2 * 1024 * 1024)
+    # Snapshot needs a full extra frame plus layer scratch; Windows driver
+    # already keeps two display buffers.  Never use less than 8 MiB.
+    return max(8 * 1024 * 1024, double_buffer_bytes + frame_bytes * 3 + 4 * 1024 * 1024)
 
 
-def _lv_conf_text(width: int, height: int) -> str:
+def _lv_conf_text(width: int, height: int, backend: str = DEFAULT_PREVIEW_BACKEND) -> str:
     frame_bytes = width * height * 4
     memory_bytes = simulator_memory_budget(width, height)
+    backend = normalize_preview_backend(backend)
+    if backend == PREVIEW_BACKEND_SDL:
+        driver = '''#define LV_USE_SDL 1
+#define LV_SDL_INCLUDE_PATH <SDL2/SDL.h>
+#define LV_SDL_RENDER_MODE LV_DISPLAY_RENDER_MODE_DIRECT
+#define LV_SDL_BUF_COUNT 1
+#define LV_SDL_ACCELERATED 1
+#define LV_SDL_FULLSCREEN 0
+#define LV_SDL_DIRECTEXIT 0
+#define LV_USE_WINDOWS 0
+#define LV_USE_OS LV_OS_NONE'''
+    else:
+        driver = '''#define LV_USE_WINDOWS 1
+#define LV_USE_OS LV_OS_WINDOWS
+#define LV_USE_SDL 0'''
     return f'''#ifndef LV_CONF_H
 #define LV_CONF_H
-#define LV_USE_WINDOWS 1
-#define LV_USE_OS LV_OS_WINDOWS
+{driver}
 /* Generated from the configured {width} x {height} screen.
- * The heap covers two display buffers, one GIF/decode frame, and 2 MiB UI headroom. */
+ * The heap covers display buffers, snapshot/GIF frames, and UI headroom. */
 #define UI_SIMULATOR_FRAME_BYTES ({frame_bytes}U)
 #define UI_SIMULATOR_DOUBLE_BUFFER_BYTES ({frame_bytes * 2}U)
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
@@ -512,53 +985,154 @@ def _lv_conf_text(width: int, height: int) -> str:
 '''
 
 
-def _main_text(project: dict[str, Any]) -> str:
+def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) -> str:
     width, height = int(project["screen"]["width"]), int(project["screen"]["height"])
+    font_cases = "\n".join(f"    case {size}: return &{project_font_symbol(size)};" for size in project_font_sizes(project))
+    fingerprint = dsl_ipc_fingerprint(project)
+    backend_name = normalize_preview_backend(backend)
     return f'''#include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef UI_PREVIEW_SDL
+#define SDL_MAIN_HANDLED
+#include <SDL2/SDL.h>
+#endif
 #include "lvgl.h"
 #include "ui_router.h"
 #include "ui_project_font.h"
 
 #define UI_LIVE_MAX_OBJECTS 128
 #define UI_FRAME_MAGIC 0x55494652U
+#define UI_IPC_QUEUE 64
+#define UI_IPC_HISTORY 32
+#define UI_DSL_FINGERPRINT "{fingerprint}"
+#define UI_PREVIEW_BACKEND "{backend_name}"
 typedef struct {{ char id[64]; lv_obj_t *obj; }} ui_live_object_t;
 typedef struct {{
     uint32_t magic, width, height, stride, sequence, data_size;
     uint8_t pixels[{width * height * 4}];
 }} ui_frame_mapping_t;
+typedef struct {{
+    char sequence[16];
+    char fingerprint[24];
+    uint32_t page_gen;
+    char op[16];
+    char id[64];
+    char args[768];
+    struct sockaddr_in peer;
+    int peer_size;
+}} ui_ipc_job_t;
 static ui_live_object_t ui_live_objects[UI_LIVE_MAX_OBJECTS];
 static unsigned ui_live_object_count = 0;
 static SOCKET ui_live_socket = INVALID_SOCKET;
 static HANDLE ui_frame_handle = NULL;
 static ui_frame_mapping_t *ui_frame_mapping = NULL;
+static ui_router_t *ui_live_router = NULL;
+static uint32_t ui_page_generation = 1;
+static ui_ipc_job_t ui_ipc_queue[UI_IPC_QUEUE];
+static unsigned ui_ipc_qhead = 0, ui_ipc_qcount = 0;
+static char ui_cmd_hist[UI_IPC_HISTORY][192];
+static unsigned ui_cmd_hist_n = 0;
+static char ui_last_command[192] = "none";
+static const char *ui_current_page_name = "";
+static volatile uint32_t ui_crash_frame = 0;
 
-static void ui_live_apply_font_tree(lv_obj_t *obj) {{
+static void ui_cmd_remember(const char *line) {{
+    if (!line) return;
+    strncpy(ui_last_command, line, sizeof(ui_last_command) - 1);
+    ui_last_command[sizeof(ui_last_command) - 1] = '\\0';
+    strncpy(ui_cmd_hist[ui_cmd_hist_n % UI_IPC_HISTORY], line, 191);
+    ui_cmd_hist[ui_cmd_hist_n % UI_IPC_HISTORY][191] = '\\0';
+    ui_cmd_hist_n++;
+}}
+
+static LONG WINAPI ui_crash_filter(EXCEPTION_POINTERS *info) {{
+    FILE *file = fopen("crash.json", "w");
+    if (file) {{
+        unsigned code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
+        fprintf(file, "{{\\n  \\"exception\\": \\"0x%08X\\",\\n  \\"backend\\": \\"%s\\",\\n  \\"last_command\\": \\"%s\\",\\n  \\"page\\": \\"%s\\",\\n  \\"frame\\": %u\\n}}\\n",
+                code, UI_PREVIEW_BACKEND, ui_last_command, ui_current_page_name, ui_crash_frame);
+        fclose(file);
+    }}
+    return EXCEPTION_EXECUTE_HANDLER;
+}}
+
+static const lv_font_t *ui_live_font_for_size(int size) {{
+    switch (size) {{
+{font_cases}
+    default: return &ui_project_font;
+    }}
+}}
+
+static void ui_live_apply_font_tree(lv_obj_t *obj, const lv_font_t *font) {{
     if (!obj) return;
-    /* The generated project font contains every visible DSL character.  Its
-       fallback covers any text added later by user slots. */
-    lv_obj_set_style_text_font(obj, &ui_project_font, LV_PART_MAIN);
-    /* A page is generated with remove_style_all(); make text explicitly
-       opaque so it cannot inherit an invisible text style from that page. */
+    if (!font) font = &ui_project_font;
+    lv_obj_set_style_text_font(obj, font, LV_PART_MAIN);
     lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
     uint32_t child_count = lv_obj_get_child_count(obj);
     for (uint32_t index = 0; index < child_count; index++) {{
-        ui_live_apply_font_tree(lv_obj_get_child(obj, (int32_t)index));
+        ui_live_apply_font_tree(lv_obj_get_child(obj, (int32_t)index), font);
+    }}
+}}
+
+static void ui_live_ensure_font_tree(lv_obj_t *obj) {{
+    if (!obj) return;
+    const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+    if (!font) lv_obj_set_style_text_font(obj, &ui_project_font, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+    uint32_t child_count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < child_count; index++) {{
+        ui_live_ensure_font_tree(lv_obj_get_child(obj, (int32_t)index));
+    }}
+}}
+
+static void ui_live_fix_dropdown_fonts(lv_obj_t *obj) {{
+    if (!obj) return;
+    if (lv_obj_check_type(obj, &lv_dropdown_class)) {{
+        lv_obj_t *list = lv_dropdown_get_list(obj);
+        const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+        if (list) ui_live_apply_font_tree(list, font ? font : &ui_project_font);
+    }}
+    uint32_t count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < count; index++)
+        ui_live_fix_dropdown_fonts(lv_obj_get_child(obj, (int32_t)index));
+}}
+
+static void ui_live_fix_overlay_fonts(void) {{
+    /* Dropdown lists live on the top layer and otherwise use LV_FONT_DEFAULT. */
+    lv_obj_t *top = lv_layer_top();
+    lv_obj_t *sys = lv_layer_sys();
+    if (top) lv_obj_set_style_text_font(top, &ui_project_font, LV_PART_MAIN);
+    if (sys) lv_obj_set_style_text_font(sys, &ui_project_font, LV_PART_MAIN);
+    ui_live_fix_dropdown_fonts(lv_screen_active());
+}}
+
+static void ui_on_dropdown_font(lv_event_t *event) {{
+    lv_obj_t *obj = lv_event_get_current_target(event);
+    if (!obj || !lv_obj_check_type(obj, &lv_dropdown_class)) return;
+    lv_obj_t *list = lv_dropdown_get_list(obj);
+    const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+    if (list) {{
+        lv_obj_set_style_text_font(list, font ? font : &ui_project_font, LV_PART_MAIN);
+        lv_obj_set_style_text_opa(list, LV_OPA_COVER, LV_PART_MAIN);
     }}
 }}
 
 void ui_live_register(const char *id, lv_obj_t *obj) {{
     if (!id || !obj) return;
-    /* Apply the project font directly to every registered control.  Generated
-       pages may clear their local styles, so relying only on screen inheritance
-       can otherwise make text disappear after a page refresh. */
-    /* Buttons and containers can create labels as children.  Apply the font
-       recursively so child labels do not fall back to an unavailable font. */
-    ui_live_apply_font_tree(obj);
+    /* Keep the widget's generated font (including per-control font_size) and
+       copy it onto child labels so they do not fall back to LV_FONT_DEFAULT. */
+    const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+    ui_live_apply_font_tree(obj, font ? font : &ui_project_font);
+    if (lv_obj_check_type(obj, &lv_dropdown_class)) {{
+        lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_READY, NULL);
+        lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_VALUE_CHANGED, NULL);
+    }}
     for (unsigned index = 0; index < ui_live_object_count; index++) {{
         if (strcmp(ui_live_objects[index].id, id) == 0) {{ ui_live_objects[index].obj = obj; return; }}
     }}
@@ -570,9 +1144,30 @@ void ui_live_register(const char *id, lv_obj_t *obj) {{
 
 static lv_obj_t *ui_live_find(const char *id) {{
     for (unsigned index = 0; index < ui_live_object_count; index++) {{
-        if (strcmp(ui_live_objects[index].id, id) == 0) return ui_live_objects[index].obj;
+        if (strcmp(ui_live_objects[index].id, id) == 0) {{
+            lv_obj_t *obj = ui_live_objects[index].obj;
+            if (obj && lv_obj_is_valid(obj)) return obj;
+            return NULL;
+        }}
     }}
     return NULL;
+}}
+
+static bool ui_live_allows(lv_obj_t *obj, const char *op) {{
+    if (!obj || !op) return false;
+    bool layout_host = lv_obj_check_type(obj, &lv_obj_class) && lv_obj_get_style_layout(obj, LV_PART_MAIN) != 0;
+    bool complex = lv_obj_check_type(obj, &lv_list_class) || lv_obj_check_type(obj, &lv_tabview_class)
+        || lv_obj_check_type(obj, &lv_tileview_class) || lv_obj_check_type(obj, &lv_table_class);
+    if (strcmp(op, "GEOMETRY") == 0) return !layout_host && !complex;
+    if (strcmp(op, "STYLE") == 0 || strcmp(op, "STYLE_CLEAR") == 0) return !layout_host && !complex;
+    if (strcmp(op, "TEXT") == 0)
+        return lv_obj_check_type(obj, &lv_label_class) || lv_obj_check_type(obj, &lv_button_class)
+            || lv_obj_check_type(obj, &lv_checkbox_class) || lv_obj_check_type(obj, &lv_textarea_class);
+    if (strcmp(op, "SLIDER") == 0) return lv_obj_check_type(obj, &lv_slider_class);
+    if (strcmp(op, "ARC") == 0) return lv_obj_check_type(obj, &lv_arc_class);
+    if (strcmp(op, "VALUE") == 0)
+        return lv_obj_check_type(obj, &lv_slider_class) || lv_obj_check_type(obj, &lv_arc_class) || lv_obj_check_type(obj, &lv_bar_class);
+    return false;
 }}
 
 static void ui_live_set_text(lv_obj_t *obj, const char *text) {{
@@ -597,27 +1192,51 @@ static uint32_t ui_live_color(const char *value) {{
     return (uint32_t)strtoul(value[0] == '#' ? value + 1 : value, NULL, 16);
 }}
 
+static lv_style_selector_t ui_live_selector(const char *part, const char *state) {{
+    lv_part_t p = LV_PART_MAIN;
+    lv_state_t s = LV_STATE_DEFAULT;
+    if (part && strcmp(part, "indicator") == 0) p = LV_PART_INDICATOR;
+    else if (part && strcmp(part, "knob") == 0) p = LV_PART_KNOB;
+    else if (part && strcmp(part, "items") == 0) p = LV_PART_ITEMS;
+    else if (part && strcmp(part, "selected") == 0) p = LV_PART_SELECTED;
+    else if (part && strcmp(part, "cursor") == 0) p = LV_PART_CURSOR;
+    else if (part && strcmp(part, "scrollbar") == 0) p = LV_PART_SCROLLBAR;
+    if (state && strcmp(state, "pressed") == 0) s = LV_STATE_PRESSED;
+    else if (state && strcmp(state, "focused") == 0) s = LV_STATE_FOCUSED;
+    else if (state && strcmp(state, "checked") == 0) s = LV_STATE_CHECKED;
+    else if (state && strcmp(state, "disabled") == 0) s = LV_STATE_DISABLED;
+    else if (state && strcmp(state, "edited") == 0) s = LV_STATE_EDITED;
+    return p | s;
+}}
+
 static void ui_live_set_style(lv_obj_t *obj, const char *property, const char *value) {{
     if (!obj || !property || !value) return;
-    if (strcmp(property, "bg_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
-    else if (strcmp(property, "text_color") == 0) lv_obj_set_style_text_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
-    else if (strcmp(property, "border_color") == 0) lv_obj_set_style_border_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_MAIN);
-    else if (strcmp(property, "border_width") == 0) lv_obj_set_style_border_width(obj, atoi(value), LV_PART_MAIN);
-    else if (strcmp(property, "radius") == 0) lv_obj_set_style_radius(obj, atoi(value), LV_PART_MAIN);
-    else if (strcmp(property, "opa") == 0) lv_obj_set_style_opa(obj, (lv_opa_t)atoi(value), LV_PART_MAIN);
-    else if (strcmp(property, "pad_all") == 0) lv_obj_set_style_pad_all(obj, atoi(value), LV_PART_MAIN);
-    else if (strcmp(property, "indicator_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_INDICATOR);
-    else if (strcmp(property, "knob_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), LV_PART_KNOB);
+    char token[96]; strncpy(token, property, sizeof(token) - 1); token[sizeof(token) - 1] = '\\0';
+    char *part = strchr(token, ':'); char *state = NULL;
+    if (part) {{ *part++ = '\\0'; state = strchr(part, ':'); if (state) *state++ = '\\0'; }}
+    lv_style_selector_t selector = ui_live_selector(part, state);
+    if (strcmp(token, "bg_color") == 0) lv_obj_set_style_bg_color(obj, lv_color_hex(ui_live_color(value)), selector);
+    else if (strcmp(token, "text_color") == 0) lv_obj_set_style_text_color(obj, lv_color_hex(ui_live_color(value)), selector);
+    else if (strcmp(token, "border_color") == 0) lv_obj_set_style_border_color(obj, lv_color_hex(ui_live_color(value)), selector);
+    else if (strcmp(token, "border_width") == 0) lv_obj_set_style_border_width(obj, atoi(value), selector);
+    else if (strcmp(token, "radius") == 0) lv_obj_set_style_radius(obj, atoi(value), selector);
+    else if (strcmp(token, "opa") == 0) lv_obj_set_style_opa(obj, (lv_opa_t)atoi(value), selector);
+    else if (strcmp(token, "pad_all") == 0) lv_obj_set_style_pad_all(obj, atoi(value), selector);
+    else if (strcmp(token, "font_size") == 0) lv_obj_set_style_text_font(obj, ui_live_font_for_size(atoi(value)), selector);
 }}
 
 static void ui_live_clear_style(lv_obj_t *obj, const char *property) {{
     if (!obj || !property) return;
-    if (strcmp(property, "bg_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_MAIN);
-    else if (strcmp(property, "text_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
-    else if (strcmp(property, "border_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_COLOR, LV_PART_MAIN);
-    else if (strcmp(property, "border_width") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_WIDTH, LV_PART_MAIN);
-    else if (strcmp(property, "radius") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_RADIUS, LV_PART_MAIN);
-    else if (strcmp(property, "opa") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_OPA, LV_PART_MAIN);
+    char token[96]; strncpy(token, property, sizeof(token) - 1); token[sizeof(token) - 1] = '\\0';
+    char *part = strchr(token, ':'); char *state = NULL;
+    if (part) {{ *part++ = '\\0'; state = strchr(part, ':'); if (state) *state++ = '\\0'; }}
+    lv_style_selector_t selector = ui_live_selector(part, state);
+    if (strcmp(token, "bg_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, selector);
+    else if (strcmp(token, "text_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_COLOR, selector);
+    else if (strcmp(token, "border_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_COLOR, selector);
+    else if (strcmp(token, "border_width") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BORDER_WIDTH, selector);
+    else if (strcmp(token, "radius") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_RADIUS, selector);
+    else if (strcmp(token, "opa") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_OPA, selector);
     else if (strcmp(property, "pad_all") == 0) {{
         lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_TOP, LV_PART_MAIN);
         lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_BOTTOM, LV_PART_MAIN);
@@ -626,38 +1245,63 @@ static void ui_live_clear_style(lv_obj_t *obj, const char *property) {{
     }}
     else if (strcmp(property, "indicator_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_INDICATOR);
     else if (strcmp(property, "knob_color") == 0) lv_obj_remove_local_style_prop(obj, LV_STYLE_BG_COLOR, LV_PART_KNOB);
+    else if (strcmp(property, "font_size") == 0) {{
+        lv_obj_remove_local_style_prop(obj, LV_STYLE_TEXT_FONT, LV_PART_MAIN);
+        ui_live_apply_font_tree(obj, lv_obj_get_style_text_font(obj, LV_PART_MAIN));
+    }}
 }}
 
 static void ui_frame_open(const char *name) {{
     if (!name || !name[0]) return;
     wchar_t wide_name[160];
     if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, (int)(sizeof(wide_name) / sizeof(wide_name[0])))) return;
-    ui_frame_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(ui_frame_mapping_t), wide_name);
+    ui_frame_handle = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, wide_name);
+    if (!ui_frame_handle)
+        ui_frame_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(ui_frame_mapping_t), wide_name);
     if (!ui_frame_handle) return;
     ui_frame_mapping = (ui_frame_mapping_t *)MapViewOfFile(ui_frame_handle, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ui_frame_mapping_t));
-    if (ui_frame_mapping) memset(ui_frame_mapping, 0, sizeof(ui_frame_mapping_t));
+}}
+
+static bool ui_frame_commit(const uint8_t *src, uint32_t src_stride, uint32_t w, uint32_t h) {{
+    if (!src || w == 0 || h == 0) return false;
+    if (w > {width}U) w = {width}U;
+    if (h > {height}U) h = {height}U;
+    const uint32_t dst_stride = {width}U * 4U;
+    for (uint32_t row = 0; row < h; row++)
+        memcpy(ui_frame_mapping->pixels + row * dst_stride, src + row * src_stride, w * 4U);
+    ui_frame_mapping->width = w;
+    ui_frame_mapping->height = h;
+    ui_frame_mapping->stride = dst_stride;
+    ui_frame_mapping->data_size = dst_stride * h;
+    ui_frame_mapping->sequence++;
+    MemoryBarrier();
+    ui_frame_mapping->magic = UI_FRAME_MAGIC;
+    return true;
+}}
+
+static lv_obj_t *ui_live_snapshot_target(void) {{
+    if (ui_live_router) {{
+        lv_obj_t *page = ui_router_current(ui_live_router);
+        if (page) return page;
+    }}
+    return lv_screen_active();
 }}
 
 static bool ui_frame_publish(void) {{
     if (!ui_frame_mapping) return false;
     lv_refr_now(NULL);
-    lv_draw_buf_t *snapshot = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_ARGB8888);
-    if (!snapshot || snapshot->header.w != {width} || snapshot->header.h != {height}) {{
-        if (snapshot) lv_draw_buf_destroy(snapshot);
-        return false;
+    lv_obj_t *screen = ui_live_snapshot_target();
+    lv_draw_buf_t *snapshot = screen ? lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888) : NULL;
+    if (!snapshot && screen) snapshot = lv_snapshot_take(screen, LV_COLOR_FORMAT_ARGB8888);
+    if (snapshot && snapshot->data && snapshot->header.w && snapshot->header.h) {{
+        bool ok = ui_frame_commit(snapshot->data, snapshot->header.stride, snapshot->header.w, snapshot->header.h);
+        lv_draw_buf_destroy(snapshot);
+        return ok;
     }}
-    const uint32_t row_bytes = {width}U * 4U;
-    for (uint32_t row = 0; row < {height}U; row++)
-        memcpy(ui_frame_mapping->pixels + row * row_bytes, snapshot->data + row * snapshot->header.stride, row_bytes);
-    ui_frame_mapping->width = {width}U;
-    ui_frame_mapping->height = {height}U;
-    ui_frame_mapping->stride = row_bytes;
-    ui_frame_mapping->data_size = row_bytes * {height}U;
-    ui_frame_mapping->sequence++;
-    MemoryBarrier();
-    ui_frame_mapping->magic = UI_FRAME_MAGIC;
-    lv_draw_buf_destroy(snapshot);
-    return true;
+    if (snapshot) lv_draw_buf_destroy(snapshot);
+    /* Do not copy lv_display_get_buf_active: after Windows double-buffer it is
+       often the cleared back buffer (black) while the HWND still shows UI. */
+    return false;
 }}
 
 static void ui_live_open(unsigned short port) {{
@@ -679,50 +1323,121 @@ static void ui_live_reply(const struct sockaddr_in *peer, int peer_size, const c
     sendto(ui_live_socket, reply, (int)strlen(reply), 0, (const struct sockaddr *)peer, peer_size);
 }}
 
-static void ui_live_poll(void) {{
+static bool ui_ipc_enqueue(const ui_ipc_job_t *job) {{
+    if (ui_ipc_qcount >= UI_IPC_QUEUE) return false;
+    ui_ipc_queue[(ui_ipc_qhead + ui_ipc_qcount) % UI_IPC_QUEUE] = *job;
+    ui_ipc_qcount++;
+    return true;
+}}
+
+static int ui_ipc_dequeue(ui_ipc_job_t *job) {{
+    if (ui_ipc_qcount == 0) return 0;
+    *job = ui_ipc_queue[ui_ipc_qhead];
+    ui_ipc_qhead = (ui_ipc_qhead + 1) % UI_IPC_QUEUE;
+    ui_ipc_qcount--;
+    return 1;
+}}
+
+static void ui_live_recv_enqueue(void) {{
     if (ui_live_socket == INVALID_SOCKET) return;
     char buffer[1024];
     while (1) {{
-        struct sockaddr_in peer = {{0}};
-        int peer_size = sizeof(peer);
-        int length = recvfrom(ui_live_socket, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&peer, &peer_size);
+        ui_ipc_job_t job = {{0}};
+        job.peer_size = sizeof(job.peer);
+        int length = recvfrom(ui_live_socket, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&job.peer, &job.peer_size);
         if (length <= 0) break;
         buffer[length] = '\\0';
         char *context = NULL;
-        char *op = strtok_s(buffer, " \\t\\r\\n", &context);
-        char *sequence = strtok_s(NULL, " \\t\\r\\n", &context);
-        if (!op || !sequence) continue;
-        if (strcmp(op, "FRAME") == 0) {{
-            ui_live_reply(&peer, peer_size, ui_frame_publish() ? "ACK" : "ERR", sequence);
-            continue;
-        }}
+        char *sequence = strtok_s(buffer, " \\t\\r\\n", &context);
+        char *fingerprint = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *page_gen = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *op = strtok_s(NULL, " \\t\\r\\n", &context);
+        if (!sequence || !fingerprint || !page_gen || !op) continue;
+        strncpy(job.sequence, sequence, sizeof(job.sequence) - 1);
+        strncpy(job.fingerprint, fingerprint, sizeof(job.fingerprint) - 1);
+        job.page_gen = (uint32_t)strtoul(page_gen, NULL, 10);
+        strncpy(job.op, op, sizeof(job.op) - 1);
         char *id = strtok_s(NULL, " \\t\\r\\n", &context);
-        lv_obj_t *obj = id ? ui_live_find(id) : NULL;
-        bool handled = false;
-        if (obj && strcmp(op, "TEXT") == 0) {{
-            const char *text = context ? context : "";
-            while (*text == ' ' || *text == '\\t') text++;
-            ui_live_set_text(obj, text);
-            handled = true;
-        }} else {{
-            char *first = strtok_s(NULL, " \\t\\r\\n", &context);
-            char *second = strtok_s(NULL, " \\t\\r\\n", &context);
-            if (obj && first && strcmp(op, "MOVE") == 0 && second) {{ lv_obj_set_pos(obj, atoi(first), atoi(second)); handled = true; }}
-            else if (obj && first && strcmp(op, "SIZE") == 0 && second) {{ lv_obj_set_size(obj, atoi(first), atoi(second)); handled = true; }}
-            else if (obj && first && strcmp(op, "STYLE") == 0 && second) {{ ui_live_set_style(obj, first, second); handled = true; }}
-            else if (obj && first && strcmp(op, "STYLE_CLEAR") == 0) {{ ui_live_clear_style(obj, first); handled = true; }}
-            else if (obj && first && second && strcmp(op, "SLIDER") == 0) {{
-                char *third = strtok_s(NULL, " \\t\\r\\n", &context);
-                if (third) {{
-                    lv_slider_set_range(obj, atoi(first), atoi(second));
-                    lv_slider_set_value(obj, atoi(third), LV_ANIM_OFF);
-                    handled = true;
-                }}
-            }}
+        if (id) strncpy(job.id, id, sizeof(job.id) - 1);
+        if (context) {{
+            while (*context == ' ' || *context == '\\t') context++;
+            strncpy(job.args, context, sizeof(job.args) - 1);
         }}
-        if (!handled) {{ ui_live_reply(&peer, peer_size, "ERR", sequence); continue; }}
-        lv_obj_invalidate(obj);
-        ui_live_reply(&peer, peer_size, "ACK", sequence);
+        if (!ui_ipc_enqueue(&job)) ui_live_reply(&job.peer, job.peer_size, "ERR", job.sequence);
+    }}
+}}
+
+static bool ui_live_apply_job(ui_ipc_job_t *job) {{
+    char history[192];
+    _snprintf_s(history, sizeof(history), _TRUNCATE, "#%s %s %s %s", job->sequence, job->op, job->id, job->args);
+    ui_cmd_remember(history);
+    if (strcmp(job->fingerprint, UI_DSL_FINGERPRINT) != 0 && strcmp(job->fingerprint, "*") != 0) return false;
+    if (job->page_gen != 0 && job->page_gen != ui_page_generation) return false;
+    if (strcmp(job->op, "FRAME") == 0) return ui_frame_publish();
+    if (strcmp(job->op, "WINDOW") == 0) {{
+#ifdef UI_PREVIEW_SDL
+        SDL_Window *window = lv_sdl_window_get_window(lv_display_get_default());
+        if (!window) return false;
+        if (strcmp(job->id, "show") == 0) {{ SDL_RestoreWindow(window); SDL_ShowWindow(window); SDL_RaiseWindow(window); }}
+        else {{ SDL_HideWindow(window); }}
+        return true;
+#else
+        HWND hwnd = lv_windows_get_display_window_handle(lv_display_get_default());
+        if (!hwnd) return false;
+        ShowWindow(hwnd, strcmp(job->id, "show") == 0 ? SW_SHOW : SW_HIDE);
+        return true;
+#endif
+    }}
+    lv_obj_t *obj = job->id[0] ? ui_live_find(job->id) : NULL;
+    if (!obj || !ui_live_allows(obj, job->op)) return false;
+    char args[768];
+    strncpy(args, job->args, sizeof(args) - 1);
+    args[sizeof(args) - 1] = '\\0';
+    char *context = NULL;
+    if (strcmp(job->op, "TEXT") == 0) {{
+        ui_live_set_text(obj, args);
+    }} else if (strcmp(job->op, "GEOMETRY") == 0) {{
+        char *x = strtok_s(args, " \\t\\r\\n", &context);
+        char *y = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *w = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *h = strtok_s(NULL, " \\t\\r\\n", &context);
+        if (!x || !y || !w || !h) return false;
+        lv_obj_set_pos(obj, atoi(x), atoi(y));
+        lv_obj_set_size(obj, atoi(w), atoi(h));
+    }} else if (strcmp(job->op, "STYLE") == 0) {{
+        char *prop = strtok_s(args, " \\t\\r\\n", &context);
+        char *value = strtok_s(NULL, " \\t\\r\\n", &context);
+        if (!prop || !value) return false;
+        ui_live_set_style(obj, prop, value);
+    }} else if (strcmp(job->op, "STYLE_CLEAR") == 0) {{
+        char *prop = strtok_s(args, " \\t\\r\\n", &context);
+        if (!prop) return false;
+        ui_live_clear_style(obj, prop);
+    }} else if (strcmp(job->op, "SLIDER") == 0 || strcmp(job->op, "ARC") == 0 || strcmp(job->op, "VALUE") == 0) {{
+        char *first = strtok_s(args, " \\t\\r\\n", &context);
+        char *second = strtok_s(NULL, " \\t\\r\\n", &context);
+        char *third = strtok_s(NULL, " \\t\\r\\n", &context);
+        if (!first || !second || !third) return false;
+        if (lv_obj_check_type(obj, &lv_slider_class)) {{
+            lv_slider_set_range(obj, atoi(first), atoi(second));
+            lv_slider_set_value(obj, atoi(third), LV_ANIM_OFF);
+        }} else if (lv_obj_check_type(obj, &lv_arc_class)) {{
+            lv_arc_set_range(obj, atoi(first), atoi(second));
+            lv_arc_set_value(obj, atoi(third));
+        }} else if (lv_obj_check_type(obj, &lv_bar_class)) {{
+            lv_bar_set_range(obj, atoi(first), atoi(second));
+            lv_bar_set_value(obj, atoi(third), LV_ANIM_OFF);
+        }} else return false;
+    }} else return false;
+    lv_obj_invalidate(obj);
+    return true;
+}}
+
+static void ui_live_run_queue(void) {{
+    ui_ipc_job_t job;
+    while (ui_ipc_dequeue(&job)) {{
+        bool ok = ui_live_apply_job(&job);
+        ui_live_reply(&job.peer, job.peer_size, ok ? "ACK" : "ERR", job.sequence);
     }}
 }}
 
@@ -760,17 +1475,30 @@ int main(int argc, char **argv) {{
         if (strcmp(argv[index], "--ipc-port") == 0) ipc_port = (unsigned short)atoi(argv[++index]);
         else if (strcmp(argv[index], "--frame-map") == 0) frame_map_name = argv[++index];
     }}
+    SetUnhandledExceptionFilter(ui_crash_filter);
     lv_init();
-    /* Application mode refreshes reliably with the LVGL 9 Windows driver.  Make
-       its native window fixed-size instead of using the driver's simulator mode. */
+#ifdef UI_PREVIEW_SDL
+    lv_display_t *display = lv_sdl_window_create({width}, {height});
+    if (!display) return 2;
+    lv_sdl_window_set_title(display, "UI Productivity LVGL Simulator ({width}x{height})");
+    lv_sdl_window_set_resizeable(display, false);
+    SDL_Window *sdl_window = lv_sdl_window_get_window(display);
+    if (sdl_window) {{
+        SDL_HideWindow(sdl_window);
+        SDL_MinimizeWindow(sdl_window);
+    }}
+    lv_lock();
+    lv_display_set_default(display);
+    lv_indev_t *pointer = lv_sdl_mouse_create();
+    lv_indev_t *keypad = lv_sdl_keyboard_create();
+    lv_indev_t *encoder = lv_sdl_mousewheel_create();
+#else
     lv_display_t *display = lv_windows_create_display(L"UI Productivity LVGL Simulator ({width}x{height})", {width}, {height}, 100, false, false);
     if (!display) return 2;
     HWND hwnd = lv_windows_get_display_window_handle(display);
     if (hwnd) {{
         LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
         SetWindowLongPtr(hwnd, GWL_STYLE, style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
-        /* Keep the running device above the editor without activating it.
-           This makes a generated popup usable while the main tool is maximized. */
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }}
     lv_lock();
@@ -778,13 +1506,17 @@ int main(int argc, char **argv) {{
     lv_indev_t *pointer = lv_windows_acquire_pointer_indev(display);
     lv_indev_t *keypad = lv_windows_acquire_keypad_indev(display);
     lv_indev_t *encoder = lv_windows_acquire_encoder_indev(display);
+#endif
     if (!pointer || !keypad || !encoder) {{
         lv_unlock();
         return 3;
     }}
     ui_router_t *router = ui_router_create(lv_display_get_screen_active(display));
+    ui_live_router = router;
+    ui_page_generation = 1;
     if (router) {{
-        ui_live_apply_font_tree(lv_display_get_screen_active(display));
+        ui_live_ensure_font_tree(lv_display_get_screen_active(display));
+        ui_live_fix_overlay_fonts();
         lv_obj_invalidate(ui_router_current(router));
         lv_refr_now(display);
         ui_simulator_write_diagnostics(router);
@@ -793,13 +1525,27 @@ int main(int argc, char **argv) {{
     if (!router) return 4;
     ui_frame_open(frame_map_name);
     ui_live_open(ipc_port);
+    uint32_t frame_tick = lv_tick_get();
     while (1) {{
+        ui_live_recv_enqueue();
         lv_lock();
-        ui_live_poll();
+        ui_live_run_queue();
         lv_unlock();
         uint32_t delay = lv_timer_handler();
+        if (lv_tick_elaps(frame_tick) >= 80) {{
+            lv_lock();
+            ui_live_fix_dropdown_fonts(lv_screen_active());
+            ui_frame_publish();
+            if (ui_frame_mapping) ui_crash_frame = ui_frame_mapping->sequence;
+            lv_unlock();
+            frame_tick = lv_tick_get();
+        }}
         if (delay == LV_NO_TIMER_READY) delay = LV_DEF_REFR_PERIOD;
+#ifdef UI_PREVIEW_SDL
+        SDL_Delay(delay);
+#else
         Sleep(delay);
+#endif
     }}
 }}
 '''
@@ -821,10 +1567,11 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
     delivery_profile["assets_dir"] = str(generated_dir / "dependencies" / "lvgl_assets")
+    delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
-    _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height))
-    _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec))
+    _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height, delivery_profile["backend"]))
+    _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec, delivery_profile["backend"]))
     _write_text_if_changed(root / "profile.json", json.dumps(delivery_profile, ensure_ascii=False, indent=2) + "\n")
     return project
 
@@ -840,10 +1587,20 @@ def _needs_cmake_configure(project: SimulatorProject) -> bool:
     return False
 
 
-def configure_and_build(project: SimulatorProject, profile: dict[str, Any]) -> tuple[int, str]:
+def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[int, str]:
     cmake = str(profile.get("cmake", "cmake"))
     output = ""
-    if _needs_cmake_configure(project):
+    needs = _needs_cmake_configure(project)
+    stale = _stop_stale_build_processes(project.build_dir)
+    # #region agent log
+    cache = project.build_dir / "CMakeCache.txt"
+    mtimes = {}
+    for path in (project.root / "CMakeLists.txt", project.root / "lv_conf.h", project.root / "simulator_main.c", cache):
+        mtimes[path.name] = path.stat().st_mtime if path.is_file() else None
+    _agent_dbg("B", "lvgl_simulator.py:configure_and_build", "configure decision", {"runId": "post-fix", "needs": needs, "killed": stale, "ninja_log": _ninja_log_lock_state(project.build_dir), "pids": _tool_pids(("ninja.exe", "cmake.exe")), "mtimes": mtimes})
+    # #endregion
+    if needs:
+        _report(progress_callback, "配置 CMake 工程")
         configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
         ninja = str(profile.get("ninja", ""))
         if ninja and _tool_available(ninja):
@@ -851,13 +1608,35 @@ def configure_and_build(project: SimulatorProject, profile: dict[str, Any]) -> t
         compiler = str(profile.get("compiler", ""))
         if compiler and _tool_available(compiler):
             configure_command.append(f"-DCMAKE_C_COMPILER={compiler}")
-        configure = subprocess.run(configure_command, capture_output=True, text=True)
+        try:
+            configure = _run_cancellable(configure_command, cancel_event=cancel_event)
+        except OperationCancelled as exc:
+            return -1, str(exc)
         output = configure.stdout + configure.stderr
+        # #region agent log
+        _agent_dbg("C", "lvgl_simulator.py:configure_and_build", "cmake configure finished", {"runId": "post-fix", "returncode": configure.returncode, "recompact": "failed recompaction" in output, "ninja_log": _ninja_log_lock_state(project.build_dir), "pids": _tool_pids(("ninja.exe", "cmake.exe")), "tail": output[-400:]})
+        # #endregion
+        if configure.returncode and _is_ninja_recompaction_failure(output):
+            removed = _reset_ninja_metadata(project.build_dir)
+            _report(progress_callback, "正在恢复 Ninja 构建缓存并重试")
+            retry_note = "\n检测到 Ninja 缓存重整权限冲突"
+            if removed:
+                retry_note += "，已重置 " + ", ".join(removed)
+            retry_note += "，正在重试 CMake 配置。\n"
+            try:
+                configure = _run_cancellable(configure_command, cancel_event=cancel_event)
+            except OperationCancelled as exc:
+                return -1, output + retry_note + str(exc)
+            output += retry_note + configure.stdout + configure.stderr
         if configure.returncode:
             return configure.returncode, output
     else:
         output = "skip cmake configure: existing build directory\n"
-    build = subprocess.run([cmake, "--build", str(project.build_dir), "--config", "Debug"], capture_output=True, text=True)
+    _report(progress_callback, "编译 LVGL 模拟器")
+    try:
+        build = _run_cancellable([cmake, "--build", str(project.build_dir), "--config", "Debug"], cancel_event=cancel_event)
+    except OperationCancelled as exc:
+        return -1, output + str(exc)
     return build.returncode, output + build.stdout + build.stderr
 
 

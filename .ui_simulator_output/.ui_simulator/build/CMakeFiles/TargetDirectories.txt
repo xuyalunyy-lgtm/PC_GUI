@@ -1,0 +1,15 @@
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/ui_lvgl_simulator.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/edit_cache.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/rebuild_cache.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/list_install_components.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/install.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/install/local.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/CMakeFiles/install/strip.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/lvgl.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/lvgl_thorvg.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/edit_cache.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/rebuild_cache.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/list_install_components.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/install.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/install/local.dir
+C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/CMakeFiles/install/strip.dir

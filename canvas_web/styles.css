@@ -1,0 +1,127 @@
+:root {
+  --stage-bg: #171b22;
+  --screen-bg: #f3f5f7;
+  --select: #3b82f6;
+  --assist: rgba(59, 130, 246, 0.35);
+  --text: #20252b;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--stage-bg);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  user-select: none;
+}
+
+#stage-wrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#stage {
+  position: relative;
+  transform-origin: center center;
+}
+
+#screen {
+  position: relative;
+  overflow: hidden;
+  background: var(--screen-bg);
+  box-shadow: 0 10px 40px rgba(0,0,0,0.35);
+}
+
+#assist {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+
+#selection {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.widget {
+  position: absolute;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: pre;
+}
+
+.widget.label { justify-content: flex-start; padding: 0 4px; }
+.widget.button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.widget.container, .widget.custom_container, .widget.list, .widget.table,
+.widget.tabview, .widget.tileview {
+  display: block;
+}
+.widget.image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.widget.image.stretch img { object-fit: fill; }
+.widget.image.cover img { object-fit: cover; }
+.widget.image.center img { object-fit: none; }
+
+.widget .svg-host {
+  width: 100%;
+  height: 100%;
+}
+
+.sel-box {
+  position: absolute;
+  border: 2px solid var(--select);
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.5) inset;
+  pointer-events: none;
+}
+.sel-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  right: -4px;
+  bottom: -4px;
+  background: #fff;
+  border: 1px solid var(--select);
+  pointer-events: auto;
+  cursor: nwse-resize;
+}
+.assist-bounds {
+  position: absolute;
+  border: 1px dashed var(--assist);
+}
+.assist-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(59,130,246,0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59,130,246,0.12) 1px, transparent 1px);
+}
+
+#banner {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(185, 28, 28, 0.92);
+  color: #fff;
+  font-size: 13px;
+  z-index: 50;
+}

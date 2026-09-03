@@ -61,6 +61,24 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);", with_font)
         self.assertNotIn("ui_apply_project_font", with_font)
 
+    def test_generates_per_widget_font_size(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "title", "type": "label", "text": "Hi", "style": {"font_size": 20}},
+                {"id": "body", "type": "label", "text": "Hi"},
+            ],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec, font_header="ui_project_font.h")
+        self.assertIn("lv_obj_set_style_text_font(title, &ui_project_font_20, LV_PART_MAIN);", source)
+        self.assertNotIn("lv_obj_set_style_text_font(body, &ui_project_font_20", source)
+        self.assertIn("lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);", source)
+
+    def test_rejects_invalid_font_size(self):
+        with self.assertRaisesRegex(ValueError, "font_size"):
+            validate_spec({"page": "main", "framework": "lvgl", "widgets": [{"id": "title", "type": "label", "style": {"font_size": 3}}]})
+
     def test_rejects_invalid_style_color(self):
         with self.assertRaisesRegex(ValueError, "#RRGGBB"):
             validate_spec({"page": "main", "framework": "lvgl", "widgets": [{"id": "button", "type": "button", "style": {"bg_color": "blue"}}]})
@@ -76,3 +94,23 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("lv_obj_t *confirm_label = lv_label_create(confirm);", source)
         self.assertIn("lv_label_set_text(confirm_label,", source)
         self.assertIn("lv_obj_center(confirm_label);", source)
+
+    def test_generates_arc_center_value_and_thin_slider_defaults(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "temperature", "type": "arc", "x": 10, "y": 10, "width": 100, "height": 100, "min_value": 0, "max_value": 100, "value": 72},
+                {"id": "volume", "type": "slider", "x": 10, "y": 120, "width": 200, "height": 24, "min_value": 0, "max_value": 100, "value": 65},
+            ],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertIn("temperature = lv_arc_create(page);", source)
+        self.assertIn("lv_arc_set_value(temperature, 72);", source)
+        self.assertIn("lv_obj_t *temperature_label = lv_label_create(temperature);", source)
+        self.assertIn('"72"', source)
+        self.assertIn("lv_obj_center(temperature_label);", source)
+        self.assertIn("lv_obj_set_style_arc_width(temperature, 6, LV_PART_INDICATOR);", source)
+        self.assertIn("volume = lv_slider_create(page);", source)
+        self.assertIn("LV_PART_KNOB", source)
+        self.assertIn("0xFFFFFF", source)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
 from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, lvgl_structure_key, rename_image_asset
-from lvgl_simulator import PORTABLE_TOOLCHAIN, SimulatorProject, _needs_cmake_configure, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_text, runtime_profile_at, simulator_memory_budget
+from lvgl_simulator import PORTABLE_TOOLCHAIN, SimulatorProject, _needs_cmake_configure, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_font_manifest, project_text, runtime_profile_at, simulator_memory_budget
 
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
@@ -104,6 +104,39 @@ class UiProductivityTests(unittest.TestCase):
         self.assertIn("提", chars)
         self.assertIn("示", chars)
 
+    def test_project_font_skips_control_characters_from_option_lists(self):
+        spec = {
+            "page": "input", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80},
+            "widgets": [{"id": "time", "type": "roller", "text": "08:00\n09:00\n10:00"}],
+        }
+        chars = project_text(spec)
+        self.assertNotIn("\n", chars)
+        self.assertNotIn("\r", chars)
+        self.assertIn("0", chars)
+        self.assertIn(":", chars)
+        self.assertNotIn("U+000A", project_font_manifest(spec))
+
+    def test_project_font_sizes_include_widget_and_default(self):
+        from lvgl_simulator import generate_project_font, project_font_manifest
+        from ui_productivity import project_font_sizes
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80},
+            "widgets": [
+                {"id": "title", "type": "label", "text": "Hi", "style": {"font_size": 20}},
+                {"id": "body", "type": "label", "text": "Hi"},
+            ],
+        }
+        self.assertEqual(project_font_sizes(spec), [14, 20])
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(generate_project_font(spec, Path(folder), {}))
+            header = (Path(folder) / "dependencies" / "fonts" / "ui_project_font.h").read_text(encoding="utf-8")
+            self.assertIn("ui_project_font_14", header)
+            self.assertIn("ui_project_font_20", header)
+            self.assertIn("#define ui_project_font ui_project_font_14", header)
+            self.assertIn("# sizes: 14,20", project_font_manifest(spec))
+
     def test_portable_toolchain_reuses_complete_cached_tools(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -194,7 +227,7 @@ class UiProductivityTests(unittest.TestCase):
         duplicate = {**base, "widgets": [{"id": "a", "type": "button"}, {"id": "a", "type": "label"}]}
         with self.assertRaises(ValueError):
             validate_spec(duplicate)
-        unknown = {**base, "widgets": [{"id": "a", "type": "chart"}]}
+        unknown = {**base, "widgets": [{"id": "a", "type": "not_a_widget"}]}
         with self.assertRaises(ValueError):
             validate_spec(unknown)
         unsafe = {**base, "widgets": [{"id": "hero", "type": "image", "asset": "C:/secret.png"}]}
@@ -725,7 +758,7 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("b", app.selected_ids)
             self.assertEqual(app.selected_widget, "b")
             app._start_widget_placement("label")
-            self.assertEqual(app._palette_buttons["label"].cget("style"), "SegmentOn.TButton")
+            self.assertEqual(app._place_tool["type"], "label")
             app._cancel_widget_placement()
             self.assertIn("×", app.chrome_summary.cget("text"))
         finally:
@@ -746,18 +779,38 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
-    def test_gui_preview_modes_keep_design_canvas_as_default(self):
+    def test_gui_preview_modes_default_to_instant_canvas(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()
         try:
             app.withdraw()
-            self.assertEqual(app._preview_display_mode, "design")
-            self.assertEqual(app._set_preview_display_mode("device"), "break")
-            self.assertEqual(app._preview_display_mode, "device")
+            self.assertEqual(app._preview_display_mode, "instant")
+            self.assertEqual(app._set_preview_display_mode("design"), "break")
+            self.assertEqual(app._preview_display_mode, "instant")
+            self.assertTrue(app._layout_assist)
             self.assertEqual(app._set_preview_display_mode("compare"), "break")
             self.assertEqual(app._preview_display_mode, "compare")
             self.assertEqual(app._set_preview_display_mode("invalid"), "break")
             self.assertEqual(app._preview_display_mode, "compare")
+            self.assertEqual(app._set_preview_display_mode("device"), "break")
+            self.assertEqual(app._preview_display_mode, "instant")
+        finally:
+            app.destroy()
+
+    def test_gui_compare_mode_places_lvgl_pane_beside_layout(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app.update()
+            app._set_preview_display_mode("compare")
+            spec = app.read_spec()
+            app._redraw_canvas(spec)
+            app.update()
+            self.assertIsNotNone(app._lvgl_pane_origin)
+            self.assertTrue(app.canvas.find_withtag("layout_wire"))
+            scale, ox, _oy = app._canvas_transform
+            self.assertGreater(app._lvgl_pane_origin[0], ox)
         finally:
             app.destroy()
 
@@ -840,7 +893,7 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
-    def test_canvas_renders_png_image_when_asset_exists(self):
+    def test_layout_view_draws_wireframe_without_image_bitmaps(self):
         import ui_productivity_gui as gui
         asset = gui.IMAGE_DIR / "zz_test_preview.png"
         asset.parent.mkdir(parents=True, exist_ok=True)
@@ -851,15 +904,19 @@ class UiProductivityTests(unittest.TestCase):
             app.update()
             spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_image", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
             app._write_spec_to_editor(spec)
-            app.render_preview(spec)
+            app._show_compare_surfaces(True)
+            app._preview_display_mode = "compare"
+            app._force_tk_preview = True
+            app._redraw_canvas(spec)
             app.update()
-            self.assertIn("preview_image", app._image_refs)
+            self.assertTrue(app.canvas.find_withtag("widget:preview_image"))
+            self.assertNotIn("preview_image", app._image_refs)
         finally:
             app.destroy()
             if asset.exists():
                 asset.unlink()
 
-    def test_canvas_renders_jpeg_when_optional_pillow_exists(self):
+    def test_layout_view_does_not_embed_jpeg_bitmaps(self):
         import ui_productivity_gui as gui
         if gui.Image is None or gui.ImageTk is None:
             self.skipTest("Pillow is not installed")
@@ -872,15 +929,19 @@ class UiProductivityTests(unittest.TestCase):
             app.update()
             spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_jpeg", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
             app._write_spec_to_editor(spec)
-            app.render_preview(spec)
+            app._show_compare_surfaces(True)
+            app._preview_display_mode = "compare"
+            app._force_tk_preview = True
+            app._redraw_canvas(spec)
             app.update()
-            self.assertIn("preview_jpeg", app._image_refs)
+            self.assertTrue(app.canvas.find_withtag("widget:preview_jpeg"))
+            self.assertNotIn("preview_jpeg", app._image_refs)
         finally:
             app.destroy()
             if asset.exists():
                 asset.unlink()
 
-    def test_canvas_animates_gif_when_optional_pillow_exists(self):
+    def test_layout_view_does_not_animate_gif(self):
         import ui_productivity_gui as gui
         if gui.Image is None or gui.ImageTk is None:
             self.skipTest("Pillow is not installed")
@@ -894,14 +955,40 @@ class UiProductivityTests(unittest.TestCase):
             app.update()
             spec = {"page": "main", "framework": "qt", "screen": {"width": 100, "height": 80}, "widgets": [{"id": "preview_gif", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30}]}
             app._write_spec_to_editor(spec)
-            app.render_preview(spec)
+            app._show_compare_surfaces(True)
+            app._preview_display_mode = "compare"
+            app._force_tk_preview = True
+            app._redraw_canvas(spec)
             app.update()
-            self.assertEqual(len(app._gif_items["preview_gif"][1]), 2)
-            app.update_idletasks()
+            self.assertTrue(app.canvas.find_withtag("widget:preview_gif"))
+            self.assertEqual(app._gif_items, {})
         finally:
             app.destroy()
             if asset.exists():
                 asset.unlink()
+
+    def test_layout_alignment_ignores_style_and_detects_shift(self):
+        import ui_productivity_gui as gui
+        if gui.Image is None or gui.ImageDraw is None:
+            self.skipTest("Pillow is not installed")
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            spec = {
+                "page": "main", "framework": "lvgl", "screen": {"width": 100, "height": 80},
+                "widgets": [{"id": "save", "type": "button", "x": 10, "y": 10, "width": 40, "height": 20}],
+            }
+            painted = gui.Image.new("RGB", (100, 80), (180, 180, 180))
+            gui.ImageDraw.Draw(painted).rectangle((10, 10, 49, 29), fill=(40, 90, 180))
+            findings, summary = app._layout_alignment_report(painted, spec)
+            self.assertEqual(findings, [])
+            self.assertEqual(summary["matched"], 1)
+            shifted = gui.Image.new("RGB", (100, 80), (180, 180, 180))
+            gui.ImageDraw.Draw(shifted).rectangle((10, 42, 49, 61), fill=(40, 90, 180))
+            findings, summary = app._layout_alignment_report(shifted, spec)
+            self.assertTrue(any(item["id"] == "save" and item["type"] == "布局偏移" for item in findings))
+        finally:
+            app.destroy()
 
     def test_generate_tune_preserves_slot(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1007,6 +1094,9 @@ class UiProductivityTests(unittest.TestCase):
             source = next(path for path in paths if path.suffix == ".c")
             text = source.read_text(encoding="utf-8")
             self.assertNotIn("ui_live_register", text)
+            self.assertNotIn("SDL2", text)
+            self.assertNotIn("LV_USE_SDL", text)
+            self.assertNotIn("--ipc-port", text)
 
     def test_hot_fields_do_not_change_structure_key(self):
         page = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "A", "x": 1, "y": 2, "width": 10, "height": 10, "style": {"bg_color": "#FFFFFF"}}]}
@@ -1014,6 +1104,22 @@ class UiProductivityTests(unittest.TestCase):
         self.assertEqual(lvgl_structure_key(page), lvgl_structure_key(moved))
         added = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": page["widgets"] + [{"id": "extra", "type": "label"}]}
         self.assertNotEqual(lvgl_structure_key(page), lvgl_structure_key(added))
+        resized = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "A", "x": 1, "y": 2, "width": 10, "height": 10, "style": {"bg_color": "#FFFFFF", "font_size": 20}}]}
+        self.assertNotEqual(lvgl_structure_key(page), lvgl_structure_key(resized))
+        project = {
+            "project": "gallery", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80},
+            "pages": [
+                {"name": "home", "widgets": [{"id": "a", "type": "label"}]},
+                {"name": "next", "widgets": [{"id": "b", "type": "button"}]},
+            ],
+        }
+        self.assertEqual(lvgl_structure_key(project), lvgl_structure_key({**project, "initial_page": "next"}))
+
+    def test_font_converter_ranges_are_compact(self):
+        from lvgl_simulator import _font_range_args
+        self.assertEqual(_font_range_args("CBA"), ["--range", "0x41-0x43"])
+        self.assertIn("0x20-0x20", _font_range_args("A C"))
 
     def test_skip_cmake_configure_when_cache_is_fresh(self):
         import os
@@ -1032,6 +1138,9 @@ class UiProductivityTests(unittest.TestCase):
             os.utime(root / "lv_conf.h", (now - 20, now - 20))
             os.utime(cache, (now, now))
             project = SimulatorProject(root=root, generated_dir=root / "generated", build_dir=build)
+            self.assertFalse(_needs_cmake_configure(project))
+            (root / "simulator_main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            os.utime(root / "simulator_main.c", (now + 5, now + 5))
             self.assertFalse(_needs_cmake_configure(project))
             os.utime(cmake_lists, (now + 5, now + 5))
             self.assertTrue(_needs_cmake_configure(project))

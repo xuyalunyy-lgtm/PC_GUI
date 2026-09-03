@@ -20,6 +20,75 @@ LIFECYCLE_END = "/* === USER PAGE LIFECYCLE END === */"
 CUSTOM_BEGIN = "/* === USER CUSTOM CODE VIA AGENT BEGIN === */"
 CUSTOM_END = "/* === USER CUSTOM CODE VIA AGENT END === */"
 
+# The generator deliberately keeps this registry platform-neutral: it models
+# LVGL widgets and never a display, touch or board driver.  The GUI imports it
+# too, so validation, canvas defaults and C emission share one vocabulary.
+WIDGET_TYPES = frozenset({
+    "label", "button", "slider", "image", "container", "custom_container", "component",
+    "switch", "checkbox", "bar", "arc", "dropdown", "roller", "textarea", "keyboard",
+    "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led",
+})
+EVENT_CODES = {
+    "clicked": "LV_EVENT_CLICKED", "pressed": "LV_EVENT_PRESSED", "released": "LV_EVENT_RELEASED",
+    "value_changed": "LV_EVENT_VALUE_CHANGED", "ready": "LV_EVENT_READY", "cancel": "LV_EVENT_CANCEL",
+    "focused": "LV_EVENT_FOCUSED", "defocused": "LV_EVENT_DEFOCUSED", "scroll": "LV_EVENT_SCROLL",
+    "gesture": "LV_EVENT_GESTURE",
+}
+STYLE_PARTS = {"main", "indicator", "knob", "items", "selected", "cursor", "scrollbar"}
+STYLE_STATES = {"default", "pressed", "focused", "checked", "disabled", "edited"}
+FLEX_FLOWS = {"row", "row_wrap", "row_reverse", "row_wrap_reverse", "column", "column_wrap", "column_reverse", "column_wrap_reverse"}
+FLEX_ALIGNS = {"start", "end", "center", "space_evenly", "space_around", "space_between"}
+GRID_ALIGNS = {"start", "end", "center", "stretch", "space_evenly", "space_around", "space_between"}
+STYLE_PROPERTIES = {
+    "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+    "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
+    "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
+    "transform_rotation", "transform_scale_x", "transform_scale_y", "font_size",
+}
+DEFAULT_FONT_SIZE = 14
+MIN_FONT_SIZE = 8
+MAX_FONT_SIZE = 48
+
+
+def _normalize_font_size(value: Any, label: str = "font_size") -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not MIN_FONT_SIZE <= value <= MAX_FONT_SIZE:
+        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
+    return value
+
+
+def project_font_symbol(size: int) -> str:
+    return f"ui_project_font_{int(size)}"
+
+
+def project_default_font_size(spec: dict[str, Any]) -> int:
+    screen = spec.get("screen", {}) if isinstance(spec.get("screen", {}), dict) else {}
+    if "font_size" in screen:
+        return _normalize_font_size(screen["font_size"], "screen.font_size")
+    return DEFAULT_FONT_SIZE
+
+
+def _collect_font_sizes(node: Any, sizes: set[int]) -> None:
+    if isinstance(node, dict):
+        style = node.get("style")
+        if isinstance(style, dict) and "font_size" in style:
+            sizes.add(_normalize_font_size(style["font_size"]))
+        for entry in node.get("styles", []) if isinstance(node.get("styles"), list) else []:
+            props = entry.get("props", {}) if isinstance(entry, dict) else {}
+            if isinstance(props, dict) and "font_size" in props:
+                sizes.add(_normalize_font_size(props["font_size"]))
+        for child in node.values():
+            _collect_font_sizes(child, sizes)
+    elif isinstance(node, list):
+        for child in node:
+            _collect_font_sizes(child, sizes)
+
+
+def project_font_sizes(spec: dict[str, Any]) -> list[int]:
+    """Return every bitmap size the generator must emit, always including 14px."""
+    sizes = {DEFAULT_FONT_SIZE, project_default_font_size(spec)}
+    _collect_font_sizes(normalize_project(spec), sizes)
+    return sorted(sizes)
+
 
 def load_spec(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -34,8 +103,12 @@ def is_project_spec(data: dict[str, Any]) -> bool:
 def normalize_project(data: dict[str, Any]) -> dict[str, Any]:
     """Return the project form while keeping legacy page specs readable."""
     if is_project_spec(data):
-        return copy.deepcopy(data)
+        project = copy.deepcopy(data)
+        project.setdefault("schema_version", 2)
+        project.setdefault("model", {})
+        return project
     return {
+        "schema_version": 2,
         "project": str(data.get("page", "project")),
         "framework": data.get("framework"),
         "qt_version": str(data.get("qt_version", "6")),
@@ -43,18 +116,41 @@ def normalize_project(data: dict[str, Any]) -> dict[str, Any]:
         "screen": copy.deepcopy(data.get("screen", {"width": 320, "height": 240})),
         "initial_page": str(data.get("page", "main")),
         "components": copy.deepcopy(data.get("components", [])),
+        "model": copy.deepcopy(data.get("model", {})),
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
 
 
-def _validate_event(widget: dict[str, Any], event: Any, page_names: set[str]) -> None:
-    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back"}:
-        raise ValueError(f"{widget.get('id')}.events.clicked must use navigate or back")
+def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_names: set[str], targets: dict[str, dict[str, Any]]) -> None:
+    if event_name not in EVENT_CODES:
+        raise ValueError(f"{widget.get('id')}.events has unsupported event: {event_name}")
+    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back", "set", "toggle", "show", "hide", "callback"}:
+        raise ValueError(f"{widget.get('id')}.events.{event_name} has an unsupported action")
     if event.get("action") == "navigate":
         target = event.get("page")
         if not isinstance(target, str) or target not in page_names:
             raise ValueError(f"{widget.get('id')} navigates to unknown page: {target}")
+    if event.get("action") in {"set", "toggle", "show", "hide"}:
+        target = event.get("target")
+        if not isinstance(target, str) or target not in targets:
+            raise ValueError(f"{widget.get('id')}.events.{event_name} references an unknown target: {target}")
+    if event.get("action") == "set" and "value" not in event:
+        raise ValueError(f"{widget.get('id')}.events.{event_name}.set requires a value")
+    if event.get("action") == "set" and event.get("property", "opa") not in {"opa", "visible", "checked", "value", "text"}:
+        raise ValueError(f"{widget.get('id')}.events.{event_name}.set has an unsupported property")
+    if event.get("action") in {"set", "toggle"}:
+        target_type = targets[str(event["target"])].get("type")
+        prop = "checked" if event.get("action") == "toggle" else event.get("property", "opa")
+        allowed = {
+            "checked": {"switch", "checkbox"},
+            "value": {"slider", "bar", "arc"},
+            "text": {"label", "checkbox", "dropdown", "roller", "textarea"},
+        }
+        if prop in allowed and target_type not in allowed[prop]:
+            raise ValueError(f"{widget.get('id')}.events.{event_name} cannot set {prop} on {target_type}")
+    if event.get("action") == "callback" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(event.get("name", ""))):
+        raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
 
 
 def validate_project(data: dict[str, Any]) -> None:
@@ -66,6 +162,14 @@ def validate_project(data: dict[str, Any]) -> None:
         raise ValueError("qt_version must be '5' or '6'")
     if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
         raise ValueError("lvgl_version must be '8' or '9'")
+    if "schema_version" in data and (not isinstance(data["schema_version"], int) or data["schema_version"] < 1):
+        raise ValueError("schema_version must be a positive integer")
+    if "model" in data and not isinstance(data["model"], dict):
+        raise ValueError("model must be an object")
+    if "translations" in data:
+        translations = data["translations"]
+        if not isinstance(translations, dict) or not all(isinstance(language, str) and isinstance(strings, dict) and all(isinstance(key, str) and isinstance(value, str) for key, value in strings.items()) for language, strings in translations.items()):
+            raise ValueError("translations must map language codes to string maps")
     for key in ("width", "height"):
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
@@ -83,17 +187,18 @@ def validate_project(data: dict[str, Any]) -> None:
     base = {"framework": data["framework"], "screen": data["screen"], "components": data.get("components", [])}
     for page in data["pages"]:
         page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
-        validate_spec(page_data)
+        validate_spec(page_data, _skip_events=True)
+        targets = {str(widget["id"]): widget for widget in page_data["widgets"]}
         for widget in page_data["widgets"]:
             events = widget.get("events", {})
             if events:
                 if not isinstance(events, dict):
                     raise ValueError(f"{widget['id']}.events must be an object")
-                if "clicked" in events:
-                    _validate_event(widget, events["clicked"], page_names)
+                for event_name, event in events.items():
+                    _validate_event(widget, str(event_name), event, page_names, targets)
 
 
-def validate_spec(data: dict[str, Any]) -> None:
+def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if not isinstance(data, dict):
         raise ValueError("spec must be an object")
     if is_project_spec(data):
@@ -115,9 +220,11 @@ def validate_spec(data: dict[str, Any]) -> None:
     for key in ("width", "height"):
         if not isinstance(screen.get(key), (int, float)) or screen[key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
-    allowed = {"label", "button", "slider", "image", "container", "custom_container", "component"}
+    if "font_size" in screen:
+        _normalize_font_size(screen.get("font_size"), "screen.font_size")
+    allowed = WIDGET_TYPES
     style_colors = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
-    style_numbers = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255), "pad_all": (0, 32767)}
+    style_numbers = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255), "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE)}
     ids = set()
     image_symbols = set()
     for widget in data["widgets"]:
@@ -144,7 +251,7 @@ def validate_spec(data: dict[str, Any]) -> None:
             image_align = widget.get("image_align", "contain")
             if image_align not in {"contain", "stretch", "cover", "center"}:
                 raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
-        if widget.get("type") == "slider":
+        if widget.get("type") in {"slider", "bar", "arc"}:
             minimum = widget.get("min_value", 0)
             maximum = widget.get("max_value", 100)
             value = widget.get("value", minimum)
@@ -153,7 +260,7 @@ def validate_spec(data: dict[str, Any]) -> None:
         style = widget.get("style", {})
         if not isinstance(style, dict):
             raise ValueError(f"{wid}.style must be an object")
-        unsupported_style = set(style) - style_colors - set(style_numbers)
+        unsupported_style = set(style) - STYLE_PROPERTIES - {"indicator_color", "knob_color"}
         if unsupported_style:
             raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported_style))}")
         for key in style_colors:
@@ -162,10 +269,60 @@ def validate_spec(data: dict[str, Any]) -> None:
         for key, (minimum, maximum) in style_numbers.items():
             if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
                 raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
+        styles = widget.get("styles", [])
+        if styles and not isinstance(styles, list):
+            raise ValueError(f"{wid}.styles must be an array")
+        for entry in styles:
+            if not isinstance(entry, dict) or entry.get("part", "main") not in STYLE_PARTS or entry.get("state", "default") not in STYLE_STATES:
+                raise ValueError(f"{wid}.styles entries require a supported part and state")
+            props = entry.get("props", {})
+            if not isinstance(props, dict) or set(props) - STYLE_PROPERTIES:
+                raise ValueError(f"{wid}.styles has unsupported properties")
+            for key, value in props.items():
+                if key.endswith("_color") and (not isinstance(value, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", value)):
+                    raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
+                if key == "text_align" and value not in {"left", "center", "right", "auto"}:
+                    raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")
+                if key == "font_size":
+                    _normalize_font_size(value, f"{wid}.styles.font_size")
+                    continue
+                if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
+                    raise ValueError(f"{wid}.styles.{key} must be an integer")
+        layout = widget.get("layout")
+        if layout is not None:
+            if not isinstance(layout, dict) or layout.get("type") not in {"flex", "grid"}:
+                raise ValueError(f"{wid}.layout.type must be flex or grid")
+            if layout.get("type") == "flex":
+                if layout.get("flow", "row_wrap") not in FLEX_FLOWS:
+                    raise ValueError(f"{wid}.layout.flow is unsupported")
+                for key in ("main_place", "cross_place", "track_place"):
+                    if layout.get(key, "start") not in FLEX_ALIGNS:
+                        raise ValueError(f"{wid}.layout.{key} is unsupported")
+            if layout.get("type") == "grid":
+                for key in ("columns", "rows"):
+                    if key in layout and (not isinstance(layout[key], list) or not layout[key]):
+                        raise ValueError(f"{wid}.layout.{key} must be a non-empty array")
+        grid = widget.get("grid")
+        if grid is not None and (not isinstance(grid, dict) or not all(key in {"column", "row", "column_span", "row_span", "x_align", "y_align"} for key in grid)):
+            raise ValueError(f"{wid}.grid has unsupported properties")
+        if isinstance(grid, dict):
+            for key in ("x_align", "y_align"):
+                if grid.get(key, "stretch") not in GRID_ALIGNS:
+                    raise ValueError(f"{wid}.grid.{key} is unsupported")
+        binding = widget.get("binding")
+        if binding is not None and (not isinstance(binding, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in binding.items())):
+            raise ValueError(f"{wid}.binding must map properties to model keys")
+        if "text_key" in widget and not isinstance(widget["text_key"], str):
+            raise ValueError(f"{wid}.text_key must be a string")
+        if "focus_order" in widget and (not isinstance(widget["focus_order"], int) or widget["focus_order"] < 0):
+            raise ValueError(f"{wid}.focus_order must be a non-negative integer")
+        if "focusable" in widget and not isinstance(widget["focusable"], bool):
+            raise ValueError(f"{wid}.focusable must be a boolean")
         for key in ("x", "y", "width", "height"):
-            if not isinstance(widget.get(key, 0), (int, float)):
-                raise ValueError(f"{wid}.{key} must be numeric")
-        if widget.get("width", 0) < 0 or widget.get("height", 0) < 0:
+            value = widget.get(key, 0)
+            if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
+                raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
+        if (isinstance(widget.get("width", 0), (int, float)) and widget.get("width", 0) < 0) or (isinstance(widget.get("height", 0), (int, float)) and widget.get("height", 0) < 0):
             raise ValueError(f"{wid} dimensions cannot be negative")
         if "scrollable" in widget:
             if widget.get("type") not in {"container", "custom_container"}:
@@ -173,10 +330,26 @@ def validate_spec(data: dict[str, Any]) -> None:
             if not isinstance(widget.get("scrollable"), bool):
                 raise ValueError(f"{wid}.scrollable must be a boolean")
     _validate_widget_parents(data["widgets"])
+    targets = {str(widget["id"]): widget for widget in data["widgets"]}
+    for index, widget in enumerate(data["widgets"]):
+        if widget.get("type") == "keyboard" and "target" in widget:
+            target = widget["target"]
+            if not isinstance(target, str) or target not in targets or targets[target].get("type") != "textarea":
+                raise ValueError(f"{widget['id']}.target must reference a textarea")
+            if next(i for i, item in enumerate(data["widgets"]) if item["id"] == target) >= index:
+                raise ValueError(f"{widget['id']}.target textarea must be declared before the keyboard")
+        if not _skip_events:
+            events = widget.get("events", {})
+            if events:
+                if not isinstance(events, dict):
+                    raise ValueError(f"{widget['id']}.events must be an object")
+                for event_name, event in events.items():
+                    _validate_event(widget, str(event_name), event, {str(data["page"])}, targets)
     components = data.get("components", [])
     if not isinstance(components, list):
         raise ValueError("components must be an array")
     component_names = set()
+    component_props: dict[str, set[str]] = {}
     for component in components:
         name = component.get("name")
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
@@ -184,12 +357,31 @@ def validate_spec(data: dict[str, Any]) -> None:
         if name in component_names:
             raise ValueError(f"duplicate component name: {name}")
         component_names.add(name)
+        props = component.get("props", {})
+        if not isinstance(props, dict) or not all(isinstance(prop, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop) and isinstance(default, str) for prop, default in props.items()):
+            raise ValueError(f"{name}.props must map valid names to string defaults")
+        component_props[name] = set(props)
         for key in ("width", "height"):
             if not isinstance(component.get(key, 0), (int, float)) or component.get(key, 0) < 0:
                 raise ValueError(f"{name}.{key} must be a non-negative number")
     for widget in data["widgets"]:
         if "component" in widget and widget["component"] not in component_names:
             raise ValueError(f"{widget['id']} references unknown component: {widget['component']}")
+        if "props" in widget:
+            if widget.get("type") != "component" or not isinstance(widget["props"], dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in widget["props"].items()):
+                raise ValueError(f"{widget['id']}.props is only valid for component string properties")
+            unknown_props = set(widget["props"]) - component_props.get(str(widget.get("component")), set())
+            if unknown_props:
+                raise ValueError(f"{widget['id']} uses unknown component properties: {', '.join(sorted(unknown_props))}")
+    # Components use the same node grammar as pages; validating their tree here
+    # prevents a library component from becoming a hidden codegen failure.
+    for component in components:
+        nested = component.get("widgets", [])
+        if nested:
+            if not isinstance(nested, list):
+                raise ValueError(f"{component['name']}.widgets must be an array")
+            component_refs = [{key: value for key, value in item.items() if key != "widgets"} for item in components]
+            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": data.get("lvgl_version", "9"), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
 
 
 def parse_value(raw: str) -> Any:
@@ -222,7 +414,7 @@ def set_property(spec: dict[str, Any], expression: str) -> None:
     raise ValueError(f"unknown widget: {widget_id}")
 
 
-CONTAINER_TYPES = frozenset({"container", "custom_container"})
+CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "table", "tabview", "tileview"})
 
 
 def widget_parent_id(widget: dict[str, Any] | None) -> str:
@@ -321,6 +513,10 @@ def wname(widget: dict[str, Any]) -> str:
 
 def component_class(name: str) -> str:
     return "".join(part.title() for part in name.split("_")) + "Component"
+
+
+def component_props_type(name: str) -> str:
+    return f"comp_{name}_props_t"
 
 
 def page_class(name: str) -> str:
@@ -441,11 +637,43 @@ def _main_style_items(style: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
     return tuple((key, style[key]) for key in keys if key in style)
 
 
+def _lvgl_dimension(value: Any) -> str:
+    """Translate portable DSL dimensions into LVGL expressions."""
+    if isinstance(value, str):
+        if value in {"content", "auto"}:
+            return "LV_SIZE_CONTENT"
+        if value.endswith("%"):
+            return f"LV_PCT({int(float(value[:-1]))})"
+    return str(int(value or 0))
+
+
+def _lvgl_state(state: str) -> str:
+    return {"default": "LV_STATE_DEFAULT", "pressed": "LV_STATE_PRESSED", "focused": "LV_STATE_FOCUSED", "checked": "LV_STATE_CHECKED", "disabled": "LV_STATE_DISABLED", "edited": "LV_STATE_EDITED"}[state]
+
+
+def _lvgl_part(part: str) -> str:
+    return {"main": "LV_PART_MAIN", "indicator": "LV_PART_INDICATOR", "knob": "LV_PART_KNOB", "items": "LV_PART_ITEMS", "selected": "LV_PART_SELECTED", "cursor": "LV_PART_CURSOR", "scrollbar": "LV_PART_SCROLLBAR"}[part]
+
+
 def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: bool = False) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
     declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
+    view_type = f"{page}_view_t"
+    def view_member(widget: dict[str, Any]) -> str:
+        # `root` is reserved for the generated page root; preserve a user
+        # widget named root through an unambiguous public member.
+        return f"{wname(widget)}_widget" if wname(widget) == "root" else wname(widget)
+    view_fields = "\n".join(f"    lv_obj_t *{view_member(w)};" for w in spec["widgets"])
+    view_assignments = "\n".join(f"    if (view) view->{view_member(w)} = {wname(w)};" for w in spec["widgets"])
+    focus_widgets = sorted((w for w in spec["widgets"] if w.get("focusable", w.get("type") in {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"})), key=lambda w: int(w.get("focus_order", 100000)))
+    group_assignments = "\n".join(f"    if (view->{view_member(w)}) lv_group_add_obj(group, view->{view_member(w)});" for w in focus_widgets)
+    bindings: list[tuple[str, str, str, str]] = []
+    for widget in spec["widgets"]:
+        for prop, key in widget.get("binding", {}).items() if isinstance(widget.get("binding"), dict) else ():
+            bindings.append((view_member(widget), str(prop), str(key), str(widget.get("type", ""))))
     lvgl_version = str(spec.get("lvgl_version", "8"))
+    remove_state = "lv_obj_remove_state" if lvgl_version == "9" else "lv_obj_clear_state"
     image_declare = "LV_IMG_DECLARE" if lvgl_version == "8" else "LV_IMAGE_DECLARE"
     image_creator = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
     image_set_source = "lv_img_set_src" if lvgl_version == "8" else "lv_image_set_src"
@@ -469,18 +697,72 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
 
     def style_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
         style = widget.get("style", {})
-        if not isinstance(style, dict) or not style:
+        if not isinstance(style, dict):
+            return []
+        if not style and not widget.get("styles", []):
             return []
         result = []
         items = _main_style_items(style)
         if items:
             result.append(f"    lv_obj_add_style({widget_id}, &{pooled_styles[items]}, LV_PART_MAIN);")
-        if widget.get("type") == "slider":
+        if widget.get("type") in {"slider", "bar", "arc"}:
             if "indicator_color" in style:
-                result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(style['indicator_color'])}), LV_PART_INDICATOR);")
-            if "knob_color" in style:
+                part = "LV_PART_INDICATOR"
+                prop = "bg_color" if widget.get("type") != "arc" else "arc_color"
+                result.append(f"    lv_obj_set_style_{prop}({widget_id}, lv_color_hex({color_hex(style['indicator_color'])}), {part});")
+            if widget.get("type") == "slider" and "knob_color" in style:
                 result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(style['knob_color'])}), LV_PART_KNOB);")
+        if "font_size" in style:
+            size = _normalize_font_size(style["font_size"], f"{widget_id}.style.font_size")
+            result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, LV_PART_MAIN);")
+        # Modern DSL styles are explicit about LVGL part and state.  Direct
+        # setters keep generated C compact while legacy `style` stays pooled.
+        for entry in widget.get("styles", []):
+            part_state = f"{_lvgl_part(entry.get('part', 'main'))} | {_lvgl_state(entry.get('state', 'default'))}"
+            for key, value in entry.get("props", {}).items():
+                if key.endswith("_color"):
+                    result.append(f"    lv_obj_set_style_{key}({widget_id}, lv_color_hex({color_hex(value)}), {part_state});")
+                elif key == "text_align":
+                    result.append(f"    lv_obj_set_style_text_align({widget_id}, LV_TEXT_ALIGN_{str(value).upper()}, {part_state});")
+                elif key == "font_size":
+                    size = _normalize_font_size(value, f"{widget_id}.styles.font_size")
+                    result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, {part_state});")
+                else:
+                    result.append(f"    lv_obj_set_style_{key}({widget_id}, {int(value)}, {part_state});")
         return result
+
+    def layout_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
+        layout = widget.get("layout", {})
+        if not layout:
+            return []
+        if layout.get("type") == "flex":
+            flow = str(layout.get("flow", "row_wrap")).upper()
+            main = str(layout.get("main_place", "start")).upper()
+            cross = str(layout.get("cross_place", "start")).upper()
+            track = str(layout.get("track_place", "start")).upper()
+            result = [f"    lv_obj_set_layout({widget_id}, LV_LAYOUT_FLEX);", f"    lv_obj_set_flex_flow({widget_id}, LV_FLEX_FLOW_{flow});", f"    lv_obj_set_flex_align({widget_id}, LV_FLEX_ALIGN_{main}, LV_FLEX_ALIGN_{cross}, LV_FLEX_ALIGN_{track});"]
+            if "row_gap" in layout: result.append(f"    lv_obj_set_style_pad_row({widget_id}, {int(layout['row_gap'])}, LV_PART_MAIN);")
+            if "column_gap" in layout: result.append(f"    lv_obj_set_style_pad_column({widget_id}, {int(layout['column_gap'])}, LV_PART_MAIN);")
+            return result
+        def track(value: Any) -> str:
+            if isinstance(value, int): return str(value)
+            raw = str(value).lower()
+            if raw == "content": return "LV_GRID_CONTENT"
+            if raw.endswith("fr"): return f"LV_GRID_FR({int(raw[:-2] or '1')})"
+            return str(int(raw))
+        columns = ", ".join(track(value) for value in layout.get("columns", ["1fr"]))
+        rows = ", ".join(track(value) for value in layout.get("rows", ["1fr"]))
+        return [f"    static int32_t {widget_id}_grid_columns[] = {{ {columns}, LV_GRID_TEMPLATE_LAST }};", f"    static int32_t {widget_id}_grid_rows[] = {{ {rows}, LV_GRID_TEMPLATE_LAST }};", f"    lv_obj_set_grid_dsc_array({widget_id}, {widget_id}_grid_columns, {widget_id}_grid_rows);", f"    lv_obj_set_layout({widget_id}, LV_LAYOUT_GRID);"]
+
+    def grid_cell_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
+        grid = widget.get("grid", {})
+        if not grid:
+            return []
+        column, row = int(grid.get("column", 0)), int(grid.get("row", 0))
+        col_span, row_span = int(grid.get("column_span", 1)), int(grid.get("row_span", 1))
+        x_align = "LV_GRID_ALIGN_" + str(grid.get("x_align", "stretch")).upper()
+        y_align = "LV_GRID_ALIGN_" + str(grid.get("y_align", "stretch")).upper()
+        return [f"    lv_obj_set_grid_cell({widget_id}, {x_align}, {column}, {col_span}, {y_align}, {row}, {row_span});"]
     image_declarations = []
     for w in spec["widgets"]:
         if w.get("type") == "image":
@@ -495,6 +777,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
     # at the outer container origin, regardless of visual padding.
     layout_parents: dict[str, str] = {}
     router_callbacks = []
+    callback_names = sorted({str(event.get("name")) for widget in spec["widgets"] for event in (widget.get("events", {}) or {}).values() if isinstance(event, dict) and event.get("action") == "callback"})
     for w in ordered_widgets(spec["widgets"]):
         wid = wname(w)
         parent_id = widget_parent_id(w)
@@ -504,14 +787,14 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             frame = f"{wid}__visual"
             lines += [
                 f"    lv_obj_t *{frame} = lv_obj_create({parent_c});",
-                f"    lv_obj_set_pos({frame}, {int(w.get('x', 0))}, {int(w.get('y', 0))});",
-                f"    lv_obj_set_size({frame}, {int(w.get('width', 0))}, {int(w.get('height', 0))});",
+                f"    lv_obj_set_pos({frame}, {_lvgl_dimension(w.get('x', 0))}, {_lvgl_dimension(w.get('y', 0))});",
+                f"    lv_obj_set_size({frame}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))});",
                 f"    lv_obj_remove_flag({frame}, LV_OBJ_FLAG_SCROLLABLE);",
                 f"    lv_obj_set_scrollbar_mode({frame}, LV_SCROLLBAR_MODE_OFF);",
                 f"    {wid} = lv_obj_create({parent_c});",
                 f"    lv_obj_remove_style_all({wid});",
-                f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});",
-                f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});",
+                f"    lv_obj_set_pos({wid}, {_lvgl_dimension(w.get('x', 0))}, {_lvgl_dimension(w.get('y', 0))});",
+                f"    lv_obj_set_size({wid}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))});",
                 f"    lv_obj_set_style_pad_all({wid}, 0, LV_PART_MAIN);",
             ]
             layout_parents[str(w.get("id"))] = wid
@@ -520,17 +803,29 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             else:
                 lines += [f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);"]
             lines.extend(style_lines(frame, w))
+            lines.extend(layout_lines(wid, w))
             if live_preview:
                 lines += [f'    ui_live_register("{wid}", {wid});', f'    ui_live_register("{wid}__visual", {frame});']
             continue
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
-            lines.append(f"    {wid} = {creator}({parent_c}, {int(w.get('width', 0))}, {int(w.get('height', 0))});")
+            instance_props = w.get("props", {}) if isinstance(w.get("props"), dict) else {}
+            if instance_props:
+                props_type = component_props_type(str(w["component"]))
+                props_name = f"{wid}_props"
+                fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in instance_props.items())
+                lines.append(f"    {props_type} {props_name} = {{ {fields} }};")
+                lines.append(f"    {wid} = comp_{w['component']}_create_with_props({parent_c}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))}, &{props_name});")
+            else:
+                lines.append(f"    {wid} = {creator}({parent_c}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))});")
         else:
             button_creator = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
-            creator = "lv_gif_create" if is_animated_gif else {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}.get(w.get("type"), "lv_obj_create")
+            # LVGL 9 replaced the old meter widget with scale. Keep `meter`
+            # as a DSL compatibility alias while emitting a valid LVGL 9 API.
+            creators = {"label": "lv_label_create", "button": button_creator, "slider": "lv_slider_create", "bar": "lv_bar_create", "arc": "lv_arc_create", "switch": "lv_switch_create", "checkbox": "lv_checkbox_create", "dropdown": "lv_dropdown_create", "roller": "lv_roller_create", "textarea": "lv_textarea_create", "keyboard": "lv_keyboard_create", "list": "lv_list_create", "table": "lv_table_create", "tabview": "lv_tabview_create", "tileview": "lv_tileview_create", "chart": "lv_chart_create", "scale": "lv_scale_create", "meter": "lv_scale_create", "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image_creator, "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create"}
+            creator = "lv_gif_create" if is_animated_gif else creators.get(w.get("type"), "lv_obj_create")
             lines.append(f"    {wid} = {creator}({parent_c});")
-        lines += [f"    lv_obj_set_pos({wid}, {int(w.get('x', 0))}, {int(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {int(w.get('width', 0))}, {int(w.get('height', 0))});"]
+        lines += [f"    lv_obj_set_pos({wid}, {_lvgl_dimension(w.get('x', 0))}, {_lvgl_dimension(w.get('y', 0))});", f"    lv_obj_set_size({wid}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))});"]
         if w.get("type") in CONTAINER_TYPES:
             # custom_container keeps its established single-object semantics;
             # normal containers take the visual/layout split above.
@@ -573,24 +868,103 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
         if w.get("type") == "slider":
             lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
             lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
+            # Match the instant canvas: thin mid-band track + compact light knob.
+            lines += [
+                f"    lv_obj_set_style_pad_ver({wid}, {max(2, int(w.get('height', 24)) // 3)}, LV_PART_MAIN);",
+                f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0xD7DEE9), LV_PART_MAIN);",
+                f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0x3478C9), LV_PART_INDICATOR);",
+                f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0xFFFFFF), LV_PART_KNOB);",
+                f"    lv_obj_set_style_border_color({wid}, lv_color_hex(0x8B96A3), LV_PART_KNOB);",
+                f"    lv_obj_set_style_border_width({wid}, 1, LV_PART_KNOB);",
+                f"    lv_obj_set_style_pad_all({wid}, 4, LV_PART_KNOB);",
+                f"    lv_obj_set_style_radius({wid}, LV_RADIUS_CIRCLE, LV_PART_KNOB);",
+            ]
+        if w.get("type") in {"bar", "arc"}:
+            lines.append(f"    lv_{w['type']}_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
+            if w.get("type") == "arc":
+                lines.append(f"    lv_arc_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))});")
+                lines += [
+                    f"    lv_obj_set_style_arc_width({wid}, 6, LV_PART_MAIN);",
+                    f"    lv_obj_set_style_arc_width({wid}, 6, LV_PART_INDICATOR);",
+                    f"    lv_obj_set_style_arc_color({wid}, lv_color_hex(0xD7DEE9), LV_PART_MAIN);",
+                    f"    lv_obj_set_style_arc_color({wid}, lv_color_hex(0x3478C9), LV_PART_INDICATOR);",
+                    f"    lv_obj_remove_style({wid}, NULL, LV_PART_KNOB);",
+                ]
+                # Instant canvas shows the numeric value in the arc center.
+                label_text = str(w["text"]) if "text" in w else str(int(w.get("value", w.get("min_value", 0))))
+                lines += [
+                    "    {",
+                    f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
+                    f"        lv_label_set_text({wid}_label, {c_utf8_string(label_text)});",
+                    f"        lv_obj_center({wid}_label);",
+                    "    }",
+                ]
+            else:
+                lines.append(f"    lv_bar_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
+                lines += [
+                    f"    lv_obj_set_style_pad_ver({wid}, {max(1, int(w.get('height', 18)) // 3)}, LV_PART_MAIN);",
+                    f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0xD7DEE9), LV_PART_MAIN);",
+                    f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0x3478C9), LV_PART_INDICATOR);",
+                ]
+        if w.get("type") in {"checkbox", "dropdown", "roller", "textarea"} and "text" in w:
+            setter = {"checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text"}[w["type"]]
+            extra = ", LV_ROLLER_MODE_NORMAL" if w.get("type") == "roller" else ""
+            lines.append(f"    {setter}({wid}, {c_utf8_string(str(w['text']))}{extra});")
+        if w.get("type") == "keyboard" and isinstance(w.get("target"), str):
+            lines.append(f"    lv_keyboard_set_textarea({wid}, {w['target']});")
+        if w.get("checked") is True and w.get("type") in {"switch", "checkbox"}:
+            lines.append(f"    lv_obj_add_state({wid}, LV_STATE_CHECKED);")
+        lines.extend(layout_lines(wid, w))
+        lines.extend(grid_cell_lines(wid, w))
         lines.extend(style_lines(wid, w))
         if live_preview:
             lines.append(f'    ui_live_register("{wid}", {wid});')
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
-        clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
-        if with_router and clicked:
-            callback = f"{wid}_event_cb"
-            action = f'ui_router_navigate(router, "{clicked["page"]}");' if clicked.get("action") == "navigate" else "ui_router_back(router);"
+        events = w.get("events", {}) if isinstance(w.get("events", {}), dict) else {}
+        for event_name, event in events.items():
+            callback = f"{wid}_{event_name}_event_cb"
+            action = event.get("action")
+            if action == "navigate":
+                body = f'ui_router_navigate(router, "{event["page"]}");' if with_router else ""
+            elif action == "back":
+                body = "ui_router_back(router);" if with_router else ""
+            elif action == "show":
+                body = f"lv_obj_remove_flag({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+            elif action == "hide":
+                body = f"lv_obj_add_flag({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+            elif action == "toggle":
+                body = f"if (lv_obj_has_state({event['target']}, LV_STATE_CHECKED)) {remove_state}({event['target']}, LV_STATE_CHECKED); else lv_obj_add_state({event['target']}, LV_STATE_CHECKED);"
+            elif action == "set":
+                prop, value = str(event.get("property", "opa")), event["value"]
+                if prop == "visible":
+                    body = f"{'lv_obj_remove_flag' if bool(value) else 'lv_obj_add_flag'}({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+                elif prop == "checked":
+                    body = f"{'lv_obj_add_state' if bool(value) else remove_state}({event['target']}, LV_STATE_CHECKED);"
+                elif prop == "value":
+                    target_type = next(item.get("type") for item in spec["widgets"] if item.get("id") == event["target"])
+                    setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target_type]
+                    args = f"{event['target']}, {int(value)}" if target_type == "arc" else f"{event['target']}, {int(value)}, LV_ANIM_OFF"
+                    body = f"{setter}({args});"
+                elif prop == "text":
+                    target_type = next(item.get("type") for item in spec["widgets"] if item.get("id") == event["target"])
+                    setter = {"label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text"}[target_type]
+                    extra = ", LV_ROLLER_MODE_NORMAL" if target_type == "roller" else ""
+                    body = f"{setter}({event['target']}, {c_utf8_string(str(value))}{extra});"
+                else:
+                    body = f"lv_obj_set_style_opa({event['target']}, {int(value)}, LV_PART_MAIN);"
+            elif action == "callback":
+                body = f"{event['name']}(e);"
+            else:
+                body = f'{page}_user_event("{wid}", "{event_name}", e);'
             router_callbacks.append(
                 f'''static void {callback}(lv_event_t *e) {{
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
-        ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);
-        {action}
-    }}
+    ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);
+    (void)router;
+    {body}
 }}'''
             )
-            lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, LV_EVENT_CLICKED, router);")
+            lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, {EVENT_CODES[event_name]}, {'router' if with_router else 'NULL'});")
     generated = "\n".join(lines)
     lifecycle_declaration = f"UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase);" if with_router else ""
     lifecycle_source = f'''UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase) {{
@@ -613,12 +987,27 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
 #include "lvgl.h"
 {('typedef struct ui_router_t ui_router_t;' if with_router else '')}
 
+typedef struct {view_type} {{
+    lv_obj_t *root;
+{view_fields}
+}} {view_type};
+
 UI_EXPORT lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''});
+UI_EXPORT lv_obj_t *{page}_create_view(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}, {view_type} *view);
+UI_EXPORT void {page}_apply_text({view_type} *view, const char *key, const char *value);
+UI_EXPORT void {page}_apply_value({view_type} *view, const char *key, int32_t value);
+UI_EXPORT void {page}_register_group({view_type} *view, lv_group_t *group);
+UI_EXPORT void {page}_user_event(const char *widget_id, const char *event_name, lv_event_t *event);
 {lifecycle_declaration}
+{chr(10).join(f'void {name}(lv_event_t *event);' for name in callback_names)}
 '''
     font_include = f'#include "{font_header}"\n' if font_header else ""
     if font_header:
-        generated += "\n    lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);"
+        generated = (
+            "    lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);\n"
+            "    lv_obj_set_style_text_opa(page, LV_OPA_COVER, LV_PART_MAIN);\n"
+            + generated
+        )
     style_declarations = "\n".join(f"static lv_style_t {name};" for name in pooled_styles.values())
     style_init = ""
     if pooled_styles:
@@ -632,7 +1021,29 @@ static void ui_init_shared_styles(void) {{
 '''
         generated = "    ui_init_shared_styles();\n" + generated
     live_prototype = "void ui_live_register(const char *id, lv_obj_t *obj);\n" if live_preview else ""
+    text_bindings = []
+    value_bindings = []
+    for widget_id, prop, key, widget_type in bindings:
+        if prop in {"text", "label", "options"}:
+            setters = {
+                "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "textarea": "lv_textarea_set_text",
+                "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options",
+            }
+            setter = setters.get(widget_type, "lv_label_set_text" if prop in {"text", "label"} else "lv_dropdown_set_options")
+            extra = ", LV_ROLLER_MODE_NORMAL" if widget_type == "roller" else ""
+            text_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ {setter}(view->{widget_id}, value{extra}); return; }}')
+        if prop in {"value", "checked", "visible"}:
+            if prop == "value":
+                setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}.get(widget_type)
+                if setter:
+                    args = f"view->{widget_id}, value" if widget_type == "arc" else f"view->{widget_id}, value, LV_ANIM_OFF"
+                    value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ {setter}({args}); return; }}')
+            elif prop == "checked":
+                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) lv_obj_add_state(view->{widget_id}, LV_STATE_CHECKED); else {remove_state}(view->{widget_id}, LV_STATE_CHECKED); return; }}')
+            else:
+                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) lv_obj_remove_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); return; }}')
     source = f'''#include "{page}.h"
+ #include <string.h>
 {font_include}
 {component_includes}
 {('#include "ui_router.h"' if with_router else '')}
@@ -640,6 +1051,12 @@ static void ui_init_shared_styles(void) {{
 {live_prototype}{chr(10).join(image_declarations)}
 
 {chr(10).join(router_callbacks)}
+
+UI_EXPORT void {page}_user_event(const char *widget_id, const char *event_name, lv_event_t *event) {{
+    (void)widget_id; (void)event_name; (void)event;
+    {SLOT_BEGIN}
+    {SLOT_END}
+}}
 
 static void {page}_event_cb(lv_event_t *e) {{
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {{
@@ -652,7 +1069,7 @@ static void {page}_event_cb(lv_event_t *e) {{
 {style_declarations}
 {style_init}
 
-lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
+lv_obj_t *{page}_create_view(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}, {view_type} *view) {{
     lv_obj_t *page = lv_obj_create(parent);
     lv_obj_remove_style_all(page);
     lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));
@@ -664,7 +1081,30 @@ lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router 
 {BEGIN}
 {generated}
 {END}
+    if (view) {{
+        view->root = page;
+{view_assignments}
+    }}
     return page;
+}}
+
+lv_obj_t *{page}_create(lv_obj_t *parent{', ui_router_t *router' if with_router else ''}) {{
+    return {page}_create_view(parent{', router' if with_router else ''}, NULL);
+}}
+
+void {page}_apply_text({view_type} *view, const char *key, const char *value) {{
+    if (!view || !key || !value) return;
+{chr(10).join(text_bindings)}
+}}
+
+void {page}_apply_value({view_type} *view, const char *key, int32_t value) {{
+    if (!view || !key) return;
+{chr(10).join(value_bindings)}
+}}
+
+void {page}_register_group({view_type} *view, lv_group_t *group) {{
+    if (!view || !group) return;
+{group_assignments}
 }}
 '''
     return header, source
@@ -674,6 +1114,13 @@ def component_code(spec: dict[str, Any], component: dict[str, Any]) -> tuple[str
     """Generate an isolated component whose child layout is relative to w/h."""
     name = component["name"]
     width, height = int(component.get("width", 0)), int(component.get("height", 0))
+    props = component.get("props", {})
+    props_type = component_props_type(name)
+    prop_fields = "\n".join(f"    const char *{key};" for key in props) or "    uint8_t _unused;"
+    prop_defaults = "\n".join(f"    .{key} = {c_utf8_string(default)}," for key, default in props.items())
+    component_widgets = component.get("widgets", [])
+    if component_widgets and not isinstance(component_widgets, list):
+        raise ValueError(f"{name}.widgets must be an array")
     if spec["framework"] == "qt":
         cls = "".join(part.title() for part in name.split("_")) + "Component"
         header = f'''#pragma once
@@ -717,10 +1164,31 @@ public:
 #include "lvgl.h"
 
 UI_EXPORT lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h);
+typedef struct {props_type} {{
+{prop_fields}
+}} {props_type};
+UI_EXPORT lv_obj_t *comp_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props);
 '''
+    # Reuse the page body generator for visual component contents.  It keeps
+    # component child coordinates local to `content` and avoids a second,
+    # drifting implementation of every LVGL widget.
+    child_declarations = "\n".join(f"    lv_obj_t *{wname(widget)} = NULL;" for widget in component_widgets)
+    child_body = ""
+    if component_widgets:
+        child_spec = {"page": f"comp_{name}_body", "framework": "lvgl", "lvgl_version": spec.get("lvgl_version", "9"), "screen": {"width": width or 1, "height": height or 1}, "components": spec.get("components", []), "widgets": component_widgets}
+        _, child_source = lvgl_code(child_spec)
+        match = re.search(re.escape(BEGIN) + r"\s*(.*?)\s*" + re.escape(END), child_source, re.S)
+        if match:
+            child_body = re.sub(r"\bpage\b", "content", match.group(1))
+            for key, default in props.items():
+                child_body = child_body.replace(c_utf8_string("{{" + key + "}}"), f"(props && props->{key} ? props->{key} : {c_utf8_string(default)})")
     source = f'''#include "comp_{name}.h"
 
-lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h) {{
+static const {props_type} comp_{name}_defaults = {{
+{prop_defaults}
+}};
+
+lv_obj_t *comp_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props) {{
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, w, h);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
@@ -732,10 +1200,16 @@ lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h) {{
     lv_obj_set_size(content, LV_PCT(100), LV_PCT(100));
     lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_OFF);
+{child_declarations}
+{child_body}
     {CUSTOM_BEGIN}
     {CUSTOM_END}
 {END}
     return root;
+}}
+
+lv_obj_t *comp_{name}_create(lv_obj_t *parent, int w, int h) {{
+    return comp_{name}_create_with_props(parent, w, h, &comp_{name}_defaults);
 }}
 '''
     return header, source
@@ -1044,6 +1518,65 @@ def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple
     return copied
 
 
+def delivery_manifest(spec: dict[str, Any]) -> str:
+    """A hardware-neutral contract for build systems and CI resource checks."""
+    project = normalize_project(spec)
+    widgets = [widget for page in project["pages"] for widget in page.get("widgets", [])]
+    assets = sorted({str(widget["asset"]) for widget in widgets if widget.get("type") == "image"})
+    widget_types: dict[str, int] = {}
+    for widget in widgets:
+        kind = str(widget.get("type", "unknown"))
+        widget_types[kind] = widget_types.get(kind, 0) + 1
+    return json.dumps({
+        "schema_version": int(project.get("schema_version", 2)),
+        "generator": "ui_productivity",
+        "framework": "lvgl",
+        "lvgl_version": str(project.get("lvgl_version", "9")),
+        "project": project.get("project", "project"),
+        "pages": [page["name"] for page in project["pages"]],
+        "widget_count": len(widgets),
+        "widget_types": widget_types,
+        "resource_budget": {"object_count_estimate": len(widgets) + len(project["pages"]), "asset_count": len(assets), "flash_bytes_known": False, "ram_bytes_known": False},
+        "assets": assets,
+        "languages": sorted(project.get("translations", {}).keys()),
+        "input": {"requires_driver": False, "optional_group_argument": True},
+    }, ensure_ascii=False, indent=2) + "\n"
+
+
+def resource_estimate(spec: dict[str, Any], image_root: Path | None = None) -> dict[str, int]:
+    """Conservative, platform-neutral delivery budget (no board assumptions)."""
+    project = normalize_project(spec)
+    widgets = [widget for page in project["pages"] for widget in page.get("widgets", [])]
+    assets = {str(widget.get("asset", "")) for widget in widgets if widget.get("type") == "image"}
+    root = image_root or (Path(__file__).resolve().parent / "images")
+    asset_bytes = sum((root / Path(asset).name).stat().st_size for asset in assets if (root / Path(asset).name).is_file())
+    # Object struct sizes are LVGL-config dependent; count is the reliable
+    # portable input to a target-side RAM budget rather than a false byte value.
+    return {"object_count": len(widgets) + len(project["pages"]), "asset_count": len(assets), "asset_bytes": asset_bytes, "font_character_count": len({char for page in project["pages"] for widget in page.get("widgets", []) for char in str(widget.get("text", ""))})}
+
+
+def delivery_cmake(project: dict[str, Any]) -> str:
+    """Portable LVGL library; consumers provide LVGL and any board port."""
+    pages = "\n    ".join(f"pages/page_{page['name']}.c" for page in project["pages"])
+    components = "\n    ".join(f"components/comp_{component['name']}.c" for component in project.get("components", []))
+    return f'''cmake_minimum_required(VERSION 3.20)
+project({project.get("project", "ui_project")} C)
+
+# This package deliberately has no display, input or board dependency.
+add_library(ui_generated STATIC
+    {pages}
+    router/ui_router.c
+    {components}
+)
+target_include_directories(ui_generated PUBLIC
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/components
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/router
+)
+target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
+'''
+
+
 def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
@@ -1078,6 +1611,12 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
+    manifest = out / "ui_manifest.json"
+    cmake = out / "CMakeLists.txt"
+    _write_if_changed(manifest, delivery_manifest(project))
+    _write_if_changed(cmake, delivery_cmake(project))
+    if project.get("translations"):
+        _write_if_changed(out / "ui_strings.json", json.dumps(project["translations"], ensure_ascii=False, indent=2) + "\n")
     return paths + materialize_dependencies(project, out)
 
 

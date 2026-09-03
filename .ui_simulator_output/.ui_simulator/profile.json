@@ -1,0 +1,16 @@
+{
+  "version": "9",
+  "backend": "sdl",
+  "lvgl_root": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\lvgl-9.5.0",
+  "assets_dir": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\.ui_simulator_output\\.ui_simulator\\generated\\dependencies\\lvgl_assets",
+  "cmake": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\toolchain\\cmake-4.4.3\\bin\\cmake.exe",
+  "compiler": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\toolchain\\llvm-mingw-20260616-ucrt-x86_64\\bin\\clang.exe",
+  "ninja": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\toolchain\\ninja-1.13.2\\ninja.exe",
+  "font_node": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\font_tools\\node-v24.11.1-win-x64\\node.exe",
+  "font_converter": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\runtime\\font_tools\\lv_font_conv-1.5.3\\lv_font_conv.js",
+  "sdl_root": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\.ui_dependencies\\sdl2\\SDL2-2.32.10",
+  "sdl_include": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\.ui_dependencies\\sdl2\\SDL2-2.32.10\\x86_64-w64-mingw32\\include",
+  "sdl_import": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\.ui_dependencies\\sdl2\\SDL2-2.32.10\\x86_64-w64-mingw32\\lib\\libSDL2.dll.a",
+  "sdl_dll": "C:\\Users\\Administrator\\Desktop\\Agent_GUI\\.ui_dependencies\\sdl2\\SDL2-2.32.10\\x86_64-w64-mingw32\\bin\\SDL2.dll",
+  "sdl_version": "2.32.10"
+}

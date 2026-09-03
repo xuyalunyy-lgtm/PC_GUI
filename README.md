@@ -1,6 +1,6 @@
 # UI 生产力工具
 
-零第三方依赖的 Qt/LVGL 原生 UI 代码生成与微调 CLI，需要 Python 3.10+。
+零第三方依赖的 LVGL 原生 UI 代码生成与微调 CLI，需要 Python 3.10+。
 
 桌面界面：
 
@@ -8,30 +8,55 @@
 python ui_productivity_gui.py
 ```
 
+## 产品定位
+
+主预览是**即时所见即所得的 UI 绘制画布**（Tk 场景渲染；WebView2 为可选增强）。DSL 或属性一变，画面立即绘制，**不依赖** CMake、Ninja、LVGL 或外部模拟器。
+
+现有 LVGL 模拟器降级为用户主动执行的 **「验证 LVGL / 运行模拟器」** 工具，用于交付前确认生成 C 在真实 LVGL 中可编译、可运行。
+
+生成端已为 slider/bar/arc 提供与即时画布更接近的默认样式（细轨道、浅色旋钮、圆弧中心数值）。主题级差异仍可能存在；可用 DSL `style` / `styles` 进一步对齐。
+
+## 桌面界面职责
+
+- **主预览：即时画布**（默认，`Ctrl+1`）。嵌入主界面中央；使用 DOM/CSS 绘制常规控件，SVG 绘制 arc / slider / switch / bar 等；支持选中、拖拽、缩放与布局辅助叠层。
+- **布局辅助**（`Ctrl+2`）。在即时画布上显示网格、边界与选中框，不是伪设备预览。
+- **LVGL 验证详情**（`Ctrl+3` / 高级 → 模拟器）。仅在用户点击「验证 LVGL / 运行模拟器」后显示真实帧、构建日志、差异与设备窗口入口。
+- **编辑交互**：Tk 负责 DSL 编辑、控件树、属性面板、撤销/重做与快捷键。顶部「运行」模式下可在即时画布上点击按钮跳转、切换开关/复选框、拖动滑块（无需先开 LVGL 模拟器）。
+
 界面支持 JSON DSL 编辑、校验、LVGL 9 原生代码预览和选择目录生成文件。
 点击“添加图片”可选择本地图片；图片会复制到项目 `images/` 目录，并自动插入一个 `image` widget 到 JSON。
-选中渲染区中的图片后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
-每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](C:/Users/Administrator/Desktop/Agent_GUI/ui_productivity_gui.log)，界面底部也会显示本次运行日志。
+选中控件后点击“重命名图片”，会同步重命名文件并更新 JSON 中的全部引用。
+每次启动桌面工具都会清空并重新记录 [ui_productivity_gui.log](ui_productivity_gui.log)，界面底部也会显示本次运行日志。
 导入时会自动将中文或特殊字符文件名改为 ASCII 安全名（如 `产品展示图.png` → `image_eea54064.png`），扩展名保留，并在状态栏显示原文件名。
-GIF 在桌面预览中会按帧循环播放；模拟器会在添加图片或构建前自动把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`。多帧 GIF 使用 LVGL 9 `lv_gif` 解码器播放；由于该解码器最大支持 480 px 宽度，超出时工具会保留动画、帧时长和循环设置并自动缩放到 480 px 宽。目标工程需启用 `LV_USE_GIF=1`。
-顶部“屏幕”宽高会实时影响 Canvas 渲染比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
+GIF 在即时画布显示首帧；在 LVGL 验证模拟器中由 LVGL 9 `lv_gif` 解码器播放（最大宽度 480 px，超出自动缩放）。模拟器会在构建前把项目引用的图片转换为 `lvgl_assets/ui_img_*.c`。目标工程需启用 `LV_USE_GIF=1`。
+顶部“屏幕”宽高会实时影响主预览与布局比例；也可在 DSL 中设置 `"screen": {"width": 320, "height": 240}`。
 顶部固定显示 `Framework: LVGL` 与 `LVGL 9`，保存、生成和模拟器使用同一目标版本。
-“加载示例”包含全部支持的控件类型，适合直接观察每类控件的生成和渲染效果。
-在 Canvas 中点击控件可选中；拖动控件可移动，拖动选中框右下角可调整宽高，修改结果会同步回左侧 DSL。
-双击 Canvas 中的控件，会自动定位并高亮左侧 JSON 中对应的 widget 对象。
-左侧“控件列表”可快速选择控件；选中后可在“选中控件属性”面板修改位置、尺寸、文字、图片和组件引用。
-“页面”区域提供“添加控件”快捷按钮，可直接添加文本、按钮、滑块、容器和图片到当前页面；新控件会自动生成唯一 ID 并选中。
-右侧“预览与代码”工具栏支持放大预览、放大代码和双窗口布局，并用状态徽标区分 `TK 编辑 / 等待 LVGL / LVGL 同步中 / LVGL 实时`。
-左侧编辑区按“设计 / 工程 / 交付 / 资源 / 诊断”分组，每组再提供页面、控件和问题等二级页签。
-顶部工具栏按“项目操作 / 目标与预览设置”分级；运行使用绿色、停止使用红色提示，减少误操作。
-“生成结果”会显示本次输出文件、大小和静态校验状态，并可直接打开输出目录。真实构建统一在“模拟器”中通过“预检 → 构建 → 运行”完成，不需要单独配置 SDK。
-“生成 Diff”会在写入前比较目标目录与计划生成文件；不会修改输出目录。左侧“交付 / 导航 / 资源 / 组件库 / 问题”页签分别用于审查生成结果、页面跳转和孤立页面、图片引用/尺寸/GIF 帧数、收藏组件和生成前问题。
-Canvas 支持网格、拖动吸附、单控件对齐以及多控件等距分布；页面区提供主页、设置、列表和弹窗模板。
-顶部“语言”下拉框支持中文和 English 界面切换；语言设置只影响工具界面，不会修改 DSL 内容、图片名称或生成代码。
-多页面项目选中按钮后，可在同一属性面板的“点击动作”中选择“跳转页面”或“返回上一页”，选择目标页面后点击“应用属性”；对应的 `events.clicked` 会自动写入 DSL。
-运行模式只执行控件事件：单击按钮触发导航，双击不会选中控件或定位 JSON；返回事件在没有运行历史时会回到项目初始页面。
-支持 `Ctrl+Z` / `Ctrl+Y` 撤销和重做布局操作，`Ctrl+D` 复制选中控件，`Delete` 删除选中控件。
-校验会拒绝重复 ID、未知组件类型、非法标识符和负尺寸；属性修改会更新编辑器中的 DSL，再由“保存 DSL”写入磁盘。
+“加载示例”包含全部支持的控件类型，适合在即时画布中观察，并用「验证 LVGL」核对原生效果。
+
+右侧状态徽标区分 `即时预览就绪 / 加载中 / 内核不可用`；LVGL 的 live/stale/rebuilding 仅出现在验证详情。
+左侧编辑区按“设计 / 工程 / 交付 / 资源 / 诊断”分组。
+顶部「验证 LVGL / 运行模拟器」为绿色、停止为红色。编辑停笔**不会**自动编译或关闭验证窗口。
+设置中「自动重建」仅作用于已手动开启的 LVGL 验证会话，不影响即时画布。
+「更多 ▾ → 修复 WebView2」可检测/准备 WebView2 运行时并重新初始化即时预览内核。
+
+在即时画布中点击控件可选中；拖动可移动，拖动选中框右下角可调整宽高，修改结果会同步回左侧 DSL。
+双击控件会自动定位并高亮左侧 JSON 中对应的 widget 对象。
+左侧“控件列表”可快速选择控件；选中后可在“选中控件属性”面板修改位置、尺寸、文字、图片和组件引用；属性一改，即时画布立即更新。
+“页面”区域提供“添加控件”快捷按钮。
+Canvas 支持网格、拖动吸附、单控件对齐以及多控件等距分布。
+顶部“语言”下拉框支持中文和 English 界面切换。
+多页面项目选中按钮后，可在“点击动作”中配置跳转/返回。
+运行模式只执行控件事件。
+支持 `Ctrl+Z` / `Ctrl+Y` 撤销和重做，`Ctrl+D` 复制，`Delete` 删除。
+校验会拒绝重复 ID、未知组件类型、非法标识符和负尺寸。
+
+## 即时画布技术要点
+
+- 本地 WebView2 / Edge 宿主 + 离线 `canvas_web/` 渲染包（不访问外网）。
+- `ProjectDocument` 为唯一 DSL 数据源；`CanvasBridge` 以 revisioned `load` / `patch`（JSON Pointer `add`/`replace`/`remove`）同步到 Web。
+- Web → Python 发送 `select` / `move` / `resize` / `reparent` 等意图，不直接改 DSL。
+- 拖拽过程在 Web 侧每帧预览，松手后一次写入历史。
+- 内核不可用时明确提示「即时预览内核不可用」并提供修复入口，**不会**静默回退为「等待 LVGL」或线框伪预览。
 
 ```powershell
 python ui_productivity.py generate examples/dashboard.json -o build
@@ -57,22 +82,32 @@ LVGL 示例见 `examples/lvgl_dashboard.json`。
 
 GUI 固定使用 LVGL 9：顶部会直接显示 `Framework: LVGL` 与 `LVGL 9`，不再提供 Qt 或 LVGL 8 选择。打开旧 Qt/LVGL 8 DSL 后，预览、生成和保存都会转换为 LVGL 9。CLI 仍保留多框架兼容能力，便于维护已有项目。
 
+## LVGL 设计系统与业务接口
+
+LVGL 9 DSL 现支持常用控件：`switch`、`checkbox`、`bar`、`arc`、`dropdown`、`roller`、`textarea`、`keyboard`、`list`、`table`、`tabview`、`tileview`、`chart`、`scale`、`meter`、`spinner` 和 `led`，以及既有基础控件。控件可声明 `layout: {"type":"flex", ...}` 或 `grid`，尺寸可使用像素、`"50%"` 和 `"content"`。
+
+除兼容原有 `style` 外，可用 `styles` 为 LVGL part/state 声明状态样式，例如 `{"part":"main","state":"pressed","props":{"bg_color":"#112233"}}`。事件可使用 `clicked`、`pressed`、`released`、`value_changed`、`focused`、`scroll` 等，并支持导航、显示/隐藏、状态切换、属性设置及业务回调。
+
+页面可通过 `binding` 将属性映射为业务 model key。生成的页头文件提供 `<page>_view_t`、`<page>_create_view`、`<page>_apply_text` 与 `<page>_apply_value`，业务代码无需依赖生成函数内部变量。生成多页面项目时还会产出 `ui_manifest.json` 与硬件无关的 `CMakeLists.txt`：它们只依赖 LVGL，不包含显示、触摸、输入或板级代码。
+
+通过 `focusable` 和 `focus_order` 可声明输入焦点顺序；生成代码的 `<page>_register_group(view, group)` 只把控件注册到调用方提供的 `lv_group_t`，不会创建或绑定任何硬件输入设备。项目的 `translations` 对象会交付为 `ui_strings.json`，并在 `ui_manifest.json` 中列出语言代码，方便业务层选择语言和调用页面绑定 API。
+
 ## 内置字体
 
-应用内置 `fonts/SourceHanSansSC-Regular.otf`（Source Han Sans SC，SIL Open Font License 1.1）。GUI 以 Windows 私有字体方式加载它，不会安装或修改系统字体；完整许可证位于 `fonts/LICENSE-SourceHanSansSC.txt`。内置运行时同时包含 Node 与官方 `lv_font_conv`，模拟器构建时会扫描 DSL 文本并生成 `dependencies/fonts/ui_project_font.c`，因此项目中实际使用的中文不会受 LVGL 默认 CJK 子集限制。
+应用内置 `fonts/SourceHanSansSC-Regular.otf`（Source Han Sans SC，SIL Open Font License 1.1）。GUI 以 Windows 私有字体方式加载它，不会安装或修改系统字体；完整许可证位于 `fonts/LICENSE-SourceHanSansSC.txt`。内置运行时同时包含 Node 与官方 `lv_font_conv`，模拟器构建时会扫描 DSL 文本，并按用到的 `style.font_size`（8–48，默认 14）分别生成 `dependencies/fonts/ui_project_font_<size>.c`。控件可写 `"style": {"font_size": 20}`；页面默认字号可用 `"screen": {"font_size": 16}`。项目中实际使用的中文不会受 LVGL 默认 CJK 子集限制。
 
 LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不再使用路由器时调用它，它会删除当前页面并释放路由器内存；不要在销毁后继续使用该指针。Qt 路由器由 Qt 父子对象机制自动清理，无需额外的 C 销毁函数。
 
 发布前请在目标 SDK 中执行真实编译：`compile-verify` 只进行单个源文件的语法检查，Qt 项目还必须启用 CMake 的 `CMAKE_AUTOMOC`（或等效 MOC 流程）并完成链接；LVGL 项目必须使用所选的 LVGL 8/9 头文件、`lv_conf.h` 与已转换的图片资源进行完整构建。
 
-## LVGL 真实模拟器（第一版）
+## LVGL 验证（手动）
 
-“模拟器”页签现支持 `LVGL 9 + Windows Driver`：点击“下载 LVGL 9”可从官方 GitHub 拉取固定稳定版本 `v9.5.0`（优先 Git，失败时下载 ZIP），完成后自动填入 LVGL 根目录。
+点击「验证 LVGL / 运行模拟器」后，工具在 **模拟器 / 验证详情** 中执行预检 → 构建 → 运行。默认后端是 [SDL2](https://docs.lvgl.io/master/integration/pc/sdl.html)（固定 `2.32.10`）；Windows Driver 仅作手动兼容诊断。
 
-发布版本采用“应用内置运行环境”：发行目录的 `runtime/` 内包含 LVGL、CMake 4.4.3、Ninja 1.13.2 与 LLVM-MinGW clang（x64 UCRT）。GUI 会优先直接使用它，用户无需安装或下载任何编译工具，也不需要修改系统 `PATH`。发布前由构建人员执行 `python prepare_runtime.py`，然后将生成的 `runtime/` 与应用程序一同交付（该目录体积较大，因此不提交 Git）。工具链来自 [CMake 官方发布](https://github.com/Kitware/CMake/releases)、[Ninja 官方发布](https://github.com/ninja-build/ninja/releases) 和 [LLVM-MinGW 官方发布](https://github.com/mstorsjo/llvm-mingw/releases)。
+发布版本采用“应用内置运行环境”：发行目录的 `runtime/` 内包含 LVGL、CMake 4.4.3、Ninja 1.13.2 与 LLVM-MinGW clang（x64 UCRT）。GUI 会优先直接使用它。发布前由构建人员执行 `python prepare_runtime.py`。即时预览优先使用系统 Edge WebView2 Runtime；通过本地编译的 `CanvasWebViewHost.exe`（WebView2 WinForms 宿主）嵌入主界面，不要求安装完整 Edge 浏览器。首次启动或“修复 WebView2”会按需拉取 WebView2 SDK 并编译宿主到 `runtime/webview2/sdk/`。
 
-开发版若没有随附 `runtime/`，应用会在后台自动准备本地缓存，仍不需要用户分别下载。模拟器页仅保留“检查内置环境”和“修复内置环境”；项目图片会自动转换，也可以在“资源 → 图片资源”点击“转换为 LVGL 资源”手动刷新。
+开发版若没有随附 `runtime/`，验证流程会在后台自动准备本地缓存。模拟器页保留“检查内置环境”和“修复内置环境”。
 
-完成后按“预检 → 构建 → 运行”即可启动真实 LVGL 窗口。多页面项目的交付目录会按职责分为 `pages/`、`components/`、`router/` 和 `dependencies/`；其中 `dependencies/images/` 保存原始图片，`dependencies/lvgl_assets/` 保存可直接编译的 LVGL C 资源。模拟器工程会写入所选输出目录下的 `.ui_simulator/`，并使用这份交付资源；SDK、工具链缓存、图片源文件、转换后的 `lvgl_assets/` 和模拟器工程均忽略 Git。“停止”会终止模拟器进程。SDL2 与 LVGL 8 将在后续版本加入。
+验证成功后可在验证详情查看真实帧、打开设备窗口、构建日志与视觉差异；**即时画布始终保持可编辑**。失败时显示阶段、退出码、最后 IPC 与日志，不覆盖主画布，不自动重试。
 
-实时预览使用带序号确认的本地 UDP IPC；位置、尺寸和样式命令只有收到模拟器 `ACK` 后才视为成功。画面通过 Windows 命名共享内存直接传输 ARGB8888 帧，窗口截图仅作为旧模拟器兼容回退。默认启用“自动重建”：文字、图片、页面结构等不能热更新的修改会关闭过期模拟器，在原输出目录增量构建并重新运行。
+正式“生成文件”不含预览后端、IPC 或 SDL 依赖。多页面项目的交付目录会按职责分为 `pages/`、`components/`、`router/` 和 `dependencies/`；模拟器工程写入 `.ui_simulator/`。

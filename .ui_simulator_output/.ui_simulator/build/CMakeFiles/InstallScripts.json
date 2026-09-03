@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/cmake_install.cmake",
+		"C:/Users/Administrator/Desktop/Agent_GUI/.ui_simulator_output/.ui_simulator/build/lvgl_build/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
