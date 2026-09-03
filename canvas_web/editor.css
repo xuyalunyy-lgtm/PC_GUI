@@ -1,0 +1,247 @@
+html, body.editor-shell {
+  background: #12151b;
+  color: #e8edf4;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  background: #1c222c;
+  border-bottom: 1px solid #2b3340;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+#toolbar .cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+#toolbar button,
+#toolbar select,
+#left button,
+#right button,
+#props button {
+  background: #2a3340;
+  color: #e8edf4;
+  border: 1px solid #3b4656;
+  border-radius: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#toolbar button.on, #btn-run.on, .side-tabs button.on {
+  background: #3478c9;
+  border-color: #3478c9;
+}
+
+#toolbar button.accent {
+  background: #1f7a4d;
+  border-color: #1f7a4d;
+}
+
+#badge {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #243044;
+}
+
+#workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(220px, 280px);
+  min-height: 0;
+}
+
+#left, #right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px;
+  gap: 8px;
+  background: #171b22;
+}
+
+#left { border-right: 1px solid #2b3340; }
+#right { border-left: 1px solid #2b3340; }
+
+.side-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.side-tabs button {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.side-panel {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.side-panel.is-open {
+  display: flex;
+}
+
+#props-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  border-top: 1px solid #2b3340;
+  padding-top: 8px;
+}
+
+#left h2, #right h2 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: #9aa7b8;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+#page-list, #widget-list, #issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+}
+
+#page-list li, #widget-list li, #issues li {
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+#page-list li.active, #widget-list li.active {
+  background: #3478c9;
+}
+
+#type-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+#type-bar button { padding: 3px 6px; font-size: 11px; }
+
+#props {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+
+#props label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: #9aa7b8;
+  min-width: 0;
+}
+
+#props .span-2,
+#props button {
+  grid-column: 1 / -1;
+}
+
+#props input, #dsl, #screen-w, #screen-h, #code, #log {
+  background: #10141a;
+  color: #e8edf4;
+  border: 1px solid #3b4656;
+  border-radius: 4px;
+  padding: 4px 6px;
+  user-select: text;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+#dsl, #code, #log {
+  flex: 1;
+  min-height: 0;
+  background: #10141a;
+  color: #d7dee9;
+  border: 1px solid #3b4656;
+  border-radius: 6px;
+  font: 12px/1.4 Consolas, ui-monospace, monospace;
+  white-space: pre;
+  overflow: auto;
+}
+
+#workspace #stage-wrap {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: #0e1218;
+}
+
+#stage-slot {
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+#workspace #stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+}
+
+#status {
+  padding: 6px 12px;
+  font-size: 12px;
+  background: #1c222c;
+  border-top: 1px solid #2b3340;
+  flex-shrink: 0;
+}
+
+#kernel-error {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #171b22;
+}
+
+#kernel-error[hidden] { display: none !important; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed Microsoft Edge WebView2 inside a Tk frame (Windows)."""
+"""Launch Microsoft Edge WebView2 as a top-level editor window (Windows)."""
 from __future__ import annotations
 
 import ctypes
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.request
 import winreg
 import zipfile
@@ -59,6 +60,21 @@ def host_source_path() -> Path:
 
 def host_executable_path() -> Path:
     return webview2_sdk_directory() / "CanvasWebViewHost.exe"
+
+
+def stop_stale_webview_hosts() -> list[str]:
+    """Release CanvasWebViewHost.exe so it can be rebuilt or relaunched."""
+    if sys.platform != "win32":
+        return []
+    completed = subprocess.run(
+        ["taskkill", "/F", "/IM", "CanvasWebViewHost.exe", "/T"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode == 0:
+        return ["已结束占用中的即时预览宿主进程"]
+    return []
 
 
 def detect_evergreen_webview2() -> str | None:
@@ -160,34 +176,45 @@ def ensure_webview2_host(
     core = sdk / "Microsoft.Web.WebView2.Core.dll"
     forms = sdk / "Microsoft.Web.WebView2.WinForms.dll"
 
-    if host.is_file() and loader.is_file() and core.is_file() and forms.is_file():
+    source = host_source_path()
+    if (
+        host.is_file()
+        and loader.is_file()
+        and core.is_file()
+        and forms.is_file()
+        and source.is_file()
+        and host.stat().st_mtime >= source.stat().st_mtime
+    ):
         status.append(f"WebView2 宿主已就绪: {host}")
         return host, status
 
-    if progress_callback:
-        progress_callback("正在准备 WebView2 宿主组件…")
-    try:
-        request = urllib.request.Request(WEBVIEW2_NUGET["url"], headers=DOWNLOAD_HEADERS)
-        with urllib.request.urlopen(request, timeout=180) as response:
-            data = response.read()
-    except Exception as exc:  # noqa: BLE001
-        status.append(f"下载 WebView2 SDK 失败: {exc}")
-        return None, status
+    status.extend(stop_stale_webview_hosts())
 
-    wanted = {
-        "lib/net462/Microsoft.Web.WebView2.Core.dll": core,
-        "lib/net462/Microsoft.Web.WebView2.WinForms.dll": forms,
-        "runtimes/win-x64/native/WebView2Loader.dll": loader,
-    }
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for src, dst in wanted.items():
-                dst.write_bytes(archive.read(src))
-    except Exception as exc:  # noqa: BLE001
-        status.append(f"解压 WebView2 SDK 失败: {exc}")
-        return None, status
+    if not (loader.is_file() and core.is_file() and forms.is_file()):
+        if progress_callback:
+            progress_callback("正在准备 WebView2 宿主组件…")
+        try:
+            request = urllib.request.Request(WEBVIEW2_NUGET["url"], headers=DOWNLOAD_HEADERS)
+            with urllib.request.urlopen(request, timeout=180) as response:
+                data = response.read()
+        except Exception as exc:  # noqa: BLE001
+            status.append(f"下载 WebView2 SDK 失败: {exc}")
+            return None, status
+        wanted = {
+            "lib/net462/Microsoft.Web.WebView2.Core.dll": core,
+            "lib/net462/Microsoft.Web.WebView2.WinForms.dll": forms,
+            "runtimes/win-x64/native/WebView2Loader.dll": loader,
+        }
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for src, dst in wanted.items():
+                    dst.write_bytes(archive.read(src))
+        except Exception as exc:  # noqa: BLE001
+            status.append(f"解压 WebView2 SDK 失败: {exc}")
+            return None, status
+    elif progress_callback:
+        progress_callback("正在编译即时预览宿主…")
 
-    source = host_source_path()
     if not source.is_file():
         status.append(f"缺少宿主源码: {source}")
         return None, status
@@ -203,6 +230,7 @@ def ensure_webview2_host(
 
     if progress_callback:
         progress_callback("正在编译即时预览宿主…")
+    staged = sdk / "CanvasWebViewHost.build.exe"
     completed = subprocess.run(
         [
             str(csc),
@@ -214,7 +242,7 @@ def ensure_webview2_host(
             f"/reference:{forms.name}",
             "/reference:System.Windows.Forms.dll",
             "/reference:System.Drawing.dll",
-            f"/out:{host.name}",
+            f"/out:{staged.name}",
             "CanvasWebViewHost.cs",
         ],
         cwd=str(sdk),
@@ -222,9 +250,18 @@ def ensure_webview2_host(
         text=True,
         check=False,
     )
-    if completed.returncode != 0 or not host.is_file():
-        status.append(f"编译宿主失败: {(completed.stderr or completed.stdout or '').strip()}")
+    if completed.returncode != 0 or not staged.is_file():
+        detail = (completed.stderr or completed.stdout or "").strip()
+        if host.is_file():
+            status.append(f"宿主正在使用中，沿用已有文件: {detail}")
+            return host, status
+        status.append(f"编译宿主失败: {detail}")
         return None, status
+    try:
+        os.replace(staged, host)
+    except OSError as exc:
+        status.append(f"无法覆盖运行中的宿主，改用新编译文件: {exc}")
+        return staged, status
     status.append(f"WebView2 宿主已编译: {host}")
     return host, status
 
@@ -260,20 +297,27 @@ def repair_webview2(progress_callback: Callable[[str], None] | None = None) -> t
 
 
 class WebView2Host:
-    """Hosts the offline canvas inside a Tk frame via WebView2."""
+    """Top-level WebView2 window serving the offline editor (no Tk parent)."""
 
     def __init__(
         self,
-        parent_widget: Any,
+        parent_widget: Any = None,
         *,
         on_message: MessageHandler | None = None,
         on_state: StateHandler | None = None,
         asset_root: Path | None = None,
+        start_page: str = "index.html",
     ) -> None:
         self.parent_widget = parent_widget
         self.on_message = on_message
         self.on_state = on_state
-        self._hwnd = int(parent_widget.winfo_id())
+        self._start_page = start_page
+        self._hwnd = 0
+        if parent_widget is not None and hasattr(parent_widget, "winfo_id"):
+            try:
+                self._hwnd = int(parent_widget.winfo_id())
+            except Exception:
+                self._hwnd = 0
         self._available = False
         self._last_error = ""
         self._user_data = Path(tempfile.mkdtemp(prefix="ui_webview2_"))
@@ -287,6 +331,7 @@ class WebView2Host:
         self._base_url = ""
         self._pending_attach_tries = 0
         self._use_sdk_host = False
+        self._watch_timer: threading.Timer | None = None
 
     @property
     def available(self) -> bool:
@@ -318,6 +363,7 @@ class WebView2Host:
             self._emit_state("unavailable", "即时预览内核仅支持 Windows")
             return False
 
+        stop_stale_webview_hosts()
         host, status = ensure_webview2_host(progress_callback=lambda m: self._emit_state("loading", m))
         edge = _find_edge_browser_exe()
         if host is None and edge is None:
@@ -333,16 +379,13 @@ class WebView2Host:
             self._emit_state("unavailable", f"即时预览内核不可用：无法启动本地画布服务（{exc}）")
             return False
 
-        url = self._base_url + "index.html"
+        url = self._base_url + self._start_page.lstrip("/")
         try:
             if host is not None:
                 self._use_sdk_host = True
-                command = [
-                    str(host),
-                    f"--parent={self._hwnd}",
-                    f"--url={url}",
-                    f"--user-data={self._user_data}",
-                ]
+                command = [str(host), f"--url={url}", f"--user-data={self._user_data}"]
+                if self._hwnd:
+                    command.append(f"--parent={self._hwnd}")
                 if self._browser_folder is not None:
                     command.append(f"--browser-folder={self._browser_folder}")
                 self._edge_proc = subprocess.Popen(command, cwd=str(host.parent))
@@ -365,68 +408,27 @@ class WebView2Host:
             return False
 
         self._pending_attach_tries = 0
-        # SDK host parents itself; still wait briefly then mark ready.
-        self.parent_widget.after(200 if self._use_sdk_host else 300, self._attach_edge_window)
+        self._schedule(0.25, self._attach_edge_window)
         return True
+
+    def _schedule(self, delay: float, fn) -> None:  # noqa: ANN001
+        if self._watch_timer is not None:
+            self._watch_timer.cancel()
+        self._watch_timer = threading.Timer(delay, fn)
+        self._watch_timer.daemon = True
+        self._watch_timer.start()
 
     def _attach_edge_window(self) -> None:
         self._pending_attach_tries += 1
-        if self._use_sdk_host:
-            # Host already SetParent'd itself; confirm process is alive.
-            if self._edge_proc is not None and self._edge_proc.poll() is None:
-                self._available = True
-                self._embedded = True
-                self._emit_state("ready", "")
-                try:
-                    self.parent_widget.bind("<Configure>", lambda _e: self._resize_child(), add="+")
-                    self.parent_widget.winfo_toplevel().bind("<Configure>", lambda _e: self._resize_child(), add="+")
-                except Exception:
-                    pass
-                return
-            if self._pending_attach_tries < 20:
-                self.parent_widget.after(150, self._attach_edge_window)
-                return
-            self._emit_state("unavailable", "即时预览内核不可用：WebView2 宿主进程已退出")
-            self.destroy()
-            return
-
-        hwnd = self._find_edge_hwnd()
-        if hwnd:
-            GWL_STYLE = -16
-            GWL_EXSTYLE = -20
-            WS_CAPTION = 0x00C00000
-            WS_THICKFRAME = 0x00040000
-            WS_SYSMENU = 0x00080000
-            WS_MINIMIZEBOX = 0x00020000
-            WS_MAXIMIZEBOX = 0x00010000
-            WS_POPUP = 0x80000000
-            WS_CHILD = 0x40000000
-            WS_EX_TOOLWINDOW = 0x00000080
-            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-            style = (style | WS_POPUP) & ~WS_CAPTION & ~WS_THICKFRAME & ~WS_SYSMENU & ~WS_MINIMIZEBOX & ~WS_MAXIMIZEBOX
-            user32.SetWindowLongW(hwnd, GWL_STYLE, style)
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW)
-            embedded = bool(user32.SetParent(hwnd, self._hwnd))
-            if embedded:
-                style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-                user32.SetWindowLongW(hwnd, GWL_STYLE, (style | WS_CHILD) & ~WS_POPUP)
-            self._edge_hwnd = hwnd
-            self._embedded = embedded
-            self._resize_child()
+        if self._edge_proc is not None and self._edge_proc.poll() is None:
             self._available = True
+            self._embedded = bool(self._hwnd)
             self._emit_state("ready", "")
-            try:
-                self.parent_widget.bind("<Configure>", lambda _e: self._resize_child(), add="+")
-                self.parent_widget.winfo_toplevel().bind("<Configure>", lambda _e: self._resize_child(), add="+")
-            except Exception:
-                pass
-            self.parent_widget.after(100, self._resize_child)
             return
-        if self._pending_attach_tries < 40:
-            self.parent_widget.after(150, self._attach_edge_window)
+        if self._pending_attach_tries < 20:
+            self._schedule(0.15, self._attach_edge_window)
             return
-        self._emit_state("unavailable", "即时预览内核不可用：无法将 Edge 嵌入主界面")
+        self._emit_state("unavailable", "即时预览内核不可用：WebView2 宿主进程已退出")
         self.destroy()
 
     def _find_edge_hwnd(self) -> int | None:
@@ -448,25 +450,7 @@ class WebView2Host:
         return found[0] if found else None
 
     def _resize_child(self) -> None:
-        if self._use_sdk_host:
-            return  # SDK host tracks parent client rect itself.
-        if not self._edge_hwnd:
-            return
-        try:
-            self.parent_widget.update_idletasks()
-            width = max(1, int(self.parent_widget.winfo_width()))
-            height = max(1, int(self.parent_widget.winfo_height()))
-        except Exception:
-            return
-        if getattr(self, "_embedded", False):
-            user32.MoveWindow(self._edge_hwnd, 0, 0, width, height, True)
-            return
-        try:
-            x = int(self.parent_widget.winfo_rootx())
-            y = int(self.parent_widget.winfo_rooty())
-        except Exception:
-            return
-        user32.SetWindowPos(self._edge_hwnd, 0, x, y, width, height, 0x0040)
+        return None
 
     def post_json(self, message: dict) -> None:
         self._http.post_json(message)
@@ -474,8 +458,16 @@ class WebView2Host:
     def resize(self) -> None:
         self._resize_child()
 
+    def wait(self) -> int:
+        if self._edge_proc is None:
+            return 1
+        return int(self._edge_proc.wait())
+
     def destroy(self) -> None:
         self._available = False
+        if self._watch_timer is not None:
+            self._watch_timer.cancel()
+            self._watch_timer = None
         if self._edge_hwnd:
             try:
                 user32.ShowWindow(self._edge_hwnd, 0)

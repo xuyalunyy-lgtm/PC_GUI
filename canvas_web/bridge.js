@@ -62,6 +62,11 @@
       }
       if (type === "scene") {
         if (this.onLoad) this.onLoad(null, this.revision, message.scene);
+        return;
+      }
+      if (type === "ui_state") {
+        if (message.options) Object.assign(this.options, message.options);
+        if (this.onUiState) this.onUiState(message);
       }
     },
 

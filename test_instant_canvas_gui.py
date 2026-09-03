@@ -1,71 +1,38 @@
 #!/usr/bin/env python3
-"""GUI flow: property edits update instant canvas without LVGL builds."""
+"""Editor service: property edits update instant scene without Tk or LVGL builds."""
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import tkinter as tk
-
 from canvas_bridge import CanvasState
 from run_pipeline import RunStage
-from ui_productivity_gui import Image, ImageTk, UiProductivityApp
+from ui_productivity_gui import LOG_PATH, UiProductivityApp
 
 
 ROOT = Path(__file__).resolve().parent
 
 
 class InstantCanvasGuiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.root_available = True
-        try:
-            root = tk.Tk()
-            root.withdraw()
-            root.destroy()
-        except tk.TclError:
-            cls.root_available = False
-
     def setUp(self) -> None:
-        if not self.root_available:
-            self.skipTest("Tk not available")
-        # Avoid launching Edge during unit tests.
-        with mock.patch("ui_productivity_gui.WebView2Host") as host_cls:
-            host = host_cls.return_value
-            host.available = True
-            host.last_error = ""
-            host.initialize.return_value = True
-            host.post_json = mock.Mock()
-            host.set_asset_root = mock.Mock()
-            host.destroy = mock.Mock()
-            self.app = UiProductivityApp()
-            self.app.withdraw()
-            # Cancel deferred host init / pipeline timers that are irrelevant here.
-            for job_name in ("_pipeline_event_job",):
-                job = getattr(self.app, job_name, None)
-                if job is not None:
-                    try:
-                        self.app.after_cancel(job)
-                    except tk.TclError:
-                        pass
-            self.app._canvas_host = host
-            self.app._canvas_bridge.mark_ready()
-            self.app._canvas_bridge.on_outbound = lambda message: host.post_json(message)
-
-    def tearDown(self) -> None:
-        try:
-            self.app.destroy()
-        except tk.TclError:
-            pass
+        self.app = UiProductivityApp()
+        host = mock.Mock()
+        host.available = True
+        host.last_error = ""
+        host.post_json = mock.Mock()
+        host.set_asset_root = mock.Mock()
+        host.destroy = mock.Mock()
+        self.app._canvas_host = host
+        self.app._canvas_bridge.mark_ready()
+        self.app._canvas_bridge.on_outbound = lambda message: host.post_json(message)
 
     def test_property_edit_does_not_start_run_controller(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
         self.app._load_text(dashboard)
         before_stage = self.app._run_controller.stage
-        self.assertFalse(self.app._validation_armed)
         spec = self.app.read_spec()
-        # Mutate a value and write back as the property panel would.
         page = self.app._project_page(spec)
         widgets = page.get("widgets", [])
         target = next((w for w in widgets if "value" in w), None)
@@ -80,76 +47,29 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(self.app._run_controller.stage, before_stage)
         self.assertNotEqual(self.app._run_controller.stage, RunStage.BUILDING)
         self.assertIsNone(self.app._simulator_process)
-        self.assertFalse(self.app._validation_armed)
         self.assertGreaterEqual(self.app._canvas_bridge.revision, 1)
 
     def test_waiting_lvgl_not_default_badge(self) -> None:
         self.app._set_preview_badge("ready")
         text = str(self.app.preview_state_label.cget("text"))
         self.assertNotIn("等待 LVGL", text)
-        self.assertNotIn("Waiting LVGL", text)
 
-    def test_instant_preview_draws_tk_scene(self) -> None:
+    def test_instant_preview_builds_scene(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
         self.app._load_text(dashboard)
-        self.app.update_idletasks()
-        items = self.app.canvas.find_withtag("widget")
-        self.assertGreater(len(items), 0)
+        scene = self.app.build_preview_scene()
+        self.assertGreater(len(scene["nodes"]), 0)
         badge = str(self.app.preview_state_label.cget("text"))
         self.assertIn("即时预览就绪", badge)
-        image = self.app._render_scene_image()
-        self.assertIsNotNone(image)
 
-    def test_instant_canvas_animates_gif(self) -> None:
-        if Image is None or ImageTk is None:
-            self.skipTest("Pillow is not installed")
-        asset = ROOT / "images" / "zz_test_preview.gif"
-        asset.parent.mkdir(parents=True, exist_ok=True)
-        frames = [Image.new("RGB", (8, 8), color) for color in ((255, 0, 0), (0, 0, 255), (0, 255, 0))]
-        frames[0].save(asset, save_all=True, append_images=frames[1:], duration=40, loop=0, format="GIF")
-        spec = {
-            "framework": "lvgl",
-            "lvgl_version": "9",
-            "screen": {"width": 120, "height": 80},
-            "initial_page": "main",
-            "pages": [{"name": "main", "widgets": [
-                {"id": "hero", "type": "image", "asset": asset.name, "x": 4, "y": 4, "width": 40, "height": 30},
-            ]}],
-        }
-        try:
-            self.app.current_page = "main"
-            self.app._write_spec_to_editor(spec)
-            self.app.render_preview(spec)
-            self.app.update_idletasks()
-            self.assertIn("hero", self.app._gif_items)
-            item, photos, durations, index = self.app._gif_items["hero"]
-            self.assertGreater(len(photos), 1)
-            self.assertIn("hero", self.app._gif_jobs)
-        finally:
-            if asset.exists():
-                asset.unlink()
-
-    def test_webview_unavailable_keeps_tk_preview(self) -> None:
+    def test_webview_unavailable_keeps_scene(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
         self.app._load_text(dashboard)
         self.app._show_instant_unavailable("Edge missing")
-        self.app.update_idletasks()
-        self.assertGreater(len(self.app.canvas.find_withtag("widget")), 0)
-        badge = str(self.app.preview_state_label.cget("text"))
-        self.assertNotIn("不可用", badge)
-        self.assertIn("即时预览就绪", badge)
+        scene = self.app.build_preview_scene()
+        self.assertGreater(len(scene["nodes"]), 0)
 
-    def test_webview_init_does_not_clobber_ready_badge(self) -> None:
-        dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
-        self.app._load_text(dashboard)
-        self.app._set_preview_badge("ready")
-        self.app._canvas_bridge.state = CanvasState.LOADING
-        self.app._on_canvas_state(CanvasState.LOADING, "正在加载")
-        badge = str(self.app.preview_state_label.cget("text"))
-        self.assertIn("即时预览就绪", badge)
-        self.assertNotIn("加载中", badge)
-
-    def test_nudge_redraws_instant_canvas(self) -> None:
+    def test_nudge_updates_geometry(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")
         self.app._load_text(dashboard)
         spec = self.app.read_spec()
@@ -166,12 +86,10 @@ class InstantCanvasGuiTests(unittest.TestCase):
         event.widget.winfo_class.return_value = "Canvas"
         result = self.app._nudge_selected(event)
         self.assertEqual(result, "break")
-        self.app.update_idletasks()
         updated = self.app.read_spec()
         page2 = self.app._project_page(updated)
         moved = next(w for w in page2["widgets"] if w.get("id") == target["id"])
         self.assertEqual(int(moved["x"]), int(target["x"]) + 1)
-        self.assertGreater(len(self.app.canvas.find_withtag(f"widget:{target['id']}")), 0)
 
     def test_run_mode_toggles_switch(self) -> None:
         spec = {
@@ -179,15 +97,13 @@ class InstantCanvasGuiTests(unittest.TestCase):
             "lvgl_version": "9",
             "screen": {"width": 320, "height": 240},
             "initial_page": "basic",
-            "pages": [
-                {
-                    "name": "basic",
-                    "widgets": [
-                        {"id": "enable", "type": "switch", "x": 20, "y": 40, "width": 56, "height": 28, "checked": False},
-                        {"id": "volume", "type": "slider", "x": 20, "y": 80, "width": 160, "height": 20, "min_value": 0, "max_value": 100, "value": 10},
-                    ],
-                }
-            ],
+            "pages": [{
+                "name": "basic",
+                "widgets": [
+                    {"id": "enable", "type": "switch", "x": 20, "y": 40, "width": 56, "height": 28, "checked": False},
+                    {"id": "volume", "type": "slider", "x": 20, "y": 80, "width": 160, "height": 20, "min_value": 0, "max_value": 100, "value": 10},
+                ],
+            }],
         }
         self.app.current_page = "basic"
         self.app._write_spec_to_editor(spec)
@@ -202,7 +118,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         event = mock.Mock()
         with mock.patch.object(self.app, "_canvas_transform", (1.0, 0.0, 0.0)):
             with mock.patch.object(self.app, "_layout_widget_size", return_value=(160.0, 20.0)):
-                with mock.patch("ui_productivity_gui.widget_abs_xy", return_value=(20, 80)):
+                with mock.patch("editor_service.widget_abs_xy", return_value=(20, 80)):
                     event.x = 20 + 80
                     event.y = 90
                     self.app._apply_run_value_at(event, commit=True)
@@ -222,35 +138,197 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(self.app.current_page, "input")
         titles = [w.get("text") for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "title"]
         self.assertTrue(titles and "输入" in str(titles[0]))
-        # Recursion guard: refreshing the page list in run mode must not hang.
         self.app._refresh_page_list()
-        self.app.update()
-        self.assertEqual(self.app.current_page, "input")
-        # Simulated canvas pick over the switch on the basic page after going back.
         self.app._run_canvas_action("back")
         self.assertEqual(self.app.current_page, "basic")
-        self.app.canvas.configure(width=960, height=640)
-        self.app.update_idletasks()
-        self.app._canvas_scale_mode = "actual"
-        self.app._redraw_canvas()
-        self.app.update_idletasks()
-        scale, ox, oy = self.app._canvas_transform
+        self.app._last_runtime_click = 0
         switch = next(w for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "enable")
-        from ui_productivity import widget_abs_xy
-
-        ax, ay = widget_abs_xy(switch, self.app._active_widgets(self.app.read_spec()))
-        event = mock.Mock()
-        event.x = ox + (ax + float(switch.get("width", 20)) / 2) * scale
-        event.y = oy + (ay + float(switch.get("height", 20)) / 2) * scale
-        # Prefer geometry when the withdrawn window reports unreliable item stacking.
-        with mock.patch.object(self.app.canvas, "find_overlapping", return_value=()):
-            with mock.patch.object(self.app.canvas, "find_withtag", return_value=()):
-                picked = self.app._canvas_widget_at_pointer(event)
-        self.assertEqual(picked, "enable")
         before = bool(switch.get("checked"))
-        self.app._run_canvas_press(event, picked)
+        self.app._run_canvas_action("enable")
         after = next(w for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "enable")
         self.assertNotEqual(bool(after.get("checked")), before)
+
+    def test_command_undo_restores_text(self) -> None:
+        self.app._load_text(json.dumps({
+            "framework": "lvgl", "screen": {"width": 100, "height": 80},
+            "pages": [{"name": "main", "widgets": [{"id": "a", "type": "button", "x": 1, "y": 1, "width": 40, "height": 20, "text": "A"}]}],
+        }))
+        self.app.current_page = "main"
+        self.app.selected_widget = "a"
+        self.app.handle_command({"name": "apply_properties", "payload": {"patch": {"text": "B"}}})
+        self.assertEqual(self.app._active_widgets(self.app.read_spec())[0]["text"], "B")
+        self.app.handle_command({"name": "undo"})
+        self.assertEqual(self.app._active_widgets(self.app.read_spec())[0]["text"], "A")
+
+    def test_startup_log_is_fresh(self) -> None:
+        self.assertTrue(LOG_PATH.is_file())
+        self.assertIn("应用启动", LOG_PATH.read_text(encoding="utf-8"))
+
+    def test_prepare_simulator_profile_uses_embedded_runtime(self) -> None:
+        spec = {
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 80, "height": 60},
+            "pages": [{"name": "main", "widgets": []}],
+        }
+        profile = {"lvgl_root": "L", "cmake": "c", "sdl_include": "i"}
+        with (
+            mock.patch("lvgl_simulator.find_embedded_runtime", return_value=profile),
+            mock.patch("lvgl_simulator.prepare_embedded_runtime") as prepare,
+            mock.patch("lvgl_simulator.sdl2_paths_at", return_value={}),
+            mock.patch(
+                "lvgl_simulator.prepare_sdl2_runtime",
+                return_value=({"sdl_dll": "D", "sdl_include": "I", "sdl_import": "L"}, ["sdl2: mock"]),
+            ) as sdl,
+        ):
+            got, status = self.app._prepare_simulator_profile(spec)
+        prepare.assert_not_called()
+        sdl.assert_called_once()
+        self.assertEqual(got["lvgl_root"], "L")
+        self.assertEqual(got["sdl_dll"], "D")
+        self.assertIn("backend", got)
+        self.assertTrue(status)
+
+    def test_start_lvgl_validation_launches_named_exe(self) -> None:
+        import tempfile
+
+        class ImmediateThread:
+            def __init__(self, target=None, daemon=None, name=None):
+                self._target = target
+
+            def start(self) -> None:
+                self._target()
+
+        tmp = Path(tempfile.mkdtemp())
+        exe = tmp / "ui_lvgl_simulator.exe"
+        exe.write_bytes(b"MZ")
+        project = mock.Mock()
+        project.build_dir = tmp
+        project.executable_name = "ui_lvgl_simulator.exe"
+        process = mock.Mock()
+        process.poll.return_value = None
+        with (
+            mock.patch.object(self.app, "_prepare_simulator_profile", return_value=({"backend": "sdl"}, ["ok"])),
+            mock.patch("lvgl_simulator.create_project", return_value=project),
+            mock.patch("lvgl_simulator.configure_and_build", return_value=(0, "built")),
+            mock.patch("lvgl_simulator.find_executable", return_value=exe),
+            mock.patch("subprocess.Popen", return_value=process) as launched,
+            mock.patch("threading.Thread", ImmediateThread),
+        ):
+            self.app.start_lvgl_validation()
+        launched.assert_called_once()
+        self.assertEqual(launched.call_args[0][0], [str(exe)])
+        self.assertIs(self.app._simulator_process, process)
+        self.assertEqual(self.app._run_controller.stage, RunStage.RUNNING)
+        self.assertTrue(self.app.ui_state()["simulator_running"])
+
+    def test_start_lvgl_validation_reports_prepare_failure(self) -> None:
+        class ImmediateThread:
+            def __init__(self, target=None, daemon=None, name=None):
+                self._target = target
+
+            def start(self) -> None:
+                self._target()
+
+        with (
+            mock.patch.object(self.app, "_prepare_simulator_profile", side_effect=ValueError("LVGL 根目录无效")),
+            mock.patch("subprocess.Popen") as launched,
+            mock.patch("threading.Thread", ImmediateThread),
+        ):
+            self.app.start_lvgl_validation()
+        launched.assert_not_called()
+        self.assertEqual(self.app._run_controller.stage, RunStage.FAILED)
+        self.assertIsNone(self.app._simulator_process)
+        self.assertIn("LVGL 根目录无效", self.app.status.cget("text"))
+
+    def test_all_editor_commands(self) -> None:
+        import tempfile
+
+        result = self.app.handle_command({"name": "open_example"})
+        self.assertTrue(result["ok"], result)
+        pages = [page["name"] for page in result["state"]["pages"]]
+        self.assertEqual(pages, ["basic", "input", "data"])
+        self.assertTrue(result["state"]["widgets"])
+        self.assertTrue(result["state"]["scene"]["nodes"])
+        self.assertIn("options", result["state"])
+
+        result = self.app.handle_command({"name": "set_page", "payload": {"page": "input"}})
+        self.assertEqual(result["state"]["current_page"], "input")
+        result = self.app.handle_command({"name": "set_page", "payload": {"page": "data"}})
+        self.assertEqual(result["state"]["current_page"], "data")
+        result = self.app.handle_command({"name": "set_page", "payload": {"page": "basic"}})
+        self.assertEqual(result["state"]["current_page"], "basic")
+
+        result = self.app.handle_command({"name": "select", "payload": {"ids": ["save"]}})
+        self.assertEqual(result["state"]["selected_ids"], ["save"])
+        self.assertEqual(result["state"]["selected_widget"]["id"], "save")
+        result = self.app.handle_command({"name": "apply_properties", "payload": {"patch": {"text": "确定", "x": 24}}})
+        self.assertEqual(result["state"]["selected_widget"]["text"], "确定")
+        self.assertEqual(result["state"]["selected_widget"]["x"], 24)
+
+        before = len(result["state"]["widgets"])
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "button"}})
+        self.assertGreater(len(result["state"]["widgets"]), before)
+
+        result = self.app.handle_command({"name": "new_page"})
+        self.assertTrue(any(page["name"].startswith("page_") for page in result["state"]["pages"]))
+        result = self.app.handle_command({"name": "set_initial_page"})
+        self.assertTrue(result["ok"])
+
+        result = self.app.handle_command({"name": "validate"})
+        self.assertTrue(result["ok"])
+        self.assertIn("校验通过", result["state"]["status"])
+
+        out = Path(tempfile.mkdtemp())
+        result = self.app.handle_command({"name": "generate", "payload": {"folder": str(out)}})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(any(out.rglob("*.c")))
+        self.assertIn("已生成文件", result["state"]["status"])
+
+        result = self.app.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+        self.assertEqual(result["state"]["screen"], {"width": 400, "height": 240})
+        result = self.app.handle_command({"name": "set_grid", "payload": {"enabled": False}})
+        self.assertTrue(result["ok"])
+        result = self.app.handle_command({"name": "set_layout_assist", "payload": {"enabled": False}})
+        self.assertFalse(result["state"]["layout_assist"])
+
+        result = self.app.handle_command({"name": "set_run_mode", "payload": {"run": True}})
+        self.assertTrue(result["state"]["run_mode"])
+        result = self.app.handle_command({"name": "set_run_mode", "payload": {"run": False}})
+        self.assertFalse(result["state"]["run_mode"])
+
+        self.app.handle_command({"name": "select", "payload": {"ids": ["save"]}})
+        self.app.handle_command({"name": "copy"})
+        result = self.app.handle_command({"name": "paste"})
+        self.assertTrue(result["ok"])
+
+        result = self.app.handle_command({"name": "undo"})
+        self.assertTrue(result["ok"])
+        result = self.app.handle_command({"name": "redo"})
+        self.assertTrue(result["ok"])
+
+        self.app.handle_command({"name": "select", "payload": {"ids": ["save"]}})
+        result = self.app.handle_command({"name": "delete"})
+        self.assertTrue(result["ok"])
+
+        result = self.app.handle_command({
+            "name": "dsl_replace",
+            "payload": {"text": json.dumps({
+                "framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+                "screen": {"width": 120, "height": 80},
+                "pages": [{"name": "main", "widgets": [
+                    {"id": "hello", "type": "label", "text": "Hi", "x": 4, "y": 4, "width": 40, "height": 16},
+                ]}],
+            })},
+        })
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["current_page"], "main")
+        self.assertEqual(result["state"]["widgets"][0]["id"], "hello")
+
+        result = self.app.handle_command({"name": "set_language", "payload": {"language": "English"}})
+        self.assertEqual(result["state"]["language"], "English")
+        result = self.app.handle_command({"name": "no_such_command"})
+        self.assertFalse(result["ok"])
 
 
 if __name__ == "__main__":

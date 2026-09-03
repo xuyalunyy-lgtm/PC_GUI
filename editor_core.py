@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Tk-free document helpers, preview session, and project utilities."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from dsl_patch import apply_ops
+from ui_productivity import normalize_project, validate_spec
+
+
+ROOT = Path(__file__).resolve().parent
+EXAMPLE = ROOT / "examples" / "dashboard.json"
+CONTROL_GALLERY_EXAMPLE = ROOT / "examples" / "lvgl_control_gallery.json"
+IMAGE_DIR = ROOT / "images"
+LVGL_ASSET_DIR = ROOT / "lvgl_assets"
+LOG_PATH = ROOT / "ui_productivity_gui.log"
+SETTINGS_PATH = ROOT / "ui_productivity_settings.json"
+
+LANGUAGE_PAIRS = {
+    "打开 DSL": "Open DSL", "打开": "Open", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
+    "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen",
+    "模式:": "Mode:", "语言:": "Language:", "设计模式": "Design", "运行模式": "Run",
+    "页面": "Pages", "控件": "Widgets", "新建": "New", "复制": "Duplicate", "重命名": "Rename", "删除": "Delete",
+    "设为初始": "Set Initial", "文本": "Label", "按钮": "Button", "滑块": "Slider", "容器": "Container",
+    "无": "None", "跳转页面": "Navigate", "返回上一页": "Back", "应用属性": "Apply Properties",
+    "网格": "Grid", "运行": "Run", "编辑": "Edit", "验证 LVGL / 运行模拟器": "Validate LVGL / Run Simulator",
+    "修复 WebView2": "Repair WebView2", "即时预览就绪": "Instant Ready", "即时预览加载中": "Instant Loading",
+    "即时预览内核不可用": "Instant Kernel Unavailable", "布局辅助": "Layout Assist",
+}
+
+PAGE_PARENT_LABEL = "（页面）"
+WIDGET_TYPE_LABELS = {
+    "label": "文本", "button": "按钮", "slider": "滑块", "image": "图片", "container": "容器",
+    "custom_container": "自定义容器", "component": "组件",
+    "switch": "开关", "checkbox": "复选框", "bar": "进度条", "arc": "圆弧",
+    "dropdown": "下拉框", "roller": "滚轮", "textarea": "文本输入", "keyboard": "键盘",
+    "list": "列表", "table": "表格", "tabview": "标签页", "tileview": "平铺页",
+    "chart": "图表", "scale": "刻度", "meter": "仪表", "spinner": "加载", "led": "指示灯",
+}
+
+
+@dataclass
+class PreviewSession:
+    state: str = "stopped"
+    snapshot: object | None = None
+    snapshot_key: str | None = None
+    reference: object | None = None
+    revision: int = 0
+    reason: str = ""
+    phase: str = ""
+    dsl_stale: bool = False
+    fingerprint: str = ""
+    auto_retry_count: int = 0
+    last_error: str = ""
+
+    _ACTIVE = {"live", "stale", "rebuilding", "failed"}
+
+    def _bump(self, state: str, reason: str = "", *, keep_frame: bool = True) -> int:
+        self.revision += 1
+        self.state = state
+        self.reason = reason
+        if not keep_frame:
+            self.snapshot = None
+            self.snapshot_key = None
+        return self.revision
+
+    def reset(self, reason: str = "") -> int:
+        self.dsl_stale = bool(self.snapshot is not None)
+        self.phase = "stopped"
+        return self._bump("stopped", reason, keep_frame=True)
+
+    def begin_waiting(self, reference: object | None = None, reason: str = "启动模拟器") -> int:
+        return self.begin_rebuild(reason, reference=reference)
+
+    def begin_rebuild(self, reason: str, reference: object | None = None) -> int:
+        if reference is not None:
+            self.reference = reference
+        self.dsl_stale = self.snapshot is not None
+        self.phase = reason
+        return self._bump("rebuilding", reason, keep_frame=True)
+
+    def begin_sync(self, reason: str, reference: object | None = None) -> int:
+        if reference is not None:
+            self.reference = reference
+        self.dsl_stale = True
+        self.phase = reason
+        state = "stale" if self.snapshot is not None else "rebuilding"
+        return self._bump(state, reason, keep_frame=True)
+
+    def mark_stale(self, reason: str) -> int:
+        self.dsl_stale = True
+        self.phase = reason
+        if self.snapshot is None:
+            return self._bump("rebuilding", reason, keep_frame=True)
+        return self._bump("stale", reason, keep_frame=True)
+
+    def accepts(self, revision: int) -> bool:
+        return revision == self.revision and self.state in {"stale", "rebuilding"}
+
+    def accept(self, revision: int, snapshot: object, snapshot_key: str) -> bool:
+        if not self.accepts(revision):
+            return False
+        self.snapshot = snapshot
+        self.snapshot_key = snapshot_key
+        self.reference = None
+        self.state = "live"
+        self.reason = ""
+        self.phase = ""
+        self.dsl_stale = False
+        self.last_error = ""
+        return True
+
+    def fail(self, revision: int, reason: str) -> bool:
+        if revision != self.revision:
+            return False
+        self.last_error = reason
+        self.phase = reason
+        self.dsl_stale = True
+        self._bump("failed", reason, keep_frame=True)
+        return True
+
+    def fail_current(self, reason: str) -> int:
+        self.last_error = reason
+        self.phase = reason
+        self.dsl_stale = True
+        return self._bump("failed", reason, keep_frame=True)
+
+    def use_live_frame(self, snapshot_key: str, force_tk: bool = False) -> bool:
+        if force_tk or self.snapshot is None:
+            return False
+        return self.state in self._ACTIVE | {"stopped"}
+
+    def replace_live(self, snapshot: object) -> bool:
+        if snapshot is None or self.state not in {"stale", "rebuilding", "live"}:
+            return False
+        self.snapshot = snapshot
+        if self.state in {"stale", "rebuilding"}:
+            self.state = "live"
+            self.snapshot_key = self.snapshot_key or "lvgl-device"
+            self.dsl_stale = False
+            self.reason = ""
+        return True
+
+    def discard_blank_snapshot(self) -> bool:
+        if self.snapshot is None:
+            return False
+        self.snapshot = None
+        self.snapshot_key = None
+        if self.state == "live":
+            self.state = "rebuilding"
+            self.phase = "等待有效画面"
+        return True
+
+    def note_fingerprint(self, fingerprint: str) -> None:
+        if fingerprint != self.fingerprint:
+            self.fingerprint = fingerprint
+            self.auto_retry_count = 0
+
+    def should_auto_retry(self, fingerprint: str) -> bool:
+        if fingerprint != self.fingerprint:
+            self.fingerprint = fingerprint
+            self.auto_retry_count = 0
+        if self.auto_retry_count >= 1:
+            return False
+        self.auto_retry_count += 1
+        return True
+
+
+@dataclass
+class ProjectDocument:
+    spec: dict
+    json_error: str | None = None
+    revision: int = 0
+
+    def replace(self, spec: dict) -> dict:
+        self.spec = spec
+        self.json_error = None
+        self.revision += 1
+        return spec
+
+    def apply_patch(self, operations: list[dict]) -> int:
+        self.spec = apply_ops(self.spec, operations)
+        self.json_error = None
+        self.revision += 1
+        return self.revision
+
+
+def empty_project() -> dict:
+    return {
+        "project": "project",
+        "framework": "lvgl",
+        "lvgl_version": "9",
+        "screen": {"width": 320, "height": 240},
+        "initial_page": "main",
+        "pages": [{"name": "main", "widgets": []}],
+    }
+
+
+def localized_text(value: str, language: str) -> str:
+    mapping = LANGUAGE_PAIRS if language == "English" else {english: chinese for chinese, english in LANGUAGE_PAIRS.items()}
+    result = value
+    for source, target in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+        result = result.replace(source, target)
+    return result
+
+
+def configure_runtime_log() -> logging.Logger:
+    logger = logging.getLogger("ui_productivity_gui")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
+    handler = logging.FileHandler(LOG_PATH, mode="w", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+    logger.addHandler(handler)
+    return logger
+
+
+def english_asset_name(asset_name: str) -> str:
+    original = Path(asset_name).name
+    suffix = Path(original).suffix.lower()
+    stem = Path(original).stem
+    ascii_stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
+    ascii_stem = re.sub(r"[^A-Za-z0-9]+", "_", ascii_stem).strip("_").lower()
+    if not ascii_stem:
+        digest = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8]
+        ascii_stem = f"image_{digest}"
+    return ascii_stem + suffix
+
+
+def add_image_widget(spec: dict, asset_name: str) -> dict:
+    stem = Path(asset_name).stem or "image"
+    base_id = "image_" + "".join(char if char.isalnum() or char == "_" else "_" for char in stem)
+    widget_id = base_id
+    index = 2
+    existing = {str(item.get("id")) for item in spec.get("widgets", [])}
+    while widget_id in existing:
+        widget_id = f"{base_id}_{index}"
+        index += 1
+    screen = spec.get("screen", {"width": 320, "height": 240})
+    width, height = min(100, int(screen["width"])), min(80, int(screen["height"]))
+    spec.setdefault("widgets", []).append({
+        "id": widget_id, "type": "image", "asset": english_asset_name(asset_name),
+        "x": 8, "y": 8, "width": width, "height": height,
+    })
+    return spec
+
+
+def rename_image_asset(spec: dict, old_asset: str, requested_name: str, image_dir: Path) -> str:
+    old_name = Path(old_asset).name
+    requested = Path(requested_name).name
+    if not requested:
+        raise ValueError("新图片名称不能为空")
+    if not Path(requested).suffix:
+        requested += Path(old_name).suffix
+    new_name = english_asset_name(requested)
+    source = image_dir / old_name
+    target = image_dir / new_name
+    if not source.exists():
+        raise FileNotFoundError(f"图片不存在: {source}")
+    if source != target:
+        if target.exists():
+            raise FileExistsError(f"目标图片已存在: {target.name}")
+        source.rename(target)
+    for widget in spec.get("widgets", []):
+        if widget.get("type") == "image" and Path(str(widget.get("asset", ""))).name == old_name:
+            widget["asset"] = new_name
+    return new_name
+
+
+def analyze_project_issues(spec: dict, image_dir: Path = IMAGE_DIR) -> list[tuple[str, str]]:
+    findings: list[tuple[str, str]] = []
+    try:
+        validate_spec(spec)
+    except ValueError as exc:
+        return [("错误", str(exc))]
+    project = normalize_project(spec)
+    referenced_assets = set()
+    connected_pages = {project["initial_page"]}
+
+    def dimension(value: object, available: float) -> float | None:
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str) and value.endswith("%"):
+            try:
+                return available * float(value[:-1]) / 100.0
+            except ValueError:
+                return None
+        return None
+
+    for page in project["pages"]:
+        for widget in page.get("widgets", []):
+            event = widget.get("events", {}).get("clicked", {})
+            if isinstance(event, dict) and event.get("action") == "navigate":
+                connected_pages.update({page["name"], event.get("page")})
+            if widget.get("type") == "image":
+                asset = str(widget.get("asset", ""))
+                referenced_assets.add(Path(asset).name)
+                if not (image_dir / Path(asset).name).exists():
+                    findings.append(("警告", f"{page['name']}.{widget.get('id')}: 图片未在 images/ 中找到: {asset}"))
+            screen_w, screen_h = float(project["screen"]["width"]), float(project["screen"]["height"])
+            x, y = dimension(widget.get("x", 0), screen_w), dimension(widget.get("y", 0), screen_h)
+            width, height = dimension(widget.get("width", 0), screen_w), dimension(widget.get("height", 0), screen_h)
+            if x is not None and y is not None and width is not None and height is not None and (
+                x < 0 or y < 0 or x + width > screen_w or y + height > screen_h
+            ):
+                findings.append(("警告", f"{page['name']}.{widget.get('id')}: 控件超出屏幕边界"))
+    for page in project["pages"]:
+        if page["name"] not in connected_pages:
+            findings.append(("提示", f"孤立页面: {page['name']}"))
+    if image_dir.exists():
+        for asset in sorted(path.name for path in image_dir.iterdir() if path.is_file()):
+            if asset not in referenced_assets:
+                findings.append(("提示", f"未使用资源: images/{asset}"))
+    if not findings:
+        findings.append(("通过", "未发现生成前问题"))
+    return findings
+
+
+def aligned_widget_xy(widget: dict, reference: dict, mode: str, offset_x: int = 0, offset_y: int = 0) -> tuple[int, int]:
+    x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+    width, height = int(widget.get("width", 0)), int(widget.get("height", 0))
+    rx, ry = int(reference.get("x", 0)), int(reference.get("y", 0))
+    rw, rh = int(reference.get("width", 0)), int(reference.get("height", 0))
+    if mode == "left":
+        x = rx
+    elif mode == "hcenter":
+        x = rx + (rw - width) // 2
+    elif mode == "right":
+        x = rx + rw - width
+    elif mode == "top":
+        y = ry
+    elif mode == "vcenter":
+        y = ry + (rh - height) // 2
+    elif mode == "bottom":
+        y = ry + rh - height
+    elif mode == "outside_left":
+        x = rx - width
+    elif mode == "outside_right":
+        x = rx + rw
+    elif mode == "outside_top":
+        y = ry - height
+    elif mode == "outside_bottom":
+        y = ry + rh
+    return x + offset_x, y + offset_y
+
+
+def image_has_visible_pixels(image: Any) -> bool:
+    if image is None:
+        return False
+    gray = image.convert("L")
+    data = gray.tobytes()
+    if not data:
+        return False
+    step = max(1, len(data) // 400)
+    samples = data[::step]
+    if len(samples) < 8:
+        return False
+    average = sum(samples) / len(samples)
+    non_black = sum(1 for value in samples if value > 4)
+    return average > 4 or non_black >= max(4, len(samples) // 40)

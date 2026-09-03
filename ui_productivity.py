@@ -1781,10 +1781,15 @@ def doctor() -> int:
     """Report local runtime/toolchain capabilities without changing the machine."""
     print(f"python: {sys.version.split()[0]}")
     try:
-        import tkinter  # noqa: F401
-        print("tkinter: available")
-    except ImportError:
-        print("tkinter: missing")
+        from webview2_embed import detect_evergreen_webview2, host_executable_path
+        host = host_executable_path()
+        evergreen = detect_evergreen_webview2()
+        if host.is_file() or evergreen:
+            print(f"webview2: available ({evergreen or host})")
+        else:
+            print("webview2: missing")
+    except Exception as exc:  # noqa: BLE001
+        print(f"webview2: missing ({exc})")
     found = []
     for name in ("cl", "clang-cl", "clang", "gcc", "g++", "c++", "cc"):
         path = shutil.which(name)

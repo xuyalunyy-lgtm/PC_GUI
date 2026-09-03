@@ -28,6 +28,10 @@ class WebView2DiscoveryTests(unittest.TestCase):
                 folder = wv.find_evergreen_browser_folder()
         self.assertEqual(folder, versioned)
 
+    def test_stop_stale_hosts_returns_list(self) -> None:
+        status = wv.stop_stale_webview_hosts()
+        self.assertIsInstance(status, list)
+
     def test_repair_succeeds_when_host_exists(self) -> None:
         host = wv.host_executable_path()
         if not host.is_file():

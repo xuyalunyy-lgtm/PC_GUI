@@ -37,13 +37,22 @@ def _style_dict(widget: dict[str, Any]) -> dict[str, Any]:
     for entry in widget.get("styles") or []:
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("part", "main")) not in {"main", ""}:
-            continue
         if str(entry.get("state", "default")) not in {"default", ""}:
             continue
         props = entry.get("props") or {}
-        if isinstance(props, dict):
+        if not isinstance(props, dict):
+            continue
+        part = str(entry.get("part", "main"))
+        if part in {"main", ""}:
             style.update(props)
+        elif part == "indicator":
+            if props.get("bg_color"):
+                style["indicator_color"] = props["bg_color"]
+            style.update({key: value for key, value in props.items() if "indicator" in key})
+        elif part == "knob":
+            if props.get("bg_color"):
+                style["knob_color"] = props["bg_color"]
+            style.update({key: value for key, value in props.items() if "knob" in key})
     return style
 
 

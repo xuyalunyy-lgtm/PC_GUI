@@ -3,21 +3,111 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Instant Canvas</title>
+  <title>UI Productivity</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="editor.css" />
 </head>
-<body>
-  <div id="stage-wrap">
-    <div id="stage">
-      <div id="screen"></div>
-      <div id="assist" hidden></div>
-      <div id="selection"></div>
-    </div>
+<body class="editor-shell">
+  <div id="kernel-error" hidden>
+    <h1>即时预览内核不可用</h1>
+    <p id="kernel-error-detail"></p>
+    <button type="button" id="btn-repair">修复 WebView2</button>
   </div>
-  <div id="banner" hidden></div>
+  <div id="app">
+    <header id="toolbar">
+      <div class="cluster">
+        <button type="button" data-cmd="open">打开</button>
+        <button type="button" data-cmd="save">保存</button>
+        <button type="button" data-cmd="example">加载示例</button>
+        <button type="button" data-cmd="validate">校验</button>
+        <button type="button" data-cmd="generate">生成文件</button>
+        <button type="button" id="btn-design" class="on">编辑</button>
+        <button type="button" id="btn-run">运行</button>
+        <label>屏幕 <input id="screen-w" type="number" value="320" /> × <input id="screen-h" type="number" value="240" /></label>
+        <label><input id="layout-assist" type="checkbox" checked /> 布局辅助</label>
+        <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
+        <button type="button" id="btn-sim" class="accent">验证 LVGL / 运行模拟器</button>
+        <button type="button" data-cmd="repair">修复 WebView2</button>
+        <select id="language">
+          <option value="中文">中文</option>
+          <option value="English">English</option>
+        </select>
+        <span id="badge">加载中</span>
+      </div>
+    </header>
+    <div id="workspace">
+      <aside id="left">
+        <nav class="side-tabs" data-group="left">
+          <button type="button" data-panel="pages" class="on">页面</button>
+          <button type="button" data-panel="widgets">控件</button>
+        </nav>
+        <section class="side-panel is-open" data-panel="pages">
+          <div class="row">
+            <button type="button" data-cmd="new-page">新建</button>
+            <button type="button" data-cmd="set-initial">设为初始</button>
+          </div>
+          <ul id="page-list"></ul>
+        </section>
+        <section class="side-panel" data-panel="widgets">
+          <div id="type-bar"></div>
+          <ul id="widget-list"></ul>
+        </section>
+        <section id="props-pane">
+          <h2>属性</h2>
+          <form id="props">
+            <label>ID <input name="id" readonly /></label>
+            <label>类型 <input name="type" readonly /></label>
+            <label>X <input name="x" type="number" /></label>
+            <label>Y <input name="y" type="number" /></label>
+            <label>宽 <input name="width" type="number" /></label>
+            <label>高 <input name="height" type="number" /></label>
+            <label class="span-2">文字 <input name="text" /></label>
+            <label>最小值 <input name="min_value" type="number" /></label>
+            <label>最大值 <input name="max_value" type="number" /></label>
+            <label>当前值 <input name="value" type="number" /></label>
+            <button type="submit">应用属性</button>
+          </form>
+        </section>
+      </aside>
+      <main id="stage-wrap">
+        <div id="stage-slot">
+          <div id="stage">
+            <div id="screen"></div>
+            <div id="assist" hidden></div>
+            <div id="selection"></div>
+          </div>
+        </div>
+      </main>
+      <aside id="right">
+        <nav class="side-tabs" data-group="right">
+          <button type="button" data-panel="code" class="on">代码</button>
+          <button type="button" data-panel="dsl">DSL</button>
+          <button type="button" data-panel="issues">问题</button>
+          <button type="button" data-panel="log">日志</button>
+        </nav>
+        <section class="side-panel is-open" data-panel="code">
+          <pre id="code"></pre>
+        </section>
+        <section class="side-panel" data-panel="dsl">
+          <textarea id="dsl" spellcheck="false"></textarea>
+          <button type="button" data-cmd="apply-dsl">应用 DSL</button>
+        </section>
+        <section class="side-panel" data-panel="issues">
+          <ul id="issues"></ul>
+        </section>
+        <section class="side-panel" data-panel="log">
+          <pre id="log"></pre>
+        </section>
+      </aside>
+    </div>
+    <footer id="status">就绪</footer>
+  </div>
+  <input id="file-open" type="file" accept=".json,application/json" hidden />
+  <a id="file-save" hidden></a>
   <script src="renderer.js"></script>
   <script src="bridge.js"></script>
   <script src="interact.js"></script>
   <script src="app.js"></script>
+  <script src="editor.js"></script>
 </body>
 </html>

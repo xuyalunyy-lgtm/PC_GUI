@@ -42,9 +42,10 @@
 
     onDown(ev) {
       if (!this.scene) return;
+      const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
       const pt = this.localPoint(ev);
-      if (handle) {
+      if (handle && !runMode) {
         const id = handle.dataset.id;
         const node = (this.scene.nodes || []).find((n) => n.id === id);
         if (!node) return;
@@ -59,6 +60,20 @@
         return;
       }
       const node = this.hitTest(pt.x, pt.y);
+      if (runMode) {
+        if (!node) return;
+        const t = node.type;
+        if (t === "switch" || t === "checkbox" || t === "led") {
+          global.CanvasBridgeClient.intent({ type: "toggle", id: node.id });
+        } else if (t === "slider" || t === "bar" || t === "arc") {
+          this.drag = { mode: "value", id: node.id, startX: pt.x, node };
+          this.applyValue(node, pt);
+        } else {
+          global.CanvasBridgeClient.intent({ type: "click", id: node.id });
+        }
+        ev.preventDefault();
+        return;
+      }
       const multi = ev.shiftKey;
       const ids = multi
         ? toggleId(this.scene.selected_ids || [], node && node.id)
@@ -77,13 +92,39 @@
       ev.preventDefault();
     },
 
+    applyValue(node, pt) {
+      const min = Number(node.min_value) || 0;
+      const max = Number(node.max_value) || 100;
+      let ratio = 0;
+      if (node.type === "arc") {
+        const cx = node.x + node.w / 2;
+        const cy = node.y + node.h / 2;
+        const angle = Math.atan2(cy - pt.y, pt.x - cx);
+        const start = (225 * Math.PI) / 180;
+        const sweep = (270 * Math.PI) / 180;
+        let delta = (start - angle) % (Math.PI * 2);
+        if (delta < 0) delta += Math.PI * 2;
+        ratio = Math.max(0, Math.min(1, delta / sweep));
+      } else {
+        ratio = Math.max(0, Math.min(1, (pt.x - node.x) / Math.max(node.w, 1)));
+      }
+      const value = Math.round(min + ratio * (max - min));
+      node.value = value;
+      global.CanvasRenderer.paintScene(this.scene, this.roots);
+      return value;
+    },
+
     onMove(ev) {
       if (!this.drag || !this.scene) return;
       const pt = this.localPoint(ev);
-      const dx = pt.x - this.drag.startX;
-      const dy = pt.y - this.drag.startY;
       const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
       if (!node) return;
+      if (this.drag.mode === "value") {
+        this.applyValue(node, pt);
+        return;
+      }
+      const dx = pt.x - this.drag.startX;
+      const dy = pt.y - this.drag.startY;
       if (this.drag.mode === "move") {
         node.x = Math.round(this.drag.orig.x + dx);
         node.y = Math.round(this.drag.orig.y + dy);
@@ -100,6 +141,10 @@
       const mode = this.drag.mode;
       this.drag = null;
       if (!node) return;
+      if (mode === "value") {
+        global.CanvasBridgeClient.intent({ type: "value", id: node.id, value: node.value });
+        return;
+      }
       if (mode === "move") {
         global.CanvasBridgeClient.intent({
           type: "move",

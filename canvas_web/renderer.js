@@ -31,9 +31,11 @@
       if (!entry || typeof entry !== "object") continue;
       const part = String(entry.part || "main");
       const state = String(entry.state || "default");
-      if ((part === "main" || part === "") && (state === "default" || state === "")) {
-        Object.assign(style, entry.props || {});
-      }
+      if (state !== "default" && state !== "") continue;
+      const props = entry.props || {};
+      if (part === "main" || part === "") Object.assign(style, props);
+      else if (part === "indicator" && props.bg_color) style.indicator_color = props.bg_color;
+      else if (part === "knob" && props.bg_color) style.knob_color = props.bg_color;
     }
     return style;
   }
@@ -242,18 +244,84 @@
       el.style.borderRadius = "50%";
       el.style.background = node.checked || Number(node.value) ? ((node.style && node.style.bg_color) || "#e53935") : "#8b96a3";
     } else if (t === "checkbox") {
-      el.textContent = (node.checked ? "☑ " : "☐ ") + (node.text || "");
       el.style.justifyContent = "flex-start";
-    } else if (t === "image" && node.asset_url) {
-      const img = document.createElement("img");
-      img.src = node.asset_url;
-      img.alt = node.asset || "";
-      el.appendChild(img);
+      el.style.gap = "6px";
+      el.style.background = "transparent";
+      const box = document.createElement("span");
+      box.style.width = "14px";
+      box.style.height = "14px";
+      box.style.border = "2px solid #3478C9";
+      box.style.borderRadius = "3px";
+      box.style.background = node.checked ? "#3478C9" : "#fff";
+      box.style.flex = "0 0 14px";
+      el.appendChild(box);
+      el.appendChild(document.createTextNode(node.text || ""));
+    } else if (t === "dropdown") {
+      if (!(node.style && node.style.bg_color)) el.style.background = "#ffffff";
+      el.style.justifyContent = "space-between";
+      el.style.padding = "0 8px";
+      el.style.border = "1px solid #d7dee9";
+      el.textContent = (node.text || "").split("\n")[0] || node.id;
+      const caret = document.createElement("span");
+      caret.textContent = "▾";
+      el.appendChild(caret);
+    } else if (t === "roller") {
+      el.style.background = "#ffffff";
+      el.style.flexDirection = "column";
+      const items = (node.text || "").split("\n").filter(Boolean);
+      items.slice(0, 3).forEach((item, index) => {
+        const row = document.createElement("div");
+        row.textContent = item;
+        row.style.opacity = index === 1 || items.length === 1 ? "1" : "0.45";
+        el.appendChild(row);
+      });
+    } else if (t === "textarea") {
+      el.style.background = "#ffffff";
+      el.style.border = "1px solid #8b96a3";
+      el.style.alignItems = "flex-start";
+      el.style.justifyContent = "flex-start";
+      el.style.padding = "4px";
+      el.textContent = node.text || "";
+    } else if (t === "keyboard") {
+      el.style.background = "#e9eef5";
+      el.style.display = "grid";
+      el.style.gridTemplateColumns = "repeat(10, 1fr)";
+      el.style.gap = "2px";
+      el.style.padding = "4px";
+      "1234567890QWERTYUIOPASDFGHJKLZXCVBNM".split("").slice(0, 30).forEach((ch) => {
+        const key = document.createElement("span");
+        key.textContent = ch;
+        key.style.background = "#fff";
+        key.style.fontSize = "9px";
+        key.style.textAlign = "center";
+        el.appendChild(key);
+      });
+    } else if (t === "chart") {
+      el.innerHTML = `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
+        <rect width="100%" height="100%" fill="#fff"/>
+        <polyline fill="none" stroke="#3478C9" stroke-width="2" points="4,${node.h - 8} ${node.w * 0.3},${node.h * 0.4} ${node.w * 0.6},${node.h * 0.55} ${node.w - 4},8"/>
+      </svg>`;
+    } else if (t === "spinner") {
+      el.style.border = "3px solid #d7dee9";
+      el.style.borderTopColor = "#3478C9";
+      el.style.borderRadius = "50%";
+      el.style.background = "transparent";
+    } else if (t === "meter" || t === "scale") {
+      el.style.background = "#ffffff";
+      el.style.border = "1px solid #d7dee9";
+      el.textContent = node.text || t;
     } else if (["container", "custom_container", "list", "table", "tabview", "tileview"].includes(t)) {
       if (!(node.style && node.style.bg_color)) el.style.background = "rgba(255,255,255,0.35)";
       if (!(node.style && node.style.border_width)) {
         el.style.border = "1px dashed #c5cedb";
       }
+      if (t === "tabview") el.textContent = node.text || "Tab";
+      if (t === "list") el.style.justifyContent = "flex-start";
+    } else if (t === "image" && node.asset_url) {
+      const img = document.createElement("img");
+      img.src = node.asset_url;
+      img.alt = node.asset || "";
+      el.appendChild(img);
     } else if (t === "button") {
       if (!(node.style && node.style.bg_color)) el.style.background = "#3478C9";
       if (!(node.style && node.style.text_color)) el.style.color = "#ffffff";
@@ -298,6 +366,8 @@
       }
     }
     selection.innerHTML = "";
+    const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+    if (!runMode) {
     const selected = new Set(scene.selected_ids || []);
     for (const node of scene.nodes || []) {
       if (!selected.has(node.id) && !node.selected) continue;
@@ -314,14 +384,24 @@
       box.appendChild(handle);
       selection.appendChild(box);
     }
+    }
     fitStage(roots.stage, sw, sh);
   }
 
   function fitStage(stage, sw, sh) {
-    const wrap = stage.parentElement;
-    const aw = wrap.clientWidth - 24;
-    const ah = wrap.clientHeight - 24;
-    const scale = Math.max(0.2, Math.min(aw / sw, ah / sh, 2));
+    const slot = document.getElementById("stage-slot") || stage.parentElement;
+    const wrap = document.getElementById("stage-wrap") || (slot && slot.parentElement);
+    const pad = 24;
+    const aw = Math.max(40, (wrap ? wrap.clientWidth : 320) - pad);
+    const ah = Math.max(40, (wrap ? wrap.clientHeight : 240) - pad);
+    const scale = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
+    if (slot) {
+      slot.style.width = Math.round(sw * scale) + "px";
+      slot.style.height = Math.round(sh * scale) + "px";
+    }
+    stage.style.width = sw + "px";
+    stage.style.height = sh + "px";
+    stage.style.transformOrigin = "top left";
     stage.style.transform = "scale(" + scale + ")";
     stage.dataset.scale = String(scale);
   }

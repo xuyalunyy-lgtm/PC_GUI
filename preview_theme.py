@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Shared LVGL 9 default tokens for instant preview (Web + codegen)."""
+
+PRIMARY = "#3478C9"
+TRACK = "#D7DEE9"
+KNOB = "#FFFFFF"
+KNOB_STROKE = "#8B96A3"
+TEXT = "#20252B"
+SCREEN_BG = "#F3F5F7"
+BUTTON_TEXT = "#FFFFFF"
+BUTTON_RADIUS = 6
+ARC_WIDTH = 6
+ARC_SWEEP_DEG = 270
+SLIDER_TRACK_RATIO = 1 / 3
+SLIDER_KNOB_RADIUS = 7
+DEFAULT_FONT = 14

@@ -63,13 +63,14 @@ internal static class Program
 
         var form = new Form
         {
-            FormBorderStyle = FormBorderStyle.None,
-            ShowInTaskbar = false,
-            StartPosition = FormStartPosition.Manual,
+            FormBorderStyle = parent == IntPtr.Zero ? FormBorderStyle.Sizable : FormBorderStyle.None,
+            ShowInTaskbar = parent == IntPtr.Zero,
+            StartPosition = FormStartPosition.CenterScreen,
             Location = new Point(0, 0),
-            Size = new Size(640, 480),
+            Size = new Size(1440, 900),
+            MinimumSize = new Size(960, 640),
             BackColor = Color.FromArgb(23, 27, 34),
-            Text = "UI Instant Canvas"
+            Text = "UI Productivity"
         };
 
         var web = new WebView2 { Dock = DockStyle.Fill };
@@ -90,8 +91,8 @@ internal static class Program
                     string.IsNullOrWhiteSpace(userData) ? null : userData,
                     new CoreWebView2EnvironmentOptions());
                 await web.EnsureCoreWebView2Async(env);
-                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                web.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                web.CoreWebView2.Settings.AreDevToolsEnabled = true;
                 web.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 web.CoreWebView2.Navigate(url);
             }
