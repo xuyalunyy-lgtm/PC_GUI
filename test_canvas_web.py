@@ -81,7 +81,16 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertIn("dataset.running", js)
         self.assertIn("import_image", js)
         self.assertIn("id=\"btn-pick-image\"", html)
-        self.assertIn("name=\"event_action\"", html)
+        self.assertIn("id=\"ctx-menu\"", html)
+        self.assertIn("id=\"app-modal\"", html)
+        self.assertIn("askText", js)
+        self.assertNotIn("window.prompt", js)
+        self.assertIn("rename_page", js)
+        self.assertIn("rename_widget", js)
+        self.assertIn("contextmenu", js)
+        self.assertIn("z-index: 500", css)
+        self.assertIn("AreDefaultContextMenusEnabled = false", (ROOT / "canvas_webview_host.cs").read_text(encoding="utf-8"))
+        self.assertIn("onContextMenu", (WEB / "interact.js").read_text(encoding="utf-8"))
         self.assertIn("id=\"file-image\"", html)
 
 

@@ -50,6 +50,8 @@
           <div class="row">
             <button type="button" data-cmd="new-page">新建</button>
             <button type="button" data-cmd="set-initial">设为初始</button>
+            <button type="button" data-cmd="rename-page">重命名</button>
+            <button type="button" data-cmd="delete-page">删除</button>
           </div>
           <ul id="page-list"></ul>
         </section>
@@ -61,7 +63,7 @@
         <section id="props-pane">
           <h2>属性</h2>
           <form id="props">
-            <label>ID <input name="id" readonly /></label>
+            <label>ID <input name="id" /></label>
             <label>类型 <input name="type" readonly /></label>
             <label class="span-2" data-field="parent">父级
               <select name="parent"></select>
@@ -160,6 +162,18 @@
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
   <a id="file-save" hidden></a>
+  <div id="ctx-menu" hidden></div>
+  <div id="app-modal" hidden>
+    <div class="app-modal-card" role="dialog" aria-modal="true">
+      <h3 id="app-modal-title">重命名</h3>
+      <p id="app-modal-hint"></p>
+      <input id="app-modal-input" type="text" spellcheck="false" autocomplete="off" />
+      <div class="app-modal-actions">
+        <button type="button" id="app-modal-cancel">取消</button>
+        <button type="button" id="app-modal-ok" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
   <script src="renderer.js"></script>
   <script src="bridge.js"></script>
   <script src="interact.js"></script>

@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import math
+import re
 import threading
 import time
 from pathlib import Path
@@ -421,7 +422,10 @@ class EditorService:
             "ungroup": self._ungroup_selected,
             "align": lambda: self.align_widgets(str(payload.get("mode") or "")),
             "new_page": self._new_page,
-            "set_initial_page": self._set_initial_page,
+            "rename_page": lambda: self._rename_page(str(payload.get("page") or ""), str(payload.get("name") or "")),
+            "delete_page": lambda: self._delete_page(str(payload.get("page") or "")),
+            "rename_widget": lambda: self._rename_widget(str(payload.get("id") or ""), str(payload.get("name") or "")),
+            "set_initial_page": lambda: self._set_initial_page(str(payload.get("page") or "")),
             "set_screen": lambda: self._set_screen(payload),
             "set_grid": lambda: self._set_grid(payload),
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
@@ -493,6 +497,15 @@ class EditorService:
         spec = self.read_spec()
         widget = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
         self._push_history()
+        if patch.get("id") and str(patch.get("id")) != str(widget.get("id")):
+            old = str(widget.get("id"))
+            new = self._ident_name(str(patch.get("id")), "控件 ID")
+            if any(item.get("id") == new for item in self._active_widgets(spec)):
+                raise ValueError(f"控件 ID 已存在: {new}")
+            self._rewrite_widget_ids(self._active_widgets(spec), old, new)
+            widget = next(item for item in self._active_widgets(spec) if item.get("id") == new)
+            self.selected_widget = new
+            self.selected_ids = [new if item == old else item for item in self.selected_ids]
         for key in ("x", "y", "width", "height", "text", "asset", "component", "image_align", "min_value", "max_value", "value", "scrollable", "target"):
             if key in patch:
                 value = patch[key]
@@ -1174,10 +1187,121 @@ class EditorService:
             self.current_page = name
         self._page_mutation(action)
 
-    def _set_initial_page(self) -> None:
-        if not self.current_page:
+    def _set_initial_page(self, page: str = "") -> None:
+        name = str(page or self.current_page or "")
+        if not name:
             return
-        self._page_mutation(lambda project: project.__setitem__("initial_page", self.current_page))
+        self._page_mutation(lambda project: project.__setitem__("initial_page", name))
+
+    def _ident_name(self, value: str, kind: str) -> str:
+        name = str(value or "").strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"{kind}必须是字母或下划线开头的标识符，例如 home 或 title_2")
+        return name
+
+    def _rewrite_page_refs(self, project: dict, old: str, new: str | None) -> None:
+        if new and project.get("initial_page") == old:
+            project["initial_page"] = new
+        for page in project.get("pages") or []:
+            for widget in page.get("widgets") or []:
+                events = widget.get("events")
+                if not isinstance(events, dict):
+                    continue
+                drop: list[str] = []
+                for event_name, event in events.items():
+                    if not isinstance(event, dict) or event.get("action") != "navigate" or event.get("page") != old:
+                        continue
+                    if new:
+                        event["page"] = new
+                    else:
+                        drop.append(event_name)
+                for event_name in drop:
+                    events.pop(event_name, None)
+                if not events:
+                    widget.pop("events", None)
+
+    def _rewrite_widget_ids(self, widgets: list, old: str, new: str) -> None:
+        for widget in widgets:
+            if widget.get("id") == old:
+                widget["id"] = new
+            if widget.get("parent") == old:
+                widget["parent"] = new
+            if widget.get("target") == old:
+                widget["target"] = new
+            events = widget.get("events")
+            if isinstance(events, dict):
+                for event in events.values():
+                    if isinstance(event, dict) and event.get("target") == old:
+                        event["target"] = new
+
+    def _rename_page(self, page: str, name: str) -> None:
+        old = str(page or self.current_page or "")
+        new = self._ident_name(name, "页面名")
+        if old == new:
+            return
+
+        def action(project):
+            names = {item.get("name") for item in project.get("pages") or []}
+            if old not in names:
+                raise ValueError(f"找不到页面: {old}")
+            if new in names:
+                raise ValueError(f"页面名已存在: {new}")
+            for item in project.get("pages") or []:
+                if item.get("name") == old:
+                    item["name"] = new
+                    break
+            self._rewrite_page_refs(project, old, new)
+            self.current_page = new if self.current_page == old else self.current_page
+            self._runtime_history = [new if item == old else item for item in self._runtime_history]
+
+        self._page_mutation(action)
+        self.status.configure(text=f"页面已重命名为 {new}")
+
+    def _delete_page(self, page: str) -> None:
+        old = str(page or self.current_page or "")
+
+        def action(project):
+            pages = list(project.get("pages") or [])
+            if len(pages) <= 1:
+                raise ValueError("至少保留一个页面")
+            if not any(item.get("name") == old for item in pages):
+                raise ValueError(f"找不到页面: {old}")
+            project["pages"] = [item for item in pages if item.get("name") != old]
+            remaining = [str(item.get("name")) for item in project["pages"]]
+            self._rewrite_page_refs(project, old, None)
+            if project.get("initial_page") == old:
+                project["initial_page"] = remaining[0]
+            if self.current_page == old:
+                self.current_page = str(project.get("initial_page") or remaining[0])
+            self._runtime_history = [item for item in self._runtime_history if item != old]
+            self.selected_widget = None
+            self.selected_ids = []
+
+        self._page_mutation(action)
+        self.status.configure(text=f"已删除页面 {old}")
+
+    def _rename_widget(self, widget_id: str, name: str) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
+        old = str(widget_id or self.selected_widget or "")
+        new = self._ident_name(name, "控件 ID")
+        if not old or old == new:
+            return
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        if not any(item.get("id") == old for item in widgets):
+            raise ValueError(f"找不到控件: {old}")
+        if any(item.get("id") == new for item in widgets):
+            raise ValueError(f"控件 ID 已存在: {new}")
+        self._push_history()
+        self._rewrite_widget_ids(widgets, old, new)
+        self.selected_widget = new
+        self.selected_ids = [new]
+        validate_spec(spec)
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        self.status.configure(text=f"控件已重命名为 {new}")
 
     def _refresh_page_list(self, spec: dict | None = None) -> None:
         return None

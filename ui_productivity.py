@@ -51,9 +51,16 @@ MAX_FONT_SIZE = 48
 
 
 def _normalize_font_size(value: Any, label: str = "font_size") -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or not MIN_FONT_SIZE <= value <= MAX_FONT_SIZE:
+    if isinstance(value, bool):
         raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
-    return value
+    try:
+        numeric = float(value)
+        size = int(numeric)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
+    if numeric != size or not MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
+        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
+    return size
 
 
 def project_font_symbol(size: int) -> str:
@@ -67,26 +74,28 @@ def project_default_font_size(spec: dict[str, Any]) -> int:
     return DEFAULT_FONT_SIZE
 
 
-def _collect_font_sizes(node: Any, sizes: set[int]) -> None:
-    if isinstance(node, dict):
-        style = node.get("style")
-        if isinstance(style, dict) and "font_size" in style:
-            sizes.add(_normalize_font_size(style["font_size"]))
-        for entry in node.get("styles", []) if isinstance(node.get("styles"), list) else []:
-            props = entry.get("props", {}) if isinstance(entry, dict) else {}
-            if isinstance(props, dict) and "font_size" in props:
-                sizes.add(_normalize_font_size(props["font_size"]))
-        for child in node.values():
-            _collect_font_sizes(child, sizes)
-    elif isinstance(node, list):
-        for child in node:
-            _collect_font_sizes(child, sizes)
+def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
+    style = widget.get("style")
+    if isinstance(style, dict) and "font_size" in style:
+        sizes.add(_normalize_font_size(style["font_size"]))
+    for entry in widget.get("styles", []) if isinstance(widget.get("styles"), list) else []:
+        props = entry.get("props", {}) if isinstance(entry, dict) else {}
+        if isinstance(props, dict) and "font_size" in props:
+            sizes.add(_normalize_font_size(props["font_size"]))
 
 
 def project_font_sizes(spec: dict[str, Any]) -> list[int]:
     """Return every bitmap size the generator must emit, always including 14px."""
     sizes = {DEFAULT_FONT_SIZE, project_default_font_size(spec)}
-    _collect_font_sizes(normalize_project(spec), sizes)
+    project = normalize_project(spec)
+    for page in project.get("pages") or []:
+        for widget in page.get("widgets") or []:
+            if isinstance(widget, dict):
+                _collect_widget_font_sizes(widget, sizes)
+    for component in project.get("components") or []:
+        for widget in (component.get("widgets") or []) if isinstance(component, dict) else []:
+            if isinstance(widget, dict):
+                _collect_widget_font_sizes(widget, sizes)
     return sorted(sizes)
 
 
@@ -979,6 +988,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                 "    {",
                 f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
                 f"        lv_label_set_text({wid}_label, {c_utf8_string(str(w['text']))});",
+                *( [f"        lv_obj_set_style_text_font({wid}_label, &ui_project_font, LV_PART_MAIN);"] if font_header else [] ),
                 f"        lv_obj_center({wid}_label);",
                 "    }",
             ]
@@ -1064,6 +1074,19 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
         lines.extend(layout_lines(wid, w))
         lines.extend(grid_cell_lines(wid, w))
         lines.extend(style_lines(wid, w))
+        if font_header and w.get("type") != "keyboard":
+            style = w.get("style") if isinstance(w.get("style"), dict) else {}
+            explicit_font = "font_size" in style or style.get("font_family") in {"latin", "montserrat"}
+            if not explicit_font:
+                for entry in w.get("styles", []) if isinstance(w.get("styles"), list) else []:
+                    props = entry.get("props", {}) if isinstance(entry, dict) else {}
+                    if isinstance(props, dict) and ("font_size" in props or props.get("font_family") in {"latin", "montserrat"}):
+                        explicit_font = True
+                        break
+            if not explicit_font:
+                # Tabview/tileview and some LVGL themes pin LV_FONT_DEFAULT on
+                # children; that built-in CJK subset is missing many UI glyphs.
+                lines.append(f"    lv_obj_set_style_text_font({wid}, &ui_project_font, LV_PART_MAIN);")
         if live_preview:
             lines.append(f'    ui_live_register("{str(w.get("id"))}", {wid});')
         if w.get("type") == "custom_container":
@@ -1645,6 +1668,15 @@ def _write_if_changed(path: Path, content: str) -> bool:
     return True
 
 
+def _remove_stale_generated(folder: Path, wanted_stems: set[str], suffixes: tuple[str, ...]) -> None:
+    if not folder.is_dir():
+        return
+    allowed = {f".{item.lstrip('.')}" for item in suffixes}
+    for path in list(folder.iterdir()):
+        if path.is_file() and path.suffix in allowed and path.stem not in wanted_stems:
+            path.unlink()
+
+
 def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple[Path, ...] = ()) -> list[Path]:
     """Copy image inputs and LVGL-ready resources into a portable delivery tree."""
     project = normalize_project(spec)
@@ -1757,6 +1789,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
+    _remove_stale_generated(page_dir, {f"page_{page['name']}" for page in project["pages"]}, suffixes)
     router_header, router_source = _qt_router_code(project) if project["framework"] == "qt" else _lvgl_router_code(project)
     for content, suffix in ((router_header, suffixes[0]), (router_source, suffixes[1])):
         path = router_dir / f"ui_router.{suffix}"
@@ -1772,6 +1805,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
+    _remove_stale_generated(component_dir, {f"comp_{component['name']}" for component in project.get("components", [])}, suffixes)
     manifest = out / "ui_manifest.json"
     cmake = out / "CMakeLists.txt"
     _write_if_changed(manifest, delivery_manifest(project))

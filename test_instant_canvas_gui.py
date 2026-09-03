@@ -303,8 +303,25 @@ class InstantCanvasGuiTests(unittest.TestCase):
 
         result = self.app.handle_command({"name": "new_page"})
         self.assertTrue(any(page["name"].startswith("page_") for page in result["state"]["pages"]))
+        new_page = result["state"]["current_page"]
         result = self.app.handle_command({"name": "set_initial_page"})
         self.assertTrue(result["ok"])
+
+        result = self.app.handle_command({"name": "rename_page", "payload": {"page": new_page, "name": "home_view"}})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["current_page"], "home_view")
+        self.assertTrue(any(page["name"] == "home_view" for page in result["state"]["pages"]))
+
+        result = self.app.handle_command({"name": "set_page", "payload": {"page": "basic"}})
+        result = self.app.handle_command({"name": "select", "payload": {"ids": ["save"]}})
+        result = self.app.handle_command({"name": "rename_widget", "payload": {"id": "save", "name": "ok_btn"}})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["selected_widget"]["id"], "ok_btn")
+        self.assertFalse(any(widget["id"] == "save" for widget in result["state"]["widgets"]))
+
+        result = self.app.handle_command({"name": "delete_page", "payload": {"page": "home_view"}})
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(any(page["name"] == "home_view" for page in result["state"]["pages"]))
 
         result = self.app.handle_command({"name": "validate"})
         self.assertTrue(result["ok"])
@@ -409,6 +426,18 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.app._on_canvas_intent({"type": "key", "id": keyboard["id"], "key": "B"})
         after = next(item for item in self.app._active_widgets(self.app.read_spec()) if item["id"] == textarea["id"])
         self.assertTrue(str(after.get("text") or "").endswith("B"))
+
+    def test_rename_page_rewrites_navigate_events(self) -> None:
+        self.app.handle_command({"name": "open_example"})
+        result = self.app.handle_command({"name": "rename_page", "payload": {"page": "input", "name": "inputs"}})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(any(page["name"] == "inputs" for page in result["state"]["pages"]))
+        self.app.handle_command({"name": "set_page", "payload": {"page": "basic"}})
+        next_btn = next(widget for widget in self.app._active_widgets(self.app.read_spec()) if widget.get("id") == "next")
+        self.assertEqual(next_btn["events"]["clicked"]["page"], "inputs")
+        result = self.app.handle_command({"name": "rename_widget", "payload": {"id": "next", "name": "goto_inputs"}})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["selected_widget"]["id"], "goto_inputs")
 
     def test_load_fills_missing_keyboard_target(self) -> None:
         self.app._load_text(json.dumps({

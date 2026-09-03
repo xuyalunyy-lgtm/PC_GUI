@@ -72,8 +72,22 @@ class LvglStyleTests(unittest.TestCase):
         validate_spec(spec)
         _, source = lvgl_code(spec, font_header="ui_project_font.h")
         self.assertIn("lv_obj_set_style_text_font(title, &ui_project_font_20, LV_PART_MAIN);", source)
+        self.assertIn("lv_obj_set_style_text_font(body, &ui_project_font, LV_PART_MAIN);", source)
         self.assertNotIn("lv_obj_set_style_text_font(body, &ui_project_font_20", source)
         self.assertIn("lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);", source)
+
+    def test_tabview_children_get_project_font(self) -> None:
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "tabs", "type": "tabview", "x": 0, "y": 0, "width": 160, "height": 120},
+                {"id": "tab_body", "type": "label", "parent": "tabs", "text": "标签页子控件", "x": 10, "y": 36, "width": 140, "height": 22},
+            ],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec, font_header="ui_project_font.h")
+        self.assertIn("lv_obj_set_style_text_font(tab_body, &ui_project_font, LV_PART_MAIN);", source)
+        self.assertIn("lv_obj_set_style_text_font(tabs, &ui_project_font, LV_PART_MAIN);", source)
 
     def test_rejects_invalid_font_size(self):
         with self.assertRaisesRegex(ValueError, "font_size"):

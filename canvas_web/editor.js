@@ -66,7 +66,21 @@
       const li = document.createElement("li");
       li.textContent = page.name + (page.initial ? " (初始)" : "");
       li.className = page.name === next.current_page ? "active" : "";
+      li.dataset.page = page.name;
       li.addEventListener("click", () => command("set_page", { page: page.name }));
+      li.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        renamePage(page.name);
+      });
+      li.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        showContextMenu(ev.clientX, ev.clientY, [
+          { label: "重命名", run: () => renamePage(page.name) },
+          { label: "设为初始页", run: () => command("set_initial_page", { page: page.name }) },
+          { label: "删除", run: () => command("delete_page", { page: page.name }), disabled: (next.pages || []).length <= 1 },
+        ]);
+      });
       pages.appendChild(li);
     });
     const widgets = $("widget-list");
@@ -77,6 +91,7 @@
       const li = document.createElement("li");
       li.textContent = (widget.id || "") + " · " + (widget.type || "");
       li.className = (next.selected_ids || []).includes(widget.id) ? "active" : "";
+      li.dataset.widget = widget.id;
       let depth = 0;
       let parent = widget.parent;
       while (parent && byId[parent] && depth < 8) {
@@ -85,6 +100,19 @@
       }
       li.style.paddingLeft = (6 + depth * 14) + "px";
       li.addEventListener("click", () => command("select", { ids: [widget.id] }));
+      li.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        renameWidget(widget.id);
+      });
+      li.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        command("select", { ids: [widget.id] });
+        showContextMenu(ev.clientX, ev.clientY, [
+          { label: "重命名", run: () => renameWidget(widget.id) },
+          { label: "删除", run: () => { command("select", { ids: [widget.id] }); command("delete"); } },
+        ]);
+      });
       widgets.appendChild(li);
     });
     const issues = $("issues");
@@ -250,6 +278,116 @@
     });
   }
 
+  function currentPageName() {
+    const active = document.querySelector("#page-list li.active");
+    return (active && active.dataset.page) || "";
+  }
+
+  let modalResolver = null;
+
+  function closeModal(result) {
+    const modal = $("app-modal");
+    if (!modal) return;
+    modal.hidden = true;
+    const resolve = modalResolver;
+    modalResolver = null;
+    if (resolve) resolve(result);
+  }
+
+  function askText(title, hint, initial) {
+    return new Promise((resolve) => {
+      hideContextMenu();
+      const modal = $("app-modal");
+      const input = $("app-modal-input");
+      if (!modal || !input) {
+        resolve(null);
+        return;
+      }
+      modalResolver = resolve;
+      $("app-modal-title").textContent = title || "输入";
+      $("app-modal-hint").textContent = hint || "";
+      input.value = initial || "";
+      modal.hidden = false;
+      input.focus();
+      input.select();
+    });
+  }
+
+  function renamePage(name) {
+    const oldName = name || currentPageName();
+    if (!oldName) return;
+    askText("重命名页面", "字母或下划线开头，例如 home 或 page_2", oldName).then((next) => {
+      if (next == null) return;
+      command("rename_page", { page: oldName, name: next });
+    });
+  }
+
+  function renameWidget(widgetId) {
+    if (!widgetId) return;
+    askText("重命名控件", "字母或下划线开头，例如 title 或 ok_btn", widgetId).then((next) => {
+      if (next == null) return;
+      command("rename_widget", { id: widgetId, name: next });
+    });
+  }
+
+  function hideContextMenu() {
+    const menu = $("ctx-menu");
+    if (!menu) return;
+    menu.hidden = true;
+    menu.innerHTML = "";
+  }
+
+  function showContextMenu(x, y, items) {
+    const menu = $("ctx-menu");
+    if (!menu) return;
+    menu.innerHTML = "";
+    items.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = item.label;
+      btn.disabled = !!item.disabled;
+      btn.addEventListener("click", () => {
+        hideContextMenu();
+        if (!item.disabled && item.run) item.run();
+      });
+      menu.appendChild(btn);
+    });
+    menu.hidden = false;
+    const pad = 8;
+    const left = Math.min(x, window.innerWidth - menu.offsetWidth - pad);
+    const top = Math.min(y, window.innerHeight - menu.offsetHeight - pad);
+    menu.style.left = Math.max(pad, left) + "px";
+    menu.style.top = Math.max(pad, top) + "px";
+  }
+
+  window.EditorChrome = { showContextMenu: showContextMenu, hideContextMenu: hideContextMenu, renameWidget: renameWidget };
+
+  $("app-modal-ok").addEventListener("click", () => closeModal($("app-modal-input").value));
+  $("app-modal-cancel").addEventListener("click", () => closeModal(null));
+  $("app-modal").addEventListener("click", (ev) => {
+    if (ev.target === $("app-modal")) closeModal(null);
+  });
+  $("app-modal-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      closeModal($("app-modal-input").value);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeModal(null);
+    }
+  });
+
+  document.addEventListener("contextmenu", (ev) => {
+    if (ev.target.closest && ev.target.closest("input, textarea, #dsl, #code")) return;
+    ev.preventDefault();
+  });
+  document.addEventListener("click", (ev) => {
+    const menu = $("ctx-menu");
+    if (menu && !menu.hidden && !menu.contains(ev.target)) hideContextMenu();
+  });
+  window.addEventListener("blur", hideContextMenu);
+  window.addEventListener("resize", hideContextMenu);
+
   bindLayerTabs($("left"));
   bindLayerTabs($("right"));
 
@@ -287,6 +425,8 @@
       else if (cmd === "validate") command("validate");
       else if (cmd === "generate") command("generate", {});
       else if (cmd === "new-page") command("new_page");
+      else if (cmd === "rename-page") renamePage();
+      else if (cmd === "delete-page") command("delete_page", {});
       else if (cmd === "set-initial") command("set_initial_page");
       else if (cmd === "apply-dsl") command("dsl_replace", { text: $("dsl").value });
       else if (cmd === "repair") command("repair_webview2");
@@ -334,7 +474,7 @@
       if (input.value !== "") patch[name] = Number(input.value);
     });
     if (form.elements.text && !form.elements.text.disabled) patch.text = form.elements.text.value;
-    ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent"].forEach((name) => {
+    ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent", "id"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
       patch[name] = input.value;
@@ -356,6 +496,14 @@
   });
 
   window.addEventListener("keydown", (ev) => {
+    const modal = $("app-modal");
+    if (modal && !modal.hidden) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeModal(null);
+      }
+      return;
+    }
     if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
     if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
@@ -365,7 +513,17 @@
       ev.preventDefault();
       command("redo");
     }
-    if (ev.key === "Escape") command("cancel_place");
+    if (ev.key === "F2") {
+      ev.preventDefault();
+      const form = $("props");
+      const selected = form && form.elements.id ? form.elements.id.value : "";
+      if (selected) renameWidget(selected);
+      else renamePage();
+    }
+    if (ev.key === "Escape") {
+      hideContextMenu();
+      command("cancel_place");
+    }
     if (ev.key === "Delete") command("delete");
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) {
       ev.preventDefault();

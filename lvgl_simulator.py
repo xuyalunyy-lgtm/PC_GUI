@@ -686,10 +686,10 @@ def project_text(spec: dict[str, Any]) -> str:
     return "".join(sorted(glyphs))
 
 
-def project_font_manifest(spec: dict[str, Any]) -> str:
+def project_font_manifest(spec: dict[str, Any], sizes: list[int] | None = None) -> str:
     """Return an auditable one-codepoint-per-line manifest for visible DSL text."""
     chars = project_text(spec)
-    sizes = project_font_sizes(spec)
+    sizes = list(sizes) if sizes is not None else project_font_sizes(spec)
     lines = [
         "# UI font manifest; generated from visible DSL text",
         f"# glyphs: {len(chars)}",
@@ -715,14 +715,34 @@ def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
     )
 
 
-def _project_font_header_text(spec: dict[str, Any], converted: bool) -> str:
-    sizes = project_font_sizes(spec)
+def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list[int] | None = None) -> str:
+    sizes = list(sizes) if sizes is not None else project_font_sizes(spec)
     default = project_font_symbol(project_default_font_size(spec))
     if converted:
         externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
         return f"#pragma once\n#include \"lvgl.h\"\n{externs}\n#define ui_project_font {default}\n"
     aliases = "\n".join(f"#define {project_font_symbol(size)} lv_font_source_han_sans_sc_14_cjk" for size in sizes)
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
+
+
+def referenced_project_font_sizes(generated_dir: Path) -> list[int]:
+    sizes: set[int] = set()
+    if not generated_dir.is_dir():
+        return []
+    for path in generated_dir.rglob("*.c"):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for match in re.finditer(r"\bui_project_font_(\d+)\b", text):
+            sizes.add(int(match.group(1)))
+    return sorted(sizes)
+
+
+def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path) -> list[int]:
+    sizes = set(project_font_sizes(spec))
+    sizes.update(referenced_project_font_sizes(generated_dir))
+    return sorted(sizes)
 
 
 def _font_range_args(chars: str) -> list[str]:
@@ -750,17 +770,18 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
-    dest_files = [font_dir / f"{project_font_symbol(size)}.c" for size in project_font_sizes(spec)]
-    manifest = project_font_manifest(spec)
+    sizes = _generation_font_sizes(spec, generated_dir)
+    dest_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
+    manifest = project_font_manifest(spec, sizes)
     chars_path = header.with_suffix(".chars.txt")
     if header.is_file() and chars_path.is_file() and chars_path.read_text(encoding="utf-8") == manifest and all(path.is_file() for path in dest_files):
         return dest_files[0]
     _write_text_if_changed(chars_path, manifest)
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
     if not converter_ready:
-        _write_text_if_changed(header, _project_font_header_text(spec, converted=False))
+        _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
         return None
-    for size, destination in zip(project_font_sizes(spec), dest_files):
+    for size, destination in zip(sizes, dest_files):
         _check_cancel(cancel_event)
         _report(progress_callback, f"生成 {size}px 项目字体")
         command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination), *_font_range_args(project_text(spec))]
@@ -775,7 +796,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     for stale in font_dir.glob("ui_project_font_*.c"):
         if stale.name not in wanted:
             stale.unlink()
-    _write_text_if_changed(header, _project_font_header_text(spec, converted=True))
+    _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
     return dest_files[0]
 
 
@@ -1090,10 +1111,11 @@ void ui_live_register(const char *id, lv_obj_t *obj) {{
         lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_ITEMS);
     }} else {{
-        /* Keep the widget's generated font (including per-control font_size) and
-           copy it onto child labels so they do not fall back to LV_FONT_DEFAULT. */
+        /* Prefer the project subset font. Tabview/tileview themes often resolve
+           to LV_FONT_DEFAULT (compact CJK), which is missing many UI glyphs. */
         const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
-        ui_live_apply_font_tree(obj, font ? font : &ui_project_font);
+        if (!font || font == LV_FONT_DEFAULT) font = &ui_project_font;
+        ui_live_apply_font_tree(obj, font);
     }}
     if (lv_obj_check_type(obj, &lv_dropdown_class)) {{
         lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_CLICKED, NULL);

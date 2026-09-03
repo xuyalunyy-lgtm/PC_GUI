@@ -140,6 +140,39 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("#define ui_project_font ui_project_font_14", header)
             self.assertIn("# sizes: 14,20", project_font_manifest(spec))
 
+    def test_font_header_covers_sizes_referenced_by_generated_c(self):
+        from lvgl_simulator import generate_project_font
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80},
+            "widgets": [{"id": "body", "type": "label", "text": "Hi"}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            generated = Path(folder)
+            page = generated / "pages"
+            page.mkdir(parents=True)
+            (page / "page_input.c").write_text(
+                "lv_obj_set_style_text_font(title, &ui_project_font_18, LV_PART_MAIN);\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(generate_project_font(spec, generated, {}))
+            header = (generated / "dependencies" / "fonts" / "ui_project_font.h").read_text(encoding="utf-8")
+            self.assertIn("ui_project_font_18", header)
+
+    def test_gallery_font_sizes_include_title_18(self):
+        from ui_productivity import generate, project_font_sizes
+        spec = json.loads((ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8"))
+        self.assertIn(18, project_font_sizes(spec))
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            leftover = out / "pages" / "page_stale.c"
+            leftover.parent.mkdir(parents=True)
+            leftover.write_text("lv_obj_set_style_text_font(title, &ui_project_font_18, LV_PART_MAIN);\n", encoding="utf-8")
+            generate(spec, out, embed_lvgl_font=True)
+            self.assertFalse(leftover.exists())
+            source = (out / "pages" / "page_input.c").read_text(encoding="utf-8")
+            self.assertIn("ui_project_font_18", source)
+
     def test_portable_toolchain_reuses_complete_cached_tools(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

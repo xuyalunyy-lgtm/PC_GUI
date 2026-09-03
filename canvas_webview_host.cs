@@ -91,7 +91,7 @@ internal static class Program
                     string.IsNullOrWhiteSpace(userData) ? null : userData,
                     new CoreWebView2EnvironmentOptions());
                 await web.EnsureCoreWebView2Async(env);
-                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
                 web.CoreWebView2.Settings.AreDevToolsEnabled = true;
                 web.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 web.CoreWebView2.Navigate(url);

@@ -11,6 +11,7 @@
       this.roots = roots;
       const stage = roots.stage;
       stage.addEventListener("pointerdown", (ev) => this.onDown(ev));
+      stage.addEventListener("contextmenu", (ev) => this.onContextMenu(ev));
       window.addEventListener("pointermove", (ev) => this.onMove(ev));
       window.addEventListener("pointerup", (ev) => this.onUp(ev));
     },
@@ -38,6 +39,23 @@
         }
       }
       return null;
+    },
+
+    onContextMenu(ev) {
+      ev.preventDefault();
+      const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
+      if (runMode || !this.scene) return;
+      const pt = this.localPoint(ev);
+      const node = this.hitTest(pt.x, pt.y);
+      if (!node || !global.EditorChrome) return;
+      global.CanvasBridgeClient.intent({ type: "select", ids: [node.id] });
+      global.EditorChrome.showContextMenu(ev.clientX, ev.clientY, [
+        { label: "重命名", run: () => global.EditorChrome.renameWidget(node.id) },
+        { label: "删除", run: () => {
+          global.CanvasBridgeClient.push({ type: "command", name: "select", payload: { ids: [node.id] } });
+          global.CanvasBridgeClient.push({ type: "command", name: "delete", payload: {} });
+        } },
+      ]);
     },
 
     onDown(ev) {
