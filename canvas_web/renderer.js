@@ -162,6 +162,9 @@
     el.style.opacity = String(s.opa != null ? s.opa : 1);
     el.style.borderRadius = (s.radius || 0) + "px";
     el.style.fontSize = (s.font_size || 14) + "px";
+    el.style.fontFamily = (s.font_family === "latin" || s.font_family === "montserrat")
+      ? "Segoe UI, Arial, sans-serif"
+      : "\"Microsoft YaHei\", \"PingFang SC\", sans-serif";
     el.style.color = s.text_color || "#20252B";
     el.style.background = s.bg_color || "transparent";
     el.style.border = (s.border_width || 0) > 0
@@ -276,24 +279,40 @@
         el.appendChild(row);
       });
     } else if (t === "textarea") {
-      el.style.background = "#ffffff";
-      el.style.border = "1px solid #8b96a3";
+      el.style.background = (node.style && node.style.bg_color) || "#ffffff";
+      el.style.border = "1px solid " + ((node.style && node.style.border_color) || "#8b96a3");
       el.style.alignItems = "flex-start";
       el.style.justifyContent = "flex-start";
       el.style.padding = "4px";
       el.textContent = node.text || "";
     } else if (t === "keyboard") {
-      el.style.background = "#e9eef5";
-      el.style.display = "grid";
+      if (node.hidden) el.style.display = "none";
+      el.style.background = (node.style && node.style.bg_color) || "#e9eef5";
+      el.style.display = node.hidden ? "none" : "grid";
       el.style.gridTemplateColumns = "repeat(10, 1fr)";
-      el.style.gap = "2px";
-      el.style.padding = "4px";
-      "1234567890QWERTYUIOPASDFGHJKLZXCVBNM".split("").slice(0, 30).forEach((ch) => {
-        const key = document.createElement("span");
+      el.style.gap = "3px";
+      el.style.padding = "6px";
+      el.style.overflow = "hidden";
+      const keys = "1234567890qwertyuiopasdfghjklz".split("");
+      keys.forEach((ch) => {
+        const key = document.createElement("button");
+        key.type = "button";
+        key.dataset.key = ch;
         key.textContent = ch;
+        key.style.fontSize = "11px";
+        key.style.padding = "0";
         key.style.background = "#fff";
-        key.style.fontSize = "9px";
-        key.style.textAlign = "center";
+        key.style.color = "#20252b";
+        el.appendChild(key);
+      });
+      [["space", "␣"], ["bksp", "⌫"], ["ok", "OK"]].forEach(([code, label]) => {
+        const key = document.createElement("button");
+        key.type = "button";
+        key.dataset.key = code;
+        key.textContent = label;
+        key.style.gridColumn = "span 2";
+        key.style.fontSize = "11px";
+        key.style.background = "#fff";
         el.appendChild(key);
       });
     } else if (t === "chart") {

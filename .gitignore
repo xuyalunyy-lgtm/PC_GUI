@@ -20,4 +20,5 @@
 /build*/
 /tmp_verify_lvgl9/
 /diagnostic.log
+/debug-*.log
 *.pyc

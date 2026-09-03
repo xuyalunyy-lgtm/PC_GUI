@@ -151,43 +151,6 @@ def _report(callback: ProgressCallback | None, message: str) -> None:
         callback(message)
 
 
-# #region agent log
-def _agent_dbg(hypothesis_id: str, location: str, message: str, data: dict[str, Any]) -> None:
-    try:
-        with open(Path(__file__).resolve().parent / "debug-6e9b57.log", "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"sessionId": "6e9b57", "hypothesisId": hypothesis_id, "location": location, "message": message, "data": data, "timestamp": int(__import__("time").time() * 1000)}, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
-
-
-def _ninja_log_lock_state(build_dir: Path) -> dict[str, Any]:
-    log_path = build_dir / ".ninja_log"
-    restat = (build_dir / ".ninja_log.restat").is_file()
-    locked = None
-    if log_path.is_file():
-        try:
-            with log_path.open("r+b"):
-                locked = False
-        except OSError as exc:
-            locked = True
-            return {"exists": True, "locked": locked, "restat": restat, "error": str(exc)}
-    return {"exists": log_path.is_file(), "locked": locked, "restat": restat}
-
-
-def _tool_pids(names: tuple[str, ...]) -> list[dict[str, Any]]:
-    try:
-        created = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace", timeout=5)
-    except OSError:
-        return []
-    found: list[dict[str, Any]] = []
-    for line in (created.stdout or "").splitlines():
-        parts = [item.strip().strip('"') for item in line.split(",")]
-        if len(parts) >= 2 and parts[0].lower() in names:
-            found.append({"name": parts[0], "pid": parts[1]})
-    return found
-# #endregion
-
-
 def _kill_process_tree(pid: int) -> None:
     """Stop a helper and every child.  Windows terminate() leaves ninja holding .ninja_log."""
     if pid <= 0:
@@ -268,9 +231,6 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
             pids.append(int(record["ProcessId"]))
         except (KeyError, ValueError):
             continue
-    # #region agent log
-    _agent_dbg("F", "lvgl_simulator.py:_build_helper_pids", "helper discovery", {"runId": "post-fix", "pids": pids, "records": len(records), "wmic_code": getattr(listing, "returncode", None), "stderr": (getattr(listing, "stderr", "") or "")[:200]})
-    # #endregion
     return pids
 
 
@@ -323,9 +283,6 @@ def _run_cancellable(command: list[str], *, cancel_event: threading.Event | None
         command, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, errors="replace",
     )
-    # #region agent log
-    _agent_dbg("D", "lvgl_simulator.py:_run_cancellable", "started subprocess", {"runId": "post-fix", "pid": process.pid, "cmd0": Path(command[0]).name if command else "", "args": command[-4:], "cwd": str(cwd) if cwd else ""})
-    # #endregion
     while True:
         try:
             # communicate() drains both pipes, unlike poll(), so verbose
@@ -334,18 +291,12 @@ def _run_cancellable(command: list[str], *, cancel_event: threading.Event | None
             break
         except subprocess.TimeoutExpired:
             if cancel_event is not None and cancel_event.is_set():
-                # #region agent log
-                _agent_dbg("A", "lvgl_simulator.py:_run_cancellable", "cancel kill process tree", {"runId": "post-fix", "pid": process.pid, "helpers_before": _tool_pids(("ninja.exe", "cmake.exe"))})
-                # #endregion
                 _kill_process_tree(process.pid)
                 try:
                     stdout, stderr = process.communicate(timeout=2)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     stdout, stderr = process.communicate()
-                # #region agent log
-                _agent_dbg("A", "lvgl_simulator.py:_run_cancellable", "after kill tree", {"runId": "post-fix", "pid": process.pid, "helpers_after": _tool_pids(("ninja.exe", "cmake.exe"))})
-                # #endregion
                 raise OperationCancelled("操作已取消")
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
@@ -725,6 +676,13 @@ def project_text(spec: dict[str, Any]) -> str:
     # not in Source Han Sans, and lv_font_conv fails on an empty range like 0xa.
     glyphs = {char for char in "".join(values) if char.isprintable()}
     glyphs.add(" ")
+    if any(
+        widget.get("type") == "keyboard"
+        for page in project.get("pages") or []
+        for widget in page.get("widgets") or []
+    ):
+        glyphs.update("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        glyphs.update(".,;:?!@#*-_+/=")
     return "".join(sorted(glyphs))
 
 
@@ -978,6 +936,7 @@ def _lv_conf_text(width: int, height: int, backend: str = DEFAULT_PREVIEW_BACKEN
 /* Match the desktop preview's bundled Source Han Sans family.  LVGL ships
  * this compact CJK subset, so no filesystem font loading is needed at run time. */
 #define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1
+#define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
@@ -997,7 +956,9 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
 #include <stdlib.h>
 #include <string.h>
 #ifdef UI_PREVIEW_SDL
+#ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
+#endif
 #include <SDL2/SDL.h>
 #endif
 #include "lvgl.h"
@@ -1123,10 +1084,17 @@ static void ui_on_dropdown_font(lv_event_t *event) {{
 
 void ui_live_register(const char *id, lv_obj_t *obj) {{
     if (!id || !obj) return;
-    /* Keep the widget's generated font (including per-control font_size) and
-       copy it onto child labels so they do not fall back to LV_FONT_DEFAULT. */
-    const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
-    ui_live_apply_font_tree(obj, font ? font : &ui_project_font);
+    if (lv_obj_check_type(obj, &lv_keyboard_class)) {{
+        lv_obj_set_style_text_font(obj, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_font(obj, &lv_font_montserrat_14, LV_PART_ITEMS);
+        lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_ITEMS);
+    }} else {{
+        /* Keep the widget's generated font (including per-control font_size) and
+           copy it onto child labels so they do not fall back to LV_FONT_DEFAULT. */
+        const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+        ui_live_apply_font_tree(obj, font ? font : &ui_project_font);
+    }}
     if (lv_obj_check_type(obj, &lv_dropdown_class)) {{
         lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_CLICKED, NULL);
         lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_PRESSED, NULL);
@@ -1557,6 +1525,10 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     errors = [item.message for item in findings if item.level == "错误"]
     if errors:
         raise ValueError("\n".join(errors))
+    # CMake evaluates asset paths from the generated project directory, not the
+    # caller's current working directory. Keep this absolute when a caller
+    # supplied a relative preview/output directory.
+    output_dir = Path(output_dir).resolve()
     project_spec = normalize_project(spec)
     root = output_dir / ".ui_simulator"
     generated_dir = root / "generated"
@@ -1578,7 +1550,10 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
 
 def _needs_cmake_configure(project: SimulatorProject) -> bool:
     cache = project.build_dir / "CMakeCache.txt"
-    if not cache.is_file():
+    # A failed CMake generation can leave CMakeCache.txt behind without the
+    # Ninja build graph. Treat that partial state as unconfigured so the next
+    # run repairs it instead of invoking Ninja against a missing build.ninja.
+    if not cache.is_file() or not (project.build_dir / "build.ninja").is_file():
         return True
     cache_mtime = cache.stat().st_mtime
     for path in (project.root / "CMakeLists.txt", project.root / "lv_conf.h"):
@@ -1591,14 +1566,7 @@ def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, c
     cmake = str(profile.get("cmake", "cmake"))
     output = ""
     needs = _needs_cmake_configure(project)
-    stale = _stop_stale_build_processes(project.build_dir)
-    # #region agent log
-    cache = project.build_dir / "CMakeCache.txt"
-    mtimes = {}
-    for path in (project.root / "CMakeLists.txt", project.root / "lv_conf.h", project.root / "simulator_main.c", cache):
-        mtimes[path.name] = path.stat().st_mtime if path.is_file() else None
-    _agent_dbg("B", "lvgl_simulator.py:configure_and_build", "configure decision", {"runId": "post-fix", "needs": needs, "killed": stale, "ninja_log": _ninja_log_lock_state(project.build_dir), "pids": _tool_pids(("ninja.exe", "cmake.exe")), "mtimes": mtimes})
-    # #endregion
+    _stop_stale_build_processes(project.build_dir)
     if needs:
         _report(progress_callback, "配置 CMake 工程")
         configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
@@ -1613,9 +1581,6 @@ def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, c
         except OperationCancelled as exc:
             return -1, str(exc)
         output = configure.stdout + configure.stderr
-        # #region agent log
-        _agent_dbg("C", "lvgl_simulator.py:configure_and_build", "cmake configure finished", {"runId": "post-fix", "returncode": configure.returncode, "recompact": "failed recompaction" in output, "ninja_log": _ninja_log_lock_state(project.build_dir), "pids": _tool_pids(("ninja.exe", "cmake.exe")), "tail": output[-400:]})
-        # #endregion
         if configure.returncode and _is_ninja_recompaction_failure(output):
             removed = _reset_ninja_metadata(project.build_dir)
             _report(progress_callback, "正在恢复 Ninja 构建缓存并重试")

@@ -24,6 +24,7 @@
       $("btn-design").classList.toggle("on", !next.run_mode);
       $("btn-run").classList.toggle("on", !!next.run_mode);
       $("btn-sim").classList.toggle("on", !!next.simulator_running);
+      $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
       $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL / 运行模拟器";
       if (window.CanvasBridgeClient) {
         window.CanvasBridgeClient.options = Object.assign(window.CanvasBridgeClient.options || {}, next.options || {}, {
@@ -32,10 +33,11 @@
           page: next.current_page,
           layout_assist: !!next.layout_assist,
           grid_enabled: !!next.grid_enabled,
+          place_tool: next.place_tool || (next.options && next.options.place_tool) || null,
         });
       }
       renderLists(next);
-      renderProps(next.selected_widget);
+      renderProps(next.selected_widget, next);
       if (next.kernel === "unavailable") {
         $("kernel-error").hidden = false;
         $("kernel-error-detail").textContent = next.kernel_error || "";
@@ -94,24 +96,143 @@
     });
     const bar = $("type-bar");
     if (!bar.dataset.ready) {
-      (next.widget_types || []).forEach((type) => {
+      const groups = next.widget_type_groups;
+      const addButton = (host, typeId, label) => {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = type;
-        btn.addEventListener("click", () => command("add_widget", { widget_type: type }));
-        bar.appendChild(btn);
-      });
+        btn.dataset.type = typeId;
+        btn.textContent = label || typeId;
+        btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
+        btn.addEventListener("click", (ev) => {
+          if (typeId === "image" && !ev.shiftKey) {
+            pickImage(false);
+            return;
+          }
+          if (ev.shiftKey) command("arm_place", { widget_type: typeId });
+          else command("add_widget", { widget_type: typeId });
+        });
+        host.appendChild(btn);
+      };
+      if (groups && groups.length) {
+        groups.forEach((group) => {
+          const wrap = document.createElement("div");
+          wrap.className = "type-group";
+          const title = document.createElement("h3");
+          title.textContent = group.title;
+          wrap.appendChild(title);
+          const chips = document.createElement("div");
+          chips.className = "chips";
+          (group.types || []).forEach((item) => addButton(chips, item.id, item.label));
+          wrap.appendChild(chips);
+          bar.appendChild(wrap);
+        });
+      } else {
+        (next.widget_types || []).forEach((type) => addButton(bar, type, type));
+      }
       bar.dataset.ready = "1";
     }
+    const placing = next.place_tool && next.place_tool.type;
+    bar.querySelectorAll("button[data-type]").forEach((btn) => {
+      btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
+    });
+    document.body.classList.toggle("is-placing", !!placing);
   }
 
-  function renderProps(widget) {
+  function setFieldEnabled(form, name, enabled) {
+    const input = form.elements[name];
+    if (!input) return;
+    input.disabled = !enabled;
+    const label = input.closest("label");
+    if (label) label.classList.toggle("is-disabled", !enabled);
+  }
+
+  function renderProps(widget, next) {
     const form = $("props");
-    const fields = ["id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value"];
+    const type = widget && widget.type;
+    const hasText = ["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type);
+    const hasRange = ["slider", "bar", "arc"].includes(type);
+    const hasTarget = type === "keyboard";
+    const hasImage = type === "image";
+    const fields = [
+      "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
+      "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
+      "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
+      "event_target",
+    ];
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
       input.value = widget && widget[name] != null ? widget[name] : "";
+    });
+    const parentSelect = form.elements.parent;
+    if (parentSelect) {
+      const options = (next && next.parent_options) || [{ id: "", label: "（页面）" }];
+      parentSelect.innerHTML = "";
+      options.forEach((item) => {
+        const option = document.createElement("option");
+        option.value = item.id || "";
+        option.textContent = item.label || item.id || "（页面）";
+        parentSelect.appendChild(option);
+      });
+      parentSelect.value = (widget && widget.parent) || "";
+    }
+    const pageSelect = form.elements.event_page;
+    if (pageSelect) {
+      const current = (widget && widget.event_page) || "";
+      pageSelect.innerHTML = "";
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = "选择页面";
+      pageSelect.appendChild(blank);
+      ((next && next.pages) || []).forEach((page) => {
+        const option = document.createElement("option");
+        option.value = page.name;
+        option.textContent = page.name + (page.initial ? " (初始)" : "");
+        pageSelect.appendChild(option);
+      });
+      pageSelect.value = current;
+    }
+    if (form.elements.event_trigger) {
+      const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
+      if (!(widget && widget.event_trigger)) form.elements.event_trigger.value = fallback;
+    }
+    const action = form.elements.event_action ? form.elements.event_action.value : "";
+    setFieldEnabled(form, "text", !!hasText);
+    setFieldEnabled(form, "text_color", !!hasText);
+    setFieldEnabled(form, "font_size", !!hasText);
+    setFieldEnabled(form, "font_family", !!hasText);
+    setFieldEnabled(form, "min_value", !!hasRange);
+    setFieldEnabled(form, "max_value", !!hasRange);
+    setFieldEnabled(form, "value", !!hasRange);
+    setFieldEnabled(form, "target", !!hasTarget);
+    setFieldEnabled(form, "asset", !!hasImage);
+    setFieldEnabled(form, "image_align", !!hasImage);
+    setFieldEnabled(form, "parent", !!widget);
+    setFieldEnabled(form, "event_trigger", !!widget);
+    setFieldEnabled(form, "event_action", !!widget);
+    setFieldEnabled(form, "event_page", !!widget && action === "navigate");
+    setFieldEnabled(form, "event_target", !!widget && ["toggle", "show", "hide"].includes(action));
+    const pick = $("btn-pick-image");
+    if (pick) pick.disabled = !hasImage;
+  }
+
+  function pickImage(replace) {
+    const input = $("file-image");
+    if (!input) return;
+    input.dataset.replace = replace ? "1" : "0";
+    input.click();
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
     });
   }
 
@@ -132,9 +253,23 @@
   bindLayerTabs($("left"));
   bindLayerTabs($("right"));
 
+  $("btn-pick-image").addEventListener("click", (ev) => {
+    ev.preventDefault();
+    pickImage(true);
+  });
+  $("props").elements.event_action.addEventListener("change", () => {
+    const form = $("props");
+    const action = form.elements.event_action.value;
+    const hasWidget = !!(form.elements.id && form.elements.id.value);
+    setFieldEnabled(form, "event_page", hasWidget && action === "navigate");
+    setFieldEnabled(form, "event_target", hasWidget && ["toggle", "show", "hide"].includes(action));
+  });
+
   $("btn-design").addEventListener("click", () => command("set_run_mode", { run: false }));
   $("btn-run").addEventListener("click", () => command("set_run_mode", { run: true }));
-  $("btn-sim").addEventListener("click", () => command("start_simulator"));
+  $("btn-sim").addEventListener("click", () => {
+    command($("btn-sim").dataset.running === "1" ? "stop_simulator" : "start_simulator");
+  });
   $("btn-repair").addEventListener("click", () => command("repair_webview2"));
   $("language").addEventListener("change", (ev) => command("set_language", { language: ev.target.value }));
   $("layout-assist").addEventListener("change", (ev) => command("set_layout_assist", { enabled: ev.target.checked }));
@@ -147,6 +282,7 @@
       const cmd = btn.getAttribute("data-cmd");
       if (cmd === "open") $("file-open").click();
       else if (cmd === "save") saveDsl();
+      else if (cmd === "new") command("new_project");
       else if (cmd === "example") command("open_example");
       else if (cmd === "validate") command("validate");
       else if (cmd === "generate") command("generate", {});
@@ -155,6 +291,19 @@
       else if (cmd === "apply-dsl") command("dsl_replace", { text: $("dsl").value });
       else if (cmd === "repair") command("repair_webview2");
     });
+  });
+
+  $("file-image").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    const replace = ev.target.dataset.replace === "1";
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const data = await fileToBase64(file);
+      command("import_image", { filename: file.name, data: data, replace: replace });
+    } catch (err) {
+      $("status").textContent = "读取图片失败: " + (err && err.message ? err.message : err);
+    }
   });
 
   $("file-open").addEventListener("change", async (ev) => {
@@ -179,11 +328,30 @@
     ev.preventDefault();
     const form = ev.target;
     const patch = {};
-    ["x", "y", "width", "height", "min_value", "max_value", "value"].forEach((name) => {
-      const value = form.elements[name].value;
-      if (value !== "") patch[name] = Number(value);
+    ["x", "y", "width", "height", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
+      const input = form.elements[name];
+      if (!input || input.disabled) return;
+      if (input.value !== "") patch[name] = Number(input.value);
     });
-    patch.text = form.elements.text.value;
+    if (form.elements.text && !form.elements.text.disabled) patch.text = form.elements.text.value;
+    ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent"].forEach((name) => {
+      const input = form.elements[name];
+      if (!input || input.disabled) return;
+      patch[name] = input.value;
+    });
+    if (form.elements.event_action && !form.elements.event_action.disabled) {
+      const action = form.elements.event_action.value;
+      if (!action) {
+        patch.events = null;
+      } else {
+        const trigger = (form.elements.event_trigger && form.elements.event_trigger.value) || "clicked";
+        const event = { action: action };
+        if (action === "navigate") event.page = form.elements.event_page ? form.elements.event_page.value : "";
+        if (["toggle", "show", "hide"].includes(action)) event.target = form.elements.event_target ? form.elements.event_target.value : "";
+        patch.events = {};
+        patch.events[trigger] = event;
+      }
+    }
     command("apply_properties", { patch: patch });
   });
 
@@ -197,6 +365,7 @@
       ev.preventDefault();
       command("redo");
     }
+    if (ev.key === "Escape") command("cancel_place");
     if (ev.key === "Delete") command("delete");
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) {
       ev.preventDefault();

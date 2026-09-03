@@ -2,10 +2,12 @@
 """Tk-free editor session: document, undo, canvas intents, run mode, generate."""
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
 import math
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -32,13 +34,17 @@ from editor_core import (
     PAGE_PARENT_LABEL,
     PreviewSession,
     ProjectDocument,
+    WIDGET_TYPE_GROUPS,
     WIDGET_TYPE_LABELS,
     aligned_widget_xy,
     analyze_project_issues,
     configure_runtime_log,
     empty_project,
     english_asset_name,
+    ensure_demo_gif,
+    ensure_placeholder_image,
     image_has_visible_pixels,
+    import_image_bytes,
     localized_text,
 )
 from lvgl_simulator import lvgl_structure_key
@@ -48,9 +54,12 @@ from ui_productivity import (
     descendant_ids,
     generate,
     is_project_spec,
+    link_keyboard_and_textarea,
     lvgl_code,
     normalize_project,
     ordered_widgets,
+    ensure_page_keyboard_links,
+    textarea_for_keyboard,
     validate_spec,
     verify_source,
     widget_abs_xy,
@@ -102,6 +111,7 @@ class EditorService:
         self._last_runtime_click_id = None
         self._nudge_stamp = None
         self._runtime_history: list[str] = []
+        self._run_focus_id: str | None = None
         self._gif_items: dict = {}
         self._gif_jobs: dict = {}
         self._image_refs: dict = {}
@@ -216,6 +226,20 @@ class EditorService:
         for widget in self._active_widgets(spec):
             widgets.append({"id": widget.get("id"), "type": widget.get("type"), "parent": widget_parent_id(widget)})
         selected = self._selected_widget_dict(spec)
+        if selected:
+            selected = copy.deepcopy(selected)
+            style = selected.get("style") if isinstance(selected.get("style"), dict) else {}
+            for key, value in style.items():
+                selected.setdefault(key, value)
+            events = selected.get("events") if isinstance(selected.get("events"), dict) else {}
+            trigger = next(iter(events), "")
+            event = events.get(trigger) if trigger else {}
+            if not isinstance(event, dict):
+                event = {}
+            selected["event_trigger"] = trigger
+            selected["event_action"] = str(event.get("action") or "")
+            selected["event_page"] = str(event.get("page") or "")
+            selected["event_target"] = str(event.get("target") or "")
         return {
             "type": "ui_state",
             "revision": self._document.revision,
@@ -243,6 +267,14 @@ class EditorService:
             "generated": self.generation_view.get(),
             "place_tool": self._place_tool,
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
+            "widget_type_groups": [
+                {
+                    "title": title,
+                    "types": [{"id": item, "label": WIDGET_TYPE_LABELS.get(item, item)} for item in types],
+                }
+                for title, types in WIDGET_TYPE_GROUPS
+            ],
+            "parent_options": self._parent_options(spec),
             "simulator_running": self._simulator_running(),
             "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
             "options": self._canvas_options_payload(),
@@ -263,6 +295,8 @@ class EditorService:
             grid_enabled=bool(self.grid_enabled.get()),
             grid_size=self._grid_size(),
             asset_url_for=asset_url_for,
+            run_mode=bool(self.run_mode),
+            focus_id=self._run_focus_id,
         )
 
     def _on_bridge_outbound(self, message: dict[str, Any]) -> None:
@@ -287,6 +321,7 @@ class EditorService:
             "grid_enabled": bool(self.grid_enabled.get()),
             "grid_size": self._grid_size(),
             "run_mode": bool(self.run_mode),
+            "place_tool": self._place_tool,
         }
 
     def _push_instant_canvas(self, *, force_full: bool = False) -> None:
@@ -316,6 +351,12 @@ class EditorService:
                 self._push_instant_canvas()
                 self._emit_ui()
                 return
+            if kind == "place":
+                if self.run_mode:
+                    return
+                self._place_widget_at(float(intent.get("x", 8)), float(intent.get("y", 8)))
+                self._emit_ui()
+                return
             if kind in {"move", "resize"}:
                 self._apply_canvas_geometry_intent(intent)
                 return
@@ -333,6 +374,16 @@ class EditorService:
                     self._apply_run_value(widget_id, int(intent.get("value")))
                 self._emit_ui()
                 return
+            if kind == "focus":
+                self._set_run_mode(True)
+                self._run_focus_id = str(intent.get("id") or "") or None
+                self._emit_ui()
+                return
+            if kind == "key":
+                self._set_run_mode(True)
+                self._apply_run_key(str(intent.get("id") or ""), str(intent.get("key") or ""))
+                self._emit_ui()
+                return
             if kind in {"navigate", "click"}:
                 self._set_run_mode(True)
                 self._run_canvas_action(str(intent.get("id") or ""))
@@ -347,6 +398,7 @@ class EditorService:
         handlers = {
             "open_text": lambda: self._load_text(str(payload.get("text") or "")),
             "open_example": lambda: self._load_text(CONTROL_GALLERY_EXAMPLE.read_text(encoding="utf-8")),
+            "new_project": self.new_blank_project,
             "save_text": lambda: None,
             "validate": self.validate,
             "generate": lambda: self.generate_files(payload.get("folder")),
@@ -357,7 +409,10 @@ class EditorService:
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
             "apply_properties": lambda: self.apply_widget_patch(payload.get("patch") or {}),
+            "import_image": lambda: self._import_image(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
+            "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
+            "cancel_place": lambda: self._cancel_widget_placement(silent=False),
             "place_widget": lambda: self._command_place(payload),
             "delete": self._delete_selected,
             "copy": self._copy_selected,
@@ -438,19 +493,40 @@ class EditorService:
         spec = self.read_spec()
         widget = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
         self._push_history()
-        for key in ("x", "y", "width", "height", "text", "asset", "component", "min_value", "max_value", "value", "scrollable"):
+        for key in ("x", "y", "width", "height", "text", "asset", "component", "image_align", "min_value", "max_value", "value", "scrollable", "target"):
             if key in patch:
                 value = patch[key]
-                if value in ("", None) and key in {"text", "asset", "component", "scrollable"}:
+                if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
                     widget.pop(key, None)
                 else:
                     widget[key] = value
+        style = dict(widget.get("style") or {})
         if "style" in patch and isinstance(patch["style"], dict):
-            style = dict(widget.get("style") or {})
             style.update(patch["style"])
-            widget["style"] = {k: v for k, v in style.items() if v not in ("", None)}
+        style_keys = (
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+            "font_size", "font_family", "indicator_color", "knob_color",
+        )
+        for key in style_keys:
+            if key in patch:
+                style[key] = patch[key]
+        if style:
+            cleaned: dict[str, Any] = {}
+            for key, value in style.items():
+                if value in ("", None):
+                    continue
+                if key in {"border_width", "radius", "opa", "pad_all", "font_size"}:
+                    try:
+                        cleaned[key] = int(value)
+                    except (TypeError, ValueError):
+                        continue
+                else:
+                    cleaned[key] = value
+            widget["style"] = cleaned
             if not widget["style"]:
                 widget.pop("style", None)
+        elif "style" in patch:
+            widget.pop("style", None)
         if "events" in patch:
             if patch["events"] is None:
                 widget.pop("events", None)
@@ -465,6 +541,39 @@ class EditorService:
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+
+    def _import_image(self, payload: dict) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
+        filename = str(payload.get("filename") or payload.get("name") or "image.png")
+        raw = payload.get("data") or payload.get("bytes") or ""
+        if isinstance(raw, str):
+            raw = base64.b64decode(raw)
+        else:
+            raw = bytes(raw or b"")
+        asset = import_image_bytes(filename, raw, IMAGE_DIR)
+        replace = bool(payload.get("replace"))
+        spec = self.read_spec()
+        selected = self._selected_widget_dict(spec)
+        if replace and selected and selected.get("type") == "image":
+            self.apply_widget_patch({"asset": asset})
+            self.status.configure(text=f"已导入图片 {asset}")
+            return
+        widgets = self._active_widgets(spec)
+        screen = spec["screen"]
+        _prefix, _text, width, height = self._widget_place_defaults("image", spec, asset)
+        parent = self._nest_parent_id(spec)
+        if parent:
+            siblings = [item for item in widgets if widget_parent_id(item) == parent]
+            host = widgets_by_id(widgets).get(parent) or {}
+            x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
+            y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+        else:
+            x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
+            y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
+        self._insert_placed_widget("image", x, y, asset=asset, parent=parent)
+        self.status.configure(text=f"已导入并添加图片 {asset}")
 
     def _apply_properties(self) -> None:
         patch: dict[str, Any] = {}
@@ -529,6 +638,46 @@ class EditorService:
             return None
         return next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
 
+    def _parent_options(self, spec: dict) -> list[dict[str, str]]:
+        options = [{"id": "", "label": PAGE_PARENT_LABEL}]
+        selected = str(self.selected_widget or "")
+        blocked = descendant_ids(selected, self._active_widgets(spec)) if selected else set()
+        for widget in self._active_widgets(spec):
+            if widget.get("type") not in CONTAINER_TYPES:
+                continue
+            wid = str(widget.get("id") or "")
+            if not wid or wid in blocked:
+                continue
+            options.append({"id": wid, "label": f"{wid} · {WIDGET_TYPE_LABELS.get(str(widget.get('type')), widget.get('type'))}"})
+        return options
+
+    def _nest_parent_id(self, spec: dict) -> str | None:
+        selected = self._selected_widget_dict(spec)
+        if not selected:
+            return None
+        if selected.get("type") in CONTAINER_TYPES:
+            return str(selected.get("id"))
+        parent = widget_parent_id(selected)
+        if not parent:
+            return None
+        host = widgets_by_id(self._active_widgets(spec)).get(parent)
+        if host and host.get("type") in CONTAINER_TYPES:
+            return parent
+        return None
+
+    def _place_asset_for(self, widget_type: str, asset: str | None = None) -> str | None:
+        if widget_type == "image":
+            return asset or ensure_placeholder_image()
+        return asset
+
+    def _component_name_for(self, spec: dict, component: str | None = None) -> str:
+        if component:
+            return str(component)
+        names = [str(item.get("name") or "") for item in spec.get("components") or [] if item.get("name")]
+        if not names:
+            raise ValueError("请先在工程 DSL 的 components 中定义组件，再添加组件实例")
+        return names[0]
+
     def _log(self, message: str, level: int = logging.INFO) -> None:
         self.logger.log(level, message)
         self.log_view.configure(state="normal")
@@ -573,6 +722,8 @@ class EditorService:
 
     def _mode_changed(self) -> None:
         self.run_mode = str(self.mode_var.get()) in {"运行模式", "Run"}
+        if not self.run_mode:
+            self._run_focus_id = None
         state = "disabled" if self.run_mode else "normal"
         self.screen_width.configure(state=state)
         self.page_list.configure(state=state)
@@ -643,6 +794,9 @@ class EditorService:
             if data.get("pages") and not data.get("initial_page"):
                 data["initial_page"] = str(data["pages"][0].get("name") or "main")
             project = normalize_project(data)
+            for page in project.get("pages") or []:
+                ensure_page_keyboard_links(list(page.get("widgets") or []))
+            data = project
             self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
             self.selected_ids = []
             self.selected_widget = None
@@ -664,9 +818,14 @@ class EditorService:
             self._document.replace(data)
         except (ValueError, json.JSONDecodeError) as exc:
             self._document.json_error = str(exc)
+        self._run_focus_id = None
         self._log("已加载 DSL 内容")
         self.render_preview()
         self._set_dirty(False)
+
+    def new_blank_project(self) -> None:
+        self._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n")
+        self.status.configure(text="已新建空白工程")
 
     def _import_json_from_editor(self) -> None:
         self._import_json_from_text(self.editor.get("1.0", "end"))
@@ -1030,6 +1189,8 @@ class EditorService:
 
     def generate_files(self, folder: str | None = None) -> None:
         spec = self.read_spec()
+        ensure_placeholder_image()
+        ensure_demo_gif()
         out = Path(folder) if folder else Path(__file__).resolve().parent / "build" / "generated"
         out.mkdir(parents=True, exist_ok=True)
         paths = generate(spec, out)
@@ -1086,6 +1247,9 @@ class EditorService:
         })
         if assets:
             IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+            ensure_placeholder_image()
+            if any(str(asset).lower().endswith(".gif") for asset in assets):
+                ensure_demo_gif()
             LVGL_ASSET_DIR.mkdir(parents=True, exist_ok=True)
             for asset in assets:
                 convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset), 320)
@@ -1151,6 +1315,7 @@ class EditorService:
                     self._emit_ui()
                     return
                 self._simulator_process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+                self._watch_simulator_process(self._simulator_process)
                 self._run_controller.stage = RunStage.RUNNING
                 self._preview_session.state = "live"
                 self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
@@ -1165,19 +1330,59 @@ class EditorService:
         threading.Thread(target=worker, daemon=True, name="lvgl-simulator").start()
 
     def stop_lvgl_validation(self) -> None:
-        if self._simulator_process is not None:
+        proc = self._simulator_process
+        self._simulator_process = None
+        if proc is not None:
             try:
-                self._simulator_process.terminate()
+                proc.terminate()
             except OSError:
                 pass
-            self._simulator_process = None
         self._run_controller.cancel()
         self._validation_armed = False
+        self._run_controller.stage = RunStage.IDLE
         self._preview_session.reset("stopped")
         self.status.configure(text="已停止 LVGL 模拟器")
         self._emit_ui()
 
+    def _watch_simulator_process(self, process: Any) -> None:
+        def loop() -> None:
+            try:
+                wait = getattr(process, "wait", None)
+                if callable(wait):
+                    wait()
+            except Exception:
+                return
+            if self._simulator_process is process:
+                self._reap_simulator_if_exited(emit=True)
+
+        threading.Thread(target=loop, daemon=True, name="lvgl-simulator-watch").start()
+
+    def _reap_simulator_if_exited(self, *, emit: bool = True) -> bool:
+        proc = self._simulator_process
+        if proc is None:
+            return False
+        poll = getattr(proc, "poll", None)
+        if not callable(poll):
+            return False
+        code = poll()
+        if code is None:
+            return False
+        self._simulator_process = None
+        self._validation_armed = False
+        if self._run_controller.stage in {RunStage.RUNNING, RunStage.STARTING, RunStage.STOPPING}:
+            self._run_controller.stage = RunStage.IDLE
+        self._preview_session.reset("stopped")
+        if code in (0, None):
+            self.status.configure(text="LVGL 模拟器窗口已关闭")
+        else:
+            self.status.configure(text=f"LVGL 模拟器已退出 ({code})")
+        self._log(self.status.cget("text"))
+        if emit:
+            self._emit_ui()
+        return True
+
     def _simulator_running(self) -> bool:
+        self._reap_simulator_if_exited(emit=False)
         return self._simulator_process is not None and getattr(self._simulator_process, "poll", lambda: 0)() is None
 
     def _live_preview_matches(self, spec: dict) -> bool:
@@ -1206,6 +1411,7 @@ class EditorService:
             "button": ("button", "按钮", 120, 36),
             "slider": ("slider", "", 160, 24),
             "container": ("container", "", 160, 60),
+            "custom_container": ("custom_container", "", 180, 80),
             "image": ("image", "", min(100, int(screen["width"])), min(80, int(screen["height"]))),
             "component": ("component", "", 120, 48),
             "switch": ("switch", "", 56, 32), "checkbox": ("checkbox", "选项", 110, 28),
@@ -1219,8 +1425,10 @@ class EditorService:
         if widget_type not in defaults:
             raise ValueError(f"未知控件类型: {widget_type}")
         prefix, text, width, height = defaults[widget_type]
-        if widget_type == "image" and not asset:
-            raise ValueError("图片控件需要 asset")
+        if widget_type == "image":
+            asset = self._place_asset_for(widget_type, asset)
+            if not asset:
+                raise ValueError("图片控件需要 asset")
         return prefix, text, width, height
 
     def _widget_type_caption(self, widget_type: str) -> str:
@@ -1233,19 +1441,43 @@ class EditorService:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         screen = spec["screen"]
-        _prefix, _text, width, height = self._widget_place_defaults(widget_type, spec)
-        x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
-        y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
-        self._insert_placed_widget(widget_type, x, y)
+        asset = self._place_asset_for(widget_type)
+        component = self._component_name_for(spec) if widget_type == "component" else None
+        _prefix, _text, width, height = self._widget_place_defaults(widget_type, spec, asset)
+        parent = self._nest_parent_id(spec)
+        if parent:
+            siblings = [item for item in widgets if widget_parent_id(item) == parent]
+            host = widgets_by_id(widgets).get(parent) or {}
+            x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
+            y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+        else:
+            x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
+            y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
+        self._insert_placed_widget(widget_type, x, y, asset=asset, parent=parent, component=component)
+        caption = self._widget_type_caption(widget_type)
+        if parent:
+            self.status.configure(text=f"已在 {parent} 中添加「{caption}」")
+        else:
+            self.status.configure(text=f"已添加「{caption}」；选中容器后再添加可成为子控件")
+
+    def _arm_place(self, widget_type: str, asset: str | None = None) -> None:
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
+        asset = self._place_asset_for(widget_type, asset)
+        self._start_widget_placement(widget_type, asset)
+        self.status.configure(text=f"点击画布放置「{self._widget_type_caption(widget_type)}」；Esc 取消")
 
     def _start_widget_placement(self, widget_type: str, asset: str | None = None) -> None:
         if self.run_mode:
             return
-        self._place_tool = {"type": widget_type, "asset": asset}
+        self._place_tool = {"type": widget_type, "asset": self._place_asset_for(widget_type, asset)}
 
     def _cancel_widget_placement(self, silent: bool = False) -> None:
         self._place_tool = None
         self._place_hover = None
+        if not silent:
+            self.status.configure(text="已取消放置")
 
     def _resolve_place_parent(self, spec: dict, x: float, y: float, width: int, height: int):
         widgets = self._active_widgets(spec)
@@ -1264,9 +1496,11 @@ class EditorService:
         if not tool:
             return
         spec = self.read_spec()
-        _prefix, _text, width, height = self._widget_place_defaults(tool["type"], spec, tool.get("asset"))
+        asset = self._place_asset_for(tool["type"], tool.get("asset"))
+        component = self._component_name_for(spec) if tool["type"] == "component" else None
+        _prefix, _text, width, height = self._widget_place_defaults(tool["type"], spec, asset)
         parent, placed_x, placed_y, _ax, _ay = self._resolve_place_parent(spec, x, y, width, height)
-        self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=tool.get("asset"), parent=parent)
+        self._insert_placed_widget(tool["type"], placed_x, placed_y, asset=asset, parent=parent, component=component)
         self._cancel_widget_placement(silent=True)
 
     def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None, parent: str | None = None, component: str | None = None) -> None:
@@ -1290,6 +1524,7 @@ class EditorService:
         if widget_type == "component":
             widget["component"] = component or ""
         widgets.append(widget)
+        link_keyboard_and_textarea(widgets, widget)
         validate_spec(spec)
         self.selected_widget = widget_id
         self.selected_ids = [widget_id]
@@ -1356,8 +1591,13 @@ class EditorService:
             if parent not in mapping:
                 duplicate["x"] = int(duplicate.get("x", 0)) + 8
                 duplicate["y"] = int(duplicate.get("y", 0)) + 8
+            target = duplicate.get("target")
+            if isinstance(target, str) and target in mapping:
+                duplicate["target"] = mapping[target]
             copies.append(duplicate)
         widgets.extend(copies)
+        for item in copies:
+            link_keyboard_and_textarea(widgets, item)
         validate_spec(spec)
         self.selected_ids = [mapping[str(item["id"])] for item in self._clipboard_widgets if widget_parent_id(item) not in mapping]
         self.selected_widget = self.selected_ids[-1] if self.selected_ids else None
@@ -1487,16 +1727,23 @@ class EditorService:
         if kind == "move":
             abs_x = int(intent.get("x", widget.get("x", 0)))
             abs_y = int(intent.get("y", widget.get("y", 0)))
-            parent = widget_parent_id(widget)
-            if parent and parent in by_id:
-                px, py = widget_abs_xy(by_id[parent], widgets)
-                abs_x -= px
-                abs_y -= py
-            widget["x"] = self._snap(abs_x) if self.grid_enabled.get() else abs_x
-            widget["y"] = self._snap(abs_y) if self.grid_enabled.get() else abs_y
+            cx = abs_x + max(1, int(widget.get("width") or 1)) / 2
+            cy = abs_y + max(1, int(widget.get("height") or 1)) / 2
+            exclude = descendant_ids(widget_id, widgets)
+            host = self._deepest_container_at(widgets, cx, cy, exclude=exclude)
+            new_parent = str(host.get("id")) if host else None
+            if new_parent:
+                widget["parent"] = new_parent
+            else:
+                widget.pop("parent", None)
+            if self.grid_enabled.get():
+                abs_x = self._snap(abs_x)
+                abs_y = self._snap(abs_y)
+            self._set_abs_xy(widget, widgets, abs_x, abs_y)
         else:
             widget["width"] = max(1, int(intent.get("width", widget.get("width", 1))))
             widget["height"] = max(1, int(intent.get("height", widget.get("height", 1))))
+        validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
@@ -1508,6 +1755,29 @@ class EditorService:
             return float(widget.get("value") or 0) >= 1
         except (TypeError, ValueError):
             return False
+
+    def _apply_run_key(self, keyboard_id: str, key: str) -> None:
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        keyboard = next((item for item in widgets if item.get("id") == keyboard_id), None)
+        if not keyboard or keyboard.get("type") != "keyboard":
+            return
+        textarea = textarea_for_keyboard(widgets, keyboard, self._run_focus_id)
+        if not textarea:
+            return
+        text = str(textarea.get("text") or "")
+        if key in {"bksp", "backspace"}:
+            text = text[:-1]
+        elif key in {"space", " "}:
+            text += " "
+        elif key in {"ok", "enter", "ready"}:
+            self._run_focus_id = None
+        else:
+            text += key
+        self._push_history()
+        textarea["text"] = text
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
 
     def _apply_run_toggle(self, widget: dict) -> bool:
         wtype = str(widget.get("type") or "")
@@ -1556,6 +1826,12 @@ class EditorService:
         self._last_runtime_click_id = widget_id
         project = normalize_project(self.read_spec())
         widget = next(item for item in self._active_widgets(project) if item.get("id") == widget_id)
+        if str(widget.get("type") or "") == "textarea":
+            self._run_focus_id = widget_id
+            self.render_preview(project)
+            return
+        if str(widget.get("type") or "") == "keyboard":
+            return
         if str(widget.get("type") or "") in {"switch", "checkbox", "led"}:
             self._push_history()
             project = normalize_project(self.read_spec())
@@ -1563,8 +1839,11 @@ class EditorService:
             self._apply_run_toggle(widget)
             self._write_spec_to_editor(project)
             self.render_preview(project)
-            return
-        event = widget.get("events", {}).get("clicked", {}) if isinstance(widget.get("events"), dict) else {}
+            events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+            event = events.get("clicked") or events.get("value_changed") or {}
+        else:
+            events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+            event = events.get("clicked") or events.get("value_changed") or {}
         if not isinstance(event, dict):
             event = {}
         if event.get("action") == "navigate":
@@ -1591,7 +1870,7 @@ class EditorService:
         spec = self.read_spec()
         widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
         wtype = str(widget.get("type") or "")
-        if wtype in {"slider", "bar", "arc"}:
+        if wtype in {"slider", "arc"}:
             self._push_history()
             self._drag_state = {"id": widget_id, "mode": "run_value", "spec": spec, "history_saved": True}
             self._apply_run_value_at(event, commit=False)

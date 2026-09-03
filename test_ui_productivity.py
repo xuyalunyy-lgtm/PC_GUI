@@ -64,12 +64,15 @@ class UiProductivityTests(unittest.TestCase):
         findings = simulator_preflight(spec, {"backend": "windows"})
         self.assertTrue(any(item.level == "错误" for item in findings))
         with tempfile.TemporaryDirectory() as folder:
+            import os
             root = Path(folder)
             lvgl_root = root / "lvgl"
             lvgl_root.mkdir()
             (lvgl_root / "lvgl.h").write_text("/* test */\n", encoding="utf-8")
             profile = {"backend": "windows", "lvgl_root": str(lvgl_root), "cmake": sys.executable, "compiler": "", "assets_dir": ""}
-            project = create_project(spec, root / "out", profile)
+            relative_output = Path(os.path.relpath(root / "out", Path.cwd()))
+            project = create_project(spec, relative_output, profile)
+            self.assertTrue(project.root.is_absolute())
             self.assertTrue((project.root / "CMakeLists.txt").exists())
             simulator_main = (project.root / "simulator_main.c").read_text(encoding="utf-8")
             self.assertIn("lv_windows_create_display", simulator_main)
@@ -352,7 +355,7 @@ class UiProductivityTests(unittest.TestCase):
         try:
             run("generate", ROOT / "examples" / "lvgl_dashboard.json", "-o", out)
             source = (out / "lv_dashboard.c").read_text(encoding="utf-8")
-            self.assertIn("lv_obj_t *title = NULL;", source)
+            self.assertIn("static lv_obj_t *title;", source)
             self.assertIn("lv_label_create(page)", source)
             self.assertIn("comp_meter_create(page, 160, 48)", source)
             self.assertNotIn("typedef struct", source)
@@ -425,14 +428,14 @@ class UiProductivityTests(unittest.TestCase):
             }))
             app.selected_ids, app.selected_widget = ["one", "two"], "two"
             app._group_selected()
-            spec = app.read_spec(); group = next(item for item in spec["widgets"] if item["type"] == "container")
+            spec = app.read_spec(); group = next(item for item in spec["pages"][0]["widgets"] if item["type"] == "container")
             self.assertEqual((group["x"], group["y"], group["width"], group["height"]), (12, 18, 98, 40))
             app._ungroup_selected()
-            spec = app.read_spec(); positions = {item["id"]: (item["x"], item["y"]) for item in spec["widgets"]}
+            spec = app.read_spec(); positions = {item["id"]: (item["x"], item["y"]) for item in spec["pages"][0]["widgets"]}
             self.assertEqual(positions, {"one": (12, 18), "two": (60, 34)})
             app.selected_ids, app.selected_widget = ["one", "two"], "two"
             app._copy_selected(); app._paste_selected()
-            self.assertEqual(len(app.read_spec()["widgets"]), 4)
+            self.assertEqual(len(app.read_spec()["pages"][0]["widgets"]), 4)
             validate_spec(app.read_spec())
         finally:
             app.destroy()
@@ -636,7 +639,7 @@ class UiProductivityTests(unittest.TestCase):
             app.selected_widget, app.selected_ids = "child", ["child"]
             app.align_target_var.set("container")
             app.align_widgets("hcenter")
-            child = next(item for item in app.read_spec()["widgets"] if item["id"] == "child")
+            child = next(item for item in app.read_spec()["pages"][0]["widgets"] if item["id"] == "child")
             self.assertEqual(child["x"], 20)
             self.assertEqual(child["y"], 8)
         finally:
@@ -1133,6 +1136,7 @@ class UiProductivityTests(unittest.TestCase):
             (root / "lv_conf.h").write_text("/* conf */\n", encoding="utf-8")
             cache = build / "CMakeCache.txt"
             cache.write_text("cache\n", encoding="utf-8")
+            (build / "build.ninja").write_text("# generated\n", encoding="utf-8")
             now = time.time()
             os.utime(cmake_lists, (now - 20, now - 20))
             os.utime(root / "lv_conf.h", (now - 20, now - 20))
@@ -1143,6 +1147,15 @@ class UiProductivityTests(unittest.TestCase):
             os.utime(root / "simulator_main.c", (now + 5, now + 5))
             self.assertFalse(_needs_cmake_configure(project))
             os.utime(cmake_lists, (now + 5, now + 5))
+            self.assertTrue(_needs_cmake_configure(project))
+
+    def test_cmake_reconfigures_when_cache_is_partial(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build = root / "build"
+            build.mkdir()
+            (build / "CMakeCache.txt").write_text("cache\n", encoding="utf-8")
+            project = SimulatorProject(root=root, generated_dir=root / "generated", build_dir=build)
             self.assertTrue(_needs_cmake_configure(project))
 
     def test_invalid_json_keeps_document_spec(self):

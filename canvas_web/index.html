@@ -15,17 +15,22 @@
   </div>
   <div id="app">
     <header id="toolbar">
-      <div class="cluster">
+      <div class="cluster file">
         <button type="button" data-cmd="open">打开</button>
         <button type="button" data-cmd="save">保存</button>
+        <button type="button" data-cmd="new">空白工程</button>
         <button type="button" data-cmd="example">加载示例</button>
         <button type="button" data-cmd="validate">校验</button>
         <button type="button" data-cmd="generate">生成文件</button>
+      </div>
+      <div class="cluster stage">
         <button type="button" id="btn-design" class="on">编辑</button>
         <button type="button" id="btn-run">运行</button>
         <label>屏幕 <input id="screen-w" type="number" value="320" /> × <input id="screen-h" type="number" value="240" /></label>
         <label><input id="layout-assist" type="checkbox" checked /> 布局辅助</label>
         <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
+      </div>
+      <div class="cluster run">
         <button type="button" id="btn-sim" class="accent">验证 LVGL / 运行模拟器</button>
         <button type="button" data-cmd="repair">修复 WebView2</button>
         <select id="language">
@@ -50,6 +55,7 @@
         </section>
         <section class="side-panel" data-panel="widgets">
           <div id="type-bar"></div>
+          <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
           <ul id="widget-list"></ul>
         </section>
         <section id="props-pane">
@@ -57,14 +63,63 @@
           <form id="props">
             <label>ID <input name="id" readonly /></label>
             <label>类型 <input name="type" readonly /></label>
+            <label class="span-2" data-field="parent">父级
+              <select name="parent"></select>
+            </label>
             <label>X <input name="x" type="number" /></label>
             <label>Y <input name="y" type="number" /></label>
             <label>宽 <input name="width" type="number" /></label>
             <label>高 <input name="height" type="number" /></label>
-            <label class="span-2">文字 <input name="text" /></label>
-            <label>最小值 <input name="min_value" type="number" /></label>
-            <label>最大值 <input name="max_value" type="number" /></label>
-            <label>当前值 <input name="value" type="number" /></label>
+            <label class="span-2" data-field="text">文字 <input name="text" /></label>
+            <label class="span-2" data-field="asset">图片资源
+              <span class="file-row">
+                <input name="asset" readonly placeholder="未选择" />
+                <button type="button" id="btn-pick-image">选择文件</button>
+              </span>
+            </label>
+            <label class="span-2" data-field="image_align">图片适配
+              <select name="image_align">
+                <option value="contain">包含</option>
+                <option value="stretch">拉伸</option>
+                <option value="cover">覆盖</option>
+                <option value="center">居中</option>
+              </select>
+            </label>
+            <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
+            <label data-field="text_color">文字色 <input name="text_color" placeholder="#20252B" /></label>
+            <label>边框色 <input name="border_color" placeholder="#D7DEE9" /></label>
+            <label>边框宽 <input name="border_width" type="number" min="0" /></label>
+            <label>圆角 <input name="radius" type="number" min="0" /></label>
+            <label>不透明度 <input name="opa" type="number" min="0" max="255" /></label>
+            <label data-field="font_size">字号 <input name="font_size" type="number" min="8" max="48" /></label>
+            <label data-field="font_family">字体
+              <select name="font_family">
+                <option value="cjk">思源黑体 / CJK</option>
+                <option value="latin">Montserrat / 拉丁</option>
+              </select>
+            </label>
+            <label data-field="target">键盘目标 <input name="target" placeholder="textarea id" /></label>
+            <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
+            <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
+            <label data-field="value">当前值 <input name="value" type="number" /></label>
+            <label data-field="event_trigger">事件
+              <select name="event_trigger">
+                <option value="clicked">点击</option>
+                <option value="value_changed">值变化</option>
+              </select>
+            </label>
+            <label data-field="event_action">动作
+              <select name="event_action">
+                <option value="">无</option>
+                <option value="navigate">跳转页面</option>
+                <option value="back">返回上一页</option>
+                <option value="toggle">切换开关</option>
+                <option value="show">显示控件</option>
+                <option value="hide">隐藏控件</option>
+              </select>
+            </label>
+            <label class="span-2" data-field="event_page">跳转页面 <select name="event_page"></select></label>
+            <label class="span-2" data-field="event_target">目标控件 <input name="event_target" placeholder="控件 id" /></label>
             <button type="submit">应用属性</button>
           </form>
         </section>
@@ -103,6 +158,7 @@
     <footer id="status">就绪</footer>
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
+  <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
   <a id="file-save" hidden></a>
   <script src="renderer.js"></script>
   <script src="bridge.js"></script>

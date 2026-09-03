@@ -53,6 +53,10 @@ class ExtendedLvglDslTests(unittest.TestCase):
         self.assertIn("main_apply_value", source)
         self.assertIn('"feature_enabled"', source)
         self.assertIn("main_register_group", source)
+        self.assertIn("lv_keyboard_create", source)
+        self.assertIn("ui_keyboard_bind_event", source)
+        self.assertIn("LV_OBJ_FLAG_HIDDEN", source)
+        self.assertIn("lv_font_montserrat_14", source)
 
     def test_delivery_is_platform_neutral(self):
         with tempfile.TemporaryDirectory() as directory:

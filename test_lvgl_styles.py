@@ -95,6 +95,16 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("lv_label_set_text(confirm_label,", source)
         self.assertIn("lv_obj_center(confirm_label);", source)
 
+    def test_generates_latin_font_family(self):
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [{"id": "title", "type": "label", "text": "Hi", "style": {"font_family": "latin", "bg_color": "#112233"}}],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertIn("lv_font_montserrat_14", source)
+        self.assertIn("lv_color_hex(0x112233)", source)
+
     def test_generates_arc_center_value_and_thin_slider_defaults(self):
         spec = {
             "page": "main", "framework": "lvgl", "lvgl_version": "9",
@@ -114,3 +124,62 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("volume = lv_slider_create(page);", source)
         self.assertIn("LV_PART_KNOB", source)
         self.assertIn("0xFFFFFF", source)
+
+    def test_bar_is_not_clickable(self) -> None:
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [{"id": "progress", "type": "bar", "x": 0, "y": 0, "width": 160, "height": 16, "value": 60}],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertIn("progress = lv_bar_create(page);", source)
+        self.assertIn("lv_obj_remove_flag(progress, LV_OBJ_FLAG_CLICKABLE);", source)
+        self.assertNotIn("lv_slider_create", source)
+
+    def test_c_keyword_widget_ids_are_escaped(self) -> None:
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "switch", "type": "switch", "x": 0, "y": 0, "width": 56, "height": 32},
+                {"id": "input", "type": "textarea", "x": 0, "y": 0, "width": 200, "height": 36,
+                 "events": {"clicked": {"action": "show", "target": "keyboard"}}},
+                {"id": "keyboard", "type": "keyboard", "x": 0, "y": 40, "width": 200, "height": 120, "target": "input"},
+            ],
+        }
+        validate_spec(spec)
+        header, source = lvgl_code(spec, with_router=True, live_preview=True)
+        self.assertIn("lv_obj_t *switch_widget;", header)
+        self.assertNotIn("lv_obj_t *switch;", header)
+        self.assertIn("static lv_obj_t *switch_widget;", source)
+        self.assertIn("switch_widget = lv_switch_create(page);", source)
+        self.assertIn('ui_live_register("switch", switch_widget);', source)
+        self.assertIn("lv_keyboard_set_textarea(keyboard, input);", source)
+        self.assertIn("lv_obj_remove_flag(keyboard, LV_OBJ_FLAG_HIDDEN);", source)
+
+    def test_rejects_widget_ids_that_collide_after_codegen_normalization(self) -> None:
+        base = {"page": "main", "framework": "lvgl", "lvgl_version": "9"}
+        with self.assertRaisesRegex(ValueError, "same C identifier"):
+            validate_spec({**base, "widgets": [
+                {"id": "page", "type": "label"},
+                {"id": "page_widget", "type": "label"},
+            ]})
+        with self.assertRaisesRegex(ValueError, "same C identifier"):
+            validate_spec({**base, "widgets": [
+                {"id": "panel", "type": "container"},
+                {"id": "panel__visual", "type": "label"},
+            ]})
+
+    def test_textarea_binds_page_keyboard_without_explicit_target(self) -> None:
+        spec = {
+            "page": "main", "framework": "lvgl", "lvgl_version": "9",
+            "widgets": [
+                {"id": "keys", "type": "keyboard", "x": 0, "y": 80, "width": 200, "height": 120},
+                {"id": "name", "type": "textarea", "x": 0, "y": 0, "width": 200, "height": 36},
+                {"id": "note", "type": "textarea", "x": 0, "y": 40, "width": 200, "height": 36},
+            ],
+        }
+        validate_spec(spec)
+        _, source = lvgl_code(spec)
+        self.assertIn("lv_obj_add_event_cb(name, ui_keyboard_bind_event, LV_EVENT_ALL, keys);", source)
+        self.assertIn("lv_obj_add_event_cb(note, ui_keyboard_bind_event, LV_EVENT_ALL, keys);", source)
+        self.assertIn("lv_keyboard_set_textarea(keys, name);", source)

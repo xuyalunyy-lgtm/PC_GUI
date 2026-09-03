@@ -43,7 +43,7 @@ STYLE_PROPERTIES = {
     "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
     "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
     "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
-    "transform_rotation", "transform_scale_x", "transform_scale_y", "font_size",
+    "transform_rotation", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
 }
 DEFAULT_FONT_SIZE = 14
 MIN_FONT_SIZE = 8
@@ -269,6 +269,8 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         for key, (minimum, maximum) in style_numbers.items():
             if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
                 raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
+        if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
+            raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
         styles = widget.get("styles", [])
         if styles and not isinstance(styles, list):
             raise ValueError(f"{wid}.styles must be an array")
@@ -283,8 +285,12 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                     raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
                 if key == "text_align" and value not in {"left", "center", "right", "auto"}:
                     raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")
+                if key == "font_family" and value not in {"cjk", "latin", "montserrat"}:
+                    raise ValueError(f"{wid}.styles.font_family must be cjk, latin, or montserrat")
                 if key == "font_size":
                     _normalize_font_size(value, f"{wid}.styles.font_size")
+                    continue
+                if key == "font_family":
                     continue
                 if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
                     raise ValueError(f"{wid}.styles.{key} must be an integer")
@@ -329,15 +335,28 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                 raise ValueError(f"{wid}.scrollable is only valid on containers")
             if not isinstance(widget.get("scrollable"), bool):
                 raise ValueError(f"{wid}.scrollable must be a boolean")
+    # Code generation normalizes reserved names (for example, ``page`` becomes
+    # ``page_widget``) and gives containers an extra ``__visual`` object. Both
+    # transformations must remain one-to-one or a valid-looking DSL document
+    # emits duplicate C declarations.
+    generated_symbols: dict[str, str] = {}
+    for widget in data["widgets"]:
+        wid = str(widget["id"])
+        symbols = [c_ident(wid)]
+        if widget.get("type") == "container":
+            symbols.append(f"{c_ident(wid)}__visual")
+        for symbol in symbols:
+            other = generated_symbols.get(symbol)
+            if other is not None:
+                raise ValueError(f"widget ids {other} and {wid} generate the same C identifier: {symbol}")
+            generated_symbols[symbol] = wid
     _validate_widget_parents(data["widgets"])
     targets = {str(widget["id"]): widget for widget in data["widgets"]}
     for index, widget in enumerate(data["widgets"]):
-        if widget.get("type") == "keyboard" and "target" in widget:
+        if widget.get("type") == "keyboard" and widget.get("target"):
             target = widget["target"]
             if not isinstance(target, str) or target not in targets or targets[target].get("type") != "textarea":
                 raise ValueError(f"{widget['id']}.target must reference a textarea")
-            if next(i for i, item in enumerate(data["widgets"]) if item["id"] == target) >= index:
-                raise ValueError(f"{widget['id']}.target textarea must be declared before the keyboard")
         if not _skip_events:
             events = widget.get("events", {})
             if events:
@@ -507,8 +526,80 @@ def _validate_widget_parents(widgets: list[dict[str, Any]]) -> None:
             current = widget_parent_id(by_id.get(current))
 
 
+# Widget DSL ids are user-facing; generated C cannot use keywords or the
+# page locals that lvgl_code already emits (page, view, router, ...).
+C_RESERVED_IDENTIFIERS = frozenset({
+    "auto", "break", "case", "char", "const", "continue", "default", "do",
+    "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
+    "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
+    "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+    "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex",
+    "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+    "bool", "true", "false", "nullptr",
+    "root", "page", "view", "router", "parent", "group", "event", "index",
+    "value", "key", "e",
+})
+
+
+def c_ident(name: str) -> str:
+    ident = str(name or "widget")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+        ident = "w_" + re.sub(r"[^A-Za-z0-9_]", "_", ident)
+        ident = re.sub(r"_+", "_", ident).strip("_") or "widget"
+        if ident[0].isdigit():
+            ident = "w_" + ident
+    if ident in C_RESERVED_IDENTIFIERS:
+        return ident + "_widget"
+    return ident
+
+
 def wname(widget: dict[str, Any]) -> str:
-    return str(widget.get("id", "widget"))
+    return c_ident(str(widget.get("id", "widget")))
+
+
+def keyboard_for_textarea(widgets: list[dict[str, Any]], textarea_id: str | None) -> dict[str, Any] | None:
+    """Keyboard that should appear for this textarea: explicit target, else the page keyboard."""
+    if not textarea_id:
+        return None
+    tid = str(textarea_id)
+    keyboards = [item for item in widgets if item.get("type") == "keyboard"]
+    if not keyboards:
+        return None
+    claimed = next((item for item in keyboards if str(item.get("target") or "") == tid), None)
+    return claimed or keyboards[0]
+
+
+def textarea_for_keyboard(widgets: list[dict[str, Any]], keyboard: dict[str, Any], focus_id: str | None = None) -> dict[str, Any] | None:
+    if focus_id:
+        bound = keyboard_for_textarea(widgets, focus_id)
+        if bound is not None and str(bound.get("id")) == str(keyboard.get("id")):
+            focused = next((item for item in widgets if str(item.get("id")) == str(focus_id) and item.get("type") == "textarea"), None)
+            if focused:
+                return focused
+    target = str(keyboard.get("target") or "")
+    if target:
+        hit = next((item for item in widgets if str(item.get("id")) == target and item.get("type") == "textarea"), None)
+        if hit:
+            return hit
+    return next((item for item in widgets if item.get("type") == "textarea"), None)
+
+
+def link_keyboard_and_textarea(widgets: list[dict[str, Any]], widget: dict[str, Any]) -> None:
+    """Fill keyboard.target when a textarea and keyboard share a page and the link is still empty."""
+    wtype = widget.get("type")
+    if wtype == "keyboard" and not str(widget.get("target") or ""):
+        textarea = next((item for item in reversed(widgets) if item.get("type") == "textarea" and item is not widget), None)
+        if textarea:
+            widget["target"] = str(textarea.get("id"))
+    elif wtype == "textarea":
+        keyboard = next((item for item in widgets if item.get("type") == "keyboard" and not str(item.get("target") or "")), None)
+        if keyboard:
+            keyboard["target"] = str(widget.get("id"))
+
+
+def ensure_page_keyboard_links(widgets: list[dict[str, Any]]) -> None:
+    for widget in widgets:
+        link_keyboard_and_textarea(widgets, widget)
 
 
 def component_class(name: str) -> str:
@@ -610,24 +701,40 @@ private:
 
 
 def c_utf8_string(value: str) -> str:
-    """Return a C string literal with explicit UTF-8 bytes for LVGL."""
+    """Return a C string literal with explicit UTF-8 bytes for LVGL.
+
+    Hex escapes must be terminated before a following hex digit, otherwise
+    ``"\\xA5" + "1234"`` becomes ``\\xA51234`` and fails to compile.
+    """
     encoded = str(value).encode("utf-8")
-    parts = []
+    parts: list[str] = []
+    after_hex = False
+    hex_digits = set("0123456789abcdefABCDEF")
     for byte in encoded:
         if 0x20 <= byte <= 0x7E and byte not in (0x22, 0x5C):
-            parts.append(chr(byte))
+            ch = chr(byte)
+            if after_hex and ch in hex_digits:
+                parts.append('""')
+            parts.append(ch)
+            after_hex = False
         elif byte == 0x22:
             parts.append('\\"')
+            after_hex = False
         elif byte == 0x5C:
             parts.append('\\\\')
+            after_hex = False
         elif byte == 0x0A:
             parts.append('\\n')
+            after_hex = False
         elif byte == 0x0D:
             parts.append('\\r')
+            after_hex = False
         elif byte == 0x09:
             parts.append('\\t')
+            after_hex = False
         else:
             parts.append(f"\\x{byte:02X}")
+            after_hex = True
     return '"' + "".join(parts) + '"'
 
 
@@ -658,12 +765,10 @@ def _lvgl_part(part: str) -> str:
 def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: bool = False) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
-    declarations = "\n".join(f"    lv_obj_t *{wname(w)} = NULL;" for w in spec["widgets"])
+    widget_statics = "\n".join(f"static lv_obj_t *{wname(w)};" for w in spec["widgets"])
     view_type = f"{page}_view_t"
     def view_member(widget: dict[str, Any]) -> str:
-        # `root` is reserved for the generated page root; preserve a user
-        # widget named root through an unambiguous public member.
-        return f"{wname(widget)}_widget" if wname(widget) == "root" else wname(widget)
+        return wname(widget)
     view_fields = "\n".join(f"    lv_obj_t *{view_member(w)};" for w in spec["widgets"])
     view_assignments = "\n".join(f"    if (view) view->{view_member(w)} = {wname(w)};" for w in spec["widgets"])
     focus_widgets = sorted((w for w in spec["widgets"] if w.get("focusable", w.get("type") in {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"})), key=lambda w: int(w.get("focus_order", 100000)))
@@ -715,6 +820,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
         if "font_size" in style:
             size = _normalize_font_size(style["font_size"], f"{widget_id}.style.font_size")
             result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, LV_PART_MAIN);")
+        if style.get("font_family") in {"latin", "montserrat"}:
+            result.append(f"    lv_obj_set_style_text_font({widget_id}, &lv_font_montserrat_14, LV_PART_MAIN);")
         # Modern DSL styles are explicit about LVGL part and state.  Direct
         # setters keep generated C compact while legacy `style` stays pooled.
         for entry in widget.get("styles", []):
@@ -727,6 +834,9 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                 elif key == "font_size":
                     size = _normalize_font_size(value, f"{widget_id}.styles.font_size")
                     result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, {part_state});")
+                elif key == "font_family":
+                    if value in {"latin", "montserrat"}:
+                        result.append(f"    lv_obj_set_style_text_font({widget_id}, &lv_font_montserrat_14, {part_state});")
                 else:
                     result.append(f"    lv_obj_set_style_{key}({widget_id}, {int(value)}, {part_state});")
         return result
@@ -777,11 +887,27 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
     # at the outer container origin, regardless of visual padding.
     layout_parents: dict[str, str] = {}
     router_callbacks = []
+    if any(widget.get("type") == "keyboard" for widget in spec["widgets"]):
+        router_callbacks.append("""static void ui_keyboard_bind_event(lv_event_t *e) {
+    lv_obj_t *kb = lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *ta = lv_event_get_current_target(e);
+    if (!kb || !ta) return;
+    if (code == LV_EVENT_FOCUSED) {
+        lv_keyboard_set_textarea(kb, ta);
+        lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(kb);
+    } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
+        if (lv_keyboard_get_textarea(kb) == ta)
+            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+""")
     callback_names = sorted({str(event.get("name")) for widget in spec["widgets"] for event in (widget.get("events", {}) or {}).values() if isinstance(event, dict) and event.get("action") == "callback"})
     for w in ordered_widgets(spec["widgets"]):
         wid = wname(w)
         parent_id = widget_parent_id(w)
-        parent_c = layout_parents.get(parent_id, parent_id or "page")
+        parent_c = layout_parents.get(parent_id, c_ident(parent_id) if parent_id else "page")
         is_animated_gif = lvgl_version == "9" and w.get("type") == "image" and Path(str(w.get("asset", ""))).suffix.lower() == ".gif"
         if w.get("type") == "container":
             frame = f"{wid}__visual"
@@ -805,7 +931,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines.extend(style_lines(frame, w))
             lines.extend(layout_lines(wid, w))
             if live_preview:
-                lines += [f'    ui_live_register("{wid}", {wid});', f'    ui_live_register("{wid}__visual", {frame});']
+                orig = str(w.get("id"))
+                lines += [f'    ui_live_register("{orig}", {wid});', f'    ui_live_register("{orig}__visual", {frame});']
             continue
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
@@ -862,9 +989,9 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                 lines.append(f"    lv_gif_set_src({wid}, &{symbol});")
             else:
                 lines.append(f"    {image_set_source}({wid}, &{symbol});")
-            if lvgl_version == "9":
-                align = {"contain": "LV_IMAGE_ALIGN_CONTAIN", "stretch": "LV_IMAGE_ALIGN_STRETCH", "cover": "LV_IMAGE_ALIGN_COVER", "center": "LV_IMAGE_ALIGN_CENTER"}.get(w.get("image_align", "contain"), "LV_IMAGE_ALIGN_CONTAIN")
-                lines.append(f"    lv_image_set_inner_align({wid}, {align});")
+                if lvgl_version == "9":
+                    align = {"contain": "LV_IMAGE_ALIGN_CONTAIN", "stretch": "LV_IMAGE_ALIGN_STRETCH", "cover": "LV_IMAGE_ALIGN_COVER", "center": "LV_IMAGE_ALIGN_CENTER"}.get(w.get("image_align", "contain"), "LV_IMAGE_ALIGN_CONTAIN")
+                    lines.append(f"    lv_image_set_inner_align({wid}, {align});")
         if w.get("type") == "slider":
             lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
             lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
@@ -902,6 +1029,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             else:
                 lines.append(f"    lv_bar_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
                 lines += [
+                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_CLICKABLE);",
+                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLL_CHAIN);",
                     f"    lv_obj_set_style_pad_ver({wid}, {max(1, int(w.get('height', 18)) // 3)}, LV_PART_MAIN);",
                     f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0xD7DEE9), LV_PART_MAIN);",
                     f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0x3478C9), LV_PART_INDICATOR);",
@@ -910,49 +1039,68 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             setter = {"checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text"}[w["type"]]
             extra = ", LV_ROLLER_MODE_NORMAL" if w.get("type") == "roller" else ""
             lines.append(f"    {setter}({wid}, {c_utf8_string(str(w['text']))}{extra});")
-        if w.get("type") == "keyboard" and isinstance(w.get("target"), str):
-            lines.append(f"    lv_keyboard_set_textarea({wid}, {w['target']});")
+        if w.get("type") == "textarea":
+            if int(w.get("height") or 0) <= 56:
+                lines.append(f"    lv_textarea_set_one_line({wid}, true);")
+            if w.get("placeholder"):
+                lines.append(f"    lv_textarea_set_placeholder_text({wid}, {c_utf8_string(str(w['placeholder']))});")
+        if w.get("type") == "keyboard":
+            kb_h = max(int(w.get("height") or 0), 120)
+            lines += [
+                f"    lv_obj_set_size({wid}, LV_PCT(100), {kb_h});",
+                f"    lv_obj_align({wid}, LV_ALIGN_BOTTOM_MID, 0, 0);",
+                f"    lv_obj_add_flag({wid}, LV_OBJ_FLAG_FLOATING);",
+                f"    lv_obj_add_flag({wid}, LV_OBJ_FLAG_HIDDEN);",
+                f"    lv_obj_set_style_pad_all({wid}, 6, LV_PART_MAIN);",
+                f"    lv_obj_set_style_pad_row({wid}, 4, LV_PART_MAIN);",
+                f"    lv_obj_set_style_pad_column({wid}, 4, LV_PART_MAIN);",
+                "#if LV_FONT_MONTSERRAT_14",
+                f"    lv_obj_set_style_text_font({wid}, &lv_font_montserrat_14, LV_PART_MAIN);",
+                f"    lv_obj_set_style_text_font({wid}, &lv_font_montserrat_14, LV_PART_ITEMS);",
+                "#endif",
+            ]
         if w.get("checked") is True and w.get("type") in {"switch", "checkbox"}:
             lines.append(f"    lv_obj_add_state({wid}, LV_STATE_CHECKED);")
         lines.extend(layout_lines(wid, w))
         lines.extend(grid_cell_lines(wid, w))
         lines.extend(style_lines(wid, w))
         if live_preview:
-            lines.append(f'    ui_live_register("{wid}", {wid});')
+            lines.append(f'    ui_live_register("{str(w.get("id"))}", {wid});')
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         events = w.get("events", {}) if isinstance(w.get("events", {}), dict) else {}
         for event_name, event in events.items():
             callback = f"{wid}_{event_name}_event_cb"
             action = event.get("action")
+            target_c = c_ident(str(event["target"])) if event.get("target") else ""
             if action == "navigate":
                 body = f'ui_router_navigate(router, "{event["page"]}");' if with_router else ""
             elif action == "back":
                 body = "ui_router_back(router);" if with_router else ""
             elif action == "show":
-                body = f"lv_obj_remove_flag({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+                body = f"lv_obj_remove_flag({target_c}, LV_OBJ_FLAG_HIDDEN);"
             elif action == "hide":
-                body = f"lv_obj_add_flag({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+                body = f"lv_obj_add_flag({target_c}, LV_OBJ_FLAG_HIDDEN);"
             elif action == "toggle":
-                body = f"if (lv_obj_has_state({event['target']}, LV_STATE_CHECKED)) {remove_state}({event['target']}, LV_STATE_CHECKED); else lv_obj_add_state({event['target']}, LV_STATE_CHECKED);"
+                body = f"if (lv_obj_has_state({target_c}, LV_STATE_CHECKED)) {remove_state}({target_c}, LV_STATE_CHECKED); else lv_obj_add_state({target_c}, LV_STATE_CHECKED);"
             elif action == "set":
                 prop, value = str(event.get("property", "opa")), event["value"]
                 if prop == "visible":
-                    body = f"{'lv_obj_remove_flag' if bool(value) else 'lv_obj_add_flag'}({event['target']}, LV_OBJ_FLAG_HIDDEN);"
+                    body = f"{'lv_obj_remove_flag' if bool(value) else 'lv_obj_add_flag'}({target_c}, LV_OBJ_FLAG_HIDDEN);"
                 elif prop == "checked":
-                    body = f"{'lv_obj_add_state' if bool(value) else remove_state}({event['target']}, LV_STATE_CHECKED);"
+                    body = f"{'lv_obj_add_state' if bool(value) else remove_state}({target_c}, LV_STATE_CHECKED);"
                 elif prop == "value":
                     target_type = next(item.get("type") for item in spec["widgets"] if item.get("id") == event["target"])
                     setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target_type]
-                    args = f"{event['target']}, {int(value)}" if target_type == "arc" else f"{event['target']}, {int(value)}, LV_ANIM_OFF"
+                    args = f"{target_c}, {int(value)}" if target_type == "arc" else f"{target_c}, {int(value)}, LV_ANIM_OFF"
                     body = f"{setter}({args});"
                 elif prop == "text":
                     target_type = next(item.get("type") for item in spec["widgets"] if item.get("id") == event["target"])
                     setter = {"label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text"}[target_type]
                     extra = ", LV_ROLLER_MODE_NORMAL" if target_type == "roller" else ""
-                    body = f"{setter}({event['target']}, {c_utf8_string(str(value))}{extra});"
+                    body = f"{setter}({target_c}, {c_utf8_string(str(value))}{extra});"
                 else:
-                    body = f"lv_obj_set_style_opa({event['target']}, {int(value)}, LV_PART_MAIN);"
+                    body = f"lv_obj_set_style_opa({target_c}, {int(value)}, LV_PART_MAIN);"
             elif action == "callback":
                 body = f"{event['name']}(e);"
             else:
@@ -965,6 +1113,18 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
 }}'''
             )
             lines.append(f"    lv_obj_add_event_cb({wid}, {callback}, {EVENT_CODES[event_name]}, {'router' if with_router else 'NULL'});")
+    keyboards = [item for item in spec["widgets"] if item.get("type") == "keyboard"]
+    textareas = [item for item in spec["widgets"] if item.get("type") == "textarea"]
+    if keyboards and textareas:
+        for ta in textareas:
+            kb = keyboard_for_textarea(spec["widgets"], str(ta.get("id")))
+            if kb is None:
+                continue
+            lines.append(f"    lv_obj_add_event_cb({wname(ta)}, ui_keyboard_bind_event, LV_EVENT_ALL, {wname(kb)});")
+        for kb in keyboards:
+            default_ta = textarea_for_keyboard(spec["widgets"], kb)
+            if default_ta is not None:
+                lines.append(f"    lv_keyboard_set_textarea({wname(kb)}, {wname(default_ta)});")
     generated = "\n".join(lines)
     lifecycle_declaration = f"UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase);" if with_router else ""
     lifecycle_source = f'''UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase) {{
@@ -1050,6 +1210,8 @@ static void ui_init_shared_styles(void) {{
 
 {live_prototype}{chr(10).join(image_declarations)}
 
+{widget_statics}
+
 {chr(10).join(router_callbacks)}
 
 UI_EXPORT void {page}_user_event(const char *widget_id, const char *event_name, lv_event_t *event) {{
@@ -1077,7 +1239,6 @@ lv_obj_t *{page}_create_view(lv_obj_t *parent{', ui_router_t *router' if with_ro
     lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(page, {page}_event_cb, LV_EVENT_CLICKED, NULL);
-{declarations}
 {BEGIN}
 {generated}
 {END}

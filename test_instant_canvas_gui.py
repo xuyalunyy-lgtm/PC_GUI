@@ -2,7 +2,9 @@
 """Editor service: property edits update instant scene without Tk or LVGL builds."""
 from __future__ import annotations
 
+import base64
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -164,6 +166,18 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertTrue(LOG_PATH.is_file())
         self.assertIn("应用启动", LOG_PATH.read_text(encoding="utf-8"))
 
+    def test_new_blank_project_clears_example(self) -> None:
+        self.app.handle_command({"name": "open_example"})
+        self.assertGreater(len(self.app.ui_state()["widgets"]), 0)
+        result = self.app.handle_command({"name": "new_project"})
+        self.assertTrue(result["ok"], result)
+        state = result["state"]
+        self.assertEqual([page["name"] for page in state["pages"]], ["main"])
+        self.assertEqual(state["widgets"], [])
+        self.assertEqual(state["current_page"], "main")
+        self.assertEqual(state["screen"], {"width": 320, "height": 240})
+        self.assertIn("空白工程", state["status"])
+
     def test_prepare_simulator_profile_uses_embedded_runtime(self) -> None:
         spec = {
             "framework": "lvgl",
@@ -222,6 +236,21 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(self.app._run_controller.stage, RunStage.RUNNING)
         self.assertTrue(self.app.ui_state()["simulator_running"])
 
+    def test_closing_simulator_window_restores_toolbar(self) -> None:
+        process = mock.Mock()
+        process.poll.return_value = 0
+        self.app._simulator_process = process
+        self.app._validation_armed = True
+        self.app._run_controller.stage = RunStage.RUNNING
+        self.app.status.configure(text="LVGL 模拟器已启动")
+        reaped = self.app._reap_simulator_if_exited(emit=True)
+        self.assertTrue(reaped)
+        self.assertIsNone(self.app._simulator_process)
+        self.assertFalse(self.app.ui_state()["simulator_running"])
+        self.assertEqual(self.app._run_controller.stage, RunStage.IDLE)
+        self.assertIn("已关闭", self.app.status.cget("text"))
+        self.assertFalse(self.app._validation_armed)
+
     def test_start_lvgl_validation_reports_prepare_failure(self) -> None:
         class ImmediateThread:
             def __init__(self, target=None, daemon=None, name=None):
@@ -247,7 +276,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         result = self.app.handle_command({"name": "open_example"})
         self.assertTrue(result["ok"], result)
         pages = [page["name"] for page in result["state"]["pages"]]
-        self.assertEqual(pages, ["basic", "input", "data"])
+        self.assertEqual(pages, ["basic", "input", "data", "extra"])
         self.assertTrue(result["state"]["widgets"])
         self.assertTrue(result["state"]["scene"]["nodes"])
         self.assertIn("options", result["state"])
@@ -256,6 +285,8 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(result["state"]["current_page"], "input")
         result = self.app.handle_command({"name": "set_page", "payload": {"page": "data"}})
         self.assertEqual(result["state"]["current_page"], "data")
+        result = self.app.handle_command({"name": "set_page", "payload": {"page": "extra"}})
+        self.assertEqual(result["state"]["current_page"], "extra")
         result = self.app.handle_command({"name": "set_page", "payload": {"page": "basic"}})
         self.assertEqual(result["state"]["current_page"], "basic")
 
@@ -279,6 +310,9 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIn("校验通过", result["state"]["status"])
 
+        from editor_core import ensure_placeholder_image
+
+        ensure_placeholder_image()
         out = Path(tempfile.mkdtemp())
         result = self.app.handle_command({"name": "generate", "payload": {"folder": str(out)}})
         self.assertTrue(result["ok"], result)
@@ -329,6 +363,165 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(result["state"]["language"], "English")
         result = self.app.handle_command({"name": "no_such_command"})
         self.assertFalse(result["ok"])
+
+    def test_style_properties_and_keyboard_input(self) -> None:
+        self.app.handle_command({"name": "open_example"})
+        self.app.handle_command({"name": "set_page", "payload": {"page": "basic"}})
+        self.app.handle_command({"name": "select", "payload": {"ids": ["save"]}})
+        result = self.app.handle_command({
+            "name": "apply_properties",
+            "payload": {"patch": {"bg_color": "#112233", "text_color": "#FFFFFF", "font_size": 20, "font_family": "latin", "radius": 8}},
+        })
+        self.assertTrue(result["ok"], result)
+        widget = result["state"]["selected_widget"]
+        self.assertEqual(widget["style"]["bg_color"], "#112233")
+        self.assertEqual(widget["style"]["font_size"], 20)
+        self.assertEqual(widget["style"]["font_family"], "latin")
+        self.app.handle_command({"name": "set_page", "payload": {"page": "input"}})
+        self.app.handle_command({"name": "set_run_mode", "payload": {"run": True}})
+        self.app._on_canvas_intent({"type": "focus", "id": "name_input"})
+        scene = self.app.build_preview_scene()
+        keyboard = next(node for node in scene["nodes"] if node["id"] == "keyboard")
+        self.assertFalse(keyboard["hidden"])
+        before = next(w for w in self.app._active_widgets(self.app.read_spec()) if w["id"] == "name_input")["text"]
+        self.app._on_canvas_intent({"type": "key", "id": "keyboard", "key": "A"})
+        after = next(w for w in self.app._active_widgets(self.app.read_spec()) if w["id"] == "name_input")["text"]
+        self.assertEqual(after, before + "A")
+
+    def test_textarea_auto_links_keyboard(self) -> None:
+        self.app._load_text(json.dumps({
+            "framework": "lvgl", "screen": {"width": 320, "height": 240},
+            "pages": [{"name": "main", "widgets": []}],
+        }))
+        self.app.current_page = "main"
+        self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "keyboard"}})
+        self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "textarea"}})
+        widgets = self.app._active_widgets(self.app.read_spec())
+        keyboard = next(item for item in widgets if item.get("type") == "keyboard")
+        textarea = next(item for item in widgets if item.get("type") == "textarea")
+        self.assertEqual(keyboard.get("target"), textarea["id"])
+        self.app.handle_command({"name": "set_run_mode", "payload": {"run": True}})
+        scene = self.app.build_preview_scene()
+        self.assertTrue(next(node for node in scene["nodes"] if node["id"] == keyboard["id"])["hidden"])
+        self.app._on_canvas_intent({"type": "focus", "id": textarea["id"]})
+        scene = self.app.build_preview_scene()
+        self.assertFalse(next(node for node in scene["nodes"] if node["id"] == keyboard["id"])["hidden"])
+        self.app._on_canvas_intent({"type": "key", "id": keyboard["id"], "key": "B"})
+        after = next(item for item in self.app._active_widgets(self.app.read_spec()) if item["id"] == textarea["id"])
+        self.assertTrue(str(after.get("text") or "").endswith("B"))
+
+    def test_load_fills_missing_keyboard_target(self) -> None:
+        self.app._load_text(json.dumps({
+            "framework": "lvgl", "screen": {"width": 320, "height": 240},
+            "pages": [{"name": "main", "widgets": [
+                {"id": "keys", "type": "keyboard", "x": 0, "y": 80, "width": 240, "height": 90},
+                {"id": "name", "type": "textarea", "x": 0, "y": 0, "width": 160, "height": 56, "text": ""},
+            ]}],
+        }))
+        widgets = self.app._active_widgets(self.app.read_spec())
+        keyboard = next(item for item in widgets if item.get("id") == "keys")
+        self.assertEqual(keyboard.get("target"), "name")
+
+    def test_gallery_covers_all_widget_types(self) -> None:
+        from editor_core import CONTROL_GALLERY_EXAMPLE, WIDGET_TYPE_LABELS, ensure_demo_gif, ensure_placeholder_image
+        from ui_productivity import c_utf8_string, generate, validate_spec
+
+        self.assertIn('""1234"', c_utf8_string("在此输入1234"))
+        self.assertNotIn(r"\xA51234", c_utf8_string("在此输入1234"))
+        ensure_placeholder_image()
+        ensure_demo_gif()
+        spec = json.loads(CONTROL_GALLERY_EXAMPLE.read_text(encoding="utf-8"))
+        validate_spec(spec)
+        types = {widget["type"] for page in spec["pages"] for widget in page["widgets"]}
+        self.assertEqual(set(WIDGET_TYPE_LABELS), types)
+        nested = [widget for page in spec["pages"] for widget in page["widgets"] if widget.get("parent")]
+        self.assertGreaterEqual(len(nested), 8)
+        extra = next(page for page in spec["pages"] if page["name"] == "extra")
+        self.assertTrue(any(widget.get("type") == "image" for widget in extra["widgets"]))
+        self.assertTrue(any(widget.get("type") == "custom_container" for widget in extra["widgets"]))
+        self.assertTrue(any(widget.get("type") == "component" for widget in extra["widgets"]))
+        self.assertGreaterEqual(sum(1 for widget in extra["widgets"] if widget.get("parent") == "box"), 3)
+        result = self.app.handle_command({"name": "open_example"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([page["name"] for page in result["state"]["pages"]], ["basic", "input", "data", "extra"])
+        self.app.handle_command({"name": "set_page", "payload": {"page": "extra"}})
+        scene_ids = {node["id"] for node in self.app.build_preview_scene()["nodes"]}
+        self.assertIn("hero", scene_ids)
+        self.assertIn("anim", scene_ids)
+        self.assertIn("box_btn", scene_ids)
+        self.assertIn("card", scene_ids)
+        out = Path(tempfile.mkdtemp())
+        generate(spec, out)
+        extra_c = next(out.rglob("page_extra.c")).read_text(encoding="utf-8")
+        self.assertIn("lv_gif_create", extra_c)
+        self.assertIn("lv_gif_set_src(anim, &ui_img_demo)", extra_c)
+        self.assertIn("LV_COLOR_FORMAT_RAW", next(out.rglob("ui_img_demo.c")).read_text(encoding="utf-8"))
+        self.assertTrue(any(out.rglob("comp_status_card.c")))
+
+    def test_add_image_and_nested_container_child(self) -> None:
+        self.app.handle_command({"name": "new_project"})
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "container"}})
+        self.assertTrue(result["ok"], result)
+        container_id = result["state"]["selected_widget"]["id"]
+        self.assertEqual(result["state"]["selected_widget"]["type"], "container")
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "label"}})
+        self.assertTrue(result["ok"], result)
+        child = result["state"]["selected_widget"]
+        self.assertEqual(child["parent"], container_id)
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "image"}})
+        self.assertTrue(result["ok"], result)
+        image = result["state"]["selected_widget"]
+        self.assertEqual(image["type"], "image")
+        self.assertEqual(image["parent"], container_id)
+        self.assertTrue(image.get("asset"))
+        self.assertTrue((ROOT / "images" / image["asset"]).is_file())
+        self.assertTrue(any(group["title"] == "基础" for group in result["state"]["widget_type_groups"]))
+        self.app.handle_command({"name": "select", "payload": {"ids": [container_id]}})
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "custom_container"}})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["selected_widget"]["type"], "custom_container")
+        self.assertEqual(result["state"]["selected_widget"]["parent"], container_id)
+
+    def test_place_widget_into_container(self) -> None:
+        self.app.handle_command({"name": "new_project"})
+        added = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "container"}})
+        host = added["state"]["selected_widget"]
+        self.app.handle_command({"name": "select", "payload": {"ids": []}})
+        armed = self.app.handle_command({"name": "arm_place", "payload": {"widget_type": "button"}})
+        self.assertTrue(armed["ok"], armed)
+        self.assertEqual(armed["state"]["place_tool"]["type"], "button")
+        self.app._on_canvas_intent({"type": "place", "x": host["x"] + 20, "y": host["y"] + 20})
+        button = next(item for item in self.app._active_widgets(self.app.read_spec()) if item.get("type") == "button")
+        self.assertEqual(button.get("parent"), host["id"])
+
+    def test_import_image_and_switch_event(self) -> None:
+        from editor_core import IMAGE_DIR, _PLACEHOLDER_PNG
+
+        self.app.handle_command({"name": "new_project"})
+        payload = {
+            "filename": "zz_picked.png",
+            "data": base64.b64encode(_PLACEHOLDER_PNG).decode("ascii"),
+        }
+        result = self.app.handle_command({"name": "import_image", "payload": payload})
+        self.assertTrue(result["ok"], result)
+        image = result["state"]["selected_widget"]
+        self.assertEqual(image["type"], "image")
+        self.assertEqual(image["asset"], "zz_picked.png")
+        self.assertTrue((IMAGE_DIR / "zz_picked.png").is_file())
+        result = self.app.handle_command({"name": "import_image", "payload": {**payload, "replace": True}})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"]["selected_widget"]["asset"], "zz_picked.png")
+        result = self.app.handle_command({"name": "add_widget", "payload": {"widget_type": "switch"}})
+        self.assertTrue(result["ok"], result)
+        result = self.app.handle_command({
+            "name": "apply_properties",
+            "payload": {"patch": {"events": {"clicked": {"action": "navigate", "page": "main"}}}},
+        })
+        self.assertTrue(result["ok"], result)
+        switch = result["state"]["selected_widget"]
+        self.assertEqual(switch["events"]["clicked"]["action"], "navigate")
+        self.assertEqual(switch["event_action"], "navigate")
+        self.assertEqual(switch["event_page"], "main")
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ LOG_PATH = ROOT / "ui_productivity_gui.log"
 SETTINGS_PATH = ROOT / "ui_productivity_settings.json"
 
 LANGUAGE_PAIRS = {
-    "打开 DSL": "Open DSL", "打开": "Open", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
+    "打开 DSL": "Open DSL", "打开": "Open", "空白工程": "New Project", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
     "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen",
     "模式:": "Mode:", "语言:": "Language:", "设计模式": "Design", "运行模式": "Run",
     "页面": "Pages", "控件": "Widgets", "新建": "New", "复制": "Duplicate", "重命名": "Rename", "删除": "Delete",
@@ -45,6 +45,18 @@ WIDGET_TYPE_LABELS = {
     "list": "列表", "table": "表格", "tabview": "标签页", "tileview": "平铺页",
     "chart": "图表", "scale": "刻度", "meter": "仪表", "spinner": "加载", "led": "指示灯",
 }
+WIDGET_TYPE_GROUPS = (
+    ("基础", ("label", "button", "image", "container", "custom_container")),
+    ("输入", ("slider", "switch", "checkbox", "dropdown", "roller", "textarea", "keyboard")),
+    ("数据", ("bar", "arc", "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led")),
+    ("高级", ("component",)),
+)
+PLACEHOLDER_IMAGE_NAME = "placeholder.png"
+DEMO_GIF_NAME = "demo.gif"
+_PLACEHOLDER_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+)
 
 
 @dataclass
@@ -225,6 +237,64 @@ def configure_runtime_log() -> logging.Logger:
     return logger
 
 
+def ensure_placeholder_image(image_dir: Path = IMAGE_DIR) -> str:
+    image_dir.mkdir(parents=True, exist_ok=True)
+    path = image_dir / PLACEHOLDER_IMAGE_NAME
+    if path.is_file() and path.stat().st_size > 32:
+        return PLACEHOLDER_IMAGE_NAME
+    try:
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (80, 56), (47, 55, 68))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((3, 3, 76, 52), outline=(152, 166, 184))
+        draw.polygon([(10, 46), (30, 22), (42, 34), (52, 18), (70, 46)], fill=(78, 138, 196))
+        draw.ellipse((16, 12, 28, 24), fill=(214, 222, 232))
+        image.save(path, "PNG")
+    except Exception:
+        path.write_bytes(_PLACEHOLDER_PNG)
+    return PLACEHOLDER_IMAGE_NAME
+
+
+def ensure_demo_gif(image_dir: Path = IMAGE_DIR) -> str:
+    image_dir.mkdir(parents=True, exist_ok=True)
+    path = image_dir / DEMO_GIF_NAME
+    if path.is_file() and path.stat().st_size > 64:
+        try:
+            from PIL import Image as PilImage
+
+            with PilImage.open(path) as opened:
+                if int(getattr(opened, "n_frames", 1)) > 1:
+                    return DEMO_GIF_NAME
+        except Exception:
+            return DEMO_GIF_NAME
+    try:
+        from PIL import Image, ImageDraw
+
+        frames = []
+        for index, color in enumerate(("#3478C9", "#1F7A4D", "#C97A34")):
+            frame = Image.new("RGB", (64, 48), (24, 28, 36))
+            draw = ImageDraw.Draw(frame)
+            draw.rectangle((4, 4, 59, 43), outline=(214, 222, 232))
+            left = 8 + index * 14
+            draw.rectangle((left, 12, left + 18, 36), fill=color)
+            frames.append(frame)
+        frames[0].save(
+            path,
+            format="GIF",
+            save_all=True,
+            append_images=frames[1:],
+            duration=180,
+            loop=0,
+            disposal=2,
+        )
+        for frame in frames:
+            frame.close()
+    except Exception as exc:
+        raise RuntimeError("无法创建示例 GIF，请安装 Pillow") from exc
+    return DEMO_GIF_NAME
+
+
 def english_asset_name(asset_name: str) -> str:
     original = Path(asset_name).name
     suffix = Path(original).suffix.lower()
@@ -235,6 +305,29 @@ def english_asset_name(asset_name: str) -> str:
         digest = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8]
         ascii_stem = f"image_{digest}"
     return ascii_stem + suffix
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+
+
+def import_image_bytes(filename: str, data: bytes, image_dir: Path = IMAGE_DIR) -> str:
+    if not data:
+        raise ValueError("图片数据为空")
+    original = Path(str(filename or "image.png")).name
+    suffix = Path(original).suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        raise ValueError("仅支持 png / jpg / gif / bmp / webp 图片")
+    image_dir.mkdir(parents=True, exist_ok=True)
+    name = english_asset_name(original)
+    dest = image_dir / name
+    stem = dest.stem
+    index = 2
+    while dest.exists() and dest.read_bytes() != data:
+        dest = image_dir / f"{stem}_{index}{suffix}"
+        index += 1
+    if not dest.exists():
+        dest.write_bytes(data)
+    return dest.name
 
 
 def add_image_widget(spec: dict, asset_name: str) -> dict:

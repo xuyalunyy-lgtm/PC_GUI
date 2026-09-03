@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ui_productivity import CONTAINER_TYPES, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
+from ui_productivity import CONTAINER_TYPES, keyboard_for_textarea, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -152,6 +152,7 @@ def build_widget_node(
             "radius": _as_int(style.get("radius"), 0),
             "opa": _opacity(style),
             "font_size": _as_int(style.get("font_size"), 14),
+            "font_family": style.get("font_family") or "cjk",
             "pad_all": _as_int(style.get("pad_all"), 0),
             "indicator_color": style.get("indicator_color"),
             "knob_color": style.get("knob_color"),
@@ -166,6 +167,8 @@ def build_widget_node(
         "image_align": str(widget.get("image_align") or "contain"),
         "layout": copy.deepcopy(widget.get("layout")) if isinstance(widget.get("layout"), dict) else None,
         "parent": widget_parent_id(widget),
+        "target": widget.get("target"),
+        "hidden": False,
     }
     return node
 
@@ -179,6 +182,8 @@ def build_scene(
     grid_enabled: bool = False,
     grid_size: int = 8,
     asset_url_for: Any | None = None,
+    run_mode: bool = False,
+    focus_id: str | None = None,
 ) -> dict[str, Any]:
     project = normalize_project(copy.deepcopy(spec))
     pages = project.get("pages") or []
@@ -213,6 +218,9 @@ def build_scene(
                 asset_url=asset_url,
             )
         )
+        if run_mode and nodes[-1]["type"] == "keyboard":
+            bound = keyboard_for_textarea(list(current.get("widgets") or []), focus_id)
+            nodes[-1]["hidden"] = bound is None or str(bound.get("id")) != wid
     return {
         "screen": {"width": screen_w, "height": screen_h, "bg_color": _page_background(current, project)},
         "page": str(current.get("name") or "main"),

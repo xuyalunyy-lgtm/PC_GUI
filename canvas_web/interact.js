@@ -43,8 +43,14 @@
     onDown(ev) {
       if (!this.scene) return;
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
+      const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
       const pt = this.localPoint(ev);
+      if (!runMode && placeTool && placeTool.type) {
+        global.CanvasBridgeClient.intent({ type: "place", x: pt.x, y: pt.y });
+        ev.preventDefault();
+        return;
+      }
       if (handle && !runMode) {
         const id = handle.dataset.id;
         const node = (this.scene.nodes || []).find((n) => n.id === id);
@@ -65,9 +71,14 @@
         const t = node.type;
         if (t === "switch" || t === "checkbox" || t === "led") {
           global.CanvasBridgeClient.intent({ type: "toggle", id: node.id });
-        } else if (t === "slider" || t === "bar" || t === "arc") {
+        } else if (t === "slider" || t === "arc") {
           this.drag = { mode: "value", id: node.id, startX: pt.x, node };
           this.applyValue(node, pt);
+        } else if (t === "textarea") {
+          global.CanvasBridgeClient.intent({ type: "focus", id: node.id });
+        } else if (t === "keyboard") {
+          const key = ev.target.closest && ev.target.closest("[data-key]");
+          if (key) global.CanvasBridgeClient.intent({ type: "key", id: node.id, key: key.dataset.key });
         } else {
           global.CanvasBridgeClient.intent({ type: "click", id: node.id });
         }

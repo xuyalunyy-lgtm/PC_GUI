@@ -12,9 +12,9 @@ html, body.editor-shell {
 #toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px 16px;
   align-items: center;
-  padding: 8px 12px;
+  padding: 7px 12px;
   background: #1c222c;
   border-bottom: 1px solid #2b3340;
   user-select: none;
@@ -26,6 +26,11 @@ html, body.editor-shell {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+
+#toolbar .cluster + .cluster {
+  padding-left: 12px;
+  border-left: 1px solid #2b3340;
 }
 
 #toolbar button,
@@ -62,7 +67,7 @@ html, body.editor-shell {
 #workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(220px, 280px);
+  grid-template-columns: minmax(17rem, 20%) minmax(0, 1fr) minmax(14.5rem, 18%);
   min-height: 0;
 }
 
@@ -106,12 +111,22 @@ html, body.editor-shell {
   display: flex;
 }
 
+#left > .side-panel.is-open {
+  flex: 0 1 38%;
+  max-height: 42%;
+}
+
+#left > .side-panel.is-open[data-panel="widgets"] {
+  flex: 0 1 46%;
+  max-height: 48%;
+}
+
 #props-pane {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: 1 1 0;
-  min-height: 0;
+  flex: 1 1 54%;
+  min-height: 220px;
   min-width: 0;
   overflow: auto;
   border-top: 1px solid #2b3340;
@@ -148,12 +163,42 @@ html, body.editor-shell {
 
 #type-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-#type-bar button { padding: 3px 6px; font-size: 11px; }
+.type-group h3 {
+  margin: 0 0 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #7d8b9c;
+  text-transform: uppercase;
+}
+
+.type-group .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#type-bar button {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+#type-bar button.on {
+  background: #3478c9;
+  border-color: #3478c9;
+}
+
+#type-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #8b97a8;
+}
 
 #props {
   display: grid;
@@ -162,17 +207,47 @@ html, body.editor-shell {
   min-width: 0;
 }
 
-#props label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  color: #9aa7b8;
+#props label.is-disabled {
+  color: #5c6775;
+}
+
+#props label.is-disabled input,
+#props label.is-disabled select {
+  background: #1a1f27;
+  color: #6b7684;
+  border-color: #2b3340;
+  cursor: not-allowed;
+}
+
+#props select {
+  background: #10141a;
+  color: #e8edf4;
+  border: 1px solid #3b4656;
+  border-radius: 4px;
+  padding: 4px 6px;
+  width: 100%;
   min-width: 0;
 }
 
+#props .file-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+#props .file-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+#props .file-row button {
+  flex-shrink: 0;
+  padding: 4px 8px;
+}
+
 #props .span-2,
-#props button {
+#props button[type="submit"] {
   grid-column: 1 / -1;
 }
 
@@ -207,8 +282,14 @@ html, body.editor-shell {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-  background: #0e1218;
+  padding: 18px 16px;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, rgba(52, 120, 201, 0.12), transparent 55%),
+    #0e1218;
+}
+
+body.is-placing #workspace #stage-wrap {
+  cursor: crosshair;
 }
 
 #stage-slot {
