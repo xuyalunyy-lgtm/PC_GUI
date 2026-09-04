@@ -357,7 +357,16 @@ class EditorService:
                     lower_project(preview_spec),
                     generation=self._wasm_preview_generation,
                     page_name=self.current_page,
-                    fonts=[{"size": item["size"], "asset": item["asset"], "family": item.get("family", "cjk")} for item in font_assets],
+                    fonts=[
+                        {
+                            "size": item["size"],
+                            "asset": item["asset"],
+                            "family": item.get("family", "cjk"),
+                            "digest": item.get("digest") or "",
+                            "bpp": item.get("bpp", 4),
+                        }
+                        for item in font_assets
+                    ],
                 )
                 scene["preview_program"] = program.to_dict()
                 preview_fonts = [

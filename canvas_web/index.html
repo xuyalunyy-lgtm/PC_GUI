@@ -52,8 +52,18 @@
         </select>
         <span id="badge">加载中</span>
         <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
+        <button type="button" id="asset-telemetry" class="asset-telemetry" title="点击查看资源缓存详情">资源 —</button>
       </div>
     </header>
+    <dialog id="asset-diag-dialog">
+      <form method="dialog" class="asset-diag">
+        <header>
+          <strong>预览资源缓存</strong>
+          <button type="submit" value="close">关闭</button>
+        </header>
+        <pre id="asset-diag-body"></pre>
+      </form>
+    </dialog>
     <div id="workspace">
       <aside id="left">
         <nav class="side-tabs" data-group="left">

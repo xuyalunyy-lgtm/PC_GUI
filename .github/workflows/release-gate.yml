@@ -1,0 +1,92 @@
+name: Release Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-gate:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      RUN_SSIM_FIXTURES: "1"
+      SSIM_WASM_ONLY: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache runtime toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            runtime
+            preview_wasm/build-emscripten
+          key: runtime-${{ runner.os }}-${{ hashFiles('preview_wasm/toolchain.lock.json', 'prepare_runtime.py', 'bootstrap_runtime.ps1') }}
+          restore-keys: |
+            runtime-${{ runner.os }}-
+
+      - name: Bootstrap runtime + build WASM
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass
+          .\bootstrap_runtime.ps1
+
+      - name: Dist whitelist check
+        shell: pwsh
+        run: |
+          $allowed = @(
+            'lvgl_preview.js',
+            'lvgl_preview.wasm',
+            'lvgl_preview_runtime.js',
+            'build-info.json',
+            'THIRD_PARTY_LICENSES.txt'
+          )
+          $dist = Get-ChildItem preview_wasm/dist -File | ForEach-Object { $_.Name }
+          $extra = $dist | Where-Object { $allowed -notcontains $_ }
+          if ($extra) { throw "dist 含非白名单文件: $($extra -join ', ')" }
+          foreach ($name in $allowed) {
+            if (-not (Test-Path "preview_wasm/dist/$name")) { throw "缺少 dist/$name" }
+          }
+          python -c "import json,hashlib,pathlib; p=pathlib.Path('preview_wasm/dist'); info=json.loads((p/'build-info.json').read_text(encoding='utf-8')); art=info['artifacts'];
+for name in ('lvgl_preview.js','lvgl_preview.wasm','lvgl_preview_runtime.js'):
+ d=hashlib.sha256((p/name).read_bytes()).hexdigest(); assert art[name]['sha256']==d, name; print(name, 'ok', d[:12])"
+
+      - name: Python unit tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Node smoke (gallery + font classify)
+        shell: pwsh
+        run: |
+          python test_preview_incremental_classify.py -v
+          python test_preview_asset_cache.py -v
+          if (Test-Path test_wasm_gallery_apply.py) { python test_wasm_gallery_apply.py -v }
+
+      - name: Baseline SSIM (smoke + all widgets)
+        shell: pwsh
+        run: |
+          python preview_wasm/verify_ssim.py
+          python preview_wasm/verify_all_widgets_ssim.py
+
+      - name: Fixture pack SSIM
+        shell: pwsh
+        run: |
+          python preview_wasm/verify_fixture_pack.py
+
+      - name: Upload consistency artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: consistency-artifacts
+          path: |
+            artifacts/preview_consistency/**
+            preview_wasm/dist/build-info.json
+          if-no-files-found: ignore

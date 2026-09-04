@@ -52,12 +52,27 @@ def _blur(values: list[float], width: int, height: int, kernel: list[float]) -> 
     return output
 
 
-def structural_similarity(first: Image.Image, second: Image.Image) -> float:
-    """返回 [0, 1] 范围的窗口化 SSIM；尺寸不一致直接报错。"""
+def structural_similarity(
+    first: Image.Image,
+    second: Image.Image,
+    *,
+    masks: list[tuple[int, int, int, int]] | None = None,
+) -> float:
+    """返回 [0, 1] 范围的窗口化 SSIM；尺寸不一致直接报错。
+
+    ``masks`` 为排除区域 (x, y, w, h)，区域内像素按第一张图复制，避免 GIF 等不稳定区拉低分数。
+    """
     if first.size != second.size:
         raise ValueError(f"截图尺寸不同: {first.size} != {second.size}")
-    width, height, x = _luma(first)
-    _, _, y = _luma(second)
+    left = first.convert("RGBA")
+    right = second.convert("RGBA")
+    if masks:
+        right = right.copy()
+        for x, y, w, h in masks:
+            box = (int(x), int(y), int(x + w), int(y + h))
+            right.paste(left.crop(box), box[:2])
+    width, height, x = _luma(left)
+    _, _, y = _luma(right)
     kernel = _kernel()
     mux = _blur(x, width, height, kernel)
     muy = _blur(y, width, height, kernel)
@@ -86,14 +101,21 @@ def compare_screenshots(
     output_dir: Path,
     *,
     threshold: float = 0.98,
-) -> dict[str, float | int | bool | str]:
+    masks: list[tuple[int, int, int, int]] | None = None,
+) -> dict[str, float | int | bool | str | list]:
     native = Image.open(native_path).convert("RGBA")
     wasm = Image.open(wasm_path).convert("RGBA")
     if native.size != wasm.size:
         raise ValueError(f"截图尺寸不同: {native.size} != {wasm.size}")
-    score = structural_similarity(native, wasm)
+    score = structural_similarity(native, wasm, masks=masks)
+    compare_wasm = wasm
+    if masks:
+        compare_wasm = wasm.copy()
+        for x, y, w, h in masks:
+            box = (int(x), int(y), int(x + w), int(y + h))
+            compare_wasm.paste(native.crop(box), box[:2])
     native_rgb = native.convert("RGB")
-    wasm_rgb = wasm.convert("RGB")
+    wasm_rgb = compare_wasm.convert("RGB")
     difference = ImageChops.difference(native_rgb, wasm_rgb)
     extrema = difference.getextrema()
     maximum = max(channel[1] for channel in extrema)
@@ -104,7 +126,7 @@ def compare_screenshots(
     native.save(output_dir / "native.png")
     wasm.save(output_dir / "wasm.png")
     ImageEnhance.Contrast(difference).enhance(4.0).save(output_dir / "difference.png")
-    result: dict[str, float | int | bool | str] = {
+    result: dict[str, float | int | bool | str | list] = {
         "ssim": score,
         "threshold": threshold,
         "passed": score >= threshold,
@@ -112,6 +134,7 @@ def compare_screenshots(
         "changed_pixel_ratio": ratio,
         "width": native.width,
         "height": native.height,
+        "masks": [list(item) for item in (masks or [])],
         "algorithm": "SSIM 11x11 Gaussian sigma=1.5, K1=0.01, K2=0.03, L=255",
     }
     (output_dir / "metrics.json").write_text(

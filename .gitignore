@@ -33,3 +33,5 @@
 
 # Ad-hoc probe/capture outputs (fonts, rgba, program dumps). Never commit.
 /artifacts/
+/preview_wasm/native-build-fixtures/
+

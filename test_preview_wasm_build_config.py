@@ -31,6 +31,12 @@ class PreviewWasmBuildConfigTests(unittest.TestCase):
         self.assertIn("preview_host_adopt_generation", header)
         self.assertIn("canIncremental", runtime)
         self.assertIn("AbortController", runtime)
+        self.assertIn("classifyProgramUpdate", runtime)
+        self.assertIn("getDiagnostics", runtime)
+        self.assertIn("setPointer", runtime)
+        self.assertIn("_js_preview_host_set_pointer", cmake)
+        self.assertIn("preview_host_set_pointer", header)
+        self.assertIn("preview_host_poll_event", header)
 
 
 if __name__ == "__main__":

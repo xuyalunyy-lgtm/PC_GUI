@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""V3 交付质量：警告分级、ROM/RAM 预算、DSL→C 行映射。"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from codegen.v3.ir import ProjectIR, WidgetIR
+from codegen.v3.resources import collect_resources, estimate_context_bytes
+
+
+SEVERITY_BLOCKING = "blocking"
+SEVERITY_DEGRADED = "degraded"
+SEVERITY_ADVICE = "advice"
+
+
+def build_warning_report(project: ProjectIR, *, image_dir: Path | None = None) -> dict[str, Any]:
+    """结构化警告：阻断 / 降级 / 建议。"""
+    items: list[dict[str, str]] = []
+    for warning in project.warnings:
+        items.append({
+            "severity": SEVERITY_ADVICE,
+            "code": "lower_warning",
+            "message": warning,
+            "dsl_path": "",
+        })
+
+    referenced_pages = {project.initial_page}
+    for page in project.pages:
+        for widget in page.widgets:
+            for event in widget.events:
+                payload = event.payload
+                page_name = getattr(payload, "page", None)
+                if page_name:
+                    referenced_pages.add(str(page_name))
+
+    for page in project.pages:
+        if page.name not in referenced_pages and page.name != project.initial_page:
+            items.append({
+                "severity": SEVERITY_ADVICE,
+                "code": "unreachable_page",
+                "message": f"页面可能不可达: {page.name}",
+                "dsl_path": f"/pages/{page.name}",
+            })
+
+    resources = collect_resources(project)
+    image_root = image_dir or Path("images")
+    used_assets = {item.key for item in resources if item.kind == "image"}
+    if image_root.is_dir():
+        for path in sorted(image_root.iterdir()):
+            if path.is_file() and path.name not in used_assets:
+                items.append({
+                    "severity": SEVERITY_ADVICE,
+                    "code": "unused_asset",
+                    "message": f"未使用资源: images/{path.name}",
+                    "dsl_path": f"/images/{path.name}",
+                })
+        for asset in sorted(used_assets):
+            if not (image_root / Path(asset).name).is_file():
+                items.append({
+                    "severity": SEVERITY_DEGRADED,
+                    "code": "missing_asset",
+                    "message": f"引用图片不存在: {asset}",
+                    "dsl_path": f"/images/{asset}",
+                })
+
+    font_sizes: dict[int, list[str]] = {}
+    for page in project.pages:
+        for widget in page.widgets:
+            for prop in getattr(widget, "style_props", ()) or ():
+                if getattr(prop, "name", None) == "font_size" and isinstance(getattr(prop, "value", None), int):
+                    font_sizes.setdefault(int(prop.value), []).append(widget.dsl_path)
+    for size, paths in sorted(font_sizes.items()):
+        if len(paths) >= 8:
+            items.append({
+                "severity": SEVERITY_ADVICE,
+                "code": "repeated_font_size",
+                "message": f"字号 {size} 被 {len(paths)} 处使用，可考虑共享字库子集",
+                "dsl_path": paths[0],
+            })
+
+    blocking = sum(1 for item in items if item["severity"] == SEVERITY_BLOCKING)
+    degraded = sum(1 for item in items if item["severity"] == SEVERITY_DEGRADED)
+    advice = sum(1 for item in items if item["severity"] == SEVERITY_ADVICE)
+    return {
+        "schema": "ui_warnings.v1",
+        "counts": {"blocking": blocking, "degraded": degraded, "advice": advice, "total": len(items)},
+        "items": items,
+    }
+
+
+def build_budget_report(project: ProjectIR, generated_files: list[Path] | None = None) -> dict[str, Any]:
+    """ROM/RAM 预算报告（带估算口径说明）。"""
+    context = estimate_context_bytes(project)
+    resources = collect_resources(project)
+    source_bytes = 0
+    object_files = 0
+    if generated_files:
+        for path in generated_files:
+            if path.is_file() and path.suffix in {".c", ".h"}:
+                source_bytes += path.stat().st_size
+                if path.suffix == ".c":
+                    object_files += 1
+
+    widget_count = sum(len(page.widgets) for page in project.pages)
+    component_count = len(project.components)
+    image_count = sum(1 for item in resources if item.kind == "image")
+
+    # 口径：指针按 4 字节估算；静态上下文≈ pointer_fields * 4；ROM≈源码字节近似。
+    pointer_bytes = 4
+    static_ram = 0
+    for page_info in context["pages"].values():
+        static_ram += int(page_info["pointer_fields"]) * pointer_bytes
+    static_ram += int(context["router"]["history_capacity"]) * pointer_bytes
+    static_ram += int(context["router"]["page_unions"]) * pointer_bytes
+
+    return {
+        "schema": "ui_budget.v1",
+        "assumptions": {
+            "pointer_bytes": pointer_bytes,
+            "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
+            "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
+            "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
+            "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定",
+        },
+        "counts": {
+            "pages": len(project.pages),
+            "widgets": widget_count,
+            "components": component_count,
+            "images": image_count,
+            "generated_c_files": object_files,
+        },
+        "rom_estimate_bytes": {
+            "generated_sources": source_bytes,
+            "note": "未含 LVGL / 图片 / 字体 bin",
+        },
+        "ram_estimate_bytes": {
+            "static_context": static_ram,
+            "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆",
+        },
+        "context_budget": context,
+        "resources": [
+            {"kind": item.kind, "key": item.key, "symbol": item.symbol, "users": list(item.users)}
+            for item in resources
+        ],
+    }
+
+
+def build_source_map(out_dir: Path, project: ProjectIR) -> dict[str, Any]:
+    """扫描生成 C，为每个 DSL widget 附带可定位行号。"""
+    entries: list[dict[str, Any]] = []
+
+    def scan_file(rel: str, needles: list[tuple[str, WidgetIR, str]]) -> None:
+        path = out_dir / rel
+        if not path.is_file():
+            return
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for object_id, widget, entity in needles:
+            pattern = re.compile(rf"\b{re.escape(object_id)}\b")
+            line_no = 0
+            for index, text in enumerate(lines, 1):
+                if pattern.search(text):
+                    line_no = index
+                    break
+            entries.append({
+                "dsl_path": widget.dsl_path,
+                "file": rel.replace("\\", "/"),
+                "line": line_no,
+                "entity": entity,
+                "object_id": widget.object_id,
+                "page_or_component": rel,
+            })
+
+    for page in project.pages:
+        rel = f"pages/ui_page_{page.name}.c"
+        needles = [
+            (widget.c_ident or widget.object_id, widget, "widget")
+            for widget in page.widgets
+        ]
+        scan_file(rel, needles)
+    for component in project.components:
+        rel = f"components/ui_component_{component.name}.c"
+        needles = [
+            (widget.c_ident or widget.object_id, widget, "component_widget")
+            for widget in component.widgets
+        ]
+        scan_file(rel, needles)
+
+    return {
+        "schema": "ui_source_map.v1",
+        "entries": entries,
+        "note": "行号来自生成后文本扫描；重新生成后映射自动更新",
+    }
+
+
+def write_quality_artifacts(out_dir: Path, project: ProjectIR, generated: list[Path], *, image_dir: Path | None = None) -> list[Path]:
+    out_dir = Path(out_dir)
+    paths: list[Path] = []
+    warnings = build_warning_report(project, image_dir=image_dir)
+    budget = build_budget_report(project, generated_files=generated)
+    source_map = build_source_map(out_dir, project)
+
+    for name, payload in (
+        ("ui_warnings.json", warnings),
+        ("ui_budget_report.json", budget),
+        ("ui_source_map.json", source_map),
+    ):
+        path = out_dir / name
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        paths.append(path)
+    return paths
+
+
+__all__ = [
+    "SEVERITY_ADVICE",
+    "SEVERITY_BLOCKING",
+    "SEVERITY_DEGRADED",
+    "build_budget_report",
+    "build_source_map",
+    "build_warning_report",
+    "write_quality_artifacts",
+]

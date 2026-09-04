@@ -243,15 +243,22 @@ def generate_v3(
     generated_rel.extend(["user/ui_user_hooks.h", "user/ui_user_hooks.c"])
 
     paths.append(_write(out / "CMakeLists.txt", emit_cmake(ir)))
+    from codegen.v3.quality import write_quality_artifacts
     from codegen.v3.resources import write_migration_report
     from codegen.v3.preview_program import write_preview_program
     paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
     paths.append(preview_path)
+    image_dir = Path(__file__).resolve().parents[2] / "images"
+    quality_paths = write_quality_artifacts(out, ir, paths, image_dir=image_dir)
+    paths.extend(quality_paths)
     generated_rel.extend([
         "CMakeLists.txt",
         "user/v2_to_v3_migration_report.json",
         "preview/preview_program.json",
+        "ui_warnings.json",
+        "ui_budget_report.json",
+        "ui_source_map.json",
         "ui_manifest.json",
     ])
     paths.append(_write(out / "ui_manifest.json", emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict())))

@@ -283,14 +283,63 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
         elif name == "commit":
             lines.append(f"    rc = preview_host_commit(host, {gen});")
             fail_check()
-        elif name in {"configure_flex", "configure_grid", "set_grid_cell", "delete"}:
-            # 同屏覆盖用例当前不依赖这些 opcode；若 emitter 产出则保守跳过。
-            continue
+        elif name == "configure_flex":
+            flow = {"row": 0, "row_wrap": 1, "row_reverse": 2, "row_wrap_reverse": 3, "column": 4, "column_wrap": 5, "column_reverse": 6, "column_wrap_reverse": 7}.get(str(op.get("flow") or "row"), 0)
+            align = {"start": 0, "end": 1, "center": 2, "space_evenly": 3, "space_around": 4, "space_between": 5}
+            lines.append(
+                f"    rc = preview_host_configure_flex(host, {gen}, {int(op['handle'])}, {flow}, "
+                f"{align.get(str(op.get('main_place') or 'start'), 0)}, "
+                f"{align.get(str(op.get('cross_place') or 'start'), 0)}, "
+                f"{align.get(str(op.get('track_place') or 'start'), 0)}, "
+                f"{int(op.get('row_gap') or 0)}, {int(op.get('column_gap') or 0)});"
+            )
+            fail_check()
+        elif name == "configure_grid":
+            def encode_track(track: Any) -> int:
+                if isinstance(track, dict):
+                    kind = str(track.get("kind") or "px")
+                    value = int(track.get("value") or 0)
+                else:
+                    text = str(track or "").strip().lower()
+                    if text in {"content", "auto"}:
+                        return -1
+                    if text.endswith("fr"):
+                        return -1000 - max(1, int(float(text[:-2] or 1)))
+                    return int(float(text or 0))
+                if kind == "content":
+                    return -1
+                if kind == "fr":
+                    return -1000 - max(1, value)
+                return value
+            cols = [encode_track(item) for item in (op.get("columns") or [])]
+            rows = [encode_track(item) for item in (op.get("rows") or [])]
+            lines.append(f"    {{ int32_t cols[{max(1, len(cols))}] = {{{', '.join(str(v) for v in (cols or [0]))}}};")
+            lines.append(f"      int32_t rows[{max(1, len(rows))}] = {{{', '.join(str(v) for v in (rows or [0]))}}};")
+            lines.append(
+                f"      rc = preview_host_configure_grid(host, {gen}, {int(op['handle'])}, cols, {len(cols)}, rows, {len(rows)}, "
+                f"{int(op.get('column_gap') or 0)}, {int(op.get('row_gap') or 0)});"
+            )
+            lines.append("    }")
+            fail_check()
+        elif name == "set_grid_cell":
+            galign = {"start": 0, "end": 1, "center": 2, "stretch": 3, "space_evenly": 4, "space_around": 5, "space_between": 6}
+            lines.append(
+                f"    rc = preview_host_set_grid_cell(host, {gen}, {int(op['handle'])}, "
+                f"{int(op.get('column') or 0)}, {int(op.get('row') or 0)}, "
+                f"{int(op.get('column_span') or 1)}, {int(op.get('row_span') or 1)}, "
+                f"{galign.get(str(op.get('x_align') or 'start'), 0)}, "
+                f"{galign.get(str(op.get('y_align') or 'start'), 0)});"
+            )
+            fail_check()
+        elif name == "delete":
+            lines.append(f"    rc = preview_host_delete_object(host, {gen}, {int(op['handle'])});")
+            fail_check()
         else:
             lines.append(f"    /* skipped op: {name} */")
 
+    tick = int((program.get("_fixture") or {}).get("tick_ms") or 32)
     lines.extend([
-        "    preview_host_tick(host, 32);",
+        f"    preview_host_tick(host, {tick});",
         f"    rc = preview_host_commit(host, {gen});",
         "    if (rc != 0) { preview_host_destroy(host); return 3; }",
         "    FILE *stream = fopen(output, \"wb\");",

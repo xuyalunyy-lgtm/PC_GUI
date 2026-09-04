@@ -871,6 +871,8 @@ def generate_preview_font_bins(
                 "asset": path.name,
                 "path": path,
                 "family": "cjk",
+                "digest": _sha256_file(path),
+                "bpp": 4,
             })
     return fonts
 

@@ -71,6 +71,7 @@ class PreviewProgram:
     pages: list[str]
     ops: list[dict[str, Any]] = field(default_factory=list)
     unsupported: list[dict[str, str]] = field(default_factory=list)
+    handles: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +82,7 @@ class PreviewProgram:
             "pages": self.pages,
             "ops": self.ops,
             "unsupported": self.unsupported,
+            "handles": self.handles,
         }
 
     def to_json(self) -> str:
@@ -168,12 +170,18 @@ class PreviewProgramEmitter:
             if not asset:
                 continue
             family = str(item.get("family") or "cjk")
-            self.ops.append({
+            op: dict[str, Any] = {
                 "op": PreviewOpcode.LOAD_FONT.value,
                 "size": size,
                 "asset": asset,
                 "family": family,
-            })
+            }
+            digest = str(item.get("digest") or item.get("sha256") or "").strip()
+            if digest:
+                op["digest"] = digest
+            if item.get("bpp") is not None:
+                op["bpp"] = int(item["bpp"])
+            self.ops.append(op)
 
     def emit(self) -> PreviewProgram:
         self.ops.append({
@@ -195,6 +203,7 @@ class PreviewProgramEmitter:
             pages=[page.name for page in self.project.pages],
             ops=[_wire_op(op) for op in self.ops],
             unsupported=list(self.unsupported),
+            handles={key: int(value) for key, value in self._handles.items()},
         )
 
     def _emit_page(self, page: PageIR) -> None:

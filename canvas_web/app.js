@@ -10,7 +10,79 @@
     banner: document.getElementById("banner"),
     canvas: document.getElementById("lvgl-canvas"),
     previewMode: document.getElementById("preview-mode"),
+    assetTelemetry: document.getElementById("asset-telemetry"),
+    assetDialog: document.getElementById("asset-diag-dialog"),
+    assetBody: document.getElementById("asset-diag-body"),
   };
+
+  let lastAssetDiag = null;
+
+  function formatBytes(n) {
+    const value = Number(n) || 0;
+    if (value < 1024) return value + " B";
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KB";
+    return (value / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function updateAssetTelemetry(diag) {
+    lastAssetDiag = diag || null;
+    const el = roots.assetTelemetry;
+    if (!el) return;
+    if (!diag) {
+      el.textContent = "资源 —";
+      el.dataset.state = "";
+      el.title = "暂无资源遥测";
+      return;
+    }
+    const hitPct = Math.round((diag.hit_rate || 0) * 100);
+    el.textContent = "资源 " + (diag.count || 0)
+      + " · 命中 " + hitPct + "%"
+      + " · " + formatBytes(diag.host_asset_bytes || diag.bytes || 0)
+      + " · " + Math.round(diag.last_load_ms || 0) + "ms"
+      + " · heap " + formatBytes(diag.wasm_heap_bytes || 0);
+    const hasError = (diag.errors || []).length > 0;
+    el.dataset.state = hasError ? "error" : "ok";
+    const errLine = hasError
+      ? (diag.errors[diag.errors.length - 1].path || "") + " · " + (diag.errors[diag.errors.length - 1].stage || "") + " · " + (diag.errors[diag.errors.length - 1].message || "")
+      : "无错误";
+    el.title = "点击查看详情\n命中 " + (diag.hits || 0) + " / 未命中 " + (diag.misses || 0)
+      + "\n缓存 " + formatBytes(diag.host_asset_bytes || 0)
+      + "\nWASM heap " + formatBytes(diag.wasm_heap_bytes || 0)
+      + "\n最近错误: " + errLine;
+  }
+
+  function showAssetDiagnostics() {
+    if (!roots.assetDialog || !roots.assetBody) return;
+    const diag = lastAssetDiag || (previewRuntime && previewRuntime.getAssetDiagnostics && previewRuntime.getAssetDiagnostics());
+    if (!diag) {
+      roots.assetBody.textContent = "暂无缓存数据。";
+    } else {
+      const lines = [];
+      lines.push("条目: " + diag.count + "  命中率: " + Math.round((diag.hit_rate || 0) * 100) + "%  命中/未命中: " + diag.hits + "/" + diag.misses);
+      lines.push("缓存字节: " + formatBytes(diag.host_asset_bytes || diag.bytes) + "  最近加载: " + Math.round(diag.last_load_ms || 0) + " ms  abort: " + (diag.abort_count || 0));
+      lines.push("WASM heap: " + formatBytes(diag.wasm_heap_bytes || 0));
+      lines.push("");
+      lines.push("— 缓存表 —");
+      (diag.entries || []).forEach(function (item) {
+        lines.push("[" + item.type + "] " + item.path
+          + "  " + formatBytes(item.size)
+          + "  hits=" + item.hits
+          + "  " + item.status
+          + (item.load_ms ? ("  " + item.load_ms + "ms") : "")
+          + (item.error ? ("  ! " + item.error) : ""));
+      });
+      if ((diag.errors || []).length) {
+        lines.push("");
+        lines.push("— 错误 —");
+        diag.errors.forEach(function (err) {
+          lines.push((err.path || "") + " · " + (err.stage || "") + " · " + (err.message || ""));
+        });
+      }
+      roots.assetBody.textContent = lines.join("\n");
+    }
+    if (typeof roots.assetDialog.showModal === "function") roots.assetDialog.showModal();
+    else roots.assetDialog.setAttribute("open", "open");
+  }
 
   let scene = null;
   let previewRuntime = null;
@@ -119,6 +191,12 @@
     previewRuntime = new window.LvglPreviewRuntime({
       canvas: roots.canvas,
       scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
+      onEvents: function (events) {
+        dispatchWasmEvents(events);
+      },
+      onAssets: function (diag) {
+        updateAssetTelemetry(diag);
+      },
       onStatus: function (status) {
         if (status === window.LvglPreviewRuntime.STATUS.READY) {
           // load() 完成时尚无 paint；切 overlay 会只剩布局虚线。有帧后再标「实时预览」。
@@ -203,13 +281,19 @@
       if (warnings.length) {
         setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm");
         if (roots.previewMode) {
-          roots.previewMode.title = warnings.map(function (item) {
-            return item.message || "";
-          }).filter(Boolean).join("\n");
+          const last = warnings[warnings.length - 1] || {};
+          roots.previewMode.title = (last.asset ? (last.asset + " · ") : "")
+            + (last.message || warnings.map(function (item) { return item.message || ""; }).filter(Boolean).join("\n"));
+        }
+        if (previewRuntime && previewRuntime.getAssetDiagnostics) {
+          updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
         }
       } else {
         setPreviewMode("LVGL WASM 实时预览", "wasm");
         if (roots.previewMode) roots.previewMode.title = "预览后端";
+        if (previewRuntime && previewRuntime.getAssetDiagnostics) {
+          updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
+        }
       }
       // 叠层/显示切换后再刷一次，避免首帧画在 hidden canvas 上。
       if (typeof previewRuntime._paint === "function") previewRuntime._paint();
@@ -230,6 +314,92 @@
     }
   }
 
+  function dispatchWasmEvents(events) {
+    const LV = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_EVENT;
+    if (!LV || !events || !events.length) return;
+    for (const event of events) {
+      const id = String(event.id || "");
+      if (!id) continue;
+      const code = Number(event.code);
+      if (code === LV.CLICKED) {
+        window.CanvasBridgeClient.intent({ type: "click", id: id });
+      } else if (code === LV.VALUE_CHANGED) {
+        const node = scene && (scene.nodes || []).find(function (item) { return item.id === id; });
+        const kind = node && node.type;
+        if (kind === "switch" || kind === "checkbox" || kind === "led") {
+          window.CanvasBridgeClient.intent({ type: "toggle", id: id });
+        } else {
+          window.CanvasBridgeClient.intent({ type: "value", id: id, value: Number(event.value) || 0 });
+        }
+      } else if (code === LV.FOCUSED) {
+        window.CanvasBridgeClient.intent({ type: "focus", id: id });
+      }
+    }
+  }
+
+  function mapDomKeyToLvgl(ev) {
+    const KEY = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_KEY;
+    if (!KEY) return 0;
+    if (ev.key === "ArrowUp") return KEY.UP;
+    if (ev.key === "ArrowDown") return KEY.DOWN;
+    if (ev.key === "ArrowLeft") return KEY.LEFT;
+    if (ev.key === "ArrowRight") return KEY.RIGHT;
+    if (ev.key === "Enter") return KEY.ENTER;
+    if (ev.key === "Backspace") return KEY.BACKSPACE;
+    if (ev.key === "Escape") return KEY.ESC;
+    if (ev.key === "Tab") return ev.shiftKey ? KEY.PREV : KEY.NEXT;
+    if (ev.key === "Home") return KEY.HOME;
+    if (ev.key === "End") return KEY.END;
+    if (ev.key === "Delete") return KEY.DEL;
+    if (ev.key && ev.key.length === 1) return ev.key.charCodeAt(0);
+    return 0;
+  }
+
+  window.CanvasApp = {
+    useWasmInput: function () {
+      return !!(
+        previewRuntime
+        && previewRuntime.host
+        && typeof previewRuntime.setPointer === "function"
+        && typeof previewRuntime.module._js_preview_host_set_pointer === "function"
+        && (previewBackend === "wasm" || previewBackend === "syncing")
+      );
+    },
+    forwardRunPointer: function (_ev, phase, pt) {
+      if (!window.CanvasApp.useWasmInput()) return;
+      const x = Math.round(pt.x);
+      const y = Math.round(pt.y);
+      const pressed = phase !== "up";
+      previewRuntime.setPointer(x, y, pressed);
+    },
+  };
+
+  window.addEventListener("keydown", function (ev) {
+    const runMode = !!(window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+    if (!runMode || !window.CanvasApp.useWasmInput()) return;
+    const key = mapDomKeyToLvgl(ev);
+    if (!key) return;
+    previewRuntime.setKey(key, true);
+    ev.preventDefault();
+  });
+  window.addEventListener("keyup", function (ev) {
+    const runMode = !!(window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+    if (!runMode || !window.CanvasApp.useWasmInput()) return;
+    const key = mapDomKeyToLvgl(ev);
+    if (!key) return;
+    previewRuntime.setKey(key, false);
+  });
+  if (roots.stage) {
+    roots.stage.addEventListener("wheel", function (ev) {
+      const runMode = !!(window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+      if (!runMode || !window.CanvasApp.useWasmInput()) return;
+      const diff = ev.deltaY > 0 ? 1 : ev.deltaY < 0 ? -1 : 0;
+      if (!diff) return;
+      previewRuntime.addWheel(diff);
+      ev.preventDefault();
+    }, { passive: false });
+  }
+
   window.CanvasBridgeClient.onLoad = function (_snapshot, _rev, maybeScene) {
     ingestScene(maybeScene);
   };
@@ -241,6 +411,9 @@
   };
 
   window.CanvasInteract.bind(roots);
+  if (roots.assetTelemetry) {
+    roots.assetTelemetry.addEventListener("click", showAssetDiagnostics);
+  }
   window.addEventListener("resize", function () {
     if (scene) {
       window.CanvasRenderer.paintScene(scene, roots);

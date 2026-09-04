@@ -16,6 +16,7 @@
 
 #define PREVIEW_MAX_GRID_TRACKS 32
 #define PREVIEW_MAX_FONTS 24
+#define PREVIEW_MAX_EVENTS 64
 
 typedef struct {
     uint32_t handle;
@@ -39,6 +40,13 @@ typedef struct {
     lv_font_t *font;
 } preview_font_slot_t;
 
+typedef struct {
+    uint32_t generation;
+    uint32_t handle;
+    int32_t code;
+    int32_t value;
+} preview_event_t;
+
 struct preview_host_t {
     uint32_t width;
     uint32_t height;
@@ -54,6 +62,19 @@ struct preview_host_t {
     int32_t dirty_y2;
     lv_display_t *display;
     lv_obj_t *screen;
+    lv_indev_t *pointer_indev;
+    lv_indev_t *keypad_indev;
+    lv_indev_t *encoder_indev;
+    lv_group_t *input_group;
+    int32_t pointer_x;
+    int32_t pointer_y;
+    bool pointer_pressed;
+    uint32_t keypad_key;
+    bool keypad_pressed;
+    int32_t encoder_diff;
+    preview_event_t events[PREVIEW_MAX_EVENTS];
+    uint32_t event_head;
+    uint32_t event_tail;
     preview_object_t objects[PREVIEW_MAX_OBJECTS];
     uint32_t object_count;
     preview_font_slot_t fonts[PREVIEW_MAX_FONTS];
@@ -123,6 +144,142 @@ static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, 
     item->font_size = 14;
     item->alive = true;
     return item;
+}
+
+static uint32_t find_handle_by_obj(preview_host_t *host, const lv_obj_t *obj)
+{
+    if(!host || !obj) return 0;
+    for(uint32_t i = 0; i < host->object_count; i++) {
+        preview_object_t *item = &host->objects[i];
+        if(!item->alive) continue;
+        if(item->obj == obj || item->visual == obj || item->helper == obj) return item->handle;
+    }
+    return 0;
+}
+
+static void push_event(preview_host_t *host, uint32_t handle, int32_t code, int32_t value)
+{
+    if(!host || handle == 0) return;
+    uint32_t next = (host->event_tail + 1u) % PREVIEW_MAX_EVENTS;
+    if(next == host->event_head) {
+        /* 队列满：丢弃最旧事件，保证最新交互可送达。 */
+        host->event_head = (host->event_head + 1u) % PREVIEW_MAX_EVENTS;
+    }
+    preview_event_t *slot = &host->events[host->event_tail];
+    slot->generation = host->generation;
+    slot->handle = handle;
+    slot->code = code;
+    slot->value = value;
+    host->event_tail = next;
+}
+
+static int32_t read_widget_value(preview_object_t *item)
+{
+    if(!item || !item->obj) return 0;
+    switch(item->kind) {
+        case PREVIEW_WIDGET_SLIDER: return (int32_t)lv_slider_get_value(item->obj);
+        case PREVIEW_WIDGET_BAR: return (int32_t)lv_bar_get_value(item->obj);
+        case PREVIEW_WIDGET_ARC: return (int32_t)lv_arc_get_value(item->obj);
+        case PREVIEW_WIDGET_SWITCH:
+        case PREVIEW_WIDGET_CHECKBOX:
+        case PREVIEW_WIDGET_LED:
+            return lv_obj_has_state(item->obj, LV_STATE_CHECKED) ? 1 : 0;
+        case PREVIEW_WIDGET_DROPDOWN: return (int32_t)lv_dropdown_get_selected(item->obj);
+        case PREVIEW_WIDGET_ROLLER: return (int32_t)lv_roller_get_selected(item->obj);
+        default: return 0;
+    }
+}
+
+static void object_event_cb(lv_event_t *e)
+{
+    preview_host_t *host = (preview_host_t *)lv_event_get_user_data(e);
+    if(!host) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code != LV_EVENT_CLICKED
+       && code != LV_EVENT_VALUE_CHANGED
+       && code != LV_EVENT_FOCUSED
+       && code != LV_EVENT_DEFOCUSED
+       && code != LV_EVENT_PRESSED
+       && code != LV_EVENT_RELEASED) {
+        return;
+    }
+    lv_obj_t *target = (lv_obj_t *)lv_event_get_target(e);
+    uint32_t handle = find_handle_by_obj(host, target);
+    if(!handle) return;
+    preview_object_t *item = find_object(host, handle);
+    int32_t value = item ? read_widget_value(item) : 0;
+    push_event(host, handle, (int32_t)code, value);
+}
+
+static void pointer_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
+    if(!host || !data) return;
+    data->point.x = host->pointer_x;
+    data->point.y = host->pointer_y;
+    data->state = host->pointer_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void keypad_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
+    if(!host || !data) return;
+    data->key = host->keypad_key;
+    data->state = host->keypad_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if(!host->keypad_pressed) host->keypad_key = 0;
+}
+
+static void encoder_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
+    if(!host || !data) return;
+    data->enc_diff = host->encoder_diff;
+    host->encoder_diff = 0;
+    data->state = LV_INDEV_STATE_RELEASED;
+}
+
+static void setup_input_devices(preview_host_t *host)
+{
+    if(!host || !host->display) return;
+    host->input_group = lv_group_create();
+    host->pointer_indev = lv_indev_create();
+    if(host->pointer_indev) {
+        lv_indev_set_type(host->pointer_indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(host->pointer_indev, pointer_read_cb);
+        lv_indev_set_display(host->pointer_indev, host->display);
+        lv_indev_set_user_data(host->pointer_indev, host);
+    }
+    host->keypad_indev = lv_indev_create();
+    if(host->keypad_indev) {
+        lv_indev_set_type(host->keypad_indev, LV_INDEV_TYPE_KEYPAD);
+        lv_indev_set_read_cb(host->keypad_indev, keypad_read_cb);
+        lv_indev_set_display(host->keypad_indev, host->display);
+        lv_indev_set_user_data(host->keypad_indev, host);
+        if(host->input_group) lv_indev_set_group(host->keypad_indev, host->input_group);
+    }
+    host->encoder_indev = lv_indev_create();
+    if(host->encoder_indev) {
+        lv_indev_set_type(host->encoder_indev, LV_INDEV_TYPE_ENCODER);
+        lv_indev_set_read_cb(host->encoder_indev, encoder_read_cb);
+        lv_indev_set_display(host->encoder_indev, host->display);
+        lv_indev_set_user_data(host->encoder_indev, host);
+        if(host->input_group) lv_indev_set_group(host->encoder_indev, host->input_group);
+    }
+}
+
+static void bind_object_input(preview_host_t *host, preview_object_t *item)
+{
+    if(!host || !item || !item->obj) return;
+    lv_obj_add_event_cb(item->obj, object_event_cb, LV_EVENT_ALL, host);
+    if(item->visual) lv_obj_add_event_cb(item->visual, object_event_cb, LV_EVENT_ALL, host);
+    if(host->input_group
+       && item->kind != PREVIEW_WIDGET_CONTAINER
+       && item->kind != PREVIEW_WIDGET_CUSTOM_CONTAINER
+       && item->kind != PREVIEW_WIDGET_IMAGE
+       && item->kind != PREVIEW_WIDGET_BAR
+       && item->kind != PREVIEW_WIDGET_LABEL) {
+        lv_group_add_obj(host->input_group, item->obj);
+    }
 }
 
 static void release_object_resource(preview_object_t *item)
@@ -236,6 +393,7 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     if(host->screen) {
         lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
     }
+    setup_input_devices(host);
     mark_dirty(host, 0, 0, (int32_t)width - 1, (int32_t)height - 1);
     return host;
 }
@@ -245,6 +403,10 @@ void preview_host_destroy(preview_host_t *host)
     if(!host) return;
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
     release_loaded_fonts(host);
+    if(host->pointer_indev) lv_indev_delete(host->pointer_indev);
+    if(host->keypad_indev) lv_indev_delete(host->keypad_indev);
+    if(host->encoder_indev) lv_indev_delete(host->encoder_indev);
+    if(host->input_group) lv_group_delete(host->input_group);
     if(host->display) lv_display_delete(host->display);
     free(host->draw_buffer);
     free(host->rgba);
@@ -260,6 +422,13 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(host->screen) lv_obj_clean(host->screen);
     memset(host->objects, 0, sizeof(host->objects));
     host->object_count = 0;
+    host->event_head = 0;
+    host->event_tail = 0;
+    host->pointer_pressed = false;
+    host->keypad_pressed = false;
+    host->keypad_key = 0;
+    host->encoder_diff = 0;
+    if(host->input_group) lv_group_remove_all_objs(host->input_group);
     memset(host->rgba, 0, host->buffer_bytes);
     if(host->screen) {
         lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
@@ -301,6 +470,7 @@ int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32
         lv_obj_add_flag(item->obj, LV_OBJ_FLAG_FLOATING);
         lv_obj_add_flag(item->obj, LV_OBJ_FLAG_HIDDEN);
     }
+    bind_object_input(host, item);
     return 0;
 }
 
@@ -883,6 +1053,49 @@ bool preview_host_get_coords(preview_host_t *host, uint32_t handle, int32_t *x, 
     return true;
 }
 
+void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pressed)
+{
+    if(!host) return;
+    if(x < 0) x = 0;
+    if(y < 0) y = 0;
+    if(host->width && (uint32_t)x >= host->width) x = (int32_t)host->width - 1;
+    if(host->height && (uint32_t)y >= host->height) y = (int32_t)host->height - 1;
+    host->pointer_x = x;
+    host->pointer_y = y;
+    host->pointer_pressed = pressed ? true : false;
+}
+
+void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed)
+{
+    if(!host) return;
+    host->keypad_key = key;
+    host->keypad_pressed = pressed ? true : false;
+}
+
+void preview_host_add_wheel(preview_host_t *host, int32_t diff)
+{
+    if(!host || diff == 0) return;
+    host->encoder_diff += diff;
+}
+
+int preview_host_poll_event(preview_host_t *host, uint32_t *generation, uint32_t *handle, int32_t *code, int32_t *value)
+{
+    if(!host || host->event_head == host->event_tail) return 0;
+    preview_event_t *slot = &host->events[host->event_head];
+    host->event_head = (host->event_head + 1u) % PREVIEW_MAX_EVENTS;
+    if(generation) *generation = slot->generation;
+    if(handle) *handle = slot->handle;
+    if(code) *code = slot->code;
+    if(value) *value = slot->value;
+    return 1;
+}
+
+int preview_host_get_value(preview_host_t *host, uint32_t handle)
+{
+    preview_object_t *item = find_object(host, handle);
+    return item ? (int)read_widget_value(item) : 0;
+}
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
@@ -923,4 +1136,9 @@ EXPORT uint32_t js_preview_host_stride(preview_host_t *h) { return preview_host_
 EXPORT uint32_t js_preview_host_width(preview_host_t *h) { return preview_host_width(h); }
 EXPORT uint32_t js_preview_host_height(preview_host_t *h) { return preview_host_height(h); }
 EXPORT int js_preview_host_get_coords(preview_host_t *h, uint32_t id, int32_t *x, int32_t *y, int32_t *w, int32_t *he) { return preview_host_get_coords(h, id, x, y, w, he) ? 1 : 0; }
+EXPORT void js_preview_host_set_pointer(preview_host_t *h, int32_t x, int32_t y, int pressed) { preview_host_set_pointer(h, x, y, pressed); }
+EXPORT void js_preview_host_set_key(preview_host_t *h, uint32_t key, int pressed) { preview_host_set_key(h, key, pressed); }
+EXPORT void js_preview_host_add_wheel(preview_host_t *h, int32_t diff) { preview_host_add_wheel(h, diff); }
+EXPORT int js_preview_host_poll_event(preview_host_t *h, uint32_t *g, uint32_t *id, int32_t *code, int32_t *value) { return preview_host_poll_event(h, g, id, code, value); }
+EXPORT int js_preview_host_get_value(preview_host_t *h, uint32_t id) { return preview_host_get_value(h, id); }
 #endif

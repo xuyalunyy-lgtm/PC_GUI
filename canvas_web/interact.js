@@ -64,6 +64,14 @@
       const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
       const pt = this.localPoint(ev);
+      if (runMode && global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function"
+          && global.CanvasApp.useWasmInput && global.CanvasApp.useWasmInput()) {
+        global.CanvasApp.forwardRunPointer(ev, "down", pt);
+        this.drag = { mode: "wasm_pointer" };
+        try { this.roots.stage.setPointerCapture(ev.pointerId); } catch (_err) { /* ignore */ }
+        ev.preventDefault();
+        return;
+      }
       if (!runMode && placeTool && placeTool.type) {
         global.CanvasBridgeClient.intent({ type: "place", x: pt.x, y: pt.y });
         ev.preventDefault();
@@ -85,6 +93,7 @@
       }
       const node = this.hitTest(pt.x, pt.y);
       if (runMode) {
+        /* DOM 降级：无 WASM indev 时仍用命中测试模拟。 */
         if (!node) return;
         const t = node.type;
         if (t === "switch" || t === "checkbox" || t === "led") {
@@ -146,6 +155,12 @@
     onMove(ev) {
       if (!this.drag || !this.scene) return;
       const pt = this.localPoint(ev);
+      if (this.drag.mode === "wasm_pointer") {
+        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
+          global.CanvasApp.forwardRunPointer(ev, "move", pt);
+        }
+        return;
+      }
       const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
       if (!node) return;
       if (this.drag.mode === "value") {
@@ -164,10 +179,18 @@
       global.CanvasRenderer.paintScene(this.scene, this.roots);
     },
 
-    onUp(_ev) {
+    onUp(ev) {
       if (!this.drag || !this.scene) return;
-      const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
       const mode = this.drag.mode;
+      if (mode === "wasm_pointer") {
+        const pt = this.localPoint(ev);
+        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
+          global.CanvasApp.forwardRunPointer(ev, "up", pt);
+        }
+        this.drag = null;
+        return;
+      }
+      const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
       this.drag = null;
       if (!node) return;
       if (mode === "value") {

@@ -148,3 +148,17 @@ LVGL 多页面路由器提供 `ui_router_destroy(router)`。应用退出或不�
 验证成功后可在验证详情查看真实帧、打开设备窗口、构建日志与视觉差异；**即时画布始终保持可编辑**。失败时显示阶段、退出码、最后 IPC 与日志，不覆盖主画布，不自动重试。
 
 正式“生成文件”不含预览后端、IPC 或 SDL 依赖。多页面项目的交付目录会按职责分为 `pages/`、`components/`、`router/` 和 `dependencies/`；模拟器工程写入 `.ui_simulator/`。
+
+## 预览一致性与 CI
+
+SSIM fixture 包：`preview_wasm/fixtures/pack.py`（深色/CJK、Flex-Grid、多组件、状态、GIF mask、失败路径）。
+
+```powershell
+python preview_wasm/verify_fixture_pack.py          # Native+WASM（需 runtime）
+python preview_wasm/verify_fixture_pack.py --wasm-only
+$env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
+```
+
+产物写入已忽略的 `artifacts/preview_consistency/`。V3 生成（`generator_api_version=3`）额外写出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
+
+GitHub Actions：`.github/workflows/release-gate.yml`（Windows）固定执行 bootstrap → 全量 unittest → Node 冒烟 → 两套基线 SSIM → fixture 包 → dist 五件白名单与哈希校验。

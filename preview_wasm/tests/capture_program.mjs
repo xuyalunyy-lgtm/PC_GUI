@@ -8,8 +8,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.resolve(here, "..", "dist");
 const programPath = process.argv[2];
 const output = process.argv[3] || path.join(here, "wasm_program.rgba");
+const tickMs = Number(process.argv[4] || 32) || 32;
 if (!programPath) {
-  console.error("usage: node capture_program.mjs <program.json> [out.rgba]");
+  console.error("usage: node capture_program.mjs <program.json> [out.rgba] [tick_ms]");
   process.exit(2);
 }
 const require = createRequire(import.meta.url);
@@ -20,7 +21,7 @@ const program = JSON.parse(fs.readFileSync(programPath, "utf8"));
 const runtime = new globalThis.LvglPreviewRuntime();
 runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
 await runtime.applyProgram(program);
-runtime.module._js_preview_host_tick(runtime.host, 32);
+runtime.module._js_preview_host_tick(runtime.host, tickMs);
 runtime.module._js_preview_host_commit(runtime.host, program.generation || 1);
 fs.writeFileSync(output, Buffer.from(runtime.copyFrame()));
 runtime.destroy();

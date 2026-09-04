@@ -119,6 +119,15 @@ int preview_host_set_visible(preview_host_t *host, uint32_t generation, uint32_t
 int preview_host_delete_object(preview_host_t *host, uint32_t generation, uint32_t handle);
 int preview_host_commit(preview_host_t *host, uint32_t generation);
 void preview_host_tick(preview_host_t *host, uint32_t elapsed_ms);
+
+/** Run 模式：JS 写入逻辑坐标 / 按键，由 LVGL indev read_cb 消费。 */
+void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pressed);
+void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed);
+void preview_host_add_wheel(preview_host_t *host, int32_t diff);
+/** 弹出一条事件；返回 1 有数据，0 为空。旧 generation 由 JS 侧丢弃。 */
+int preview_host_poll_event(preview_host_t *host, uint32_t *generation, uint32_t *handle, int32_t *code, int32_t *value);
+int preview_host_get_value(preview_host_t *host, uint32_t handle);
+
 bool preview_host_take_dirty(preview_host_t *host);
 int32_t preview_host_dirty_x(const preview_host_t *host);
 int32_t preview_host_dirty_y(const preview_host_t *host);
