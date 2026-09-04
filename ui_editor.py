@@ -51,7 +51,8 @@ def run_editor(service: EditorService | None = None) -> int:
     host.on_message = on_message
     host.on_state = on_state
     service._canvas_host = host
-    service._canvas_bridge.on_outbound = lambda message: host.post_json(message)
+    # 必须走 _on_bridge_outbound：给 load/patch 挂上 PreviewProgram，并在生成字库后 mount /assets/preview_fonts。
+    service._canvas_bridge.on_outbound = service._on_bridge_outbound
     service.bind_ui(host.post_json)
 
     if not host.initialize():

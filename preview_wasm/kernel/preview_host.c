@@ -8,15 +8,20 @@
 #include "preview_host.h"
 
 #include "lvgl.h"
+#if LV_USE_LODEPNG
+#include "libs/lodepng/lodepng.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 
 #define PREVIEW_MAX_GRID_TRACKS 32
+#define PREVIEW_MAX_FONTS 24
 
 typedef struct {
     uint32_t handle;
     int kind;
     int font_family;
+    int font_size;
     bool alive;
     lv_obj_t *obj;
     lv_obj_t *visual;
@@ -26,6 +31,13 @@ typedef struct {
     int32_t columns[PREVIEW_MAX_GRID_TRACKS + 1];
     int32_t rows[PREVIEW_MAX_GRID_TRACKS + 1];
 } preview_object_t;
+
+typedef struct {
+    int size;
+    int family;
+    bool alive;
+    lv_font_t *font;
+} preview_font_slot_t;
 
 struct preview_host_t {
     uint32_t width;
@@ -44,6 +56,8 @@ struct preview_host_t {
     lv_obj_t *screen;
     preview_object_t objects[PREVIEW_MAX_OBJECTS];
     uint32_t object_count;
+    preview_font_slot_t fonts[PREVIEW_MAX_FONTS];
+    uint32_t font_count;
 };
 
 static bool g_lvgl_initialized;
@@ -81,6 +95,23 @@ static preview_object_t *find_object(preview_host_t *host, uint32_t handle)
     return NULL;
 }
 
+static const lv_font_t *font_for_size(preview_host_t *host, int size, int family);
+
+static void release_loaded_fonts(preview_host_t *host)
+{
+    if(!host) return;
+    for(uint32_t i = 0; i < host->font_count; i++) {
+        preview_font_slot_t *slot = &host->fonts[i];
+        if(slot->font) {
+            lv_binfont_destroy(slot->font);
+            slot->font = NULL;
+        }
+        slot->alive = false;
+    }
+    host->font_count = 0;
+    memset(host->fonts, 0, sizeof(host->fonts));
+}
+
 static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, int kind)
 {
     if(!host || handle == 0 || find_object(host, handle) || host->object_count >= PREVIEW_MAX_OBJECTS) return NULL;
@@ -88,6 +119,8 @@ static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, 
     memset(item, 0, sizeof(*item));
     item->handle = handle;
     item->kind = kind;
+    item->font_family = 1; /* 默认 CJK，与模拟器 / 编辑器一致 */
+    item->font_size = 14;
     item->alive = true;
     return item;
 }
@@ -200,6 +233,9 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)host->buffer_bytes, LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(host->display, flush_cb);
     host->screen = lv_display_get_screen_active(host->display);
+    if(host->screen) {
+        lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
+    }
     mark_dirty(host, 0, 0, (int32_t)width - 1, (int32_t)height - 1);
     return host;
 }
@@ -208,6 +244,7 @@ void preview_host_destroy(preview_host_t *host)
 {
     if(!host) return;
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
+    release_loaded_fonts(host);
     if(host->display) lv_display_delete(host->display);
     free(host->draw_buffer);
     free(host->rgba);
@@ -219,10 +256,14 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(!host) return -1;
     host->generation = generation;
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
+    release_loaded_fonts(host);
     if(host->screen) lv_obj_clean(host->screen);
     memset(host->objects, 0, sizeof(host->objects));
     host->object_count = 0;
     memset(host->rgba, 0, host->buffer_bytes);
+    if(host->screen) {
+        lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
+    }
     mark_dirty(host, 0, 0, (int32_t)host->width - 1, (int32_t)host->height - 1);
     return 0;
 }
@@ -263,6 +304,19 @@ int preview_host_attach(preview_host_t *host, uint32_t generation, uint32_t hand
     preview_object_t *owner = parent ? find_object(host, parent) : NULL;
     if(!item || (parent && !owner)) return -5;
     lv_obj_t *parent_obj = owner ? owner->obj : host->screen;
+    /* Tabview/tileview 的子控件应挂到内容页，而不是外壳本身。 */
+    if(owner && owner->kind == PREVIEW_WIDGET_TABVIEW) {
+        if(!owner->helper) owner->helper = lv_tabview_add_tab(owner->obj, "");
+        if(!owner->helper) return -4;
+        parent_obj = owner->helper;
+    } else if(owner && owner->kind == PREVIEW_WIDGET_TILEVIEW) {
+        if(!owner->helper) {
+            owner->helper = lv_tileview_add_tile(
+                owner->obj, 0, 0, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT | LV_DIR_TOP | LV_DIR_BOTTOM));
+        }
+        if(!owner->helper) return -4;
+        parent_obj = owner->helper;
+    }
     lv_obj_set_parent(item->obj, parent_obj);
     if(item->visual) lv_obj_set_parent(item->visual, parent_obj);
     return 0;
@@ -312,13 +366,34 @@ int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t ha
         case PREVIEW_WIDGET_ARC:
             if(!item->helper) item->helper = lv_label_create(item->obj);
             lv_label_set_text(item->helper, text);
+            lv_obj_set_style_text_font(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
             lv_obj_center(item->helper);
             break;
         case PREVIEW_WIDGET_CHECKBOX: lv_checkbox_set_text(item->obj, text); break;
         case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_options(item->obj, text); break;
         case PREVIEW_WIDGET_ROLLER: lv_roller_set_options(item->obj, text, LV_ROLLER_MODE_NORMAL); break;
         case PREVIEW_WIDGET_TEXTAREA: lv_textarea_set_text(item->obj, text); break;
-        default: return -6;
+        case PREVIEW_WIDGET_LIST:
+            /* DSL 偶发给 list 本体写 text：落入列表文本行。 */
+            lv_list_add_text(item->obj, text);
+            break;
+        case PREVIEW_WIDGET_TABVIEW: {
+            /* 已有默认空 tab 时改名；否则新建。内容页始终记在 helper。 */
+            if(item->helper && lv_tabview_get_tab_count(item->obj) > 0) {
+                lv_tabview_set_tab_text(item->obj, 0, text);
+            } else {
+                lv_obj_t *page = lv_tabview_add_tab(item->obj, text);
+                if(!page) return -4;
+                item->helper = page;
+            }
+            break;
+        }
+        case PREVIEW_WIDGET_TABLE:
+            /* 简易预览：把整段文字放进 (0,0)。 */
+            lv_table_set_cell_value(item->obj, 0, 0, text);
+            break;
+        default:
+            return -6;
     }
     return 0;
 }
@@ -414,6 +489,31 @@ int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint3
     return 0;
 }
 
+int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32_t handle,
+                               const uint8_t *bytes, uint32_t byte_count, int align)
+{
+    if(!current_generation(host, generation)) return -2;
+    if(!bytes || byte_count == 0) return -5;
+#if LV_USE_LODEPNG
+    unsigned char *decoded = NULL;
+    unsigned width = 0;
+    unsigned height = 0;
+    unsigned err = lodepng_decode32(&decoded, &width, &height, bytes, byte_count);
+    if(err || !decoded || width == 0 || height == 0) {
+        free(decoded);
+        return -9;
+    }
+    int rc = preview_host_set_image_rgba(
+        host, generation, handle, width, height, decoded, width * height * 4u, align);
+    free(decoded);
+    return rc;
+#else
+    (void)handle;
+    (void)align;
+    return -7;
+#endif
+}
+
 int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32_t handle,
                                const uint8_t *bytes, uint32_t byte_count, int align)
 {
@@ -473,7 +573,7 @@ static lv_style_selector_t selector_from_ids(int part, int state)
     return parts[part] | states[state];
 }
 
-static const lv_font_t *font_for_size(int size, int family)
+static const lv_font_t *builtin_font_for_size(int size, int family)
 {
     if(family == 1) return size <= 15 ? &lv_font_source_han_sans_sc_14_cjk : &lv_font_source_han_sans_sc_16_cjk;
     if(size <= 9) return &lv_font_montserrat_8;
@@ -497,6 +597,74 @@ static const lv_font_t *font_for_size(int size, int family)
     if(size <= 45) return &lv_font_montserrat_44;
     if(size <= 47) return &lv_font_montserrat_46;
     return &lv_font_montserrat_48;
+}
+
+static const lv_font_t *font_for_size(preview_host_t *host, int size, int family)
+{
+    if(host && family == 1 && host->font_count) {
+        const preview_font_slot_t *best = NULL;
+        int best_delta = 0x7fffffff;
+        for(uint32_t i = 0; i < host->font_count; i++) {
+            const preview_font_slot_t *slot = &host->fonts[i];
+            if(!slot->alive || !slot->font || slot->family != family) continue;
+            int delta = slot->size - size;
+            if(delta < 0) delta = -delta;
+            if(delta < best_delta || (delta == best_delta && best && slot->size > best->size)) {
+                best = slot;
+                best_delta = delta;
+            }
+        }
+        if(best && best->font) {
+            /* 工程子集字优先；缺字时由 .fallback = LV_FONT_DEFAULT（紧凑 CJK）兜底。 */
+            return best->font;
+        }
+    }
+    return builtin_font_for_size(size, family);
+}
+
+int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, int family,
+                           const uint8_t *bytes, uint32_t byte_count)
+{
+    if(!current_generation(host, generation)) return -2;
+    if(!bytes || byte_count == 0 || size < 8 || size > 48) return -5;
+    if(host->font_count >= PREVIEW_MAX_FONTS) return -3;
+#if LV_USE_FS_MEMFS
+    /* 替换同 size/family 的旧槽位，避免重复加载。 */
+    for(uint32_t i = 0; i < host->font_count; i++) {
+        preview_font_slot_t *slot = &host->fonts[i];
+        if(slot->alive && slot->size == size && slot->family == family) {
+            lv_font_t *font = lv_binfont_create_from_buffer((void *)bytes, byte_count);
+            if(!font) return -4;
+            font->fallback = (family == 1)
+                ? &lv_font_source_han_sans_sc_14_cjk
+                : &lv_font_montserrat_14;
+            if(slot->font) lv_binfont_destroy(slot->font);
+            slot->font = font;
+            if(host->screen && size == 14 && family == 1) {
+                lv_obj_set_style_text_font(host->screen, font, LV_PART_MAIN);
+            }
+            return 0;
+        }
+    }
+    lv_font_t *font = lv_binfont_create_from_buffer((void *)bytes, byte_count);
+    if(!font) return -4;
+    font->fallback = (family == 1)
+        ? &lv_font_source_han_sans_sc_14_cjk
+        : &lv_font_montserrat_14;
+    preview_font_slot_t *slot = &host->fonts[host->font_count++];
+    memset(slot, 0, sizeof(*slot));
+    slot->size = size;
+    slot->family = family;
+    slot->alive = true;
+    slot->font = font;
+    if(host->screen && size == 14 && family == 1) {
+        lv_obj_set_style_text_font(host->screen, font, LV_PART_MAIN);
+    }
+    return 0;
+#else
+    (void)family;
+    return -7;
+#endif
 }
 
 int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t handle,
@@ -529,10 +697,15 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
         case PREVIEW_STYLE_TRANSFORM_ROTATION: lv_obj_set_style_transform_rotation(obj, value, selector); break;
         case PREVIEW_STYLE_TRANSFORM_SCALE_X: lv_obj_set_style_transform_scale_x(obj, value, selector); break;
         case PREVIEW_STYLE_TRANSFORM_SCALE_Y: lv_obj_set_style_transform_scale_y(obj, value, selector); break;
-        case PREVIEW_STYLE_FONT_SIZE: lv_obj_set_style_text_font(obj, font_for_size(value, item->font_family), selector); break;
+        case PREVIEW_STYLE_FONT_SIZE:
+            item->font_size = value;
+            lv_obj_set_style_text_font(obj, font_for_size(host, value, item->font_family), selector);
+            if(item->helper) lv_obj_set_style_text_font(item->helper, font_for_size(host, value, item->font_family), LV_PART_MAIN);
+            break;
         case PREVIEW_STYLE_FONT_FAMILY:
             item->font_family = value;
-            lv_obj_set_style_text_font(obj, font_for_size(14, item->font_family), selector);
+            lv_obj_set_style_text_font(obj, font_for_size(host, item->font_size, item->font_family), selector);
+            if(item->helper) lv_obj_set_style_text_font(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
             break;
         case PREVIEW_STYLE_INDICATOR_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_INDICATOR | (selector & LV_STATE_ANY)); break;
         case PREVIEW_STYLE_KNOB_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_KNOB | (selector & LV_STATE_ANY)); break;
@@ -721,6 +894,8 @@ EXPORT int js_preview_host_set_keyboard_target(preview_host_t *h, uint32_t g, ui
 EXPORT int js_preview_host_set_scrollable(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_scrollable(h, g, id, v); }
 EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_rgba(h, g, id, w, he, p, n, a); }
 EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_gif(h, g, id, p, n, a); }
+EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_png(h, g, id, p, n, a); }
+EXPORT int js_preview_host_load_font(preview_host_t *h, uint32_t g, int size, int family, const uint8_t *p, uint32_t n) { return preview_host_load_font(h, g, size, family, p, n); }
 EXPORT int js_preview_host_set_checked(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_checked(h, g, id, v); }
 EXPORT int js_preview_host_set_style(preview_host_t *h, uint32_t g, uint32_t id, int s, int v, uint32_t rgb, int p, int st) { return preview_host_set_style(h, g, id, s, v, rgb, p, st); }
 EXPORT int js_preview_host_configure_flex(preview_host_t *h, uint32_t g, uint32_t id, int f, int m, int c, int t, int rg, int cg) { return preview_host_configure_flex(h, g, id, f, m, c, t, rg, cg); }

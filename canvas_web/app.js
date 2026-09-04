@@ -17,10 +17,45 @@
   let previewBackend = "dom";
   let pendingProgram = null;
   let lastProgramGeneration = NaN;
+  let lastPaintedGeneration = NaN;
+  let fontRetryTimer = 0;
+  let fontRetryGeneration = NaN;
 
-  /** WASM 帧在 canvas（z-index 1）；#screen 必须清掉内联背景，否则会盖住 LVGL。 */
+  function hasWasmHost() {
+    return !!(previewRuntime && previewRuntime.host);
+  }
+
+  /** 已成功 paint 过的帧；SYNCING 时 candidate host 已存在但仍是空缓冲，不能当「有画面」。 */
+  function hasPaintedWasmFrame() {
+    return Number.isFinite(lastPaintedGeneration);
+  }
+
+  function hasFontWarnings(warnings) {
+    return (warnings || []).some(function (item) {
+      return /字体/.test(String(item && item.message || ""));
+    });
+  }
+
+  function scheduleFontRetry(program) {
+    const generation = Number(program && program.generation);
+    if (!Number.isFinite(generation)) return;
+    fontRetryGeneration = generation;
+    if (fontRetryTimer) clearTimeout(fontRetryTimer);
+    fontRetryTimer = setTimeout(function () {
+      fontRetryTimer = 0;
+      // 字库 mount 可能略晚于首帧 apply；同 generation 再跑一次真正的 load_font。
+      lastPaintedGeneration = NaN;
+      applyWasmProgram(program);
+    }, 250);
+  }
+
+  /**
+   * 只有已经 paint 过的 LVGL 帧才盖住 DOM。
+   * candidate host 在 SYNCING/load_font 前就已创建；若仅看 host，首帧会只剩布局虚线（p1）。
+   */
   function syncPreviewChrome() {
-    const wasmLayer = previewBackend === "wasm" || previewBackend === "syncing";
+    const wantWasm = previewBackend === "wasm" || previewBackend === "syncing";
+    const wasmLayer = wantWasm && hasPaintedWasmFrame();
     if (roots.screen) {
       roots.screen.dataset.previewFallback = wasmLayer ? "overlay" : "dom";
       roots.screen.classList.toggle("is-dom-approx", !wasmLayer);
@@ -52,6 +87,17 @@
     syncPreviewChrome();
   }
 
+  /** ui_state / load / patch 共用：先画 DOM，再异步套 WASM，避免两套绘制打架。 */
+  function ingestScene(nextScene) {
+    if (!nextScene) {
+      refreshFromSnapshot();
+      return;
+    }
+    paintSceneKeepingWasm(nextScene);
+    applyWasmProgram(nextScene.preview_program);
+  }
+  window.__previewIngestScene = ingestScene;
+
   function refreshFromSnapshot() {
     const bridge = window.CanvasBridgeClient;
     if (!bridge.snapshot) return;
@@ -73,11 +119,11 @@
       scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
       onStatus: function (status) {
         if (status === window.LvglPreviewRuntime.STATUS.READY) {
-          // load() 完成或 apply 完成都会 READY；有 host 时保持 WASM 叠层，避免闪回 DOM。
-          if (previewRuntime && previewRuntime.host) {
+          // load() 完成时尚无 paint；切 overlay 会只剩布局虚线。有帧后再标「实时预览」。
+          if (hasPaintedWasmFrame()) {
             setPreviewMode("LVGL WASM 实时预览", "wasm");
           } else {
-            setPreviewMode("LVGL WASM 预览", "wasm");
+            setPreviewMode("LVGL WASM 就绪", "loading");
           }
         } else if (status === window.LvglPreviewRuntime.STATUS.LOADING) {
           setPreviewMode("正在加载预览内核…", "loading");
@@ -86,10 +132,14 @@
         } else if (status === window.LvglPreviewRuntime.STATUS.FAILED) {
           setPreviewMode("LVGL 预览失败 · DOM 降级", "dom");
         } else if (status === window.LvglPreviewRuntime.STATUS.SYNCING) {
-          // 同步时保留上一帧 canvas，不要切回 DOM 盖住画面。
-          setPreviewMode("正在同步预览…", "syncing");
+          // 已 paint 过：保留 WASM 叠层。首帧（含等字库）继续显示 DOM，避免空壳虚线。
+          if (hasPaintedWasmFrame()) {
+            setPreviewMode("正在同步预览…", "syncing");
+          } else {
+            setPreviewMode("正在同步预览…", "loading");
+          }
         } else if (status === window.LvglPreviewRuntime.STATUS.DEGRADED) {
-          if (previewRuntime && previewRuntime.host) {
+          if (hasPaintedWasmFrame()) {
             setPreviewMode("LVGL 预览降级 · 保留帧", "wasm");
           } else {
             setPreviewMode("LVGL 同步失败 · DOM 降级", "dom");
@@ -102,6 +152,8 @@
       setPreviewMode("DOM 近似预览（WASM 未构建）", "dom");
     } else if (pendingProgram) {
       applyWasmProgram(pendingProgram);
+    } else if (scene && scene.preview_program) {
+      applyWasmProgram(scene.preview_program);
     }
   }
 
@@ -111,42 +163,75 @@
     if (!previewRuntime || !previewRuntime.module) return;
     const generation = Number(program.generation);
     if (
-      previewBackend === "wasm"
+      hasPaintedWasmFrame()
       && Number.isFinite(generation)
       && generation === lastProgramGeneration
+      && generation === lastPaintedGeneration
     ) {
+      // 同 generation 已画过：只校正叠层，必要时重刷一帧（防 hidden→visible 丢像素）。
+      if (typeof previewRuntime._paint === "function") previewRuntime._paint();
       syncPreviewChrome();
       return;
     }
     try {
-      await previewRuntime.applyProgram(program);
+      const result = await previewRuntime.applyProgram(program);
+      if (!result || result.mode === "stale" || result.mode === "none") {
+        // 被更新的请求覆盖：无已 paint 帧时回 DOM，有帧则保留叠层状态。
+        if (!hasPaintedWasmFrame()) {
+          setPreviewMode("DOM 近似预览（等待 LVGL 帧）", "dom");
+        } else {
+          syncPreviewChrome();
+        }
+        return;
+      }
       lastProgramGeneration = generation;
-      setPreviewMode("LVGL WASM 实时预览", "wasm");
+      const warnings = result.warnings || [];
+      const fontMissing = hasFontWarnings(warnings);
+      if (!fontMissing) {
+        lastPaintedGeneration = generation;
+        fontRetryGeneration = NaN;
+      } else if (generation === fontRetryGeneration) {
+        // 已自动重试过仍缺字：锁住，避免每次 ui_state 全量重同步。
+        lastPaintedGeneration = generation;
+      } else {
+        lastPaintedGeneration = NaN;
+        scheduleFontRetry(program);
+      }
+      if (warnings.length) {
+        setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm");
+        if (roots.previewMode) {
+          roots.previewMode.title = warnings.map(function (item) {
+            return item.message || "";
+          }).filter(Boolean).join("\n");
+        }
+      } else {
+        setPreviewMode("LVGL WASM 实时预览", "wasm");
+        if (roots.previewMode) roots.previewMode.title = "预览后端";
+      }
+      // 叠层/显示切换后再刷一次，避免首帧画在 hidden canvas 上。
+      if (typeof previewRuntime._paint === "function") previewRuntime._paint();
     } catch (err) {
-      if (previewRuntime && previewRuntime.host) {
+      const message = String(err && err.message || err);
+      if (/stale PreviewProgram/i.test(message)) {
+        syncPreviewChrome();
+        return;
+      }
+      if (hasPaintedWasmFrame() || hasWasmHost()) {
         setPreviewMode("LVGL 同步失败 · 保留上一帧", "wasm");
+        if (roots.previewMode) roots.previewMode.title = message;
       } else {
         setPreviewMode("LVGL 同步失败 · DOM 降级", "dom");
+        if (roots.previewMode) roots.previewMode.title = message;
       }
       if (window.console) console.error("LVGL preview", err);
     }
   }
 
   window.CanvasBridgeClient.onLoad = function (_snapshot, _rev, maybeScene) {
-    if (maybeScene) {
-      paintSceneKeepingWasm(maybeScene);
-      applyWasmProgram(scene.preview_program);
-    } else {
-      refreshFromSnapshot();
-    }
+    ingestScene(maybeScene);
   };
   window.CanvasBridgeClient.onPatch = function (_ops, _rev, _snapshot, maybeScene) {
-    if (maybeScene) {
-      paintSceneKeepingWasm(maybeScene);
-      applyWasmProgram(scene.preview_program);
-    } else {
-      refreshFromSnapshot();
-    }
+    ingestScene(maybeScene);
   };
   window.CanvasBridgeClient.onOptions = function () {
     refreshFromSnapshot();

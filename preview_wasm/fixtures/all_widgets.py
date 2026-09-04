@@ -144,6 +144,7 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
         "/* AUTO-GENERATED — 24-widget same-screen Native capture. */",
         '#include "preview_host.h"',
         "#include <stdio.h>",
+        "#include <stdlib.h>",
         "#include <string.h>",
         "",
         "int main(int argc, char **argv)",
@@ -166,7 +167,31 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
         if name == "reset":
             lines.append(f"    rc = preview_host_reset(host, {gen});")
             fail_check()
-        elif name in {"begin_page", "end_page", "register_event", "load_font", "load_image"}:
+        elif name in {"begin_page", "end_page", "register_event", "load_image"}:
+            continue
+        elif name == "load_font":
+            asset = str(op.get("asset") or "")
+            size = int(op.get("size") or 14)
+            family = 1 if str(op.get("family") or "cjk") == "cjk" else 0
+            # Native capture reads bins relative to CWD or PREVIEW_FONT_DIR.
+            lines.append(f'    {{ /* load_font {asset} */')
+            lines.append(f'      const char *font_path = getenv("PREVIEW_FONT_DIR");')
+            lines.append(f'      char path_buf[1024];')
+            lines.append(f'      if(font_path && font_path[0]) snprintf(path_buf, sizeof(path_buf), "%s/%s", font_path, "{asset}");')
+            lines.append(f'      else snprintf(path_buf, sizeof(path_buf), "{asset}");')
+            lines.append(f'      FILE *font_stream = fopen(path_buf, "rb");')
+            lines.append(f'      if(!font_stream) {{ preview_host_destroy(host); fprintf(stderr, "missing font %s\\n", path_buf); return 5; }}')
+            lines.append(f'      fseek(font_stream, 0, SEEK_END); long font_size = ftell(font_stream); fseek(font_stream, 0, SEEK_SET);')
+            lines.append(f'      if(font_size <= 0) {{ fclose(font_stream); preview_host_destroy(host); return 5; }}')
+            lines.append(f'      uint8_t *font_bytes = (uint8_t *)malloc((size_t)font_size);')
+            lines.append(f'      if(!font_bytes || fread(font_bytes, 1, (size_t)font_size, font_stream) != (size_t)font_size) {{')
+            lines.append(f'        free(font_bytes); fclose(font_stream); preview_host_destroy(host); return 5;')
+            lines.append(f'      }}')
+            lines.append(f'      fclose(font_stream);')
+            lines.append(f'      rc = preview_host_load_font(host, {gen}, {size}, {family}, font_bytes, (uint32_t)font_size);')
+            lines.append(f'      free(font_bytes);')
+            lines.append(f'      if(rc != 0) {{ preview_host_destroy(host); return 2; }}')
+            lines.append(f'    }}')
             continue
         elif name == "create":
             kind_code = int(op["kind_code"])
@@ -242,6 +267,8 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
                 ivalue = int(value)
             elif op.get("name") == "text_align":
                 ivalue = {"left": 0, "center": 1, "right": 2, "auto": 3}.get(str(value), 0)
+            elif op.get("name") == "font_family":
+                ivalue = 1 if str(value) == "cjk" else 0
             lines.append(
                 f"    rc = preview_host_set_style(host, {gen}, {int(op['handle'])}, "
                 f"{style_code}, {ivalue}, 0x{rgb:06x}u, {part_code}, {state_code});"

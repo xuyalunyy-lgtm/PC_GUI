@@ -1,0 +1,993 @@
+{
+  "version": 2,
+  "generation": 1,
+  "screen": {
+    "width": 480,
+    "height": 320
+  },
+  "initial_page": "basic",
+  "pages": [
+    "basic",
+    "input",
+    "data",
+    "extra"
+  ],
+  "ops": [
+    {
+      "op": "reset",
+      "generation": 1,
+      "screen_w": 480,
+      "screen_h": 320,
+      "code": 0
+    },
+    {
+      "op": "load_font",
+      "size": 14,
+      "asset": "ui_project_font_14.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "load_font",
+      "size": 16,
+      "asset": "ui_project_font_16.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "load_font",
+      "size": 18,
+      "asset": "ui_project_font_18.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "begin_page",
+      "page": "basic",
+      "generation": 1,
+      "code": 1
+    },
+    {
+      "op": "create",
+      "handle": 1,
+      "kind": "label",
+      "object_id": "title",
+      "dsl_path": "/pages/0/widgets/title",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 1,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/title",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 1,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 12
+      },
+      "w": {
+        "kind": "px",
+        "value": 220
+      },
+      "h": {
+        "kind": "px",
+        "value": 28
+      },
+      "dsl_path": "/pages/0/widgets/title",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 1,
+      "text": "基础交互控件",
+      "dsl_path": "/pages/0/widgets/title",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 1,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/title/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 1,
+      "name": "font_size",
+      "value": 18,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/title/style/font_size",
+      "code": 10,
+      "style_code": 21,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 1,
+      "dsl_path": "/pages/0/widgets/title",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 2,
+      "kind": "button",
+      "object_id": "next",
+      "dsl_path": "/pages/0/widgets/next",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 2,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/next",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 2,
+      "x": {
+        "kind": "px",
+        "value": 330
+      },
+      "y": {
+        "kind": "px",
+        "value": 10
+      },
+      "w": {
+        "kind": "px",
+        "value": 130
+      },
+      "h": {
+        "kind": "px",
+        "value": 34
+      },
+      "dsl_path": "/pages/0/widgets/next",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 2,
+      "text": "输入与选择 →",
+      "role": "button_label",
+      "dsl_path": "/pages/0/widgets/next",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 2,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/next/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "register_event",
+      "handle": 2,
+      "event": "clicked",
+      "payload": {
+        "action": "navigate",
+        "page": "input"
+      },
+      "dsl_path": "/pages/0/widgets/next/events/clicked",
+      "code": 14
+    },
+    {
+      "op": "show",
+      "handle": 2,
+      "dsl_path": "/pages/0/widgets/next",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 3,
+      "kind": "button",
+      "object_id": "save",
+      "dsl_path": "/pages/0/widgets/save",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 3,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/save",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 3,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 58
+      },
+      "w": {
+        "kind": "px",
+        "value": 100
+      },
+      "h": {
+        "kind": "px",
+        "value": 36
+      },
+      "dsl_path": "/pages/0/widgets/save",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 3,
+      "text": "按钮",
+      "role": "button_label",
+      "dsl_path": "/pages/0/widgets/save",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 3,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/save/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 3,
+      "dsl_path": "/pages/0/widgets/save",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 4,
+      "kind": "switch",
+      "object_id": "enable",
+      "dsl_path": "/pages/0/widgets/enable",
+      "code": 3,
+      "kind_code": 7
+    },
+    {
+      "op": "attach",
+      "handle": 4,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/enable",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 4,
+      "x": {
+        "kind": "px",
+        "value": 140
+      },
+      "y": {
+        "kind": "px",
+        "value": 60
+      },
+      "w": {
+        "kind": "px",
+        "value": 58
+      },
+      "h": {
+        "kind": "px",
+        "value": 32
+      },
+      "dsl_path": "/pages/0/widgets/enable",
+      "code": 5
+    },
+    {
+      "op": "set_state",
+      "handle": 4,
+      "checked": true,
+      "dsl_path": "/pages/0/widgets/enable",
+      "code": 9
+    },
+    {
+      "op": "apply_style",
+      "handle": 4,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/enable/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 4,
+      "dsl_path": "/pages/0/widgets/enable",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 5,
+      "kind": "checkbox",
+      "object_id": "accept",
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 3,
+      "kind_code": 8
+    },
+    {
+      "op": "attach",
+      "handle": 5,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 5,
+      "x": {
+        "kind": "px",
+        "value": 230
+      },
+      "y": {
+        "kind": "px",
+        "value": 62
+      },
+      "w": {
+        "kind": "px",
+        "value": 110
+      },
+      "h": {
+        "kind": "px",
+        "value": 30
+      },
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 5,
+      "text": "复选框",
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 6
+    },
+    {
+      "op": "set_state",
+      "handle": 5,
+      "checked": true,
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 9
+    },
+    {
+      "op": "apply_style",
+      "handle": 5,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/accept/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 5,
+      "dsl_path": "/pages/0/widgets/accept",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 6,
+      "kind": "slider",
+      "object_id": "volume",
+      "dsl_path": "/pages/0/widgets/volume",
+      "code": 3,
+      "kind_code": 2
+    },
+    {
+      "op": "attach",
+      "handle": 6,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/volume",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 6,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 116
+      },
+      "w": {
+        "kind": "px",
+        "value": 230
+      },
+      "h": {
+        "kind": "px",
+        "value": 24
+      },
+      "dsl_path": "/pages/0/widgets/volume",
+      "code": 5
+    },
+    {
+      "op": "set_value",
+      "handle": 6,
+      "value": 65,
+      "min": 0,
+      "max": 100,
+      "dsl_path": "/pages/0/widgets/volume",
+      "code": 7
+    },
+    {
+      "op": "apply_style",
+      "handle": 6,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/volume/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 6,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 3438793
+      },
+      "part": "indicator",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/volume/styles/0/props/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 1,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 6,
+      "dsl_path": "/pages/0/widgets/volume",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 7,
+      "kind": "bar",
+      "object_id": "progress",
+      "dsl_path": "/pages/0/widgets/progress",
+      "code": 3,
+      "kind_code": 9
+    },
+    {
+      "op": "attach",
+      "handle": 7,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/progress",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 7,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 158
+      },
+      "w": {
+        "kind": "px",
+        "value": 230
+      },
+      "h": {
+        "kind": "px",
+        "value": 18
+      },
+      "dsl_path": "/pages/0/widgets/progress",
+      "code": 5
+    },
+    {
+      "op": "set_value",
+      "handle": 7,
+      "value": 60,
+      "min": 0,
+      "max": 100,
+      "dsl_path": "/pages/0/widgets/progress",
+      "code": 7
+    },
+    {
+      "op": "apply_style",
+      "handle": 7,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/progress/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 7,
+      "dsl_path": "/pages/0/widgets/progress",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 8,
+      "kind": "arc",
+      "object_id": "temperature",
+      "dsl_path": "/pages/0/widgets/temperature",
+      "code": 3,
+      "kind_code": 10
+    },
+    {
+      "op": "attach",
+      "handle": 8,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/temperature",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 8,
+      "x": {
+        "kind": "px",
+        "value": 290
+      },
+      "y": {
+        "kind": "px",
+        "value": 86
+      },
+      "w": {
+        "kind": "px",
+        "value": 110
+      },
+      "h": {
+        "kind": "px",
+        "value": 110
+      },
+      "dsl_path": "/pages/0/widgets/temperature",
+      "code": 5
+    },
+    {
+      "op": "set_value",
+      "handle": 8,
+      "value": 72,
+      "min": 0,
+      "max": 100,
+      "dsl_path": "/pages/0/widgets/temperature",
+      "code": 7
+    },
+    {
+      "op": "apply_style",
+      "handle": 8,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/temperature/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 8,
+      "dsl_path": "/pages/0/widgets/temperature",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 9,
+      "kind": "container",
+      "object_id": "panel",
+      "dsl_path": "/pages/0/widgets/panel",
+      "code": 3,
+      "kind_code": 4
+    },
+    {
+      "op": "attach",
+      "handle": 9,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/panel",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 9,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 210
+      },
+      "w": {
+        "kind": "px",
+        "value": 448
+      },
+      "h": {
+        "kind": "px",
+        "value": 94
+      },
+      "dsl_path": "/pages/0/widgets/panel",
+      "code": 5
+    },
+    {
+      "op": "set_scrollable",
+      "handle": 9,
+      "scrollable": false,
+      "dsl_path": "/pages/0/widgets/panel",
+      "code": 23
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 15988215
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel/style/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "border_color",
+      "value": {
+        "kind": "color",
+        "rgb": 14147305
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel/style/border_color",
+      "code": 10,
+      "style_code": 2,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "border_width",
+      "value": 1,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel/style/border_width",
+      "code": 10,
+      "style_code": 3,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "radius",
+      "value": 8,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel/style/radius",
+      "code": 10,
+      "style_code": 4,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 9,
+      "dsl_path": "/pages/0/widgets/panel",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 10,
+      "kind": "label",
+      "object_id": "hint",
+      "dsl_path": "/pages/0/widgets/hint",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 10,
+      "parent": 9,
+      "dsl_path": "/pages/0/widgets/hint",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 10,
+      "x": {
+        "kind": "px",
+        "value": 12
+      },
+      "y": {
+        "kind": "px",
+        "value": 10
+      },
+      "w": {
+        "kind": "px",
+        "value": 120
+      },
+      "h": {
+        "kind": "px",
+        "value": 22
+      },
+      "dsl_path": "/pages/0/widgets/hint",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 10,
+      "text": "容器子控件",
+      "dsl_path": "/pages/0/widgets/hint",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 10,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/hint/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 10,
+      "dsl_path": "/pages/0/widgets/hint",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 11,
+      "kind": "button",
+      "object_id": "panel_btn",
+      "dsl_path": "/pages/0/widgets/panel_btn",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 11,
+      "parent": 9,
+      "dsl_path": "/pages/0/widgets/panel_btn",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 11,
+      "x": {
+        "kind": "px",
+        "value": 12
+      },
+      "y": {
+        "kind": "px",
+        "value": 42
+      },
+      "w": {
+        "kind": "px",
+        "value": 88
+      },
+      "h": {
+        "kind": "px",
+        "value": 36
+      },
+      "dsl_path": "/pages/0/widgets/panel_btn",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 11,
+      "text": "子按钮",
+      "role": "button_label",
+      "dsl_path": "/pages/0/widgets/panel_btn",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 11,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel_btn/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 11,
+      "dsl_path": "/pages/0/widgets/panel_btn",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 12,
+      "kind": "led",
+      "object_id": "panel_led",
+      "dsl_path": "/pages/0/widgets/panel_led",
+      "code": 3,
+      "kind_code": 23
+    },
+    {
+      "op": "attach",
+      "handle": 12,
+      "parent": 9,
+      "dsl_path": "/pages/0/widgets/panel_led",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 12,
+      "x": {
+        "kind": "px",
+        "value": 116
+      },
+      "y": {
+        "kind": "px",
+        "value": 50
+      },
+      "w": {
+        "kind": "px",
+        "value": 22
+      },
+      "h": {
+        "kind": "px",
+        "value": 22
+      },
+      "dsl_path": "/pages/0/widgets/panel_led",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 12,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel_led/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 12,
+      "dsl_path": "/pages/0/widgets/panel_led",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 13,
+      "kind": "spinner",
+      "object_id": "panel_spin",
+      "dsl_path": "/pages/0/widgets/panel_spin",
+      "code": 3,
+      "kind_code": 22
+    },
+    {
+      "op": "attach",
+      "handle": 13,
+      "parent": 9,
+      "dsl_path": "/pages/0/widgets/panel_spin",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 13,
+      "x": {
+        "kind": "px",
+        "value": 154
+      },
+      "y": {
+        "kind": "px",
+        "value": 40
+      },
+      "w": {
+        "kind": "px",
+        "value": 36
+      },
+      "h": {
+        "kind": "px",
+        "value": 36
+      },
+      "dsl_path": "/pages/0/widgets/panel_spin",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 13,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/panel_spin/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 13,
+      "dsl_path": "/pages/0/widgets/panel_spin",
+      "code": 17
+    },
+    {
+      "op": "end_page",
+      "page": "basic",
+      "code": 2
+    },
+    {
+      "op": "commit",
+      "code": 20
+    }
+  ],
+  "unsupported": []
+}

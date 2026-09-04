@@ -314,21 +314,71 @@ class EditorService:
         try:
             from codegen.v3.lower import lower_project
             from codegen.v3.preview_program import emit_preview_program
+            from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
 
             preview_spec = copy.deepcopy(spec)
             preview_spec["framework"] = "lvgl"
             preview_spec["lvgl_version"] = "9"
-            # 页面切换不一定修改文档 revision，因此使用独立单调序号阻止迟到资源覆盖新画面。
-            self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
-            program = emit_preview_program(
-                lower_project(preview_spec),
-                generation=self._wasm_preview_generation,
-                page_name=self.current_page,
+            # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
+            # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
+            preview_key = (
+                int(getattr(self._document, "revision", 0) or 0),
+                str(self.current_page or ""),
+                str(preview_spec.get("initial_page") or ""),
             )
-            scene["preview_program"] = program.to_dict()
+            cached_key = getattr(self, "_preview_program_key", None)
+            cached_program = getattr(self, "_last_preview_program", None)
+            if cached_key == preview_key and isinstance(cached_program, dict):
+                scene["preview_program"] = cached_program
+                cached_fonts = getattr(self, "_last_preview_fonts", None)
+                if cached_fonts:
+                    scene["preview_fonts"] = cached_fonts
+                # 缓存命中也要重新 mount：否则首次 host 未就绪 / 重启 HTTP 后字库 404 → 缺字方框。
+                self._ensure_preview_font_mount()
+            else:
+                self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
+                font_assets: list[dict] = []
+                try:
+                    cache_root = Path(__file__).resolve().parent / ".ui_preview_cache"
+                    font_assets = generate_preview_font_bins(
+                        preview_spec,
+                        cache_root,
+                        find_embedded_runtime() or {},
+                    )
+                    font_dir = cache_root / "dependencies" / "fonts"
+                    self._last_preview_font_dir = font_dir if font_assets else None
+                    self._ensure_preview_font_mount()
+                except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
+                    scene["preview_font_error"] = str(font_exc)
+                    self._last_preview_font_dir = None
+                program = emit_preview_program(
+                    lower_project(preview_spec),
+                    generation=self._wasm_preview_generation,
+                    page_name=self.current_page,
+                    fonts=[{"size": item["size"], "asset": item["asset"], "family": item.get("family", "cjk")} for item in font_assets],
+                )
+                scene["preview_program"] = program.to_dict()
+                preview_fonts = [
+                    {"size": item["size"], "asset": item["asset"], "url": "/assets/preview_fonts/" + item["asset"]}
+                    for item in font_assets
+                ] if font_assets else []
+                if preview_fonts:
+                    scene["preview_fonts"] = preview_fonts
+                self._preview_program_key = preview_key
+                self._last_preview_program = scene["preview_program"]
+                self._last_preview_fonts = preview_fonts
         except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
             scene["preview_error"] = str(exc)
         return scene
+
+    def _ensure_preview_font_mount(self) -> None:
+        """Ensure WASM can fetch subset bins at /assets/preview_fonts/."""
+        font_dir = getattr(self, "_last_preview_font_dir", None)
+        if not font_dir:
+            return
+        host = self._canvas_host
+        if host is not None and hasattr(host, "set_preview_font_root"):
+            host.set_preview_font_root(Path(font_dir))
 
     def _on_bridge_outbound(self, message: dict[str, Any]) -> None:
         if message.get("type") in {"load", "patch"}:

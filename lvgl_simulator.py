@@ -763,41 +763,116 @@ def _font_range_args(chars: str) -> list[str]:
     return args
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> Path | None:
-    """Convert DSL characters at every requested pixel size with lv_font_conv."""
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",)) -> Path | None:
+    """Convert DSL characters at every requested pixel size with lv_font_conv.
+
+    ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
+    ``\"bin\"`` (``.bin`` for WASM ``load_font`` / ``lv_binfont_create_from_buffer``).
+    """
+    wanted_formats = tuple(dict.fromkeys(formats))  # preserve order, drop dupes
+    if not wanted_formats:
+        wanted_formats = ("lvgl",)
+    unknown = [item for item in wanted_formats if item not in {"lvgl", "bin"}]
+    if unknown:
+        raise ValueError(f"unsupported font formats: {unknown}")
+
     node, converter = profile.get("font_node"), profile.get("font_converter")
     font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
     sizes = _generation_font_sizes(spec, generated_dir)
-    dest_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
+    dest_c_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
+    dest_bin_files = [font_dir / f"{project_font_symbol(size)}.bin" for size in sizes]
     manifest = project_font_manifest(spec, sizes)
+    # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
+    cache_manifest = manifest + f"# formats: {','.join(wanted_formats)}\n"
     chars_path = header.with_suffix(".chars.txt")
-    if header.is_file() and chars_path.is_file() and chars_path.read_text(encoding="utf-8") == manifest and all(path.is_file() for path in dest_files):
-        return dest_files[0]
-    _write_text_if_changed(chars_path, manifest)
+    need_c = "lvgl" in wanted_formats
+    need_bin = "bin" in wanted_formats
+    required = ([] if not need_c else dest_c_files) + ([] if not need_bin else dest_bin_files)
+    manifest_ok = chars_path.is_file() and chars_path.read_text(encoding="utf-8") == cache_manifest
+    header_ok = (not need_c) or header.is_file()
+    if manifest_ok and header_ok and required and all(path.is_file() for path in required):
+        return (dest_c_files[0] if need_c else dest_bin_files[0])
+    _write_text_if_changed(chars_path, cache_manifest)
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
     if not converter_ready:
-        _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
+        if need_c:
+            _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
         return None
-    for size, destination in zip(sizes, dest_files):
+    range_args = _font_range_args(project_text(spec))
+    for size, destination_c, destination_bin in zip(sizes, dest_c_files, dest_bin_files):
         _check_cancel(cancel_event)
-        _report(progress_callback, f"生成 {size}px 项目字体")
-        command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination), *_font_range_args(project_text(spec))]
-        result = _run_cancellable(command, cancel_event=cancel_event)
-        if result.returncode:
-            raise RuntimeError(f"LVGL 字体转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
-        destination.write_text(_patch_converted_font_c(destination.read_text(encoding="utf-8"), font, destination), encoding="utf-8", newline="\n")
+        if need_c:
+            _report(progress_callback, f"生成 {size}px 项目字体")
+            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination_c), *range_args]
+            result = _run_cancellable(command, cancel_event=cancel_event)
+            if result.returncode:
+                raise RuntimeError(f"LVGL 字体转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
+            destination_c.write_text(_patch_converted_font_c(destination_c.read_text(encoding="utf-8"), font, destination_c), encoding="utf-8", newline="\n")
+        if need_bin:
+            _report(progress_callback, f"生成 {size}px 预览字体 bin")
+            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "bin", "-o", str(destination_bin), *range_args]
+            result = _run_cancellable(command, cancel_event=cancel_event)
+            if result.returncode:
+                raise RuntimeError(f"LVGL 预览字体 bin 转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
     leftover = font_dir / "ui_project_font.c"
     if leftover.is_file():
         leftover.unlink()
-    wanted = {path.name for path in dest_files}
-    for stale in font_dir.glob("ui_project_font_*.c"):
-        if stale.name not in wanted:
-            stale.unlink()
-    _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
-    return dest_files[0]
+    if need_c:
+        wanted = {path.name for path in dest_c_files}
+        for stale in font_dir.glob("ui_project_font_*.c"):
+            if stale.name not in wanted:
+                stale.unlink()
+        _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
+    if need_bin:
+        wanted_bins = {path.name for path in dest_bin_files}
+        for stale in font_dir.glob("ui_project_font_*.bin"):
+            if stale.name not in wanted_bins:
+                stale.unlink()
+    if need_c:
+        return dest_c_files[0]
+    return dest_bin_files[0] if dest_bin_files else None
+
+
+def generate_preview_font_bins(
+    spec: dict[str, Any],
+    out_dir: Path,
+    profile: dict[str, str] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> list[dict[str, Any]]:
+    """Build WASM-loadable project subset fonts; returns ``[{size, asset, path}, ...]``."""
+    profile = profile or find_embedded_runtime() or {}
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Reuse the simulator layout: out_dir/dependencies/fonts/ui_project_font_N.bin
+    try:
+        generate_project_font(
+            spec,
+            out_dir,
+            profile,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+            formats=("bin",),
+        )
+    except Exception:
+        return []
+    sizes = project_font_sizes(spec)
+    fonts: list[dict[str, Any]] = []
+    font_dir = out_dir / "dependencies" / "fonts"
+    for size in sizes:
+        path = font_dir / f"{project_font_symbol(size)}.bin"
+        if path.is_file() and path.stat().st_size > 0:
+            fonts.append({
+                "size": int(size),
+                "asset": path.name,
+                "path": path,
+                "family": "cjk",
+            })
+    return fonts
 
 
 def _image_symbol(asset: str) -> str:

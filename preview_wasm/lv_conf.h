@@ -17,6 +17,8 @@
 #define LV_USE_GRID 1
 #define LV_USE_GIF 1
 #define LV_USE_LODEPNG 1
+#define LV_USE_FS_MEMFS 1
+#define LV_FS_MEMFS_LETTER 'M'
 #define LV_USE_BINFONT 1
 #define LV_USE_TINY_TTF 1
 #define LV_TINY_TTF_FILE_SUPPORT 0
@@ -58,7 +60,8 @@
 #define LV_FONT_MONTSERRAT_48 1
 #define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1
 #define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 1
-#define LV_FONT_DEFAULT &lv_font_montserrat_14
+/* 与 SDL 模拟器一致：工程默认中文，Montserrat 作字体会显示缺字方块。 */
+#define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk
 
 #define LV_BUILD_EXAMPLES 0
 #define LV_BUILD_DEMOS 0

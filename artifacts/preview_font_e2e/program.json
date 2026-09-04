@@ -1,0 +1,173 @@
+{
+  "version": 2,
+  "generation": 1,
+  "screen": {
+    "width": 320,
+    "height": 80
+  },
+  "initial_page": "main",
+  "pages": [
+    "main"
+  ],
+  "ops": [
+    {
+      "op": "reset",
+      "generation": 1,
+      "screen_w": 320,
+      "screen_h": 80,
+      "code": 0
+    },
+    {
+      "op": "load_font",
+      "size": 14,
+      "asset": "ui_project_font_14.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "begin_page",
+      "page": "main",
+      "generation": 1,
+      "code": 1
+    },
+    {
+      "op": "create",
+      "handle": 1,
+      "kind": "label",
+      "object_id": "t",
+      "dsl_path": "/pages/0/widgets/t",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 1,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/t",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 1,
+      "x": {
+        "kind": "px",
+        "value": 8
+      },
+      "y": {
+        "kind": "px",
+        "value": 8
+      },
+      "w": {
+        "kind": "px",
+        "value": 300
+      },
+      "h": {
+        "kind": "px",
+        "value": 32
+      },
+      "dsl_path": "/pages/0/widgets/t",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 1,
+      "text": "基础交互控件",
+      "dsl_path": "/pages/0/widgets/t",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 1,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/t/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 1,
+      "dsl_path": "/pages/0/widgets/t",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 2,
+      "kind": "button",
+      "object_id": "b",
+      "dsl_path": "/pages/0/widgets/b",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 2,
+      "parent": 0,
+      "dsl_path": "/pages/0/widgets/b",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 2,
+      "x": {
+        "kind": "px",
+        "value": 8
+      },
+      "y": {
+        "kind": "px",
+        "value": 44
+      },
+      "w": {
+        "kind": "px",
+        "value": 120
+      },
+      "h": {
+        "kind": "px",
+        "value": 28
+      },
+      "dsl_path": "/pages/0/widgets/b",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 2,
+      "text": "进入编辑",
+      "role": "button_label",
+      "dsl_path": "/pages/0/widgets/b",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 2,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/0/widgets/b/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 2,
+      "dsl_path": "/pages/0/widgets/b",
+      "code": 17
+    },
+    {
+      "op": "end_page",
+      "page": "main",
+      "code": 2
+    },
+    {
+      "op": "commit",
+      "code": 20
+    }
+  ],
+  "unsupported": []
+}

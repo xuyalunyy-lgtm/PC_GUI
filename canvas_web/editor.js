@@ -45,14 +45,20 @@
         $("kernel-error").hidden = true;
       }
       if (next.scene && window.CanvasRenderer && window.CanvasInteract) {
-        window.CanvasInteract.setScene(next.scene);
-        window.CanvasRenderer.paintScene(next.scene, {
-          stage: $("stage"),
-          screen: $("screen"),
-          assist: $("assist"),
-          selection: $("selection"),
-          banner: $("kernel-error"),
-        });
+        if (typeof window.__previewIngestScene === "function") {
+          window.__previewIngestScene(next.scene);
+        } else {
+          window.CanvasInteract.setScene(next.scene);
+          window.CanvasRenderer.paintScene(next.scene, {
+            stage: $("stage"),
+            screen: $("screen"),
+            assist: $("assist"),
+            selection: $("selection"),
+            banner: $("kernel-error"),
+            canvas: $("lvgl-canvas"),
+            previewMode: $("preview-mode"),
+          });
+        }
       }
     } catch (err) {
       $("status").textContent = "界面刷新失败: " + (err && err.message ? err.message : err);

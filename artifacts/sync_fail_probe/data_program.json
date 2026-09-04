@@ -1,0 +1,1196 @@
+{
+  "version": 2,
+  "generation": 1,
+  "screen": {
+    "width": 480,
+    "height": 320
+  },
+  "initial_page": "data",
+  "pages": [
+    "basic",
+    "input",
+    "data",
+    "extra"
+  ],
+  "ops": [
+    {
+      "op": "reset",
+      "generation": 1,
+      "screen_w": 480,
+      "screen_h": 320,
+      "code": 0
+    },
+    {
+      "op": "load_font",
+      "size": 14,
+      "asset": "ui_project_font_14.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "load_font",
+      "size": 16,
+      "asset": "ui_project_font_16.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "load_font",
+      "size": 18,
+      "asset": "ui_project_font_18.bin",
+      "family": "cjk",
+      "code": 16
+    },
+    {
+      "op": "begin_page",
+      "page": "data",
+      "generation": 1,
+      "code": 1
+    },
+    {
+      "op": "create",
+      "handle": 1,
+      "kind": "label",
+      "object_id": "title",
+      "dsl_path": "/pages/2/widgets/title",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 1,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/title",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 1,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 12
+      },
+      "w": {
+        "kind": "px",
+        "value": 250
+      },
+      "h": {
+        "kind": "px",
+        "value": 28
+      },
+      "dsl_path": "/pages/2/widgets/title",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 1,
+      "text": "数据、页面与布局控件",
+      "dsl_path": "/pages/2/widgets/title",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 1,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/title/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 1,
+      "name": "font_size",
+      "value": 16,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/title/style/font_size",
+      "code": 10,
+      "style_code": 21,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 1,
+      "dsl_path": "/pages/2/widgets/title",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 2,
+      "kind": "button",
+      "object_id": "back",
+      "dsl_path": "/pages/2/widgets/back",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 2,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/back",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 2,
+      "x": {
+        "kind": "px",
+        "value": 286
+      },
+      "y": {
+        "kind": "px",
+        "value": 10
+      },
+      "w": {
+        "kind": "px",
+        "value": 84
+      },
+      "h": {
+        "kind": "px",
+        "value": 34
+      },
+      "dsl_path": "/pages/2/widgets/back",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 2,
+      "text": "← 返回",
+      "role": "button_label",
+      "dsl_path": "/pages/2/widgets/back",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 2,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/back/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "register_event",
+      "handle": 2,
+      "event": "clicked",
+      "payload": {
+        "action": "back"
+      },
+      "dsl_path": "/pages/2/widgets/back/events/clicked",
+      "code": 14
+    },
+    {
+      "op": "show",
+      "handle": 2,
+      "dsl_path": "/pages/2/widgets/back",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 3,
+      "kind": "button",
+      "object_id": "next",
+      "dsl_path": "/pages/2/widgets/next",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 3,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/next",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 3,
+      "x": {
+        "kind": "px",
+        "value": 376
+      },
+      "y": {
+        "kind": "px",
+        "value": 10
+      },
+      "w": {
+        "kind": "px",
+        "value": 88
+      },
+      "h": {
+        "kind": "px",
+        "value": 34
+      },
+      "dsl_path": "/pages/2/widgets/next",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 3,
+      "text": "图片组件 →",
+      "role": "button_label",
+      "dsl_path": "/pages/2/widgets/next",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 3,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/next/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "register_event",
+      "handle": 3,
+      "event": "clicked",
+      "payload": {
+        "action": "navigate",
+        "page": "extra"
+      },
+      "dsl_path": "/pages/2/widgets/next/events/clicked",
+      "code": 14
+    },
+    {
+      "op": "show",
+      "handle": 3,
+      "dsl_path": "/pages/2/widgets/next",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 4,
+      "kind": "list",
+      "object_id": "list",
+      "dsl_path": "/pages/2/widgets/list",
+      "code": 3,
+      "kind_code": 15
+    },
+    {
+      "op": "attach",
+      "handle": 4,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/list",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 4,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 58
+      },
+      "w": {
+        "kind": "px",
+        "value": 120
+      },
+      "h": {
+        "kind": "px",
+        "value": 100
+      },
+      "dsl_path": "/pages/2/widgets/list",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 4,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 4,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 16777215
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list/style/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 4,
+      "name": "border_width",
+      "value": 1,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list/style/border_width",
+      "code": 10,
+      "style_code": 3,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 4,
+      "name": "border_color",
+      "value": {
+        "kind": "color",
+        "rgb": 14147305
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list/style/border_color",
+      "code": 10,
+      "style_code": 2,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 4,
+      "dsl_path": "/pages/2/widgets/list",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 5,
+      "kind": "label",
+      "object_id": "list_item",
+      "dsl_path": "/pages/2/widgets/list_item",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 5,
+      "parent": 4,
+      "dsl_path": "/pages/2/widgets/list_item",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 5,
+      "x": {
+        "kind": "px",
+        "value": 8
+      },
+      "y": {
+        "kind": "px",
+        "value": 8
+      },
+      "w": {
+        "kind": "px",
+        "value": 100
+      },
+      "h": {
+        "kind": "px",
+        "value": 20
+      },
+      "dsl_path": "/pages/2/widgets/list_item",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 5,
+      "text": "列表子项",
+      "dsl_path": "/pages/2/widgets/list_item",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 5,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list_item/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 5,
+      "dsl_path": "/pages/2/widgets/list_item",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 6,
+      "kind": "button",
+      "object_id": "list_item_2",
+      "dsl_path": "/pages/2/widgets/list_item_2",
+      "code": 3,
+      "kind_code": 1
+    },
+    {
+      "op": "attach",
+      "handle": 6,
+      "parent": 4,
+      "dsl_path": "/pages/2/widgets/list_item_2",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 6,
+      "x": {
+        "kind": "px",
+        "value": 8
+      },
+      "y": {
+        "kind": "px",
+        "value": 36
+      },
+      "w": {
+        "kind": "px",
+        "value": 100
+      },
+      "h": {
+        "kind": "px",
+        "value": 28
+      },
+      "dsl_path": "/pages/2/widgets/list_item_2",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 6,
+      "text": "列表按钮",
+      "role": "button_label",
+      "dsl_path": "/pages/2/widgets/list_item_2",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 6,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/list_item_2/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 6,
+      "dsl_path": "/pages/2/widgets/list_item_2",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 7,
+      "kind": "table",
+      "object_id": "table",
+      "dsl_path": "/pages/2/widgets/table",
+      "code": 3,
+      "kind_code": 16
+    },
+    {
+      "op": "attach",
+      "handle": 7,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/table",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 7,
+      "x": {
+        "kind": "px",
+        "value": 152
+      },
+      "y": {
+        "kind": "px",
+        "value": 58
+      },
+      "w": {
+        "kind": "px",
+        "value": 150
+      },
+      "h": {
+        "kind": "px",
+        "value": 100
+      },
+      "dsl_path": "/pages/2/widgets/table",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 7,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/table/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 7,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 16777215
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/table/style/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 7,
+      "name": "border_width",
+      "value": 1,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/table/style/border_width",
+      "code": 10,
+      "style_code": 3,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 7,
+      "name": "border_color",
+      "value": {
+        "kind": "color",
+        "rgb": 14147305
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/table/style/border_color",
+      "code": 10,
+      "style_code": 2,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 7,
+      "dsl_path": "/pages/2/widgets/table",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 8,
+      "kind": "label",
+      "object_id": "table_cell",
+      "dsl_path": "/pages/2/widgets/table_cell",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 8,
+      "parent": 7,
+      "dsl_path": "/pages/2/widgets/table_cell",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 8,
+      "x": {
+        "kind": "px",
+        "value": 8
+      },
+      "y": {
+        "kind": "px",
+        "value": 8
+      },
+      "w": {
+        "kind": "px",
+        "value": 120
+      },
+      "h": {
+        "kind": "px",
+        "value": 20
+      },
+      "dsl_path": "/pages/2/widgets/table_cell",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 8,
+      "text": "表格子项",
+      "dsl_path": "/pages/2/widgets/table_cell",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 8,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/table_cell/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 8,
+      "dsl_path": "/pages/2/widgets/table_cell",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 9,
+      "kind": "chart",
+      "object_id": "chart",
+      "dsl_path": "/pages/2/widgets/chart",
+      "code": 3,
+      "kind_code": 19
+    },
+    {
+      "op": "attach",
+      "handle": 9,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/chart",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 9,
+      "x": {
+        "kind": "px",
+        "value": 318
+      },
+      "y": {
+        "kind": "px",
+        "value": 58
+      },
+      "w": {
+        "kind": "px",
+        "value": 146
+      },
+      "h": {
+        "kind": "px",
+        "value": 100
+      },
+      "dsl_path": "/pages/2/widgets/chart",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 9,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/chart/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 9,
+      "dsl_path": "/pages/2/widgets/chart",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 10,
+      "kind": "tabview",
+      "object_id": "tabs",
+      "dsl_path": "/pages/2/widgets/tabs",
+      "code": 3,
+      "kind_code": 17
+    },
+    {
+      "op": "attach",
+      "handle": 10,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/tabs",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 10,
+      "x": {
+        "kind": "px",
+        "value": 16
+      },
+      "y": {
+        "kind": "px",
+        "value": 176
+      },
+      "w": {
+        "kind": "px",
+        "value": 160
+      },
+      "h": {
+        "kind": "px",
+        "value": 120
+      },
+      "dsl_path": "/pages/2/widgets/tabs",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 10,
+      "text": "页签",
+      "dsl_path": "/pages/2/widgets/tabs",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 10,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tabs/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 10,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 16777215
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tabs/style/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 10,
+      "name": "border_width",
+      "value": 1,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tabs/style/border_width",
+      "code": 10,
+      "style_code": 3,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 10,
+      "name": "border_color",
+      "value": {
+        "kind": "color",
+        "rgb": 14147305
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tabs/style/border_color",
+      "code": 10,
+      "style_code": 2,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 10,
+      "dsl_path": "/pages/2/widgets/tabs",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 11,
+      "kind": "label",
+      "object_id": "tab_body",
+      "dsl_path": "/pages/2/widgets/tab_body",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 11,
+      "parent": 10,
+      "dsl_path": "/pages/2/widgets/tab_body",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 11,
+      "x": {
+        "kind": "px",
+        "value": 10
+      },
+      "y": {
+        "kind": "px",
+        "value": 36
+      },
+      "w": {
+        "kind": "px",
+        "value": 140
+      },
+      "h": {
+        "kind": "px",
+        "value": 22
+      },
+      "dsl_path": "/pages/2/widgets/tab_body",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 11,
+      "text": "标签页子控件",
+      "dsl_path": "/pages/2/widgets/tab_body",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 11,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tab_body/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 11,
+      "dsl_path": "/pages/2/widgets/tab_body",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 12,
+      "kind": "tileview",
+      "object_id": "tiles",
+      "dsl_path": "/pages/2/widgets/tiles",
+      "code": 3,
+      "kind_code": 18
+    },
+    {
+      "op": "attach",
+      "handle": 12,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/tiles",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 12,
+      "x": {
+        "kind": "px",
+        "value": 192
+      },
+      "y": {
+        "kind": "px",
+        "value": 176
+      },
+      "w": {
+        "kind": "px",
+        "value": 130
+      },
+      "h": {
+        "kind": "px",
+        "value": 120
+      },
+      "dsl_path": "/pages/2/widgets/tiles",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 12,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tiles/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 12,
+      "name": "bg_color",
+      "value": {
+        "kind": "color",
+        "rgb": 16777215
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tiles/style/bg_color",
+      "code": 10,
+      "style_code": 0,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 12,
+      "name": "border_width",
+      "value": 1,
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tiles/style/border_width",
+      "code": 10,
+      "style_code": 3,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "apply_style",
+      "handle": 12,
+      "name": "border_color",
+      "value": {
+        "kind": "color",
+        "rgb": 14147305
+      },
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tiles/style/border_color",
+      "code": 10,
+      "style_code": 2,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 12,
+      "dsl_path": "/pages/2/widgets/tiles",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 13,
+      "kind": "label",
+      "object_id": "tile_body",
+      "dsl_path": "/pages/2/widgets/tile_body",
+      "code": 3,
+      "kind_code": 0
+    },
+    {
+      "op": "attach",
+      "handle": 13,
+      "parent": 12,
+      "dsl_path": "/pages/2/widgets/tile_body",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 13,
+      "x": {
+        "kind": "px",
+        "value": 10
+      },
+      "y": {
+        "kind": "px",
+        "value": 12
+      },
+      "w": {
+        "kind": "px",
+        "value": 108
+      },
+      "h": {
+        "kind": "px",
+        "value": 22
+      },
+      "dsl_path": "/pages/2/widgets/tile_body",
+      "code": 5
+    },
+    {
+      "op": "set_text",
+      "handle": 13,
+      "text": "平铺子项",
+      "dsl_path": "/pages/2/widgets/tile_body",
+      "code": 6
+    },
+    {
+      "op": "apply_style",
+      "handle": 13,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/tile_body/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 13,
+      "dsl_path": "/pages/2/widgets/tile_body",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 14,
+      "kind": "scale",
+      "object_id": "scale",
+      "dsl_path": "/pages/2/widgets/scale",
+      "code": 3,
+      "kind_code": 20
+    },
+    {
+      "op": "attach",
+      "handle": 14,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/scale",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 14,
+      "x": {
+        "kind": "px",
+        "value": 338
+      },
+      "y": {
+        "kind": "px",
+        "value": 184
+      },
+      "w": {
+        "kind": "px",
+        "value": 120
+      },
+      "h": {
+        "kind": "px",
+        "value": 36
+      },
+      "dsl_path": "/pages/2/widgets/scale",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 14,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/scale/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 14,
+      "dsl_path": "/pages/2/widgets/scale",
+      "code": 17
+    },
+    {
+      "op": "create",
+      "handle": 15,
+      "kind": "meter",
+      "object_id": "meter",
+      "dsl_path": "/pages/2/widgets/meter",
+      "code": 3,
+      "kind_code": 21
+    },
+    {
+      "op": "attach",
+      "handle": 15,
+      "parent": 0,
+      "dsl_path": "/pages/2/widgets/meter",
+      "code": 4
+    },
+    {
+      "op": "set_geometry",
+      "handle": 15,
+      "x": {
+        "kind": "px",
+        "value": 360
+      },
+      "y": {
+        "kind": "px",
+        "value": 230
+      },
+      "w": {
+        "kind": "px",
+        "value": 80
+      },
+      "h": {
+        "kind": "px",
+        "value": 64
+      },
+      "dsl_path": "/pages/2/widgets/meter",
+      "code": 5
+    },
+    {
+      "op": "apply_style",
+      "handle": 15,
+      "name": "font_family",
+      "value": "cjk",
+      "part": "main",
+      "state": "default",
+      "dsl_path": "/pages/2/widgets/meter/style/font_family",
+      "code": 10,
+      "style_code": 22,
+      "part_code": 0,
+      "state_code": 0
+    },
+    {
+      "op": "show",
+      "handle": 15,
+      "dsl_path": "/pages/2/widgets/meter",
+      "code": 17
+    },
+    {
+      "op": "end_page",
+      "page": "data",
+      "code": 2
+    },
+    {
+      "op": "commit",
+      "code": 20
+    }
+  ],
+  "unsupported": []
+}

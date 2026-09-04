@@ -25,3 +25,4 @@
 /preview_wasm/build-emscripten/
 /preview_wasm/native-build/
 /artifacts/preview_consistency/
+/.ui_preview_cache/

@@ -1,0 +1,15 @@
+# UI font manifest; generated from visible DSL text
+# glyphs: 11
+# sizes: 14
+U+0020	<space>
+U+4E92	互
+U+4EA4	交
+U+4EF6	件
+U+5165	入
+U+57FA	基
+U+63A7	控
+U+7840	础
+U+7F16	编
+U+8F91	辑
+U+8FDB	进
+# formats: bin

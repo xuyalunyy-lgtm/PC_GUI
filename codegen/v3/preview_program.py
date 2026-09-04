@@ -135,11 +135,13 @@ class PreviewProgramEmitter:
         generation: int = 1,
         page_name: str | None = None,
         registry: WidgetCapabilityRegistry | None = None,
+        fonts: list[dict[str, Any]] | None = None,
     ) -> None:
         self.project = project
         self.generation = int(generation)
         self.page_name = page_name
         self.registry = registry or DEFAULT_REGISTRY
+        self.fonts = list(fonts or [])
         self._next_handle = 1
         self._handles: dict[str, int] = {}  # object_id -> handle (scoped per page rebuild)
         self._components = {component.name: component for component in project.components}
@@ -159,6 +161,20 @@ class PreviewProgramEmitter:
                 f"capability for '{kind.value}' missing PreviewOpcode.{opcode.name} at {dsl_path}"
             )
 
+    def _emit_fonts(self) -> None:
+        for item in self.fonts:
+            size = int(item.get("size") or 14)
+            asset = str(item.get("asset") or "").strip()
+            if not asset:
+                continue
+            family = str(item.get("family") or "cjk")
+            self.ops.append({
+                "op": PreviewOpcode.LOAD_FONT.value,
+                "size": size,
+                "asset": asset,
+                "family": family,
+            })
+
     def emit(self) -> PreviewProgram:
         self.ops.append({
             "op": PreviewOpcode.RESET.value,
@@ -166,6 +182,7 @@ class PreviewProgramEmitter:
             "screen_w": self.project.screen_width,
             "screen_h": self.project.screen_height,
         })
+        self._emit_fonts()
         page_by_name = {page.name: page for page in self.project.pages}
         initial = page_by_name.get(self.page_name or self.project.initial_page) or self.project.pages[0]
         self._emit_page(initial)
@@ -314,6 +331,18 @@ class PreviewProgramEmitter:
                 "dsl_path": widget.dsl_path,
             })
 
+        # 与编辑器 / SDL 模拟器一致：未显式指定时默认 CJK，避免中文落成 Montserrat 方块。
+        style_names = {prop.name for prop in widget.style_props}
+        if "font_family" not in style_names:
+            self.ops.append({
+                "op": PreviewOpcode.APPLY_STYLE.value,
+                "handle": handle,
+                "name": "font_family",
+                "value": "cjk",
+                "part": StylePart.MAIN.value,
+                "state": StyleState.DEFAULT.value,
+                "dsl_path": f"{widget.dsl_path}/style/font_family",
+            })
         for prop in widget.style_props:
             self.ops.append({
                 "op": PreviewOpcode.APPLY_STYLE.value,
@@ -394,13 +423,30 @@ class PreviewProgramEmitter:
                 self._emit_widget(child, scope=child_scope, root_parent=handle, component_values=values)
 
 
-def emit_preview_program(project: ProjectIR, *, generation: int = 1, page_name: str | None = None) -> PreviewProgram:
-    return PreviewProgramEmitter(project, generation=generation, page_name=page_name).emit()
+def emit_preview_program(
+    project: ProjectIR,
+    *,
+    generation: int = 1,
+    page_name: str | None = None,
+    fonts: list[dict[str, Any]] | None = None,
+) -> PreviewProgram:
+    return PreviewProgramEmitter(
+        project, generation=generation, page_name=page_name, fonts=fonts
+    ).emit()
 
 
-def write_preview_program(path, project: ProjectIR, *, generation: int = 1, page_name: str | None = None):
+def write_preview_program(
+    path,
+    project: ProjectIR,
+    *,
+    generation: int = 1,
+    page_name: str | None = None,
+    fonts: list[dict[str, Any]] | None = None,
+):
     from pathlib import Path
-    program = emit_preview_program(project, generation=generation, page_name=page_name)
+    program = emit_preview_program(
+        project, generation=generation, page_name=page_name, fonts=fonts
+    )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(program.to_json(), encoding="utf-8", newline="\n")

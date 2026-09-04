@@ -360,6 +360,9 @@ class WebView2Host:
     def set_asset_root(self, folder: Path) -> None:
         self._http.set_asset_root("project", Path(folder))
 
+    def set_preview_font_root(self, folder: Path) -> None:
+        self._http.set_asset_root("preview_fonts", Path(folder))
+
     def initialize(self) -> bool:
         self._emit_state("loading", "正在初始化即时预览内核")
         if sys.platform != "win32":

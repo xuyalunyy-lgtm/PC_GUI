@@ -120,6 +120,11 @@
     }
   }
 
+  function warnAsset(runtime, warnings, message, op) {
+    warnings.push({ message: message, op: op && op.op, asset: op && op.asset, dsl_path: op && op.dsl_path });
+    if (global.console && console.warn) console.warn("[LVGL preview]", message);
+  }
+
   LvglPreviewRuntime.prototype._applyOp = function (op) {
     const m = this.module;
     const h = this.host;
@@ -127,7 +132,7 @@
     let rc = 0;
     switch (op.op) {
       case "reset": rc = m._js_preview_host_reset(h, g); break;
-      case "begin_page": case "end_page": case "register_event": case "load_font": break;
+      case "begin_page": case "end_page": case "register_event": break;
       case "create":
         if (!(op.kind in WIDGET)) throw new Error("未知预览控件: " + op.kind);
         rc = m._js_preview_host_create_object(h, g, op.handle, op.kind_code == null ? WIDGET[op.kind] : op.kind_code);
@@ -151,6 +156,9 @@
       case "set_scrollable": rc = m._js_preview_host_set_scrollable(h, g, op.handle, op.scrollable ? 1 : 0); break;
       case "set_value": rc = m._js_preview_host_set_value(h, g, op.handle, op.min == null ? 0 : op.min, op.max == null ? 100 : op.max, op.value || 0); break;
       case "set_state": rc = m._js_preview_host_set_checked(h, g, op.handle, op.checked ? 1 : 0); break;
+      case "load_font":
+        /* 由 _applyProgramNow 预加载，避免控件样式先于工程字到位。 */
+        break;
       case "apply_style": {
         if (!(op.name in STYLE)) throw new Error("未知预览样式: " + op.name);
         let value = op.value, rgb = 0;
@@ -182,58 +190,178 @@
       case "show": rc = m._js_preview_host_set_visible(h, g, op.handle, 1); break;
       case "hide": rc = m._js_preview_host_set_visible(h, g, op.handle, 0); break;
       case "delete": rc = m._js_preview_host_delete_object(h, g, op.handle); break;
-      case "load_image": this._pendingAssets.push(this._loadImage(op)); break;
+      case "load_image": break; /* 由 _applyProgramNow 异步软加载 */
       case "commit": rc = m._js_preview_host_commit(h, g); break;
       default: throw new Error("未知 PreviewProgram opcode: " + op.op);
     }
     checkedCall(this, rc, op);
   };
 
-  LvglPreviewRuntime.prototype._loadImage = async function (op) {
-    if (typeof global.fetch !== "function") return;
+  LvglPreviewRuntime.prototype._loadFont = async function (op, warnings) {
     const generation = this.generation;
-    const root = this.options.assetRoot || "/assets/project/";
-    const path = String(op.asset || "").replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
-    const response = await global.fetch(root + path, { cache: "no-store" });
-    if (!response.ok) throw new Error("图片加载失败: " + op.asset + " (HTTP " + response.status + ")");
-    const encoded = new Uint8Array(await response.arrayBuffer());
-    const aligns = { contain: 0, stretch: 1, cover: 2, center: 3 };
-    const align = aligns[op.align] == null ? 0 : aligns[op.align];
-    if (/\.gif$/i.test(path)) {
+    const list = warnings || [];
+    try {
+      let encoded = null;
+      if (typeof this.options.readFontBytes === "function") {
+        encoded = await this.options.readFontBytes(op.asset);
+        if (encoded && !(encoded instanceof Uint8Array)) encoded = new Uint8Array(encoded);
+      } else if (typeof global.fetch === "function") {
+        const root = this.options.fontRoot || "/assets/preview_fonts/";
+        const path = String(op.asset || "").replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
+        const response = await global.fetch(root + path, { cache: "no-store" });
+        if (!response.ok) {
+          warnAsset(this, list, "字体加载失败: " + op.asset + " (HTTP " + response.status + ")", op);
+          return;
+        }
+        encoded = new Uint8Array(await response.arrayBuffer());
+      }
+      if (!encoded || !encoded.length) {
+        warnAsset(this, list, "字体加载失败: " + op.asset, op);
+        return;
+      }
       if (generation !== this.generation) return;
       const ptr = this.module._malloc(encoded.length);
-      if (!ptr) throw new Error("GIF WASM 内存分配失败: " + op.asset);
+      if (!ptr) {
+        warnAsset(this, list, "字体 WASM 内存分配失败: " + op.asset, op);
+        return;
+      }
       try {
         this.module.HEAPU8.set(encoded, ptr);
-        checkedCall(this, this.module._js_preview_host_set_image_gif(
-          this.host, this.generation, op.handle, ptr, encoded.length, align
-        ), op);
-      } finally { this.module._free(ptr); }
+        const family = String(op.family || "cjk") === "cjk" ? 1 : 0;
+        const rc = this.module._js_preview_host_load_font(
+          this.host, this.generation, Number(op.size) || 14, family, ptr, encoded.length
+        );
+        if (rc < 0) warnAsset(this, list, "字体注册失败: " + op.asset + " (" + rc + ")", op);
+      } finally {
+        this.module._free(ptr);
+      }
+    } catch (err) {
+      warnAsset(this, list, "字体加载异常: " + op.asset + " — " + String(err && err.message || err), op);
+    }
+  };
+
+  LvglPreviewRuntime.prototype._loadImage = async function (op, warnings) {
+    const list = warnings || [];
+    if (typeof global.fetch !== "function") {
+      warnAsset(this, list, "当前环境无法拉取图片: " + op.asset, op);
       return;
     }
-    if (typeof global.createImageBitmap !== "function") throw new Error("当前 WebView 不支持静态图片解码");
-    const bitmap = await global.createImageBitmap(new Blob([encoded]));
-    if (generation !== this.generation) { if (bitmap.close) bitmap.close(); return; }
-    let canvas;
-    if (typeof global.OffscreenCanvas === "function") canvas = new global.OffscreenCanvas(bitmap.width, bitmap.height);
-    else {
-      canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
-    }
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.drawImage(bitmap, 0, 0);
-    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-    const ptr = this.module._malloc(pixels.length);
-    if (!ptr) throw new Error("图片 WASM 内存分配失败: " + op.asset);
+    const generation = this.generation;
     try {
-      this.module.HEAPU8.set(pixels, ptr);
-      const rc = this.module._js_preview_host_set_image_rgba(
-        this.host, this.generation, op.handle, bitmap.width, bitmap.height,
-        ptr, pixels.length, align
-      );
-      checkedCall(this, rc, op);
-    } finally {
-      this.module._free(ptr);
-      if (bitmap.close) bitmap.close();
+      const root = this.options.assetRoot || "/assets/project/";
+      const path = String(op.asset || "").replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
+      const response = await global.fetch(root + path, { cache: "no-store" });
+      if (!response.ok) {
+        warnAsset(this, list, "图片加载失败: " + op.asset + " (HTTP " + response.status + ")", op);
+        return;
+      }
+      const encoded = new Uint8Array(await response.arrayBuffer());
+      const aligns = { contain: 0, stretch: 1, cover: 2, center: 3 };
+      const align = aligns[op.align] == null ? 0 : aligns[op.align];
+      if (/\.gif$/i.test(path)) {
+        if (generation !== this.generation) return;
+        const ptr = this.module._malloc(encoded.length);
+        if (!ptr) {
+          warnAsset(this, list, "GIF WASM 内存分配失败: " + op.asset, op);
+          return;
+        }
+        try {
+          this.module.HEAPU8.set(encoded, ptr);
+          const rc = this.module._js_preview_host_set_image_gif(
+            this.host, this.generation, op.handle, ptr, encoded.length, align
+          );
+          if (rc < 0) warnAsset(this, list, "GIF 注册失败: " + op.asset + " (" + rc + ")", op);
+        } finally { this.module._free(ptr); }
+        return;
+      }
+      /* PNG：内核用 lodepng 解码，不依赖浏览器 Image/createImageBitmap。 */
+      if (/\.png$/i.test(path) && typeof this.module._js_preview_host_set_image_png === "function") {
+        if (generation !== this.generation) return;
+        const ptr = this.module._malloc(encoded.length);
+        if (!ptr) {
+          warnAsset(this, list, "PNG WASM 内存分配失败: " + op.asset, op);
+          return;
+        }
+        try {
+          this.module.HEAPU8.set(encoded, ptr);
+          const rc = this.module._js_preview_host_set_image_png(
+            this.host, this.generation, op.handle, ptr, encoded.length, align
+          );
+          if (rc < 0) warnAsset(this, list, "PNG 注册失败: " + op.asset + " (" + rc + ")", op);
+        } finally { this.module._free(ptr); }
+        return;
+      }
+      if (typeof global.createImageBitmap === "function") {
+        const bitmap = await global.createImageBitmap(new Blob([encoded]));
+        if (generation !== this.generation) { if (bitmap.close) bitmap.close(); return; }
+        let canvas;
+        if (typeof global.OffscreenCanvas === "function") canvas = new global.OffscreenCanvas(bitmap.width, bitmap.height);
+        else {
+          canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
+        }
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        const ptr = this.module._malloc(pixels.length);
+        if (!ptr) {
+          if (bitmap.close) bitmap.close();
+          warnAsset(this, list, "图片 WASM 内存分配失败: " + op.asset, op);
+          return;
+        }
+        try {
+          this.module.HEAPU8.set(pixels, ptr);
+          const rc = this.module._js_preview_host_set_image_rgba(
+            this.host, this.generation, op.handle, bitmap.width, bitmap.height,
+            ptr, pixels.length, align
+          );
+          if (rc < 0) warnAsset(this, list, "图片注册失败: " + op.asset + " (" + rc + ")", op);
+        } finally {
+          this.module._free(ptr);
+          if (bitmap.close) bitmap.close();
+        }
+        return;
+      }
+      /* 无 createImageBitmap 时用 HTMLImageElement 解码（兼容部分 WebView/Node polyfill）。 */
+      if (typeof global.Image !== "function" || typeof global.URL === "undefined" || !global.URL.createObjectURL) {
+        warnAsset(this, list, "当前环境无法解码静态图片: " + op.asset, op);
+        return;
+      }
+      const blob = new Blob([encoded]);
+      const url = global.URL.createObjectURL(blob);
+      try {
+        const image = await new Promise(function (resolve, reject) {
+          const img = new global.Image();
+          img.onload = function () { resolve(img); };
+          img.onerror = function () { reject(new Error("image decode failed")); };
+          img.src = url;
+        });
+        if (generation !== this.generation) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth || image.width;
+        canvas.height = image.naturalHeight || image.height;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        const ptr = this.module._malloc(pixels.length);
+        if (!ptr) {
+          warnAsset(this, list, "图片 WASM 内存分配失败: " + op.asset, op);
+          return;
+        }
+        try {
+          this.module.HEAPU8.set(pixels, ptr);
+          const rc = this.module._js_preview_host_set_image_rgba(
+            this.host, this.generation, op.handle, canvas.width, canvas.height,
+            ptr, pixels.length, align
+          );
+          if (rc < 0) warnAsset(this, list, "图片注册失败: " + op.asset + " (" + rc + ")", op);
+        } finally {
+          this.module._free(ptr);
+        }
+      } finally {
+        global.URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      warnAsset(this, list, "图片加载异常: " + op.asset + " — " + String(err && err.message || err), op);
     }
   };
 
@@ -241,7 +369,7 @@
     const token = ++this._requestToken;
     const run = () => token === this._requestToken
       ? this._applyProgramNow(program, token)
-      : { applied: 0, mode: "stale" };
+      : { applied: 0, mode: "stale", warnings: [] };
     const result = this._applyTail.then(run, run);
     this._applyTail = result.catch(function () {});
     return result;
@@ -250,8 +378,11 @@
   LvglPreviewRuntime.prototype._applyProgramNow = async function (program, requestToken) {
     const errors = LvglPreviewRuntime.validateProgram(program);
     if (errors.length) throw new Error(errors.join("; "));
-    if (Number(program.generation) < this.generation) throw new Error("stale PreviewProgram generation " + program.generation);
-    if (!this.module) { this.setStatus(STATUS.MISSING); return { applied: 0, mode: "none" }; }
+    /* 迟到的旧 generation 静默丢弃，不当作同步失败。 */
+    if (Number(program.generation) < this.generation) {
+      return { applied: 0, mode: "stale", warnings: [] };
+    }
+    if (!this.module) { this.setStatus(STATUS.MISSING); return { applied: 0, mode: "none", warnings: [] }; }
     const previous = {
       host: this.host, generation: this.generation, width: this.width,
       height: this.height, stride: this.stride,
@@ -266,10 +397,51 @@
     this._ensureHost(Number(screen.width) || 320, Number(screen.height) || 240);
     const candidate = this.host;
     this._pendingAssets = [];
+    const warnings = [];
     this.setStatus(STATUS.SYNCING, { ops: program.ops.length });
     try {
       let applied = 0;
-      for (const op of program.ops) { this._applyOp(op); applied += 1; }
+      const fontOps = [];
+      const otherOps = [];
+      for (const op of program.ops) {
+        if (op.op === "load_font") fontOps.push(op);
+        else otherOps.push(op);
+      }
+      /* reset 必须先于 load_font（清空上一轮字库槽位）。 */
+      while (otherOps.length && otherOps[0].op === "reset") {
+        this._applyOp(otherOps.shift());
+        applied += 1;
+      }
+      if (fontOps.length) {
+        await Promise.all(fontOps.map((op) => this._loadFont(op, warnings)));
+        if (requestToken !== this._requestToken) {
+          if (candidate) this.module._js_preview_host_destroy(candidate);
+          this.host = previous.host;
+          this.generation = previous.generation;
+          this.width = previous.width;
+          this.height = previous.height;
+          this.stride = previous.stride;
+          return { applied: 0, mode: "stale", warnings: [] };
+        }
+        applied += fontOps.length;
+      }
+      for (const op of otherOps) {
+        if (requestToken !== this._requestToken) {
+          if (candidate) this.module._js_preview_host_destroy(candidate);
+          this.host = previous.host;
+          this.generation = previous.generation;
+          this.width = previous.width;
+          this.height = previous.height;
+          this.stride = previous.stride;
+          return { applied: 0, mode: "stale", warnings: [] };
+        }
+        if (op.op === "load_image") {
+          this._pendingAssets.push(this._loadImage(op, warnings));
+          continue;
+        }
+        this._applyOp(op);
+        applied += 1;
+      }
       if (this._pendingAssets.length) {
         const assetGeneration = this.generation;
         await Promise.all(this._pendingAssets);
@@ -280,15 +452,15 @@
           this.width = previous.width;
           this.height = previous.height;
           this.stride = previous.stride;
-          return { applied: 0, mode: "stale" };
+          return { applied: 0, mode: "stale", warnings: [] };
         }
         checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit_assets" });
       }
       if (previous.host) this.module._js_preview_host_destroy(previous.host);
       this._paint();
-      this.setStatus(STATUS.READY, { applied: applied });
+      this.setStatus(STATUS.READY, { applied: applied, warnings: warnings.length });
       this._startLoop();
-      return { applied: applied, mode: "wasm" };
+      return { applied: applied, mode: "wasm", warnings: warnings };
     } catch (err) {
       if (candidate) this.module._js_preview_host_destroy(candidate);
       this.host = previous.host;

@@ -52,6 +52,52 @@ class PreviewProgramTests(unittest.TestCase):
         self.assertIn("set_text", ops)
         create_kinds = {item["kind"] for item in program.ops if item["op"] == "create"}
         self.assertEqual(create_kinds, {"label", "button"})
+        font_family_ops = [
+            item for item in program.ops
+            if item["op"] == "apply_style" and item.get("name") == "font_family"
+        ]
+        self.assertGreaterEqual(len(font_family_ops), 2)
+        self.assertTrue(all(item.get("value") == "cjk" for item in font_family_ops))
+
+    def test_load_font_ops_emitted_when_fonts_provided(self) -> None:
+        spec = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 160, "height": 80},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "title", "type": "label", "text": "基础交互"},
+            ]}],
+        }
+        fonts = [{"size": 14, "asset": "ui_project_font_14.bin", "family": "cjk"}]
+        program = emit_preview_program(lower_project(spec), fonts=fonts)
+        ops = program.ops
+        self.assertEqual(ops[0]["op"], "reset")
+        self.assertEqual(ops[1]["op"], "load_font")
+        self.assertEqual(ops[1]["asset"], "ui_project_font_14.bin")
+        self.assertEqual(ops[1]["size"], 14)
+
+    def test_explicit_latin_font_family_not_overridden(self) -> None:
+        spec = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 160, "height": 80},
+            "initial_page": "main",
+            "pages": [{
+                "name": "main",
+                "widgets": [
+                    {"id": "title", "type": "label", "text": "Hi", "style": {"font_family": "latin"}},
+                ],
+            }],
+        }
+        program = emit_preview_program(lower_project(spec))
+        families = [
+            item["value"] for item in program.ops
+            if item["op"] == "apply_style" and item.get("name") == "font_family"
+        ]
+        self.assertEqual(families, ["latin"])
 
     def test_parent_before_child_handles(self) -> None:
         spec = json.loads(GOLDEN_EXTENDED.read_text(encoding="utf-8"))
