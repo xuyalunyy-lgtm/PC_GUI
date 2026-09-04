@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -110,6 +111,11 @@ class EditorService:
         self._json_sync_guard = False
         self._dirty = False
         self._preview_job = None
+        self._preview_compile_lock = threading.Lock()
+        self._preview_compile_state_lock = threading.Lock()
+        self._preview_compile_pending: tuple[dict[str, Any], int, str | None] | None = None
+        self._preview_compile_timer: threading.Timer | None = None
+        self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
         self._last_runtime_click = 0.0
         self._last_runtime_click_id = None
@@ -141,6 +147,8 @@ class EditorService:
         self.selected_ids: list[str] = []
         self.selected_widget: str | None = None
         self.selected_image_widget: str | None = None
+        # 组件定义编辑作用域：进入后 _active_widgets 指向组件内部，与页面实例隔离。
+        self._edit_scope: dict[str, Any] | None = None
         self.current_page: str | None = "main"
         self.run_mode = False
         self.language_var = DummyVar("中文")
@@ -209,36 +217,77 @@ class EditorService:
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
 
-    def _emit_ui(self) -> None:
+    def _emit_ui(self, *, include_scene: bool = True, include_analysis: bool = True) -> None:
         if self._on_ui is None:
             return
-        self._on_ui(self.ui_state())
+        self._on_ui(self.ui_state(include_scene=include_scene, include_analysis=include_analysis))
 
-    def ui_state(self) -> dict[str, Any]:
-        spec = copy.deepcopy(self._document.spec)
-        scene = None
-        try:
-            scene = self.build_preview_scene(spec)
-        except Exception:  # noqa: BLE001
-            scene = None
+    def _compute_ui_analysis(self, spec: dict[str, Any], key: int) -> dict[str, Any]:
         issues = []
         try:
             issues = [{"level": level, "message": message} for level, message in analyze_project_issues(spec, IMAGE_DIR)]
         except Exception:  # noqa: BLE001
             pass
-        code = ""
         try:
             _header, code = lvgl_code(spec)
         except Exception as exc:  # noqa: BLE001
             code = str(exc)
-        pages = []
         project = normalize_project(copy.deepcopy(spec)) if spec else {"pages": []}
+        return {"key": key, "issues": issues, "code": code, "project": project}
+
+    def _schedule_ui_analysis(self, spec: dict[str, Any], key: int) -> None:
+        previous = getattr(self, "_ui_analysis_timer", None)
+        if previous is not None:
+            previous.cancel()
+        snapshot = copy.deepcopy(spec)
+
+        def finish() -> None:
+            result = self._compute_ui_analysis(snapshot, key)
+            if int(getattr(self._document, "revision", -1)) != key:
+                return
+            self._ui_analysis_cache = result
+            if self._on_ui is not None:
+                self._on_ui(self.ui_state(include_scene=False, include_analysis=True))
+
+        timer = threading.Timer(0.15, finish)
+        timer.daemon = True
+        self._ui_analysis_timer = timer
+        timer.start()
+
+    def ui_state(self, *, include_scene: bool = True, include_analysis: bool = True) -> dict[str, Any]:
+        spec = copy.deepcopy(self._document.spec)
+        scene = None
+        if include_scene:
+            try:
+                # UI 状态先返回轻量 Overlay；真实 LVGL 程序在后台完成后按 revision 投递。
+                scene = self.build_preview_scene(spec, include_program=False)
+                self._schedule_preview_compile(spec, int(self._document.revision))
+            except Exception:  # noqa: BLE001
+                scene = None
+        analysis_key = int(getattr(self._document, "revision", 0) or 0)
+        cached = getattr(self, "_ui_analysis_cache", None)
+        if not isinstance(cached, dict) or cached.get("key") != analysis_key:
+            if include_analysis or not isinstance(cached, dict):
+                cached = self._compute_ui_analysis(spec, analysis_key)
+                self._ui_analysis_cache = cached
+            else:
+                self._schedule_ui_analysis(spec, analysis_key)
+        issues = list(cached.get("issues") or [])
+        code = str(cached.get("code") or "")
+        project = cached.get("project") or {"pages": []}
+        pages = []
         for page in project.get("pages") or []:
             pages.append({"name": page.get("name"), "initial": page.get("name") == project.get("initial_page")})
         widgets = []
         for widget in self._active_widgets(spec):
             widgets.append({"id": widget.get("id"), "type": widget.get("type"), "parent": widget_parent_id(widget)})
         selected = self._selected_widget_dict(spec)
+        property_sources: dict[str, str] = {}
+        mixed_fields: list[str] = []
+        selection_summary = ""
+        if len(self.selected_ids) > 1:
+            selection_summary = f"已选 {len(self.selected_ids)} 个控件"
+            mixed_fields = self._mixed_property_fields(spec)
         if selected:
             selected = copy.deepcopy(selected)
             style = selected.get("style") if isinstance(selected.get("style"), dict) else {}
@@ -253,6 +302,9 @@ class EditorService:
             selected["event_action"] = str(event.get("action") or "")
             selected["event_page"] = str(event.get("page") or "")
             selected["event_target"] = str(event.get("target") or "")
+            property_sources = self._property_sources_for(selected)
+            if selected.get("type") == "component":
+                selected["component_props"] = copy.deepcopy(selected.get("props") or {})
         return {
             "type": "ui_state",
             "revision": self._document.revision,
@@ -264,6 +316,10 @@ class EditorService:
             "current_page": self.current_page,
             "selected_ids": list(self.selected_ids),
             "selected_widget": selected,
+            "selection_summary": selection_summary,
+            "mixed_fields": mixed_fields,
+            "property_sources": property_sources,
+            "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
             "run_mode": self.run_mode,
             "layout_assist": self._layout_assist,
             "grid_enabled": self.grid_enabled.get(),
@@ -295,7 +351,7 @@ class EditorService:
             "dirty": self._dirty,
         }
 
-    def build_preview_scene(self, spec: dict | None = None) -> dict[str, Any]:
+    def build_preview_scene(self, spec: dict | None = None, *, include_program: bool = True) -> dict[str, Any]:
         spec = spec or self._document.spec
 
         def asset_url_for(name: str) -> str:
@@ -311,23 +367,41 @@ class EditorService:
             asset_url_for=asset_url_for,
             run_mode=bool(self.run_mode),
             focus_id=self._run_focus_id,
+            edit_scope=self._edit_scope,
         )
+        if not include_program:
+            return scene
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
         try:
             from codegen.v3.lower import lower_project
             from codegen.v3.preview_program import emit_preview_program
-            from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
+            from lvgl_simulator import (
+                find_embedded_runtime,
+                generate_preview_font_bins,
+                project_font_sizes,
+                project_text,
+            )
 
             preview_spec = copy.deepcopy(spec)
             preview_spec["framework"] = "lvgl"
             preview_spec["lvgl_version"] = "9"
             # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
             # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
-            preview_key = (
-                int(getattr(self._document, "revision", 0) or 0),
-                str(self.current_page or ""),
-                str(preview_spec.get("initial_page") or ""),
+            pages = preview_spec.get("pages") or []
+            active_page = next(
+                (page for page in pages if isinstance(page, dict) and page.get("name") == self.current_page),
+                pages[0] if pages else {},
             )
+            # 页面级内容指纹：修改其他页面时不让当前预览做无意义 lowering / apply。
+            preview_payload = {
+                "screen": preview_spec.get("screen"),
+                "page": active_page,
+                "components": preview_spec.get("components") or [],
+                "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
+            }
+            preview_key = hashlib.sha256(
+                json.dumps(preview_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
             cached_key = getattr(self, "_preview_program_key", None)
             cached_program = getattr(self, "_last_preview_program", None)
             if cached_key == preview_key and isinstance(cached_program, dict):
@@ -337,24 +411,58 @@ class EditorService:
                     scene["preview_fonts"] = cached_fonts
                 # 缓存命中也要重新 mount：否则首次 host 未就绪 / 重启 HTTP 后字库 404 → 缺字方框。
                 self._ensure_preview_font_mount()
+                cached_delta = getattr(self, "_last_preview_delta", None)
+                if isinstance(cached_delta, dict):
+                    scene["preview_delta"] = cached_delta
             else:
                 self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
+                font_material = {
+                    "text": project_text(preview_spec),
+                    "sizes": project_font_sizes(preview_spec),
+                    "bpp": 4,
+                }
+                font_key = hashlib.sha256(
+                    json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                ).hexdigest()
                 font_assets: list[dict] = []
-                try:
-                    cache_root = Path(__file__).resolve().parent / ".ui_preview_cache"
-                    font_assets = generate_preview_font_bins(
-                        preview_spec,
-                        cache_root,
-                        find_embedded_runtime() or {},
-                    )
-                    font_dir = cache_root / "dependencies" / "fonts"
-                    self._last_preview_font_dir = font_dir if font_assets else None
+                if getattr(self, "_preview_font_key", None) == font_key:
+                    font_assets = list(getattr(self, "_preview_font_assets", []) or [])
                     self._ensure_preview_font_mount()
-                except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
-                    scene["preview_font_error"] = str(font_exc)
-                    self._last_preview_font_dir = None
+                else:
+                    try:
+                        cache_root = Path(__file__).resolve().parent / ".ui_preview_cache"
+                        font_assets = generate_preview_font_bins(
+                            preview_spec,
+                            cache_root,
+                            find_embedded_runtime() or {},
+                        )
+                        font_dir = cache_root / "dependencies" / "fonts"
+                        self._last_preview_font_dir = font_dir if font_assets else None
+                        self._preview_font_key = font_key
+                        self._preview_font_assets = list(font_assets)
+                        self._ensure_preview_font_mount()
+                    except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
+                        scene["preview_font_error"] = str(font_exc)
+                        self._last_preview_font_dir = None
+                # Typed IR 按页面内容缓存；组件/翻译未变时复用整棵 ProjectIR。
+                ir_payload = {
+                    "screen": preview_spec.get("screen"),
+                    "pages": preview_spec.get("pages") or [],
+                    "components": preview_spec.get("components") or [],
+                    "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
+                }
+                ir_key = hashlib.sha256(
+                    json.dumps(ir_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                if getattr(self, "_typed_ir_key", None) == ir_key and getattr(self, "_typed_ir", None) is not None:
+                    project_ir = self._typed_ir
+                else:
+                    project_ir = lower_project(preview_spec)
+                    self._typed_ir = project_ir
+                    self._typed_ir_key = ir_key
+                previous_program = cached_program if isinstance(cached_program, dict) else None
                 program = emit_preview_program(
-                    lower_project(preview_spec),
+                    project_ir,
                     generation=self._wasm_preview_generation,
                     page_name=self.current_page,
                     fonts=[
@@ -369,6 +477,17 @@ class EditorService:
                     ],
                 )
                 scene["preview_program"] = program.to_dict()
+                try:
+                    from codegen.v3.preview_delta import build_preview_delta
+
+                    scene["preview_delta"] = build_preview_delta(previous_program, scene["preview_program"])
+                except Exception:
+                    scene["preview_delta"] = {
+                        "kind": "full",
+                        "generation": self._wasm_preview_generation,
+                        "ops": scene["preview_program"].get("ops") or [],
+                        "reasons": ["delta_fallback"],
+                    }
                 preview_fonts = [
                     {"size": item["size"], "asset": item["asset"], "url": "/assets/preview_fonts/" + item["asset"]}
                     for item in font_assets
@@ -377,10 +496,66 @@ class EditorService:
                     scene["preview_fonts"] = preview_fonts
                 self._preview_program_key = preview_key
                 self._last_preview_program = scene["preview_program"]
+                self._last_preview_delta = scene.get("preview_delta")
                 self._last_preview_fonts = preview_fonts
         except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
             scene["preview_error"] = str(exc)
         return scene
+
+    def _schedule_preview_compile(self, spec: dict[str, Any], revision: int) -> None:
+        """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
+        with self._preview_compile_state_lock:
+            self._preview_compile_pending = (copy.deepcopy(spec), int(revision), self.current_page)
+        previous = self._preview_compile_timer
+        if previous is not None:
+            previous.cancel()
+
+        def start_worker() -> None:
+            def worker() -> None:
+                while True:
+                    with self._preview_compile_state_lock:
+                        pending = self._preview_compile_pending
+                        self._preview_compile_pending = None
+                        if pending is None:
+                            self._preview_compile_thread = None
+                            return
+                    snapshot, requested_revision, requested_page = pending
+                    started = time.perf_counter()
+                    with self._preview_compile_lock:
+                        compiled = self.build_preview_scene(snapshot, include_program=True)
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                    with self._preview_compile_state_lock:
+                        has_newer_request = self._preview_compile_pending is not None
+                    if requested_revision != int(self._document.revision) or requested_page != self.current_page or has_newer_request:
+                        continue
+                    payload = {
+                        "type": "preview_program",
+                        "document_revision": requested_revision,
+                        "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
+                        "program": compiled.get("preview_program"),
+                        "preview_delta": compiled.get("preview_delta"),
+                        "preview_fonts": compiled.get("preview_fonts") or [],
+                        "error": compiled.get("preview_error") or compiled.get("preview_font_error") or "",
+                        "metrics": {"preview_compile_ms": round(elapsed_ms, 3)},
+                    }
+                    if self._canvas_host is not None:
+                        self._canvas_host.post_json(payload)
+
+            with self._preview_compile_state_lock:
+                running = self._preview_compile_thread
+                if running is not None and running.is_alive():
+                    return
+                self._preview_compile_thread = threading.Thread(
+                    target=worker,
+                    name="preview-program",
+                    daemon=True,
+                )
+                self._preview_compile_thread.start()
+
+        timer = threading.Timer(0.04, start_worker)
+        timer.daemon = True
+        self._preview_compile_timer = timer
+        timer.start()
 
     def _ensure_preview_font_mount(self) -> None:
         """Ensure WASM can fetch subset bins at /assets/preview_fonts/."""
@@ -395,8 +570,10 @@ class EditorService:
         if message.get("type") in {"load", "patch"}:
             try:
                 message = dict(message)
-                message["scene"] = self.build_preview_scene(message.get("snapshot") or self._document.spec)
+                snapshot = copy.deepcopy(message.get("snapshot") or self._document.spec)
+                message["scene"] = self.build_preview_scene(snapshot, include_program=False)
                 message["options"] = self._canvas_options_payload()
+                self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
             except Exception:  # noqa: BLE001
                 pass
         if self._canvas_host is not None:
@@ -414,6 +591,7 @@ class EditorService:
             "grid_size": self._grid_size(),
             "run_mode": bool(self.run_mode),
             "place_tool": self._place_tool,
+            "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
         }
 
     def _push_instant_canvas(self, *, force_full: bool = False) -> None:
@@ -444,7 +622,17 @@ class EditorService:
                 # 选中只更新 options/ui_state；不 bump PreviewProgram，也不全量 load/scene。
                 if self._canvas_host is not None:
                     self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
+                self._emit_ui(include_scene=False, include_analysis=False)
+                return
+            if kind == "enter_component":
+                if self.run_mode:
+                    return
+                self.enter_component_scope(str(intent.get("id") or "") or None)
                 self._emit_ui()
+                return
+            if kind == "exit_scope":
+                if self.exit_edit_scope():
+                    self._emit_ui()
                 return
             if kind == "place":
                 if self.run_mode:
@@ -452,8 +640,17 @@ class EditorService:
                 self._place_widget_at(float(intent.get("x", 8)), float(intent.get("y", 8)))
                 self._emit_ui()
                 return
+            if kind == "move_many":
+                self._apply_canvas_move_many(intent)
+                self._emit_ui(include_scene=False, include_analysis=False)
+                return
+            if kind == "layout_move":
+                self._apply_canvas_layout_move(intent)
+                self._emit_ui(include_scene=False, include_analysis=False)
+                return
             if kind in {"move", "resize"}:
                 self._apply_canvas_geometry_intent(intent)
+                self._emit_ui(include_scene=False, include_analysis=False)
                 return
             if kind == "reparent":
                 return
@@ -503,7 +700,9 @@ class EditorService:
             "set_language": lambda: self._choose_language(str(payload.get("language") or "中文")),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
-            "apply_properties": lambda: self.apply_widget_patch(payload.get("patch") or {}),
+            "apply_properties": lambda: self.apply_widget_patch(
+                payload.get("patch") or {}, interaction_id=str(payload.get("interaction_id") or "")
+            ),
             "import_image": lambda: self._import_image(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
@@ -525,6 +724,8 @@ class EditorService:
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
             "set_workspace_layout": lambda: self._set_workspace_layout(payload),
             "nudge": lambda: self.nudge(str(payload.get("keysym") or "Right"), int(payload.get("state") or 0)),
+            "enter_component": lambda: self.enter_component_scope(str(payload.get("id") or "") or None),
+            "exit_scope": lambda: self.exit_edit_scope(),
             "intent": lambda: self._on_canvas_intent(payload.get("intent") or payload),
             "repair_webview2": lambda: None,
             "start_simulator": self.start_lvgl_validation,
@@ -536,8 +737,11 @@ class EditorService:
             return {"ok": False, "error": f"unknown command: {name}"}
         try:
             fn()
-            self._emit_ui()
-            return {"ok": True, "state": self.ui_state()}
+            fast = name in {"select", "apply_properties", "nudge"}
+            return {
+                "ok": True,
+                "state": self.ui_state(include_scene=not fast, include_analysis=not fast),
+            }
         except Exception as exc:  # noqa: BLE001
             self.status.configure(text=str(exc))
             return {"ok": False, "error": str(exc), "state": self.ui_state()}
@@ -550,11 +754,13 @@ class EditorService:
         self.selected_ids = [str(i) for i in ids if i]
         self.selected_widget = self.selected_ids[0] if self.selected_ids else None
         self._update_property_panel()
-        self._push_instant_canvas()
+        if self._canvas_host is not None:
+            self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
 
     def _select_page(self, name: str) -> None:
         if not name:
             return
+        self._edit_scope = None
         self.current_page = name
         self.selected_ids = []
         self.selected_widget = None
@@ -621,31 +827,76 @@ class EditorService:
         # Intentionally not recorded in undo / DSL history.
         self._push_instant_canvas()
 
-    def apply_widget_patch(self, patch: dict[str, Any]) -> None:
+    def apply_widget_patch(self, patch: dict[str, Any], *, interaction_id: str = "") -> None:
         if self.run_mode:
             self.status.configure(text="运行模式为只读，请切换到设计模式")
             return
-        if not self.selected_widget:
+        targets = list(self.selected_ids or [])
+        if self.selected_widget and self.selected_widget not in targets:
+            targets = [self.selected_widget]
+        if not targets:
             return
         spec = self.read_spec()
-        widget = next(item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget)
-        self._push_history()
-        if patch.get("id") and str(patch.get("id")) != str(widget.get("id")):
-            old = str(widget.get("id"))
-            new = self._ident_name(str(patch.get("id")), "控件 ID")
-            if any(item.get("id") == new for item in self._active_widgets(spec)):
-                raise ValueError(f"控件 ID 已存在: {new}")
-            self._rewrite_widget_ids(self._active_widgets(spec), old, new)
-            widget = next(item for item in self._active_widgets(spec) if item.get("id") == new)
-            self.selected_widget = new
-            self.selected_ids = [new if item == old else item for item in self.selected_ids]
-        for key in ("x", "y", "width", "height", "text", "asset", "component", "image_align", "min_value", "max_value", "value", "scrollable", "target"):
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        now = time.monotonic()
+        previous_interaction = getattr(self, "_property_interaction_id", "")
+        previous_stamp = float(getattr(self, "_property_interaction_stamp", 0.0) or 0.0)
+        if not interaction_id or interaction_id != previous_interaction or now - previous_stamp > 1.0:
+            self._push_history()
+        self._property_interaction_id = interaction_id
+        self._property_interaction_stamp = now
+        # 多选时禁止改 ID，避免歧义。
+        if len(targets) > 1:
+            patch = {key: value for key, value in patch.items() if key != "id"}
+        for index, target_id in enumerate(targets):
+            widget = by_id.get(target_id)
+            if widget is None:
+                continue
+            if index == 0 and patch.get("id") and str(patch.get("id")) != str(widget.get("id")):
+                old = str(widget.get("id"))
+                new = self._ident_name(str(patch.get("id")), "控件 ID")
+                if any(item.get("id") == new for item in widgets):
+                    raise ValueError(f"控件 ID 已存在: {new}")
+                self._rewrite_widget_ids(widgets, old, new)
+                widget = next(item for item in widgets if item.get("id") == new)
+                self.selected_widget = new
+                self.selected_ids = [new if item == old else item for item in self.selected_ids]
+                by_id = widgets_by_id(widgets)
+            self._apply_patch_to_widget(widget, widgets, patch, multi=len(targets) > 1)
+        validate_spec(spec)
+        self._write_project_page_widgets(spec, widgets)
+        self._write_spec_to_editor(spec)
+        if len(targets) > 1:
+            self.status.configure(text=f"已应用 {len(targets)} 个控件属性")
+        else:
+            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+        self.render_preview(spec)
+
+    def _apply_patch_to_widget(
+        self,
+        widget: dict[str, Any],
+        widgets: list,
+        patch: dict[str, Any],
+        *,
+        multi: bool = False,
+    ) -> None:
+        for key in (
+            "x", "y", "width", "height", "text", "asset", "component", "image_align",
+            "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",
+        ):
             if key in patch:
                 value = patch[key]
                 if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
                     widget.pop(key, None)
                 else:
                     widget[key] = value
+        if "props" in patch and isinstance(patch["props"], dict) and widget.get("type") == "component":
+            props = dict(widget.get("props") or {})
+            props.update(patch["props"])
+            widget["props"] = {key: value for key, value in props.items() if value not in ("", None)}
+            if not widget["props"]:
+                widget.pop("props", None)
         style = dict(widget.get("style") or {})
         if "style" in patch and isinstance(patch["style"], dict):
             style.update(patch["style"])
@@ -673,20 +924,16 @@ class EditorService:
                 widget.pop("style", None)
         elif "style" in patch:
             widget.pop("style", None)
-        if "events" in patch:
+        if "events" in patch and not multi:
             if patch["events"] is None:
                 widget.pop("events", None)
             else:
                 widget["events"] = patch["events"]
-        if "parent" in patch:
+        if "parent" in patch and not multi:
             parent = patch["parent"] or None
             if parent in {PAGE_PARENT_LABEL, "(Page)"}:
                 parent = None
-            self._set_parent_keeping_abs(widget, self._active_widgets(spec), parent)
-        validate_spec(spec)
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
-        self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+            self._set_parent_keeping_abs(widget, widgets, parent)
 
     def _import_image(self, payload: dict) -> None:
         if self.run_mode:
@@ -863,7 +1110,12 @@ class EditorService:
 
     def _set_run_mode(self, run: bool) -> None:
         english = str(self.language_var.get()) == "English"
-        self.mode_var.set(("Run" if english else "运行模式") if run else ("Design" if english else "设计模式"))
+        wanted = ("Run" if english else "运行模式") if run else ("Design" if english else "设计模式")
+        already = bool(self.run_mode) == bool(run) and str(self.mode_var.get()) == wanted
+        self.mode_var.set(wanted)
+        if already:
+            self.run_mode = bool(run)
+            return
         self._mode_changed()
 
     def _mode_changed(self) -> None:
@@ -1002,15 +1254,119 @@ class EditorService:
         }
 
     def _active_widgets(self, spec: dict) -> list:
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        if scope and scope.get("kind") == "component":
+            name = str(scope.get("name") or "")
+            for component in spec.get("components") or []:
+                if isinstance(component, dict) and str(component.get("name") or "") == name:
+                    return list(component.get("widgets") or [])
+            return []
         return self._project_page(spec).get("widgets", [])
 
     def _write_project_page_widgets(self, spec: dict, widgets: list) -> None:
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        if scope and scope.get("kind") == "component":
+            name = str(scope.get("name") or "")
+            for component in spec.get("components") or []:
+                if isinstance(component, dict) and str(component.get("name") or "") == name:
+                    component["widgets"] = widgets
+                    return
+            raise ValueError(f"未找到组件定义: {name}")
         if is_project_spec(spec):
             for page in spec.get("pages", []):
                 if page.get("name") == self.current_page:
                     page["widgets"] = widgets
                     return
         spec["widgets"] = widgets
+
+    def _property_sources_for(self, widget: dict[str, Any]) -> dict[str, str]:
+        """标注属性值来源：默认 / DSL / style / 组件覆盖。"""
+        style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+        props = widget.get("props") if isinstance(widget.get("props"), dict) else {}
+        sources: dict[str, str] = {}
+        style_keys = {
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
+            "pad_all", "font_size", "font_family", "indicator_color", "knob_color",
+        }
+        dsl_keys = {
+            "x", "y", "width", "height", "text", "value", "min_value", "max_value",
+            "checked", "visible", "locked", "asset", "parent", "target", "image_align",
+        }
+        for key in dsl_keys:
+            if key in widget and widget.get(key) not in (None, ""):
+                sources[key] = "DSL"
+            else:
+                sources[key] = "默认"
+        for key in style_keys:
+            if key in style:
+                sources[key] = "style"
+            elif key in widget and widget.get(key) not in (None, ""):
+                sources[key] = "DSL"
+            else:
+                sources[key] = "默认"
+        if widget.get("type") == "component":
+            sources["component"] = "DSL" if widget.get("component") else "默认"
+            for key in props:
+                sources[f"prop:{key}"] = "组件覆盖"
+        return sources
+
+    def _mixed_property_fields(self, spec: dict) -> list[str]:
+        widgets = self._selected_widgets(spec)
+        if len(widgets) < 2:
+            return []
+        keys = [
+            "type", "x", "y", "width", "height", "text", "value", "min_value", "max_value",
+            "checked", "visible", "locked", "bg_color", "text_color", "border_color",
+            "border_width", "radius", "opa", "font_size", "font_family", "parent",
+        ]
+        mixed: list[str] = []
+        for key in keys:
+            values = []
+            for widget in widgets:
+                style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+                if key in style:
+                    values.append(style.get(key))
+                else:
+                    values.append(widget.get(key))
+            normalized = [json.dumps(value, sort_keys=True, default=str) for value in values]
+            if len(set(normalized)) > 1:
+                mixed.append(key)
+        return mixed
+
+    def enter_component_scope(self, instance_id: str | None = None) -> None:
+        if self.run_mode:
+            return
+        spec = self.read_spec()
+        widget_id = str(instance_id or self.selected_widget or "")
+        widget = next((item for item in self._active_widgets(spec) if item.get("id") == widget_id), None)
+        if not widget or widget.get("type") != "component":
+            raise ValueError("请先选中组件实例，再双击进入定义编辑")
+        name = str(widget.get("component") or "")
+        if not name:
+            raise ValueError("组件实例缺少 component 名称")
+        if not any(str(item.get("name") or "") == name for item in (spec.get("components") or []) if isinstance(item, dict)):
+            raise ValueError(f"未找到组件定义: {name}")
+        self._edit_scope = {
+            "kind": "component",
+            "name": name,
+            "instance_id": widget_id,
+            "label": f"组件 {name}（实例 {widget_id}）",
+        }
+        self.selected_ids = []
+        self.selected_widget = None
+        self.status.configure(text=f"已进入组件定义：{name}（修改影响全部实例）")
+        self.render_preview()
+
+    def exit_edit_scope(self) -> bool:
+        if not self._edit_scope:
+            return False
+        instance_id = str(self._edit_scope.get("instance_id") or "")
+        self._edit_scope = None
+        self.selected_ids = [instance_id] if instance_id else []
+        self.selected_widget = instance_id or None
+        self.status.configure(text="已退出组件定义编辑")
+        self.render_preview()
+        return True
 
     def read_spec(self) -> dict:
         spec = copy.deepcopy(self._document.spec)
@@ -1934,13 +2290,14 @@ class EditorService:
         return self._nudge_selected(event)
 
     def _nudge_selected(self, event: Any | None = None) -> str | None:
-        if self.run_mode or event is None or not self.selected_widget:
+        if self.run_mode or event is None or not (self.selected_ids or self.selected_widget):
             return "break" if self.run_mode else None
         if getattr(event.widget, "winfo_class", lambda: "")() in {"Text", "Entry", "TEntry", "TCombobox", "Combobox"}:
             return None
         delta = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.get(event.keysym)
         if delta is None:
             return None
+        # 方向键 1px；Shift×10；启用网格时按网格步长。
         step = self._grid_size() if self.grid_enabled.get() else 1
         if int(getattr(event, "state", 0)) & 0x0001:
             step *= 10
@@ -1949,6 +2306,18 @@ class EditorService:
         movers = self._selected_widgets(spec)
         if not movers:
             return None
+        by_id = widgets_by_id(self._active_widgets(spec))
+        absolute_movers = []
+        for widget in movers:
+            parent = by_id.get(str(widget_parent_id(widget) or ""))
+            parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+            if str(parent_layout.get("type") or "absolute") in {"flex", "grid"}:
+                continue
+            absolute_movers.append(widget)
+        if not absolute_movers:
+            self.status.configure(text="Flex/Grid 子控件请用拖动重排，不能用方向键改绝对坐标")
+            return "break"
+        movers = absolute_movers
         now = time.monotonic()
         stamp = getattr(self, "_nudge_stamp", None)
         if stamp is None or now - stamp > 0.4:
@@ -1974,7 +2343,13 @@ class EditorService:
         if widget is None:
             return
         kind = str(intent.get("type"))
+        parent = by_id.get(str(widget_parent_id(widget) or ""))
+        parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+        layout_managed = str(parent_layout.get("type") or "absolute") in {"flex", "grid"}
         if kind == "move":
+            if layout_managed:
+                self.status.configure(text="Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
+                return
             abs_x = int(intent.get("x", widget.get("x", 0)))
             abs_y = int(intent.get("y", widget.get("y", 0)))
             cx = abs_x + max(1, int(widget.get("width") or 1)) / 2
@@ -1991,8 +2366,77 @@ class EditorService:
                 abs_y = self._snap(abs_y)
             self._set_abs_xy(widget, widgets, abs_x, abs_y)
         else:
+            if layout_managed:
+                self.status.configure(text="Flex/Grid 子控件尺寸由布局管理")
+                return
+            if "x" in intent or "y" in intent:
+                abs_x = int(intent.get("x", widget.get("x", 0)))
+                abs_y = int(intent.get("y", widget.get("y", 0)))
+                self._set_abs_xy(widget, widgets, abs_x, abs_y)
             widget["width"] = max(1, int(intent.get("width", widget.get("width", 1))))
             widget["height"] = max(1, int(intent.get("height", widget.get("height", 1))))
+        validate_spec(spec)
+        self._write_project_page_widgets(spec, widgets)
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+
+    def _apply_canvas_move_many(self, intent: dict[str, Any]) -> None:
+        """一次手势提交多控件移动，只生成一个 revision 和一个撤销记录。"""
+        items = [item for item in (intent.get("items") or []) if isinstance(item, dict) and item.get("id")]
+        if not items:
+            return
+        self._push_history()
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        for item in items:
+            widget = by_id.get(str(item.get("id")))
+            if widget is None:
+                continue
+            abs_x = int(item.get("x", widget.get("x", 0)))
+            abs_y = int(item.get("y", widget.get("y", 0)))
+            if self.grid_enabled.get():
+                abs_x = self._snap(abs_x)
+                abs_y = self._snap(abs_y)
+            self._set_abs_xy(widget, widgets, abs_x, abs_y)
+        validate_spec(spec)
+        self._write_project_page_widgets(spec, widgets)
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+
+    def _apply_canvas_layout_move(self, intent: dict[str, Any]) -> None:
+        """Flex 通过顺序移动，Grid 通过交换 cell；不写入伪造的绝对坐标。"""
+        widget_id = str(intent.get("id") or "")
+        target_id = str(intent.get("target_id") or "")
+        if not widget_id or not target_id or widget_id == target_id:
+            return
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        widget = by_id.get(widget_id)
+        target = by_id.get(target_id)
+        if widget is None or target is None or widget_parent_id(widget) != widget_parent_id(target):
+            return
+        self._push_history()
+        layout = str(intent.get("layout") or "")
+        if layout == "grid":
+            old_cell = copy.deepcopy(widget.get("grid"))
+            target_cell = copy.deepcopy(target.get("grid"))
+            if target_cell is not None:
+                widget["grid"] = target_cell
+            else:
+                widget.pop("grid", None)
+            if old_cell is not None:
+                target["grid"] = old_cell
+            else:
+                target.pop("grid", None)
+        else:
+            moving_index = widgets.index(widget)
+            target_index = widgets.index(target)
+            widgets.pop(moving_index)
+            if moving_index < target_index:
+                target_index -= 1
+            widgets.insert(target_index, widget)
         validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
         self._write_spec_to_editor(spec)
@@ -2065,6 +2509,16 @@ class EditorService:
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
 
+    def _runtime_page_widgets(self, spec: dict) -> list:
+        """运行态事件始终解析当前页面控件，不受组件定义编辑作用域影响。"""
+        if is_project_spec(spec):
+            for page in spec.get("pages") or []:
+                if isinstance(page, dict) and page.get("name") == self.current_page:
+                    return list(page.get("widgets") or [])
+            pages = [page for page in (spec.get("pages") or []) if isinstance(page, dict)]
+            return list((pages[0].get("widgets") if pages else []) or [])
+        return list(spec.get("widgets") or [])
+
     def _run_canvas_action(self, widget_id: str | None) -> None:
         if not widget_id:
             return
@@ -2075,7 +2529,11 @@ class EditorService:
         self._last_runtime_click = now
         self._last_runtime_click_id = widget_id
         project = normalize_project(self.read_spec())
-        widget = next(item for item in self._active_widgets(project) if item.get("id") == widget_id)
+        widgets = self._runtime_page_widgets(project)
+        widget = next((item for item in widgets if item.get("id") == widget_id), None)
+        if widget is None:
+            self.status.configure(text=f"运行态未找到控件: {widget_id}")
+            return
         if str(widget.get("type") or "") == "textarea":
             self._run_focus_id = widget_id
             self.render_preview(project)
@@ -2085,7 +2543,8 @@ class EditorService:
         if str(widget.get("type") or "") in {"switch", "checkbox", "led"}:
             self._push_history()
             project = normalize_project(self.read_spec())
-            widget = next(item for item in self._active_widgets(project) if item.get("id") == widget_id)
+            widgets = self._runtime_page_widgets(project)
+            widget = next(item for item in widgets if item.get("id") == widget_id)
             self._apply_run_toggle(widget)
             self._write_spec_to_editor(project)
             self.render_preview(project)
@@ -2104,7 +2563,10 @@ class EditorService:
                 self.current_page = target
                 self.selected_widget = None
                 self.selected_ids = []
+                self.status.configure(text=f"已跳转到页面 {target}")
                 self.render_preview(project)
+            else:
+                self.status.configure(text=f"跳转失败：页面不存在 {target or '(空)'}")
             return
         if event.get("action") == "back":
             target = self._runtime_history.pop() if self._runtime_history else project.get("initial_page")
@@ -2112,6 +2574,7 @@ class EditorService:
                 self.current_page = target
                 self.selected_widget = None
                 self.selected_ids = []
+                self.status.configure(text=f"已返回页面 {target}")
                 self.render_preview(project)
 
     def _run_canvas_press(self, event: Any, widget_id: str | None) -> None:

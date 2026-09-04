@@ -374,15 +374,27 @@
     this._metrics = {
       full_rebuild_count: 0,
       incremental_apply_count: 0,
+      delta_apply_count: 0,
+      host_recreate_count: 0,
+      discarded_requests: 0,
       last_apply_mode: "none",
       last_structural_reasons: [],
       applied_ops: 0,
+      peak_wasm_heap: 0,
+      baseline_wasm_heap: 0,
     };
+    this._heapWatermarkRatio = Number(this.options.heapWatermarkRatio) || 1.35;
     this.onStatus = this.options.onStatus || function () {};
     this.onError = this.options.onError || function () {};
     this.onEvents = this.options.onEvents || function () {};
     this.onAssets = this.options.onAssets || function () {};
     this._handleToId = Object.create(null);
+    this._idToHandle = Object.create(null);
+    this._geometryById = Object.create(null);
+    this._kindById = Object.create(null);
+    this._transientEdits = Object.create(null);
+    this._frameCache = null;
+    this._imageData = null;
     this._assets = new AssetCache();
   }
 
@@ -451,6 +463,8 @@
     this.width = width;
     this.height = height;
     this.stride = this.module._js_preview_host_stride(this.host);
+    this._frameCache = null;
+    this._imageData = null;
     if (this.canvas) {
       this.canvas.width = width;
       this.canvas.height = height;
@@ -783,9 +797,18 @@
 
   LvglPreviewRuntime.prototype.getDiagnostics = function () {
     const assets = this.getAssetDiagnostics();
+    const hostObjects = (this.module && this.host && typeof this.module._js_preview_host_object_count === "function")
+      ? (this.module._js_preview_host_object_count(this.host) | 0)
+      : 0;
+    const hostBuffers = (this.module && this.host && typeof this.module._js_preview_host_buffer_bytes === "function")
+      ? (this.module._js_preview_host_buffer_bytes(this.host) | 0)
+      : 0;
     return {
       full_rebuild_count: this._metrics.full_rebuild_count,
       incremental_apply_count: this._metrics.incremental_apply_count,
+      delta_apply_count: this._metrics.delta_apply_count,
+      host_recreate_count: this._metrics.host_recreate_count,
+      discarded_requests: this._metrics.discarded_requests,
       last_apply_mode: this._metrics.last_apply_mode,
       last_structural_reasons: this._metrics.last_structural_reasons.slice(),
       applied_ops: this._metrics.applied_ops,
@@ -793,6 +816,10 @@
       font_digest: this._fontDigest,
       generation: this.generation,
       host: !!this.host,
+      host_object_count: hostObjects,
+      host_buffer_bytes: hostBuffers,
+      peak_wasm_heap: this._metrics.peak_wasm_heap,
+      baseline_wasm_heap: this._metrics.baseline_wasm_heap,
       assets: assets,
     };
   };
@@ -803,6 +830,35 @@
     this._metrics.last_structural_reasons = Array.isArray(reasons) ? reasons.slice() : [];
     if (mode === "incremental") this._metrics.incremental_apply_count += 1;
     else if (mode === "full") this._metrics.full_rebuild_count += 1;
+    else if (mode === "delta") this._metrics.delta_apply_count += 1;
+    else if (mode === "stale") this._metrics.discarded_requests += 1;
+    this._noteHeap();
+  };
+
+  LvglPreviewRuntime.prototype._noteHeap = function () {
+    const bytes = (this.getAssetDiagnostics() || {}).wasm_heap_bytes || 0;
+    if (!bytes) return;
+    if (!this._metrics.baseline_wasm_heap) this._metrics.baseline_wasm_heap = bytes;
+    if (bytes > this._metrics.peak_wasm_heap) this._metrics.peak_wasm_heap = bytes;
+  };
+
+  /** 对象槽位接近上限时强制整树重建，避免泄漏后继续增量。WASM 线性内存只增不减，不用 heap 比值误触发。 */
+  LvglPreviewRuntime.prototype._shouldForceHostRecreate = function () {
+    this._noteHeap();
+    const objects = (this.module && this.host && typeof this.module._js_preview_host_object_count === "function")
+      ? (this.module._js_preview_host_object_count(this.host) | 0)
+      : 0;
+    return objects >= 900;
+  };
+
+  LvglPreviewRuntime.prototype._destroyHostQuiet = function () {
+    if (!this.module || !this.host) return;
+    try { this.module._js_preview_host_destroy(this.host); } catch (_err) { /* ignore */ }
+    this.host = 0;
+    this._structKey = "";
+    this._fontDigest = "";
+    this._transientEdits = Object.create(null);
+    this._metrics.host_recreate_count += 1;
   };
 
   LvglPreviewRuntime.prototype.applyProgram = function (program) {
@@ -817,6 +873,72 @@
         return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
       }
       return this._applyProgramNow(program, token);
+    };
+    const result = this._applyTail.then(run, run);
+    this._applyTail = result.catch(function () {});
+    return result;
+  };
+
+  /**
+   * PreviewDelta 热路径：属性/绝对几何增量，不整树重建。
+   * layout/tree/full 回退到 applyProgram。
+   */
+  LvglPreviewRuntime.prototype.applyDelta = function (delta, fullProgram) {
+    const kind = String(delta && delta.kind || "");
+    if (!delta || kind === "full" || kind === "tree" || kind === "layout") {
+      return this.applyProgram(fullProgram || {
+        version: LvglPreviewRuntime.PROTOCOL_VERSION,
+        generation: Number(delta && delta.generation) || this.generation + 1,
+        screen: (delta && delta.screen) || { width: this.width, height: this.height },
+        ops: (delta && delta.ops) || [],
+      });
+    }
+    const token = ++this._requestToken;
+    const self = this;
+    const run = async function () {
+      if (token !== self._requestToken) {
+        self._recordApply("stale", 0, ["stale_request"]);
+        return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
+      }
+      if (!self.host || !self.module) {
+        return self.applyProgram(fullProgram);
+      }
+      const nextGeneration = Number(delta.generation) || self.generation;
+      if (nextGeneration < self.generation) {
+        self._recordApply("stale", 0, ["old_generation"]);
+        return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
+      }
+      self.generation = nextGeneration;
+      if (typeof self.module._js_preview_host_adopt_generation === "function") {
+        checkedCall(self, self.module._js_preview_host_adopt_generation(self.host, self.generation), { op: "adopt_generation" });
+      }
+      const warnings = [];
+      const program = { ops: delta.ops || [], generation: nextGeneration, screen: delta.screen || {} };
+      if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
+      const reloadFonts = kind === "resource";
+      const mutate = await self._applyMutateOps(program, token, warnings, { reloadFonts: reloadFonts });
+      if (mutate.stale) {
+        self._recordApply("stale", 0, ["stale_request"]);
+        return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
+      }
+      self._paint();
+      self._recordApply("delta", mutate.applied, delta.reasons || [kind]);
+      self.setStatus(STATUS.READY, {
+        applied: mutate.applied,
+        warnings: warnings.length,
+        incremental: true,
+        delta: true,
+        diagnostics: self.getDiagnostics(),
+      });
+      self._startLoop();
+      return {
+        applied: mutate.applied,
+        mode: "wasm",
+        warnings: warnings,
+        incremental: true,
+        delta: true,
+        diagnostics: self.getDiagnostics(),
+      };
     };
     const result = this._applyTail.then(run, run);
     this._applyTail = result.catch(function () {});
@@ -886,6 +1008,7 @@
       && this.width === nextWidth
       && this.height === nextHeight
       && typeof this.module._js_preview_host_adopt_generation === "function"
+      && !this._shouldForceHostRecreate()
     );
 
     if (canIncremental) {
@@ -928,6 +1051,9 @@
     }
 
     const structuralReasons = diffStructuralReasons(this._structKey, classification);
+    if (this._shouldForceHostRecreate()) {
+      structuralReasons.push("heap_watermark");
+    }
     const previous = {
       host: this.host, generation: this.generation, width: this.width,
       height: this.height, stride: this.stride, structKey: this._structKey,
@@ -1012,7 +1138,10 @@
         }
         checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit_assets" });
       }
-      if (previous.host) this.module._js_preview_host_destroy(previous.host);
+      if (previous.host) {
+        this.module._js_preview_host_destroy(previous.host);
+        if (structuralReasons.indexOf("heap_watermark") >= 0) this._metrics.host_recreate_count += 1;
+      }
       this._structKey = nextStruct;
       this._fontDigest = nextFontDigest;
       this._paint();
@@ -1055,18 +1184,173 @@
 
   LvglPreviewRuntime.prototype.rememberHandles = function (program) {
     const map = Object.create(null);
+    const reverse = Object.create(null);
+    const geometry = Object.create(null);
+    const kinds = Object.create(null);
     const handles = program && program.handles;
     if (handles && typeof handles === "object") {
       Object.keys(handles).forEach(function (id) {
-        map[Number(handles[id])] = id;
+        const handle = Number(handles[id]);
+        map[handle] = id;
+        reverse[id] = handle;
       });
     }
     for (const op of (program && program.ops) || []) {
-      if (!op || op.op !== "create") continue;
-      const objectId = String(op.object_id || "");
-      if (objectId) map[Number(op.handle) || 0] = objectId;
+      if (!op) continue;
+      if (op.op === "create") {
+        const objectId = String(op.object_id || "");
+        if (objectId) {
+          const handle = Number(op.handle) || 0;
+          map[handle] = objectId;
+          reverse[objectId] = handle;
+          kinds[objectId] = String(op.kind || "");
+        }
+      } else if (op.op === "set_geometry") {
+        const objectId = map[Number(op.handle) || 0];
+        if (objectId) geometry[objectId] = JSON.parse(JSON.stringify(op));
+      }
     }
     this._handleToId = map;
+    this._idToHandle = reverse;
+    this._geometryById = geometry;
+    this._kindById = kinds;
+    this._transientEdits = Object.create(null);
+  };
+
+  function pxDimension(value) {
+    const item = value && typeof value === "object" ? value : { kind: "px", value: value };
+    if (String(item.kind || "px") !== "px") return null;
+    const number = Number(item.value);
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  /**
+   * 设计器临时事务：直接改当前 LVGL host，不提升 generation，也不写 DSL。
+   * 正式文档 revision 到达后，正常 PreviewProgram 会覆盖临时值。
+   */
+  LvglPreviewRuntime.prototype.beginTransientEdit = function (id) {
+    const key = String(id || "");
+    const base = this._geometryById[key];
+    if (!this.host || !base || !this._idToHandle[key]) return false;
+    const values = [pxDimension(base.x), pxDimension(base.y), pxDimension(base.w), pxDimension(base.h)];
+    if (values.some(function (value) { return value == null; })) return false;
+    const handle = this._idToHandle[key];
+    if (this.module && typeof this.module._js_preview_host_begin_transient_edit === "function") {
+      const rc = this.module._js_preview_host_begin_transient_edit(this.host, this.generation, handle);
+      if (rc < 0) return false;
+    }
+    this._transientEdits[key] = { base: JSON.parse(JSON.stringify(base)), values: values.slice() };
+    return true;
+  };
+
+  LvglPreviewRuntime.prototype.setTransientGeometry = function (id, patch) {
+    const key = String(id || "");
+    const edit = this._transientEdits[key];
+    const handle = this._idToHandle[key];
+    if (!edit || !handle || !this.module || !this.host) return false;
+    const delta = patch || {};
+    const values = (edit.current || edit.values).slice();
+    if (Number.isFinite(Number(delta.dx))) values[0] = edit.values[0] + Number(delta.dx);
+    if (Number.isFinite(Number(delta.dy))) values[1] = edit.values[1] + Number(delta.dy);
+    if (Number.isFinite(Number(delta.width))) values[2] = Math.max(1, Number(delta.width));
+    if (Number.isFinite(Number(delta.height))) values[3] = Math.max(1, Number(delta.height));
+    let rc = -1;
+    if (typeof this.module._js_preview_host_set_transient_geometry === "function") {
+      rc = this.module._js_preview_host_set_transient_geometry(
+        this.host, this.generation, handle,
+        SIZE.px, values[0], SIZE.px, values[1], SIZE.px, values[2], SIZE.px, values[3]
+      );
+    } else {
+      rc = this.module._js_preview_host_set_geometry(
+        this.host, this.generation, handle,
+        SIZE.px, values[0], SIZE.px, values[1], SIZE.px, values[2], SIZE.px, values[3]
+      );
+    }
+    if (rc < 0) return false;
+    edit.current = values;
+    this.module._js_preview_host_commit(this.host, this.generation);
+    this._paint();
+    return true;
+  };
+
+  LvglPreviewRuntime.prototype.commitTransientEdit = function (id) {
+    const key = String(id || "");
+    const handle = this._idToHandle[key];
+    if (!this._transientEdits[key]) return false;
+    if (this.module && this.host && handle && typeof this.module._js_preview_host_commit_transient_edit === "function") {
+      this.module._js_preview_host_commit_transient_edit(this.host, this.generation, handle);
+    }
+    delete this._transientEdits[key];
+    return true;
+  };
+
+  LvglPreviewRuntime.prototype.rollbackTransientEdit = function (id) {
+    const key = String(id || "");
+    const edit = this._transientEdits[key];
+    const handle = this._idToHandle[key];
+    if (!edit || !handle || !this.module || !this.host) return false;
+    let rc = -1;
+    if (typeof this.module._js_preview_host_rollback_transient_edit === "function") {
+      rc = this.module._js_preview_host_rollback_transient_edit(this.host, this.generation, handle);
+    } else {
+      const values = edit.values;
+      rc = this.module._js_preview_host_set_geometry(
+        this.host, this.generation, handle,
+        SIZE.px, values[0], SIZE.px, values[1], SIZE.px, values[2], SIZE.px, values[3]
+      );
+    }
+    delete this._transientEdits[key];
+    if (rc < 0) return false;
+    this.module._js_preview_host_commit(this.host, this.generation);
+    this._paint();
+    return true;
+  };
+
+  function colorValue(value) {
+    const text = String(value || "").trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(text)) return null;
+    return parseInt(text.slice(1), 16) >>> 0;
+  }
+
+  /** 热属性的本地乐观预览；失败返回 false，由正式文档同步兜底。 */
+  LvglPreviewRuntime.prototype.setTransientProperty = function (id, name, value, meta) {
+    const key = String(id || "");
+    const handle = this._idToHandle[key];
+    if (!handle || !this.module || !this.host) return false;
+    const info = meta || {};
+    let op = null;
+    if (name === "text") {
+      const kind = info.type || this._kindById[key];
+      op = { op: "set_text", handle: handle, text: String(value == null ? "" : value), role: kind === "button" ? "button_label" : kind === "arc" ? "arc_label" : "" };
+    } else if (name === "value" || name === "min_value" || name === "max_value") {
+      op = {
+        op: "set_value", handle: handle,
+        min: Number(name === "min_value" ? value : info.min_value) || 0,
+        max: Number(name === "max_value" ? value : info.max_value) || 100,
+        value: Number(name === "value" ? value : info.value) || 0,
+      };
+    } else if (name === "checked") {
+      op = { op: "set_state", handle: handle, checked: !!value };
+    } else if (name === "visible") {
+      op = { op: value ? "show" : "hide", handle: handle };
+    } else if (name in STYLE) {
+      const rgb = /_color$/.test(name) ? colorValue(value) : null;
+      if (/_color$/.test(name) && rgb == null) return false;
+      op = {
+        op: "apply_style", handle: handle, name: name,
+        value: rgb == null ? value : { kind: "color", rgb: rgb },
+        part: "main", state: "default",
+      };
+    }
+    if (!op) return false;
+    try {
+      this._applyOp(op);
+      this.module._js_preview_host_commit(this.host, this.generation);
+      this._paint();
+      return true;
+    } catch (_err) {
+      return false;
+    }
   };
 
   LvglPreviewRuntime.prototype.setPointer = function (x, y, pressed) {
@@ -1115,16 +1399,34 @@
 
   LvglPreviewRuntime.prototype._paint = function () {
     if (!this.canvas || !this.host) return;
-    const frame = this.copyFrame();
-    if (!frame) return;
     const context = this.canvas.getContext("2d", { alpha: false });
-    const image = new ImageData(frame, this.width, this.height);
+    const ptr = this.module._js_preview_host_rgba(this.host);
+    const size = this.stride * this.height;
+    if (!ptr || !size) return;
+    if (!this._frameCache || this._frameCache.length !== size) {
+      this._frameCache = new Uint8ClampedArray(size);
+      this._imageData = new ImageData(this._frameCache, this.width, this.height);
+    }
     const x = this.module._js_preview_host_dirty_x(this.host);
     const y = this.module._js_preview_host_dirty_y(this.host);
     const width = this.module._js_preview_host_dirty_width(this.host);
     const height = this.module._js_preview_host_dirty_height(this.host);
-    if (width > 0 && height > 0) context.putImageData(image, 0, 0, x, y, width, height);
-    else context.putImageData(image, 0, 0);
+    const heap = this.module.HEAPU8;
+    if (width > 0 && height > 0 && this._imageData) {
+      const left = Math.max(0, x | 0);
+      const top = Math.max(0, y | 0);
+      const right = Math.min(this.width, left + (width | 0));
+      const bottom = Math.min(this.height, top + (height | 0));
+      for (let row = top; row < bottom; row += 1) {
+        const start = row * this.stride + left * 4;
+        const end = row * this.stride + right * 4;
+        this._frameCache.set(heap.subarray(ptr + start, ptr + end), start);
+      }
+      context.putImageData(this._imageData, 0, 0, left, top, right - left, bottom - top);
+    } else {
+      this._frameCache.set(heap.subarray(ptr, ptr + size));
+      context.putImageData(this._imageData, 0, 0);
+    }
   };
 
   LvglPreviewRuntime.prototype._startLoop = function () {
@@ -1158,6 +1460,13 @@
     this._pendingAssets = [];
     this._structKey = "";
     this._fontDigest = "";
+    this._handleToId = Object.create(null);
+    this._idToHandle = Object.create(null);
+    this._geometryById = Object.create(null);
+    this._kindById = Object.create(null);
+    this._transientEdits = Object.create(null);
+    this._frameCache = null;
+    this._imageData = null;
   };
 
   LvglPreviewRuntime.validateProgram = function (program) {

@@ -114,6 +114,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     prop_map = dict(component.props)
 
     for widget in component.widgets:
+        source.source_marker(widget.dsl_path, entity="component_widget", object_id=widget.object_id)
         parent_c = parents.get(widget.parent_id, "comp->root")
         parent_is_flex = widget.parent_id in flex_parents
         skip_pos = parent_is_flex or widget.grid is not None

@@ -242,6 +242,7 @@ def ensure_webview2_host(
             f"/reference:{forms.name}",
             "/reference:System.Windows.Forms.dll",
             "/reference:System.Drawing.dll",
+            "/reference:System.Net.Http.dll",
             f"/out:{staged.name}",
             "CanvasWebViewHost.cs",
         ],

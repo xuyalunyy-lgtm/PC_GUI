@@ -1,6 +1,9 @@
 using System;
 using System.Drawing;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -94,6 +97,32 @@ internal static class Program
                 web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
                 web.CoreWebView2.Settings.AreDevToolsEnabled = true;
                 web.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                var bridgeBase = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
+                var bridgeClient = new HttpClient { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
+                var bridgeCancel = new System.Threading.CancellationTokenSource();
+                web.CoreWebView2.WebMessageReceived += async (source, message) =>
+                {
+                    try
+                    {
+                        var json = message.WebMessageAsJson;
+                        using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
+                            await bridgeClient.PostAsync("api/push", body);
+                    }
+                    catch { /* Python bridge 短暂重启时由下一条消息恢复。 */ }
+                };
+                form.FormClosed += (closedSender, closedArgs) =>
+                {
+                    bridgeCancel.Cancel();
+                    bridgeClient.Dispose();
+                    bridgeCancel.Dispose();
+                };
+                bool relayStarted = false;
+                web.CoreWebView2.NavigationCompleted += (navSender, navArgs) =>
+                {
+                    if (relayStarted || !navArgs.IsSuccess) return;
+                    relayStarted = true;
+                    var relayTask = RelayOutboundAsync(web, bridgeClient, bridgeCancel.Token);
+                };
                 web.CoreWebView2.Navigate(url);
             }
             catch (Exception ex)
@@ -112,6 +141,30 @@ internal static class Program
         timer.Start();
 
         Application.Run(form);
+    }
+
+    private static async Task RelayOutboundAsync(WebView2 web, HttpClient client, System.Threading.CancellationToken cancel)
+    {
+        while (!cancel.IsCancellationRequested)
+        {
+            bool retry = false;
+            try
+            {
+                var json = await client.GetStringAsync("api/pull?wait=20");
+                if (cancel.IsCancellationRequested || web.IsDisposed) return;
+                web.BeginInvoke(new Action(() =>
+                {
+                    if (!web.IsDisposed && web.CoreWebView2 != null)
+                        web.CoreWebView2.PostWebMessageAsJson(json);
+                }));
+            }
+            catch
+            {
+                if (cancel.IsCancellationRequested) return;
+                retry = true;
+            }
+            if (retry) await Task.Delay(150);
+        }
     }
 
     private static IntPtr ParseHandle(string text)

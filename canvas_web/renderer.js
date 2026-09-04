@@ -141,6 +141,11 @@
         image_align: String(widget.image_align || "contain"),
         layout: widget.layout || null,
         parent: widget.parent || null,
+        parent_layout: widget.parent && byId[widget.parent] && byId[widget.parent].layout
+          ? String(byId[widget.parent].layout.type || "absolute") : "absolute",
+        grid_cell: widget.grid || null,
+        hidden: widget.visible === false,
+        locked: !!widget.locked,
       });
     }
     return {
@@ -149,6 +154,26 @@
       nodes,
       selected_ids: Array.from(selected),
       layout_assist: !!options.layout_assist,
+      layout_guides: nodes.filter(function (node) {
+        return node.layout && (node.layout.type === "flex" || node.layout.type === "grid");
+      }).map(function (node) {
+        const layout = node.layout || {};
+        return {
+          id: node.id,
+          type: layout.type,
+          x: node.x,
+          y: node.y,
+          w: node.w,
+          h: node.h,
+          flow: String(layout.flow || "row"),
+          row_gap: Number(layout.row_gap) || 0,
+          column_gap: Number(layout.column_gap) || 0,
+          main_place: String(layout.main_place || "start"),
+          cross_place: String(layout.cross_place || "start"),
+          columns: layout.columns || [],
+          rows: layout.rows || [],
+        };
+      }),
       grid: { enabled: !!options.grid_enabled, size: Math.max(1, asInt(options.grid_size, 8)) },
     };
   }
@@ -352,6 +377,274 @@
     return el;
   }
 
+  function nodeSignature(node) {
+    return JSON.stringify(node);
+  }
+
+  function reconcileWidgets(scene, screen) {
+    const existing = new Map();
+    screen.querySelectorAll(":scope > .widget[data-id]").forEach((el) => existing.set(el.dataset.id, el));
+    for (const node of scene.nodes || []) {
+      const signature = nodeSignature(node);
+      let el = existing.get(node.id);
+      if (!el || el.dataset.signature !== signature) {
+        const next = renderNode(node);
+        next.dataset.signature = signature;
+        if (el) el.replaceWith(next);
+        else screen.appendChild(next);
+        el = next;
+      }
+      existing.delete(node.id);
+      // appendChild 对已有节点只调整顺序，不创建新 DOM，确保 z-order 与 scene 一致。
+      screen.appendChild(el);
+    }
+    existing.forEach((el) => el.remove());
+  }
+
+  function updateAssist(scene, assist) {
+    assist.hidden = !scene.layout_assist;
+    const wanted = new Set();
+    let grid = assist.querySelector(":scope > .assist-grid");
+    if (scene.layout_assist && scene.grid && scene.grid.enabled) {
+      if (!grid) {
+        grid = document.createElement("div");
+        grid.className = "assist-grid";
+        assist.prepend(grid);
+      }
+      grid.style.backgroundSize = scene.grid.size + "px " + scene.grid.size + "px";
+    } else if (grid) {
+      grid.remove();
+    }
+    const guideWanted = new Set();
+    const existingGuides = new Map();
+    assist.querySelectorAll(":scope > .layout-guide[data-id]").forEach((el) => existingGuides.set(el.dataset.id, el));
+    if (scene.layout_assist) {
+      for (const guide of scene.layout_guides || []) {
+        guideWanted.add(guide.id);
+        let box = existingGuides.get(guide.id);
+        if (!box) {
+          box = document.createElement("div");
+          box.className = "layout-guide";
+          box.dataset.id = guide.id;
+          const axis = document.createElement("div");
+          axis.className = "layout-guide-axis";
+          box.appendChild(axis);
+          const label = document.createElement("div");
+          label.className = "layout-guide-label";
+          box.appendChild(label);
+          const tracks = document.createElement("div");
+          tracks.className = "layout-guide-tracks";
+          box.appendChild(tracks);
+          assist.appendChild(box);
+        }
+        box.dataset.type = guide.type;
+        box.style.left = guide.x + "px";
+        box.style.top = guide.y + "px";
+        box.style.width = guide.w + "px";
+        box.style.height = guide.h + "px";
+        const axis = box.querySelector(".layout-guide-axis");
+        const label = box.querySelector(".layout-guide-label");
+        const tracks = box.querySelector(".layout-guide-tracks");
+        if (guide.type === "flex") {
+          const flow = String(guide.flow || "row");
+          const vertical = flow.indexOf("column") >= 0;
+          axis.className = "layout-guide-axis " + (vertical ? "is-column" : "is-row");
+          label.textContent = "Flex · " + flow
+            + " · gap " + (Number(guide.row_gap) || 0) + "/" + (Number(guide.column_gap) || 0);
+          tracks.innerHTML = "";
+        } else if (guide.type === "grid") {
+          axis.className = "layout-guide-axis is-grid";
+          const cols = guide.columns || [];
+          const rows = guide.rows || [];
+          label.textContent = "Grid · " + cols.length + "×" + rows.length
+            + " · gap " + (Number(guide.column_gap) || 0) + "/" + (Number(guide.row_gap) || 0);
+          tracks.innerHTML = "";
+          const colCount = Math.max(1, cols.length || 1);
+          const rowCount = Math.max(1, rows.length || 1);
+          for (let c = 1; c < colCount; c += 1) {
+            const line = document.createElement("div");
+            line.className = "layout-guide-track is-col";
+            line.style.left = ((c / colCount) * 100) + "%";
+            tracks.appendChild(line);
+          }
+          for (let r = 1; r < rowCount; r += 1) {
+            const line = document.createElement("div");
+            line.className = "layout-guide-track is-row";
+            line.style.top = ((r / rowCount) * 100) + "%";
+            tracks.appendChild(line);
+          }
+        }
+      }
+    }
+    existingGuides.forEach((box, id) => { if (!guideWanted.has(id)) box.remove(); });
+    if (scene.layout_assist) {
+      const existing = new Map();
+      assist.querySelectorAll(":scope > .assist-bounds[data-id]").forEach((el) => existing.set(el.dataset.id, el));
+      for (const node of scene.nodes || []) {
+        wanted.add(node.id);
+        let box = existing.get(node.id);
+        if (!box) {
+          box = document.createElement("div");
+          box.className = "assist-bounds";
+          box.dataset.id = node.id;
+          assist.appendChild(box);
+        }
+        box.style.left = node.x + "px";
+        box.style.top = node.y + "px";
+        box.style.width = node.w + "px";
+        box.style.height = node.h + "px";
+      }
+      existing.forEach((box, id) => { if (!wanted.has(id)) box.remove(); });
+    } else {
+      assist.querySelectorAll(":scope > .assist-bounds").forEach((el) => el.remove());
+      assist.querySelectorAll(":scope > .layout-guide").forEach((el) => el.remove());
+    }
+  }
+
+  const HANDLE_DIRECTIONS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+  function updateSelection(scene, selection) {
+    const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+    const selected = runMode ? new Set() : new Set(scene.selected_ids || []);
+    const nodes = new Map((scene.nodes || []).map((node) => [node.id, node]));
+    const existing = new Map();
+    selection.querySelectorAll(":scope > .sel-box[data-id]").forEach((el) => existing.set(el.dataset.id, el));
+    selected.forEach((id) => {
+      const node = nodes.get(id);
+      if (!node) return;
+      let box = existing.get(id);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "sel-box";
+        box.dataset.id = id;
+        for (const direction of HANDLE_DIRECTIONS) {
+          const handle = document.createElement("div");
+          handle.className = "sel-handle handle-" + direction;
+          handle.dataset.id = id;
+          handle.dataset.direction = direction;
+          box.appendChild(handle);
+        }
+        selection.appendChild(box);
+      }
+      box.style.left = node.x + "px";
+      box.style.top = node.y + "px";
+      box.style.width = node.w + "px";
+      box.style.height = node.h + "px";
+      existing.delete(id);
+    });
+    existing.forEach((box) => box.remove());
+  }
+
+  /** 仅更新交互覆盖层；选择、拖动和辅助线变化不得重建控件 DOM。 */
+  function updateInteraction(scene, roots, changedNode) {
+    if (!scene || !roots) return;
+    if (changedNode) {
+      const widget = Array.from(roots.screen.querySelectorAll(":scope > .widget[data-id]"))
+        .find((item) => item.dataset.id === changedNode.id);
+      if (widget) applyBoxStyle(widget, changedNode);
+    }
+    updateAssist(scene, roots.assist);
+    updateSelection(scene, roots.selection);
+  }
+
+  function updateTransientNode(node, roots) {
+    if (!node || !roots) return;
+    const widget = Array.from(roots.screen.querySelectorAll(":scope > .widget[data-id]"))
+      .find((item) => item.dataset.id === node.id);
+    if (widget) applyBoxStyle(widget, node);
+  }
+
+  function updateMarquee(roots, rect) {
+    let box = roots.selection.querySelector(":scope > .selection-marquee");
+    if (!rect) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "selection-marquee";
+      roots.selection.appendChild(box);
+    }
+    box.style.left = rect.x + "px";
+    box.style.top = rect.y + "px";
+    box.style.width = rect.w + "px";
+    box.style.height = rect.h + "px";
+  }
+
+  function updateLayoutTarget(roots, node) {
+    let box = roots.selection.querySelector(":scope > .layout-drop-target");
+    if (!node) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "layout-drop-target";
+      roots.selection.appendChild(box);
+    }
+    box.style.left = node.x + "px";
+    box.style.top = node.y + "px";
+    box.style.width = node.w + "px";
+    box.style.height = node.h + "px";
+  }
+
+  function updateSnapGuides(roots, guides) {
+    const host = roots.assist || roots.selection;
+    if (!host) return;
+    host.querySelectorAll(":scope > .snap-guide").forEach((el) => el.remove());
+    if (!guides) return;
+    (guides.x || []).forEach((x) => {
+      const line = document.createElement("div");
+      line.className = "snap-guide is-x";
+      line.style.left = x + "px";
+      host.appendChild(line);
+    });
+    (guides.y || []).forEach((y) => {
+      const line = document.createElement("div");
+      line.className = "snap-guide is-y";
+      line.style.top = y + "px";
+      host.appendChild(line);
+    });
+  }
+
+  function updateTransformHud(roots, info) {
+    let hud = roots.selection.querySelector(":scope > .transform-hud");
+    if (!info) {
+      if (hud) hud.remove();
+      return;
+    }
+    if (!hud) {
+      hud = document.createElement("div");
+      hud.className = "transform-hud";
+      roots.selection.appendChild(hud);
+    }
+    hud.textContent = info.label || (info.x + "," + info.y + " · " + info.w + "×" + info.h);
+    hud.style.left = Math.max(0, info.x) + "px";
+    hud.style.top = Math.max(0, info.y - 18) + "px";
+  }
+
+  function updateEditScope(roots, scope) {
+    let banner = document.getElementById("edit-scope-banner");
+    if (!scope) {
+      if (banner) banner.hidden = true;
+      if (roots.stage) roots.stage.classList.remove("is-component-scope");
+      return;
+    }
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "edit-scope-banner";
+      banner.innerHTML = '<span></span><button type="button" id="btn-exit-scope">退出</button>';
+      const wrap = document.getElementById("stage-wrap") || roots.stage && roots.stage.parentElement;
+      if (wrap) wrap.prepend(banner);
+      banner.querySelector("#btn-exit-scope").addEventListener("click", function () {
+        window.CanvasBridgeClient.intent({ type: "exit_scope" });
+      });
+    }
+    banner.hidden = false;
+    banner.querySelector("span").textContent = scope.label || ("编辑组件 " + (scope.name || ""));
+    if (roots.stage) roots.stage.classList.add("is-component-scope");
+  }
+
   function paintScene(scene, roots) {
     const screen = roots.screen;
     const assist = roots.assist;
@@ -366,49 +659,9 @@
     } else {
       screen.style.background = scene.screen.bg_color || "#f3f5f7";
     }
-    screen.innerHTML = "";
-    for (const node of scene.nodes || []) {
-      screen.appendChild(renderNode(node));
-    }
-    assist.hidden = !scene.layout_assist;
-    assist.innerHTML = "";
-    if (scene.layout_assist) {
-      if (scene.grid && scene.grid.enabled) {
-        const grid = document.createElement("div");
-        grid.className = "assist-grid";
-        grid.style.backgroundSize = scene.grid.size + "px " + scene.grid.size + "px";
-        assist.appendChild(grid);
-      }
-      for (const node of scene.nodes || []) {
-        const box = document.createElement("div");
-        box.className = "assist-bounds";
-        box.style.left = node.x + "px";
-        box.style.top = node.y + "px";
-        box.style.width = node.w + "px";
-        box.style.height = node.h + "px";
-        assist.appendChild(box);
-      }
-    }
-    selection.innerHTML = "";
-    const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
-    if (!runMode) {
-    const selected = new Set(scene.selected_ids || []);
-    for (const node of scene.nodes || []) {
-      if (!selected.has(node.id) && !node.selected) continue;
-      const box = document.createElement("div");
-      box.className = "sel-box";
-      box.dataset.id = node.id;
-      box.style.left = node.x + "px";
-      box.style.top = node.y + "px";
-      box.style.width = node.w + "px";
-      box.style.height = node.h + "px";
-      const handle = document.createElement("div");
-      handle.className = "sel-handle";
-      handle.dataset.id = node.id;
-      box.appendChild(handle);
-      selection.appendChild(box);
-    }
-    }
+    reconcileWidgets(scene, screen);
+    updateInteraction(scene, roots);
+    updateEditScope(roots, scene.edit_scope);
     fitStage(roots.stage, sw, sh);
   }
 
@@ -433,6 +686,13 @@
   global.CanvasRenderer = {
     buildSceneFromSnapshot,
     paintScene,
+    updateInteraction,
+    updateTransientNode,
+    updateMarquee,
+    updateLayoutTarget,
+    updateSnapGuides,
+    updateTransformHud,
+    updateEditScope,
     fitStage,
     asInt,
     dim,

@@ -91,6 +91,16 @@ html, body.editor-shell {
   color: #9ad0f5;
 }
 
+.perf-telemetry {
+  white-space: nowrap;
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #a9b7c8;
+  background: #202833;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 #asset-telemetry {
   font-size: 11px;
   padding: 4px 8px;
@@ -211,6 +221,45 @@ html, body.editor-shell {
 }
 
 .prop-grid .span-2 { grid-column: 1 / -1; }
+
+.prop-grid input.is-invalid {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35);
+}
+
+.prop-grid label[data-update-kind]::after {
+  content: attr(data-update-kind);
+  float: right;
+  margin-left: 4px;
+  color: #718096;
+  font-size: 9px;
+}
+
+.prop-grid label[data-value-source]::before {
+  content: attr(data-value-source);
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #2a3340;
+  color: #a0aec0;
+  font-size: 9px;
+  line-height: 14px;
+  vertical-align: middle;
+}
+
+.prop-grid label.is-mixed input,
+.prop-grid label.is-mixed select {
+  border-style: dashed;
+  color: #a0aec0;
+}
+
+#props button.props-submit-secondary {
+  background: #2a3340;
+  border: 1px solid #3b4656;
+  color: #cbd5e1;
+  font-weight: 500;
+}
 
 .toolbar-more { position: relative; }
 .toolbar-more summary {

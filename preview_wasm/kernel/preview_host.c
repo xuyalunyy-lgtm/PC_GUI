@@ -17,6 +17,7 @@
 #define PREVIEW_MAX_GRID_TRACKS 32
 #define PREVIEW_MAX_FONTS 24
 #define PREVIEW_MAX_EVENTS 64
+#define PREVIEW_MAX_TRANSIENT 64
 
 typedef struct {
     uint32_t handle;
@@ -32,6 +33,15 @@ typedef struct {
     int32_t columns[PREVIEW_MAX_GRID_TRACKS + 1];
     int32_t rows[PREVIEW_MAX_GRID_TRACKS + 1];
 } preview_object_t;
+
+typedef struct {
+    uint32_t handle;
+    bool active;
+    int32_t x;
+    int32_t y;
+    int32_t w;
+    int32_t h;
+} preview_transient_t;
 
 typedef struct {
     int size;
@@ -79,6 +89,7 @@ struct preview_host_t {
     uint32_t object_count;
     preview_font_slot_t fonts[PREVIEW_MAX_FONTS];
     uint32_t font_count;
+    preview_transient_t transient[PREVIEW_MAX_TRANSIENT];
 };
 
 static bool g_lvgl_initialized;
@@ -203,8 +214,16 @@ static void object_event_cb(lv_event_t *e)
        && code != LV_EVENT_RELEASED) {
         return;
     }
-    lv_obj_t *target = (lv_obj_t *)lv_event_get_target(e);
+    lv_obj_t *target = (lv_obj_t *)lv_event_get_current_target(e);
+    if(!target) target = (lv_obj_t *)lv_event_get_target(e);
     uint32_t handle = find_handle_by_obj(host, target);
+    if(!handle && target) {
+        lv_obj_t *walk = lv_obj_get_parent(target);
+        while(walk && !handle) {
+            handle = find_handle_by_obj(host, walk);
+            walk = lv_obj_get_parent(walk);
+        }
+    }
     if(!handle) return;
     preview_object_t *item = find_object(host, handle);
     int32_t value = item ? read_widget_value(item) : 0;
@@ -422,6 +441,7 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(host->screen) lv_obj_clean(host->screen);
     memset(host->objects, 0, sizeof(host->objects));
     host->object_count = 0;
+    memset(host->transient, 0, sizeof(host->transient));
     host->event_head = 0;
     host->event_tail = 0;
     host->pointer_pressed = false;
@@ -1096,6 +1116,113 @@ int preview_host_get_value(preview_host_t *host, uint32_t handle)
     return item ? (int)read_widget_value(item) : 0;
 }
 
+uint32_t preview_host_object_count(const preview_host_t *host)
+{
+    if(!host) return 0;
+    uint32_t count = 0;
+    for(uint32_t i = 0; i < host->object_count; i++) {
+        if(host->objects[i].alive) count++;
+    }
+    return count;
+}
+
+uint32_t preview_host_buffer_bytes(const preview_host_t *host)
+{
+    return host ? (uint32_t)host->buffer_bytes : 0;
+}
+
+static preview_transient_t *find_transient(preview_host_t *host, uint32_t handle)
+{
+    if(!host || handle == 0) return NULL;
+    for(uint32_t i = 0; i < PREVIEW_MAX_TRANSIENT; i++) {
+        if(host->transient[i].active && host->transient[i].handle == handle) return &host->transient[i];
+    }
+    return NULL;
+}
+
+static preview_transient_t *alloc_transient(preview_host_t *host, uint32_t handle)
+{
+    preview_transient_t *existing = find_transient(host, handle);
+    if(existing) return existing;
+    for(uint32_t i = 0; i < PREVIEW_MAX_TRANSIENT; i++) {
+        if(!host->transient[i].active) {
+            host->transient[i].handle = handle;
+            host->transient[i].active = true;
+            return &host->transient[i];
+        }
+    }
+    return NULL;
+}
+
+static void clear_transient(preview_transient_t *slot)
+{
+    if(!slot) return;
+    slot->active = false;
+    slot->handle = 0;
+    slot->x = slot->y = slot->w = slot->h = 0;
+}
+
+int preview_host_begin_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    preview_transient_t *slot = alloc_transient(host, handle);
+    if(!slot) return -7;
+    if(!preview_host_get_coords(host, handle, &slot->x, &slot->y, &slot->w, &slot->h)) return -5;
+    return 0;
+}
+
+int preview_host_set_transient_geometry(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                        int x_kind, float x, int y_kind, float y,
+                                        int w_kind, float w, int h_kind, float h)
+{
+    if(!find_transient(host, handle)) return -6;
+    return preview_host_set_geometry(host, generation, handle, x_kind, x, y_kind, y, w_kind, w, h_kind, h);
+}
+
+int preview_host_set_transient_property(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                        int style_id, int value, uint32_t rgb, int part, int state)
+{
+    /* 热样式不改变 generation；无需 begin，允许属性面板直接乐观预览。 */
+    return preview_host_set_style(host, generation, handle, style_id, value, rgb, part, state);
+}
+
+int preview_host_set_transient_visible(preview_host_t *host, uint32_t generation, uint32_t handle, int visible)
+{
+    return preview_host_set_visible(host, generation, handle, visible);
+}
+
+int preview_host_set_transient_checked(preview_host_t *host, uint32_t generation, uint32_t handle, int checked)
+{
+    return preview_host_set_checked(host, generation, handle, checked);
+}
+
+int preview_host_commit_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_transient_t *slot = find_transient(host, handle);
+    if(!slot) return -6;
+    clear_transient(slot);
+    return 0;
+}
+
+int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_transient_t *slot = find_transient(host, handle);
+    if(!slot) return -6;
+    int rc = preview_host_set_geometry(
+        host, generation, handle,
+        PREVIEW_SIZE_PX, (float)slot->x,
+        PREVIEW_SIZE_PX, (float)slot->y,
+        PREVIEW_SIZE_PX, (float)slot->w,
+        PREVIEW_SIZE_PX, (float)slot->h
+    );
+    clear_transient(slot);
+    return rc;
+}
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
@@ -1125,6 +1252,15 @@ EXPORT int js_preview_host_set_grid_cell(preview_host_t *h, uint32_t g, uint32_t
 EXPORT int js_preview_host_set_visible(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_visible(h, g, id, v); }
 EXPORT int js_preview_host_delete_object(preview_host_t *h, uint32_t g, uint32_t id) { return preview_host_delete_object(h, g, id); }
 EXPORT int js_preview_host_commit(preview_host_t *h, uint32_t g) { return preview_host_commit(h, g); }
+EXPORT int js_preview_host_begin_transient_edit(preview_host_t *h, uint32_t g, uint32_t id) { return preview_host_begin_transient_edit(h, g, id); }
+EXPORT int js_preview_host_set_transient_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_transient_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
+EXPORT int js_preview_host_set_transient_property(preview_host_t *h, uint32_t g, uint32_t id, int s, int v, uint32_t rgb, int p, int st) { return preview_host_set_transient_property(h, g, id, s, v, rgb, p, st); }
+EXPORT int js_preview_host_set_transient_visible(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_transient_visible(h, g, id, v); }
+EXPORT int js_preview_host_set_transient_checked(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_transient_checked(h, g, id, v); }
+EXPORT int js_preview_host_commit_transient_edit(preview_host_t *h, uint32_t g, uint32_t id) { return preview_host_commit_transient_edit(h, g, id); }
+EXPORT int js_preview_host_rollback_transient_edit(preview_host_t *h, uint32_t g, uint32_t id) { return preview_host_rollback_transient_edit(h, g, id); }
+EXPORT int js_preview_host_object_count(preview_host_t *h) { return (int)preview_host_object_count(h); }
+EXPORT int js_preview_host_buffer_bytes(preview_host_t *h) { return (int)preview_host_buffer_bytes(h); }
 EXPORT void js_preview_host_tick(preview_host_t *h, uint32_t ms) { preview_host_tick(h, ms); }
 EXPORT int js_preview_host_take_dirty(preview_host_t *h) { return preview_host_take_dirty(h) ? 1 : 0; }
 EXPORT int js_preview_host_dirty_x(preview_host_t *h) { return preview_host_dirty_x(h); }

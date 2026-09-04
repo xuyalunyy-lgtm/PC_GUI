@@ -120,6 +120,21 @@ int preview_host_delete_object(preview_host_t *host, uint32_t generation, uint32
 int preview_host_commit(preview_host_t *host, uint32_t generation);
 void preview_host_tick(preview_host_t *host, uint32_t elapsed_ms);
 
+/**
+ * 设计器临时编辑事务：不改变 generation，不写入正式 DSL。
+ * begin 保存当前几何；rollback 恢复；commit 仅丢弃快照。
+ */
+int preview_host_begin_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle);
+int preview_host_set_transient_geometry(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                        int x_kind, float x, int y_kind, float y,
+                                        int w_kind, float w, int h_kind, float h);
+int preview_host_set_transient_property(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                        int style_id, int value, uint32_t rgb, int part, int state);
+int preview_host_set_transient_visible(preview_host_t *host, uint32_t generation, uint32_t handle, int visible);
+int preview_host_set_transient_checked(preview_host_t *host, uint32_t generation, uint32_t handle, int checked);
+int preview_host_commit_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle);
+int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generation, uint32_t handle);
+
 /** Run 模式：JS 写入逻辑坐标 / 按键，由 LVGL indev read_cb 消费。 */
 void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pressed);
 void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed);
@@ -138,6 +153,9 @@ uint32_t preview_host_height(const preview_host_t *host);
 uint32_t preview_host_stride(const preview_host_t *host);
 const uint8_t *preview_host_rgba(const preview_host_t *host);
 bool preview_host_get_coords(preview_host_t *host, uint32_t handle, int32_t *x, int32_t *y, int32_t *w, int32_t *h);
+/** 存活对象数与帧缓冲字节，供堆水位与泄漏诊断。 */
+uint32_t preview_host_object_count(const preview_host_t *host);
+uint32_t preview_host_buffer_bytes(const preview_host_t *host);
 
 #ifdef __cplusplus
 }

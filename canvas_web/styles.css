@@ -128,16 +128,71 @@ html, body {
   position: absolute;
   width: 8px;
   height: 8px;
-  right: -4px;
-  bottom: -4px;
   background: #fff;
   border: 1px solid var(--select);
   pointer-events: auto;
-  cursor: nwse-resize;
 }
+.sel-handle.handle-nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.sel-handle.handle-n { left: calc(50% - 4px); top: -5px; cursor: ns-resize; }
+.sel-handle.handle-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.sel-handle.handle-e { right: -5px; top: calc(50% - 4px); cursor: ew-resize; }
+.sel-handle.handle-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.sel-handle.handle-s { left: calc(50% - 4px); bottom: -5px; cursor: ns-resize; }
+.sel-handle.handle-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.sel-handle.handle-w { left: -5px; top: calc(50% - 4px); cursor: ew-resize; }
 .assist-bounds {
   position: absolute;
   border: 1px dashed var(--assist);
+}
+.layout-guide {
+  position: absolute;
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.04);
+  pointer-events: none;
+  overflow: hidden;
+}
+.layout-guide-label {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+  color: #ecfdf5;
+  background: rgba(6, 95, 70, 0.72);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.layout-guide-axis {
+  position: absolute;
+  inset: 8px;
+  border: 1px dashed rgba(16, 185, 129, 0.35);
+}
+.layout-guide-axis.is-row {
+  border-top: none;
+  border-bottom: none;
+}
+.layout-guide-axis.is-column {
+  border-left: none;
+  border-right: none;
+}
+.layout-guide-tracks {
+  position: absolute;
+  inset: 0;
+}
+.layout-guide-track {
+  position: absolute;
+  background: rgba(16, 185, 129, 0.35);
+}
+.layout-guide-track.is-col {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.layout-guide-track.is-row {
+  left: 0;
+  right: 0;
+  height: 1px;
 }
 .assist-grid {
   position: absolute;
@@ -145,6 +200,72 @@ html, body {
   background-image:
     linear-gradient(to right, rgba(59,130,246,0.12) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(59,130,246,0.12) 1px, transparent 1px);
+}
+.selection-marquee {
+  position: absolute;
+  border: 1px solid #60a5fa;
+  background: rgba(59, 130, 246, 0.12);
+  pointer-events: none;
+}
+.layout-drop-target {
+  position: absolute;
+  border: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  pointer-events: none;
+}
+.snap-guide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 25;
+  background: #f43f5e;
+}
+.snap-guide.is-x {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.snap-guide.is-y {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+.transform-hud {
+  position: absolute;
+  z-index: 40;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.82);
+  pointer-events: none;
+  white-space: nowrap;
+}
+#edit-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #065f46;
+  color: #ecfdf5;
+  font-size: 12px;
+  z-index: 5;
+}
+#edit-scope-banner[hidden] { display: none; }
+#edit-scope-banner button {
+  border: 0;
+  border-radius: 4px;
+  background: #10b981;
+  color: #042f2e;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+#stage.is-component-scope {
+  outline: 2px dashed rgba(16, 185, 129, 0.55);
+  outline-offset: 2px;
 }
 
 #banner {

@@ -36,6 +36,7 @@ class CanvasHttpBridge:
         self._thread: threading.Thread | None = None
         self.port = 0
         self._lock = threading.Lock()
+        self._sequence = 0
 
     @property
     def base_url(self) -> str:
@@ -76,6 +77,9 @@ class CanvasHttpBridge:
                 if path == "/api/pull":
                     messages: list[dict[str, Any]] = []
                     try:
+                        # 长轮询：消息一到立即返回，消除 Web 端固定 50ms 等待。
+                        if "wait=" in (parsed.query or ""):
+                            messages.append(bridge._outbound.get(timeout=20.0))
                         while True:
                             messages.append(bridge._outbound.get_nowait())
                     except queue.Empty:
@@ -153,7 +157,14 @@ class CanvasHttpBridge:
         return self.base_url
 
     def post_json(self, message: dict[str, Any]) -> None:
-        self._outbound.put(message)
+        payload = dict(message)
+        with self._lock:
+            self._sequence += 1
+            payload.setdefault("sequence", self._sequence)
+            payload.setdefault("kind", str(payload.get("type") or "message"))
+            if "revision" in payload:
+                payload.setdefault("document_revision", payload.get("revision"))
+        self._outbound.put(payload)
 
     def stop(self) -> None:
         if self._server is not None:

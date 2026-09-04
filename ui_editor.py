@@ -45,7 +45,7 @@ def run_editor(service: EditorService | None = None) -> int:
             host.post_json(result.get("state") or service.ui_state())
             return
         service._canvas_bridge.handle_web_message(message)
-        if kind in {"ready", "intent", "select", "move", "resize"}:
+        if kind == "ready":
             host.post_json(service.ui_state())
 
     host.on_message = on_message

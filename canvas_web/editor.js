@@ -8,6 +8,90 @@
     window.CanvasBridgeClient.push({ type: "command", name: name, payload: payload || {} });
   }
 
+  const LIVE_PROPERTY_FIELDS = new Set([
+    "x", "y", "width", "height", "text", "min_value", "max_value", "value",
+    "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
+    "font_size", "font_family", "checked", "visible", "locked",
+  ]);
+  let propertyCommitTimer = 0;
+  let propertyInteraction = "";
+  let propertyInteractionCounter = 0;
+  let pendingPropertyPatch = null;
+  let pendingPreviewPatch = null;
+  let pendingPreviewId = "";
+  let propertyPreviewRaf = 0;
+
+  function flushPropertyPreview() {
+    if (propertyPreviewRaf) window.cancelAnimationFrame(propertyPreviewRaf);
+    propertyPreviewRaf = 0;
+    const patch = pendingPreviewPatch;
+    const id = pendingPreviewId;
+    pendingPreviewPatch = null;
+    pendingPreviewId = "";
+    if (id && patch && window.CanvasApp && window.CanvasApp.previewPropertyPatch) {
+      window.CanvasApp.previewPropertyPatch(id, patch);
+    }
+  }
+
+  function queuePropertyPreview(id, patch) {
+    if (pendingPreviewId && pendingPreviewId !== id) flushPropertyPreview();
+    pendingPreviewId = id;
+    pendingPreviewPatch = Object.assign(pendingPreviewPatch || {}, patch);
+    if (!propertyPreviewRaf) {
+      propertyPreviewRaf = window.requestAnimationFrame(flushPropertyPreview);
+    }
+  }
+
+  function parseLiveProperty(input) {
+    const name = input.name;
+    const raw = String(input.value == null ? "" : input.value).trim();
+    if (["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].includes(name)) {
+      const value = Number(raw);
+      return raw !== "" && Number.isFinite(value) && input.checkValidity()
+        ? { ok: true, value: value }
+        : { ok: false };
+    }
+    if (name === "width" || name === "height") {
+      if (/^-?\d+(\.\d+)?$/.test(raw)) return { ok: true, value: Number(raw) };
+      if (/^\d+(\.\d+)?%$/.test(raw) || raw === "content" || raw === "auto") return { ok: true, value: raw };
+      return { ok: false };
+    }
+    if (/_color$/.test(name)) return /^#[0-9a-fA-F]{6}$/.test(raw) ? { ok: true, value: raw } : { ok: false };
+    if (["checked", "visible", "locked"].includes(name)) return { ok: true, value: raw === "true" };
+    return { ok: true, value: input.value };
+  }
+
+  function commitPendingProperty() {
+    flushPropertyPreview();
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = 0;
+    const patch = pendingPropertyPatch;
+    pendingPropertyPatch = null;
+    if (!patch || !Object.keys(patch).length) return;
+    command("apply_properties", { patch: patch, interaction_id: propertyInteraction });
+  }
+
+  function previewAndQueueProperty(input) {
+    if (!input || input.disabled || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
+    if (input.placeholder === "混合值" && String(input.value || "").trim() === "") return;
+    const parsed = parseLiveProperty(input);
+    input.classList.toggle("is-invalid", !parsed.ok);
+    input.setAttribute("aria-invalid", parsed.ok ? "false" : "true");
+    if (!parsed.ok) {
+      input.title = "当前输入不是有效的属性值；预览保留上一个有效状态";
+      return;
+    }
+    input.title = "";
+    const form = input.form;
+    const id = form && form.elements.id ? form.elements.id.value : "";
+    const patch = {};
+    patch[input.name] = parsed.value;
+    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
+    if (id) queuePropertyPreview(id, patch);
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = window.setTimeout(commitPendingProperty, 150);
+  }
+
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
     try {
@@ -34,6 +118,7 @@
           layout_assist: !!next.layout_assist,
           grid_enabled: !!next.grid_enabled,
           place_tool: next.place_tool || (next.options && next.options.place_tool) || null,
+          edit_scope: next.edit_scope || (next.options && next.options.edit_scope) || null,
         });
       }
       renderLists(next);
@@ -59,6 +144,8 @@
             previewMode: $("preview-mode"),
           });
         }
+      } else if (window.CanvasApp && window.CanvasApp.updateSelection) {
+        window.CanvasApp.updateSelection(next.selected_ids || []);
       }
     } catch (err) {
       $("status").textContent = "界面刷新失败: " + (err && err.message ? err.message : err);
@@ -182,6 +269,19 @@
 
   function renderProps(widget, next) {
     const form = $("props");
+    const heading = document.querySelector("#props-pane > h2");
+    const mixed = new Set((next && next.mixed_fields) || []);
+    const sources = (next && next.property_sources) || {};
+    const multiCount = (next && next.selected_ids && next.selected_ids.length) || 0;
+    if (heading) {
+      if (next && next.edit_scope) {
+        heading.textContent = "属性 · " + (next.edit_scope.label || "组件定义");
+      } else if (multiCount > 1) {
+        heading.textContent = "属性 · 多选 " + multiCount;
+      } else {
+        heading.textContent = "属性";
+      }
+    }
     const type = widget && widget.type;
     const hasText = ["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type);
     const hasRange = ["slider", "bar", "arc"].includes(type);
@@ -191,12 +291,31 @@
       "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
       "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target",
+      "event_target", "checked", "visible", "locked",
     ];
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
-      input.value = widget && widget[name] != null ? widget[name] : "";
+      const label = input.closest("label");
+      if (mixed.has(name)) {
+        input.value = "";
+        input.placeholder = "混合值";
+        if (label) label.classList.add("is-mixed");
+      } else {
+        input.placeholder = input.getAttribute("data-placeholder") || input.placeholder || "";
+        if (label) label.classList.remove("is-mixed");
+        if (["checked", "visible", "locked"].includes(name)) {
+          const fallback = name === "visible" ? true : false;
+          input.value = String(widget && widget[name] != null ? !!widget[name] : fallback);
+        } else {
+          input.value = widget && widget[name] != null ? widget[name] : "";
+        }
+      }
+      if (label) {
+        const source = sources[name];
+        if (source) label.dataset.valueSource = source;
+        else delete label.dataset.valueSource;
+      }
     });
     const parentSelect = form.elements.parent;
     if (parentSelect) {
@@ -208,7 +327,9 @@
         option.textContent = item.label || item.id || "（页面）";
         parentSelect.appendChild(option);
       });
-      parentSelect.value = (widget && widget.parent) || "";
+      parentSelect.value = mixed.has("parent") ? "" : ((widget && widget.parent) || "");
+      const parentLabel = parentSelect.closest("label");
+      if (parentLabel) parentLabel.classList.toggle("is-mixed", mixed.has("parent"));
     }
     const pageSelect = form.elements.event_page;
     if (pageSelect) {
@@ -231,23 +352,76 @@
       if (!(widget && widget.event_trigger)) form.elements.event_trigger.value = fallback;
     }
     const action = form.elements.event_action ? form.elements.event_action.value : "";
-    setFieldEnabled(form, "text", !!hasText);
-    setFieldEnabled(form, "text_color", !!hasText);
-    setFieldEnabled(form, "font_size", !!hasText);
-    setFieldEnabled(form, "font_family", !!hasText);
-    setFieldEnabled(form, "min_value", !!hasRange);
-    setFieldEnabled(form, "max_value", !!hasRange);
-    setFieldEnabled(form, "value", !!hasRange);
-    setFieldEnabled(form, "target", !!hasTarget);
-    setFieldEnabled(form, "asset", !!hasImage);
-    setFieldEnabled(form, "image_align", !!hasImage);
-    setFieldEnabled(form, "parent", !!widget);
-    setFieldEnabled(form, "event_trigger", !!widget);
-    setFieldEnabled(form, "event_action", !!widget);
-    setFieldEnabled(form, "event_page", !!widget && action === "navigate");
-    setFieldEnabled(form, "event_target", !!widget && ["toggle", "show", "hide"].includes(action));
+    const multi = multiCount > 1;
+    setFieldEnabled(form, "id", !!widget && !multi);
+    setFieldEnabled(form, "type", !!widget);
+    setFieldEnabled(form, "text", !!hasText || (multi && !type));
+    setFieldEnabled(form, "text_color", !!hasText || (multi && !type));
+    setFieldEnabled(form, "font_size", !!hasText || (multi && !type));
+    setFieldEnabled(form, "font_family", !!hasText || (multi && !type));
+    setFieldEnabled(form, "min_value", !!hasRange || (multi && !type));
+    setFieldEnabled(form, "max_value", !!hasRange || (multi && !type));
+    setFieldEnabled(form, "value", !!hasRange || (multi && !type));
+    setFieldEnabled(form, "target", !!hasTarget && !multi);
+    setFieldEnabled(form, "asset", !!hasImage && !multi);
+    setFieldEnabled(form, "image_align", !!hasImage && !multi);
+    setFieldEnabled(form, "checked", ["switch", "checkbox", "led"].includes(type) || (multi && !type));
+    setFieldEnabled(form, "visible", !!widget);
+    setFieldEnabled(form, "locked", !!widget);
+    setFieldEnabled(form, "parent", !!widget && !multi);
+    setFieldEnabled(form, "event_trigger", !!widget && !multi);
+    setFieldEnabled(form, "event_action", !!widget && !multi);
+    setFieldEnabled(form, "event_page", !!widget && !multi && action === "navigate");
+    setFieldEnabled(form, "event_target", !!widget && !multi && ["toggle", "show", "hide"].includes(action));
     const pick = $("btn-pick-image");
-    if (pick) pick.disabled = !hasImage;
+    if (pick) pick.disabled = !hasImage || multi;
+    renderComponentProps(widget, next, sources);
+  }
+
+  function renderComponentProps(widget, next, sources) {
+    let host = $("component-props");
+    if (!host) {
+      host = document.createElement("details");
+      host.id = "component-props";
+      host.className = "prop-group";
+      host.innerHTML = "<summary>实例覆盖</summary><div class=\"prop-grid\" data-role=\"component-props\"></div>";
+      const form = $("props");
+      const submit = form && form.querySelector('button[type="submit"]');
+      if (form && submit) form.insertBefore(host, submit);
+      else if (form) form.appendChild(host);
+    }
+    const grid = host.querySelector("[data-role='component-props']");
+    const isInstance = widget && widget.type === "component" && !(next && next.edit_scope);
+    host.hidden = !isInstance;
+    if (!isInstance || !grid) {
+      if (grid) grid.innerHTML = "";
+      return;
+    }
+    host.open = true;
+    const props = (widget.component_props || widget.props || {});
+    const keys = Object.keys(props);
+    if (!keys.length) keys.push("title");
+    grid.innerHTML = "";
+    keys.forEach((key) => {
+      const label = document.createElement("label");
+      label.className = "span-2";
+      label.dataset.valueSource = (sources && sources["prop:" + key]) || "组件覆盖";
+      label.dataset.updateKind = "热更新";
+      const input = document.createElement("input");
+      input.name = "prop__" + key;
+      input.value = props[key] != null ? props[key] : "";
+      input.placeholder = key;
+      label.appendChild(document.createTextNode(key + " "));
+      label.appendChild(input);
+      grid.appendChild(label);
+      input.addEventListener("input", () => {
+        pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, {
+          props: Object.assign({}, (pendingPropertyPatch && pendingPropertyPatch.props) || {}, { [key]: input.value }),
+        });
+        if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+        propertyCommitTimer = window.setTimeout(commitPendingProperty, 150);
+      });
+    });
   }
 
   function pickImage(replace) {
@@ -366,7 +540,15 @@
     menu.style.top = Math.max(pad, top) + "px";
   }
 
-  window.EditorChrome = { showContextMenu: showContextMenu, hideContextMenu: hideContextMenu, renameWidget: renameWidget };
+  window.EditorChrome = {
+    showContextMenu: showContextMenu,
+    hideContextMenu: hideContextMenu,
+    renameWidget: renameWidget,
+    setStatus: function (text) {
+      const el = $("status");
+      if (el) el.textContent = String(text || "");
+    },
+  };
 
   $("app-modal-ok").addEventListener("click", () => closeModal($("app-modal-input").value));
   $("app-modal-cancel").addEventListener("click", () => closeModal(null));
@@ -472,6 +654,9 @@
 
   $("props").addEventListener("submit", (ev) => {
     ev.preventDefault();
+    pendingPropertyPatch = null;
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = 0;
     const form = ev.target;
     const patch = {};
     ["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
@@ -498,6 +683,11 @@
       if (!input || input.disabled) return;
       patch[name] = input.value;
     });
+    ["checked", "visible", "locked"].forEach((name) => {
+      const input = form.elements[name];
+      if (!input || input.disabled) return;
+      patch[name] = input.value === "true";
+    });
     if (form.elements.event_action && !form.elements.event_action.disabled) {
       const action = form.elements.event_action.value;
       if (!action) {
@@ -512,6 +702,32 @@
       }
     }
     command("apply_properties", { patch: patch });
+  });
+
+  $("props").addEventListener("focusin", (ev) => {
+    const input = ev.target;
+    if (!input || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
+    propertyInteraction = "property-" + (++propertyInteractionCounter);
+  });
+  $("props").addEventListener("input", (ev) => previewAndQueueProperty(ev.target));
+  $("props").addEventListener("change", (ev) => {
+    if (ev.target && ev.target.tagName === "SELECT") {
+      previewAndQueueProperty(ev.target);
+      commitPendingProperty();
+    }
+  });
+  $("props").addEventListener("focusout", (ev) => {
+    if (ev.target && LIVE_PROPERTY_FIELDS.has(ev.target.name)) commitPendingProperty();
+  });
+  $("props").querySelectorAll("[name]").forEach((input) => {
+    const label = input.closest("label");
+    if (!label) return;
+    let kind = "重建";
+    if (LIVE_PROPERTY_FIELDS.has(input.name)) kind = ["width", "height"].includes(input.name) ? "布局" : "热更新";
+    if (["asset", "font_family"].includes(input.name)) kind = "资源";
+    if (["event_trigger", "event_action", "event_page", "event_target"].includes(input.name)) kind = "逻辑";
+    label.dataset.updateKind = kind;
+    label.title = "预览更新类型：" + kind;
   });
 
   window.addEventListener("keydown", (ev) => {
@@ -541,7 +757,10 @@
     }
     if (ev.key === "Escape") {
       hideContextMenu();
-      command("cancel_place");
+      if (!(window.CanvasInteract && window.CanvasInteract.selectParent && window.CanvasInteract.selectParent())) {
+        command("cancel_place");
+      }
+      ev.preventDefault();
     }
     if (ev.key === "Delete") command("delete");
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) {

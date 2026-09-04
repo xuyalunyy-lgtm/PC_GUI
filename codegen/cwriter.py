@@ -2,6 +2,7 @@
 """Structured C source writer for generated LVGL files."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 
@@ -27,6 +28,15 @@ class CWriter:
     def section(self, title: str) -> None:
         self.blank()
         self.line(f"/* --- {title} --- */")
+
+    def source_marker(self, dsl_path: str, *, entity: str, object_id: str) -> None:
+        """写入机器可读定位标记，供 DSL→C source map 精确记录代码区段。"""
+        payload = json.dumps(
+            {"dsl_path": dsl_path, "entity": entity, "object_id": object_id},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).replace("*/", "* /")
+        self.line(f"/* @ui-source {payload} */")
 
     def begin_block(self, header: str) -> None:
         self.line(f"{header} {{")

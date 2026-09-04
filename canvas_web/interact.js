@@ -2,22 +2,33 @@
 (function (global) {
   "use strict";
 
+  const SNAP_THRESHOLD = 6;
+
   const Interact = {
     scene: null,
     roots: null,
     drag: null,
+    moveRaf: 0,
+    pendingPoint: null,
+    cycleKey: "",
+    cycleIndex: 0,
 
     bind(roots) {
       this.roots = roots;
       const stage = roots.stage;
       stage.addEventListener("pointerdown", (ev) => this.onDown(ev));
+      stage.addEventListener("dblclick", (ev) => this.onDblClick(ev));
       stage.addEventListener("contextmenu", (ev) => this.onContextMenu(ev));
       window.addEventListener("pointermove", (ev) => this.onMove(ev));
       window.addEventListener("pointerup", (ev) => this.onUp(ev));
+      window.addEventListener("pointercancel", () => this.cancelDrag());
     },
 
     setScene(scene) {
       this.scene = scene;
+      if (global.CanvasRenderer && global.CanvasRenderer.updateEditScope) {
+        global.CanvasRenderer.updateEditScope(this.roots, scene && scene.edit_scope);
+      }
     },
 
     localPoint(ev) {
@@ -31,14 +42,35 @@
     },
 
     hitTest(x, y) {
-      if (!this.scene) return null;
-      const nodes = (this.scene.nodes || []).slice().reverse();
-      for (const node of nodes) {
-        if (x >= node.x && y >= node.y && x <= node.x + node.w && y <= node.y + node.h) {
-          return node;
-        }
-      }
-      return null;
+      const hits = this.hitTestAll(x, y);
+      return hits[0] || null;
+    },
+
+    hitTestAll(x, y) {
+      if (!this.scene) return [];
+      return (this.scene.nodes || []).slice().reverse().filter((node) =>
+        !node.locked && !node.hidden
+        && x >= node.x && y >= node.y && x <= node.x + node.w && y <= node.y + node.h
+      );
+    },
+
+    /** Ctrl/Cmd：在重叠栈中向父层穿透（更深一层）。 */
+    pierceSelect(hits, currentIds) {
+      if (!hits.length) return null;
+      const current = (currentIds || [])[0];
+      const index = hits.findIndex((item) => item.id === current);
+      if (index < 0) return hits[Math.min(1, hits.length - 1)] || hits[0];
+      return hits[Math.min(index + 1, hits.length - 1)] || hits[0];
+    },
+
+    onDblClick(ev) {
+      const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
+      if (runMode || !this.scene) return;
+      const pt = this.localPoint(ev);
+      const node = this.hitTest(pt.x, pt.y);
+      if (!node || node.type !== "component") return;
+      ev.preventDefault();
+      global.CanvasBridgeClient.intent({ type: "enter_component", id: node.id });
     },
 
     onContextMenu(ev) {
@@ -46,16 +78,33 @@
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
       if (runMode || !this.scene) return;
       const pt = this.localPoint(ev);
-      const node = this.hitTest(pt.x, pt.y);
+      let node = this.hitTest(pt.x, pt.y);
+      if (ev.altKey) {
+        const hits = this.hitTestAll(pt.x, pt.y);
+        const key = hits.map((item) => item.id).join("|");
+        this.cycleIndex = key === this.cycleKey ? (this.cycleIndex + 1) % Math.max(1, hits.length) : 0;
+        this.cycleKey = key;
+        node = hits[this.cycleIndex] || null;
+      } else {
+        this.cycleKey = "";
+        this.cycleIndex = 0;
+      }
       if (!node || !global.EditorChrome) return;
       global.CanvasBridgeClient.intent({ type: "select", ids: [node.id] });
-      global.EditorChrome.showContextMenu(ev.clientX, ev.clientY, [
+      const items = [
         { label: "重命名", run: () => global.EditorChrome.renameWidget(node.id) },
         { label: "删除", run: () => {
           global.CanvasBridgeClient.push({ type: "command", name: "select", payload: { ids: [node.id] } });
           global.CanvasBridgeClient.push({ type: "command", name: "delete", payload: {} });
         } },
-      ]);
+      ];
+      if (node.type === "component") {
+        items.unshift({
+          label: "进入组件定义",
+          run: () => global.CanvasBridgeClient.intent({ type: "enter_component", id: node.id }),
+        });
+      }
+      global.EditorChrome.showContextMenu(ev.clientX, ev.clientY, items);
     },
 
     onDown(ev) {
@@ -81,19 +130,40 @@
         const id = handle.dataset.id;
         const node = (this.scene.nodes || []).find((n) => n.id === id);
         if (!node) return;
+        if (node.parent_layout === "flex" || node.parent_layout === "grid") {
+          if (global.EditorChrome && global.EditorChrome.setStatus) {
+            global.EditorChrome.setStatus("Flex/Grid 子控件尺寸由布局管理，请改父容器或内容");
+          }
+          return;
+        }
         this.drag = {
           mode: "resize",
           id,
+          direction: handle.dataset.direction || "se",
           startX: pt.x,
           startY: pt.y,
           orig: { x: node.x, y: node.y, w: node.w, h: node.h },
         };
+        if (global.CanvasApp && global.CanvasApp.beginTransientEdit) global.CanvasApp.beginTransientEdit(id);
         ev.preventDefault();
         return;
       }
-      const node = this.hitTest(pt.x, pt.y);
+      const hits = this.hitTestAll(pt.x, pt.y);
+      let node = hits[0] || null;
+      if (ev.altKey) {
+        const key = hits.map((item) => item.id).join("|");
+        this.cycleIndex = key === this.cycleKey ? (this.cycleIndex + 1) % Math.max(1, hits.length) : 0;
+        this.cycleKey = key;
+        node = hits[this.cycleIndex] || null;
+      } else if (ev.ctrlKey || ev.metaKey) {
+        node = this.pierceSelect(hits, this.scene.selected_ids);
+        this.cycleKey = "";
+        this.cycleIndex = 0;
+      } else {
+        this.cycleKey = "";
+        this.cycleIndex = 0;
+      }
       if (runMode) {
-        /* DOM 降级：无 WASM indev 时仍用命中测试模拟。 */
         if (!node) return;
         const t = node.type;
         if (t === "switch" || t === "checkbox" || t === "led") {
@@ -113,20 +183,33 @@
         return;
       }
       const multi = ev.shiftKey;
+      const currentIds = this.scene.selected_ids || [];
       const ids = multi
-        ? toggleId(this.scene.selected_ids || [], node && node.id)
-        : (node ? [node.id] : []);
+        ? toggleId(currentIds, node && node.id)
+        : (node && currentIds.length > 1 && currentIds.includes(node.id) ? currentIds.slice() : (node ? [node.id] : []));
       global.CanvasBridgeClient.intent({ type: "select", ids, additive: multi });
       this.scene.selected_ids = ids;
-      global.CanvasRenderer.paintScene(this.scene, this.roots);
+      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+      if (!node && !multi) {
+        this.drag = { mode: "marquee", startX: pt.x, startY: pt.y };
+        return;
+      }
       if (!node || multi) return;
+      const layoutManaged = node.parent_layout === "flex" || node.parent_layout === "grid";
       this.drag = {
-        mode: "move",
+        mode: layoutManaged ? "layout_move" : "move",
         id: node.id,
+        ids: ids.slice(),
         startX: pt.x,
         startY: pt.y,
         orig: { x: node.x, y: node.y, w: node.w, h: node.h },
+        originals: Object.fromEntries((this.scene.nodes || [])
+          .filter((item) => ids.includes(item.id))
+          .map((item) => [item.id, { x: item.x, y: item.y, w: item.w, h: item.h }])),
       };
+      if (!layoutManaged && global.CanvasApp && global.CanvasApp.beginTransientEdit) {
+        ids.forEach((id) => global.CanvasApp.beginTransientEdit(id));
+      }
       ev.preventDefault();
     },
 
@@ -148,70 +231,346 @@
       }
       const value = Math.round(min + ratio * (max - min));
       node.value = value;
-      global.CanvasRenderer.paintScene(this.scene, this.roots);
+      global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);
+      if (global.CanvasApp && global.CanvasApp.previewTransientProperty) {
+        global.CanvasApp.previewTransientProperty(node.id, "value", value, node);
+      }
       return value;
+    },
+
+    collectSnapTargets(excludeIds) {
+      const screen = this.scene.screen || { width: 320, height: 240 };
+      const xs = [0, screen.width / 2, screen.width];
+      const ys = [0, screen.height / 2, screen.height];
+      (this.scene.nodes || []).forEach((node) => {
+        if (excludeIds.has(node.id) || node.hidden) return;
+        xs.push(node.x, node.x + node.w / 2, node.x + node.w);
+        ys.push(node.y, node.y + node.h / 2, node.y + node.h);
+      });
+      return { xs, ys };
+    },
+
+    snapAxis(value, size, targets, threshold) {
+      const points = [
+        { edge: value, locate: function (target) { return target; } },
+        { edge: value + size / 2, locate: function (target) { return target - size / 2; } },
+        { edge: value + size, locate: function (target) { return target - size; } },
+      ];
+      let best = null;
+      points.forEach(function (point) {
+        targets.forEach(function (target) {
+          const delta = Math.abs(target - point.edge);
+          if (delta > threshold) return;
+          if (!best || delta < best.delta) {
+            best = { delta: delta, guide: target, value: point.locate(target) };
+          }
+        });
+      });
+      return best;
+    },
+
+    applySmartSnap(item, excludeIds) {
+      const gridEnabled = this.scene.grid && this.scene.grid.enabled;
+      const gridSize = gridEnabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 0;
+      let x = item.x;
+      let y = item.y;
+      const guides = { x: [], y: [] };
+      if (gridSize) {
+        x = Math.round(x / gridSize) * gridSize;
+        y = Math.round(y / gridSize) * gridSize;
+      }
+      const targets = this.collectSnapTargets(excludeIds);
+      const snapX = this.snapAxis(x, item.w, targets.xs, SNAP_THRESHOLD);
+      const snapY = this.snapAxis(y, item.h, targets.ys, SNAP_THRESHOLD);
+      if (snapX) {
+        x = snapX.value;
+        guides.x.push(snapX.guide);
+      }
+      if (snapY) {
+        y = snapY.value;
+        guides.y.push(snapY.guide);
+      }
+      item.x = x;
+      item.y = y;
+      return guides;
+    },
+
+    updateHud(nodes, guides) {
+      if (!global.CanvasRenderer) return;
+      if (global.CanvasRenderer.updateSnapGuides) global.CanvasRenderer.updateSnapGuides(this.roots, guides || null);
+      if (!global.CanvasRenderer.updateTransformHud) return;
+      if (!nodes || !nodes.length) {
+        global.CanvasRenderer.updateTransformHud(this.roots, null);
+        return;
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      nodes.forEach((node) => {
+        minX = Math.min(minX, node.x);
+        minY = Math.min(minY, node.y);
+        maxX = Math.max(maxX, node.x + node.w);
+        maxY = Math.max(maxY, node.y + node.h);
+      });
+      const primary = nodes[0];
+      global.CanvasRenderer.updateTransformHud(this.roots, {
+        x: Math.round(minX),
+        y: Math.round(minY),
+        w: Math.round(maxX - minX),
+        h: Math.round(maxY - minY),
+        count: nodes.length,
+        label: nodes.length > 1
+          ? (nodes.length + " 项 · " + Math.round(maxX - minX) + "×" + Math.round(maxY - minY))
+          : (Math.round(primary.x) + "," + Math.round(primary.y) + " · " + Math.round(primary.w) + "×" + Math.round(primary.h)),
+      });
     },
 
     onMove(ev) {
       if (!this.drag || !this.scene) return;
       const pt = this.localPoint(ev);
+      this.pendingPoint = pt;
+      if (this.moveRaf) return;
+      this.moveRaf = global.requestAnimationFrame(() => {
+        this.moveRaf = 0;
+        const latest = this.pendingPoint;
+        this.pendingPoint = null;
+        if (latest) this.applyMove(latest);
+      });
+    },
+
+    applyMove(pt) {
+      if (!this.drag || !this.scene) return;
+      const started = global.performance && global.performance.now ? global.performance.now() : 0;
+      if (this.drag.mode === "marquee") {
+        const rect = {
+          x: Math.min(this.drag.startX, pt.x),
+          y: Math.min(this.drag.startY, pt.y),
+          w: Math.abs(pt.x - this.drag.startX),
+          h: Math.abs(pt.y - this.drag.startY),
+        };
+        this.drag.rect = rect;
+        global.CanvasRenderer.updateMarquee(this.roots, rect);
+        return;
+      }
       if (this.drag.mode === "wasm_pointer") {
         if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
-          global.CanvasApp.forwardRunPointer(ev, "move", pt);
+          global.CanvasApp.forwardRunPointer(null, "move", pt);
         }
         return;
       }
       const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
       if (!node) return;
+      if (this.drag.mode === "layout_move") {
+        const siblings = (this.scene.nodes || []).filter((item) =>
+          item.id !== this.drag.id && item.parent === node.parent && !item.locked && !item.hidden
+        );
+        let target = null;
+        let distance = Infinity;
+        siblings.forEach((item) => {
+          const dx = pt.x - (item.x + item.w / 2);
+          const dy = pt.y - (item.y + item.h / 2);
+          const next = dx * dx + dy * dy;
+          if (next < distance) { distance = next; target = item; }
+        });
+        this.drag.targetId = target && target.id;
+        global.CanvasRenderer.updateLayoutTarget(this.roots, target);
+        this.updateHud([node], null);
+        return;
+      }
       if (this.drag.mode === "value") {
         this.applyValue(node, pt);
         return;
       }
       const dx = pt.x - this.drag.startX;
       const dy = pt.y - this.drag.startY;
+      const gridSize = this.scene.grid && this.scene.grid.enabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 1;
+      const snap = (value) => Math.round(value / gridSize) * gridSize;
       if (this.drag.mode === "move") {
-        node.x = Math.round(this.drag.orig.x + dx);
-        node.y = Math.round(this.drag.orig.y + dy);
+        const moving = (this.drag.ids || [node.id]).map((id) =>
+          (this.scene.nodes || []).find((item) => item.id === id)
+        ).filter(Boolean);
+        const exclude = new Set(moving.map((item) => item.id));
+        let guides = { x: [], y: [] };
+        moving.forEach((item, index) => {
+          const orig = this.drag.originals && this.drag.originals[item.id] || this.drag.orig;
+          item.x = orig.x + dx;
+          item.y = orig.y + dy;
+          if (index === 0) {
+            guides = this.applySmartSnap(item, exclude);
+            const snappedDx = item.x - orig.x;
+            const snappedDy = item.y - orig.y;
+            moving.forEach((other, otherIndex) => {
+              if (otherIndex === 0) return;
+              const otherOrig = this.drag.originals[other.id];
+              other.x = otherOrig.x + snappedDx;
+              other.y = otherOrig.y + snappedDy;
+            });
+          }
+          global.CanvasRenderer.updateTransientNode(item, this.roots);
+          if (global.CanvasApp && global.CanvasApp.updateTransientGeometry) {
+            global.CanvasApp.updateTransientGeometry(item.id, { dx: item.x - orig.x, dy: item.y - orig.y });
+          }
+        });
+        global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+        this.updateHud(moving, guides);
       } else {
-        node.w = Math.max(8, Math.round(this.drag.orig.w + dx));
-        node.h = Math.max(8, Math.round(this.drag.orig.h + dy));
+        const direction = this.drag.direction || "se";
+        let left = this.drag.orig.x;
+        let top = this.drag.orig.y;
+        let right = this.drag.orig.x + this.drag.orig.w;
+        let bottom = this.drag.orig.y + this.drag.orig.h;
+        if (direction.includes("w")) left = Math.min(right - 8, snap(this.drag.orig.x + dx));
+        if (direction.includes("e")) right = Math.max(left + 8, snap(this.drag.orig.x + this.drag.orig.w + dx));
+        if (direction.includes("n")) top = Math.min(bottom - 8, snap(this.drag.orig.y + dy));
+        if (direction.includes("s")) bottom = Math.max(top + 8, snap(this.drag.orig.y + this.drag.orig.h + dy));
+        node.x = left;
+        node.y = top;
+        node.w = right - left;
+        node.h = bottom - top;
+        global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);
+        if (global.CanvasApp && global.CanvasApp.updateTransientGeometry) {
+          global.CanvasApp.updateTransientGeometry(node.id, {
+            dx: node.x - this.drag.orig.x,
+            dy: node.y - this.drag.orig.y,
+            width: node.w,
+            height: node.h,
+          });
+        }
+        this.updateHud([node], null);
       }
-      global.CanvasRenderer.paintScene(this.scene, this.roots);
+      if (started && global.CanvasApp && global.CanvasApp.recordPerformance) {
+        global.CanvasApp.recordPerformance("overlay_ms", global.performance.now() - started);
+      }
     },
 
     onUp(ev) {
       if (!this.drag || !this.scene) return;
+      if (this.moveRaf) {
+        global.cancelAnimationFrame(this.moveRaf);
+        this.moveRaf = 0;
+      }
+      const pending = this.pendingPoint || this.localPoint(ev);
+      this.pendingPoint = null;
+      this.applyMove(pending);
       const mode = this.drag.mode;
+      this.updateHud(null, null);
+      if (mode === "marquee") {
+        const rect = this.drag.rect || { x: pending.x, y: pending.y, w: 0, h: 0 };
+        const ids = (this.scene.nodes || []).filter((node) => {
+          if (node.locked || node.hidden) return false;
+          return node.x < rect.x + rect.w && node.x + node.w > rect.x
+            && node.y < rect.y + rect.h && node.y + node.h > rect.y;
+        }).map((node) => node.id);
+        this.scene.selected_ids = ids;
+        this.drag = null;
+        global.CanvasRenderer.updateMarquee(this.roots, null);
+        global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+        global.CanvasBridgeClient.intent({ type: "select", ids: ids, additive: false });
+        return;
+      }
       if (mode === "wasm_pointer") {
         const pt = this.localPoint(ev);
         if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
           global.CanvasApp.forwardRunPointer(ev, "up", pt);
         }
+        /* WASM 未产出点击时，用场景命中兜底页面跳转；开关类交给 WASM，避免双触发。 */
+        const node = this.hitTest(pt.x, pt.y);
+        if (node) {
+          const t = node.type;
+          if (t !== "switch" && t !== "checkbox" && t !== "led"
+              && t !== "slider" && t !== "arc" && t !== "textarea" && t !== "keyboard") {
+            global.CanvasBridgeClient.intent({ type: "click", id: node.id });
+          }
+        }
         this.drag = null;
         return;
       }
-      const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
+      const activeNode = (this.scene.nodes || []).find((item) => item.id === this.drag.id);
+      if (mode === "layout_move") {
+        const completed = this.drag;
+        this.drag = null;
+        global.CanvasRenderer.updateLayoutTarget(this.roots, null);
+        if (completed.targetId) {
+          global.CanvasBridgeClient.intent({
+            type: "layout_move", id: completed.id, target_id: completed.targetId,
+            layout: activeNode && activeNode.parent_layout,
+          });
+        }
+        return;
+      }
+      const completedDrag = this.drag;
+      const node = (this.scene.nodes || []).find((n) => n.id === completedDrag.id);
       this.drag = null;
       if (!node) return;
+      if (global.CanvasApp && global.CanvasApp.commitTransientEdit) {
+        (completedDrag.ids || [node.id]).forEach((id) => global.CanvasApp.commitTransientEdit(id));
+      }
       if (mode === "value") {
         global.CanvasBridgeClient.intent({ type: "value", id: node.id, value: node.value });
         return;
       }
       if (mode === "move") {
-        global.CanvasBridgeClient.intent({
-          type: "move",
-          id: node.id,
-          x: node.x,
-          y: node.y,
-        });
+        const movingIds = completedDrag.ids || [node.id];
+        if (movingIds.length > 1) {
+          global.CanvasBridgeClient.intent({
+            type: "move_many",
+            items: movingIds.map((id) => {
+              const item = (this.scene.nodes || []).find((candidate) => candidate.id === id);
+              return { id: id, x: item.x, y: item.y };
+            }),
+          });
+        } else {
+          global.CanvasBridgeClient.intent({ type: "move", id: node.id, x: node.x, y: node.y });
+        }
       } else {
         global.CanvasBridgeClient.intent({
           type: "resize",
           id: node.id,
+          x: node.x,
+          y: node.y,
           width: node.w,
           height: node.h,
         });
       }
+    },
+
+    cancelDrag() {
+      if (this.moveRaf) global.cancelAnimationFrame(this.moveRaf);
+      this.moveRaf = 0;
+      this.pendingPoint = null;
+      this.updateHud(null, null);
+      if (global.CanvasRenderer && global.CanvasRenderer.updateMarquee) global.CanvasRenderer.updateMarquee(this.roots, null);
+      if (global.CanvasRenderer && global.CanvasRenderer.updateLayoutTarget) global.CanvasRenderer.updateLayoutTarget(this.roots, null);
+      if (this.drag && this.drag.id && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
+        (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
+      }
+      if (this.drag && this.drag.id && this.scene) {
+        (this.drag.ids || [this.drag.id]).forEach((id) => {
+          const node = (this.scene.nodes || []).find((item) => item.id === id);
+          const orig = this.drag.originals && this.drag.originals[id] || this.drag.orig;
+          if (node && orig) Object.assign(node, orig);
+          if (node) global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);
+        });
+      }
+      this.drag = null;
+    },
+
+    /** Esc：先退出组件作用域，再逐级选中父容器。 */
+    selectParent() {
+      const scope = (this.scene && this.scene.edit_scope)
+        || (global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.edit_scope);
+      if (scope) {
+        global.CanvasBridgeClient.intent({ type: "exit_scope" });
+        return true;
+      }
+      if (!this.scene || !(this.scene.selected_ids || []).length) return false;
+      const node = (this.scene.nodes || []).find((item) => item.id === this.scene.selected_ids[0]);
+      if (!node || !node.parent) return false;
+      this.scene.selected_ids = [node.parent];
+      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+      global.CanvasBridgeClient.intent({ type: "select", ids: [node.parent], additive: false });
+      return true;
     },
   };
 

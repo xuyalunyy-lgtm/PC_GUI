@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
-from codegen.v3.ir import ProjectIR, WidgetIR
+from codegen.v3.ir import ProjectIR
 from codegen.v3.resources import collect_resources, estimate_context_bytes
 
 
@@ -149,49 +148,50 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
 
 
 def build_source_map(out_dir: Path, project: ProjectIR) -> dict[str, Any]:
-    """扫描生成 C，为每个 DSL widget 附带可定位行号。"""
+    """读取生成器写入的 source marker，精确生成 DSL→C 代码区段。"""
     entries: list[dict[str, Any]] = []
 
-    def scan_file(rel: str, needles: list[tuple[str, WidgetIR, str]]) -> None:
+    def scan_file(rel: str) -> None:
         path = out_dir / rel
         if not path.is_file():
             return
         lines = path.read_text(encoding="utf-8").splitlines()
-        for object_id, widget, entity in needles:
-            pattern = re.compile(rf"\b{re.escape(object_id)}\b")
-            line_no = 0
-            for index, text in enumerate(lines, 1):
-                if pattern.search(text):
-                    line_no = index
-                    break
+        markers: list[tuple[int, dict[str, Any]]] = []
+        prefix = "/* @ui-source "
+        for index, text in enumerate(lines, 1):
+            stripped = text.strip()
+            if not stripped.startswith(prefix) or not stripped.endswith(" */"):
+                continue
+            try:
+                payload = json.loads(stripped[len(prefix):-3])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(payload, dict):
+                markers.append((index, payload))
+        for marker_index, (line_no, payload) in enumerate(markers):
+            next_line = markers[marker_index + 1][0] if marker_index + 1 < len(markers) else len(lines) + 1
             entries.append({
-                "dsl_path": widget.dsl_path,
+                "dsl_path": str(payload.get("dsl_path") or ""),
                 "file": rel.replace("\\", "/"),
-                "line": line_no,
-                "entity": entity,
-                "object_id": widget.object_id,
+                "line": line_no + 1,
+                "end_line": max(line_no + 1, next_line - 1),
+                "marker_line": line_no,
+                "entity": str(payload.get("entity") or "widget"),
+                "object_id": str(payload.get("object_id") or ""),
                 "page_or_component": rel,
             })
 
     for page in project.pages:
         rel = f"pages/ui_page_{page.name}.c"
-        needles = [
-            (widget.c_ident or widget.object_id, widget, "widget")
-            for widget in page.widgets
-        ]
-        scan_file(rel, needles)
+        scan_file(rel)
     for component in project.components:
         rel = f"components/ui_component_{component.name}.c"
-        needles = [
-            (widget.c_ident or widget.object_id, widget, "component_widget")
-            for widget in component.widgets
-        ]
-        scan_file(rel, needles)
+        scan_file(rel)
 
     return {
         "schema": "ui_source_map.v1",
         "entries": entries,
-        "note": "行号来自生成后文本扫描；重新生成后映射自动更新",
+        "note": "行号来自生成器写入的机器可读 marker；重新生成后映射自动更新",
     }
 
 

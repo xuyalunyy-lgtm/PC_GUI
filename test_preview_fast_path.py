@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""编辑预览快路径：低延迟传输、增量 Overlay、PreviewDelta 与临时 WASM 事务。"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+from canvas_http import CanvasHttpBridge
+from canvas_scene import build_scene
+from codegen.v3.preview_delta import build_preview_delta
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+class PreviewFastPathTests(unittest.TestCase):
+    def test_renderer_uses_keyed_overlay_updates(self) -> None:
+        renderer = (ROOT / "canvas_web" / "renderer.js").read_text(encoding="utf-8")
+        interact = (ROOT / "canvas_web" / "interact.js").read_text(encoding="utf-8")
+        self.assertIn("reconcileWidgets", renderer)
+        self.assertIn("updateInteraction", renderer)
+        self.assertIn("layout-guide", renderer)
+        self.assertNotIn('screen.innerHTML = ""', renderer)
+        self.assertIn("requestAnimationFrame", interact)
+        self.assertIn("updateTransientGeometry", interact)
+        self.assertIn('type: "move_many"', interact)
+
+    def test_runtime_exposes_transient_edit_contract(self) -> None:
+        runtime = (ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js").read_text(encoding="utf-8")
+        for name in (
+            "beginTransientEdit",
+            "setTransientGeometry",
+            "setTransientProperty",
+            "commitTransientEdit",
+            "rollbackTransientEdit",
+            "applyDelta",
+            "_shouldForceHostRecreate",
+        ):
+            self.assertIn(name, runtime)
+        self.assertIn("_frameCache", runtime)
+        self.assertIn("_js_preview_host_begin_transient_edit", runtime)
+
+    def test_preview_delta_classifies_hot_property_change(self) -> None:
+        base = {
+            "generation": 1,
+            "screen": {"width": 320, "height": 240},
+            "ops": [
+                {"op": "create", "handle": 1, "kind": "label"},
+                {"op": "set_geometry", "handle": 1, "x": {"kind": "px", "value": 0}, "y": {"kind": "px", "value": 0}, "w": {"kind": "px", "value": 40}, "h": {"kind": "px", "value": 20}},
+                {"op": "set_text", "handle": 1, "text": "a"},
+            ],
+        }
+        nxt = {
+            "generation": 2,
+            "screen": {"width": 320, "height": 240},
+            "ops": [
+                {"op": "create", "handle": 1, "kind": "label"},
+                {"op": "set_geometry", "handle": 1, "x": {"kind": "px", "value": 8}, "y": {"kind": "px", "value": 0}, "w": {"kind": "px", "value": 40}, "h": {"kind": "px", "value": 20}},
+                {"op": "set_text", "handle": 1, "text": "b"},
+            ],
+        }
+        delta = build_preview_delta(base, nxt)
+        self.assertEqual(delta["kind"], "hot")
+        self.assertTrue(all(op["op"] in {"set_geometry", "set_text"} for op in delta["ops"]))
+
+    def test_scene_exposes_layout_guides(self) -> None:
+        scene = build_scene(
+            {
+                "screen": {"width": 320, "height": 240},
+                "pages": [{
+                    "name": "main",
+                    "widgets": [{
+                        "id": "root",
+                        "type": "container",
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 100,
+                        "layout": {"type": "flex", "flow": "row", "row_gap": 4},
+                    }],
+                }],
+            },
+            layout_assist=True,
+        )
+        self.assertEqual(len(scene["layout_guides"]), 1)
+        self.assertEqual(scene["layout_guides"][0]["type"], "flex")
+
+    def test_long_poll_returns_as_soon_as_message_arrives(self) -> None:
+        bridge = CanvasHttpBridge(ROOT / "canvas_web")
+        bridge.start()
+        result: dict = {}
+
+        def receive() -> None:
+            with urllib.request.urlopen(bridge.base_url + "api/pull?wait=20", timeout=2) as response:
+                result.update(json.loads(response.read().decode("utf-8")))
+
+        thread = threading.Thread(target=receive, daemon=True)
+        started = time.perf_counter()
+        thread.start()
+        time.sleep(0.03)
+        bridge.post_json({"type": "probe"})
+        thread.join(timeout=1)
+        elapsed = time.perf_counter() - started
+        bridge.stop()
+        self.assertFalse(thread.is_alive())
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(result["messages"][0]["type"], "probe")
+        self.assertGreater(result["messages"][0]["sequence"], 0)
+
+    def test_webview2_bridge_has_native_transport(self) -> None:
+        bridge = (ROOT / "canvas_web" / "bridge.js").read_text(encoding="utf-8")
+        host = (ROOT / "canvas_webview_host.cs").read_text(encoding="utf-8")
+        self.assertIn("PreviewTransport", bridge)
+        self.assertIn("chrome.webview", bridge)
+        self.assertIn("WebMessageReceived", host)
+        self.assertIn("PostWebMessageAsJson", host)
+        self.assertIn("api/pull?wait=20", host)
+
+
+if __name__ == "__main__":
+    unittest.main()

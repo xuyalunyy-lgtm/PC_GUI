@@ -47,6 +47,7 @@ def emit_widget_create(
     embed_font: bool,
     live_preview: bool,
 ) -> None:
+    source.source_marker(widget.dsl_path, entity="widget", object_id=widget.object_id)
     parent_c = parents.get(widget.parent_id, "page->root")
     parent_is_flex = widget.parent_id in flex_parents
     skip_pos = parent_is_flex or widget.grid is not None or widget.kind == WidgetKind.KEYBOARD

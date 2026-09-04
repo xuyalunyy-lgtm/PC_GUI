@@ -149,7 +149,8 @@ def build_widget_node(
         "layout": copy.deepcopy(widget.get("layout")) if isinstance(widget.get("layout"), dict) else None,
         "parent": widget_parent_id(widget),
         "target": widget.get("target"),
-        "hidden": False,
+        "hidden": widget.get("visible") is False,
+        "locked": bool(widget.get("locked", False)),
     }
     return node
 
@@ -165,22 +166,41 @@ def build_scene(
     asset_url_for: Any | None = None,
     run_mode: bool = False,
     focus_id: str | None = None,
+    edit_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     project = normalize_project(copy.deepcopy(spec))
-    pages = project.get("pages") or []
-    if not pages:
-        pages = [{"name": "main", "widgets": []}]
-    current = None
-    wanted = page_name or project.get("initial_page") or pages[0].get("name")
-    for page in pages:
-        if page.get("name") == wanted:
-            current = page
-            break
-    if current is None:
-        current = pages[0]
-    screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
-    screen_w = _as_int(screen.get("width"), 320)
-    screen_h = _as_int(screen.get("height"), 240)
+    scope = edit_scope if isinstance(edit_scope, dict) else None
+    if scope and scope.get("kind") == "component":
+        component_name = str(scope.get("name") or "")
+        component = next(
+            (
+                item for item in (project.get("components") or [])
+                if isinstance(item, dict) and str(item.get("name") or "") == component_name
+            ),
+            None,
+        )
+        if component is None:
+            component = {"name": component_name, "widgets": [], "width": 160, "height": 80}
+        screen_w = _as_int(component.get("width"), 160)
+        screen_h = _as_int(component.get("height"), 80)
+        current = {"name": f"component:{component_name}", "widgets": list(component.get("widgets") or [])}
+        page_label = str(scope.get("label") or f"组件 {component_name}")
+    else:
+        pages = project.get("pages") or []
+        if not pages:
+            pages = [{"name": "main", "widgets": []}]
+        current = None
+        wanted = page_name or project.get("initial_page") or pages[0].get("name")
+        for page in pages:
+            if page.get("name") == wanted:
+                current = page
+                break
+        if current is None:
+            current = pages[0]
+        screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
+        screen_w = _as_int(screen.get("width"), 320)
+        screen_h = _as_int(screen.get("height"), 240)
+        page_label = str(current.get("name") or "main")
     selected = set(selected_ids or [])
     geometry = resolve_geometry(current, screen_w, screen_h)
     nodes = []
@@ -202,11 +222,45 @@ def build_scene(
         if run_mode and nodes[-1]["type"] == "keyboard":
             bound = keyboard_for_textarea(list(current.get("widgets") or []), focus_id)
             nodes[-1]["hidden"] = bound is None or str(bound.get("id")) != wid
+    widget_map = widgets_by_id(list(current.get("widgets") or []))
+    for node in nodes:
+        parent = widget_map.get(str(node.get("parent") or "")) or {}
+        parent_layout = parent.get("layout") if isinstance(parent.get("layout"), dict) else {}
+        node["parent_layout"] = str(parent_layout.get("type") or "absolute")
+        raw_widget = widget_map.get(str(node.get("id") or "")) or {}
+        node["grid_cell"] = copy.deepcopy(raw_widget.get("grid")) if isinstance(raw_widget.get("grid"), dict) else None
+    layout_guides: list[dict[str, Any]] = []
+    for node in nodes:
+        layout = node.get("layout") if isinstance(node.get("layout"), dict) else None
+        if not layout:
+            continue
+        layout_type = str(layout.get("type") or "")
+        if layout_type not in {"flex", "grid"}:
+            continue
+        guide = {
+            "id": node["id"],
+            "type": layout_type,
+            "x": node["x"],
+            "y": node["y"],
+            "w": node["w"],
+            "h": node["h"],
+            "flow": str(layout.get("flow") or "row"),
+            "row_gap": int(layout.get("row_gap") or 0),
+            "column_gap": int(layout.get("column_gap") or 0),
+            "main_place": str(layout.get("main_place") or "start"),
+            "cross_place": str(layout.get("cross_place") or "start"),
+            "columns": list(layout.get("columns") or []),
+            "rows": list(layout.get("rows") or []),
+        }
+        layout_guides.append(guide)
+    bg = "#e8f5e9" if scope and scope.get("kind") == "component" else _page_background(current, project)
     return {
-        "screen": {"width": screen_w, "height": screen_h, "bg_color": _page_background(current, project)},
-        "page": str(current.get("name") or "main"),
+        "screen": {"width": screen_w, "height": screen_h, "bg_color": bg},
+        "page": page_label,
         "nodes": nodes,
         "selected_ids": list(selected),
         "layout_assist": bool(layout_assist),
+        "layout_guides": layout_guides,
         "grid": {"enabled": bool(grid_enabled), "size": max(1, int(grid_size))},
+        "edit_scope": copy.deepcopy(scope) if scope else None,
     }

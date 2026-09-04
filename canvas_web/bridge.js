@@ -1,6 +1,56 @@
-/* Python ↔ Web message bridge over local HTTP */
+/* Python ↔ Web message bridge；传输与消息协议解耦。 */
 (function (global) {
   "use strict";
+
+  /** @typedef {{ name: string, start: function(Bridge): void, send: function(object): void }} PreviewTransport */
+
+  function createWebView2Transport() {
+    return {
+      name: "webview2",
+      start: function (bridge) {
+        global.chrome.webview.addEventListener("message", function (event) {
+          const envelope = event.data || {};
+          for (const message of (envelope.messages || [])) bridge.handleInbound(message);
+        });
+      },
+      send: function (payload) {
+        global.chrome.webview.postMessage(payload);
+      },
+    };
+  }
+
+  function createHttpLongPollTransport() {
+    return {
+      name: "http",
+      start: function (bridge) {
+        (async function loop() {
+          for (;;) {
+            try {
+              const res = await fetch("/api/pull?wait=20", { cache: "no-store" });
+              const data = await res.json();
+              for (const message of (data.messages || [])) bridge.handleInbound(message);
+            } catch (_err) {
+              await new Promise(function (r) { setTimeout(r, 150); });
+            }
+          }
+        })();
+      },
+      send: function (payload) {
+        fetch("/api/push", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }).catch(function () {});
+      },
+    };
+  }
+
+  function selectTransport() {
+    if (global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessage === "function") {
+      return createWebView2Transport();
+    }
+    return createHttpLongPollTransport();
+  }
 
   const Bridge = {
     revision: 0,
@@ -15,20 +65,21 @@
     onLoad: null,
     onPatch: null,
     onOptions: null,
+    onPreviewProgram: null,
+    sequence: 0,
+    transport: "http",
+    _transport: null,
+
+    PreviewTransport: {
+      createWebView2: createWebView2Transport,
+      createHttpLongPoll: createHttpLongPollTransport,
+      select: selectTransport,
+    },
 
     async pullLoop() {
-      for (;;) {
-        try {
-          const res = await fetch("/api/pull", { cache: "no-store" });
-          const data = await res.json();
-          for (const message of data.messages || []) {
-            this.handleInbound(message);
-          }
-        } catch (_err) {
-          /* offline local server briefly restarting */
-        }
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      this._transport = selectTransport();
+      this.transport = this._transport.name;
+      this._transport.start(this);
     },
 
     handleInbound(message) {
@@ -64,6 +115,12 @@
         if (this.onLoad) this.onLoad(null, this.revision, message.scene);
         return;
       }
+      if (type === "preview_program") {
+        const revision = Number(message.document_revision);
+        if (Number.isFinite(revision) && revision !== this.revision) return;
+        if (this.onPreviewProgram) this.onPreviewProgram(message);
+        return;
+      }
       if (type === "ui_state") {
         if (message.options) Object.assign(this.options, message.options);
         if (this.onUiState) this.onUiState(message);
@@ -83,15 +140,30 @@
     },
 
     intent(intent) {
-      this.push({ type: "intent", intent });
+      const payload = Object.assign({}, intent || {});
+      if (!payload.interaction_id) payload.interaction_id = "web-" + (this.sequence + 1);
+      this.push({ type: "intent", intent: payload });
     },
 
     push(message) {
+      const payload = Object.assign({}, message || {}, {
+        sequence: ++this.sequence,
+        kind: String(message && message.type || "message"),
+        document_revision: this.revision,
+      });
+      if (this._transport) {
+        this._transport.send(payload);
+        return;
+      }
+      if (this.transport === "webview2" && global.chrome && global.chrome.webview) {
+        global.chrome.webview.postMessage(payload);
+        return;
+      }
       fetch("/api/push", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(message),
-      }).catch(() => {});
+        body: JSON.stringify(payload),
+      }).catch(function () {});
     },
   };
 
@@ -110,7 +182,7 @@
     for (const op of operations || []) {
       const parts = parsePointer(op.path || "");
       if (op.op === "remove") {
-        const parent = parts.slice(0, -1).reduce((n, k) => n[k], result);
+        const parent = parts.slice(0, -1).reduce(function (n, k) { return n[k]; }, result);
         const key = parts[parts.length - 1];
         if (Array.isArray(parent)) parent.splice(Number(key), 1);
         else delete parent[key];
@@ -136,4 +208,5 @@
 
   global.CanvasBridgeClient = Bridge;
   global.applyDslOps = applyOps;
+  global.PreviewTransport = Bridge.PreviewTransport;
 })(window);

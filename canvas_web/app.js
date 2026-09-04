@@ -10,12 +10,35 @@
     banner: document.getElementById("banner"),
     canvas: document.getElementById("lvgl-canvas"),
     previewMode: document.getElementById("preview-mode"),
+    perfTelemetry: document.getElementById("perf-telemetry"),
     assetTelemetry: document.getElementById("asset-telemetry"),
     assetDialog: document.getElementById("asset-diag-dialog"),
     assetBody: document.getElementById("asset-diag-body"),
   };
 
   let lastAssetDiag = null;
+  const perfStats = { overlay_ms: 0, wasm_ms: 0, compile_ms: 0, long_frames: 0, delta_count: 0 };
+
+  function recordPerformance(name, elapsed) {
+    const value = Math.max(0, Number(elapsed) || 0);
+    perfStats[name] = value;
+    if (value > 16.7) perfStats.long_frames += 1;
+    if (!roots.perfTelemetry) return;
+    const parts = [
+      "编辑 " + (perfStats.overlay_ms || 0).toFixed(1) + "ms",
+      "LVGL " + (perfStats.wasm_ms || 0).toFixed(1) + "ms",
+    ];
+    if (perfStats.compile_ms) parts.push("编译 " + perfStats.compile_ms.toFixed(0) + "ms");
+    if (perfStats.delta_count) parts.push("Δ" + perfStats.delta_count);
+    roots.perfTelemetry.textContent = parts.join(" · ");
+    const diag = previewRuntime && previewRuntime.getDiagnostics && previewRuntime.getDiagnostics();
+    roots.perfTelemetry.title = "最近耗时；长帧 " + perfStats.long_frames
+      + (diag ? ("；全量 " + (diag.full_rebuild_count || 0)
+        + " / 增量 " + (diag.incremental_apply_count || 0)
+        + " / delta " + (diag.delta_apply_count || 0)
+        + " / 丢弃 " + (diag.discarded_requests || 0)
+        + " / host重建 " + (diag.host_recreate_count || 0)) : "");
+  }
 
   function formatBytes(n) {
     const value = Number(n) || 0;
@@ -152,11 +175,13 @@
   }
 
   function paintSceneKeepingWasm(nextScene) {
+    const started = performance.now();
     scene = nextScene;
     window.CanvasInteract.setScene(scene);
     window.CanvasRenderer.paintScene(scene, roots);
     // paintScene 会写入不透明 inline background；若已在 WASM 模式需立刻清掉。
     syncPreviewChrome();
+    recordPerformance("overlay_ms", performance.now() - started);
   }
 
   /** ui_state / load / patch：有 PreviewProgram 才套 WASM；纯选中刷新只重画 DOM 辅助层。 */
@@ -168,7 +193,7 @@
     }
     paintSceneKeepingWasm(nextScene);
     if (opts.skipWasm) return;
-    applyWasmProgram(nextScene.preview_program);
+    applyWasmProgram(nextScene.preview_program, nextScene.preview_delta);
   }
   window.__previewIngestScene = ingestScene;
 
@@ -237,24 +262,32 @@
     }
   }
 
-  async function applyWasmProgram(program) {
-    if (!program) return;
-    pendingProgram = program;
+  async function applyWasmProgram(program, delta) {
+    if (!program && !(delta && delta.ops)) return;
+    pendingProgram = program || pendingProgram;
     if (!previewRuntime || !previewRuntime.module) return;
-    const generation = Number(program.generation);
+    const generation = Number((program && program.generation) || (delta && delta.generation));
     if (
       hasPaintedWasmFrame()
       && Number.isFinite(generation)
       && generation === lastProgramGeneration
       && generation === lastPaintedGeneration
+      && !(delta && delta.ops && delta.ops.length)
     ) {
-      // 同 generation 已画过：只校正叠层，必要时重刷一帧（防 hidden→visible 丢像素）。
       if (typeof previewRuntime._paint === "function") previewRuntime._paint();
       syncPreviewChrome();
       return;
     }
+    const applyStarted = performance.now();
     try {
-      const result = await previewRuntime.applyProgram(program);
+      let result;
+      if (delta && previewRuntime.applyDelta && (delta.kind === "hot" || delta.kind === "resource")) {
+        result = await previewRuntime.applyDelta(delta, program);
+        if (result && result.delta) perfStats.delta_count += 1;
+      } else {
+        result = await previewRuntime.applyProgram(program);
+      }
+      recordPerformance("wasm_ms", performance.now() - applyStarted);
       if (!result || result.mode === "stale" || result.mode === "none") {
         // 被更新的请求覆盖：无已 paint 帧时回 DOM，有帧则保留叠层状态。
         if (!hasPaintedWasmFrame()) {
@@ -298,6 +331,7 @@
       // 叠层/显示切换后再刷一次，避免首帧画在 hidden canvas 上。
       if (typeof previewRuntime._paint === "function") previewRuntime._paint();
     } catch (err) {
+      recordPerformance("wasm_ms", performance.now() - applyStarted);
       const message = String(err && err.message || err);
       if (/stale PreviewProgram/i.test(message)) {
         syncPreviewChrome();
@@ -355,6 +389,18 @@
     return 0;
   }
 
+  function flushWasmPointer(phase) {
+    if (!previewRuntime || !previewRuntime.module || !previewRuntime.host) return;
+    /* 按下/抬起必须各经历一次 LVGL tick，否则同帧内 press+release 不会产生 CLICKED。 */
+    try {
+      previewRuntime.module._js_preview_host_tick(previewRuntime.host, 16);
+      if (phase === "up" || phase === "down") {
+        const events = previewRuntime.pollEvents();
+        if (events && events.length) dispatchWasmEvents(events);
+      }
+    } catch (_err) { /* 输入刷新失败不阻断后续抬起 */ }
+  }
+
   window.CanvasApp = {
     useWasmInput: function () {
       return !!(
@@ -371,6 +417,72 @@
       const y = Math.round(pt.y);
       const pressed = phase !== "up";
       previewRuntime.setPointer(x, y, pressed);
+      flushWasmPointer(phase);
+    },
+    beginTransientEdit: function (id) {
+      if (!previewRuntime || !hasPaintedWasmFrame() || !previewRuntime.beginTransientEdit) return false;
+      return previewRuntime.beginTransientEdit(id);
+    },
+    updateTransientGeometry: function (id, patch) {
+      if (!previewRuntime || !previewRuntime.setTransientGeometry) return false;
+      return previewRuntime.setTransientGeometry(id, patch || {});
+    },
+    commitTransientEdit: function (id) {
+      return !!(previewRuntime && previewRuntime.commitTransientEdit && previewRuntime.commitTransientEdit(id));
+    },
+    rollbackTransientEdit: function (id) {
+      return !!(previewRuntime && previewRuntime.rollbackTransientEdit && previewRuntime.rollbackTransientEdit(id));
+    },
+    previewTransientProperty: function (id, name, value, meta) {
+      if (!previewRuntime || !previewRuntime.setTransientProperty) return false;
+      return previewRuntime.setTransientProperty(id, name, value, meta || {});
+    },
+    recordPerformance: recordPerformance,
+    previewPropertyPatch: function (id, patch) {
+      if (!id || !patch || !scene) return false;
+      const node = (scene.nodes || []).find(function (item) { return item.id === id; });
+      if (!node) return false;
+      let changed = false;
+      Object.keys(patch).forEach(function (name) {
+        const value = patch[name];
+        if (["x", "y", "width", "height"].includes(name)) {
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) {
+            if (!previewRuntime._transientEdits || !previewRuntime._transientEdits[id]) {
+              previewRuntime.beginTransientEdit(id);
+            }
+            const geometry = {};
+            if (name === "x") geometry.dx = numeric - node.x;
+            else if (name === "y") geometry.dy = numeric - node.y;
+            else if (name === "width") geometry.width = numeric;
+            else geometry.height = numeric;
+            changed = previewRuntime.setTransientGeometry(id, geometry) || changed;
+            if (name === "width") node.w = numeric;
+            else if (name === "height") node.h = numeric;
+            else node[name] = numeric;
+          }
+        } else if (["bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size", "font_family"].includes(name)) {
+          node.style = Object.assign({}, node.style || {});
+          node.style[name] = value;
+        } else if (["text", "value", "min_value", "max_value", "checked", "visible", "locked"].includes(name)) {
+          node[name] = value;
+          if (name === "visible") node.hidden = !value;
+        }
+        const applied = !["x", "y", "width", "height", "locked"].includes(name) && previewRuntime && previewRuntime.setTransientProperty
+          ? previewRuntime.setTransientProperty(id, name, value, node)
+          : false;
+        changed = applied || changed;
+      });
+      if (window.CanvasRenderer && window.CanvasRenderer.updateInteraction) {
+        window.CanvasRenderer.updateInteraction(scene, roots, node);
+      }
+      return changed;
+    },
+    updateSelection: function (ids) {
+      if (!scene) return;
+      scene.selected_ids = Array.isArray(ids) ? ids.slice() : [];
+      window.CanvasInteract.setScene(scene);
+      window.CanvasRenderer.updateInteraction(scene, roots);
     },
   };
 
@@ -405,6 +517,17 @@
   };
   window.CanvasBridgeClient.onPatch = function (_ops, _rev, _snapshot, maybeScene) {
     ingestScene(maybeScene);
+  };
+  window.CanvasBridgeClient.onPreviewProgram = function (message) {
+    if (!message) return;
+    if (message.metrics && Number.isFinite(Number(message.metrics.preview_compile_ms))) {
+      recordPerformance("compile_ms", Number(message.metrics.preview_compile_ms));
+    }
+    if (message.error && roots.previewMode) roots.previewMode.title = String(message.error);
+    if (!message.program && !(message.preview_delta && message.preview_delta.ops)) return;
+    if (scene && message.program) scene.preview_program = message.program;
+    if (scene && message.preview_delta) scene.preview_delta = message.preview_delta;
+    applyWasmProgram(message.program, message.preview_delta);
   };
   window.CanvasBridgeClient.onOptions = function () {
     refreshFromSnapshot();

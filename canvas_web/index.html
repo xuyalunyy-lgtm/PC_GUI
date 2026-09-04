@@ -52,6 +52,7 @@
         </select>
         <span id="badge">加载中</span>
         <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
+        <span id="perf-telemetry" class="perf-telemetry" title="最近一次编辑覆盖层与 LVGL 同步耗时">编辑 — · LVGL —</span>
         <button type="button" id="asset-telemetry" class="asset-telemetry" title="点击查看资源缓存详情">资源 —</button>
       </div>
     </header>
@@ -111,6 +112,15 @@
                   </select>
                 </label>
                 <label data-field="target">键盘目标 <input name="target" placeholder="textarea id" /></label>
+                <label data-field="visible">可见
+                  <select name="visible"><option value="true">显示</option><option value="false">隐藏</option></select>
+                </label>
+                <label data-field="locked">编辑锁定
+                  <select name="locked"><option value="false">可编辑</option><option value="true">锁定</option></select>
+                </label>
+                <label data-field="checked">选中状态
+                  <select name="checked"><option value="false">未选中</option><option value="true">已选中</option></select>
+                </label>
               </div>
             </details>
             <details class="prop-group" open>
@@ -171,7 +181,7 @@
                 <label class="span-2" data-field="event_target">目标控件 <input name="event_target" placeholder="控件 id" /></label>
               </div>
             </details>
-            <button type="submit">应用属性</button>
+            <button type="submit" class="props-submit-secondary" title="输入后会自动预览并提交；此按钮用于立即提交全部字段">立即提交</button>
           </form>
         </section>
       </aside>

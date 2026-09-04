@@ -2,6 +2,7 @@
 """SSIM fixture 包元数据 / 可选像素验收。"""
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from pathlib import Path
@@ -80,6 +81,11 @@ class V3QualityReportTests(unittest.TestCase):
             self.assertIn("rom_estimate_bytes", budget)
             source_map = (out / "ui_source_map.json").read_text(encoding="utf-8")
             self.assertIn("dsl_path", source_map)
+            source_payload = json.loads(source_map)
+            self.assertTrue(source_payload["entries"])
+            self.assertGreater(source_payload["entries"][0]["end_line"], 0)
+            generated_c = (out / source_payload["entries"][0]["file"]).read_text(encoding="utf-8")
+            self.assertIn("@ui-source", generated_c)
 
 
 if __name__ == "__main__":
