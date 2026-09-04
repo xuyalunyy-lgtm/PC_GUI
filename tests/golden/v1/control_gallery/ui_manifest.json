@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "generator": "ui_productivity",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "project": "lvgl_control_gallery",
+  "pages": [
+    "basic",
+    "input",
+    "data",
+    "extra"
+  ],
+  "widget_count": 53,
+  "widget_types": {
+    "label": 12,
+    "button": 10,
+    "switch": 1,
+    "checkbox": 2,
+    "slider": 2,
+    "bar": 2,
+    "arc": 2,
+    "container": 2,
+    "led": 2,
+    "spinner": 2,
+    "dropdown": 2,
+    "roller": 1,
+    "textarea": 1,
+    "keyboard": 1,
+    "list": 1,
+    "table": 1,
+    "chart": 1,
+    "tabview": 1,
+    "tileview": 1,
+    "scale": 1,
+    "meter": 1,
+    "image": 2,
+    "custom_container": 1,
+    "component": 1
+  },
+  "resource_budget": {
+    "object_count_estimate": 57,
+    "asset_count": 2,
+    "flash_bytes_known": false,
+    "ram_bytes_known": false
+  },
+  "assets": [
+    "demo.gif",
+    "placeholder.png"
+  ],
+  "languages": [],
+  "input": {
+    "requires_driver": false,
+    "optional_group_argument": true
+  }
+}

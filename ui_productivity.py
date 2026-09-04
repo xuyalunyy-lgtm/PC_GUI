@@ -1770,9 +1770,19 @@ target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | None = None) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
+    api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
+        2 if generator_api_version is None else int(generator_api_version)
+    )
+    if project.get("framework") == "lvgl" and api >= 2:
+        from codegen.generate_v2 import generate_v2
+        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+    return _generate_project_v1(project, out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview)
+
+
+def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     suffixes = ("h", "cpp") if project["framework"] == "qt" else ("h", "c")
     page_dir = out / "pages"
@@ -1815,9 +1825,17 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     return paths + materialize_dependencies(project, out)
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | None = None) -> list[Path]:
     if is_project_spec(spec):
-        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview)
+        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version)
+    project = normalize_project(spec)
+    api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
+        2 if generator_api_version is None else int(generator_api_version)
+    )
+    if project.get("framework") == "lvgl" and api >= 2:
+        from codegen.generate_v2 import generate_v2
+        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+    # Legacy single-page flat layout (Qt / LVGL 8).
     out.mkdir(parents=True, exist_ok=True)
     font_header = "dependencies/fonts/ui_project_font.h" if embed_lvgl_font and spec["framework"] == "lvgl" else None
     header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec, font_header=font_header, live_preview=live_preview)

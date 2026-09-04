@@ -481,11 +481,11 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertIn("card", scene_ids)
         out = Path(tempfile.mkdtemp())
         generate(spec, out)
-        extra_c = next(out.rglob("page_extra.c")).read_text(encoding="utf-8")
+        extra_c = next(out.rglob("ui_page_extra.c")).read_text(encoding="utf-8")
         self.assertIn("lv_gif_create", extra_c)
-        self.assertIn("lv_gif_set_src(anim, &ui_img_demo)", extra_c)
+        self.assertIn("lv_gif_set_src(page->anim, &ui_img_demo)", extra_c)
         self.assertIn("LV_COLOR_FORMAT_RAW", next(out.rglob("ui_img_demo.c")).read_text(encoding="utf-8"))
-        self.assertTrue(any(out.rglob("comp_status_card.c")))
+        self.assertTrue(any(out.rglob("ui_component_status_card.c")))
 
     def test_add_image_and_nested_container_child(self) -> None:
         self.app.handle_command({"name": "new_project"})

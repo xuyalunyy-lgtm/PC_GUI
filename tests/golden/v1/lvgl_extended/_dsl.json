@@ -1,0 +1,158 @@
+{
+  "schema_version": 2,
+  "project": "lvgl_extended_demo",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "screen": {
+    "width": 320,
+    "height": 240
+  },
+  "initial_page": "main",
+  "model": {
+    "feature_enabled": true,
+    "progress": 60
+  },
+  "translations": {
+    "en": {
+      "title": "Extended LVGL"
+    },
+    "zh-CN": {
+      "title": "扩展 LVGL"
+    }
+  },
+  "components": [
+    {
+      "name": "status_card",
+      "width": 130,
+      "height": 42,
+      "props": {
+        "title": "Status"
+      },
+      "widgets": [
+        {
+          "id": "caption",
+          "type": "label",
+          "text": "{{title}}",
+          "x": 8,
+          "y": 10,
+          "width": "content",
+          "height": 20
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "main",
+      "widgets": [
+        {
+          "id": "root",
+          "type": "container",
+          "x": 0,
+          "y": 0,
+          "width": "100%",
+          "height": "100%",
+          "layout": {
+            "type": "flex",
+            "flow": "column",
+            "row_gap": 8
+          },
+          "style": {
+            "pad_all": 12
+          }
+        },
+        {
+          "id": "title",
+          "type": "label",
+          "parent": "root",
+          "text": "Extended LVGL",
+          "text_key": "title",
+          "x": 0,
+          "y": 0,
+          "width": "content",
+          "height": 24,
+          "styles": [
+            {
+              "part": "main",
+              "state": "default",
+              "props": {
+                "text_align": "center",
+                "text_letter_space": 1
+              }
+            }
+          ]
+        },
+        {
+          "id": "enabled",
+          "type": "switch",
+          "parent": "root",
+          "x": 0,
+          "y": 0,
+          "width": 56,
+          "height": 32,
+          "checked": true,
+          "focus_order": 1,
+          "binding": {
+            "checked": "feature_enabled"
+          },
+          "events": {
+            "clicked": {
+              "action": "set",
+              "target": "progress",
+              "property": "value",
+              "value": 75
+            }
+          }
+        },
+        {
+          "id": "progress",
+          "type": "bar",
+          "parent": "root",
+          "x": 0,
+          "y": 0,
+          "width": "80%",
+          "height": 18,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 60,
+          "binding": {
+            "value": "progress"
+          },
+          "styles": [
+            {
+              "part": "indicator",
+              "state": "default",
+              "props": {
+                "bg_color": "#3478C9"
+              }
+            }
+          ]
+        },
+        {
+          "id": "choice",
+          "type": "dropdown",
+          "parent": "root",
+          "text": "Normal\nEco\nBoost",
+          "x": 0,
+          "y": 0,
+          "width": 150,
+          "height": 36,
+          "focus_order": 2
+        },
+        {
+          "id": "card",
+          "type": "component",
+          "component": "status_card",
+          "props": {
+            "title": "Runtime ready"
+          },
+          "parent": "root",
+          "x": 0,
+          "y": 0,
+          "width": 130,
+          "height": 42
+        }
+      ]
+    }
+  ]
+}

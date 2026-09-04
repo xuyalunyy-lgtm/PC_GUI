@@ -1,0 +1,7 @@
+{
+  "example": "examples/lvgl_control_gallery.json",
+  "runtime_profile_present": true,
+  "create_ok": false,
+  "build_returncode": null,
+  "build_excerpt": "ValueError: 缺少转换资源: ui_img_placeholder.c\n缺少转换资源: ui_img_demo.c"
+}

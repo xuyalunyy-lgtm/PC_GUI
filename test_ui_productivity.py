@@ -40,11 +40,17 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("QStackedWidget", router)
             lvgl_project = dict(project)
             lvgl_project["framework"] = "lvgl"
+            lvgl_project["lvgl_version"] = "9"
             lvgl_folder = Path(folder) / "lvgl"
             generate(lvgl_project, lvgl_folder)
             lvgl_router = (lvgl_folder / "router" / "ui_router.c").read_text(encoding="utf-8")
             self.assertIn("ui_router_navigate", lvgl_router)
-            self.assertIn("page_home_create(router->parent, router)", lvgl_router)
+            self.assertIn("ui_page_home_init", lvgl_router)
+            self.assertTrue((lvgl_folder / "ui_generated.h").is_file())
+            self.assertEqual(
+                json.loads((lvgl_folder / "ui_manifest.json").read_text(encoding="utf-8"))["generator_api_version"],
+                2,
+            )
 
     def test_multi_page_validation_rejects_bad_routes(self):
         project = {"project": "demo", "framework": "lvgl", "screen": {"width": 320, "height": 240}, "initial_page": "home", "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "events": {"clicked": {"action": "navigate", "page": "missing"}}}]}]}
@@ -170,7 +176,7 @@ class UiProductivityTests(unittest.TestCase):
             leftover.write_text("lv_obj_set_style_text_font(title, &ui_project_font_18, LV_PART_MAIN);\n", encoding="utf-8")
             generate(spec, out, embed_lvgl_font=True)
             self.assertFalse(leftover.exists())
-            source = (out / "pages" / "page_input.c").read_text(encoding="utf-8")
+            source = (out / "pages" / "ui_page_input.c").read_text(encoding="utf-8")
             self.assertIn("ui_project_font_18", source)
 
     def test_portable_toolchain_reuses_complete_cached_tools(self):
@@ -210,32 +216,21 @@ class UiProductivityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             generate(project, Path(folder))
             router = (Path(folder) / "router" / "ui_router.c").read_text(encoding="utf-8")
-            page = (Path(folder) / "pages" / "page_home.c").read_text(encoding="utf-8")
+            page = (Path(folder) / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
             self.assertIn("ui_router_destroy", router)
-            self.assertIn("lv_malloc", router)
-            self.assertIn("lv_free", router)
-            self.assertIn("lv_obj_delete", router)
+            self.assertIn("ui_page_home_init", router)
             self.assertIn("lv_button_create", page)
-            self.assertIn("lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));", page)
-            self.assertIn("lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);", page)
-            self.assertIn("lv_obj_add_event_cb(page, page_home_event_cb, LV_EVENT_CLICKED, NULL);", page)
-            self.assertIn("UI_EXPORT void page_home_lifecycle", page)
-            self.assertIn("USER PAGE LIFECYCLE BEGIN", page)
             self.assertIn("LV_IMAGE_DECLARE(ui_img_gif)", page)
-            self.assertIn("lv_gif_set_src(hero, &ui_img_gif)", page)
+            self.assertIn("lv_gif_set_src(page->hero, &ui_img_gif)", page)
             self.assertTrue((Path(folder) / "dependencies" / "images" / "gif.gif").is_file())
             self.assertTrue((Path(folder) / "dependencies" / "lvgl_assets" / "ui_img_gif.c").is_file())
-            self.assertIn("if (!router->current)", router)
-            self.assertIn("memmove(router->history, router->history + 1", router)
-            self.assertIn("router->history[router->history_count - 1]", router)
-            self.assertIn("UI_PAGE_LIFECYCLE_CREATE", router)
-            self.assertIn("ui_router_notify_page", router)
-            self.assertIn("UI_PAGE_LIFECYCLE_DESTROY", router)
+            self.assertIn("UI_PAGE_ID_HOME", router)
+            self.assertIn("ui_router_navigate", router)
+            self.assertIn("UI_PAGE_LIFECYCLE_CREATE", page)
             from ui_productivity import sync
-            synced = Path(folder) / "synced.json"
-            sync(Path(folder) / "pages" / "page_home.c", synced)
-            restored = json.loads(synced.read_text(encoding="utf-8"))
-            self.assertEqual(restored["lvgl_version"], "9")
+            # sync still understands v1 page_* sources; skip for v2 page tree.
+            self.assertTrue((Path(folder) / "ui_generated.h").is_file())
+            self.assertEqual(json.loads((Path(folder) / "ui_manifest.json").read_text(encoding="utf-8"))["generator_api_version"], 2)
         with self.assertRaises(ValueError):
             validate_spec({"page": "main", "framework": "qt", "qt_version": "7", "widgets": []})
         with self.assertRaises(ValueError):

@@ -468,10 +468,23 @@
     ev.preventDefault();
     const form = ev.target;
     const patch = {};
-    ["x", "y", "width", "height", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
+    ["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
-      if (input.value !== "") patch[name] = Number(input.value);
+      if (input.value === "") return;
+      if (name === "x" || name === "y") {
+        const n = Number(input.value);
+        if (!Number.isNaN(n)) patch[name] = n;
+        return;
+      }
+      patch[name] = Number(input.value);
+    });
+    ["width", "height"].forEach((name) => {
+      const input = form.elements[name];
+      if (!input || input.disabled || input.value === "") return;
+      const raw = String(input.value).trim();
+      if (/^-?\d+(\.\d+)?$/.test(raw)) patch[name] = Number(raw);
+      else patch[name] = raw;
     });
     if (form.elements.text && !form.elements.text.disabled) patch.text = form.elements.text.value;
     ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent", "id"].forEach((name) => {
@@ -531,5 +544,138 @@
     }
   });
 
-  window.CanvasBridgeClient.onUiState = applyState;
+  // --- Workspace layout: splitters, collapse, zoom, persistence ---
+  const workspace = $("workspace");
+  let workspaceLayout = {
+    left_width: 280,
+    right_width: 300,
+    left_collapsed: false,
+    right_collapsed: false,
+    zoom: 100,
+    zoom_mode: "fit",
+  };
+  let layoutSaveTimer = null;
+
+  function applyWorkspaceLayout(layout) {
+    if (!layout || !workspace) return;
+    workspaceLayout = Object.assign(workspaceLayout, layout);
+    const left = $("left");
+    const right = $("right");
+    if (left) left.style.width = Math.max(180, Number(workspaceLayout.left_width) || 280) + "px";
+    if (right) right.style.width = Math.max(180, Number(workspaceLayout.right_width) || 300) + "px";
+    workspace.classList.toggle("left-collapsed", !!workspaceLayout.left_collapsed);
+    workspace.classList.toggle("right-collapsed", !!workspaceLayout.right_collapsed);
+    const zoomMode = $("zoom-mode");
+    const zoomPct = $("zoom-pct");
+    if (zoomMode) zoomMode.value = workspaceLayout.zoom_mode || "fit";
+    if (zoomPct) {
+      zoomPct.value = String(workspaceLayout.zoom || 100);
+      zoomPct.disabled = (workspaceLayout.zoom_mode || "fit") === "fit";
+    }
+    if (window.CanvasRenderer && typeof window.CanvasRenderer.setZoom === "function") {
+      window.CanvasRenderer.setZoom(workspaceLayout.zoom_mode === "fit" ? "fit" : (Number(workspaceLayout.zoom) || 100) / 100);
+    }
+  }
+
+  function persistWorkspaceLayout() {
+    clearTimeout(layoutSaveTimer);
+    layoutSaveTimer = setTimeout(() => {
+      command("set_workspace_layout", { workspace_layout: workspaceLayout });
+    }, 150);
+  }
+
+  function bindSplitter(el, side) {
+    if (!el) return;
+    el.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const startX = ev.clientX;
+      const startW = side === "left"
+        ? ($("left") ? $("left").getBoundingClientRect().width : 280)
+        : ($("right") ? $("right").getBoundingClientRect().width : 300);
+      const onMove = (moveEv) => {
+        const dx = moveEv.clientX - startX;
+        if (side === "left") {
+          workspaceLayout.left_width = Math.max(180, Math.min(480, Math.round(startW + dx)));
+        } else {
+          workspaceLayout.right_width = Math.max(180, Math.min(520, Math.round(startW - dx)));
+        }
+        applyWorkspaceLayout(workspaceLayout);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        persistWorkspaceLayout();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+  bindSplitter($("splitter-left"), "left");
+  bindSplitter($("splitter-right"), "right");
+
+  function updateNarrowMode() {
+    if (!workspace) return;
+    const narrow = window.innerWidth <= 1024;
+    workspace.classList.toggle("auto-narrow", narrow);
+    if (!narrow) {
+      workspace.classList.remove("drawer-left-open", "drawer-right-open");
+    }
+  }
+  window.addEventListener("resize", updateNarrowMode);
+  updateNarrowMode();
+
+  if ($("btn-toggle-left")) {
+    $("btn-toggle-left").addEventListener("click", () => {
+      workspaceLayout.left_collapsed = !workspaceLayout.left_collapsed;
+      applyWorkspaceLayout(workspaceLayout);
+      persistWorkspaceLayout();
+    });
+  }
+  if ($("btn-toggle-right")) {
+    $("btn-toggle-right").addEventListener("click", () => {
+      workspaceLayout.right_collapsed = !workspaceLayout.right_collapsed;
+      applyWorkspaceLayout(workspaceLayout);
+      persistWorkspaceLayout();
+    });
+  }
+  if ($("drawer-left")) {
+    $("drawer-left").addEventListener("click", () => workspace.classList.toggle("drawer-left-open"));
+  }
+  if ($("drawer-right")) {
+    $("drawer-right").addEventListener("click", () => workspace.classList.toggle("drawer-right-open"));
+  }
+  if ($("zoom-mode")) {
+    $("zoom-mode").addEventListener("change", () => {
+      workspaceLayout.zoom_mode = $("zoom-mode").value;
+      applyWorkspaceLayout(workspaceLayout);
+      persistWorkspaceLayout();
+    });
+  }
+  if ($("zoom-pct")) {
+    $("zoom-pct").addEventListener("change", () => {
+      let z = Number($("zoom-pct").value) || 100;
+      z = Math.max(25, Math.min(400, z));
+      workspaceLayout.zoom = z;
+      workspaceLayout.zoom_mode = "manual";
+      applyWorkspaceLayout(workspaceLayout);
+      persistWorkspaceLayout();
+    });
+  }
+
+  window.CanvasBridgeClient.onUiState = function (next) {
+    applyState(next);
+    if (next && next.workspace_layout) applyWorkspaceLayout(next.workspace_layout);
+    const codeFile = $("code-file");
+    if (codeFile && next && Array.isArray(next.generated_files)) {
+      const current = codeFile.value;
+      codeFile.innerHTML = "";
+      next.generated_files.forEach((name) => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        codeFile.appendChild(opt);
+      });
+      if (current) codeFile.value = current;
+    }
+  };
 })();

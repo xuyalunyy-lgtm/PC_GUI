@@ -88,9 +88,36 @@ LVGL 9 DSL 现支持常用控件：`switch`、`checkbox`、`bar`、`arc`、`drop
 
 除兼容原有 `style` 外，可用 `styles` 为 LVGL part/state 声明状态样式，例如 `{"part":"main","state":"pressed","props":{"bg_color":"#112233"}}`。事件可使用 `clicked`、`pressed`、`released`、`value_changed`、`focused`、`scroll` 等，并支持导航、显示/隐藏、状态切换、属性设置及业务回调。
 
-页面可通过 `binding` 将属性映射为业务 model key。生成的页头文件提供 `<page>_view_t`、`<page>_create_view`、`<page>_apply_text` 与 `<page>_apply_value`，业务代码无需依赖生成函数内部变量。生成多页面项目时还会产出 `ui_manifest.json` 与硬件无关的 `CMakeLists.txt`：它们只依赖 LVGL，不包含显示、触摸、输入或板级代码。
+页面可通过 `binding` 将属性映射为业务 model key。**LVGL 9 默认生成 Generator API v2**：
 
-通过 `focusable` 和 `focus_order` 可声明输入焦点顺序；生成代码的 `<page>_register_group(view, group)` 只把控件注册到调用方提供的 `lv_group_t`，不会创建或绑定任何硬件输入设备。项目的 `translations` 对象会交付为 `ui_strings.json`，并在 `ui_manifest.json` 中列出语言代码，方便业务层选择语言和调用页面绑定 API。
+- 入口：`ui_generated.h`、`ui_hooks.h`、`user/ui_user_hooks.c`（仅首次创建，再生不覆盖）
+- 页面：`pages/ui_page_<name>.{h,c}`，上下文结构 `ui_page_<name>_t`，API：`init` / `deinit` / `set_text|value|checked` / `register_group`
+- 组件：`components/ui_component_<name>.*`（兼容宏 `comp_<name>_create`）
+- 路由：`ui_page_id_t` + `ui_router_create(parent, hooks, user_data)` / `navigate` / `back` / `replace`
+- Manifest：`generator_api_version: 2`；覆盖前会把非空 USER SLOTS / LIFECYCLE / CUSTOM 导出到 `user/legacy_slots/` + `migration_report.json`
+
+接入示例：
+
+```c
+#include "ui_generated.h"
+#include "ui_user_hooks.h"
+
+ui_project_hooks_t hooks;
+memset(&hooks, 0, sizeof(hooks));
+ui_user_hooks_configure(&hooks);  /* 在 user/ 中绑定回调 */
+ui_router_t *router = ui_router_create(lv_screen_active(), &hooks, NULL);
+ui_router_navigate(router, UI_PAGE_ID_SETTINGS);
+```
+
+Qt / LVGL 8 与显式 `generator_api_version=1` 仍输出 v1（`page_*_create`、静态控件指针）。CLI 命令名不变。
+
+生成多页面项目时还会产出 `ui_manifest.json` 与硬件无关的 `CMakeLists.txt`：它们只依赖 LVGL，不包含显示、触摸、输入或板级代码。
+
+布局由 `layout_engine.resolve_page_layout` 统一计算 Absolute / Flex / Grid，即时画布与属性面板共用同一 `LayoutSnapshot`。模拟器预览 IPC 支持 `SNAPSHOT_GEOMETRY`（写入 `geometry_snapshot.json`，不进入交付 CMake）。
+
+通过 `focusable` 和 `focus_order` 可声明输入焦点顺序；生成代码的 `ui_page_*_register_group(page, group)` 只把控件注册到调用方提供的 `lv_group_t`，不会创建或绑定任何硬件输入设备。项目的 `translations` 对象会交付为 `ui_strings.json`，并在 `ui_manifest.json` 中列出语言代码。
+
+工作区三栏支持拖拽分隔、折叠、窄屏抽屉，以及 25%–400% 缩放；布局写入 `ui_productivity_settings.json`（不进 undo/DSL）。属性面板按「基础 / 布局 / 外观 / 数据 / 事件」分组，宽高支持 `120` / `50%` / `content` / `auto`。
 
 ## 内置字体
 

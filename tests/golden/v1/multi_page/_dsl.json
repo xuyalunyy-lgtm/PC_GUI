@@ -1,0 +1,70 @@
+{
+  "project": "multi_page_demo",
+  "framework": "lvgl",
+  "screen": {
+    "width": 320,
+    "height": 240
+  },
+  "initial_page": "home",
+  "components": [],
+  "pages": [
+    {
+      "name": "home",
+      "widgets": [
+        {
+          "id": "title",
+          "type": "label",
+          "text": "Home",
+          "x": 16,
+          "y": 16,
+          "width": 200,
+          "height": 28
+        },
+        {
+          "id": "settings_button",
+          "type": "button",
+          "text": "Settings",
+          "x": 16,
+          "y": 60,
+          "width": 120,
+          "height": 36,
+          "events": {
+            "clicked": {
+              "action": "navigate",
+              "page": "settings"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "settings",
+      "widgets": [
+        {
+          "id": "settings_title",
+          "type": "label",
+          "text": "Settings",
+          "x": 16,
+          "y": 16,
+          "width": 200,
+          "height": 28
+        },
+        {
+          "id": "back_button",
+          "type": "button",
+          "text": "Back",
+          "x": 16,
+          "y": 60,
+          "width": 120,
+          "height": 36,
+          "events": {
+            "clicked": {
+              "action": "back"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "lvgl_version": "9"
+}

@@ -35,6 +35,7 @@ from editor_core import (
     PAGE_PARENT_LABEL,
     PreviewSession,
     ProjectDocument,
+    SETTINGS_PATH,
     WIDGET_TYPE_GROUPS,
     WIDGET_TYPE_LABELS,
     aligned_widget_xy,
@@ -125,6 +126,15 @@ class EditorService:
         self._layout_assist = True
         self._force_tk_preview = False
         self._subwindow_mode = "canvas"
+        self._workspace_layout = {
+            "left_width": 280,
+            "right_width": 300,
+            "left_collapsed": False,
+            "right_collapsed": False,
+            "zoom": 100,
+            "zoom_mode": "fit",
+        }
+        self._load_workspace_settings()
         self.last_generated_dir: Path | None = None
         self.selected_ids: list[str] = []
         self.selected_widget: str | None = None
@@ -279,6 +289,7 @@ class EditorService:
             "simulator_running": self._simulator_running(),
             "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
             "options": self._canvas_options_payload(),
+            "workspace_layout": dict(self._workspace_layout),
             "dirty": self._dirty,
         }
 
@@ -429,6 +440,7 @@ class EditorService:
             "set_screen": lambda: self._set_screen(payload),
             "set_grid": lambda: self._set_grid(payload),
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
+            "set_workspace_layout": lambda: self._set_workspace_layout(payload),
             "nudge": lambda: self.nudge(str(payload.get("keysym") or "Right"), int(payload.get("state") or 0)),
             "intent": lambda: self._on_canvas_intent(payload.get("intent") or payload),
             "repair_webview2": lambda: None,
@@ -486,6 +498,44 @@ class EditorService:
 
     def _set_layout_assist(self, enabled: bool) -> None:
         self._layout_assist = bool(enabled)
+
+    def _load_workspace_settings(self) -> None:
+        try:
+            if not SETTINGS_PATH.is_file():
+                return
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            layout = data.get("workspace_layout") if isinstance(data, dict) else None
+            if isinstance(layout, dict):
+                self._workspace_layout.update({key: layout[key] for key in self._workspace_layout if key in layout})
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    def _save_workspace_settings(self) -> None:
+        payload = {"workspace_layout": dict(self._workspace_layout)}
+        try:
+            SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _set_workspace_layout(self, payload: dict) -> None:
+        layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload
+        if not isinstance(layout, dict):
+            return
+        for key in ("left_width", "right_width", "zoom"):
+            if key in layout:
+                try:
+                    self._workspace_layout[key] = int(layout[key])
+                except (TypeError, ValueError):
+                    pass
+        for key in ("left_collapsed", "right_collapsed"):
+            if key in layout:
+                self._workspace_layout[key] = bool(layout[key])
+        if "zoom_mode" in layout:
+            mode = str(layout["zoom_mode"] or "fit")
+            self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"
+            self._canvas_scale_mode = "fit" if self._workspace_layout["zoom_mode"] == "fit" else "manual"
+        self._save_workspace_settings()
+        # Intentionally not recorded in undo / DSL history.
         self._push_instant_canvas()
 
     def apply_widget_patch(self, patch: dict[str, Any]) -> None:
@@ -956,41 +1006,25 @@ class EditorService:
         return int(round(value / size) * size)
 
     def _layout_dimension(self, value: object, available: float, *, content: float = 24.0) -> float:
-        if isinstance(value, (int, float)):
-            return max(0.0, float(value))
-        if isinstance(value, str):
-            raw = value.strip().lower()
-            if raw == "content":
-                return max(1.0, content)
-            if raw.endswith("%"):
-                try:
-                    return max(0.0, available * float(raw[:-1]) / 100.0)
-                except ValueError:
-                    return 1.0
-            try:
-                return max(0.0, float(raw))
-            except ValueError:
-                return 1.0
-        return 1.0
+        from layout_engine import resolve_dimension
+        px, _mode = resolve_dimension(value, int(available), content_fallback=int(content))
+        return float(px)
 
     def _layout_widget_size(self, widget: dict, widgets: list, seen: set[str] | None = None) -> tuple[float, float]:
-        seen = set() if seen is None else set(seen)
-        widget_id = str(widget.get("id", ""))
+        from layout_engine import resolve_page_layout
         screen_w, screen_h = getattr(self, "_layout_screen_size", (320.0, 240.0))
-        parent = widgets_by_id(widgets).get(widget_parent_id(widget))
-        if parent is not None and str(parent.get("id", "")) not in seen:
-            seen.add(widget_id)
-            available_w, available_h = self._layout_widget_size(parent, widgets, seen)
-        else:
-            available_w, available_h = float(screen_w), float(screen_h)
-        text = str(widget.get("text", ""))
-        longest = max((len(line) for line in text.splitlines()), default=0)
-        content_w = max(24.0, longest * 8.0 + 10.0)
-        content_h = max(18.0, len(text.splitlines()) * 18.0 + 6.0)
-        return (
-            self._layout_dimension(widget.get("width", 0), available_w, content=content_w),
-            self._layout_dimension(widget.get("height", 0), available_h, content=content_h),
-        )
+        page = {"name": self.current_page or "main", "widgets": widgets}
+        project = {
+            "framework": "lvgl",
+            "screen": {"width": int(screen_w), "height": int(screen_h)},
+            "pages": [page],
+            "initial_page": page["name"],
+        }
+        snap = resolve_page_layout(project, page)
+        geom = snap.widgets.get(str(widget.get("id", "")))
+        if geom is None:
+            return 24.0, 24.0
+        return float(geom.w), float(geom.h)
 
     @staticmethod
     def _intersect_rect(first: tuple[float, float, float, float], second: tuple[float, float, float, float]):

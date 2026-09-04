@@ -1,0 +1,39 @@
+{
+  "schema_version": 2,
+  "project": "cjk",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "screen": {
+    "width": 240,
+    "height": 120
+  },
+  "initial_page": "main",
+  "pages": [
+    {
+      "name": "main",
+      "widgets": [
+        {
+          "id": "title",
+          "type": "label",
+          "text": "中文标题",
+          "x": 8,
+          "y": 8,
+          "width": 200,
+          "height": 28,
+          "style": {
+            "font_size": 18
+          }
+        },
+        {
+          "id": "body",
+          "type": "label",
+          "text": "标签页子控件",
+          "x": 8,
+          "y": 48,
+          "width": 200,
+          "height": 24
+        }
+      ]
+    }
+  ]
+}

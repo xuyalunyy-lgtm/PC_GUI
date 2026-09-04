@@ -1,0 +1,275 @@
+{
+  "cases": {
+    "cjk_fonts": {
+      "files": {
+        "CMakeLists.txt": {
+          "sha256": "c65e1bc9ba03a9128e1d0cd401d89568b956f00dc9072169acc94652761b9e6b",
+          "bytes": 431,
+          "lines": 15
+        },
+        "pages/page_main.c": {
+          "sha256": "322f102d3ebf9dca91bf05f99d7800d4e6d69f266c65764b73138e4b8f46fed9",
+          "bytes": 2452,
+          "lines": 82
+        },
+        "pages/page_main.h": {
+          "sha256": "4065c449097c985527ef73caf53c9c4aebcf37a0643c1d1a82b3b684bfd11f2f",
+          "bytes": 980,
+          "lines": 26
+        },
+        "router/ui_router.c": {
+          "sha256": "ca4136a928d6f1a4a35a662b172bf91ef0020f247437d5c9a020b49541a7ce6c",
+          "bytes": 4211,
+          "lines": 102
+        },
+        "router/ui_router.h": {
+          "sha256": "e2adfcdbe6446787e698a3602eea8bed803cafb4be4ad4a29e183b83894314c8",
+          "bytes": 746,
+          "lines": 24
+        },
+        "ui_manifest.json": {
+          "sha256": "8882d68b26cd18974aaa8929180ef03142ce08508121d7dd359830ed2d8e2d2f",
+          "bytes": 478,
+          "lines": 26
+        }
+      },
+      "file_count": 6
+    },
+    "control_gallery": {
+      "files": {
+        "CMakeLists.txt": {
+          "sha256": "4c54aafa5e30384824995a1dd82eb0f135487fcf415f013c62de4c63b7680e39",
+          "bytes": 546,
+          "lines": 18
+        },
+        "components/comp_status_card.c": {
+          "sha256": "f994325de1f63c371c9be8a1ec7e62ec4b6a9591b0045e855812f86293d80ac4",
+          "bytes": 1602,
+          "lines": 37
+        },
+        "components/comp_status_card.h": {
+          "sha256": "045500011d5c818c8238fbf74658edd32bc149daf44ce2cdc7da1017d9dcf6ab",
+          "bytes": 445,
+          "lines": 15
+        },
+        "dependencies/images/demo.gif": {
+          "sha256": "8857cfd41c416fba2e0906c0d827c88d9ef47404dc7c3200d2675cef12e163f0",
+          "bytes": 848,
+          "lines": null
+        },
+        "dependencies/images/placeholder.png": {
+          "sha256": "9ba097e041060870044240fee0effdeaffc6a49aea7e671729eb5c4a61418c3e",
+          "bytes": 451,
+          "lines": null
+        },
+        "dependencies/lvgl_assets/ui_img_demo.c": {
+          "sha256": "55977200ed74e511ca0362fdf436faa237e5e1fd2e499ee46aa4492988f44921",
+          "bytes": 20008,
+          "lines": 210
+        },
+        "dependencies/lvgl_assets/ui_img_demo.meta.json": {
+          "sha256": "ea643b5697728bfb909fe020dc4c32df55e069b3a0bb0647f811f39ae7aab73f",
+          "bytes": 209,
+          "lines": 1
+        },
+        "dependencies/lvgl_assets/ui_img_placeholder.c": {
+          "sha256": "f6506985778155622161e700b9594f0f0257607a75811367881e10a6324dbd13",
+          "bytes": 113551,
+          "lines": 1138
+        },
+        "dependencies/lvgl_assets/ui_img_placeholder.meta.json": {
+          "sha256": "1213c4affd5932b109365b5c9544962d55a63b95979fba8e5f3ff17b2c846680",
+          "bytes": 210,
+          "lines": 1
+        },
+        "pages/page_basic.c": {
+          "sha256": "d167741a120c233adcd634e483e8d5e999b4ad6ba8001dedd3b1b086003c160d",
+          "bytes": 8614,
+          "lines": 217
+        },
+        "pages/page_basic.h": {
+          "sha256": "8bb57befcbb8b39abf39c3faa9ae1f5b6d3ed1cf9f220183142c4aa2de72f079",
+          "bytes": 1247,
+          "lines": 37
+        },
+        "pages/page_data.c": {
+          "sha256": "b45e55199f833e7a21cb7c4bad968dda58c03c85466a75673aaf9f1bd54d0732",
+          "bytes": 7911,
+          "lines": 209
+        },
+        "pages/page_data.h": {
+          "sha256": "14dea033d6603c73f5c84b3acfae1368b5592590589edd41cee1b529e173cfd1",
+          "bytes": 1272,
+          "lines": 39
+        },
+        "pages/page_extra.c": {
+          "sha256": "9ed1a48ec3074077e18ad9d94672c60636c63d5de7a08e8a87b1da224e437605",
+          "bytes": 10063,
+          "lines": 245
+        },
+        "pages/page_extra.h": {
+          "sha256": "718ed888911f95ea02f626c50b45416027342a6e4164e7538b740f51a72147f3",
+          "bytes": 1324,
+          "lines": 40
+        },
+        "pages/page_input.c": {
+          "sha256": "9ea6bbb0ae4fee163c92056ed63263724d10945ac2985cc124859434713c0e01",
+          "bytes": 6548,
+          "lines": 174
+        },
+        "pages/page_input.h": {
+          "sha256": "bc293a27a04380851cc27c39fe20bc2e54cfbb1f8794fc3301d384c2cf6c1ad3",
+          "bytes": 1151,
+          "lines": 33
+        },
+        "router/ui_router.c": {
+          "sha256": "95ce248a5427d0d1ddc3af23c435f4bb87430964a57937cd142611d4c65864b0",
+          "bytes": 4825,
+          "lines": 111
+        },
+        "router/ui_router.h": {
+          "sha256": "e2adfcdbe6446787e698a3602eea8bed803cafb4be4ad4a29e183b83894314c8",
+          "bytes": 746,
+          "lines": 24
+        },
+        "ui_manifest.json": {
+          "sha256": "2cf10debf8e5993d924f4f9a271347db7e0c12eb458f5dc4ca904d30aaea19b3",
+          "bytes": 982,
+          "lines": 55
+        }
+      },
+      "file_count": 20
+    },
+    "lvgl_extended": {
+      "files": {
+        "CMakeLists.txt": {
+          "sha256": "a163508146e672d85d38e15657ff1abf9fb1cef21243be5bbb16f684a84f49ad",
+          "bytes": 475,
+          "lines": 15
+        },
+        "components/comp_status_card.c": {
+          "sha256": "e81ed8e6677cb67f052f76e4b4fad3292def55b1b9b52d8d28cdd7113cfbd868",
+          "bytes": 1357,
+          "lines": 32
+        },
+        "components/comp_status_card.h": {
+          "sha256": "045500011d5c818c8238fbf74658edd32bc149daf44ce2cdc7da1017d9dcf6ab",
+          "bytes": 445,
+          "lines": 15
+        },
+        "pages/page_main.c": {
+          "sha256": "fe07b18fd049879c30b49e8fc7b415e5c8019b10baf9f362f5898af74d4640db",
+          "bytes": 5870,
+          "lines": 143
+        },
+        "pages/page_main.h": {
+          "sha256": "652f57d363bdada6acf0836d2255972a23aebe1cbfb2c5a96c28d59c193a8887",
+          "bytes": 1076,
+          "lines": 30
+        },
+        "router/ui_router.c": {
+          "sha256": "ca4136a928d6f1a4a35a662b172bf91ef0020f247437d5c9a020b49541a7ce6c",
+          "bytes": 4211,
+          "lines": 102
+        },
+        "router/ui_router.h": {
+          "sha256": "e2adfcdbe6446787e698a3602eea8bed803cafb4be4ad4a29e183b83894314c8",
+          "bytes": 746,
+          "lines": 24
+        },
+        "ui_manifest.json": {
+          "sha256": "f258ed00d40419b18552309d6081cc0e2b78aaf006fed4e41dfaccce5dbf0374",
+          "bytes": 608,
+          "lines": 34
+        },
+        "ui_strings.json": {
+          "sha256": "f02547471e56752ad3c8708a616439f33fa4b12478ef5d0e8df790f562d0c8f1",
+          "bytes": 92,
+          "lines": 8
+        }
+      },
+      "file_count": 9
+    },
+    "minimal_single": {
+      "files": {
+        "CMakeLists.txt": {
+          "sha256": "371c92aa8927e34671f941952e2a11e176e9eec31b95516666d52f3a8c64639a",
+          "bytes": 435,
+          "lines": 15
+        },
+        "pages/page_main.c": {
+          "sha256": "6dca703fc5052de48088a765b568846ddd932611c2cec1f8653cf1ff8d8ec2e3",
+          "bytes": 2408,
+          "lines": 85
+        },
+        "pages/page_main.h": {
+          "sha256": "b9529daab04abb9bf1e74dbe33f8613196dfa1216d97c8034e03303259623f05",
+          "bytes": 978,
+          "lines": 26
+        },
+        "router/ui_router.c": {
+          "sha256": "ca4136a928d6f1a4a35a662b172bf91ef0020f247437d5c9a020b49541a7ce6c",
+          "bytes": 4211,
+          "lines": 102
+        },
+        "router/ui_router.h": {
+          "sha256": "e2adfcdbe6446787e698a3602eea8bed803cafb4be4ad4a29e183b83894314c8",
+          "bytes": 746,
+          "lines": 24
+        },
+        "ui_manifest.json": {
+          "sha256": "ce758dceb5e2144c5681b69225c8ed1483644b3b10eaf8965d53412e5da281e7",
+          "bytes": 499,
+          "lines": 27
+        }
+      },
+      "file_count": 6
+    },
+    "multi_page": {
+      "files": {
+        "CMakeLists.txt": {
+          "sha256": "b04d81251cf899dc0c8a2764e6ba77af0bddf239235cad4c437ba195116c240f",
+          "bytes": 469,
+          "lines": 16
+        },
+        "pages/page_home.c": {
+          "sha256": "15d4f4d91b686b65995f58c074d9cf378b8366dca10be652b880386a3eaa566d",
+          "bytes": 2868,
+          "lines": 90
+        },
+        "pages/page_home.h": {
+          "sha256": "9179a89442eef066eb977f2a9b1ee6bd2904b984cba964dbfff502c5076a4b25",
+          "bytes": 991,
+          "lines": 26
+        },
+        "pages/page_settings.c": {
+          "sha256": "f184df8ba0396748ee3194ad2dc3e8ce7373ad601fee6234e06a48ece520d5b6",
+          "bytes": 2915,
+          "lines": 90
+        },
+        "pages/page_settings.h": {
+          "sha256": "55a8cd9ae6052c67d1864479f262ef3c226aa4f6e64d3be40d241d930185cf82",
+          "bytes": 1048,
+          "lines": 26
+        },
+        "router/ui_router.c": {
+          "sha256": "0b494559588e1be8b622d9a70a6dd3557fc2dc7a9c7ecdc504672bc4dcca8221",
+          "bytes": 4430,
+          "lines": 105
+        },
+        "router/ui_router.h": {
+          "sha256": "e2adfcdbe6446787e698a3602eea8bed803cafb4be4ad4a29e183b83894314c8",
+          "bytes": 746,
+          "lines": 24
+        },
+        "ui_manifest.json": {
+          "sha256": "c0878be13a43b1074c6fe1f0add0662c9e031025c97eeaefcc69d09deb5e39ea",
+          "bytes": 523,
+          "lines": 28
+        }
+      },
+      "file_count": 8
+    }
+  },
+  "generator_api_version": 1
+}

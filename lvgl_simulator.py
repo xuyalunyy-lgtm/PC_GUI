@@ -859,7 +859,7 @@ def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
     assets_dir = Path(str(profile.get("assets_dir", "")))
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
     generated_sources = []
-    for folder in ("pages", "components", "router"):
+    for folder in ("pages", "components", "router", "user"):
         root = project.generated_dir / folder
         if root.is_dir():
             generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in root.glob("*.c")))
@@ -906,9 +906,11 @@ add_subdirectory("{lvgl_root}" lvgl_build)
 {assets_set}
 add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/user"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
     "{assets_dir.as_posix() if assets_dir.as_posix() != "." else ""}"{extra_includes})
 target_compile_definitions({project.executable_name[:-4]} PRIVATE {extra_defs})
@@ -983,7 +985,8 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
 #include <SDL2/SDL.h>
 #endif
 #include "lvgl.h"
-#include "ui_router.h"
+#include "ui_generated.h"
+#include "ui_user_hooks.h"
 #include "ui_project_font.h"
 
 #define UI_LIVE_MAX_OBJECTS 128
@@ -1271,7 +1274,7 @@ static bool ui_frame_commit(const uint8_t *src, uint32_t src_stride, uint32_t w,
 
 static lv_obj_t *ui_live_snapshot_target(void) {{
     if (ui_live_router) {{
-        lv_obj_t *page = ui_router_current(ui_live_router);
+        lv_obj_t *page = ui_router_current_root(ui_live_router);
         if (page) return page;
     }}
     return lv_screen_active();
@@ -1364,6 +1367,26 @@ static bool ui_live_apply_job(ui_ipc_job_t *job) {{
     if (strcmp(job->fingerprint, UI_DSL_FINGERPRINT) != 0 && strcmp(job->fingerprint, "*") != 0) return false;
     if (job->page_gen != 0 && job->page_gen != ui_page_generation) return false;
     if (strcmp(job->op, "FRAME") == 0) return ui_frame_publish();
+    if (strcmp(job->op, "SNAPSHOT_GEOMETRY") == 0) {{
+        FILE *file = fopen("geometry_snapshot.json", "w");
+        if (!file) return false;
+        fprintf(file, "{{\\n");
+        unsigned written = 0;
+        for (unsigned index = 0; index < ui_live_object_count; index++) {{
+            lv_obj_t *item = ui_live_objects[index].obj;
+            if (!item || !lv_obj_is_valid(item)) continue;
+            if (written) fprintf(file, ",\\n");
+            fprintf(file,
+                "  \\"%s\\": {{\\"x\\": %d, \\"y\\": %d, \\"w\\": %d, \\"h\\": %d}}",
+                ui_live_objects[index].id,
+                (int)lv_obj_get_x(item), (int)lv_obj_get_y(item),
+                (int)lv_obj_get_width(item), (int)lv_obj_get_height(item));
+            written++;
+        }}
+        fprintf(file, "\\n}}\\n");
+        fclose(file);
+        return true;
+    }}
     if (strcmp(job->op, "WINDOW") == 0) {{
 #ifdef UI_PREVIEW_SDL
         SDL_Window *window = lv_sdl_window_get_window(lv_display_get_default());
@@ -1434,7 +1457,7 @@ static void ui_live_run_queue(void) {{
 static void ui_simulator_write_diagnostics(ui_router_t *router) {{
     FILE *file = fopen("diagnostic.log", "w");
     if (!file) return;
-    lv_obj_t *page = ui_router_current(router);
+    lv_obj_t *page = ui_router_current_root(router);
     fprintf(file, "page=%p children=%d\\n", (void *)page, page ? (int)lv_obj_get_child_count(page) : 0);
     const lv_font_t *page_font = page ? lv_obj_get_style_text_font(page, LV_PART_MAIN) : NULL;
     lv_font_glyph_dsc_t glyph = {{0}};
@@ -1501,13 +1524,16 @@ int main(int argc, char **argv) {{
         lv_unlock();
         return 3;
     }}
-    ui_router_t *router = ui_router_create(lv_display_get_screen_active(display));
+    ui_project_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    ui_user_hooks_configure(&hooks);
+    ui_router_t *router = ui_router_create(lv_display_get_screen_active(display), &hooks, NULL);
     ui_live_router = router;
     ui_page_generation = 1;
     if (router) {{
         ui_live_ensure_font_tree(lv_display_get_screen_active(display));
         ui_live_fix_overlay_fonts();
-        lv_obj_invalidate(ui_router_current(router));
+        lv_obj_invalidate(ui_router_current_root(router));
         lv_refr_now(display);
         ui_simulator_write_diagnostics(router);
     }}

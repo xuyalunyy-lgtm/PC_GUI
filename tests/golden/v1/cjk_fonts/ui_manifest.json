@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "generator": "ui_productivity",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "project": "cjk",
+  "pages": [
+    "main"
+  ],
+  "widget_count": 2,
+  "widget_types": {
+    "label": 2
+  },
+  "resource_budget": {
+    "object_count_estimate": 3,
+    "asset_count": 0,
+    "flash_bytes_known": false,
+    "ram_bytes_known": false
+  },
+  "assets": [],
+  "languages": [],
+  "input": {
+    "requires_driver": false,
+    "optional_group_argument": true
+  }
+}

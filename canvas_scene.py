@@ -96,34 +96,15 @@ def _page_background(page: dict[str, Any], project: dict[str, Any]) -> str:
 
 def resolve_geometry(page: dict[str, Any], screen_w: int, screen_h: int) -> dict[str, dict[str, int]]:
     """Resolve absolute x/y/w/h for each widget on a page."""
-    widgets = list(page.get("widgets") or [])
-    by_id = widgets_by_id(widgets)
-    sizes: dict[str, tuple[int, int]] = {}
+    from layout_engine import resolve_page_layout
 
-    def size_of(wid: str) -> tuple[int, int]:
-        if wid in sizes:
-            return sizes[wid]
-        widget = by_id[wid]
-        parent_id = widget_parent_id(widget)
-        if parent_id and parent_id in by_id:
-            pw, ph = size_of(parent_id)
-        else:
-            pw, ph = screen_w, screen_h
-        cw, ch = _content_size(widget)
-        width = _dimension(widget.get("width", cw), pw, content_fallback=cw)
-        height = _dimension(widget.get("height", ch), ph, content_fallback=ch)
-        sizes[wid] = (width, height)
-        return sizes[wid]
-
-    geometry: dict[str, dict[str, int]] = {}
-    for widget in ordered_widgets(widgets):
-        wid = str(widget.get("id") or "")
-        if not wid:
-            continue
-        x, y = widget_abs_xy(widget, widgets)
-        w, h = size_of(wid)
-        geometry[wid] = {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
-    return geometry
+    project = {
+        "framework": "lvgl",
+        "screen": {"width": screen_w, "height": screen_h},
+        "pages": [page if isinstance(page, dict) else {"name": "main", "widgets": []}],
+        "initial_page": (page.get("name") if isinstance(page, dict) else "main") or "main",
+    }
+    return resolve_page_layout(project, page).as_dict()
 
 
 def build_widget_node(

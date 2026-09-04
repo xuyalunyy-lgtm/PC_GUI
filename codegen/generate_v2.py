@@ -1,0 +1,984 @@
+#!/usr/bin/env python3
+"""LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from codegen.cwriter import CWriter
+from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
+from codegen.lower import lower_project
+from ui_productivity import (
+    BEGIN,
+    END,
+    CONTAINER_TYPES,
+    c_utf8_string,
+    materialize_dependencies,
+    normalize_project,
+    validate_spec,
+)
+
+
+def _size_expr(size: SizeExpr) -> str:
+    if isinstance(size, PixelSize):
+        return str(size.value)
+    if isinstance(size, PercentSize):
+        return f"LV_PCT({int(size.value)})"
+    return "LV_SIZE_CONTENT"
+
+
+def _enum_token(prefix: str, key: str) -> str:
+    token = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
+    return f"{prefix}_{token}"
+
+
+def _style_fingerprint(props: dict[str, Any]) -> str:
+    payload = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+
+
+def _color_hex(value: str) -> str:
+    return "0x" + value[1:].upper()
+
+
+def _widget_by_id(page: PageIR) -> dict[str, WidgetIR]:
+    return {widget.user_id: widget for widget in page.widgets}
+
+
+def _collect_bindings(page: PageIR) -> dict[str, list[tuple[WidgetIR, BindingIR]]]:
+    groups: dict[str, list[tuple[WidgetIR, BindingIR]]] = {"text": [], "value": [], "checked": []}
+    for widget in page.widgets:
+        for binding in widget.bindings:
+            if binding.prop in {"text", "label", "options"}:
+                groups["text"].append((widget, binding))
+            elif binding.prop == "value":
+                groups["value"].append((widget, binding))
+            elif binding.prop in {"checked", "visible"}:
+                groups.setdefault(binding.prop, []).append((widget, binding))
+                if binding.prop == "checked":
+                    groups["checked"].append((widget, binding))
+    return groups
+
+
+def _creator(widget: WidgetIR, lvgl_version: str) -> str:
+    button = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
+    image = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
+    mapping = {
+        "label": "lv_label_create", "button": button, "slider": "lv_slider_create",
+        "bar": "lv_bar_create", "arc": "lv_arc_create", "switch": "lv_switch_create",
+        "checkbox": "lv_checkbox_create", "dropdown": "lv_dropdown_create",
+        "roller": "lv_roller_create", "textarea": "lv_textarea_create",
+        "keyboard": "lv_keyboard_create", "list": "lv_list_create", "table": "lv_table_create",
+        "tabview": "lv_tabview_create", "tileview": "lv_tileview_create",
+        "chart": "lv_chart_create", "scale": "lv_scale_create", "meter": "lv_scale_create",
+        "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image,
+        "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create",
+    }
+    if widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
+        return "lv_gif_create"
+    if widget.props.get("component"):
+        return f"comp_{widget.props['component']}_create"
+    return mapping.get(widget.type, "lv_obj_create")
+
+
+def _image_symbol(asset: str) -> str:
+    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(str(asset)).stem)
+
+
+def emit_page_files(
+    project: ProjectIR,
+    page: PageIR,
+    *,
+    live_preview: bool = False,
+    embed_font: bool = False,
+) -> tuple[str, str]:
+    type_name = f"ui_page_{page.name}_t"
+    hooks_name = f"ui_page_{page.name}_hooks_t"
+    prefix = f"UI_PAGE_{page.name.upper()}"
+    bindings = _collect_bindings(page)
+    by_id = _widget_by_id(page)
+    flex_parents = {
+        widget.user_id
+        for widget in page.widgets
+        if widget.layout and widget.layout.type == "flex"
+    }
+
+    header = CWriter()
+    header.comment(f"Generated page API v{project.generator_api_version}: {page.name}")
+    header.line("#pragma once")
+    header.include_local("lvgl.h")
+    header.include_local("ui_common.h")
+    header.line("typedef struct ui_router_t ui_router_t;")
+    header.line(f"typedef struct {type_name} {type_name};")
+    header.line(f"typedef struct {hooks_name} {hooks_name};")
+    for kind in ("text", "value", "checked"):
+        entries = bindings.get(kind, [])
+        keys = []
+        seen = set()
+        for _widget, binding in entries:
+            token = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
+            if token not in seen:
+                seen.add(token)
+                keys.append(token)
+        header.blank()
+        header.begin_block("typedef enum")
+        header.line(f"{prefix}_{kind.upper()}_NONE = 0,")
+        for token in keys:
+            header.line(f"{token},")
+        header.end_block(f" {prefix.lower()}_{kind}_key_t;")
+    header.blank()
+    header.begin_block(f"struct {hooks_name}")
+    for callback in page.callback_names:
+        header.line(f"void (*{callback})({type_name} *page, lv_event_t *event, void *user_data);")
+    header.line(f"void (*on_lifecycle)({type_name} *page, ui_page_lifecycle_t phase, void *user_data);")
+    header.end_block(";")
+    header.blank()
+    header.begin_block(f"struct {type_name}")
+    header.line("lv_obj_t *root;")
+    for widget in page.widgets:
+        header.line(f"lv_obj_t *{widget.c_ident};")
+        if widget.visual_ident:
+            header.line(f"lv_obj_t *{widget.visual_ident};")
+    header.line("ui_router_t *router;")
+    header.line(f"const {hooks_name} *hooks;")
+    header.line("void *user_data;")
+    header.end_block(";")
+    header.blank()
+    header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
+    header.line(f"void ui_page_{page.name}_deinit({type_name} *page);")
+    header.line(f"lv_obj_t *ui_page_{page.name}_root({type_name} *page);")
+    header.line(f"bool ui_page_{page.name}_set_text({type_name} *page, {prefix.lower()}_text_key_t key, const char *value);")
+    header.line(f"bool ui_page_{page.name}_set_value({type_name} *page, {prefix.lower()}_value_key_t key, int32_t value);")
+    header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
+    header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
+
+    source = CWriter()
+    source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
+    source.include_local(f"ui_page_{page.name}.h")
+    source.include_local("ui_router.h")
+    source.include_sys("string.h")
+    source.include_sys("stdbool.h")
+    if embed_font:
+        source.include_local("ui_project_font.h")
+    for widget in page.widgets:
+        if widget.props.get("component"):
+            source.include_local(f"ui_component_{widget.props['component']}.h")
+    image_assets = sorted({
+        str(widget.props.get("asset"))
+        for widget in page.widgets
+        if widget.type == "image" and widget.props.get("asset")
+    })
+    for asset in image_assets:
+        source.line(f"LV_IMAGE_DECLARE({_image_symbol(asset)});")
+    if live_preview:
+        source.line("void ui_live_register(const char *id, lv_obj_t *obj);")
+    source.blank()
+    source.line(BEGIN)
+    has_keyboard = any(widget.type == "keyboard" for widget in page.widgets)
+    has_textarea = any(widget.type == "textarea" for widget in page.widgets)
+    if has_keyboard and has_textarea:
+        source.begin_block("static void ui_keyboard_bind_event(lv_event_t *e)")
+        source.line("lv_obj_t *kb = lv_event_get_user_data(e);")
+        source.line("lv_event_code_t code = lv_event_get_code(e);")
+        source.line("lv_obj_t *ta = lv_event_get_current_target(e);")
+        source.line("if (!kb || !ta) return;")
+        source.begin_block("if (code == LV_EVENT_FOCUSED)")
+        source.line("lv_keyboard_set_textarea(kb, ta);")
+        source.line("lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);")
+        source.line("lv_obj_move_foreground(kb);")
+        source.end_block()
+        source.begin_block("else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY || code == LV_EVENT_CANCEL)")
+        source.line("if (lv_keyboard_get_textarea(kb) == ta) lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);")
+        source.end_block()
+        source.end_block()
+        source.blank()
+    # style pool by fingerprint
+    pooled: dict[str, dict[str, Any]] = {}
+    for widget in page.widgets:
+        if not widget.style or not widget.style.props:
+            continue
+        keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+        props = {key: widget.style.props[key] for key in keys if key in widget.style.props}
+        if props:
+            pooled[_style_fingerprint(props)] = props
+    for name, props in pooled.items():
+        source.line(f"static lv_style_t ui_style_{name};")
+    if pooled:
+        source.blank()
+        source.line("static bool ui_styles_initialized;")
+        source.begin_block("static void ui_styles_init(void)")
+        source.line("if (ui_styles_initialized) return;")
+        source.line("ui_styles_initialized = true;")
+        for name, props in pooled.items():
+            source.line(f"lv_style_init(&ui_style_{name});")
+            for key, value in props.items():
+                if key.endswith("_color"):
+                    source.line(f"lv_style_set_{key}(&ui_style_{name}, lv_color_hex({_color_hex(str(value))}));")
+                else:
+                    source.line(f"lv_style_set_{key}(&ui_style_{name}, {int(value)});")
+        source.end_block()
+    # event callbacks
+    for widget in page.widgets:
+        for event in widget.events:
+            cb = f"{widget.c_ident}_{event.name}_event_cb"
+            source.blank()
+            source.begin_block(f"static void {cb}(lv_event_t *e)")
+            source.line(f"{type_name} *page = ({type_name} *)lv_event_get_user_data(e);")
+            source.line("if (!page) return;")
+            action = event.action
+            if action == "navigate":
+                target = str(event.payload.get("page") or "")
+                source.line(f"ui_router_navigate(page->router, UI_PAGE_ID_{target.upper()});")
+            elif action == "back":
+                source.line("ui_router_back(page->router);")
+            elif action == "show":
+                target = by_id.get(str(event.payload.get("target")))
+                if target:
+                    source.line(f"if (page->{target.c_ident}) lv_obj_remove_flag(page->{target.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+            elif action == "hide":
+                target = by_id.get(str(event.payload.get("target")))
+                if target:
+                    source.line(f"if (page->{target.c_ident}) lv_obj_add_flag(page->{target.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+            elif action == "toggle":
+                target = by_id.get(str(event.payload.get("target")))
+                if target:
+                    source.line(f"if (page->{target.c_ident}) {{")
+                    source._indent += 1
+                    source.line(f"if (lv_obj_has_state(page->{target.c_ident}, LV_STATE_CHECKED)) lv_obj_remove_state(page->{target.c_ident}, LV_STATE_CHECKED);")
+                    source.line(f"else lv_obj_add_state(page->{target.c_ident}, LV_STATE_CHECKED);")
+                    source._indent -= 1
+                    source.line("}")
+            elif action == "callback":
+                name = str(event.payload.get("name") or "")
+                source.line(f"if (page->hooks && page->hooks->{name}) page->hooks->{name}(page, e, page->user_data);")
+            elif action == "set":
+                target = by_id.get(str(event.payload.get("target")))
+                prop = str(event.payload.get("property", "opa"))
+                value = event.payload.get("value")
+                if target and prop == "value" and target.type in {"slider", "bar", "arc"}:
+                    setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target.type]
+                    if target.type == "arc":
+                        source.line(f"{setter}(page->{target.c_ident}, {int(value)});")
+                    else:
+                        source.line(f"{setter}(page->{target.c_ident}, {int(value)}, LV_ANIM_OFF);")
+            source.end_block()
+
+    source.blank()
+    source.begin_block(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data)")
+    source.line("if (!page || !parent) return false;")
+    source.line(f"memset(page, 0, sizeof(*page));")
+    source.line("page->router = router;")
+    source.line("page->hooks = hooks;")
+    source.line("page->user_data = user_data;")
+    if pooled:
+        source.line("ui_styles_init();")
+    source.line("page->root = lv_obj_create(parent);")
+    source.line("if (!page->root) return false;")
+    source.line("lv_obj_remove_style_all(page->root);")
+    source.line("lv_obj_set_size(page->root, LV_PCT(100), LV_PCT(100));")
+    source.line("lv_obj_set_pos(page->root, 0, 0);")
+    source.line("lv_obj_remove_flag(page->root, LV_OBJ_FLAG_SCROLLABLE);")
+    if embed_font:
+        source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
+        source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
+    parents = {None: "page->root"}
+    for widget in page.widgets:
+        parent_c = parents.get(widget.parent_id, "page->root")
+        parent_is_flex = widget.parent_id in flex_parents
+        skip_pos = parent_is_flex or widget.grid is not None or widget.type == "keyboard"
+        if widget.needs_visual_frame and widget.visual_ident:
+            source.line(f"page->{widget.visual_ident} = lv_obj_create({parent_c});")
+            if not skip_pos:
+                source.line(f"lv_obj_set_pos(page->{widget.visual_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
+            source.line(f"lv_obj_set_size(page->{widget.visual_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
+            source.line(f"lv_obj_remove_flag(page->{widget.visual_ident}, LV_OBJ_FLAG_SCROLLABLE);")
+            source.line(f"page->{widget.c_ident} = lv_obj_create({parent_c});")
+            source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
+            source.line(f"lv_obj_set_style_pad_all(page->{widget.c_ident}, 0, LV_PART_MAIN);")
+        elif widget.props.get("component"):
+            instance_props = widget.props.get("props") if isinstance(widget.props.get("props"), dict) else {}
+            if instance_props:
+                fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in instance_props.items())
+                source.line(f"ui_component_{widget.props['component']}_props_t {widget.c_ident}_props = {{ {fields} }};")
+                source.line(
+                    f"page->{widget.c_ident} = ui_component_{widget.props['component']}_create_with_props("
+                    f"{parent_c}, {_size_expr(widget.width)}, {_size_expr(widget.height)}, &{widget.c_ident}_props);"
+                )
+            else:
+                source.line(
+                    f"page->{widget.c_ident} = {_creator(widget, project.lvgl_version)}"
+                    f"({parent_c}, {_size_expr(widget.width)}, {_size_expr(widget.height)});"
+                )
+        else:
+            source.line(f"page->{widget.c_ident} = {_creator(widget, project.lvgl_version)}({parent_c});")
+        source.line(f"if (!page->{widget.c_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
+        if widget.type != "keyboard":
+            if not skip_pos:
+                source.line(f"lv_obj_set_pos(page->{widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
+            source.line(f"lv_obj_set_size(page->{widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
+        parents[widget.user_id] = f"page->{widget.c_ident}"
+        if widget.type in CONTAINER_TYPES and not widget.needs_visual_frame:
+            if widget.props.get("scrollable"):
+                source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_SCROLLABLE);")
+            else:
+                source.line(f"lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_SCROLLABLE);")
+        if widget.type == "label" and "text" in widget.props:
+            source.line(f"lv_label_set_text(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))});")
+        if widget.needs_button_label and widget.button_label_ident:
+            source.line("{")
+            source._indent += 1
+            source.line(f"lv_obj_t *{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
+            source.line(f"lv_label_set_text({widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
+            source.line(f"lv_obj_center({widget.button_label_ident});")
+            source._indent -= 1
+            source.line("}")
+        if widget.type == "image" and widget.props.get("asset"):
+            symbol = _image_symbol(str(widget.props["asset"]))
+            is_gif = str(widget.props.get("asset", "")).lower().endswith(".gif")
+            if is_gif:
+                source.line(f"lv_gif_set_color_format(page->{widget.c_ident}, LV_COLOR_FORMAT_ARGB8888);")
+                source.line(f"lv_gif_set_src(page->{widget.c_ident}, &{symbol});")
+            else:
+                source.line(f"lv_image_set_src(page->{widget.c_ident}, &{symbol});")
+                align = {
+                    "contain": "LV_IMAGE_ALIGN_CONTAIN",
+                    "stretch": "LV_IMAGE_ALIGN_STRETCH",
+                    "cover": "LV_IMAGE_ALIGN_COVER",
+                    "center": "LV_IMAGE_ALIGN_CENTER",
+                }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
+                source.line(f"lv_image_set_inner_align(page->{widget.c_ident}, {align});")
+        if widget.type in {"slider", "bar", "arc"}:
+            mn = int(widget.props.get("min_value", 0))
+            mx = int(widget.props.get("max_value", 100))
+            val = int(widget.props.get("value", mn))
+            source.line(f"lv_{widget.type}_set_range(page->{widget.c_ident}, {mn}, {mx});")
+            if widget.type == "arc":
+                source.line(f"lv_arc_set_value(page->{widget.c_ident}, {val});")
+                label_text = str(widget.props["text"]) if "text" in widget.props else str(val)
+                if widget.arc_label_ident:
+                    source.line("{")
+                    source._indent += 1
+                    source.line(f"lv_obj_t *{widget.arc_label_ident} = lv_label_create(page->{widget.c_ident});")
+                    source.line(f"lv_label_set_text({widget.arc_label_ident}, {c_utf8_string(label_text)});")
+                    source.line(f"lv_obj_center({widget.arc_label_ident});")
+                    source._indent -= 1
+                    source.line("}")
+            else:
+                source.line(f"lv_{widget.type}_set_value(page->{widget.c_ident}, {val}, LV_ANIM_OFF);")
+            if widget.type == "bar":
+                source.line(f"lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_CLICKABLE);")
+        if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
+            setters = {
+                "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options",
+                "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
+            }
+            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
+            source.line(f"{setters[widget.type]}(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))}{extra});")
+        if widget.type == "textarea":
+            height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
+            if height_px and height_px <= 56:
+                source.line(f"lv_textarea_set_one_line(page->{widget.c_ident}, true);")
+            if widget.props.get("placeholder"):
+                source.line(f"lv_textarea_set_placeholder_text(page->{widget.c_ident}, {c_utf8_string(str(widget.props['placeholder']))});")
+        if widget.type == "keyboard":
+            kb_h = max(int(getattr(widget.height, "value", 120) or 120), 120)
+            source.line(f"lv_obj_set_size(page->{widget.c_ident}, LV_PCT(100), {kb_h});")
+            source.line(f"lv_obj_align(page->{widget.c_ident}, LV_ALIGN_BOTTOM_MID, 0, 0);")
+            source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_FLOATING);")
+            source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+        if widget.props.get("checked") is True and widget.type in {"switch", "checkbox"}:
+            source.line(f"lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED);")
+        if widget.layout and widget.layout.type == "flex":
+            flow = str(widget.layout.props.get("flow", "row_wrap")).upper()
+            source.line(f"lv_obj_set_layout(page->{widget.c_ident}, LV_LAYOUT_FLEX);")
+            source.line(f"lv_obj_set_flex_flow(page->{widget.c_ident}, LV_FLEX_FLOW_{flow});")
+        if widget.layout and widget.layout.type == "grid":
+            source.line(f"lv_obj_set_layout(page->{widget.c_ident}, LV_LAYOUT_GRID);")
+            cols = widget.layout.props.get("columns") or widget.layout.props.get("col_dsc") or []
+            rows = widget.layout.props.get("rows") or widget.layout.props.get("row_dsc") or []
+
+            def _grid_track(value: Any) -> str:
+                text = str(value).strip().lower()
+                if text in {"content", "auto"}:
+                    return "LV_GRID_CONTENT"
+                if text.endswith("fr"):
+                    try:
+                        return f"LV_GRID_FR({int(float(text[:-2]) or 1)})"
+                    except ValueError:
+                        return "LV_GRID_FR(1)"
+                try:
+                    return str(int(float(text)))
+                except ValueError:
+                    return "LV_GRID_CONTENT"
+
+            col_name = None
+            row_name = None
+            if isinstance(cols, list) and cols:
+                col_name = f"{widget.c_ident}_col_dsc"
+                dsc = ", ".join(_grid_track(v) for v in cols) + ", LV_GRID_TEMPLATE_LAST"
+                source.line(f"static int32_t {col_name}[] = {{ {dsc} }};")
+            if isinstance(rows, list) and rows:
+                row_name = f"{widget.c_ident}_row_dsc"
+                dsc = ", ".join(_grid_track(v) for v in rows) + ", LV_GRID_TEMPLATE_LAST"
+                source.line(f"static int32_t {row_name}[] = {{ {dsc} }};")
+            if col_name or row_name:
+                source.line(
+                    f"lv_obj_set_grid_dsc_array(page->{widget.c_ident}, "
+                    f"{col_name or 'NULL'}, {row_name or 'NULL'});"
+                )
+        if widget.grid:
+            align_x = str(widget.grid.x_align).upper()
+            align_y = str(widget.grid.y_align).upper()
+            source.line(
+                f"lv_obj_set_grid_cell(page->{widget.c_ident}, "
+                f"LV_GRID_ALIGN_{align_x}, {widget.grid.column}, {widget.grid.column_span}, "
+                f"LV_GRID_ALIGN_{align_y}, {widget.grid.row}, {widget.grid.row_span});"
+            )
+        if widget.style and widget.style.props:
+            keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+            props = {key: widget.style.props[key] for key in keys if key in widget.style.props}
+            if props:
+                source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, &ui_style_{_style_fingerprint(props)}, LV_PART_MAIN);")
+            if "font_size" in widget.style.props:
+                size = int(widget.style.props["font_size"])
+                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font_{size}, LV_PART_MAIN);")
+            elif embed_font and widget.type != "keyboard":
+                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
+        elif embed_font and widget.type != "keyboard":
+            source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
+        if live_preview:
+            source.line(f'ui_live_register("{widget.user_id}", page->{widget.c_ident});')
+            if widget.visual_ident:
+                source.line(f'ui_live_register("{widget.user_id}__visual", page->{widget.visual_ident});')
+        for event in widget.events:
+            code = {
+                "clicked": "LV_EVENT_CLICKED", "value_changed": "LV_EVENT_VALUE_CHANGED",
+                "pressed": "LV_EVENT_PRESSED", "released": "LV_EVENT_RELEASED",
+                "ready": "LV_EVENT_READY", "cancel": "LV_EVENT_CANCEL",
+                "focused": "LV_EVENT_FOCUSED", "defocused": "LV_EVENT_DEFOCUSED",
+            }.get(event.name, "LV_EVENT_CLICKED")
+            source.line(f"lv_obj_add_event_cb(page->{widget.c_ident}, {widget.c_ident}_{event.name}_event_cb, {code}, page);")
+    # Bind every textarea to a page keyboard when present.
+    keyboards = [widget for widget in page.widgets if widget.type == "keyboard"]
+    textareas = [widget for widget in page.widgets if widget.type == "textarea"]
+    if keyboards and textareas:
+        kb = keyboards[0]
+        for ta in textareas:
+            source.line(f"lv_obj_add_event_cb(page->{ta.c_ident}, ui_keyboard_bind_event, LV_EVENT_ALL, page->{kb.c_ident});")
+        target = kb.props.get("target")
+        if isinstance(target, str) and target in by_id:
+            source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{by_id[target].c_ident});")
+        else:
+            source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{textareas[0].c_ident});")
+    source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);")
+    source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);")
+    source.line("return true;")
+    source.end_block()
+
+    source.blank()
+    source.begin_block(f"void ui_page_{page.name}_deinit({type_name} *page)")
+    source.line("if (!page) return;")
+    source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_HIDE, page->user_data);")
+    source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_DESTROY, page->user_data);")
+    source.line("if (page->root) lv_obj_delete(page->root);")
+    source.line("memset(page, 0, sizeof(*page));")
+    source.end_block()
+
+    source.blank()
+    source.begin_block(f"lv_obj_t *ui_page_{page.name}_root({type_name} *page)")
+    source.line("return page ? page->root : NULL;")
+    source.end_block()
+
+    def emit_setter(kind: str, key_type: str, value_type: str, body_builder) -> None:
+        source.blank()
+        source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
+        source.line("if (!page) return false;")
+        source.begin_block("switch (key)")
+        seen = set()
+        for widget, binding in bindings.get(kind, []):
+            token = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
+            if token in seen:
+                continue
+            seen.add(token)
+            source.line(f"case {token}:")
+            source._indent += 1
+            for other_widget, other_binding in bindings.get(kind, []):
+                if other_binding.key != binding.key:
+                    continue
+                body_builder(source, other_widget, other_binding)
+            source.line("return true;")
+            source._indent -= 1
+        source.line("default: return false;")
+        source.end_block()
+        source.end_block()
+
+    def text_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        setters = {
+            "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "textarea": "lv_textarea_set_text",
+            "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "button": None,
+        }
+        setter = setters.get(widget.type)
+        if setter:
+            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
+            w.line(f"if (page->{widget.c_ident}) {setter}(page->{widget.c_ident}, value{extra});")
+
+    def value_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        if widget.type in {"slider", "bar"}:
+            w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value, LV_ANIM_OFF);")
+        elif widget.type == "arc":
+            w.line(f"if (page->{widget.c_ident}) lv_arc_set_value(page->{widget.c_ident}, value);")
+
+    def checked_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED); else lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_CHECKED); }}")
+
+    emit_setter("text", f"{prefix.lower()}_text_key_t", "const char *", text_body)
+    emit_setter("value", f"{prefix.lower()}_value_key_t", "int32_t", value_body)
+    emit_setter("checked", f"{prefix.lower()}_checked_key_t", "bool", checked_body)
+
+    source.blank()
+    source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
+    source.line("if (!page || !group) return;")
+    focusable = {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"}
+    for widget in page.widgets:
+        if widget.type in focusable:
+            source.line(f"if (page->{widget.c_ident}) lv_group_add_obj(group, page->{widget.c_ident});")
+    source.end_block()
+    source.line(END)
+    return header.text(), source.text()
+
+
+def emit_router_files(project: ProjectIR) -> tuple[str, str]:
+    header = CWriter()
+    header.comment(f"Generated router API v{project.generator_api_version}")
+    header.line("#pragma once")
+    header.include_local("lvgl.h")
+    header.include_sys("stdbool.h")
+    header.line("typedef struct ui_router_t ui_router_t;")
+    header.line("typedef struct ui_project_hooks_t ui_project_hooks_t;")
+    header.blank()
+    header.begin_block("typedef enum")
+    for page in project.pages:
+        header.line(f"UI_PAGE_ID_{page.name.upper()},")
+    header.end_block(" ui_page_id_t;")
+    header.blank()
+    header.line("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data);")
+    header.line("bool ui_router_navigate(ui_router_t *router, ui_page_id_t page);")
+    header.line("bool ui_router_back(ui_router_t *router);")
+    header.line("bool ui_router_replace(ui_router_t *router, ui_page_id_t page);")
+    header.line("lv_obj_t *ui_router_current_root(ui_router_t *router);")
+    header.line("ui_page_id_t ui_router_current_page(const ui_router_t *router);")
+    header.line("void ui_router_destroy(ui_router_t *router);")
+
+    source = CWriter()
+    source.include_local("ui_router.h")
+    source.include_local("ui_hooks.h")
+    source.include_sys("stdlib.h")
+    source.include_sys("string.h")
+    for page in project.pages:
+        source.include_local(f"ui_page_{page.name}.h")
+    source.blank()
+    source.line("#define UI_ROUTER_HISTORY 16")
+    source.begin_block("struct ui_router_t")
+    source.line("lv_obj_t *parent;")
+    source.line("const ui_project_hooks_t *hooks;")
+    source.line("void *user_data;")
+    source.line("ui_page_id_t current;")
+    source.line("ui_page_id_t history[UI_ROUTER_HISTORY];")
+    source.line("int history_len;")
+    source.begin_block("union")
+    for page in project.pages:
+        source.line(f"ui_page_{page.name}_t {page.name};")
+    source.end_block(" active;")
+    source.line("bool has_page;")
+    source.end_block(";")
+    source.blank()
+    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
+    source.line("if (!router) return false;")
+    source.begin_block("if (router->has_page)")
+    for page in project.pages:
+        source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
+    source.line("router->has_page = false;")
+    source.end_block()
+    source.begin_block("switch (page)")
+    for page in project.pages:
+        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
+        source._indent += 1
+        source.line(f"if (!ui_page_{page.name}_init(&router->active.{page.name}, router->parent, router, router->hooks ? &router->hooks->{page.name} : NULL, router->user_data)) return false;")
+        source.line("break;")
+        source._indent -= 1
+    source.line("default: return false;")
+    source.end_block()
+    source.begin_block("if (push_history && router->has_page)")
+    source.line("if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }")
+    source.line("router->history[router->history_len++] = router->current;")
+    source.end_block()
+    source.line("router->current = page;")
+    source.line("router->has_page = true;")
+    source.line("return true;")
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
+    source.line("ui_router_t *router = calloc(1, sizeof(*router));")
+    source.line("if (!router) return NULL;")
+    source.line("router->parent = parent;")
+    source.line("router->hooks = hooks;")
+    source.line("router->user_data = user_data;")
+    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{ free(router); return NULL; }}")
+    source.line("return router;")
+    source.end_block()
+    source.blank()
+    source.begin_block("bool ui_router_navigate(ui_router_t *router, ui_page_id_t page)")
+    source.line("return ui_router_load(router, page, true);")
+    source.end_block()
+    source.blank()
+    source.begin_block("bool ui_router_replace(ui_router_t *router, ui_page_id_t page)")
+    source.line("return ui_router_load(router, page, false);")
+    source.end_block()
+    source.blank()
+    source.begin_block("bool ui_router_back(ui_router_t *router)")
+    source.line("if (!router || router->history_len <= 0) return false;")
+    source.line("ui_page_id_t page = router->history[--router->history_len];")
+    source.line("return ui_router_load(router, page, false);")
+    source.end_block()
+    source.blank()
+    source.begin_block("lv_obj_t *ui_router_current_root(ui_router_t *router)")
+    source.line("if (!router || !router->has_page) return NULL;")
+    for page in project.pages:
+        source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) return ui_page_{page.name}_root(&router->active.{page.name});")
+    source.line("return NULL;")
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_page_id_t ui_router_current_page(const ui_router_t *router)")
+    source.line(f"return router ? router->current : UI_PAGE_ID_{project.initial_page.upper()};")
+    source.end_block()
+    source.blank()
+    source.begin_block("void ui_router_destroy(ui_router_t *router)")
+    source.line("if (!router) return;")
+    source.begin_block("if (router->has_page)")
+    for page in project.pages:
+        source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
+    source.end_block()
+    source.line("free(router);")
+    source.end_block()
+    return header.text(), source.text()
+
+
+def emit_common_header() -> str:
+    w = CWriter()
+    w.comment("Shared generated UI types")
+    w.line("#pragma once")
+    w.blank()
+    w.begin_block("typedef enum")
+    w.line("UI_PAGE_LIFECYCLE_CREATE = 0,")
+    w.line("UI_PAGE_LIFECYCLE_SHOW,")
+    w.line("UI_PAGE_LIFECYCLE_HIDE,")
+    w.line("UI_PAGE_LIFECYCLE_DESTROY")
+    w.end_block(" ui_page_lifecycle_t;")
+    return w.text()
+
+
+def emit_hooks_header(project: ProjectIR) -> str:
+    w = CWriter()
+    w.comment("Generated project hooks aggregation")
+    w.line("#pragma once")
+    for page in project.pages:
+        w.include_local(f"ui_page_{page.name}.h")
+    w.blank()
+    w.begin_block("typedef struct ui_project_hooks_t")
+    for page in project.pages:
+        w.line(f"ui_page_{page.name}_hooks_t {page.name};")
+    w.end_block(" ui_project_hooks_t;")
+    w.blank()
+    w.line("void ui_user_hooks_configure(ui_project_hooks_t *hooks);")
+    return w.text()
+
+
+def emit_user_hooks_stub() -> tuple[str, str]:
+    header = """#pragma once
+#include "ui_hooks.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void ui_user_hooks_configure(ui_project_hooks_t *hooks);
+
+#ifdef __cplusplus
+}
+#endif
+"""
+    source = """#include "ui_user_hooks.h"
+
+void ui_user_hooks_configure(ui_project_hooks_t *hooks)
+{
+    if (!hooks) return;
+    /* Bind page callbacks here. Regenerating the project will not overwrite this file. */
+}
+"""
+    return header, source
+
+
+def emit_component_files(component) -> tuple[str, str]:
+    name = component.name
+    header = CWriter()
+    header.line("#pragma once")
+    header.include_local("lvgl.h")
+    props_type = f"ui_component_{name}_props_t"
+    header.begin_block(f"typedef struct")
+    if component.props:
+        for key in component.props:
+            header.line(f"const char *{key};")
+    else:
+        header.line("uint8_t _unused;")
+    header.end_block(f" {props_type};")
+    header.line(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h);")
+    header.line(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props);")
+    # alias for emitter creator names used above
+    header.line(f"#define comp_{name}_create ui_component_{name}_create")
+    header.line(f"#define comp_{name}_create_with_props ui_component_{name}_create_with_props")
+
+    source = CWriter()
+    source.include_local(f"ui_component_{name}.h")
+    source.blank()
+    source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
+    source.line("(void)props;")
+    source.line("lv_obj_t *root = lv_obj_create(parent);")
+    source.line("lv_obj_set_size(root, w, h);")
+    source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
+    for widget in component.widgets:
+        source.line(f"lv_obj_t *{widget.c_ident} = {_creator(widget, '9')}(root);")
+        source.line(f"lv_obj_set_pos({widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
+        source.line(f"lv_obj_set_size({widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
+        if widget.type == "label" and "text" in widget.props:
+            text = str(widget.props["text"])
+            if text.startswith("{{") and text.endswith("}}"):
+                key = text[2:-2]
+                source.line(f"lv_label_set_text({widget.c_ident}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
+            else:
+                source.line(f"lv_label_set_text({widget.c_ident}, {c_utf8_string(text)});")
+    source.line("return root;")
+    source.end_block()
+    source.blank()
+    source.begin_block(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h)")
+    source.line(f"return ui_component_{name}_create_with_props(parent, w, h, NULL);")
+    source.end_block()
+    return header.text(), source.text()
+
+
+def emit_manifest(project: ProjectIR) -> str:
+    bindings: dict[str, Any] = {}
+    for page in project.pages:
+        page_map: dict[str, dict[str, str]] = {"text": {}, "value": {}, "checked": {}}
+        prefix = f"UI_PAGE_{page.name.upper()}"
+        for widget in page.widgets:
+            for binding in widget.bindings:
+                kind = "text" if binding.prop in {"text", "label", "options"} else binding.prop
+                if kind not in page_map:
+                    continue
+                page_map[kind][binding.key] = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
+        bindings[page.name] = page_map
+    payload = {
+        "generator_api_version": project.generator_api_version,
+        "project": project.project,
+        "framework": project.framework,
+        "lvgl_version": project.lvgl_version,
+        "screen": {"width": project.screen_width, "height": project.screen_height},
+        "initial_page": project.initial_page,
+        "pages": [page.name for page in project.pages],
+        "components": [component.name for component in project.components],
+        "generated_files": [],
+        "bindings": bindings,
+        "input": {"requires_driver": False},
+        "languages": sorted(project.translations.keys()),
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def emit_cmake(project: ProjectIR) -> str:
+    pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
+    components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
+    return f'''cmake_minimum_required(VERSION 3.20)
+project({project.project} C)
+
+# Portable LVGL UI package; no display, input or board dependency.
+add_library(ui_generated STATIC
+    {pages}
+    router/ui_router.c
+    user/ui_user_hooks.c
+    {components}
+)
+target_include_directories(ui_generated PUBLIC
+    ${{CMAKE_CURRENT_SOURCE_DIR}}
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/components
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/router
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/user
+)
+target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
+'''
+
+
+def emit_ui_generated_header(project: ProjectIR) -> str:
+    w = CWriter()
+    w.comment("Unified generated UI entry")
+    w.line("#pragma once")
+    w.include_local("ui_common.h")
+    w.include_local("ui_hooks.h")
+    w.include_local("ui_router.h")
+    for page in project.pages:
+        w.include_local(f"ui_page_{page.name}.h")
+    for component in project.components:
+        w.include_local(f"ui_component_{component.name}.h")
+    return w.text()
+
+
+def _write(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="\n")
+    tmp.replace(path)
+    return path
+
+
+def _extract_legacy_slots(text: str) -> list[dict[str, Any]]:
+    markers = [
+        ("USER_SLOTS", "/* === USER SLOTS BEGIN === */", "/* === USER SLOTS END === */"),
+        ("LIFECYCLE", "/* === USER PAGE LIFECYCLE BEGIN === */", "/* === USER PAGE LIFECYCLE END === */"),
+        ("CUSTOM", "/* === USER CUSTOM CODE VIA AGENT BEGIN === */", "/* === USER CUSTOM CODE VIA AGENT END === */"),
+    ]
+    found = []
+    for kind, begin, end in markers:
+        start = 0
+        while True:
+            a = text.find(begin, start)
+            if a < 0:
+                break
+            b = text.find(end, a)
+            if b < 0:
+                break
+            body = text[a + len(begin):b].strip("\n")
+            if body.strip():
+                found.append({"type": kind, "body": body, "lines": body.count("\n") + 1})
+            start = b + len(end)
+    return found
+
+
+def export_legacy_slots(output: Path) -> list[dict[str, Any]]:
+    legacy_root = output / "user" / "legacy_slots"
+    report: list[dict[str, Any]] = []
+    for path in list(output.rglob("*.c")) + list(output.rglob("*.cpp")):
+        if "user" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        slots = _extract_legacy_slots(text)
+        if not slots:
+            continue
+        legacy_root.mkdir(parents=True, exist_ok=True)
+        export_name = path.name + ".txt"
+        export_path = legacy_root / export_name
+        chunks = []
+        for slot in slots:
+            chunks.append(f"/* exported {slot['type']} from {path.name} */\n{slot['body']}\n")
+            report.append({
+                "source": path.as_posix(),
+                "type": slot["type"],
+                "export": export_path.as_posix(),
+                "lines": slot["lines"],
+                "needs_manual_migration": True,
+                "suggested_hook": "ui_user_hooks_configure / page hooks",
+            })
+        export_path.write_text("\n".join(chunks), encoding="utf-8", newline="\n")
+    if report:
+        legacy_root.mkdir(parents=True, exist_ok=True)
+        (legacy_root / "migration_report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
+    return report
+
+
+def generate_v2(
+    spec: dict[str, Any],
+    out: Path,
+    *,
+    preserve_user: bool = True,
+    live_preview: bool = False,
+    embed_lvgl_font: bool = False,
+) -> list[Path]:
+    validate_spec(spec)
+    project = lower_project(spec, generator_api_version=2)
+    out.mkdir(parents=True, exist_ok=True)
+    export_legacy_slots(out)
+    paths: list[Path] = []
+    generated_rel: list[str] = []
+
+    for page in project.pages:
+        header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
+        paths.append(_write(out / "pages" / f"ui_page_{page.name}.h", header))
+        paths.append(_write(out / "pages" / f"ui_page_{page.name}.c", source))
+        generated_rel.extend([f"pages/ui_page_{page.name}.h", f"pages/ui_page_{page.name}.c"])
+
+    for component in project.components:
+        header, source = emit_component_files(component)
+        paths.append(_write(out / "components" / f"ui_component_{component.name}.h", header))
+        paths.append(_write(out / "components" / f"ui_component_{component.name}.c", source))
+        generated_rel.extend([f"components/ui_component_{component.name}.h", f"components/ui_component_{component.name}.c"])
+
+    router_h, router_c = emit_router_files(project)
+    paths.append(_write(out / "router" / "ui_router.h", router_h))
+    paths.append(_write(out / "router" / "ui_router.c", router_c))
+    generated_rel.extend(["router/ui_router.h", "router/ui_router.c"])
+
+    paths.append(_write(out / "ui_common.h", emit_common_header()))
+    paths.append(_write(out / "ui_hooks.h", emit_hooks_header(project)))
+    paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(project)))
+    generated_rel.extend(["ui_common.h", "ui_hooks.h", "ui_generated.h"])
+
+    user_h = out / "user" / "ui_user_hooks.h"
+    user_c = out / "user" / "ui_user_hooks.c"
+    stub_h, stub_c = emit_user_hooks_stub()
+    if not user_h.exists() or not preserve_user:
+        paths.append(_write(user_h, stub_h))
+    if not user_c.exists() or not preserve_user:
+        paths.append(_write(user_c, stub_c))
+
+    manifest = json.loads(emit_manifest(project))
+    manifest["generated_files"] = sorted(set(generated_rel + [
+        "CMakeLists.txt", "ui_manifest.json", "user/ui_user_hooks.c", "user/ui_user_hooks.h",
+    ]))
+    # delete stale generated files recorded previously + leftover v1 names
+    old_manifest_path = out / "ui_manifest.json"
+    if old_manifest_path.is_file():
+        try:
+            old = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+            for rel in old.get("generated_files") or []:
+                if rel.startswith("user/"):
+                    continue
+                if rel not in manifest["generated_files"]:
+                    stale = out / rel
+                    if stale.is_file():
+                        stale.unlink()
+        except json.JSONDecodeError:
+            pass
+    keep_pages = {f"ui_page_{page.name}" for page in project.pages}
+    keep_comps = {f"ui_component_{component.name}" for component in project.components}
+    pages_dir = out / "pages"
+    if pages_dir.is_dir():
+        for path in pages_dir.glob("*.*"):
+            stem = path.stem
+            if stem.startswith("page_") or (stem.startswith("ui_page_") and stem not in keep_pages):
+                path.unlink(missing_ok=True)
+    comps_dir = out / "components"
+    if comps_dir.is_dir():
+        for path in comps_dir.glob("*.*"):
+            stem = path.stem
+            if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_comps):
+                path.unlink(missing_ok=True)
+    paths.append(_write(out / "ui_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"))
+    paths.append(_write(out / "CMakeLists.txt", emit_cmake(project)))
+    if project.translations:
+        paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
+    paths.extend(materialize_dependencies(normalize_project(spec), out))
+    return paths

@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "generator": "ui_productivity",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "project": "multi_page_demo",
+  "pages": [
+    "home",
+    "settings"
+  ],
+  "widget_count": 4,
+  "widget_types": {
+    "label": 2,
+    "button": 2
+  },
+  "resource_budget": {
+    "object_count_estimate": 6,
+    "asset_count": 0,
+    "flash_bytes_known": false,
+    "ram_bytes_known": false
+  },
+  "assets": [],
+  "languages": [],
+  "input": {
+    "requires_driver": false,
+    "optional_group_argument": true
+  }
+}

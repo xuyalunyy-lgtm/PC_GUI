@@ -66,9 +66,9 @@ html, body.editor-shell {
 
 #workspace {
   flex: 1;
-  display: grid;
-  grid-template-columns: minmax(17rem, 20%) minmax(0, 1fr) minmax(14.5rem, 18%);
+  display: flex;
   min-height: 0;
+  position: relative;
 }
 
 #left, #right {
@@ -80,10 +80,119 @@ html, body.editor-shell {
   padding: 8px;
   gap: 8px;
   background: #171b22;
+  flex: 0 0 auto;
 }
 
-#left { border-right: 1px solid #2b3340; }
-#right { border-left: 1px solid #2b3340; }
+#left { border-right: 1px solid #2b3340; width: 280px; }
+#right { border-left: 1px solid #2b3340; width: 300px; }
+
+#workspace.left-collapsed #left,
+#workspace.left-collapsed #splitter-left { display: none; }
+#workspace.right-collapsed #right,
+#workspace.right-collapsed #splitter-right { display: none; }
+
+#stage-wrap {
+  flex: 1 1 auto;
+  min-width: 480px;
+  min-height: 0;
+  overflow: auto;
+  background: #0f1217;
+}
+
+.splitter {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: #1c222c;
+  border-left: 1px solid #2b3340;
+  border-right: 1px solid #2b3340;
+}
+
+.splitter:hover { background: #3478c9; }
+
+.prop-group {
+  border: 1px solid #2b3340;
+  border-radius: 6px;
+  padding: 4px 8px 8px;
+  margin-bottom: 8px;
+  background: #12161d;
+}
+
+.prop-group summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #9aa7b8;
+  margin-bottom: 6px;
+}
+
+.prop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.prop-grid .span-2 { grid-column: 1 / -1; }
+
+.toolbar-more { position: relative; }
+.toolbar-more summary {
+  list-style: none;
+  cursor: pointer;
+  background: #2a3340;
+  border: 1px solid #3b4656;
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+.toolbar-more[open] summary { background: #3478c9; border-color: #3478c9; }
+.toolbar-more > button {
+  display: block;
+  margin-top: 4px;
+}
+
+.code-file-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: #9aa7b8;
+}
+
+.drawer-btn {
+  position: absolute;
+  top: 8px;
+  z-index: 20;
+  display: none;
+}
+
+.drawer-btn.drawer-right { right: 8px; left: auto; }
+
+@media (max-width: 1280px) {
+  #stage-wrap { min-width: 360px; }
+}
+
+@media (max-width: 1024px) {
+  #workspace.auto-narrow #left,
+  #workspace.auto-narrow #splitter-left,
+  #workspace.auto-narrow #right,
+  #workspace.auto-narrow #splitter-right {
+    display: none;
+  }
+  #workspace.auto-narrow.drawer-left-open #left {
+    display: flex;
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    z-index: 15;
+    width: min(320px, 80vw);
+    box-shadow: 8px 0 24px rgba(0,0,0,0.35);
+  }
+  #workspace.auto-narrow.drawer-right-open #right {
+    display: flex;
+    position: absolute;
+    right: 0; top: 0; bottom: 0;
+    z-index: 15;
+    width: min(360px, 85vw);
+    box-shadow: -8px 0 24px rgba(0,0,0,0.35);
+  }
+  .drawer-btn { display: inline-block; left: 8px; }
+}
 
 .side-tabs {
   display: flex;
