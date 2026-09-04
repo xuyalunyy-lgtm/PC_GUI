@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,32 +39,32 @@ class WasmLoadFontE2E(unittest.TestCase):
                 ],
             }],
         }
-        cache = ROOT / "artifacts" / "preview_font_e2e"
-        fonts = generate_preview_font_bins(spec, cache, profile)
-        self.assertTrue(fonts)
-        program = emit_preview_program(
-            lower_project(spec),
-            generation=1,
-            fonts=[{"size": f["size"], "asset": f["asset"], "family": "cjk"} for f in fonts],
-        )
-        program_path = cache / "program.json"
-        program_path.write_text(json.dumps(program.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        rgba_path = cache / "wasm.rgba"
-        font_dir = (cache / "dependencies" / "fonts").resolve()
-        js = ROOT / "preview_wasm" / "tests" / "capture_program_fonts.mjs"
-        result = subprocess.run(
-            [str(node), str(js), str(program_path), str(rgba_path), str(font_dir)],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr or result.stdout)
-        self.assertEqual(rgba_path.stat().st_size, 320 * 80 * 4)
-        # 非全透明/全黑：至少有一些非零像素（文字或按钮背景）。
-        data = rgba_path.read_bytes()
-        self.assertTrue(any(b != 0 for b in data[::4]))
+        with tempfile.TemporaryDirectory(prefix="preview_font_e2e_") as tmp:
+            cache = Path(tmp)
+            fonts = generate_preview_font_bins(spec, cache, profile)
+            self.assertTrue(fonts)
+            program = emit_preview_program(
+                lower_project(spec),
+                generation=1,
+                fonts=[{"size": f["size"], "asset": f["asset"], "family": "cjk"} for f in fonts],
+            )
+            program_path = cache / "program.json"
+            program_path.write_text(json.dumps(program.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            rgba_path = cache / "wasm.rgba"
+            font_dir = (cache / "dependencies" / "fonts").resolve()
+            js = ROOT / "preview_wasm" / "tests" / "capture_program_fonts.mjs"
+            result = subprocess.run(
+                [str(node), str(js), str(program_path), str(rgba_path), str(font_dir)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr or result.stdout)
+            self.assertEqual(rgba_path.stat().st_size, 320 * 80 * 4)
+            data = rgba_path.read_bytes()
+            self.assertTrue(any(b != 0 for b in data[::4]))
 
 
 if __name__ == "__main__":

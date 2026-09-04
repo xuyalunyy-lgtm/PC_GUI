@@ -35,6 +35,7 @@ from editor_core import (
     PAGE_PARENT_LABEL,
     PreviewSession,
     ProjectDocument,
+    ROOT,
     SETTINGS_PATH,
     WIDGET_TYPE_GROUPS,
     WIDGET_TYPE_LABELS,
@@ -48,6 +49,7 @@ from editor_core import (
     image_has_visible_pixels,
     import_image_bytes,
     localized_text,
+    pick_directory,
 )
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
@@ -410,10 +412,11 @@ class EditorService:
         spec["framework"] = "lvgl"
         spec["lvgl_version"] = "9"
         if force_full or self._canvas_bridge.revision == 0:
-            self._canvas_bridge.load(spec, self._document.revision)
+            emitted = self._canvas_bridge.load(spec, self._document.revision)
         else:
-            self._canvas_bridge.sync_from_document(spec, self._document.revision)
-        if self._canvas_host is not None:
+            emitted = self._canvas_bridge.sync_from_document(spec, self._document.revision)
+        # load/patch 已由 _on_bridge_outbound 附带 scene+options；noop 时才补投。
+        if self._canvas_host is not None and (not emitted or emitted.get("type") == "noop"):
             self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
             self._canvas_host.post_json({"type": "scene", "scene": self.build_preview_scene(spec)})
 
@@ -429,7 +432,9 @@ class EditorService:
                 self.selected_ids = ids
                 self.selected_widget = ids[0] if ids else None
                 self._update_property_panel()
-                self._push_instant_canvas()
+                # 选中只更新 options/ui_state；不 bump PreviewProgram，也不全量 load/scene。
+                if self._canvas_host is not None:
+                    self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
                 self._emit_ui()
                 return
             if kind == "place":
@@ -1418,7 +1423,16 @@ class EditorService:
         spec = self.read_spec()
         ensure_placeholder_image()
         ensure_demo_gif()
-        out = Path(folder) if folder else Path(__file__).resolve().parent / "build" / "generated"
+        if folder:
+            out = Path(folder)
+        else:
+            # Toolbar sends command("generate") with no folder after WebView migration.
+            initial = self.last_generated_dir or (ROOT / "build" / "generated")
+            picked = pick_directory(title="选择生成目录", initialdir=initial)
+            if picked is None:
+                self.status.configure(text="已取消生成")
+                return
+            out = picked
         out.mkdir(parents=True, exist_ok=True)
         paths = generate(spec, out)
         lines = []

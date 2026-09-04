@@ -98,7 +98,9 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False) -> Path:
     configure = [
         cmake, "-S", str(HERE), "-B", str(build_dir), "-G", "Ninja",
         f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
-        f"-DLVGL_DIR={lvgl.as_posix()}", "-DCMAKE_BUILD_TYPE=Release",
+        f"-DLVGL_DIR={lvgl.as_posix()}",
+        f"-DPREVIEW_WASM_OUT_DIR={out_dir.as_posix()}",
+        "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
     ]
     print("配置 LVGL WASM…")
@@ -109,16 +111,22 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False) -> Path:
     js_out = out_dir / "lvgl_preview.js"
     wasm_out = out_dir / "lvgl_preview.wasm"
     if not js_out.is_file() or not wasm_out.is_file():
-        raise SystemExit("构建完成但未生成 lvgl_preview.js/.wasm")
+        raise SystemExit(
+            f"构建完成但未在输出目录生成 lvgl_preview.js/.wasm: {out_dir}"
+        )
 
-    shutil.copy2(HERE / "js" / "lvgl_preview_runtime.js", out_dir / "lvgl_preview_runtime.js")
+    runtime_src = HERE / "js" / "lvgl_preview_runtime.js"
+    runtime_out = out_dir / "lvgl_preview_runtime.js"
+    shutil.copy2(runtime_src, runtime_out)
     lock = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
     metadata = {
         **lock,
         "emcc": version,
+        "out_dir": str(out_dir),
         "artifacts": {
             js_out.name: {"bytes": js_out.stat().st_size, "sha256": _sha256(js_out)},
             wasm_out.name: {"bytes": wasm_out.stat().st_size, "sha256": _sha256(wasm_out)},
+            runtime_out.name: {"bytes": runtime_out.stat().st_size, "sha256": _sha256(runtime_out)},
         },
     }
     (out_dir / "build-info.json").write_text(
@@ -131,6 +139,7 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False) -> Path:
     )
     print(f"已生成 {js_out} ({js_out.stat().st_size} bytes)")
     print(f"已生成 {wasm_out} ({wasm_out.stat().st_size} bytes)")
+    print(f"已生成 {runtime_out} ({runtime_out.stat().st_size} bytes)")
     return js_out
 
 

@@ -3,6 +3,7 @@
 /lvgl_assets/
 /tmp_asset_verify/
 /__pycache__/
+**/__pycache__/
 /ui_productivity_gui.log
 /.ui_simulator/
 /.ui_simulator/**
@@ -22,7 +23,13 @@
 /diagnostic.log
 /debug-*.log
 *.pyc
+
+# Preview WASM: keep only preview_wasm/dist/ publishables + sources/tests/fixtures.
 /preview_wasm/build-emscripten/
 /preview_wasm/native-build/
-/artifacts/preview_consistency/
+/preview_wasm/native-build-all-widgets/out/
+/preview_wasm/**/out/
 /.ui_preview_cache/
+
+# Ad-hoc probe/capture outputs (fonts, rgba, program dumps). Never commit.
+/artifacts/

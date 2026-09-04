@@ -42,7 +42,31 @@ class PreviewProgramCacheTests(unittest.TestCase):
         self.assertTrue(self.app._canvas_host.set_preview_font_root.called)
         self.assertGreaterEqual(self.app._canvas_host.set_preview_font_root.call_count, 2)
 
-    def test_page_switch_bumps_preview_program_generation(self) -> None:
+    def test_select_intent_does_not_push_full_canvas_load(self) -> None:
+        gallery = (ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8")
+        self.app._load_text(gallery)
+        self.app._canvas_host.post_json.reset_mock()
+        nodes = (self.app.build_preview_scene().get("nodes") or [])
+        if not nodes:
+            self.skipTest("gallery page has no nodes")
+        before = self.app._canvas_host.post_json.call_count
+        self.app._on_canvas_intent({"type": "select", "ids": [str(nodes[0].get("id") or "")]})
+        types = [call.args[0].get("type") for call in self.app._canvas_host.post_json.call_args_list[before:]]
+        self.assertNotIn("load", types)
+        self.assertNotIn("patch", types)
+        self.assertNotIn("scene", types)
+        self.assertIn("options", types)
+
+    def test_push_instant_canvas_skips_duplicate_scene_after_load(self) -> None:
+        gallery = (ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8")
+        self.app._load_text(gallery)
+        self.app._canvas_bridge.revision = 0
+        self.app._canvas_host.post_json.reset_mock()
+        self.app._push_instant_canvas(force_full=True)
+        types = [call.args[0].get("type") for call in self.app._canvas_host.post_json.call_args_list]
+        # outbound load 已带 scene；不应再额外 post 一份 type=scene。
+        self.assertEqual(types.count("load"), 1)
+        self.assertEqual(types.count("scene"), 0)
         gallery = (ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8")
         self.app._load_text(gallery)
         first = self.app.build_preview_scene()

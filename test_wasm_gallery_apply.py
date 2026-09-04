@@ -4,11 +4,15 @@
 Root cause that previously showed as「LVGL 同步失败 · 保留上一帧」on the data page:
 PreviewProgram emitted set_text on tabview, and preview_host_set_text returned -6
 (unsupported), aborting the whole apply. Soft-fail badges must not hide that class of bug.
+
+Uses TemporaryDirectory only — never writes into artifacts/ or preview_wasm/dist/.
 """
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +23,9 @@ from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
 
 ROOT = Path(__file__).resolve().parent
 GALLERY = ROOT / "examples" / "lvgl_control_gallery.json"
+DIST = ROOT / "preview_wasm" / "dist"
+RUNTIME_SRC = ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js"
+
 PROBE_JS = """
 import fs from "node:fs";
 import path from "node:path";
@@ -27,16 +34,15 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "../..");
-const dist = path.join(root, "preview_wasm", "dist");
-const programPath = process.argv[2];
-const fontDir = process.argv[3];
-const imageDir = process.argv[4];
+const bundleDir = process.argv[2];
+const programPath = process.argv[3];
+const fontDir = process.argv[4];
+const imageDir = process.argv[5];
 
 const require = createRequire(import.meta.url);
-const createLvglPreview = require(path.join(dist, "lvgl_preview.js"));
+const createLvglPreview = require(path.join(bundleDir, "lvgl_preview.js"));
 globalThis.createLvglPreview = createLvglPreview;
-require(path.join(dist, "lvgl_preview_runtime.js"));
+require(path.join(bundleDir, "lvgl_preview_runtime.js"));
 
 function contentType(file) {
   if (file.endsWith(".bin")) return "application/octet-stream";
@@ -69,7 +75,7 @@ const runtime = new globalThis.LvglPreviewRuntime({
   fontRoot: base + "/assets/preview_fonts/",
   assetRoot: base + "/assets/project/",
 });
-runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
+runtime.module = await createLvglPreview({ locateFile: (name) => path.join(bundleDir, name) });
 try {
   const result = await runtime.applyProgram(program);
   console.log("RESULT", JSON.stringify(result));
@@ -93,16 +99,26 @@ class WasmGalleryApply(unittest.TestCase):
         cls.node = ROOT / "runtime" / "emsdk" / "node" / "22.16.0_64bit" / "bin" / "node.exe"
         if not cls.node.is_file():
             cls.node = Path(str(profile.get("font_node") or ""))
-        cls.wasm = ROOT / "preview_wasm" / "dist" / "lvgl_preview.wasm"
-        cls.cache = ROOT / "artifacts" / "wasm_gallery_apply"
-        cls.cache.mkdir(parents=True, exist_ok=True)
+        cls.wasm = DIST / "lvgl_preview.wasm"
+        cls._tmpdir = tempfile.TemporaryDirectory(prefix="wasm_gallery_apply_")
+        cls.cache = Path(cls._tmpdir.name)
+        # Isolated bundle: published wasm/js + source runtime (no writes under dist/).
+        cls.bundle = cls.cache / "bundle"
+        cls.bundle.mkdir()
+        for name in ("lvgl_preview.js", "lvgl_preview.wasm"):
+            src = DIST / name
+            if src.is_file():
+                shutil.copy2(src, cls.bundle / name)
+        if RUNTIME_SRC.is_file():
+            shutil.copy2(RUNTIME_SRC, cls.bundle / "lvgl_preview_runtime.js")
         (cls.cache / "apply_probe.mjs").write_text(PROBE_JS, encoding="utf-8")
-        src = ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js"
-        dst = ROOT / "preview_wasm" / "dist" / "lvgl_preview_runtime.js"
-        dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmpdir.cleanup()
 
     def _apply_page(self, page: str) -> dict:
-        if not self.node.is_file() or not self.wasm.is_file():
+        if not self.node.is_file() or not (self.bundle / "lvgl_preview.wasm").is_file():
             self.skipTest("node/wasm runtime missing")
         if not GALLERY.is_file():
             self.skipTest("gallery example missing")
@@ -121,6 +137,7 @@ class WasmGalleryApply(unittest.TestCase):
             [
                 str(self.node),
                 str(self.cache / "apply_probe.mjs"),
+                str(self.bundle),
                 str(program_path),
                 str(self.cache / "dependencies" / "fonts"),
                 str(ROOT / "images"),
@@ -145,7 +162,6 @@ class WasmGalleryApply(unittest.TestCase):
 
     def test_extra_page_images_apply_without_abort(self) -> None:
         payload = self._apply_page("extra")
-        # PNG/GIF should register via host; soft warnings must not be structural -6.
         for warning in payload.get("warnings") or []:
             message = str(warning.get("message") or "")
             self.assertNotIn("(-6)", message, msg=warning)

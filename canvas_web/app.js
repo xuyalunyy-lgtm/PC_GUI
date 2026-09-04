@@ -39,13 +39,13 @@
   function scheduleFontRetry(program) {
     const generation = Number(program && program.generation);
     if (!Number.isFinite(generation)) return;
-    fontRetryGeneration = generation;
     if (fontRetryTimer) clearTimeout(fontRetryTimer);
     fontRetryTimer = setTimeout(function () {
       fontRetryTimer = 0;
-      // 字库 mount 可能略晚于首帧 apply；同 generation 再跑一次真正的 load_font。
+      // 标记为重试请求，避免与并发首帧 apply 抢「已重试」锁。
+      const retryProgram = Object.assign({}, program, { __fontRetry: true });
       lastPaintedGeneration = NaN;
-      applyWasmProgram(program);
+      applyWasmProgram(retryProgram);
     }, 250);
   }
 
@@ -87,13 +87,15 @@
     syncPreviewChrome();
   }
 
-  /** ui_state / load / patch 共用：先画 DOM，再异步套 WASM，避免两套绘制打架。 */
-  function ingestScene(nextScene) {
+  /** ui_state / load / patch：有 PreviewProgram 才套 WASM；纯选中刷新只重画 DOM 辅助层。 */
+  function ingestScene(nextScene, options) {
+    const opts = options || {};
     if (!nextScene) {
       refreshFromSnapshot();
       return;
     }
     paintSceneKeepingWasm(nextScene);
+    if (opts.skipWasm) return;
     applyWasmProgram(nextScene.preview_program);
   }
   window.__previewIngestScene = ingestScene;
@@ -190,9 +192,10 @@
       if (!fontMissing) {
         lastPaintedGeneration = generation;
         fontRetryGeneration = NaN;
-      } else if (generation === fontRetryGeneration) {
-        // 已自动重试过仍缺字：锁住，避免每次 ui_state 全量重同步。
+      } else if (program && program.__fontRetry) {
+        // 重试完成后仍缺字：锁住，避免 ui_state 风暴。
         lastPaintedGeneration = generation;
+        fontRetryGeneration = generation;
       } else {
         lastPaintedGeneration = NaN;
         scheduleFontRetry(program);

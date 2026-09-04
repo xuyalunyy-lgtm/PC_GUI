@@ -80,6 +80,8 @@ typedef enum {
 preview_host_t *preview_host_create(uint32_t width, uint32_t height);
 void preview_host_destroy(preview_host_t *host);
 int preview_host_reset(preview_host_t *host, uint32_t generation);
+/** 增量更新时只抬 generation，不清空控件树 / 字库。 */
+int preview_host_adopt_generation(preview_host_t *host, uint32_t generation);
 int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32_t handle, int kind);
 int preview_host_attach(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t parent);
 int preview_host_set_geometry(preview_host_t *host, uint32_t generation, uint32_t handle,

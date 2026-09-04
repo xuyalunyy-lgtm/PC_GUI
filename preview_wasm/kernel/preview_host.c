@@ -268,6 +268,13 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     return 0;
 }
 
+int preview_host_adopt_generation(preview_host_t *host, uint32_t generation)
+{
+    if(!host) return -1;
+    host->generation = generation;
+    return 0;
+}
+
 int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32_t handle, int kind)
 {
     if(!current_generation(host, generation)) return -2;
@@ -883,6 +890,7 @@ bool preview_host_get_coords(preview_host_t *host, uint32_t handle, int32_t *x, 
 EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
 EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
 EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
+EXPORT int js_preview_host_adopt_generation(preview_host_t *h, uint32_t g) { return preview_host_adopt_generation(h, g); }
 EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k) { return preview_host_create_object(h, g, id, k); }
 EXPORT int js_preview_host_attach(preview_host_t *h, uint32_t g, uint32_t id, uint32_t p) { return preview_host_attach(h, g, id, p); }
 EXPORT int js_preview_host_set_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
