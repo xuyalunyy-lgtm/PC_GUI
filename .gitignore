@@ -22,3 +22,6 @@
 /diagnostic.log
 /debug-*.log
 *.pyc
+/preview_wasm/build-emscripten/
+/preview_wasm/native-build/
+/artifacts/preview_consistency/

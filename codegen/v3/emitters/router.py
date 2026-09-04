@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Caller-owned project + dual-slot router emission for Generator API v3."""
+from __future__ import annotations
+
+from codegen.cwriter import CWriter
+from codegen.v3.ir import ProjectIR
+
+
+def emit_router_files(project: ProjectIR) -> tuple[str, str]:
+    """Emit ui_project_* (caller memory) and dual-slot ui_router_* helpers (no heap)."""
+    header = CWriter()
+    header.comment(f"Generated project/router API v{project.generator_api_version}")
+    header.line("#pragma once")
+    header.include_local("lvgl.h")
+    header.include_local("ui_common.h")
+    header.include_local("ui_hooks.h")
+    header.include_sys("stdbool.h")
+    header.include_sys("stddef.h")
+    for page in project.pages:
+        header.include_local(f"ui_page_{page.name}.h")
+    header.blank()
+    header.line("#ifndef UI_ROUTER_HISTORY_CAPACITY")
+    header.line("#define UI_ROUTER_HISTORY_CAPACITY 16")
+    header.line("#endif")
+    header.blank()
+    header.line("typedef struct ui_router_t ui_router_t;")
+    header.line("typedef struct ui_project_t ui_project_t;")
+    header.blank()
+    header.begin_block("typedef enum")
+    for page in project.pages:
+        header.line(f"UI_PAGE_ID_{page.name.upper()},")
+    header.end_block(" ui_page_id_t;")
+    header.blank()
+    header.begin_block("struct ui_router_t")
+    header.line("lv_obj_t *parent;")
+    header.line("const ui_project_hooks_t *hooks;")
+    header.line("void *user_data;")
+    header.line("ui_page_id_t current;")
+    header.line("ui_page_id_t history[UI_ROUTER_HISTORY_CAPACITY];")
+    header.line("int history_len;")
+    header.begin_block("union")
+    for page in project.pages:
+        header.line(f"ui_page_{page.name}_t {page.name};")
+    header.end_block(" slots[2];")
+    header.line("uint8_t active_slot;")
+    header.line("bool has_page;")
+    header.end_block(";")
+    header.blank()
+    header.begin_block("struct ui_project_t")
+    header.line("ui_router_t router;")
+    header.line("ui_project_hooks_t hooks_storage;")
+    header.line("const ui_project_hooks_t *hooks;")
+    header.line("bool initialized;")
+    header.end_block(";")
+    header.blank()
+    header.line("UI_API void ui_project_hooks_init(ui_project_hooks_t *hooks);")
+    header.line("UI_API bool ui_project_init(ui_project_t *project, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data);")
+    header.line("UI_API void ui_project_deinit(ui_project_t *project);")
+    header.line("UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page);")
+    header.line("UI_API bool ui_project_back(ui_project_t *project);")
+    header.line("UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page);")
+    header.line("UI_API lv_obj_t *ui_project_current_root(ui_project_t *project);")
+    header.line("UI_API ui_page_id_t ui_project_current_page(const ui_project_t *project);")
+    header.blank()
+    header.line("UI_API bool ui_router_navigate(ui_router_t *router, ui_page_id_t page);")
+    header.line("UI_API bool ui_router_back(ui_router_t *router);")
+    header.line("UI_API bool ui_router_replace(ui_router_t *router, ui_page_id_t page);")
+    header.line("UI_API lv_obj_t *ui_router_current_root(ui_router_t *router);")
+    header.line("UI_API ui_page_id_t ui_router_current_page(const ui_router_t *router);")
+
+    source = CWriter()
+    source.include_local("ui_router.h")
+    source.include_sys("string.h")
+    source.blank()
+
+    # Active page helpers
+    source.begin_block("static void ui_router_deinit_active(ui_router_t *router)")
+    source.line("if (!router || !router->has_page) return;")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_deinit(&router->slots[router->active_slot].{page.name});"
+        )
+    source.line("router->has_page = false;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("static lv_obj_t *ui_router_active_root(ui_router_t *router)")
+    source.line("if (!router || !router->has_page) return NULL;")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"return ui_page_{page.name}_root(&router->slots[router->active_slot].{page.name});"
+        )
+    source.line("return NULL;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
+    source.line("if (!router || slot > 1) return false;")
+    source.line("memset(&router->slots[slot], 0, sizeof(router->slots[slot]));")
+    source.begin_block("switch (page)")
+    for page in project.pages:
+        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
+        source._indent += 1
+        source.line(
+            f"return ui_page_{page.name}_init(&router->slots[slot].{page.name}, router->parent, router, "
+            f"router->hooks ? &router->hooks->{page.name} : NULL, router->user_data);"
+        )
+        source._indent -= 1
+    source.line("default: return false;")
+    source.end_block()
+    source.end_block()
+    source.blank()
+
+    source.begin_block("static void ui_router_show_page(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
+    for page in project.pages:
+        source.line(
+            f"if (page == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_show(&router->slots[slot].{page.name});"
+        )
+    source.end_block()
+    source.blank()
+
+    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
+    source.line("if (!router) return false;")
+    source.line("ui_page_id_t previous = router->current;")
+    source.line("bool had_page = router->has_page;")
+    source.line("uint8_t pending = router->has_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;")
+    source.line("if (!ui_router_init_page(router, page, pending)) return false;")
+    source.begin_block("if (push_history && had_page)")
+    source.line(
+        "if (router->history_len == UI_ROUTER_HISTORY_CAPACITY) { "
+        "memmove(router->history, router->history + 1, "
+        "(UI_ROUTER_HISTORY_CAPACITY - 1) * sizeof(router->history[0])); "
+        "router->history_len--; }"
+    )
+    source.line("router->history[router->history_len++] = previous;")
+    source.end_block()
+    source.begin_block("if (had_page)")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_hide(&router->slots[router->active_slot].{page.name});"
+        )
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_deinit(&router->slots[router->active_slot].{page.name});"
+        )
+    source.end_block()
+    source.line("router->active_slot = pending;")
+    source.line("router->current = page;")
+    source.line("router->has_page = true;")
+    source.line("ui_router_show_page(router, page, pending);")
+    source.line("return true;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API void ui_project_hooks_init(ui_project_hooks_t *hooks)")
+    source.line("if (!hooks) return;")
+    source.line("memset(hooks, 0, sizeof(*hooks));")
+    source.line("ui_user_hooks_configure(hooks);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block(
+        "UI_API bool ui_project_init(ui_project_t *project, lv_obj_t *parent, "
+        "const ui_project_hooks_t *hooks, void *user_data)"
+    )
+    source.line("if (!project || !parent) return false;")
+    source.line("if (project->initialized) return false;")
+    source.line("memset(project, 0, sizeof(*project));")
+    source.begin_block("if (hooks)")
+    source.line("project->hooks = hooks;")
+    source.end_block()
+    source.begin_block("else")
+    source.line("ui_project_hooks_init(&project->hooks_storage);")
+    source.line("project->hooks = &project->hooks_storage;")
+    source.end_block()
+    source.line("project->router.parent = parent;")
+    source.line("project->router.hooks = project->hooks;")
+    source.line("project->router.user_data = user_data;")
+    source.line("project->router.active_slot = 0;")
+    source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{")
+    source._indent += 1
+    source.line("memset(project, 0, sizeof(*project));")
+    source.line("return false;")
+    source._indent -= 1
+    source.line("}")
+    source.line("project->initialized = true;")
+    source.line("return true;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API void ui_project_deinit(ui_project_t *project)")
+    source.line("if (!project || !project->initialized) return;")
+    source.line("ui_router_deinit_active(&project->router);")
+    source.line("memset(project, 0, sizeof(*project));")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page)")
+    source.line("if (!project || !project->initialized) return false;")
+    source.line("return ui_router_load(&project->router, page, true);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page)")
+    source.line("if (!project || !project->initialized) return false;")
+    source.line("return ui_router_load(&project->router, page, false);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_project_back(ui_project_t *project)")
+    source.line("if (!project || !project->initialized || project->router.history_len <= 0) return false;")
+    source.line("ui_page_id_t page = project->router.history[--project->router.history_len];")
+    source.line("return ui_router_load(&project->router, page, false);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API lv_obj_t *ui_project_current_root(ui_project_t *project)")
+    source.line("return project ? ui_router_active_root(&project->router) : NULL;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API ui_page_id_t ui_project_current_page(const ui_project_t *project)")
+    source.line(f"return project ? project->router.current : UI_PAGE_ID_{project.initial_page.upper()};")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_router_navigate(ui_router_t *router, ui_page_id_t page)")
+    source.line("return ui_router_load(router, page, true);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_router_replace(ui_router_t *router, ui_page_id_t page)")
+    source.line("return ui_router_load(router, page, false);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_router_back(ui_router_t *router)")
+    source.line("if (!router || router->history_len <= 0) return false;")
+    source.line("ui_page_id_t page = router->history[--router->history_len];")
+    source.line("return ui_router_load(router, page, false);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API lv_obj_t *ui_router_current_root(ui_router_t *router)")
+    source.line("return ui_router_active_root(router);")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API ui_page_id_t ui_router_current_page(const ui_router_t *router)")
+    source.line(f"return router ? router->current : UI_PAGE_ID_{project.initial_page.upper()};")
+    source.end_block()
+
+    return header.text(), source.text()

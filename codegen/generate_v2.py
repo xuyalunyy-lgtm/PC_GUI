@@ -81,7 +81,24 @@ def _creator(widget: WidgetIR, lvgl_version: str) -> str:
         return "lv_gif_create"
     if widget.props.get("component"):
         return f"comp_{widget.props['component']}_create"
-    return mapping.get(widget.type, "lv_obj_create")
+    if widget.type not in mapping:
+        raise ValueError(f"unsupported widget type '{widget.type}' at {widget.dsl_path}")
+    return mapping[widget.type]
+
+
+_EVENT_CODES = {
+    "clicked": "LV_EVENT_CLICKED", "value_changed": "LV_EVENT_VALUE_CHANGED",
+    "pressed": "LV_EVENT_PRESSED", "released": "LV_EVENT_RELEASED",
+    "ready": "LV_EVENT_READY", "cancel": "LV_EVENT_CANCEL",
+    "focused": "LV_EVENT_FOCUSED", "defocused": "LV_EVENT_DEFOCUSED",
+    "scroll": "LV_EVENT_SCROLL",
+}
+
+
+def _event_code(name: str, dsl_path: str = "") -> str:
+    if name not in _EVENT_CODES:
+        raise ValueError(f"unsupported event '{name}' at {dsl_path or name}")
+    return _EVENT_CODES[name]
 
 
 def _image_symbol(asset: str) -> str:
@@ -454,12 +471,7 @@ def emit_page_files(
             if widget.visual_ident:
                 source.line(f'ui_live_register("{widget.user_id}__visual", page->{widget.visual_ident});')
         for event in widget.events:
-            code = {
-                "clicked": "LV_EVENT_CLICKED", "value_changed": "LV_EVENT_VALUE_CHANGED",
-                "pressed": "LV_EVENT_PRESSED", "released": "LV_EVENT_RELEASED",
-                "ready": "LV_EVENT_READY", "cancel": "LV_EVENT_CANCEL",
-                "focused": "LV_EVENT_FOCUSED", "defocused": "LV_EVENT_DEFOCUSED",
-            }.get(event.name, "LV_EVENT_CLICKED")
+            code = _event_code(event.name, event.dsl_path)
             source.line(f"lv_obj_add_event_cb(page->{widget.c_ident}, {widget.c_ident}_{event.name}_event_cb, {code}, page);")
     # Bind every textarea to a page keyboard when present.
     keyboards = [widget for widget in page.widgets if widget.type == "keyboard"]
@@ -597,6 +609,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.blank()
     source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
     source.line("if (!router) return false;")
+    source.line("ui_page_id_t previous = router->current;")
+    source.line("bool had_page = router->has_page;")
     source.begin_block("if (router->has_page)")
     for page in project.pages:
         source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
@@ -611,9 +625,9 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source._indent -= 1
     source.line("default: return false;")
     source.end_block()
-    source.begin_block("if (push_history && router->has_page)")
+    source.begin_block("if (push_history && had_page)")
     source.line("if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }")
-    source.line("router->history[router->history_len++] = router->current;")
+    source.line("router->history[router->history_len++] = previous;")
     source.end_block()
     source.line("router->current = page;")
     source.line("router->has_page = true;")
@@ -748,10 +762,13 @@ def emit_component_files(component) -> tuple[str, str]:
     source.line("lv_obj_t *root = lv_obj_create(parent);")
     source.line("lv_obj_set_size(root, w, h);")
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
+    parents: dict[str | None, str] = {None: "root"}
     for widget in component.widgets:
-        source.line(f"lv_obj_t *{widget.c_ident} = {_creator(widget, '9')}(root);")
+        parent_c = parents.get(widget.parent_id, "root")
+        source.line(f"lv_obj_t *{widget.c_ident} = {_creator(widget, '9')}({parent_c});")
         source.line(f"lv_obj_set_pos({widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
+        parents[widget.user_id] = widget.c_ident
         if widget.type == "label" and "text" in widget.props:
             text = str(widget.props["text"])
             if text.startswith("{{") and text.endswith("}}"):

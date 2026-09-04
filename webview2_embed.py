@@ -326,6 +326,9 @@ class WebView2Host:
         self._edge_hwnd: int | None = None
         self._embedded = False
         self._http = CanvasHttpBridge(canvas_web_directory(), on_message=self._on_http_message)
+        preview_root = Path(__file__).resolve().parent / "preview_wasm"
+        if preview_root.is_dir():
+            self._http.set_extra_root("preview_wasm", preview_root)
         if asset_root is not None:
             self._http.set_asset_root("project", Path(asset_root))
         self._base_url = ""

@@ -23,10 +23,14 @@ class CanvasHttpBridge:
         web_root: Path,
         *,
         on_message: MessageHandler | None = None,
+        extra_roots: dict[str, Path] | None = None,
     ) -> None:
         self.web_root = Path(web_root).resolve()
         self.on_message = on_message
         self.asset_roots: dict[str, Path] = {}
+        self.extra_roots: dict[str, Path] = {
+            key: Path(value).resolve() for key, value in (extra_roots or {}).items()
+        }
         self._outbound: queue.Queue[dict[str, Any]] = queue.Queue()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -39,6 +43,9 @@ class CanvasHttpBridge:
 
     def set_asset_root(self, name: str, folder: Path) -> None:
         self.asset_roots[name] = Path(folder).resolve()
+
+    def set_extra_root(self, mount: str, folder: Path) -> None:
+        self.extra_roots[mount.strip("/")] = Path(folder).resolve()
 
     def start(self) -> str:
         bridge = self
@@ -86,10 +93,28 @@ class CanvasHttpBridge:
                         if str(file_path).startswith(str(root)) and file_path.is_file():
                             data = file_path.read_bytes()
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+                            if file_path.suffix == ".wasm":
+                                mime = "application/wasm"
                             self._send(200, data, mime)
                             return
                     self._send(404, b"not found", "text/plain")
                     return
+                for mount, root in bridge.extra_roots.items():
+                    prefix = f"/{mount}/"
+                    if path == f"/{mount}" or path.startswith(prefix):
+                        rel = path[len(prefix):] if path.startswith(prefix) else "index.html"
+                        file_path = (root / rel).resolve()
+                        if str(file_path).startswith(str(root)) and file_path.is_file():
+                            data = file_path.read_bytes()
+                            mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+                            if file_path.suffix == ".js":
+                                mime = "application/javascript; charset=utf-8"
+                            elif file_path.suffix == ".wasm":
+                                mime = "application/wasm"
+                            self._send(200, data, mime)
+                            return
+                        self._send(404, b"not found", "text/plain")
+                        return
                 rel_path = path.lstrip("/") or "index.html"
                 file_path = (bridge.web_root / rel_path).resolve()
                 if not str(file_path).startswith(str(bridge.web_root)) or not file_path.is_file():
@@ -103,6 +128,8 @@ class CanvasHttpBridge:
                     mime = "text/css; charset=utf-8"
                 elif file_path.suffix == ".html":
                     mime = "text/html; charset=utf-8"
+                elif file_path.suffix == ".wasm":
+                    mime = "application/wasm"
                 self._send(200, data, mime)
 
             def do_POST(self) -> None:  # noqa: N802

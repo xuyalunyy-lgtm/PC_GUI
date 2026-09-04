@@ -805,7 +805,12 @@ def _image_symbol(asset: str) -> str:
     return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
 
 
-def preflight(spec: dict[str, Any], profile: dict[str, Any]) -> list[PreflightFinding]:
+def preflight(
+    spec: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    check_assets: bool = True,
+) -> list[PreflightFinding]:
     """Check only local prerequisites; this function never changes files."""
     findings: list[PreflightFinding] = []
     try:
@@ -840,7 +845,7 @@ def preflight(spec: dict[str, Any], profile: dict[str, Any]) -> list[PreflightFi
         findings.append(PreflightFinding("错误", f"找不到 Ninja: {ninja}"))
     assets_dir = Path(str(profile.get("assets_dir", "")))
     image_assets = [str(widget.get("asset")) for page in project["pages"] for widget in page.get("widgets", []) if widget.get("type") == "image"]
-    if image_assets:
+    if check_assets and image_assets:
         if not assets_dir.is_dir():
             findings.append(PreflightFinding("错误", "项目使用图片：请配置已转换的 LVGL C 图片资源目录"))
         else:
@@ -1569,7 +1574,9 @@ int main(int argc, char **argv) {{
 
 def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, Any]) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
-    findings = preflight(spec, profile)
+    # 图片 C 资源正是在下面的 generate() 中产生的；创建工程前只检查工具链，
+    # 否则首次预览会被“尚未生成的资源”错误拦截。独立预检仍保持原有严格行为。
+    findings = preflight(spec, profile, check_assets=False)
     errors = [item.message for item in findings if item.level == "错误"]
     if errors:
         raise ValueError("\n".join(errors))

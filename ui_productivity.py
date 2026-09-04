@@ -1776,6 +1776,9 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
         2 if generator_api_version is None else int(generator_api_version)
     )
+    if project.get("framework") == "lvgl" and api == 3:
+        from codegen.v3.generate_v3 import generate_v3
+        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
         return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
@@ -1832,6 +1835,9 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
     api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
         2 if generator_api_version is None else int(generator_api_version)
     )
+    if project.get("framework") == "lvgl" and api == 3:
+        from codegen.v3.generate_v3 import generate_v3
+        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
         return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)

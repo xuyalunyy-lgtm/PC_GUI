@@ -1,0 +1,743 @@
+/**
+ * 通用 LVGL 9.5 WASM 预览内核。
+ *
+ * JavaScript 负责解析 PreviewProgram；本文件只接受类型化参数并调用真实
+ * LVGL API。这样既避免脆弱的手写 JSON 解析，也让 Native/WASM 共用同一
+ * 套控件语义。
+ */
+#include "preview_host.h"
+
+#include "lvgl.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define PREVIEW_MAX_GRID_TRACKS 32
+
+typedef struct {
+    uint32_t handle;
+    int kind;
+    int font_family;
+    bool alive;
+    lv_obj_t *obj;
+    lv_obj_t *visual;
+    lv_obj_t *helper;
+    uint8_t *image_data;
+    lv_image_dsc_t image_dsc;
+    int32_t columns[PREVIEW_MAX_GRID_TRACKS + 1];
+    int32_t rows[PREVIEW_MAX_GRID_TRACKS + 1];
+} preview_object_t;
+
+struct preview_host_t {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t generation;
+    uint8_t *draw_buffer;
+    uint8_t *rgba;
+    size_t buffer_bytes;
+    bool dirty;
+    int32_t dirty_x1;
+    int32_t dirty_y1;
+    int32_t dirty_x2;
+    int32_t dirty_y2;
+    lv_display_t *display;
+    lv_obj_t *screen;
+    preview_object_t objects[PREVIEW_MAX_OBJECTS];
+    uint32_t object_count;
+};
+
+static bool g_lvgl_initialized;
+
+static bool current_generation(const preview_host_t *host, uint32_t generation)
+{
+    return host && host->generation == generation;
+}
+
+static void mark_dirty(preview_host_t *host, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
+{
+    if(!host) return;
+    if(!host->dirty) {
+        host->dirty_x1 = x1;
+        host->dirty_y1 = y1;
+        host->dirty_x2 = x2;
+        host->dirty_y2 = y2;
+    }
+    else {
+        if(x1 < host->dirty_x1) host->dirty_x1 = x1;
+        if(y1 < host->dirty_y1) host->dirty_y1 = y1;
+        if(x2 > host->dirty_x2) host->dirty_x2 = x2;
+        if(y2 > host->dirty_y2) host->dirty_y2 = y2;
+    }
+    host->dirty = true;
+}
+
+static preview_object_t *find_object(preview_host_t *host, uint32_t handle)
+{
+    if(!host || handle == 0) return NULL;
+    for(uint32_t i = 0; i < host->object_count; i++) {
+        preview_object_t *item = &host->objects[i];
+        if(item->alive && item->handle == handle) return item;
+    }
+    return NULL;
+}
+
+static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, int kind)
+{
+    if(!host || handle == 0 || find_object(host, handle) || host->object_count >= PREVIEW_MAX_OBJECTS) return NULL;
+    preview_object_t *item = &host->objects[host->object_count++];
+    memset(item, 0, sizeof(*item));
+    item->handle = handle;
+    item->kind = kind;
+    item->alive = true;
+    return item;
+}
+
+static void release_object_resource(preview_object_t *item)
+{
+    if(!item) return;
+    /* GIF helper 会持续读取原始字节，必须先删对象再释放其数据。 */
+    if(item->kind == PREVIEW_WIDGET_IMAGE && item->helper) {
+        lv_obj_delete(item->helper);
+        item->helper = NULL;
+    }
+    free(item->image_data);
+    item->image_data = NULL;
+    memset(&item->image_dsc, 0, sizeof(item->image_dsc));
+}
+
+static lv_obj_t *style_target(preview_object_t *item, int part)
+{
+    if(!item) return NULL;
+    if(item->visual && part == 0) return item->visual;
+    return item->obj;
+}
+
+static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    preview_host_t *host = (preview_host_t *)lv_display_get_user_data(display);
+    if(!host || !pixels || !area) {
+        lv_display_flush_ready(display);
+        return;
+    }
+    int32_t x1 = area->x1 < 0 ? 0 : area->x1;
+    int32_t y1 = area->y1 < 0 ? 0 : area->y1;
+    int32_t x2 = area->x2 >= (int32_t)host->width ? (int32_t)host->width - 1 : area->x2;
+    int32_t y2 = area->y2 >= (int32_t)host->height ? (int32_t)host->height - 1 : area->y2;
+    uint32_t source_width = (uint32_t)(area->x2 - area->x1 + 1);
+    for(int32_t y = y1; y <= y2; y++) {
+        for(int32_t x = x1; x <= x2; x++) {
+            size_t source_index = ((size_t)(y - area->y1) * source_width + (size_t)(x - area->x1)) * 4u;
+            size_t target_index = (size_t)y * host->stride + (size_t)x * 4u;
+            /* XRGB8888 在 wasm little-endian 内存中的字节顺序为 B,G,R,X。 */
+            host->rgba[target_index + 0] = pixels[source_index + 2];
+            host->rgba[target_index + 1] = pixels[source_index + 1];
+            host->rgba[target_index + 2] = pixels[source_index + 0];
+            host->rgba[target_index + 3] = 255;
+        }
+    }
+    mark_dirty(host, x1, y1, x2, y2);
+    lv_display_flush_ready(display);
+}
+
+static lv_obj_t *create_widget(int kind, lv_obj_t *parent)
+{
+    switch(kind) {
+        case PREVIEW_WIDGET_LABEL: return lv_label_create(parent);
+        case PREVIEW_WIDGET_BUTTON: return lv_button_create(parent);
+        case PREVIEW_WIDGET_SLIDER: return lv_slider_create(parent);
+        case PREVIEW_WIDGET_IMAGE: return lv_image_create(parent);
+        case PREVIEW_WIDGET_CONTAINER:
+        case PREVIEW_WIDGET_CUSTOM_CONTAINER:
+        case PREVIEW_WIDGET_COMPONENT: return lv_obj_create(parent);
+        case PREVIEW_WIDGET_SWITCH: return lv_switch_create(parent);
+        case PREVIEW_WIDGET_CHECKBOX: return lv_checkbox_create(parent);
+        case PREVIEW_WIDGET_BAR: return lv_bar_create(parent);
+        case PREVIEW_WIDGET_ARC: return lv_arc_create(parent);
+        case PREVIEW_WIDGET_DROPDOWN: return lv_dropdown_create(parent);
+        case PREVIEW_WIDGET_ROLLER: return lv_roller_create(parent);
+        case PREVIEW_WIDGET_TEXTAREA: return lv_textarea_create(parent);
+        case PREVIEW_WIDGET_KEYBOARD: return lv_keyboard_create(parent);
+        case PREVIEW_WIDGET_LIST: return lv_list_create(parent);
+        case PREVIEW_WIDGET_TABLE: return lv_table_create(parent);
+        case PREVIEW_WIDGET_TABVIEW: return lv_tabview_create(parent);
+        case PREVIEW_WIDGET_TILEVIEW: return lv_tileview_create(parent);
+        case PREVIEW_WIDGET_CHART: return lv_chart_create(parent);
+        case PREVIEW_WIDGET_SCALE:
+        case PREVIEW_WIDGET_METER: return lv_scale_create(parent);
+        case PREVIEW_WIDGET_SPINNER: return lv_spinner_create(parent);
+        case PREVIEW_WIDGET_LED: return lv_led_create(parent);
+        default: return NULL;
+    }
+}
+
+preview_host_t *preview_host_create(uint32_t width, uint32_t height)
+{
+    if(width == 0 || height == 0 || width > 4096 || height > 4096) return NULL;
+    if(!g_lvgl_initialized) {
+        lv_init();
+        g_lvgl_initialized = true;
+    }
+    preview_host_t *host = (preview_host_t *)calloc(1, sizeof(*host));
+    if(!host) return NULL;
+    host->width = width;
+    host->height = height;
+    host->stride = width * 4u;
+    host->buffer_bytes = (size_t)host->stride * height;
+    host->draw_buffer = (uint8_t *)malloc(host->buffer_bytes);
+    host->rgba = (uint8_t *)calloc(1, host->buffer_bytes);
+    if(!host->draw_buffer || !host->rgba) {
+        preview_host_destroy(host);
+        return NULL;
+    }
+    host->display = lv_display_create((int32_t)width, (int32_t)height);
+    if(!host->display) {
+        preview_host_destroy(host);
+        return NULL;
+    }
+    lv_display_set_default(host->display);
+    lv_display_set_user_data(host->display, host);
+    lv_display_set_color_format(host->display, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)host->buffer_bytes, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(host->display, flush_cb);
+    host->screen = lv_display_get_screen_active(host->display);
+    mark_dirty(host, 0, 0, (int32_t)width - 1, (int32_t)height - 1);
+    return host;
+}
+
+void preview_host_destroy(preview_host_t *host)
+{
+    if(!host) return;
+    for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
+    if(host->display) lv_display_delete(host->display);
+    free(host->draw_buffer);
+    free(host->rgba);
+    free(host);
+}
+
+int preview_host_reset(preview_host_t *host, uint32_t generation)
+{
+    if(!host) return -1;
+    host->generation = generation;
+    for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
+    if(host->screen) lv_obj_clean(host->screen);
+    memset(host->objects, 0, sizeof(host->objects));
+    host->object_count = 0;
+    memset(host->rgba, 0, host->buffer_bytes);
+    mark_dirty(host, 0, 0, (int32_t)host->width - 1, (int32_t)host->height - 1);
+    return 0;
+}
+
+int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32_t handle, int kind)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = allocate_object(host, handle, kind);
+    if(!item) return -3;
+    if(kind == PREVIEW_WIDGET_CONTAINER) {
+        item->visual = lv_obj_create(host->screen);
+        item->obj = lv_obj_create(host->screen);
+        if(item->obj) {
+            lv_obj_remove_style_all(item->obj);
+            lv_obj_set_style_pad_all(item->obj, 0, LV_PART_MAIN);
+            lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_SCROLLABLE);
+        }
+    }
+    else {
+        item->obj = create_widget(kind, host->screen);
+    }
+    if(!item->obj || (kind == PREVIEW_WIDGET_CONTAINER && !item->visual)) {
+        item->alive = false;
+        return -4;
+    }
+    if(kind == PREVIEW_WIDGET_BAR) lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_CLICKABLE);
+    if(kind == PREVIEW_WIDGET_KEYBOARD) {
+        lv_obj_add_flag(item->obj, LV_OBJ_FLAG_FLOATING);
+        lv_obj_add_flag(item->obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    return 0;
+}
+
+int preview_host_attach(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t parent)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    preview_object_t *owner = parent ? find_object(host, parent) : NULL;
+    if(!item || (parent && !owner)) return -5;
+    lv_obj_t *parent_obj = owner ? owner->obj : host->screen;
+    lv_obj_set_parent(item->obj, parent_obj);
+    if(item->visual) lv_obj_set_parent(item->visual, parent_obj);
+    return 0;
+}
+
+static int32_t coordinate(int kind, float value, bool is_size)
+{
+    if(kind == PREVIEW_SIZE_PERCENT) return lv_pct((int32_t)value);
+    if(kind == PREVIEW_SIZE_CONTENT || (kind == PREVIEW_SIZE_AUTO && is_size)) return LV_SIZE_CONTENT;
+    if(kind == PREVIEW_SIZE_AUTO) return 0;
+    return (int32_t)value;
+}
+
+int preview_host_set_geometry(preview_host_t *host, uint32_t generation, uint32_t handle,
+                              int x_kind, float x, int y_kind, float y,
+                              int w_kind, float w, int h_kind, float h)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    int32_t px = coordinate(x_kind, x, false);
+    int32_t py = coordinate(y_kind, y, false);
+    int32_t pw = coordinate(w_kind, w, true);
+    int32_t ph = coordinate(h_kind, h, true);
+    lv_obj_set_pos(item->obj, px, py);
+    lv_obj_set_size(item->obj, pw, ph);
+    if(item->visual) {
+        lv_obj_set_pos(item->visual, px, py);
+        lv_obj_set_size(item->visual, pw, ph);
+    }
+    if(item->kind == PREVIEW_WIDGET_KEYBOARD) {
+        lv_obj_set_size(item->obj, LV_PCT(100), ph < 120 ? 120 : ph);
+        lv_obj_align(item->obj, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+    return 0;
+}
+
+int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text, int role)
+{
+    (void)role;
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || !text) return -5;
+    switch(item->kind) {
+        case PREVIEW_WIDGET_LABEL: lv_label_set_text(item->obj, text); break;
+        case PREVIEW_WIDGET_BUTTON:
+        case PREVIEW_WIDGET_ARC:
+            if(!item->helper) item->helper = lv_label_create(item->obj);
+            lv_label_set_text(item->helper, text);
+            lv_obj_center(item->helper);
+            break;
+        case PREVIEW_WIDGET_CHECKBOX: lv_checkbox_set_text(item->obj, text); break;
+        case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_options(item->obj, text); break;
+        case PREVIEW_WIDGET_ROLLER: lv_roller_set_options(item->obj, text, LV_ROLLER_MODE_NORMAL); break;
+        case PREVIEW_WIDGET_TEXTAREA: lv_textarea_set_text(item->obj, text); break;
+        default: return -6;
+    }
+    return 0;
+}
+
+int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t handle, int minimum, int maximum, int value)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    switch(item->kind) {
+        case PREVIEW_WIDGET_SLIDER:
+            lv_slider_set_range(item->obj, minimum, maximum);
+            lv_slider_set_value(item->obj, value, LV_ANIM_OFF);
+            break;
+        case PREVIEW_WIDGET_BAR:
+            lv_bar_set_range(item->obj, minimum, maximum);
+            lv_bar_set_value(item->obj, value, LV_ANIM_OFF);
+            break;
+        case PREVIEW_WIDGET_ARC:
+            lv_arc_set_range(item->obj, minimum, maximum);
+            lv_arc_set_value(item->obj, value);
+            break;
+        default: return -6;
+    }
+    return 0;
+}
+
+int preview_host_set_options(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text)
+{
+    return preview_host_set_text(host, generation, handle, text, 0);
+}
+
+int preview_host_set_placeholder(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_TEXTAREA || !text) return -5;
+    lv_textarea_set_placeholder_text(item->obj, text);
+    return 0;
+}
+
+int preview_host_set_keyboard_target(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t target)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *keyboard = find_object(host, handle);
+    preview_object_t *textarea = find_object(host, target);
+    if(!keyboard || !textarea || keyboard->kind != PREVIEW_WIDGET_KEYBOARD || textarea->kind != PREVIEW_WIDGET_TEXTAREA) return -5;
+    lv_keyboard_set_textarea(keyboard->obj, textarea->obj);
+    return 0;
+}
+
+int preview_host_set_scrollable(preview_host_t *host, uint32_t generation, uint32_t handle, int scrollable)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    if(scrollable) lv_obj_add_flag(item->obj, LV_OBJ_FLAG_SCROLLABLE);
+    else lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_SCROLLABLE);
+    return 0;
+}
+
+int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t width, uint32_t height, const uint8_t *rgba,
+                                uint32_t rgba_bytes, int align)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    size_t required = (size_t)width * (size_t)height * 4u;
+    if(!item || item->kind != PREVIEW_WIDGET_IMAGE || !rgba || rgba_bytes < required || required == 0) return -5;
+    uint8_t *data = (uint8_t *)malloc(required);
+    if(!data) return -8;
+    for(size_t i = 0; i < required; i += 4u) {
+        data[i + 0] = rgba[i + 2];
+        data[i + 1] = rgba[i + 1];
+        data[i + 2] = rgba[i + 0];
+        data[i + 3] = rgba[i + 3];
+    }
+    release_object_resource(item);
+    item->image_data = data;
+    item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    item->image_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    item->image_dsc.header.flags = 0;
+    item->image_dsc.header.w = width;
+    item->image_dsc.header.h = height;
+    item->image_dsc.header.stride = width * 4u;
+    item->image_dsc.data_size = (uint32_t)required;
+    item->image_dsc.data = data;
+    lv_image_set_src(item->obj, &item->image_dsc);
+    static const lv_image_align_t aligns[] = {
+        LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
+    };
+    lv_image_set_inner_align(item->obj, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
+    return 0;
+}
+
+int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32_t handle,
+                               const uint8_t *bytes, uint32_t byte_count, int align)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_IMAGE || !bytes || byte_count == 0) return -5;
+    uint8_t *data = (uint8_t *)malloc(byte_count);
+    if(!data) return -8;
+    memcpy(data, bytes, byte_count);
+    release_object_resource(item);
+    item->image_data = data;
+    item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    item->image_dsc.header.cf = LV_COLOR_FORMAT_RAW;
+    item->image_dsc.data_size = byte_count;
+    item->image_dsc.data = data;
+    item->helper = lv_gif_create(item->obj);
+    if(!item->helper) {
+        release_object_resource(item);
+        return -8;
+    }
+    lv_gif_set_src(item->helper, &item->image_dsc);
+    if(!lv_gif_is_loaded(item->helper)) {
+        release_object_resource(item);
+        return -9;
+    }
+    lv_obj_set_size(item->helper, lv_pct(100), lv_pct(100));
+    lv_obj_center(item->helper);
+    static const lv_image_align_t aligns[] = {
+        LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
+    };
+    lv_image_set_inner_align(item->helper, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
+    return 0;
+}
+
+int preview_host_set_checked(preview_host_t *host, uint32_t generation, uint32_t handle, int checked)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || (item->kind != PREVIEW_WIDGET_SWITCH && item->kind != PREVIEW_WIDGET_CHECKBOX)) return -5;
+    if(checked) lv_obj_add_state(item->obj, LV_STATE_CHECKED);
+    else lv_obj_remove_state(item->obj, LV_STATE_CHECKED);
+    return 0;
+}
+
+static lv_style_selector_t selector_from_ids(int part, int state)
+{
+    static const lv_style_selector_t parts[] = {
+        LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB, LV_PART_ITEMS,
+        LV_PART_SELECTED, LV_PART_CURSOR, LV_PART_SCROLLBAR
+    };
+    static const lv_style_selector_t states[] = {
+        LV_STATE_DEFAULT, LV_STATE_PRESSED, LV_STATE_FOCUSED,
+        LV_STATE_CHECKED, LV_STATE_DISABLED, LV_STATE_EDITED
+    };
+    if(part < 0 || part >= (int)(sizeof(parts) / sizeof(parts[0]))) part = 0;
+    if(state < 0 || state >= (int)(sizeof(states) / sizeof(states[0]))) state = 0;
+    return parts[part] | states[state];
+}
+
+static const lv_font_t *font_for_size(int size, int family)
+{
+    if(family == 1) return size <= 15 ? &lv_font_source_han_sans_sc_14_cjk : &lv_font_source_han_sans_sc_16_cjk;
+    if(size <= 9) return &lv_font_montserrat_8;
+    if(size <= 11) return &lv_font_montserrat_10;
+    if(size <= 13) return &lv_font_montserrat_12;
+    if(size <= 15) return &lv_font_montserrat_14;
+    if(size <= 17) return &lv_font_montserrat_16;
+    if(size <= 19) return &lv_font_montserrat_18;
+    if(size <= 21) return &lv_font_montserrat_20;
+    if(size <= 23) return &lv_font_montserrat_22;
+    if(size <= 25) return &lv_font_montserrat_24;
+    if(size <= 27) return &lv_font_montserrat_26;
+    if(size <= 29) return &lv_font_montserrat_28;
+    if(size <= 31) return &lv_font_montserrat_30;
+    if(size <= 33) return &lv_font_montserrat_32;
+    if(size <= 35) return &lv_font_montserrat_34;
+    if(size <= 37) return &lv_font_montserrat_36;
+    if(size <= 39) return &lv_font_montserrat_38;
+    if(size <= 41) return &lv_font_montserrat_40;
+    if(size <= 43) return &lv_font_montserrat_42;
+    if(size <= 45) return &lv_font_montserrat_44;
+    if(size <= 47) return &lv_font_montserrat_46;
+    return &lv_font_montserrat_48;
+}
+
+int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t handle,
+                           int style_id, int value, uint32_t rgb, int part, int state)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    lv_obj_t *obj = style_target(item, part);
+    if(!obj) return -5;
+    lv_style_selector_t selector = selector_from_ids(part, state);
+    switch(style_id) {
+        case PREVIEW_STYLE_BG_COLOR: lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_TEXT_COLOR: lv_obj_set_style_text_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_BORDER_COLOR: lv_obj_set_style_border_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_BORDER_WIDTH: lv_obj_set_style_border_width(obj, value, selector); break;
+        case PREVIEW_STYLE_RADIUS: lv_obj_set_style_radius(obj, value, selector); break;
+        case PREVIEW_STYLE_OPA: lv_obj_set_style_opa(obj, value, selector); break;
+        case PREVIEW_STYLE_PAD_ALL: lv_obj_set_style_pad_all(obj, value, selector); break;
+        case PREVIEW_STYLE_PAD_TOP: lv_obj_set_style_pad_top(obj, value, selector); break;
+        case PREVIEW_STYLE_PAD_BOTTOM: lv_obj_set_style_pad_bottom(obj, value, selector); break;
+        case PREVIEW_STYLE_PAD_LEFT: lv_obj_set_style_pad_left(obj, value, selector); break;
+        case PREVIEW_STYLE_PAD_RIGHT: lv_obj_set_style_pad_right(obj, value, selector); break;
+        case PREVIEW_STYLE_TEXT_ALIGN: lv_obj_set_style_text_align(obj, (lv_text_align_t)value, selector); break;
+        case PREVIEW_STYLE_TEXT_LETTER_SPACE: lv_obj_set_style_text_letter_space(obj, value, selector); break;
+        case PREVIEW_STYLE_TEXT_LINE_SPACE: lv_obj_set_style_text_line_space(obj, value, selector); break;
+        case PREVIEW_STYLE_SHADOW_WIDTH: lv_obj_set_style_shadow_width(obj, value, selector); break;
+        case PREVIEW_STYLE_SHADOW_OPA: lv_obj_set_style_shadow_opa(obj, value, selector); break;
+        case PREVIEW_STYLE_OUTLINE_WIDTH: lv_obj_set_style_outline_width(obj, value, selector); break;
+        case PREVIEW_STYLE_OUTLINE_OPA: lv_obj_set_style_outline_opa(obj, value, selector); break;
+        case PREVIEW_STYLE_TRANSFORM_ROTATION: lv_obj_set_style_transform_rotation(obj, value, selector); break;
+        case PREVIEW_STYLE_TRANSFORM_SCALE_X: lv_obj_set_style_transform_scale_x(obj, value, selector); break;
+        case PREVIEW_STYLE_TRANSFORM_SCALE_Y: lv_obj_set_style_transform_scale_y(obj, value, selector); break;
+        case PREVIEW_STYLE_FONT_SIZE: lv_obj_set_style_text_font(obj, font_for_size(value, item->font_family), selector); break;
+        case PREVIEW_STYLE_FONT_FAMILY:
+            item->font_family = value;
+            lv_obj_set_style_text_font(obj, font_for_size(14, item->font_family), selector);
+            break;
+        case PREVIEW_STYLE_INDICATOR_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_INDICATOR | (selector & LV_STATE_ANY)); break;
+        case PREVIEW_STYLE_KNOB_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_KNOB | (selector & LV_STATE_ANY)); break;
+        default: return -7;
+    }
+    return 0;
+}
+
+static lv_flex_flow_t flex_flow(int value)
+{
+    static const lv_flex_flow_t values[] = {
+        LV_FLEX_FLOW_ROW, LV_FLEX_FLOW_ROW_WRAP, LV_FLEX_FLOW_ROW_REVERSE,
+        LV_FLEX_FLOW_ROW_WRAP_REVERSE, LV_FLEX_FLOW_COLUMN, LV_FLEX_FLOW_COLUMN_WRAP,
+        LV_FLEX_FLOW_COLUMN_REVERSE, LV_FLEX_FLOW_COLUMN_WRAP_REVERSE
+    };
+    return (value >= 0 && value < 8) ? values[value] : LV_FLEX_FLOW_ROW;
+}
+
+static lv_flex_align_t flex_align(int value)
+{
+    static const lv_flex_align_t values[] = {
+        LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+        LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_SPACE_AROUND, LV_FLEX_ALIGN_SPACE_BETWEEN
+    };
+    return (value >= 0 && value < 6) ? values[value] : LV_FLEX_ALIGN_START;
+}
+
+int preview_host_configure_flex(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                int flow, int main_place, int cross_place, int track_place,
+                                int row_gap, int column_gap)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    lv_obj_set_layout(item->obj, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(item->obj, flex_flow(flow));
+    lv_obj_set_flex_align(item->obj, flex_align(main_place), flex_align(cross_place), flex_align(track_place));
+    lv_obj_set_style_pad_row(item->obj, row_gap, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(item->obj, column_gap, LV_PART_MAIN);
+    return 0;
+}
+
+static int32_t grid_track(int32_t encoded)
+{
+    if(encoded == -1) return LV_GRID_CONTENT;
+    if(encoded <= -1001) return LV_GRID_FR(-1000 - encoded);
+    return encoded;
+}
+
+int preview_host_configure_grid(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                const int32_t *columns, uint32_t column_count,
+                                const int32_t *rows, uint32_t row_count,
+                                int column_gap, int row_gap)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || !columns || !rows || column_count > PREVIEW_MAX_GRID_TRACKS || row_count > PREVIEW_MAX_GRID_TRACKS) return -5;
+    for(uint32_t i = 0; i < column_count; i++) item->columns[i] = grid_track(columns[i]);
+    for(uint32_t i = 0; i < row_count; i++) item->rows[i] = grid_track(rows[i]);
+    item->columns[column_count] = LV_GRID_TEMPLATE_LAST;
+    item->rows[row_count] = LV_GRID_TEMPLATE_LAST;
+    lv_obj_set_grid_dsc_array(item->obj, item->columns, item->rows);
+    lv_obj_set_style_pad_column(item->obj, column_gap, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(item->obj, row_gap, LV_PART_MAIN);
+    return 0;
+}
+
+static lv_grid_align_t grid_align(int value)
+{
+    static const lv_grid_align_t values[] = {
+        LV_GRID_ALIGN_START, LV_GRID_ALIGN_END, LV_GRID_ALIGN_CENTER, LV_GRID_ALIGN_STRETCH,
+        LV_GRID_ALIGN_SPACE_EVENLY, LV_GRID_ALIGN_SPACE_AROUND, LV_GRID_ALIGN_SPACE_BETWEEN
+    };
+    return (value >= 0 && value < 7) ? values[value] : LV_GRID_ALIGN_STRETCH;
+}
+
+int preview_host_set_grid_cell(preview_host_t *host, uint32_t generation, uint32_t handle,
+                               int column, int row, int column_span, int row_span,
+                               int x_align, int y_align)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    lv_obj_set_grid_cell(item->obj, grid_align(x_align), column, column_span, grid_align(y_align), row, row_span);
+    if(item->visual) lv_obj_set_grid_cell(item->visual, grid_align(x_align), column, column_span, grid_align(y_align), row, row_span);
+    return 0;
+}
+
+int preview_host_set_visible(preview_host_t *host, uint32_t generation, uint32_t handle, int visible)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    if(visible) {
+        lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_HIDDEN);
+        if(item->visual) lv_obj_remove_flag(item->visual, LV_OBJ_FLAG_HIDDEN);
+    }
+    else {
+        lv_obj_add_flag(item->obj, LV_OBJ_FLAG_HIDDEN);
+        if(item->visual) lv_obj_add_flag(item->visual, LV_OBJ_FLAG_HIDDEN);
+    }
+    return 0;
+}
+
+int preview_host_delete_object(preview_host_t *host, uint32_t generation, uint32_t handle)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item) return -5;
+    if(item->obj && lv_obj_is_valid(item->obj)) lv_obj_delete(item->obj);
+    if(item->visual && lv_obj_is_valid(item->visual)) lv_obj_delete(item->visual);
+    release_object_resource(item);
+    item->alive = false;
+    item->obj = NULL;
+    item->visual = NULL;
+    return 0;
+}
+
+int preview_host_commit(preview_host_t *host, uint32_t generation)
+{
+    if(!current_generation(host, generation)) return -2;
+    lv_obj_update_layout(host->screen);
+    lv_refr_now(host->display);
+    return 0;
+}
+
+void preview_host_tick(preview_host_t *host, uint32_t elapsed_ms)
+{
+    if(!host) return;
+    lv_tick_inc(elapsed_ms);
+    lv_timer_handler();
+}
+
+bool preview_host_take_dirty(preview_host_t *host)
+{
+    if(!host) return false;
+    bool dirty = host->dirty;
+    host->dirty = false;
+    return dirty;
+}
+
+int32_t preview_host_dirty_x(const preview_host_t *host) { return host ? host->dirty_x1 : 0; }
+int32_t preview_host_dirty_y(const preview_host_t *host) { return host ? host->dirty_y1 : 0; }
+int32_t preview_host_dirty_width(const preview_host_t *host)
+{
+    return host && host->dirty_x2 >= host->dirty_x1 ? host->dirty_x2 - host->dirty_x1 + 1 : 0;
+}
+int32_t preview_host_dirty_height(const preview_host_t *host)
+{
+    return host && host->dirty_y2 >= host->dirty_y1 ? host->dirty_y2 - host->dirty_y1 + 1 : 0;
+}
+
+uint32_t preview_host_width(const preview_host_t *host) { return host ? host->width : 0; }
+uint32_t preview_host_height(const preview_host_t *host) { return host ? host->height : 0; }
+uint32_t preview_host_stride(const preview_host_t *host) { return host ? host->stride : 0; }
+const uint8_t *preview_host_rgba(const preview_host_t *host) { return host ? host->rgba : NULL; }
+
+bool preview_host_get_coords(preview_host_t *host, uint32_t handle, int32_t *x, int32_t *y, int32_t *w, int32_t *h)
+{
+    preview_object_t *item = find_object(host, handle);
+    if(!item || !item->obj) return false;
+    lv_area_t area;
+    lv_obj_get_coords(item->visual ? item->visual : item->obj, &area);
+    if(x) *x = area.x1;
+    if(y) *y = area.y1;
+    if(w) *w = area.x2 - area.x1 + 1;
+    if(h) *h = area.y2 - area.y1 + 1;
+    return true;
+}
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+#define EXPORT EMSCRIPTEN_KEEPALIVE
+EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
+EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
+EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
+EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k) { return preview_host_create_object(h, g, id, k); }
+EXPORT int js_preview_host_attach(preview_host_t *h, uint32_t g, uint32_t id, uint32_t p) { return preview_host_attach(h, g, id, p); }
+EXPORT int js_preview_host_set_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
+EXPORT int js_preview_host_set_text(preview_host_t *h, uint32_t g, uint32_t id, const char *t, int r) { return preview_host_set_text(h, g, id, t, r); }
+EXPORT int js_preview_host_set_value(preview_host_t *h, uint32_t g, uint32_t id, int mn, int mx, int v) { return preview_host_set_value(h, g, id, mn, mx, v); }
+EXPORT int js_preview_host_set_options(preview_host_t *h, uint32_t g, uint32_t id, const char *t) { return preview_host_set_options(h, g, id, t); }
+EXPORT int js_preview_host_set_placeholder(preview_host_t *h, uint32_t g, uint32_t id, const char *t) { return preview_host_set_placeholder(h, g, id, t); }
+EXPORT int js_preview_host_set_keyboard_target(preview_host_t *h, uint32_t g, uint32_t id, uint32_t t) { return preview_host_set_keyboard_target(h, g, id, t); }
+EXPORT int js_preview_host_set_scrollable(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_scrollable(h, g, id, v); }
+EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_rgba(h, g, id, w, he, p, n, a); }
+EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_gif(h, g, id, p, n, a); }
+EXPORT int js_preview_host_set_checked(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_checked(h, g, id, v); }
+EXPORT int js_preview_host_set_style(preview_host_t *h, uint32_t g, uint32_t id, int s, int v, uint32_t rgb, int p, int st) { return preview_host_set_style(h, g, id, s, v, rgb, p, st); }
+EXPORT int js_preview_host_configure_flex(preview_host_t *h, uint32_t g, uint32_t id, int f, int m, int c, int t, int rg, int cg) { return preview_host_configure_flex(h, g, id, f, m, c, t, rg, cg); }
+EXPORT int js_preview_host_configure_grid(preview_host_t *h, uint32_t g, uint32_t id, const int32_t *c, uint32_t cn, const int32_t *r, uint32_t rn, int cg, int rg) { return preview_host_configure_grid(h, g, id, c, cn, r, rn, cg, rg); }
+EXPORT int js_preview_host_set_grid_cell(preview_host_t *h, uint32_t g, uint32_t id, int c, int r, int cs, int rs, int xa, int ya) { return preview_host_set_grid_cell(h, g, id, c, r, cs, rs, xa, ya); }
+EXPORT int js_preview_host_set_visible(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_visible(h, g, id, v); }
+EXPORT int js_preview_host_delete_object(preview_host_t *h, uint32_t g, uint32_t id) { return preview_host_delete_object(h, g, id); }
+EXPORT int js_preview_host_commit(preview_host_t *h, uint32_t g) { return preview_host_commit(h, g); }
+EXPORT void js_preview_host_tick(preview_host_t *h, uint32_t ms) { preview_host_tick(h, ms); }
+EXPORT int js_preview_host_take_dirty(preview_host_t *h) { return preview_host_take_dirty(h) ? 1 : 0; }
+EXPORT int js_preview_host_dirty_x(preview_host_t *h) { return preview_host_dirty_x(h); }
+EXPORT int js_preview_host_dirty_y(preview_host_t *h) { return preview_host_dirty_y(h); }
+EXPORT int js_preview_host_dirty_width(preview_host_t *h) { return preview_host_dirty_width(h); }
+EXPORT int js_preview_host_dirty_height(preview_host_t *h) { return preview_host_dirty_height(h); }
+EXPORT uintptr_t js_preview_host_rgba(preview_host_t *h) { return (uintptr_t)preview_host_rgba(h); }
+EXPORT uint32_t js_preview_host_stride(preview_host_t *h) { return preview_host_stride(h); }
+EXPORT uint32_t js_preview_host_width(preview_host_t *h) { return preview_host_width(h); }
+EXPORT uint32_t js_preview_host_height(preview_host_t *h) { return preview_host_height(h); }
+EXPORT int js_preview_host_get_coords(preview_host_t *h, uint32_t id, int32_t *x, int32_t *y, int32_t *w, int32_t *he) { return preview_host_get_coords(h, id, x, y, w, he) ? 1 : 0; }
+#endif

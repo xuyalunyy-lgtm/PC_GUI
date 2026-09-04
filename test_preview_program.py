@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""PreviewProgram emitter + protocol tests (no emsdk required)."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from codegen.v3.lower import lower_project
+from codegen.v3.preview_program import PREVIEW_PROGRAM_VERSION, emit_preview_program
+from ui_productivity import generate
+
+
+ROOT = Path(__file__).resolve().parent
+GOLDEN_EXTENDED = ROOT / "tests" / "golden" / "v1" / "lvgl_extended" / "_dsl.json"
+
+
+class PreviewProgramTests(unittest.TestCase):
+    def test_protocol_v2_has_stable_numeric_codes(self) -> None:
+        from codegen.v3.preview_program import PREVIEW_OPCODE_CODES, PREVIEW_WIDGET_CODES
+
+        self.assertEqual(PREVIEW_PROGRAM_VERSION, 2)
+        self.assertEqual(PREVIEW_OPCODE_CODES["create"], 3)
+        self.assertEqual(PREVIEW_WIDGET_CODES["button"], 1)
+
+    def test_emit_contains_capability_backed_opcodes(self) -> None:
+        spec = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 160, "height": 80},
+            "initial_page": "main",
+            "pages": [{
+                "name": "main",
+                "widgets": [
+                    {"id": "title", "type": "label", "text": "Hi", "x": 8, "y": 8, "width": 80, "height": 20},
+                    {"id": "go", "type": "button", "text": "OK", "x": 8, "y": 40, "width": 64, "height": 28},
+                ],
+            }],
+        }
+        ir = lower_project(spec)
+        program = emit_preview_program(ir, generation=3)
+        self.assertEqual(program.version, PREVIEW_PROGRAM_VERSION)
+        self.assertEqual(program.generation, 3)
+        ops = [item["op"] for item in program.ops]
+        self.assertEqual(ops[0], "reset")
+        self.assertEqual(ops[-1], "commit")
+        self.assertIn("create", ops)
+        self.assertIn("attach", ops)
+        self.assertIn("set_geometry", ops)
+        self.assertIn("set_text", ops)
+        create_kinds = {item["kind"] for item in program.ops if item["op"] == "create"}
+        self.assertEqual(create_kinds, {"label", "button"})
+
+    def test_parent_before_child_handles(self) -> None:
+        spec = json.loads(GOLDEN_EXTENDED.read_text(encoding="utf-8"))
+        ir = lower_project(spec)
+        program = emit_preview_program(ir)
+        handles = {0}
+        for op in program.ops:
+            if op["op"] == "create":
+                self.assertNotIn(op["handle"], handles)
+                handles.add(op["handle"])
+            if op["op"] == "attach":
+                self.assertIn(op["parent"], handles)
+                self.assertIn(op["handle"], handles)
+        self.assertTrue(any(op["op"] == "configure_flex" for op in program.ops))
+
+    def test_generate_v3_writes_preview_program(self) -> None:
+        spec = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 100, "height": 80},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [{"id": "t", "type": "label", "text": "A", "x": 0, "y": 0, "width": 20, "height": 20}]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out, generator_api_version=3)
+            program_path = out / "preview" / "preview_program.json"
+            self.assertTrue(program_path.is_file())
+            payload = json.loads(program_path.read_text(encoding="utf-8"))
+            manifest = json.loads((out / "ui_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["version"], 2)
+            self.assertGreaterEqual(len(payload["ops"]), 3)
+            self.assertEqual(manifest["wasm_preview"]["status"], "emitter_ready")
+            self.assertEqual(manifest["wasm_preview"]["program_ops"], len(payload["ops"]))
+
+    def test_component_is_expanded_with_scoped_handles(self) -> None:
+        spec = {
+            "project": "demo", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 160, "height": 80}, "initial_page": "main",
+            "components": [{
+                "name": "card", "width": 80, "height": 40,
+                "props": {"title": "默认"},
+                "widgets": [{"id": "caption", "type": "label", "text": "{{title}}", "x": 2, "y": 2, "width": 70, "height": 20}],
+            }],
+            "pages": [{"name": "main", "widgets": [{
+                "id": "left", "type": "component", "component": "card",
+                "props": {"title": "实时组件"}, "x": 0, "y": 0, "width": 80, "height": 40,
+            }]}],
+        }
+        program = emit_preview_program(lower_project(spec))
+        creates = {op.get("object_id"): op for op in program.ops if op["op"] == "create"}
+        self.assertIn("left", creates)
+        self.assertIn("left.caption", creates)
+        text = next(op for op in program.ops if op["op"] == "set_text" and op["handle"] == creates["left.caption"]["handle"])
+        self.assertEqual(text["text"], "实时组件")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Resource registry + v2→v3 migration report helpers for Generator API v3."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from codegen.v3.ir import ProjectIR, WidgetIR
+from codegen.v3.enums import WidgetKind
+
+
+@dataclass(frozen=True)
+class ResourceRecord:
+    kind: str
+    key: str
+    source_path: str
+    symbol: str
+    digest: str
+    users: tuple[str, ...]
+
+
+def _digest_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def collect_resources(project: ProjectIR) -> tuple[ResourceRecord, ...]:
+    users: dict[tuple[str, str], list[str]] = {}
+    meta: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def add(kind: str, key: str, source_path: str, symbol: str, user: str) -> None:
+        item_key = (kind, key)
+        users.setdefault(item_key, []).append(user)
+        meta[item_key] = (source_path, symbol)
+
+    for page in project.pages:
+        for widget in page.widgets:
+            _collect_widget_resources(page.name, widget, add)
+    for component in project.components:
+        for widget in component.widgets:
+            _collect_widget_resources(f"component:{component.name}", widget, add)
+
+    records: list[ResourceRecord] = []
+    for (kind, key), user_list in sorted(users.items()):
+        source_path, symbol = meta[(kind, key)]
+        records.append(ResourceRecord(
+            kind=kind,
+            key=key,
+            source_path=source_path,
+            symbol=symbol,
+            digest=_digest_text(f"{kind}:{key}:{source_path}:{symbol}"),
+            users=tuple(sorted(set(user_list))),
+        ))
+    return tuple(records)
+
+
+def _collect_widget_resources(owner: str, widget: WidgetIR, add) -> None:
+    if widget.kind == WidgetKind.IMAGE and widget.asset:
+        stem = Path(str(widget.asset)).stem
+        symbol = "ui_img_" + "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in stem)
+        add("image", str(widget.asset), str(widget.asset), symbol, f"{owner}/{widget.object_id}")
+
+
+def estimate_context_bytes(project: ProjectIR) -> dict[str, Any]:
+    """Rough MCU budget: pointer-sized fields only (architecture-agnostic count)."""
+    ptr = 1  # count pointers, not bytes
+    pages = {}
+    for page in project.pages:
+        widget_ptrs = len(page.widgets)
+        internal_ptrs = sum(
+            1 for w in page.widgets
+            for ident in (w.visual_ident, w.button_label_ident, w.arc_label_ident)
+            if ident
+        )
+        component_slots = sum(1 for w in page.widgets if w.kind == WidgetKind.COMPONENT)
+        pages[page.name] = {
+            "widget_ptrs": widget_ptrs,
+            "internal_ptrs": internal_ptrs,
+            "component_slots": component_slots,
+            "pointer_fields": 1 + widget_ptrs + internal_ptrs + 3,  # root + widgets + internal + router/hooks/userdata
+        }
+    router = {
+        "history_capacity": 16,
+        "slots": 2,
+        "page_unions": len(project.pages),
+    }
+    return {"pages": pages, "router": router, "pointer_unit": ptr}
+
+
+def build_migration_report(project: ProjectIR, *, from_version: int = 2) -> dict[str, Any]:
+    breaking = [
+        "Caller must provide ui_project_t storage; ui_router_create/calloc is removed in v3.",
+        "Page widgets live under page->widgets.<id>; helpers under page->internal.*.",
+        "Components embed under page->components.<id> and use ui_component_*_init.",
+        "Page init no longer fires SHOW; router dual-slot calls show after successful pending init.",
+        "Unsupported widget/event/binding types raise at lower time (no silent fallback).",
+    ]
+    manual = [
+        "Rebind application startup from ui_router_create to ui_project_init.",
+        "Move any direct page->widget field access to page->widgets.widget.",
+        "Review user/ui_user_hooks.c; file is preserved but signatures stay page-typed.",
+    ]
+    return {
+        "from_generator_api_version": from_version,
+        "to_generator_api_version": project.generator_api_version,
+        "project": project.project,
+        "breaking_changes": breaking,
+        "manual_followups": manual,
+        "warnings": list(project.warnings),
+        "resources": [record.__dict__ for record in collect_resources(project)],
+        "context_budget": estimate_context_bytes(project),
+    }
+
+
+def write_migration_report(path: Path, project: ProjectIR) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = build_migration_report(project)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path

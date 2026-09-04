@@ -51,6 +51,7 @@
           <option value="English">English</option>
         </select>
         <span id="badge">加载中</span>
+        <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
       </div>
     </header>
     <div id="workspace">
@@ -168,7 +169,8 @@
       <main id="stage-wrap">
         <div id="stage-slot">
           <div id="stage">
-            <div id="screen"></div>
+            <canvas id="lvgl-canvas" hidden aria-label="LVGL WASM preview"></canvas>
+            <div id="screen" data-preview-fallback="dom"></div>
             <div id="assist" hidden></div>
             <div id="selection"></div>
           </div>
@@ -222,6 +224,7 @@
   <script src="renderer.js"></script>
   <script src="bridge.js"></script>
   <script src="interact.js"></script>
+  <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>
   <script src="editor.js"></script>
 </body>

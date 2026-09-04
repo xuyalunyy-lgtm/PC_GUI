@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Lower validated DSL into typed immutable Generator API v3 IR."""
+from __future__ import annotations
+
+from typing import Any
+
+from codegen.names import CNameRegistry
+from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapability, WidgetCapabilityRegistry
+from codegen.v3.enums import (
+    BindingKind,
+    EventAction,
+    EventKind,
+    FlexAlign,
+    FlexFlow,
+    GridAlign,
+    LayoutKind,
+    StylePart,
+    StyleState,
+    ValueSource,
+)
+from codegen.v3.ir import ComponentIR, EventIR, PageIR, ProjectIR, WidgetIR
+from codegen.v3.types import (
+    AutoSize,
+    BindingRef,
+    Color,
+    ContentSize,
+    EventActionBack,
+    EventActionCallback,
+    EventActionNavigate,
+    EventActionSet,
+    EventActionShowHide,
+    EventActionToggle,
+    EventPayload,
+    FlexLayout,
+    GridCell,
+    GridLayout,
+    GridTrack,
+    PercentSize,
+    PixelSize,
+    SizeExpr,
+    StyleProp,
+    frozen_map,
+)
+from ui_productivity import normalize_project, ordered_widgets, widget_parent_id
+
+_COLOR_STYLE_KEYS = frozenset({
+    "bg_color", "text_color", "border_color", "outline_color", "shadow_color", "arc_color",
+    "indicator_color", "knob_color",
+})
+_INT_STYLE_KEYS = frozenset({
+    "border_width", "radius", "opa", "pad_all", "pad_top", "pad_bottom", "pad_left", "pad_right",
+    "font_size", "text_letter_space", "text_line_space", "width", "height", "outline_width",
+    "shadow_width", "shadow_ofs_x", "shadow_ofs_y", "shadow_spread",
+})
+
+
+def parse_size(value: Any, *, dsl_path: str = "") -> SizeExpr:
+    if isinstance(value, bool):
+        raise ValueError(f"size must not be a boolean at {dsl_path or 'size'}")
+    if isinstance(value, (int, float)):
+        return PixelSize(int(value))
+    text = str(value or "").strip().lower()
+    if text in {"content"}:
+        return ContentSize()
+    if text in {"auto", ""}:
+        return AutoSize()
+    if text.endswith("%"):
+        try:
+            return PercentSize(float(text[:-1]))
+        except ValueError as exc:
+            raise ValueError(f"invalid percent size at {dsl_path or 'size'}: {value!r}") from exc
+    try:
+        return PixelSize(int(float(text)))
+    except ValueError as exc:
+        raise ValueError(f"invalid size at {dsl_path or 'size'}: {value!r}") from exc
+
+
+def _enum(enum_cls: type, raw: Any, *, dsl_path: str, default: Any | None = None):
+    text = str(raw if raw is not None else (default.value if default is not None else "")).strip().lower()
+    if not text and default is not None:
+        return default
+    try:
+        return enum_cls(text)
+    except ValueError as exc:
+        allowed = ", ".join(item.value for item in enum_cls)
+        raise ValueError(f"invalid {enum_cls.__name__} '{text}' at {dsl_path}; expected one of: {allowed}") from exc
+
+
+def _style_value(name: str, raw: Any, *, dsl_path: str) -> int | str | Color | float:
+    if name in _COLOR_STYLE_KEYS:
+        return Color.parse(str(raw), dsl_path=dsl_path)
+    if name in _INT_STYLE_KEYS:
+        try:
+            return int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"style '{name}' expects int at {dsl_path}: {raw!r}") from exc
+    if isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, (int, float)):
+        return raw
+    return str(raw)
+
+
+def _style_props(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[StyleProp, ...]:
+    props: list[StyleProp] = []
+    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+    for name, raw in style.items():
+        # 兼容旧 DSL 的快捷颜色字段，同时在 IR 中统一成标准 bg_color + part。
+        part = StylePart.INDICATOR if name == "indicator_color" else StylePart.KNOB if name == "knob_color" else StylePart.MAIN
+        normalized_name = "bg_color" if name in {"indicator_color", "knob_color"} else str(name)
+        if part not in cap.supported_parts:
+            raise ValueError(f"widget '{cap.kind.value}' does not support style part '{part.value}' at {dsl_path}/style")
+        prop_path = f"{dsl_path}/style/{name}"
+        props.append(StyleProp(
+            name=normalized_name,
+            value=_style_value(str(name), raw, dsl_path=prop_path),
+            part=part,
+            state=StyleState.DEFAULT,
+            source=ValueSource.STYLE,
+            dsl_path=prop_path,
+        ))
+    for index, entry in enumerate(widget.get("styles") or []):
+        if not isinstance(entry, dict):
+            raise ValueError(f"styles[{index}] must be an object at {dsl_path}/styles/{index}")
+        rule_path = f"{dsl_path}/styles/{index}"
+        part = _enum(StylePart, entry.get("part", "main"), dsl_path=f"{rule_path}/part", default=StylePart.MAIN)
+        state = _enum(StyleState, entry.get("state", "default"), dsl_path=f"{rule_path}/state", default=StyleState.DEFAULT)
+        if part not in cap.supported_parts:
+            raise ValueError(
+                f"widget '{cap.kind.value}' does not support style part '{part.value}' at {rule_path}"
+            )
+        rule_props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
+        for name, raw in rule_props.items():
+            prop_path = f"{rule_path}/props/{name}"
+            props.append(StyleProp(
+                name=str(name),
+                value=_style_value(str(name), raw, dsl_path=prop_path),
+                part=part,
+                state=state,
+                source=ValueSource.STYLES_RULE,
+                dsl_path=prop_path,
+            ))
+    return tuple(props)
+
+
+def _flex_layout(layout: dict[str, Any], dsl_path: str) -> FlexLayout:
+    return FlexLayout(
+        flow=_enum(FlexFlow, layout.get("flow", "row"), dsl_path=f"{dsl_path}/flow", default=FlexFlow.ROW),
+        main_place=_enum(FlexAlign, layout.get("main_place", "start"), dsl_path=f"{dsl_path}/main_place", default=FlexAlign.START),
+        cross_place=_enum(FlexAlign, layout.get("cross_place", "start"), dsl_path=f"{dsl_path}/cross_place", default=FlexAlign.START),
+        track_place=_enum(FlexAlign, layout.get("track_place", "start"), dsl_path=f"{dsl_path}/track_place", default=FlexAlign.START),
+        row_gap=int(layout.get("row_gap", 0) or 0),
+        column_gap=int(layout.get("column_gap", 0) or 0),
+        dsl_path=dsl_path,
+    )
+
+
+def _grid_track(raw: Any, *, dsl_path: str) -> GridTrack:
+    if isinstance(raw, (int, float)):
+        return GridTrack(kind="px", value=int(raw))
+    text = str(raw or "").strip().lower()
+    if text in {"content", "auto"}:
+        return GridTrack(kind="content", value=1)
+    if text.endswith("fr"):
+        try:
+            return GridTrack(kind="fr", value=max(1, int(float(text[:-2]) or 1)))
+        except ValueError as exc:
+            raise ValueError(f"invalid grid track at {dsl_path}: {raw!r}") from exc
+    if text == "fr":
+        return GridTrack(kind="fr", value=1)
+    try:
+        return GridTrack(kind="px", value=int(float(text)))
+    except ValueError as exc:
+        raise ValueError(f"invalid grid track at {dsl_path}: {raw!r}") from exc
+
+
+def _grid_layout(layout: dict[str, Any], dsl_path: str) -> GridLayout:
+    cols = layout.get("columns") or layout.get("col_dsc") or []
+    rows = layout.get("rows") or layout.get("row_dsc") or []
+    if not isinstance(cols, list) or not isinstance(rows, list):
+        raise ValueError(f"grid layout columns/rows must be arrays at {dsl_path}")
+    return GridLayout(
+        columns=tuple(_grid_track(item, dsl_path=f"{dsl_path}/columns/{i}") for i, item in enumerate(cols)),
+        rows=tuple(_grid_track(item, dsl_path=f"{dsl_path}/rows/{i}") for i, item in enumerate(rows)),
+        column_gap=int(layout.get("column_gap", 0) or 0),
+        row_gap=int(layout.get("row_gap", 0) or 0),
+        dsl_path=dsl_path,
+    )
+
+
+def _layout(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[FlexLayout | GridLayout | None, LayoutKind]:
+    layout = widget.get("layout")
+    if not isinstance(layout, dict):
+        return None, LayoutKind.ABSOLUTE
+    layout_path = f"{dsl_path}/layout"
+    kind = _enum(LayoutKind, layout.get("type", "absolute"), dsl_path=f"{layout_path}/type", default=LayoutKind.ABSOLUTE)
+    if kind == LayoutKind.ABSOLUTE:
+        return None, LayoutKind.ABSOLUTE
+    if not cap.supports_layout:
+        raise ValueError(f"widget '{cap.kind.value}' does not support layout at {layout_path}")
+    if kind == LayoutKind.FLEX:
+        return _flex_layout(layout, layout_path), LayoutKind.FLEX
+    if kind == LayoutKind.GRID:
+        return _grid_layout(layout, layout_path), LayoutKind.GRID
+    raise ValueError(f"unsupported layout type at {layout_path}")
+
+
+def _grid_cell(widget: dict[str, Any], dsl_path: str) -> GridCell | None:
+    grid = widget.get("grid")
+    if not isinstance(grid, dict):
+        return None
+    cell_path = f"{dsl_path}/grid"
+    return GridCell(
+        column=int(grid.get("column", 0)),
+        row=int(grid.get("row", 0)),
+        column_span=int(grid.get("column_span", 1)),
+        row_span=int(grid.get("row_span", 1)),
+        x_align=_enum(GridAlign, grid.get("x_align", "start"), dsl_path=f"{cell_path}/x_align", default=GridAlign.START),
+        y_align=_enum(GridAlign, grid.get("y_align", "start"), dsl_path=f"{cell_path}/y_align", default=GridAlign.START),
+        dsl_path=cell_path,
+    )
+
+
+def _event_payload(action: EventAction, event: dict[str, Any], *, dsl_path: str) -> EventPayload:
+    if action == EventAction.NAVIGATE:
+        page = str(event.get("page") or "").strip()
+        if not page:
+            raise ValueError(f"navigate event requires page at {dsl_path}")
+        return EventActionNavigate(page=page)
+    if action == EventAction.BACK:
+        return EventActionBack()
+    if action == EventAction.SET:
+        target = str(event.get("target") or "").strip()
+        prop = str(event.get("property") or "").strip()
+        if not target or not prop:
+            raise ValueError(f"set event requires target and property at {dsl_path}")
+        return EventActionSet(target=target, property=prop, value=event.get("value"))
+    if action == EventAction.TOGGLE:
+        target = str(event.get("target") or "").strip()
+        if not target:
+            raise ValueError(f"toggle event requires target at {dsl_path}")
+        return EventActionToggle(target=target)
+    if action == EventAction.SHOW:
+        target = str(event.get("target") or "").strip()
+        if not target:
+            raise ValueError(f"show event requires target at {dsl_path}")
+        return EventActionShowHide(target=target, show=True)
+    if action == EventAction.HIDE:
+        target = str(event.get("target") or "").strip()
+        if not target:
+            raise ValueError(f"hide event requires target at {dsl_path}")
+        return EventActionShowHide(target=target, show=False)
+    if action == EventAction.CALLBACK:
+        name = str(event.get("name") or "").strip()
+        if not name:
+            raise ValueError(f"callback event requires name at {dsl_path}")
+        return EventActionCallback(name=name)
+    raise ValueError(f"unsupported event action at {dsl_path}")
+
+
+def _events(widget: dict[str, Any], dsl_path: str, object_id: str, cap: WidgetCapability) -> tuple[EventIR, ...]:
+    events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+    items: list[EventIR] = []
+    for name, event in events.items():
+        event_path = f"{dsl_path}/events/{name}"
+        if not isinstance(event, dict):
+            raise ValueError(f"event must be an object at {event_path}")
+        kind = _enum(EventKind, name, dsl_path=event_path)
+        if kind not in cap.supported_events:
+            raise ValueError(
+                f"widget '{cap.kind.value}' does not support event '{kind.value}' at {event_path}"
+            )
+        action = _enum(EventAction, event.get("action"), dsl_path=f"{event_path}/action")
+        items.append(EventIR(
+            kind=kind,
+            action=action,
+            payload=_event_payload(action, event, dsl_path=event_path),
+            dsl_path=event_path,
+            object_id=object_id,
+        ))
+    return tuple(items)
+
+
+def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[BindingRef, ...]:
+    binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
+    items: list[BindingRef] = []
+    for prop, key in binding.items():
+        bind_path = f"{dsl_path}/binding/{prop}"
+        kind = _enum(BindingKind, prop, dsl_path=bind_path)
+        if kind not in cap.supported_bindings:
+            raise ValueError(
+                f"widget '{cap.kind.value}' does not support binding '{kind.value}' at {bind_path}"
+            )
+        items.append(BindingRef(kind=kind, key=str(key), dsl_path=bind_path))
+    return tuple(items)
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    return int(value)
+
+
+def _lower_widgets(
+    widgets: list[dict[str, Any]],
+    path_prefix: str,
+    registry: CNameRegistry,
+    caps: WidgetCapabilityRegistry,
+    warnings: list[str],
+) -> tuple[WidgetIR, ...]:
+    ordered = ordered_widgets(list(widgets))
+    sibling_counters: dict[str | None, int] = {}
+    result: list[WidgetIR] = []
+    for widget in ordered:
+        wid = str(widget.get("id") or "").strip()
+        if not wid:
+            raise ValueError(f"widget missing id at {path_prefix}/widgets")
+        dsl_path = f"{path_prefix}/widgets/{wid}"
+        type_name = str(widget.get("type") or "").strip()
+        cap = caps.require(type_name, dsl_path=f"{dsl_path}/type")
+        parent_raw = widget_parent_id(widget)
+        parent = parent_raw or None
+        sibling_index = sibling_counters.get(parent, 0)
+        sibling_counters[parent] = sibling_index + 1
+        c_ident = registry.must_register(wid, owner_id=wid, dsl_path=dsl_path)
+
+        for field in sorted(cap.editor_only_fields):
+            if field in widget:
+                warnings.append(f"editor-only field '{field}' ignored at {dsl_path}/{field}")
+
+        layout, layout_kind = _layout(widget, dsl_path, cap)
+        visual = (
+            registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual")
+            if cap.needs_visual_frame else None
+        )
+        button_label = (
+            registry.register(f"{wid}_label", owner_id=f"{wid}_label", dsl_path=f"{dsl_path}/button_label")
+            if cap.needs_button_label and "text" in widget else None
+        )
+        arc_label = (
+            registry.register(f"{wid}_label", owner_id=f"{wid}_arc_label", dsl_path=f"{dsl_path}/arc_label")
+            if cap.needs_arc_label else None
+        )
+        focus_order = _optional_int(widget.get("focus_order"))
+        focusable = bool(widget["focusable"]) if "focusable" in widget else (cap.focusable_default or focus_order is not None)
+
+        component_props = ()
+        if cap.kind.value == "component":
+            raw_props = widget.get("props") if isinstance(widget.get("props"), dict) else {}
+            component_props = frozen_map({str(k): str(v) for k, v in raw_props.items()})
+
+        result.append(WidgetIR(
+            dsl_path=dsl_path,
+            object_id=wid,
+            c_ident=c_ident,
+            kind=cap.kind,
+            parent_id=parent,
+            sibling_index=sibling_index,
+            x=parse_size(widget.get("x", 0), dsl_path=f"{dsl_path}/x"),
+            y=parse_size(widget.get("y", 0), dsl_path=f"{dsl_path}/y"),
+            width=parse_size(widget.get("width", 0), dsl_path=f"{dsl_path}/width"),
+            height=parse_size(widget.get("height", 0), dsl_path=f"{dsl_path}/height"),
+            style_props=_style_props(widget, dsl_path, cap),
+            layout=layout,
+            layout_kind=layout_kind,
+            grid=_grid_cell(widget, dsl_path),
+            events=_events(widget, dsl_path, wid, cap),
+            bindings=_bindings(widget, dsl_path, cap),
+            text=None if widget.get("text") is None else str(widget.get("text")),
+            value=_optional_int(widget.get("value")),
+            min_value=_optional_int(widget.get("min_value")),
+            max_value=_optional_int(widget.get("max_value")),
+            checked=None if "checked" not in widget else bool(widget.get("checked")),
+            asset=None if widget.get("asset") is None else str(widget.get("asset")),
+            image_align=None if widget.get("image_align") is None else str(widget.get("image_align")),
+            component_name=None if widget.get("component") is None else str(widget.get("component")),
+            component_props=component_props,
+            target=None if widget.get("target") is None else str(widget.get("target")),
+            placeholder=None if widget.get("placeholder") is None else str(widget.get("placeholder")),
+            scrollable=bool(widget.get("scrollable", False)),
+            focusable=focusable,
+            focus_order=focus_order,
+            visual_ident=visual,
+            button_label_ident=button_label,
+            arc_label_ident=arc_label,
+        ))
+    return tuple(result)
+
+
+def lower_project(
+    spec: dict[str, Any],
+    *,
+    generator_api_version: int = 3,
+    registry: WidgetCapabilityRegistry | None = None,
+) -> ProjectIR:
+    """Lower DSL into typed immutable IR. Does not emit C and is not the default generate() path."""
+    if generator_api_version != 3:
+        raise ValueError(f"codegen.v3.lower_project only supports generator_api_version=3, got {generator_api_version}")
+    project = normalize_project(spec)
+    caps = registry or DEFAULT_REGISTRY
+    warnings: list[str] = []
+    name_registry = CNameRegistry()
+    pages: list[PageIR] = []
+    for page_index, page in enumerate(project.get("pages") or []):
+        name = str(page.get("name"))
+        dsl_path = f"/pages/{page_index}"
+        page_ident = name_registry.must_register(f"page_{name}", owner_id=f"page:{name}", dsl_path=dsl_path)
+        widgets = _lower_widgets(list(page.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings)
+        callbacks = sorted({
+            event.payload.name
+            for widget in widgets
+            for event in widget.events
+            if event.action == EventAction.CALLBACK and isinstance(event.payload, EventActionCallback)
+        })
+        pages.append(PageIR(
+            dsl_path=dsl_path,
+            name=name,
+            c_ident=page_ident,
+            widgets=widgets,
+            callback_names=tuple(callbacks),
+        ))
+    components: list[ComponentIR] = []
+    for comp_index, component in enumerate(project.get("components") or []):
+        name = str(component.get("name"))
+        dsl_path = f"/components/{comp_index}"
+        c_ident = name_registry.must_register(f"comp_{name}", owner_id=f"comp:{name}", dsl_path=dsl_path)
+        props = component.get("props") if isinstance(component.get("props"), dict) else {}
+        components.append(ComponentIR(
+            dsl_path=dsl_path,
+            name=name,
+            c_ident=c_ident,
+            width=int(component.get("width") or 0),
+            height=int(component.get("height") or 0),
+            props=frozen_map({str(k): str(v) for k, v in props.items()}),
+            widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings),
+        ))
+    if not pages:
+        raise ValueError("project requires at least one page")
+    screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
+    translations_raw = project.get("translations") or {}
+    translations = tuple(
+        (str(locale), frozen_map(entries if isinstance(entries, dict) else {}))
+        for locale, entries in translations_raw.items()
+    )
+    return ProjectIR(
+        project=str(project.get("project") or project.get("initial_page") or "ui_project"),
+        framework=str(project.get("framework") or "lvgl"),
+        lvgl_version=str(project.get("lvgl_version") or "9"),
+        screen_width=int(screen.get("width") or 320),
+        screen_height=int(screen.get("height") or 240),
+        initial_page=str(project.get("initial_page") or pages[0].name),
+        pages=tuple(pages),
+        components=tuple(components),
+        model=frozen_map({str(k): str(v) for k, v in (project.get("model") or {}).items()}),
+        translations=translations,
+        generator_api_version=3,
+        warnings=tuple(warnings),
+    )

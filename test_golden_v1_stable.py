@@ -134,8 +134,10 @@ class GalleryCompileBaselineTests(unittest.TestCase):
         report_path = GOLDEN / "gallery_compile_baseline.json"
         report_path.write_text(json.dumps(note, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.assertTrue(report_path.is_file())
-        # Baseline capture must succeed at writing; compile may fail on incomplete hosts.
         self.assertIn("example", note)
+        if note["runtime_profile_present"]:
+            self.assertTrue(note["create_ok"], msg=note.get("build_excerpt"))
+            self.assertEqual(note["build_returncode"], 0, msg=note.get("build_excerpt"))
 
 
 if __name__ == "__main__":

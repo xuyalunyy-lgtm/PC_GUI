@@ -1,0 +1,28 @@
+{
+  "emsdk_version": "5.0.0",
+  "emsdk_revision": "b4258c35121c8d0e12f53568ffb22236d7816723",
+  "lvgl_version": "9.5.0",
+  "preview_program_version": 2,
+  "configuration": "Release",
+  "flags": [
+    "-O3",
+    "-sMODULARIZE=1",
+    "-sEXPORT_NAME=createLvglPreview",
+    "-sENVIRONMENT=web,node",
+    "-sALLOW_MEMORY_GROWTH=1",
+    "-sFILESYSTEM=0",
+    "-sASSERTIONS=0",
+    "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,HEAP32"
+  ],
+  "emcc": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.0 (a7c5deabd7c88ba1c38ebe988112256775f944c6)",
+  "artifacts": {
+    "lvgl_preview.js": {
+      "bytes": 12139,
+      "sha256": "fd710392af8c95249f0a2922b400b2858d4177039efc4a6491a43e1c71d4af5a"
+    },
+    "lvgl_preview.wasm": {
+      "bytes": 1636616,
+      "sha256": "010d07593a9d6b16c399e6207854914400525754f9606dff36e63354111a15ad"
+    }
+  }
+}

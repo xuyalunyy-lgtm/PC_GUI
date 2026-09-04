@@ -95,6 +95,13 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertIn("AreDefaultContextMenusEnabled = false", (ROOT / "canvas_webview_host.cs").read_text(encoding="utf-8"))
         self.assertIn("onContextMenu", (WEB / "interact.js").read_text(encoding="utf-8"))
         self.assertIn("id=\"file-image\"", html)
+        self.assertIn("id=\"preview-mode\"", html)
+        self.assertIn("id=\"lvgl-canvas\"", html)
+        self.assertIn("lvgl_preview_runtime.js", html)
+        self.assertIn("DOM 近似预览", (WEB / "app.js").read_text(encoding="utf-8"))
+        self.assertIn("/preview_wasm/dist/lvgl_preview_runtime.js", html)
+        self.assertTrue((ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js").is_file())
+        self.assertIn("is-dom-approx", (WEB / "styles.css").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

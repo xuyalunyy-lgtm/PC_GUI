@@ -360,7 +360,12 @@
     const sh = scene.screen.height;
     screen.style.width = sw + "px";
     screen.style.height = sh + "px";
-    screen.style.background = scene.screen.bg_color || "#f3f5f7";
+    // WASM overlay 时背景必须透明，否则会盖住下方 #lvgl-canvas（inline style 优先于 CSS）。
+    if (screen.dataset.previewFallback === "overlay") {
+      screen.style.background = "transparent";
+    } else {
+      screen.style.background = scene.screen.bg_color || "#f3f5f7";
+    }
     screen.innerHTML = "";
     for (const node of scene.nodes || []) {
       screen.appendChild(renderNode(node));

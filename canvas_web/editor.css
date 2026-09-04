@@ -64,6 +64,28 @@ html, body.editor-shell {
   background: #243044;
 }
 
+#preview-mode {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #3a2f1d;
+  color: #f5d79a;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#preview-mode[data-kind="wasm"] {
+  background: #1d3a2f;
+  color: #9af5c2;
+}
+
+#preview-mode[data-kind="loading"] {
+  background: #1d2a3a;
+  color: #9ad0f5;
+}
+
 #workspace {
   flex: 1;
   display: flex;

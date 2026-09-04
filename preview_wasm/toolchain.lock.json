@@ -1,0 +1,17 @@
+{
+  "emsdk_version": "5.0.0",
+  "emsdk_revision": "b4258c35121c8d0e12f53568ffb22236d7816723",
+  "lvgl_version": "9.5.0",
+  "preview_program_version": 2,
+  "configuration": "Release",
+  "flags": [
+    "-O3",
+    "-sMODULARIZE=1",
+    "-sEXPORT_NAME=createLvglPreview",
+    "-sENVIRONMENT=web,node",
+    "-sALLOW_MEMORY_GROWTH=1",
+    "-sFILESYSTEM=0",
+    "-sASSERTIONS=0",
+    "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,HEAP32"
+  ]
+}

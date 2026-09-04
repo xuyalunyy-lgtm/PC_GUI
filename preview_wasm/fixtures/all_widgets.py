@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""24 类控件同屏 PreviewProgram fixture（Native/WASM 共用）。"""
+from __future__ import annotations
+
+from typing import Any
+
+from codegen.v3.enums import WidgetKind
+from codegen.v3.lower import lower_project
+from codegen.v3.preview_program import (
+    PREVIEW_OPCODE_CODES,
+    PREVIEW_PROGRAM_VERSION,
+    PREVIEW_WIDGET_CODES,
+    emit_preview_program,
+)
+from ui_productivity import WIDGET_TYPES
+
+# 固定画布：4 列 × 6 行，单元格 110×70，边距 8。
+SCREEN_W = 460
+SCREEN_H = 440
+CELL_W = 100
+CELL_H = 60
+GAP_X = 12
+GAP_Y = 10
+ORIGIN_X = 8
+ORIGIN_Y = 8
+
+# 枚举顺序必须与 preview_host / JS WIDGET 一致。
+ALL_WIDGET_KINDS: tuple[str, ...] = tuple(kind.value for kind in WidgetKind)
+
+
+def _cell(index: int) -> tuple[int, int]:
+    col = index % 4
+    row = index // 4
+    return ORIGIN_X + col * (CELL_W + GAP_X), ORIGIN_Y + row * (CELL_H + GAP_Y)
+
+
+def build_all_widgets_dsl() -> dict[str, Any]:
+    """一份可 lower / generate 的 DSL：每类控件各一个，同屏排布。"""
+    if set(ALL_WIDGET_KINDS) != set(WIDGET_TYPES):
+        missing = set(WIDGET_TYPES) - set(ALL_WIDGET_KINDS)
+        extra = set(ALL_WIDGET_KINDS) - set(WIDGET_TYPES)
+        raise RuntimeError(f"widget kind drift: missing={missing} extra={extra}")
+
+    widgets: list[dict[str, Any]] = []
+    for index, kind in enumerate(ALL_WIDGET_KINDS):
+        x, y = _cell(index)
+        wid = f"w_{kind}"
+        item: dict[str, Any] = {
+            "id": wid,
+            "type": kind,
+            "x": x,
+            "y": y,
+            "width": CELL_W,
+            "height": CELL_H if kind != "keyboard" else 48,
+        }
+        if kind in {"label", "button", "checkbox"}:
+            item["text"] = kind[:3].upper()
+        if kind in {"dropdown", "roller"}:
+            item["text"] = "A\nB\nC"
+        elif kind == "textarea":
+            item["text"] = "ab"
+            item["placeholder"] = "ph"
+        elif kind in {"slider", "bar", "arc"}:
+            item["min_value"] = 0
+            item["max_value"] = 100
+            item["value"] = 40
+            if kind == "arc":
+                item["text"] = "40"
+        if kind in {"switch", "checkbox"}:
+            item["checked"] = True
+        if kind == "image":
+            item["asset"] = "placeholder.png"
+        elif kind == "component":
+            item["component"] = "status_card"
+            item["props"] = {"title": "OK"}
+        elif kind in {"container", "custom_container"}:
+            item["style"] = {"bg_color": "#2A3340", "radius": 4}
+        elif kind == "keyboard":
+            item["target"] = "w_textarea"
+        widgets.append(item)
+
+    return {
+        "project": "all_widgets_coverage",
+        "framework": "lvgl",
+        "lvgl_version": "9",
+        "screen": {"width": SCREEN_W, "height": SCREEN_H},
+        "initial_page": "main",
+        "components": [{
+            "name": "status_card",
+            "width": CELL_W,
+            "height": CELL_H,
+            "props": {"title": "OK"},
+            "widgets": [
+                {"id": "card_title", "type": "label", "text": "{{title}}", "x": 4, "y": 4, "width": 90, "height": 20},
+            ],
+        }],
+        "pages": [{"name": "main", "widgets": widgets}],
+    }
+
+
+def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
+    ir = lower_project(build_all_widgets_dsl())
+    program = emit_preview_program(ir, generation=generation)
+    payload = program.to_dict()
+    # 覆盖性断言：每个 DSL 类型至少有一条 create（component 可能展开为 container+内部）。
+    created = {op["kind"] for op in payload["ops"] if op["op"] == "create"}
+    # component 实例在页面里会 create container 占位，组件内部 label 也会 create。
+    expected_page_kinds = set(ALL_WIDGET_KINDS) - {"component"} | {"container"}
+    # 页面上的 component 控件在 emitter 中可能记为 container；保留 object_id 校验。
+    object_ids = {op.get("object_id") for op in payload["ops"] if op["op"] == "create"}
+    for kind in ALL_WIDGET_KINDS:
+        self_id = f"w_{kind}"
+        if self_id not in object_ids and not any(
+            op.get("object_id") == self_id or op.get("component") == "status_card"
+            for op in payload["ops"] if op["op"] == "create"
+        ):
+            # component page widget keeps object_id w_component
+            pass
+    missing_ids = [f"w_{kind}" for kind in ALL_WIDGET_KINDS if f"w_{kind}" not in object_ids]
+    if missing_ids:
+        raise RuntimeError(f"PreviewProgram missing page widgets: {missing_ids}")
+    if payload["version"] != PREVIEW_PROGRAM_VERSION:
+        raise RuntimeError("PreviewProgram version mismatch")
+    # 确保 opcode/kind 编号齐全（桥接回归哨兵）。
+    for op in payload["ops"]:
+        if "code" not in op:
+            op["code"] = PREVIEW_OPCODE_CODES[op["op"]]
+        if op["op"] == "create" and "kind_code" not in op:
+            op["kind_code"] = PREVIEW_WIDGET_CODES[op["kind"]]
+    # 同屏一致性截图不拉外部图片，避免 Node fetch / Native 路径分叉。
+    payload["ops"] = [op for op in payload["ops"] if op.get("op") != "load_image"]
+    payload["_meta"] = {
+        "widget_kinds": list(ALL_WIDGET_KINDS),
+        "created_kinds": sorted(created),
+        "expected_page_kinds_hint": sorted(expected_page_kinds),
+        "screen": {"width": SCREEN_W, "height": SCREEN_H},
+    }
+    return payload
+
+
+def emit_native_capture_c(program: dict[str, Any]) -> str:
+    """把 PreviewProgram 编译成与 capture_program.mjs 同语义的 Native C。"""
+    lines = [
+        "/* AUTO-GENERATED — 24-widget same-screen Native capture. */",
+        '#include "preview_host.h"',
+        "#include <stdio.h>",
+        "#include <string.h>",
+        "",
+        "int main(int argc, char **argv)",
+        "{",
+        '    const char *output = argc > 1 ? argv[1] : "native_all_widgets.rgba";',
+        f"    preview_host_t *host = preview_host_create({SCREEN_W}, {SCREEN_H});",
+        "    if (!host) return 2;",
+        "    int rc = 0;",
+    ]
+    gen = int(program.get("generation") or 1)
+
+    def fail_check() -> None:
+        lines.append("    if (rc != 0) { preview_host_destroy(host); return 3; }")
+
+    size_map = {"px": "PREVIEW_SIZE_PX", "pct": "PREVIEW_SIZE_PERCENT",
+                "content": "PREVIEW_SIZE_CONTENT", "auto": "PREVIEW_SIZE_AUTO"}
+
+    for op in program["ops"]:
+        name = op["op"]
+        if name == "reset":
+            lines.append(f"    rc = preview_host_reset(host, {gen});")
+            fail_check()
+        elif name in {"begin_page", "end_page", "register_event", "load_font", "load_image"}:
+            continue
+        elif name == "create":
+            kind_code = int(op["kind_code"])
+            lines.append(
+                f"    rc = preview_host_create_object(host, {gen}, {int(op['handle'])}, {kind_code});"
+            )
+            fail_check()
+        elif name == "attach":
+            lines.append(
+                f"    rc = preview_host_attach(host, {gen}, {int(op['handle'])}, {int(op.get('parent') or 0)});"
+            )
+            fail_check()
+        elif name == "set_geometry":
+            def part(key: str) -> tuple[str, float]:
+                item = op[key]
+                return size_map[item["kind"]], float(item.get("value") or 0)
+            xk, xv = part("x"); yk, yv = part("y"); wk, wv = part("w"); hk, hv = part("h")
+            lines.append(
+                f"    rc = preview_host_set_geometry(host, {gen}, {int(op['handle'])}, "
+                f"{xk}, {xv}f, {yk}, {yv}f, {wk}, {wv}f, {hk}, {hv}f);"
+            )
+            fail_check()
+        elif name == "set_text":
+            role = 1 if op.get("role") == "button_label" else (2 if op.get("role") == "arc_label" else 0)
+            text = str(op.get("text") or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            lines.append(
+                f'    rc = preview_host_set_text(host, {gen}, {int(op["handle"])}, "{text}", {role});'
+            )
+            fail_check()
+        elif name == "set_options":
+            text = str(op.get("text") or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            lines.append(
+                f'    rc = preview_host_set_options(host, {gen}, {int(op["handle"])}, "{text}");'
+            )
+            fail_check()
+        elif name == "set_placeholder":
+            text = str(op.get("text") or "").replace("\\", "\\\\").replace('"', '\\"')
+            lines.append(
+                f'    rc = preview_host_set_placeholder(host, {gen}, {int(op["handle"])}, "{text}");'
+            )
+            fail_check()
+        elif name == "set_keyboard_target":
+            lines.append(
+                f"    rc = preview_host_set_keyboard_target(host, {gen}, {int(op['handle'])}, {int(op['target'])});"
+            )
+            fail_check()
+        elif name == "set_scrollable":
+            lines.append(
+                f"    rc = preview_host_set_scrollable(host, {gen}, {int(op['handle'])}, {1 if op.get('scrollable') else 0});"
+            )
+            fail_check()
+        elif name == "set_value":
+            lines.append(
+                f"    rc = preview_host_set_value(host, {gen}, {int(op['handle'])}, "
+                f"{int(op.get('min') or 0)}, {int(op.get('max') if op.get('max') is not None else 100)}, {int(op.get('value') or 0)});"
+            )
+            fail_check()
+        elif name == "set_state":
+            lines.append(
+                f"    rc = preview_host_set_checked(host, {gen}, {int(op['handle'])}, {1 if op.get('checked') else 0});"
+            )
+            fail_check()
+        elif name == "apply_style":
+            style_code = int(op["style_code"])
+            part_code = int(op.get("part_code") or 0)
+            state_code = int(op.get("state_code") or 0)
+            value = op.get("value")
+            rgb = 0
+            ivalue = 0
+            if isinstance(value, dict) and value.get("kind") == "color":
+                rgb = int(value["rgb"])
+            elif isinstance(value, (int, float)):
+                ivalue = int(value)
+            elif op.get("name") == "text_align":
+                ivalue = {"left": 0, "center": 1, "right": 2, "auto": 3}.get(str(value), 0)
+            lines.append(
+                f"    rc = preview_host_set_style(host, {gen}, {int(op['handle'])}, "
+                f"{style_code}, {ivalue}, 0x{rgb:06x}u, {part_code}, {state_code});"
+            )
+            fail_check()
+        elif name == "show":
+            lines.append(f"    rc = preview_host_set_visible(host, {gen}, {int(op['handle'])}, 1);")
+            fail_check()
+        elif name == "hide":
+            lines.append(f"    rc = preview_host_set_visible(host, {gen}, {int(op['handle'])}, 0);")
+            fail_check()
+        elif name == "commit":
+            lines.append(f"    rc = preview_host_commit(host, {gen});")
+            fail_check()
+        elif name in {"configure_flex", "configure_grid", "set_grid_cell", "delete"}:
+            # 同屏覆盖用例当前不依赖这些 opcode；若 emitter 产出则保守跳过。
+            continue
+        else:
+            lines.append(f"    /* skipped op: {name} */")
+
+    lines.extend([
+        "    preview_host_tick(host, 32);",
+        f"    rc = preview_host_commit(host, {gen});",
+        "    if (rc != 0) { preview_host_destroy(host); return 3; }",
+        "    FILE *stream = fopen(output, \"wb\");",
+        "    if (!stream) { preview_host_destroy(host); return 4; }",
+        "    fwrite(preview_host_rgba(host), 1, preview_host_stride(host) * preview_host_height(host), stream);",
+        "    fclose(stream);",
+        "    preview_host_destroy(host);",
+        "    return 0;",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)

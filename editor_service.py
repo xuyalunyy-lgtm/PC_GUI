@@ -299,7 +299,7 @@ class EditorService:
         def asset_url_for(name: str) -> str:
             return "/assets/project/" + str(name).lstrip("/")
 
-        return build_scene(
+        scene = build_scene(
             spec,
             page_name=self.current_page,
             selected_ids=list(self.selected_ids),
@@ -310,6 +310,25 @@ class EditorService:
             run_mode=bool(self.run_mode),
             focus_id=self._run_focus_id,
         )
+        # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
+        try:
+            from codegen.v3.lower import lower_project
+            from codegen.v3.preview_program import emit_preview_program
+
+            preview_spec = copy.deepcopy(spec)
+            preview_spec["framework"] = "lvgl"
+            preview_spec["lvgl_version"] = "9"
+            # 页面切换不一定修改文档 revision，因此使用独立单调序号阻止迟到资源覆盖新画面。
+            self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
+            program = emit_preview_program(
+                lower_project(preview_spec),
+                generation=self._wasm_preview_generation,
+                page_name=self.current_page,
+            )
+            scene["preview_program"] = program.to_dict()
+        except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
+            scene["preview_error"] = str(exc)
+        return scene
 
     def _on_bridge_outbound(self, message: dict[str, Any]) -> None:
         if message.get("type") in {"load", "patch"}:

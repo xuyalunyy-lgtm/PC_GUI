@@ -39,7 +39,7 @@
         this.revision = rev;
         this.snapshot = message.snapshot || {};
         if (message.options) Object.assign(this.options, message.options);
-        if (this.onLoad) this.onLoad(this.snapshot, this.revision);
+        if (this.onLoad) this.onLoad(this.snapshot, this.revision, message.scene || null);
         this.ack();
         return;
       }
@@ -51,7 +51,7 @@
         }
         this.revision = rev;
         this.snapshot = applyOps(this.snapshot || {}, message.operations || []);
-        if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot);
+        if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null);
         this.ack();
         return;
       }

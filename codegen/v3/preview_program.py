@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""Emit PreviewProgram opcode streams from typed ProjectIR (shared with WASM host)."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
+from codegen.v3.enums import LayoutKind, PreviewOpcode, StylePart, StyleState, WidgetKind
+from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
+from codegen.v3.types import (
+    AutoSize,
+    Color,
+    ContentSize,
+    EventActionBack,
+    EventActionCallback,
+    EventActionNavigate,
+    EventActionSet,
+    EventActionShowHide,
+    EventActionToggle,
+    FlexLayout,
+    GridLayout,
+    PercentSize,
+    PixelSize,
+    SizeExpr,
+)
+
+PREVIEW_PROGRAM_VERSION = 2
+
+# 协议编号一经发布不可重排；字符串保留给日志，人机边界使用稳定数字编号。
+PREVIEW_OPCODE_CODES = {
+    "reset": 0, "begin_page": 1, "end_page": 2, "create": 3, "attach": 4,
+    "set_geometry": 5, "set_text": 6, "set_value": 7, "set_options": 8,
+    "set_state": 9, "apply_style": 10, "configure_flex": 11,
+    "configure_grid": 12, "set_grid_cell": 13, "register_event": 14,
+    "load_image": 15, "load_font": 16, "show": 17, "hide": 18,
+    "delete": 19, "commit": 20, "set_placeholder": 21,
+    "set_keyboard_target": 22, "set_scrollable": 23,
+}
+PREVIEW_WIDGET_CODES = {kind.value: index for index, kind in enumerate(WidgetKind)}
+PREVIEW_STYLE_CODES = {
+    name: index for index, name in enumerate((
+        "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
+        "pad_all", "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align",
+        "text_letter_space", "text_line_space", "shadow_width", "shadow_opa",
+        "outline_width", "outline_opa", "transform_rotation", "transform_scale_x",
+        "transform_scale_y", "font_size", "font_family", "indicator_color", "knob_color",
+    ))
+}
+
+
+def _wire_op(op: dict[str, Any]) -> dict[str, Any]:
+    result = dict(op)
+    result["code"] = PREVIEW_OPCODE_CODES[result["op"]]
+    if result["op"] == "create":
+        result["kind_code"] = PREVIEW_WIDGET_CODES[result["kind"]]
+    if result["op"] == "apply_style":
+        result["style_code"] = PREVIEW_STYLE_CODES[result["name"]]
+        result["part_code"] = list(StylePart).index(StylePart(result["part"]))
+        result["state_code"] = list(StyleState).index(StyleState(result["state"]))
+    return result
+
+
+@dataclass
+class PreviewProgram:
+    version: int
+    generation: int
+    screen: dict[str, int]
+    initial_page: str
+    pages: list[str]
+    ops: list[dict[str, Any]] = field(default_factory=list)
+    unsupported: list[dict[str, str]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "generation": self.generation,
+            "screen": self.screen,
+            "initial_page": self.initial_page,
+            "pages": self.pages,
+            "ops": self.ops,
+            "unsupported": self.unsupported,
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"
+
+
+def _size_payload(size: SizeExpr) -> dict[str, Any]:
+    if isinstance(size, PixelSize):
+        return {"kind": "px", "value": size.value}
+    if isinstance(size, PercentSize):
+        return {"kind": "pct", "value": size.value}
+    if isinstance(size, ContentSize):
+        return {"kind": "content"}
+    if isinstance(size, AutoSize):
+        return {"kind": "auto"}
+    raise TypeError(f"unsupported size: {size!r}")
+
+
+def _style_value(value: Any) -> Any:
+    if isinstance(value, Color):
+        return {"kind": "color", "rgb": value.rgb}
+    return value
+
+
+def _event_payload(event) -> dict[str, Any]:
+    payload = event.payload
+    if isinstance(payload, EventActionNavigate):
+        return {"action": "navigate", "page": payload.page}
+    if isinstance(payload, EventActionBack):
+        return {"action": "back"}
+    if isinstance(payload, EventActionSet):
+        return {
+            "action": "set",
+            "target": payload.target,
+            "property": payload.property,
+            "value": payload.value,
+        }
+    if isinstance(payload, EventActionToggle):
+        return {"action": "toggle", "target": payload.target}
+    if isinstance(payload, EventActionShowHide):
+        return {"action": "show" if payload.show else "hide", "target": payload.target}
+    if isinstance(payload, EventActionCallback):
+        return {"action": "callback", "name": payload.name}
+    raise ValueError(f"unsupported event payload at {event.dsl_path}")
+
+
+class PreviewProgramEmitter:
+    def __init__(
+        self,
+        project: ProjectIR,
+        *,
+        generation: int = 1,
+        page_name: str | None = None,
+        registry: WidgetCapabilityRegistry | None = None,
+    ) -> None:
+        self.project = project
+        self.generation = int(generation)
+        self.page_name = page_name
+        self.registry = registry or DEFAULT_REGISTRY
+        self._next_handle = 1
+        self._handles: dict[str, int] = {}  # object_id -> handle (scoped per page rebuild)
+        self._components = {component.name: component for component in project.components}
+        self.ops: list[dict[str, Any]] = []
+        self.unsupported: list[dict[str, str]] = []
+
+    def _alloc(self, object_id: str) -> int:
+        handle = self._next_handle
+        self._next_handle += 1
+        self._handles[object_id] = handle
+        return handle
+
+    def _require_opcode(self, kind: WidgetKind, opcode: PreviewOpcode, dsl_path: str) -> None:
+        cap = self.registry.get(kind)
+        if opcode not in cap.preview_opcodes and kind != WidgetKind.COMPONENT:
+            raise ValueError(
+                f"capability for '{kind.value}' missing PreviewOpcode.{opcode.name} at {dsl_path}"
+            )
+
+    def emit(self) -> PreviewProgram:
+        self.ops.append({
+            "op": PreviewOpcode.RESET.value,
+            "generation": self.generation,
+            "screen_w": self.project.screen_width,
+            "screen_h": self.project.screen_height,
+        })
+        page_by_name = {page.name: page for page in self.project.pages}
+        initial = page_by_name.get(self.page_name or self.project.initial_page) or self.project.pages[0]
+        self._emit_page(initial)
+        self.ops.append({"op": PreviewOpcode.COMMIT.value})
+        return PreviewProgram(
+            version=PREVIEW_PROGRAM_VERSION,
+            generation=self.generation,
+            screen={"width": self.project.screen_width, "height": self.project.screen_height},
+            initial_page=initial.name,
+            pages=[page.name for page in self.project.pages],
+            ops=[_wire_op(op) for op in self.ops],
+            unsupported=list(self.unsupported),
+        )
+
+    def _emit_page(self, page: PageIR) -> None:
+        self._handles.clear()
+        self.ops.append({
+            "op": "begin_page",
+            "page": page.name,
+            "generation": self.generation,
+        })
+        for widget in page.widgets:
+            self._emit_widget(widget, scope="", root_parent=0, component_values={})
+        self.ops.append({"op": "end_page", "page": page.name})
+
+    def _emit_widget(
+        self,
+        widget: WidgetIR,
+        *,
+        scope: str,
+        root_parent: int,
+        component_values: dict[str, str],
+    ) -> None:
+        kind = widget.kind
+        scoped_id = f"{scope}{widget.object_id}"
+        if kind == WidgetKind.COMPONENT:
+            self._require_opcode(WidgetKind.CONTAINER, PreviewOpcode.CREATE, widget.dsl_path)
+            handle = self._alloc(scoped_id)
+            self.ops.append({
+                "op": PreviewOpcode.CREATE.value,
+                "handle": handle,
+                "kind": WidgetKind.CONTAINER.value,
+                "object_id": scoped_id,
+                "component": widget.component_name,
+                "dsl_path": widget.dsl_path,
+            })
+        else:
+            self._require_opcode(kind, PreviewOpcode.CREATE, widget.dsl_path)
+            handle = self._alloc(scoped_id)
+            self.ops.append({
+                "op": PreviewOpcode.CREATE.value,
+                "handle": handle,
+                "kind": kind.value,
+                "object_id": scoped_id,
+                "dsl_path": widget.dsl_path,
+            })
+
+        parent_handle = root_parent
+        if widget.parent_id:
+            parent_key = f"{scope}{widget.parent_id}"
+            if parent_key not in self._handles:
+                raise ValueError(f"parent '{widget.parent_id}' not created before {widget.dsl_path}")
+            parent_handle = self._handles[parent_key]
+        self.ops.append({
+            "op": PreviewOpcode.ATTACH.value,
+            "handle": handle,
+            "parent": parent_handle,
+            "dsl_path": widget.dsl_path,
+        })
+        self.ops.append({
+            "op": PreviewOpcode.SET_GEOMETRY.value,
+            "handle": handle,
+            "x": _size_payload(widget.x),
+            "y": _size_payload(widget.y),
+            "w": _size_payload(widget.width),
+            "h": _size_payload(widget.height),
+            "dsl_path": widget.dsl_path,
+        })
+
+        text = widget.text
+        if text and text.startswith("{{") and text.endswith("}}"):
+            text = component_values.get(text[2:-2], "")
+        if text is not None:
+            if kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
+                self.ops.append({
+                    "op": PreviewOpcode.SET_OPTIONS.value,
+                    "handle": handle,
+                    "text": text,
+                    "dsl_path": widget.dsl_path,
+                })
+            elif kind != WidgetKind.BUTTON:
+                self.ops.append({
+                    "op": PreviewOpcode.SET_TEXT.value,
+                    "handle": handle,
+                    "text": text,
+                    "dsl_path": widget.dsl_path,
+                })
+            else:
+                self.ops.append({
+                    "op": PreviewOpcode.SET_TEXT.value,
+                    "handle": handle,
+                    "text": text,
+                    "role": "button_label",
+                    "dsl_path": widget.dsl_path,
+                })
+
+        if widget.value is not None:
+            self.ops.append({
+                "op": PreviewOpcode.SET_VALUE.value,
+                "handle": handle,
+                "value": widget.value,
+                "min": widget.min_value,
+                "max": widget.max_value,
+                "dsl_path": widget.dsl_path,
+            })
+        if widget.checked is not None:
+            self.ops.append({
+                "op": PreviewOpcode.SET_STATE.value,
+                "handle": handle,
+                "checked": widget.checked,
+                "dsl_path": widget.dsl_path,
+            })
+
+        if widget.placeholder is not None:
+            self.ops.append({
+                "op": "set_placeholder",
+                "handle": handle,
+                "text": widget.placeholder,
+                "dsl_path": widget.dsl_path,
+            })
+        if widget.target:
+            target_key = f"{scope}{widget.target}"
+            if target_key not in self._handles:
+                raise ValueError(f"keyboard target '{widget.target}' not created before {widget.dsl_path}")
+            self.ops.append({
+                "op": "set_keyboard_target",
+                "handle": handle,
+                "target": self._handles[target_key],
+                "dsl_path": widget.dsl_path,
+            })
+        if widget.kind in {WidgetKind.CONTAINER, WidgetKind.CUSTOM_CONTAINER}:
+            self.ops.append({
+                "op": "set_scrollable",
+                "handle": handle,
+                "scrollable": widget.scrollable,
+                "dsl_path": widget.dsl_path,
+            })
+
+        for prop in widget.style_props:
+            self.ops.append({
+                "op": PreviewOpcode.APPLY_STYLE.value,
+                "handle": handle,
+                "name": prop.name,
+                "value": _style_value(prop.value),
+                "part": prop.part.value,
+                "state": prop.state.value,
+                "dsl_path": prop.dsl_path,
+            })
+
+        if widget.layout_kind == LayoutKind.FLEX and isinstance(widget.layout, FlexLayout):
+            self.ops.append({
+                "op": PreviewOpcode.CONFIGURE_FLEX.value,
+                "handle": handle,
+                "flow": widget.layout.flow.value,
+                "main_place": widget.layout.main_place.value,
+                "cross_place": widget.layout.cross_place.value,
+                "track_place": widget.layout.track_place.value,
+                "row_gap": widget.layout.row_gap,
+                "column_gap": widget.layout.column_gap,
+                "dsl_path": widget.layout.dsl_path,
+            })
+        if widget.layout_kind == LayoutKind.GRID and isinstance(widget.layout, GridLayout):
+            self.ops.append({
+                "op": PreviewOpcode.CONFIGURE_GRID.value,
+                "handle": handle,
+                "columns": [{"kind": t.kind, "value": t.value} for t in widget.layout.columns],
+                "rows": [{"kind": t.kind, "value": t.value} for t in widget.layout.rows],
+                "column_gap": widget.layout.column_gap,
+                "row_gap": widget.layout.row_gap,
+                "dsl_path": widget.layout.dsl_path,
+            })
+        if widget.grid is not None:
+            self.ops.append({
+                "op": "set_grid_cell",
+                "handle": handle,
+                "column": widget.grid.column,
+                "row": widget.grid.row,
+                "column_span": widget.grid.column_span,
+                "row_span": widget.grid.row_span,
+                "x_align": widget.grid.x_align.value,
+                "y_align": widget.grid.y_align.value,
+                "dsl_path": widget.grid.dsl_path,
+            })
+
+        if widget.asset and kind == WidgetKind.IMAGE:
+            self.ops.append({
+                "op": PreviewOpcode.LOAD_IMAGE.value,
+                "handle": handle,
+                "asset": widget.asset,
+                "align": widget.image_align or "contain",
+                "dsl_path": widget.dsl_path,
+            })
+
+        for event in widget.events:
+            self.ops.append({
+                "op": PreviewOpcode.REGISTER_EVENT.value,
+                "handle": handle,
+                "event": event.kind.value,
+                "payload": _event_payload(event),
+                "dsl_path": event.dsl_path,
+            })
+
+        if widget.kind == WidgetKind.KEYBOARD:
+            self.ops.append({"op": PreviewOpcode.HIDE.value, "handle": handle, "dsl_path": widget.dsl_path})
+        else:
+            self.ops.append({"op": PreviewOpcode.SHOW.value, "handle": handle, "dsl_path": widget.dsl_path})
+
+        if kind == WidgetKind.COMPONENT:
+            if not widget.component_name or widget.component_name not in self._components:
+                raise ValueError(f"unknown component '{widget.component_name}' at {widget.dsl_path}")
+            component = self._components[widget.component_name]
+            values = dict(component.props)
+            values.update(dict(widget.component_props))
+            child_scope = f"{scoped_id}."
+            for child in component.widgets:
+                self._emit_widget(child, scope=child_scope, root_parent=handle, component_values=values)
+
+
+def emit_preview_program(project: ProjectIR, *, generation: int = 1, page_name: str | None = None) -> PreviewProgram:
+    return PreviewProgramEmitter(project, generation=generation, page_name=page_name).emit()
+
+
+def write_preview_program(path, project: ProjectIR, *, generation: int = 1, page_name: str | None = None):
+    from pathlib import Path
+    program = emit_preview_program(project, generation=generation, page_name=page_name)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(program.to_json(), encoding="utf-8", newline="\n")
+    return path, program

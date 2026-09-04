@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Binding setter emission for Generator API v3."""
+from __future__ import annotations
+
+from codegen.cwriter import CWriter
+from codegen.v3.capability import DEFAULT_REGISTRY
+from codegen.v3.enums import BindingKind, WidgetKind
+from codegen.v3.ir import PageIR, WidgetIR
+from codegen.v3.emitters._util import (
+    collect_bindings,
+    enum_token,
+    page_prefix,
+    page_type_name,
+    widget_access,
+)
+
+
+def emit_binding_setters(source: CWriter, page: PageIR) -> None:
+    type_name = page_type_name(page)
+    prefix = page_prefix(page)
+    bindings = collect_bindings(page)
+
+    def emit_setter(kind: str, value_type: str, body) -> None:
+        key_type = f"{prefix.lower()}_{kind}_key_t"
+        source.blank()
+        source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
+        source.line("if (!page || !page->initialized) return false;")
+        source.begin_block("switch (key)")
+        seen: set[str] = set()
+        for widget, binding in bindings.get(kind, []):
+            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
+            if token in seen:
+                continue
+            seen.add(token)
+            source.line(f"case {token}:")
+            source._indent += 1
+            for other_widget, other_binding in bindings.get(kind, []):
+                if other_binding.key != binding.key:
+                    continue
+                body(source, other_widget, other_binding)
+            source.line("return true;")
+            source._indent -= 1
+        source.line("default: return false;")
+        source.end_block()
+        source.end_block()
+
+    def text_body(w: CWriter, widget: WidgetIR, binding) -> None:
+        obj = widget_access(widget)
+        if widget.kind == WidgetKind.BUTTON and widget.button_label_ident:
+            w.line(f"if (page->internal.{widget.button_label_ident}) lv_label_set_text(page->internal.{widget.button_label_ident}, value);")
+            return
+        cap = DEFAULT_REGISTRY.get(widget.kind)
+        if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
+            if widget.kind == WidgetKind.ROLLER:
+                w.line(f"if ({obj}) lv_roller_set_options({obj}, value, LV_ROLLER_MODE_NORMAL);")
+            elif widget.kind == WidgetKind.DROPDOWN:
+                w.line(f"if ({obj}) lv_dropdown_set_options({obj}, value);")
+            else:
+                raise ValueError(f"options binding unsupported for {widget.kind.value}")
+            return
+        if not cap.text_setter:
+            raise ValueError(f"text binding unsupported for {widget.kind.value} at {binding.dsl_path}")
+        extra = ", LV_ROLLER_MODE_NORMAL" if widget.kind == WidgetKind.ROLLER else ""
+        w.line(f"if ({obj}) {cap.text_setter}({obj}, value{extra});")
+
+    def value_body(w: CWriter, widget: WidgetIR, binding) -> None:
+        obj = widget_access(widget)
+        cap = DEFAULT_REGISTRY.get(widget.kind)
+        if not cap.value_setter:
+            raise ValueError(f"value binding unsupported for {widget.kind.value} at {binding.dsl_path}")
+        if widget.kind == WidgetKind.ARC:
+            w.line(f"if ({obj}) {cap.value_setter}({obj}, value);")
+            if widget.arc_label_ident:
+                w.line("{")
+                w._indent += 1
+                w.line("char buf[16];")
+                w.line("lv_snprintf(buf, sizeof(buf), \"%d\", (int)value);")
+                w.line(f"if (page->internal.{widget.arc_label_ident}) lv_label_set_text(page->internal.{widget.arc_label_ident}, buf);")
+                w._indent -= 1
+                w.line("}")
+        else:
+            w.line(f"if ({obj}) {cap.value_setter}({obj}, value, LV_ANIM_OFF);")
+
+    def checked_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        w.line(f"if ({obj}) {{ if (value) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
+
+    def visible_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        w.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+
+    emit_setter("text", "const char *", text_body)
+    emit_setter("value", "int32_t", value_body)
+    emit_setter("checked", "bool", checked_body)
+    emit_setter("visible", "bool", visible_body)
