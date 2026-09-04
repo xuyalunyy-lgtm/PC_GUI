@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"C:/Users/Administrator/Desktop/Agent_GUI/preview_wasm/native-build-all-widgets/out/cmake_install.cmake",
-		"C:/Users/Administrator/Desktop/Agent_GUI/preview_wasm/native-build-all-widgets/out/lvgl/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
