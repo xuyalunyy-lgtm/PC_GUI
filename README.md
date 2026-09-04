@@ -2,9 +2,19 @@
 
 零第三方依赖的 LVGL 原生 UI 代码生成与微调 CLI，需要 Python 3.10+。
 
+新设备（拉代码后只需做一次）：
+
+```powershell
+.\bootstrap_runtime.ps1
+```
+
+脚本会检测/恢复 `runtime/`（LVGL、CMake、Ninja、LLVM-MinGW、字体转换器、SDL2）、按 `preview_wasm/toolchain.lock.json` 安装 emsdk，并执行 `python preview_wasm/build.py`。仅准备工具链可加 `-SkipBuild`；强制重装 emsdk 用 `-ForceEmsdk`。
+
 桌面界面：
 
 ```powershell
+python ui_editor.py
+# 或
 python ui_productivity_gui.py
 ```
 
