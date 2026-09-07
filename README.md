@@ -131,6 +131,8 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 - 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
 - GitHub Actions：`.github/workflows/release-gate.yml`（Windows）bootstrap → unittest → Node 冒烟 → SSIM → fixture → dist 哈希
 
+编辑器桥接协议使用 v2 revision/base_revision 与增量 `ui_delta`；普通属性编辑不会同步生成完整 C 代码，控件树和画布交互使用增量索引/虚拟行。规模基准同时覆盖 4 页共 2000 控件（活动页 500 控件）。WebView2 端可通过 `window.CanvasApp.getPerformanceSnapshot()` 查看覆盖层、WASM 和预览编译 P50/P95。
+
 发布候选说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
 
 ### 本轮已知限制

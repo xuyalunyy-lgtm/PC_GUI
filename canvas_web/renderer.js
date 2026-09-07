@@ -196,6 +196,7 @@
       ? (s.border_width + "px solid " + (s.border_color || "#d7dee9"))
       : "none";
     el.style.padding = (s.pad_all || 0) + "px";
+    el.style.transform = "";
     if (node.scrollable === "on") el.style.overflow = "auto";
   }
 
@@ -382,8 +383,9 @@
   }
 
   function reconcileWidgets(scene, screen) {
-    const existing = new Map();
-    screen.querySelectorAll(":scope > .widget[data-id]").forEach((el) => existing.set(el.dataset.id, el));
+    const existing = screen.__widgetElements || new Map();
+    if (!screen.__widgetElements) screen.__widgetElements = existing;
+    const seen = new Set();
     for (const node of scene.nodes || []) {
       const signature = nodeSignature(node);
       let el = existing.get(node.id);
@@ -394,11 +396,14 @@
         else screen.appendChild(next);
         el = next;
       }
-      existing.delete(node.id);
+      // A transient drag uses a transform to avoid layout.  A committed
+      // scene owns the canonical left/top again.
+      el.style.transform = "";
+      seen.add(node.id);
       // appendChild 对已有节点只调整顺序，不创建新 DOM，确保 z-order 与 scene 一致。
       screen.appendChild(el);
     }
-    existing.forEach((el) => el.remove());
+    existing.forEach((el, id) => { if (!seen.has(id)) { el.remove(); existing.delete(id); } });
   }
 
   function updateAssist(scene, assist) {
@@ -506,9 +511,10 @@
   function updateSelection(scene, selection) {
     const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
     const selected = runMode ? new Set() : new Set(scene.selected_ids || []);
-    const nodes = new Map((scene.nodes || []).map((node) => [node.id, node]));
-    const existing = new Map();
-    selection.querySelectorAll(":scope > .sel-box[data-id]").forEach((el) => existing.set(el.dataset.id, el));
+    const nodes = scene.__nodeById || new Map((scene.nodes || []).map((node) => [node.id, node]));
+    scene.__nodeById = nodes;
+    const existing = selection.__selectionElements || new Map();
+    if (!selection.__selectionElements) selection.__selectionElements = existing;
     selected.forEach((id) => {
       const node = nodes.get(id);
       if (!node) return;
@@ -525,6 +531,7 @@
           box.appendChild(handle);
         }
         selection.appendChild(box);
+        existing.set(id, box);
       }
       box.style.left = node.x + "px";
       box.style.top = node.y + "px";
@@ -532,26 +539,32 @@
       box.style.height = node.h + "px";
       existing.delete(id);
     });
-    existing.forEach((box) => box.remove());
+    existing.forEach((box, id) => { box.remove(); existing.delete(id); });
   }
 
   /** 仅更新交互覆盖层；选择、拖动和辅助线变化不得重建控件 DOM。 */
-  function updateInteraction(scene, roots, changedNode) {
+  function updateInteraction(scene, roots, changedNode, options) {
     if (!scene || !roots) return;
+    const opts = options || {};
     if (changedNode) {
-      const widget = Array.from(roots.screen.querySelectorAll(":scope > .widget[data-id]"))
-        .find((item) => item.dataset.id === changedNode.id);
+      const widget = roots.screen.__widgetElements && roots.screen.__widgetElements.get(changedNode.id);
       if (widget) applyBoxStyle(widget, changedNode);
     }
-    updateAssist(scene, roots.assist);
+    if (opts.assist !== false) updateAssist(scene, roots.assist);
     updateSelection(scene, roots.selection);
   }
 
-  function updateTransientNode(node, roots) {
+  function updateTransientNode(node, roots, base) {
     if (!node || !roots) return;
-    const widget = Array.from(roots.screen.querySelectorAll(":scope > .widget[data-id]"))
-      .find((item) => item.dataset.id === node.id);
-    if (widget) applyBoxStyle(widget, node);
+    const widget = roots.screen.__widgetElements && roots.screen.__widgetElements.get(node.id);
+    if (!widget) return;
+    if (base && Number.isFinite(Number(base.x)) && Number.isFinite(Number(base.y))) {
+      widget.style.transform = "translate3d(" + (node.x - base.x) + "px," + (node.y - base.y) + "px,0)";
+      widget.style.width = node.w + "px";
+      widget.style.height = node.h + "px";
+    } else {
+      applyBoxStyle(widget, node);
+    }
   }
 
   function updateMarquee(roots, rect) {
@@ -687,6 +700,7 @@
     buildSceneFromSnapshot,
     paintScene,
     updateInteraction,
+    updateSelectionOnly: function (scene, selection) { updateSelection(scene, selection); },
     updateTransientNode,
     updateMarquee,
     updateLayoutTarget,

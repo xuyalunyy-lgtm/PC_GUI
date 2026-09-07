@@ -46,6 +46,36 @@ def _resolve_parent(doc: JsonValue, parts: list[str]) -> tuple[JsonValue, str]:
     return node, parts[-1]
 
 
+def _copy_path(root: JsonValue, parts: list[str]) -> JsonValue:
+    """Copy only the containers leading to *parts* (copy-on-write helper).
+
+    The old implementation deep-copied the complete project before applying
+    every patch.  For large projects this made a one-field edit proportional
+    to the complete document size.  This helper preserves untouched branches
+    and gives the caller a mutable root whose modified path is private.
+    """
+    result = copy.copy(root)
+    current_old = root
+    current_new = result
+    for part in parts:
+        if isinstance(current_old, list):
+            index = int(part)
+            child_old = current_old[index]
+            child_new = copy.copy(child_old)
+            current_new[index] = child_new
+        elif isinstance(current_old, dict):
+            if part not in current_old:
+                raise KeyError(make_pointer(parts))
+            child_old = current_old[part]
+            child_new = copy.copy(child_old)
+            current_new[part] = child_new
+        else:
+            raise KeyError(make_pointer(parts))
+        current_old = child_old
+        current_new = child_new
+    return result
+
+
 def get_value(doc: JsonValue, pointer: str) -> JsonValue:
     node = doc
     for part in parse_pointer(pointer):
@@ -59,14 +89,24 @@ def get_value(doc: JsonValue, pointer: str) -> JsonValue:
 
 
 def apply_ops(doc: JsonValue, operations: list[PatchOp]) -> JsonValue:
-    """Apply RFC6902-style add/replace/remove ops. Returns a deep-copied result."""
-    result = copy.deepcopy(doc)
+    """Apply RFC6902-style ops with copy-on-write semantics.
+
+    The returned tree never mutates ``doc``.  Only containers on changed
+    paths are copied; untouched pages/components remain shared safely with the
+    previous immutable document revision.
+    """
+    result = doc
     for op in operations:
         kind = str(op.get("op", ""))
         path = str(op.get("path", ""))
         if kind not in {"add", "replace", "remove"}:
             raise ValueError(f"unsupported patch op: {kind!r}")
         parts = parse_pointer(path)
+        if parts:
+            # For list insertion/removal the parent, rather than the ``-``
+            # token, is the path that must be copied.
+            copy_parts = parts[:-1] if kind in {"add", "remove"} else parts
+            result = _copy_path(result, copy_parts)
         if kind == "remove":
             parent, key = _resolve_parent(result, parts)
             if isinstance(parent, list):

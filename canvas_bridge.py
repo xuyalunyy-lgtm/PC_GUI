@@ -32,6 +32,7 @@ class CanvasBridge:
     on_state: StateHandler | None = None
     on_outbound: OutboundHandler | None = None
     _expected_web_revision: int = 0
+    protocol_version: int = 2
 
     def set_state(self, state: CanvasState, detail: str = "") -> None:
         self.state = state
@@ -57,13 +58,22 @@ class CanvasBridge:
         self._expected_web_revision = self.revision
         message = {
             "type": "load",
+            "protocol": self.protocol_version,
             "revision": self.revision,
+            "base_revision": None,
             "snapshot": self.snapshot,
         }
         self._emit(message)
         return message
 
-    def patch(self, operations: list[dict[str, Any]], revision: int) -> dict[str, Any]:
+    def patch(
+        self,
+        operations: list[dict[str, Any]],
+        revision: int,
+        *,
+        change_set: dict[str, Any] | None = None,
+        scene_delta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         revision = int(revision)
         if revision != self.revision + 1:
             return self.request_full_sync()
@@ -74,13 +84,24 @@ class CanvasBridge:
         self._expected_web_revision = revision
         message = {
             "type": "patch",
+            "protocol": self.protocol_version,
+            "base_revision": revision - 1,
             "revision": revision,
             "operations": operations,
+            "change_set": dict(change_set or {}),
+            "scene_delta": scene_delta,
         }
         self._emit(message)
         return message
 
-    def sync_from_document(self, snapshot: dict[str, Any], revision: int) -> dict[str, Any]:
+    def sync_from_document(
+        self,
+        snapshot: dict[str, Any],
+        revision: int,
+        *,
+        change_set: dict[str, Any] | None = None,
+        scene_delta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Push document changes: patch when continuous, otherwise full load."""
         revision = int(revision)
         if revision == self.revision and snapshot == self.snapshot:
@@ -90,7 +111,7 @@ class CanvasBridge:
 
             ops = diff_docs(self.snapshot, snapshot)
             if ops:
-                return self.patch(ops, revision)
+                return self.patch(ops, revision, change_set=change_set, scene_delta=scene_delta)
             self.snapshot = copy.deepcopy(snapshot)
             self.revision = revision
             return {"type": "noop", "revision": revision}
@@ -99,7 +120,9 @@ class CanvasBridge:
     def request_full_sync(self) -> dict[str, Any]:
         message = {
             "type": "load",
+            "protocol": self.protocol_version,
             "revision": self.revision,
+            "base_revision": None,
             "snapshot": copy.deepcopy(self.snapshot),
         }
         self._emit(message)

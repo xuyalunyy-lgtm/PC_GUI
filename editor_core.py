@@ -240,6 +240,25 @@ class ProjectDocument:
         self.revision += 1
         return self.revision
 
+    def transact(self, operations: list[dict], *, change_set: dict | None = None) -> dict:
+        """Apply a versioned copy-on-write transaction.
+
+        The document root is replaced atomically, so callers may retain the
+        previous root for background analysis or undo without cloning the
+        complete project.  ``change_set`` is intentionally opaque to this
+        model and is carried to the bridge/UI layers.
+        """
+        before = self.revision
+        self.spec = apply_ops(self.spec, operations)
+        self.json_error = None
+        self.revision += 1
+        return {
+            "base_revision": before,
+            "revision": self.revision,
+            "operations": list(operations),
+            "change_set": dict(change_set or {}),
+        }
+
 
 def empty_project() -> dict:
     return {

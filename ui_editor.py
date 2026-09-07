@@ -25,7 +25,7 @@ def run_editor(service: EditorService | None = None) -> int:
         }.get(state, CanvasState.LOADING)
         service._canvas_bridge.set_state(mapped, detail)
         service._on_canvas_state(mapped, detail)
-        host.post_json(service.ui_state())
+        host.post_json(service.format_ui_message(service.ui_state(), force_full=True))
 
     def on_message(raw: str) -> None:
         try:
@@ -43,9 +43,11 @@ def run_editor(service: EditorService | None = None) -> int:
                 return
             result = service.handle_command(message)
             state = result.get("state") or service.ui_state()
-            host.post_json(state)
-            # 关闭允许：通知宿主退出。
             cmd_result = result.get("result") or {}
+            if isinstance(cmd_result, dict) and cmd_result.get("request_id") is not None:
+                host.post_json({"type": "command_result", "result": cmd_result})
+            host.post_json(service.format_ui_message(state))
+            # 关闭允许：通知宿主退出。
             if cmd_result.get("allow") and name in {"request_close", "confirm_close"}:
                 host.post_json({
                     "type": "host_control",
@@ -53,9 +55,12 @@ def run_editor(service: EditorService | None = None) -> int:
                     "request_id": cmd_result.get("request_id"),
                 })
             return
+        if kind == "request_ui_sync":
+            host.post_json(service.format_ui_message(service.ui_state(), force_full=True))
+            return
         service._canvas_bridge.handle_web_message(message)
         if kind == "ready":
-            host.post_json(service.ui_state())
+            host.post_json(service.format_ui_message(service.ui_state(), force_full=True))
 
     host.on_message = on_message
     host.on_state = on_state

@@ -66,6 +66,9 @@
     onPatch: null,
     onOptions: null,
     onPreviewProgram: null,
+    onUiState: null,
+    onUiDelta: null,
+    uiProjection: null,
     sequence: 0,
     transport: "http",
     _transport: null,
@@ -96,13 +99,18 @@
       }
       if (type === "patch") {
         const rev = Number(message.revision) || 0;
-        if (rev !== this.revision + 1) {
+        const base = message.base_revision == null ? this.revision : Number(message.base_revision);
+        if (base !== this.revision || rev !== this.revision + 1) {
           this.requestFullSync();
           return;
         }
         this.revision = rev;
-        this.snapshot = applyOps(this.snapshot || {}, message.operations || []);
-        if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null);
+        // The bridge owns its snapshot exclusively.  Applying patches in
+        // place avoids structured-cloning the complete project on every
+        // property edit; callers that need a pure helper still use the
+        // exported applyDslOps function below.
+        this.snapshot = applyOpsInPlace(this.snapshot || {}, message.operations || []);
+        if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null, message.scene_delta || null);
         this.ack();
         return;
       }
@@ -123,7 +131,26 @@
       }
       if (type === "ui_state") {
         if (message.options) Object.assign(this.options, message.options);
+        this.uiProjection = message;
         if (this.onUiState) this.onUiState(message);
+        return;
+      }
+      if (type === "ui_delta") {
+        const base = message.base_revision == null ? null : Number(message.base_revision);
+        const current = this.uiProjection && Number(this.uiProjection.revision);
+        if (this.uiProjection && base != null && Number.isFinite(current) && base !== current) {
+          this.push({ type: "request_ui_sync" });
+          return;
+        }
+        this.uiProjection = Object.assign({}, this.uiProjection || {}, message.changes || {}, {
+          type: "ui_state", protocol: 2, revision: message.revision,
+        });
+        if (this.onUiState) this.onUiState(this.uiProjection);
+        if (this.onUiDelta) this.onUiDelta(message);
+        return;
+      }
+      if (type === "command_result") {
+        if (this.onCommandResult) this.onCommandResult(message.result || message);
         return;
       }
       if (type === "host_event") {
@@ -185,8 +212,8 @@
     return pointer.slice(1).split("/").map(decodeToken);
   }
 
-  function applyOps(doc, operations) {
-    let result = structuredClone ? structuredClone(doc) : JSON.parse(JSON.stringify(doc));
+  function applyOpsInPlace(doc, operations) {
+    let result = doc;
     for (const op of operations || []) {
       const parts = parsePointer(op.path || "");
       if (op.op === "remove") {
@@ -212,6 +239,13 @@
       }
     }
     return result;
+  }
+
+  function applyOps(doc, operations) {
+    const clone = typeof structuredClone === "function"
+      ? structuredClone(doc)
+      : JSON.parse(JSON.stringify(doc));
+    return applyOpsInPlace(clone, operations);
   }
 
   global.CanvasBridgeClient = Bridge;

@@ -18,10 +18,15 @@
 
   let lastAssetDiag = null;
   const perfStats = { overlay_ms: 0, wasm_ms: 0, compile_ms: 0, long_frames: 0, delta_count: 0 };
+  const perfSamples = { overlay_ms: [], wasm_ms: [], compile_ms: [] };
 
   function recordPerformance(name, elapsed) {
     const value = Math.max(0, Number(elapsed) || 0);
     perfStats[name] = value;
+    if (perfSamples[name]) {
+      perfSamples[name].push(value);
+      if (perfSamples[name].length > 120) perfSamples[name].shift();
+    }
     if (value > 16.7) perfStats.long_frames += 1;
     if (!roots.perfTelemetry) return;
     const parts = [
@@ -38,6 +43,25 @@
         + " / delta " + (diag.delta_apply_count || 0)
         + " / 丢弃 " + (diag.discarded_requests || 0)
         + " / host重建 " + (diag.host_recreate_count || 0)) : "");
+  }
+
+  function percentile(values, p) {
+    if (!values || !values.length) return 0;
+    const sorted = values.slice().sort(function (a, b) { return a - b; });
+    const rank = (sorted.length - 1) * p;
+    const lo = Math.floor(rank);
+    const hi = Math.min(sorted.length - 1, lo + 1);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
+  }
+
+  function getPerformanceSnapshot() {
+    return {
+      overlay_ms: { last: perfStats.overlay_ms, p50: percentile(perfSamples.overlay_ms, 0.5), p95: percentile(perfSamples.overlay_ms, 0.95) },
+      wasm_ms: { last: perfStats.wasm_ms, p50: percentile(perfSamples.wasm_ms, 0.5), p95: percentile(perfSamples.wasm_ms, 0.95) },
+      compile_ms: { last: perfStats.compile_ms, p50: percentile(perfSamples.compile_ms, 0.5), p95: percentile(perfSamples.compile_ms, 0.95) },
+      long_frames: perfStats.long_frames,
+      delta_count: perfStats.delta_count,
+    };
   }
 
   function formatBytes(n) {
@@ -427,6 +451,17 @@
       if (!previewRuntime || !previewRuntime.setTransientGeometry) return false;
       return previewRuntime.setTransientGeometry(id, patch || {});
     },
+    updateTransientGeometryBatch: function (updates) {
+      if (!previewRuntime || !updates || !updates.length) return false;
+      if (typeof previewRuntime.setTransientGeometryBatch === "function") {
+        return !!previewRuntime.setTransientGeometryBatch(updates);
+      }
+      let changed = false;
+      updates.forEach(function (item) {
+        changed = window.CanvasApp.updateTransientGeometry(item.id, item.patch) || changed;
+      });
+      return changed;
+    },
     commitTransientEdit: function (id) {
       return !!(previewRuntime && previewRuntime.commitTransientEdit && previewRuntime.commitTransientEdit(id));
     },
@@ -438,9 +473,12 @@
       return previewRuntime.setTransientProperty(id, name, value, meta || {});
     },
     recordPerformance: recordPerformance,
+    getPerformanceSnapshot: getPerformanceSnapshot,
     previewPropertyPatch: function (id, patch) {
       if (!id || !patch || !scene) return false;
-      const node = (scene.nodes || []).find(function (item) { return item.id === id; });
+      const nodeMap = scene.__nodeById || new Map((scene.nodes || []).map(function (item) { return [item.id, item]; }));
+      scene.__nodeById = nodeMap;
+      const node = nodeMap.get(id);
       if (!node) return false;
       let changed = false;
       Object.keys(patch).forEach(function (name) {
@@ -515,11 +553,24 @@
   window.CanvasBridgeClient.onLoad = function (_snapshot, _rev, maybeScene) {
     ingestScene(maybeScene);
   };
-  window.CanvasBridgeClient.onPatch = function (_ops, _rev, _snapshot, maybeScene) {
-    ingestScene(maybeScene);
+  window.CanvasBridgeClient.onPatch = function (_ops, _rev, _snapshot, maybeScene, sceneDelta) {
+    if (maybeScene) {
+      ingestScene(maybeScene);
+      return;
+    }
+    if (!scene || !sceneDelta || sceneDelta.kind !== "incremental") return;
+    const nodes = new Map((scene.nodes || []).map(function (node) { return [node.id, node]; }));
+    (sceneDelta.remove_ids || []).forEach(function (id) { nodes.delete(id); });
+    (sceneDelta.upsert_nodes || []).forEach(function (node) { nodes.set(node.id, node); });
+    scene.nodes = Array.from(nodes.values());
+    scene.__nodeById = nodes;
+    if (sceneDelta.screen) scene.screen = sceneDelta.screen;
+    if (sceneDelta.selected_ids) scene.selected_ids = sceneDelta.selected_ids.slice();
+    ingestScene(scene, { skipWasm: true });
   };
   window.CanvasBridgeClient.onPreviewProgram = function (message) {
     if (!message) return;
+    if (message.page && scene && String(message.page) !== String(scene.page)) return;
     if (message.metrics && Number.isFinite(Number(message.metrics.preview_compile_ms))) {
       recordPerformance("compile_ms", Number(message.metrics.preview_compile_ms));
     }

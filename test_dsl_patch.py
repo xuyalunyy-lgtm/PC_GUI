@@ -29,6 +29,16 @@ class DslPatchTests(unittest.TestCase):
         self.assertEqual(restored, after)
         self.assertTrue(any(op["path"] == make_pointer(["screen", "width"]) for op in ops))
 
+    def test_apply_ops_copy_on_write_shares_untouched_branches(self) -> None:
+        left = {"name": "left", "value": 1}
+        right = {"name": "right", "value": 2}
+        doc = {"pages": [left, right]}
+        out = apply_ops(doc, [{"op": "replace", "path": "/pages/0/value", "value": 9}])
+        self.assertEqual(doc["pages"][0]["value"], 1)
+        self.assertEqual(out["pages"][0]["value"], 9)
+        self.assertIs(out["pages"][1], right)
+        self.assertIs(out["pages"][0]["name"], left["name"])
+
 
 if __name__ == "__main__":
     unittest.main()

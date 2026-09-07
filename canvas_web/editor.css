@@ -444,6 +444,12 @@ html, body.editor-shell {
   font-size: 12px;
   color: #d5dde8;
 }
+#widget-tree {
+  overflow: auto;
+  contain: content;
+  content-visibility: auto;
+  contain-intrinsic-size: 560px;
+}
 .widget-tree-row:hover { background: #1c2430; }
 .widget-tree-row.active { background: #3478c9; color: #fff; }
 .widget-tree-row.is-hidden-node { opacity: 0.55; }

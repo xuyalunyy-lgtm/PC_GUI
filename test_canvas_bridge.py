@@ -18,6 +18,8 @@ class CanvasBridgeTests(unittest.TestCase):
         self.assertEqual(bridge.revision, 2)
         self.assertEqual(bridge.snapshot["screen"]["width"], 480)
         self.assertEqual(outbound[-1]["type"], "patch")
+        self.assertEqual(outbound[-1]["protocol"], 2)
+        self.assertEqual(outbound[-1]["base_revision"], 1)
 
     def test_reject_out_of_order_patch(self) -> None:
         outbound: list[dict] = []
@@ -55,6 +57,19 @@ class CanvasBridgeTests(unittest.TestCase):
         bridge.sync_from_document({"value": 2}, 2)
         self.assertEqual(outbound[-1]["type"], "patch")
         self.assertEqual(bridge.snapshot["value"], 2)
+
+    def test_ui_projection_delta_is_latest_revision_scoped(self) -> None:
+        from editor_service import EditorService
+
+        service = EditorService.__new__(EditorService)
+        service._last_ui_projection = None
+        first = {"type": "ui_state", "lean": True, "revision": 1, "selected_ids": []}
+        second = {"type": "ui_state", "lean": True, "revision": 2, "selected_ids": ["button_1"]}
+        self.assertEqual(service.format_ui_message(first)["type"], "ui_state")
+        delta = service.format_ui_message(second)
+        self.assertEqual(delta["type"], "ui_delta")
+        self.assertEqual(delta["base_revision"], 1)
+        self.assertEqual(delta["changes"]["selected_ids"], ["button_1"])
 
 
 if __name__ == "__main__":

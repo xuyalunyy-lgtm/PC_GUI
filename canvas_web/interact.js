@@ -8,6 +8,10 @@
     scene: null,
     roots: null,
     drag: null,
+    nodeById: new Map(),
+    sceneNodesRef: null,
+    spatialBuckets: new Map(),
+    spatialBucketSize: 64,
     moveRaf: 0,
     pendingPoint: null,
     cycleKey: "",
@@ -25,10 +29,70 @@
     },
 
     setScene(scene) {
+      const nodes = scene && scene.nodes || [];
+      const structureChanged = this.scene !== scene || this.sceneNodesRef !== nodes;
       this.scene = scene;
+      if (structureChanged) {
+        this.nodeById = new Map(nodes.map((node) => [String(node.id), node]));
+        this.sceneNodesRef = nodes;
+        this.rebuildSpatialIndex();
+      }
       if (global.CanvasRenderer && global.CanvasRenderer.updateEditScope) {
         global.CanvasRenderer.updateEditScope(this.roots, scene && scene.edit_scope);
       }
+    },
+
+    getNode(id) {
+      return this.nodeById.get(String(id)) || null;
+    },
+
+    _bucketKey(x, y) {
+      const size = this.spatialBucketSize;
+      return Math.floor(x / size) + ":" + Math.floor(y / size);
+    },
+
+    rebuildSpatialIndex() {
+      this.spatialBuckets = new Map();
+      (this.scene && this.scene.nodes || []).forEach((node) => this._indexNode(node));
+    },
+
+    _indexNode(node) {
+      if (!node || node.hidden) return;
+      const size = this.spatialBucketSize;
+      const left = Math.floor(node.x / size);
+      const right = Math.floor((node.x + node.w) / size);
+      const top = Math.floor(node.y / size);
+      const bottom = Math.floor((node.y + node.h) / size);
+      for (let bx = left; bx <= right; bx += 1) {
+        for (let by = top; by <= bottom; by += 1) {
+          const key = bx + ":" + by;
+          let bucket = this.spatialBuckets.get(key);
+          if (!bucket) { bucket = new Set(); this.spatialBuckets.set(key, bucket); }
+          bucket.add(node.id);
+        }
+      }
+    },
+
+    updateSpatialNode(node, previous) {
+      if (!node) return;
+      if (previous) {
+        const size = this.spatialBucketSize;
+        const left = Math.floor(previous.x / size);
+        const right = Math.floor((previous.x + previous.w) / size);
+        const top = Math.floor(previous.y / size);
+        const bottom = Math.floor((previous.y + previous.h) / size);
+        for (let bx = left; bx <= right; bx += 1) for (let by = top; by <= bottom; by += 1) {
+          const bucket = this.spatialBuckets.get(bx + ":" + by);
+          if (bucket) bucket.delete(node.id);
+        }
+      }
+      this._indexNode(node);
+    },
+
+    spatialCandidates(x, y) {
+      const size = this.spatialBucketSize;
+      const bucket = this.spatialBuckets.get(Math.floor(x / size) + ":" + Math.floor(y / size));
+      return bucket || new Set();
     },
 
     localPoint(ev) {
@@ -48,8 +112,9 @@
 
     hitTestAll(x, y) {
       if (!this.scene) return [];
+      const candidates = this.spatialCandidates(x, y);
       return (this.scene.nodes || []).slice().reverse().filter((node) =>
-        !node.locked && !node.hidden
+        candidates.has(node.id) && !node.locked && !node.hidden
         && x >= node.x && y >= node.y && x <= node.x + node.w && y <= node.y + node.h
       );
     },
@@ -128,7 +193,7 @@
       }
       if (handle && !runMode) {
         const id = handle.dataset.id;
-        const node = (this.scene.nodes || []).find((n) => n.id === id);
+        const node = this.getNode(id);
         if (!node) return;
         if (node.parent_layout === "flex" || node.parent_layout === "grid") {
           if (global.EditorChrome && global.EditorChrome.setStatus) {
@@ -359,7 +424,7 @@
         }
         return;
       }
-      const node = (this.scene.nodes || []).find((n) => n.id === this.drag.id);
+      const node = this.getNode(this.drag.id);
       if (!node) return;
       if (this.drag.mode === "layout_move") {
         const siblings = (this.scene.nodes || []).filter((item) =>
@@ -387,13 +452,13 @@
       const gridSize = this.scene.grid && this.scene.grid.enabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 1;
       const snap = (value) => Math.round(value / gridSize) * gridSize;
       if (this.drag.mode === "move") {
-        const moving = (this.drag.ids || [node.id]).map((id) =>
-          (this.scene.nodes || []).find((item) => item.id === id)
-        ).filter(Boolean);
+        const moving = (this.drag.ids || [node.id]).map((id) => this.getNode(id)).filter(Boolean);
         const exclude = new Set(moving.map((item) => item.id));
         let guides = { x: [], y: [] };
+        const transientUpdates = [];
         moving.forEach((item, index) => {
           const orig = this.drag.originals && this.drag.originals[item.id] || this.drag.orig;
+          const previous = { x: item.x, y: item.y, w: item.w, h: item.h };
           item.x = orig.x + dx;
           item.y = orig.y + dy;
           if (index === 0) {
@@ -407,12 +472,14 @@
               other.y = otherOrig.y + snappedDy;
             });
           }
-          global.CanvasRenderer.updateTransientNode(item, this.roots);
-          if (global.CanvasApp && global.CanvasApp.updateTransientGeometry) {
-            global.CanvasApp.updateTransientGeometry(item.id, { dx: item.x - orig.x, dy: item.y - orig.y });
-          }
+          global.CanvasRenderer.updateTransientNode(item, this.roots, orig);
+          this.updateSpatialNode(item, previous);
+          transientUpdates.push({ id: item.id, patch: { dx: item.x - orig.x, dy: item.y - orig.y } });
         });
-        global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+        if (global.CanvasApp && global.CanvasApp.updateTransientGeometryBatch) {
+          global.CanvasApp.updateTransientGeometryBatch(transientUpdates);
+        }
+        global.CanvasRenderer.updateInteraction(this.scene, this.roots, null, { assist: false });
         this.updateHud(moving, guides);
       } else {
         const direction = this.drag.direction || "se";
@@ -428,7 +495,9 @@
         node.y = top;
         node.w = right - left;
         node.h = bottom - top;
-        global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);
+        this.updateSpatialNode(node, this.drag.orig);
+        global.CanvasRenderer.updateTransientNode(node, this.roots, this.drag.orig);
+        global.CanvasRenderer.updateInteraction(this.scene, this.roots, null, { assist: false });
         if (global.CanvasApp && global.CanvasApp.updateTransientGeometry) {
           global.CanvasApp.updateTransientGeometry(node.id, {
             dx: node.x - this.drag.orig.x,
@@ -500,7 +569,7 @@
         return;
       }
       const completedDrag = this.drag;
-      const node = (this.scene.nodes || []).find((n) => n.id === completedDrag.id);
+      const node = this.getNode(completedDrag.id);
       this.drag = null;
       if (!node) return;
       if (global.CanvasApp && global.CanvasApp.commitTransientEdit) {
@@ -516,7 +585,7 @@
           global.CanvasBridgeClient.intent({
             type: "move_many",
             items: movingIds.map((id) => {
-              const item = (this.scene.nodes || []).find((candidate) => candidate.id === id);
+              const item = this.getNode(id);
               return { id: id, x: item.x, y: item.y };
             }),
           });
@@ -547,9 +616,13 @@
       }
       if (this.drag && this.drag.id && this.scene) {
         (this.drag.ids || [this.drag.id]).forEach((id) => {
-          const node = (this.scene.nodes || []).find((item) => item.id === id);
+          const node = this.getNode(id);
           const orig = this.drag.originals && this.drag.originals[id] || this.drag.orig;
-          if (node && orig) Object.assign(node, orig);
+          if (node && orig) {
+            const previous = { x: node.x, y: node.y, w: node.w, h: node.h };
+            Object.assign(node, orig);
+            this.updateSpatialNode(node, previous);
+          }
           if (node) global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);
         });
       }
@@ -565,7 +638,7 @@
         return true;
       }
       if (!this.scene || !(this.scene.selected_ids || []).length) return false;
-      const node = (this.scene.nodes || []).find((item) => item.id === this.scene.selected_ids[0]);
+      const node = this.getNode(this.scene.selected_ids[0]);
       if (!node || !node.parent) return false;
       this.scene.selected_ids = [node.parent];
       global.CanvasRenderer.updateInteraction(this.scene, this.roots);

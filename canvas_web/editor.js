@@ -127,6 +127,19 @@
   }
 
   function updateTreeSelectionOnly(host, selectedIds) {
+    const virtual = host.__virtualTree;
+    if (virtual && selectedIds && selectedIds.length) {
+      const index = virtual.rows.findIndex((row) => row.dataset.widget === selectedIds[0]);
+      if (index >= 0) {
+        const rowHeight = virtual.rowHeight;
+        const top = index * rowHeight;
+        const bottom = top + rowHeight;
+        if (top < host.scrollTop || bottom > host.scrollTop + host.clientHeight) {
+          host.scrollTop = Math.max(0, top - rowHeight * 2);
+          virtual.mount();
+        }
+      }
+    }
     const selected = new Set(selectedIds || []);
     host.querySelectorAll(".widget-tree-row").forEach((row) => {
       row.classList.toggle("active", selected.has(row.dataset.widget));
@@ -135,6 +148,43 @@
     if (active && typeof active.scrollIntoView === "function") {
       active.scrollIntoView({ block: "nearest" });
     }
+  }
+
+  function installVirtualTree(host) {
+    const rows = Array.from(host.querySelectorAll(":scope > .widget-tree-row"));
+    if (host.__virtualTree) {
+      host.removeEventListener("scroll", host.__virtualTree.onScroll);
+      host.__virtualTree = null;
+    }
+    if (rows.length <= 200) {
+      return;
+    }
+    const rowHeight = 28;
+    const top = document.createElement("div");
+    const bottom = document.createElement("div");
+    top.setAttribute("aria-hidden", "true");
+    bottom.setAttribute("aria-hidden", "true");
+    const state = {
+      rows,
+      rowHeight,
+      top,
+      bottom,
+      mount() {
+        const count = Math.max(1, Math.ceil(host.clientHeight / rowHeight) + 20);
+        const start = Math.max(0, Math.floor(host.scrollTop / rowHeight) - 10);
+        const end = Math.min(rows.length, start + count);
+        top.style.height = (start * rowHeight) + "px";
+        bottom.style.height = Math.max(0, (rows.length - end) * rowHeight) + "px";
+        host.replaceChildren(top, bottom);
+        const frag = document.createDocumentFragment();
+        rows.slice(start, end).forEach((row) => frag.appendChild(row));
+        host.insertBefore(frag, bottom);
+      },
+      onScroll() { state.mount(); },
+    };
+    host.__virtualTree = state;
+    state.mount();
+    host.addEventListener("scroll", state.onScroll, { passive: true });
   }
 
   function renderWidgetTree(next) {
@@ -294,7 +344,9 @@
         : "当前页面暂无控件";
       host.appendChild(empty);
     }
+    installVirtualTree(host);
     host.scrollTop = treeScrollTop;
+    if (host.__virtualTree) host.__virtualTree.mount();
     const active = host.querySelector(".widget-tree-row.active");
     if (active && typeof active.scrollIntoView === "function") {
       active.scrollIntoView({ block: "nearest" });
@@ -1808,6 +1860,13 @@
       });
       if (current) codeFile.value = current;
     }
+  };
+
+  // v2 command responses are independent of UI projection updates.  Keep the
+  // legacy command_result field in ui_state as a fallback for older hosts.
+  window.CanvasBridgeClient.onCommandResult = function (result) {
+    if (result && result.capability_catalog) capabilityCatalog = result.capability_catalog;
+    resolveCommandResult(result);
   };
 
   window.CanvasBridgeClient.onHostEvent = function (message) {

@@ -115,6 +115,10 @@ class EditorService:
         self._history: list[tuple] = []
         self._redo_history: list[tuple] = []
         self._history_suspended = False
+        self._active_widget_cache_key: tuple | None = None
+        self._active_widget_cache: list[dict] = []
+        self._active_widget_by_id: dict[str, dict] = {}
+        self._active_widget_children: dict[str, list[dict]] = {}
         self._clipboard_widgets: list[dict] = []
         self._editor_state: dict[str, dict] = {}
         self._place_tool: dict | None = None
@@ -131,6 +135,8 @@ class EditorService:
         self._recovery = RecoveryStore()
         self._recovery_prompt: list[dict[str, Any]] | None = None
         self._last_command_result: dict[str, Any] | None = None
+        self._last_ui_projection: dict[str, Any] | None = None
+        self._last_bridge_scene: dict[str, Any] | None = None
         self._close_request_id: str | None = None
         self._preview_job = None
         self._preview_compile_lock = threading.Lock()
@@ -240,6 +246,26 @@ class EditorService:
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
 
+    def format_ui_message(self, state: dict[str, Any], *, force_full: bool = False) -> dict[str, Any]:
+        """Return a full state or a v2 projection delta.
+
+        The full state remains the compatibility format.  Lean command
+        responses are diffed against the last projection so selection and
+        inspector edits do not repeatedly serialize unchanged page metadata.
+        """
+        previous = self._last_ui_projection
+        self._last_ui_projection = dict(state)
+        if force_full or previous is None or not state.get("lean") or not previous.get("lean"):
+            return state
+        changes = {key: value for key, value in state.items() if previous.get(key) != value}
+        return {
+            "type": "ui_delta",
+            "protocol": 2,
+            "base_revision": previous.get("revision"),
+            "revision": state.get("revision"),
+            "changes": changes,
+        }
+
     def _emit_ui(
         self,
         *,
@@ -252,21 +278,20 @@ class EditorService:
             return
         if lean is None:
             lean = (not include_scene) and (not include_analysis)
-        self._on_ui(
-            self.ui_state(
+        state = self.ui_state(
                 include_scene=include_scene,
                 include_analysis=include_analysis,
                 lean=lean,
                 include_catalog=include_catalog,
             )
-        )
+        self._on_ui(self.format_ui_message(state))
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
         data = spec or self._document.spec
         version = data.get("generator_api_version", 2)
         return "v3" if str(version) in {"3", "v3"} else "v2"
 
-    def _compute_ui_analysis(self, spec: dict[str, Any], key: int) -> dict[str, Any]:
+    def _compute_ui_analysis(self, spec: dict[str, Any], key: int, *, include_code: bool = True) -> dict[str, Any]:
         generator = self._generator_api_version(spec)
         try:
             diagnosed = diagnose_project(
@@ -287,11 +312,22 @@ class EditorService:
                 "revision": key,
             }]
             diagnosed = []
-        try:
-            _header, code = lvgl_code(spec)
-        except Exception as exc:  # noqa: BLE001
-            code = str(exc)
-        project = normalize_project(copy.deepcopy(spec)) if spec else {"pages": []}
+        code = ""
+        if include_code:
+            try:
+                _header, code = lvgl_code(spec)
+            except Exception as exc:  # noqa: BLE001
+                code = str(exc)
+        # The UI projection only needs page names and the initial page.  Do
+        # not normalize/deep-copy every widget just to build the page list.
+        project = {
+            "initial_page": spec.get("initial_page") if isinstance(spec, dict) else None,
+            "pages": [
+                {"name": page.get("name")}
+                for page in (spec.get("pages") or [])
+                if isinstance(page, dict)
+            ],
+        } if spec else {"pages": []}
         return {
             "key": key,
             "issues": issues,
@@ -305,10 +341,12 @@ class EditorService:
         previous = getattr(self, "_ui_analysis_timer", None)
         if previous is not None:
             previous.cancel()
-        snapshot = copy.deepcopy(spec)
+        # Published ProjectDocument roots are immutable; let the worker hold
+        # this revision directly instead of cloning every page.
+        snapshot = spec
 
         def finish() -> None:
-            result = self._compute_ui_analysis(snapshot, key)
+            result = self._compute_ui_analysis(snapshot, key, include_code=False)
             if int(getattr(self._document, "revision", -1)) != key:
                 return
             self._ui_analysis_cache = result
@@ -327,9 +365,12 @@ class EditorService:
         include_analysis: bool = True,
         lean: bool = False,
         include_catalog: bool = False,
+        include_code: bool | None = None,
     ) -> dict[str, Any]:
         # 热路径避免整份文档 deepcopy；写路径（预览编译）内部会自行拷贝。
         spec = self._document.spec
+        if include_code is None:
+            include_code = bool(include_analysis)
         scene = None
         if include_scene and not lean:
             try:
@@ -342,13 +383,18 @@ class EditorService:
         cached = getattr(self, "_ui_analysis_cache", None)
         if not isinstance(cached, dict) or cached.get("key") != analysis_key:
             if include_analysis or not isinstance(cached, dict):
-                cached = self._compute_ui_analysis(spec, analysis_key)
+                cached = self._compute_ui_analysis(spec, analysis_key, include_code=bool(include_code))
                 self._ui_analysis_cache = cached
             else:
                 self._schedule_ui_analysis(spec, analysis_key)
         issues = list(cached.get("issues") or [])
         code = str(cached.get("code") or "")
-        project = cached.get("project") or {"pages": []}
+        # Page navigation is part of the synchronous projection and must not
+        # wait for the background diagnostics cache to catch up.
+        project = {
+            "initial_page": spec.get("initial_page"),
+            "pages": spec.get("pages") or [],
+        }
         command_result = self._last_command_result
         self._last_command_result = None
         pages = []
@@ -420,8 +466,10 @@ class EditorService:
         screen = spec.get("screen") or {"width": 320, "height": 240}
         state: dict[str, Any] = {
             "type": "ui_state",
+            "protocol": 2,
             "lean": bool(lean),
             "revision": self._document.revision,
+            "state_revision": self._document.revision,
             "widgets": widgets,
             "current_page": self.current_page,
             "selected_ids": list(self.selected_ids),
@@ -462,7 +510,7 @@ class EditorService:
             "kernel": self._canvas_bridge.state.value,
             "kernel_error": self._canvas_bridge.last_error,
             "log": self.log_view.get(),
-            "code": code if include_analysis else None,
+            "code": code if include_analysis and include_code else None,
             "issues": issues if include_analysis else None,
             "generated": self.generation_view.get(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
@@ -514,7 +562,9 @@ class EditorService:
                 project_text,
             )
 
-            preview_spec = copy.deepcopy(spec)
+            # Published document roots are immutable; only override the two
+            # top-level generator tags in a shallow view.
+            preview_spec = dict(spec)
             preview_spec["framework"] = "lvgl"
             preview_spec["lvgl_version"] = "9"
             # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
@@ -637,7 +687,7 @@ class EditorService:
     def _schedule_preview_compile(self, spec: dict[str, Any], revision: int) -> None:
         """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
         with self._preview_compile_state_lock:
-            self._preview_compile_pending = (copy.deepcopy(spec), int(revision), self.current_page)
+            self._preview_compile_pending = (spec, int(revision), self.current_page)
         previous = self._preview_compile_timer
         if previous is not None:
             previous.cancel()
@@ -662,7 +712,9 @@ class EditorService:
                         continue
                     payload = {
                         "type": "preview_program",
+                        "protocol": 2,
                         "document_revision": requested_revision,
+                        "page": requested_page,
                         "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
                         "program": compiled.get("preview_program"),
                         "preview_delta": compiled.get("preview_delta"),
@@ -702,14 +754,62 @@ class EditorService:
         if message.get("type") in {"load", "patch"}:
             try:
                 message = dict(message)
-                snapshot = copy.deepcopy(message.get("snapshot") or self._document.spec)
+                snapshot = message.get("snapshot") or self._document.spec
+                message.setdefault("protocol", 2)
+                if message.get("type") == "patch":
+                    message["change_set"] = self._classify_patch_operations(message.get("operations") or [])
                 message["scene"] = self.build_preview_scene(snapshot, include_program=False)
+                if message.get("type") == "patch":
+                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, message["scene"])
+                else:
+                    message["scene_delta"] = {"kind": "full"}
+                self._last_bridge_scene = message["scene"]
                 message["options"] = self._canvas_options_payload()
                 self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
             except Exception:  # noqa: BLE001
                 pass
         if self._canvas_host is not None:
             self._canvas_host.post_json(message)
+
+    @staticmethod
+    def _classify_patch_operations(operations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Classify JSON Patch paths so the web side can choose hot paths."""
+        hot = {"x", "y", "width", "height", "text", "value", "min_value", "max_value",
+               "checked", "visible", "locked", "bg_color", "text_color", "border_color",
+               "border_width", "radius", "opa", "font_size", "font_family"}
+        kinds: set[str] = set()
+        ids: set[str] = set()
+        for op in operations:
+            path = str(op.get("path") or "")
+            parts = path.strip("/").split("/") if path else []
+            field = parts[-1] if parts else ""
+            if field in hot:
+                kinds.add("hot")
+            elif field in {"widgets", "pages", "parent", "layout", "grid", "styles", "events"} or op.get("op") != "replace":
+                kinds.add("structure")
+            else:
+                kinds.add("resource")
+            if len(parts) >= 4 and parts[-2] == "widgets":
+                ids.add(parts[-1])
+        if not kinds:
+            kinds.add("hot")
+        return {"kinds": sorted(kinds), "widget_ids": sorted(ids), "hot": kinds == {"hot"}}
+
+    @staticmethod
+    def _scene_delta(previous: dict[str, Any] | None, current: dict[str, Any]) -> dict[str, Any]:
+        if not previous:
+            return {"kind": "full"}
+        old = {str(node.get("id")): node for node in previous.get("nodes") or [] if node.get("id")}
+        new = {str(node.get("id")): node for node in current.get("nodes") or [] if node.get("id")}
+        upsert = [node for key, node in new.items() if key not in old or node != old[key]]
+        removed = [key for key in old if key not in new]
+        return {
+            "kind": "incremental",
+            "upsert_nodes": upsert,
+            "remove_ids": removed,
+            "selected_ids": list(current.get("selected_ids") or []),
+            "screen": current.get("screen"),
+        }
 
     def _canvas_options_payload(self) -> dict[str, Any]:
         selected = list(self.selected_ids or [])
@@ -727,9 +827,9 @@ class EditorService:
         }
 
     def _push_instant_canvas(self, *, force_full: bool = False) -> None:
-        spec = copy.deepcopy(self._document.spec)
-        spec["framework"] = "lvgl"
-        spec["lvgl_version"] = "9"
+        # ProjectDocument publishes immutable revisions; bridge/load performs
+        # its own defensive copy only for a full sync.
+        spec = self._document.spec
         if force_full or self._canvas_bridge.revision == 0:
             emitted = self._canvas_bridge.load(spec, self._document.revision)
         else:
@@ -896,11 +996,20 @@ class EditorService:
                     cmd_result["request_id"] = request_id
                 self._last_command_result = cmd_result
             fast = name in {"select", "apply_properties", "nudge", "get_capability_catalog"}
+            analysis_now = name in {
+                "validate", "generate", "open_text", "open_file", "open_example",
+                "new_project", "dsl_replace", "restore_recovery",
+            }
             state = self.ui_state(
                 include_scene=not fast,
-                include_analysis=not fast,
+                include_analysis=analysis_now,
                 lean=fast,
                 include_catalog=False,
+                # Code generation is intentionally lazy.  Validation and
+                # generation commands still compute it explicitly; ordinary
+                # edits only refresh diagnostics and the lightweight
+                # projection.
+                include_code=name in {"validate", "generate"},
             )
             return {
                 "ok": True,
@@ -1228,6 +1337,8 @@ class EditorService:
     def _selected_widget_dict(self, spec: dict) -> dict | None:
         if not self.selected_widget:
             return None
+        if spec is self._document.spec and getattr(self, "_active_widget_cache_key", None) is not None:
+            return getattr(self, "_active_widget_by_id", {}).get(str(self.selected_widget))
         return next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
 
     def _parent_options(self, spec: dict) -> list[dict[str, str]]:
@@ -1882,6 +1993,36 @@ class EditorService:
         }
 
     def _active_widgets(self, spec: dict) -> list:
+        # ui_state/build-preview repeatedly asks for the active page. Avoid
+        # rebuilding page projections and component copies on every field.
+        if spec is self._document.spec:
+            scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+            scope_key = str(scope.get("name") or "") if scope and scope.get("kind") == "component" else ""
+            key = (int(self._document.revision), str(self.current_page), scope_key)
+            if getattr(self, "_active_widget_cache_key", None) == key:
+                return getattr(self, "_active_widget_cache", [])
+            if scope_key:
+                widgets = []
+                for component in spec.get("components") or []:
+                    if isinstance(component, dict) and str(component.get("name") or "") == scope_key:
+                        widgets = list(component.get("widgets") or [])
+                        break
+            else:
+                pages = spec.get("pages") or []
+                page = next((item for item in pages if item.get("name") == self.current_page), None)
+                if page is None and pages:
+                    page = pages[0]
+                widgets = list((page or {}).get("widgets") or [])
+            self._active_widget_cache_key = key
+            self._active_widget_cache = widgets
+            self._active_widget_by_id = {str(item.get("id")): item for item in widgets if item.get("id")}
+            children: dict[str, list[dict]] = {wid: [] for wid in self._active_widget_by_id}
+            for item in widgets:
+                parent = str(widget_parent_id(item) or "")
+                if parent in children:
+                    children[parent].append(item)
+            self._active_widget_children = children
+            return widgets
         scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
         if scope and scope.get("kind") == "component":
             name = str(scope.get("name") or "")
@@ -2003,7 +2144,6 @@ class EditorService:
         spec.pop("qt_version", None)
         try:
             spec["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
-            self._document.spec["screen"] = spec["screen"]
         except ValueError:
             spec["screen"] = copy.deepcopy(self._document.spec.get("screen", {"width": 320, "height": 240}))
         validate_spec(spec)
@@ -2023,7 +2163,11 @@ class EditorService:
             self._capture_save_baseline(path=self._document_path)
 
     def _snapshot(self) -> tuple:
-        return (copy.deepcopy(self._document.spec), self.screen_width.get(), self.screen_height.get(), self.current_page)
+        # ProjectDocument revisions are immutable after publication: edit
+        # paths operate on a copy before replacing the root.  Keep the root
+        # reference in history so a one-field edit does not clone a 2,000
+        # widget project.
+        return (self._document.spec, self.screen_width.get(), self.screen_height.get(), self.current_page)
 
     def _restore_snapshot(self, snapshot: tuple) -> None:
         self._history_suspended = True

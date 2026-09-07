@@ -94,6 +94,30 @@ def build_spec(count: int) -> dict[str, Any]:
     return spec
 
 
+def build_multi_page_spec(total: int = 2000, page_count: int = 4) -> dict[str, Any]:
+    """Build the release-scale fixture: four pages, 500 widgets each."""
+    spec = empty_project()
+    spec["project"] = f"bench_{total}_multi_page"
+    per_page = max(1, (total + page_count - 1) // page_count)
+    pages = []
+    for page_index in range(page_count):
+        widgets = []
+        for index in range(min(per_page, max(0, total - page_index * per_page))):
+            widgets.append({
+                "id": f"p{page_index}_btn_{index}",
+                "type": "button",
+                "text": f"Page {page_index} Item {index}",
+                "x": (index % 10) * 12,
+                "y": (index // 10) * 8,
+                "width": 48,
+                "height": 24,
+            })
+        pages.append({"name": f"page_{page_index}", "widgets": widgets})
+    spec["pages"] = pages
+    spec["initial_page"] = "page_0"
+    return spec
+
+
 def tree_filter(widgets: list[dict[str, Any]], query: str) -> int:
     q = query.lower()
     by_id = {w["id"]: w for w in widgets}
@@ -170,6 +194,34 @@ def measure_scale(count: int) -> dict[str, Any]:
     }
 
 
+def measure_multi_page_scale(total: int = 2000) -> dict[str, Any]:
+    spec = build_multi_page_spec(total)
+    recovery_root = Path(tempfile.mkdtemp(prefix="bench_rec_multi_"))
+    with mock.patch("editor_service.RecoveryStore", side_effect=lambda *a, **k: RecoveryStore(root=recovery_root)):
+        with mock.patch.object(RecoveryStore, "list_recoverable_sessions", return_value=[]):
+            service = EditorService()
+    service._load_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", mark_saved=True)
+    widgets = [
+        {
+            "id": w["id"],
+            "type": w["type"],
+            "parent": w.get("parent") or "",
+            "text": w.get("text"),
+            "visible": True,
+            "locked": False,
+        }
+        for w in spec["pages"][0]["widgets"]
+    ]
+    return {
+        "total_widget_count": total,
+        "page_count": len(spec["pages"]),
+        "active_page_widget_count": len(widgets),
+        "lean_ui_state": _timed(lambda: service.ui_state(include_scene=False, include_analysis=False, lean=True)),
+        "active_tree_search_filter": _timed(lambda: tree_filter(widgets, "p0_btn_42")),
+        "active_tree_select_refresh": _timed(lambda: select_refresh(widgets, ["p0_btn_42"])),
+    }
+
+
 def main() -> int:
     scales = []
     for n in (100, 500, 1000):
@@ -183,9 +235,11 @@ def main() -> int:
         "title": "LVGL GUI editor scale benchmark",
         "note": (
             "Python 侧近似：树过滤/选中刷新不经 WebView；"
+            "普通编辑的诊断已异步化，diagnose_project 项仅记录后台成本；"
             "拖动相对改动前 ≤10% 退化需同机 WebView2 手工对比。"
         ),
         "scales": scales,
+        "multi_page_2000": measure_multi_page_scale(2000),
     }
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "editor_scale_report.json"
@@ -203,6 +257,10 @@ def main() -> int:
                 scale["tree_select_refresh"]["p95_ms"],
             )
             return 1
+    multi = report["multi_page_2000"]
+    if multi["lean_ui_state"]["p95_ms"] > 150.0 or multi["active_tree_search_filter"]["p95_ms"] > 150.0:
+        print("GATE FAIL: multi-page 2000 interaction budget")
+        return 1
     print("GATE PASS for 500-widget tree search/select budgets")
     return 0
 
