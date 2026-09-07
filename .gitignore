@@ -7,6 +7,7 @@
 /ui_productivity_gui.log
 /.ui_simulator/
 /.ui_simulator/**
+/.ui_simulator_output/
 /.ui_dependencies/
 /runtime/
 /ui_productivity_settings.json
@@ -34,4 +35,7 @@
 # Ad-hoc probe/capture outputs (fonts, rgba, program dumps). Never commit.
 /artifacts/
 /preview_wasm/native-build-fixtures/
+
+# Recovery drafts belong under %LOCALAPPDATA%/LVGLGui/recovery — never the repo root.
+# (Tests must use tempfile; do not use RecoveryStore(root=Path(".")).)
 

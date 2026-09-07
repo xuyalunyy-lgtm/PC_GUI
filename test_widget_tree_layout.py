@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,10 +15,13 @@ from editor_service import EditorService
 
 class LayoutPanelTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        recovery_root = Path(self._tmp.name) / "recovery"
         patcher = mock.patch("editor_service.RecoveryStore")
         self.addCleanup(patcher.stop)
         mocked = patcher.start()
-        mocked.side_effect = lambda *a, **k: RecoveryStore(root=Path("."))  # unused disk ok
+        mocked.side_effect = lambda *a, **k: RecoveryStore(root=recovery_root)
         # 避免真实恢复目录
         with mock.patch.object(RecoveryStore, "list_recoverable_sessions", return_value=[]):
             self.service = EditorService()

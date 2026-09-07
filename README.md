@@ -143,10 +143,17 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 | 路径 | 是否进 Git | 说明 |
 |------|------------|------|
-| `preview_wasm/dist/` | 是 | 已发布的 WASM 预览内核 |
-| `canvas_web/` | 是 | 编辑器前端 |
+| `ui_editor.py` / `editor_service.py` | 是 | 编辑器入口与会话逻辑 |
+| `document_lifecycle.py` | 是 | 保存、指纹、崩溃恢复 |
+| `canvas_web/` | 是 | 编辑器前端（HTML/CSS/JS） |
+| `codegen/` | 是 | C 代码生成（v2/v3） |
+| `preview_wasm/` | 是（含 `dist/`） | WASM 预览内核源码与发布物 |
+| `examples/` / `docs/` / `tests/` | 是 | 示例、文档、部分黄金基线 |
 | `runtime/` | 否 | 本机工具链，bootstrap 生成 |
-| `.ui_preview_cache/` | 否 | 预览字体等缓存 |
+| `.ui_dependencies/` / `.ui_preview_cache/` | 否 | 依赖与预览缓存 |
+| `%LOCALAPPDATA%/LVGLGui/recovery/` | 否 | 崩溃恢复草稿（不在仓库根目录） |
+
+本地生成的 `build*/`、`verify_out/`、`artifacts/`、`__pycache__/`、日志等已由 `.gitignore` 排除，勿提交。
 
 远程示例：
 
