@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""控件树契约与 Flex/Grid 布局事务。"""
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from document_lifecycle import RecoveryStore
+from editor_core import empty_project
+from editor_service import EditorService
+
+
+class LayoutPanelTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch("editor_service.RecoveryStore")
+        self.addCleanup(patcher.stop)
+        mocked = patcher.start()
+        mocked.side_effect = lambda *a, **k: RecoveryStore(root=Path("."))  # unused disk ok
+        # 避免真实恢复目录
+        with mock.patch.object(RecoveryStore, "list_recoverable_sessions", return_value=[]):
+            self.service = EditorService()
+        self.service._load_text(json.dumps({
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "box", "type": "container", "x": 10, "y": 10, "width": 200, "height": 120},
+                {"id": "a", "type": "button", "text": "A", "parent": "box", "x": 0, "y": 0, "width": 40, "height": 20,
+                 "grid": {"column": 0, "row": 0}},
+                {"id": "b", "type": "button", "text": "B", "parent": "box", "x": 50, "y": 0, "width": 40, "height": 20,
+                 "grid": {"column": 1, "row": 0}},
+            ]}],
+        }, ensure_ascii=False, indent=2) + "\n", mark_saved=True)
+
+    def test_apply_flex_keeps_child_coordinates(self) -> None:
+        self.service._select_ids(["box"])
+        result = self.service._command_apply_layout({
+            "layout": {"type": "flex", "flow": "row", "main_place": "start", "cross_place": "center", "track_place": "start", "row_gap": 4},
+        })
+        self.assertTrue(result.get("ok"))
+        widgets = {w["id"]: w for w in self.service._document.spec["pages"][0]["widgets"]}
+        self.assertEqual(widgets["box"]["layout"]["type"], "flex")
+        self.assertEqual(widgets["a"]["x"], 0)
+        self.assertEqual(widgets["b"]["x"], 50)
+
+    def test_grid_shrink_blocked_when_children_overflow(self) -> None:
+        self.service._select_ids(["box"])
+        self.service._command_apply_layout({
+            "layout": {"type": "grid", "columns": ["1fr", "1fr"], "rows": ["40"]},
+        })
+        blocked = self.service._command_apply_layout({
+            "layout": {"type": "grid", "columns": ["1fr"], "rows": ["40"]},
+        })
+        self.assertFalse(blocked.get("ok"))
+        self.assertIn("b", blocked.get("blockers") or [])
+
+    def test_flex_child_ignores_absolute_xy_patch(self) -> None:
+        self.service._select_ids(["box"])
+        self.service._command_apply_layout({"layout": {"type": "flex", "flow": "row"}})
+        self.service._select_ids(["a"])
+        before = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        old_x = before.get("x")
+        self.service.apply_widget_patch({"x": 99, "y": 88, "text": "A2"})
+        after = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        self.assertEqual(after.get("x"), old_x)
+        self.assertEqual(after.get("text"), "A2")
+
+    def test_ui_state_exposes_tree_fields(self) -> None:
+        state = self.service.ui_state(include_scene=False, include_analysis=False)
+        ids = {item["id"] for item in state["widgets"]}
+        self.assertEqual(ids, {"box", "a", "b"})
+        box = next(item for item in state["widgets"] if item["id"] == "box")
+        self.assertEqual(box["parent"], "")
+        child = next(item for item in state["widgets"] if item["id"] == "a")
+        self.assertEqual(child["parent"], "box")
+        self.assertIn("text", child)
+
+    def test_lean_ui_state_omits_heavy_fields(self) -> None:
+        lean = self.service.ui_state(include_scene=False, include_analysis=False, lean=True)
+        full = self.service.ui_state(include_scene=True, include_analysis=True, lean=False)
+        self.assertTrue(lean.get("lean"))
+        self.assertNotIn("spec", lean)
+        self.assertNotIn("dsl", lean)
+        self.assertNotIn("capability_catalog", lean)
+        self.assertNotIn("log", lean)
+        self.assertNotIn("widget_type_groups", lean)
+        self.assertNotIn("spec", full)
+        self.assertIn("dsl", full)
+        self.assertNotIn("capability_catalog", full)
+        lean_bytes = len(json.dumps(lean, ensure_ascii=False).encode("utf-8"))
+        full_bytes = len(json.dumps(full, ensure_ascii=False).encode("utf-8"))
+        self.assertLess(lean_bytes, full_bytes)
+        catalog = self.service.handle_command({"name": "get_capability_catalog", "payload": {}})
+        self.assertTrue(catalog.get("ok"))
+        self.assertIn("capability_catalog", (catalog.get("result") or {}))
+        self.assertTrue((catalog.get("state") or {}).get("lean"))
+
+    def test_flush_ignores_stale_dsl_after_property_edit(self) -> None:
+        """lean 不刷新前端 DSL 时，保存 flush 不得用过期文本回滚属性修改。"""
+        self.service._select_ids(["a"])
+        stale = self.service.ui_state(include_scene=True, lean=False)["dsl"]
+        base_rev = int(self.service._document.revision)
+        self.service.apply_widget_patch({"text": "STALE-SAFE"})
+        self.assertGreater(int(self.service._document.revision), base_rev)
+        after = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        self.assertEqual(after.get("text"), "STALE-SAFE")
+        # 模拟旧前端：仍回传过期 dsl，但声明未编辑 / 版本落后
+        flush = self.service._flush_pending_edits({
+            "dsl_text": stale,
+            "dsl_user_edited": False,
+            "dsl_base_revision": base_rev,
+        })
+        self.assertTrue(flush.get("ok"))
+        kept = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        self.assertEqual(kept.get("text"), "STALE-SAFE")
+        # 无标志且 base_rev 落后时同样忽略
+        flush2 = self.service._flush_pending_edits({
+            "dsl_text": stale,
+            "dsl_base_revision": base_rev,
+        })
+        self.assertTrue(flush2.get("ok"))
+        kept2 = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        self.assertEqual(kept2.get("text"), "STALE-SAFE")
+
+    def test_flush_applies_explicit_user_dsl_edit(self) -> None:
+        self.service._select_ids(["a"])
+        edited = json.loads(self.service.ui_state(include_scene=True, lean=False)["dsl"])
+        edited["pages"][0]["widgets"][1]["text"] = "FROM-DSL"
+        text = json.dumps(edited, ensure_ascii=False, indent=2) + "\n"
+        flush = self.service._flush_pending_edits({
+            "dsl_text": text,
+            "dsl_user_edited": True,
+            "dsl_base_revision": int(self.service._document.revision),
+        })
+        self.assertTrue(flush.get("ok"))
+        widget = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
+        self.assertEqual(widget.get("text"), "FROM-DSL")
+
+    def test_flush_rejects_invalid_dsl_without_replacing_document(self) -> None:
+        before = json.loads(json.dumps(self.service._document.spec))
+        bad = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "x", "type": "not_real", "x": 0, "y": 0, "width": 10, "height": 10},
+            ]}],
+        }
+        flush = self.service._flush_pending_edits({
+            "dsl_text": json.dumps(bad, ensure_ascii=False, indent=2) + "\n",
+            "dsl_user_edited": True,
+            "dsl_base_revision": int(self.service._document.revision),
+        })
+        self.assertFalse(flush.get("ok"))
+        self.assertTrue(flush.get("dsl_error"))
+        self.assertEqual(self.service._document.spec.get("pages"), before.get("pages"))
+        self.assertIsNotNone(self.service._dsl_draft)
+
+    def test_flush_rejects_non_object_root(self) -> None:
+        flush = self.service._flush_pending_edits({
+            "dsl_text": "[1,2,3]\n",
+            "dsl_user_edited": True,
+            "dsl_base_revision": int(self.service._document.revision),
+        })
+        self.assertFalse(flush.get("ok"))
+        self.assertTrue(flush.get("dsl_error"))
+
+
+class WidgetTreeSourceTests(unittest.TestCase):
+    def test_editor_defines_searchable_tree(self) -> None:
+        source = (Path(__file__).resolve().parent / "canvas_web" / "editor.js").read_text(encoding="utf-8")
+        html = (Path(__file__).resolve().parent / "canvas_web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("renderWidgetTree", source)
+        self.assertIn("widget-search", html)
+        self.assertIn("apply_layout", source)
+        self.assertIn("layout_type", html)
+        self.assertIn("dsl_user_edited", source)
+        self.assertIn("dslUserEdited", source)
+        self.assertIn("flushPendingEdits", source)
+        self.assertIn("commandAsync(\"apply_properties\"", source)
+        self.assertIn("propertyInflight", source)
+        self.assertIn("hasUnsavedLocalEdits", source)
+        self.assertIn("!dslUserEdited", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

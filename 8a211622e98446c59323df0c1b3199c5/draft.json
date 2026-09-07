@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "session_id": "8a211622e98446c59323df0c1b3199c5",
+  "document_path": null,
+  "content_fingerprint": "f2490b0f39ceffa5f01aad282236a8fcf54f80e613f8553ce7d4f5c513ab1931",
+  "document": {
+    "project": "demo",
+    "framework": "lvgl",
+    "lvgl_version": "9",
+    "screen": {
+      "width": 320,
+      "height": 240
+    },
+    "initial_page": "main",
+    "pages": [
+      {
+        "name": "main",
+        "widgets": [
+          {
+            "id": "box",
+            "type": "container",
+            "x": 10,
+            "y": 10,
+            "width": 200,
+            "height": 120
+          },
+          {
+            "id": "a",
+            "type": "button",
+            "text": "FROM-DSL",
+            "parent": "box",
+            "x": 0,
+            "y": 0,
+            "width": 40,
+            "height": 20,
+            "grid": {
+              "column": 0,
+              "row": 0
+            }
+          },
+          {
+            "id": "b",
+            "type": "button",
+            "text": "B",
+            "parent": "box",
+            "x": 50,
+            "y": 0,
+            "width": 40,
+            "height": 20,
+            "grid": {
+              "column": 1,
+              "row": 0
+            }
+          }
+        ]
+      }
+    ],
+    "schema_version": 2,
+    "model": {}
+  },
+  "dsl_draft": null,
+  "current_page": "main",
+  "timestamp": 1788749122.5240211,
+  "dirty": true,
+  "saved_fingerprint": "5f31791d40562731eab62b2d51eac00701d9e9d5f3c10f7789c287fa48c94e12"
+}

@@ -55,9 +55,17 @@ python ui_productivity_gui.py
 
 常用能力：
 
+- **打开 / 保存 / 另存为**（桌面端原生对话框；`Ctrl+S` / `Ctrl+Shift+S`）；Python 原子写盘，成功后才更新路径与未保存状态
+- 浏览器调试仍可下载 JSON，状态显示「已导出」，**不视为已确认写盘**
+- 异常退出草稿：`%LOCALAPPDATA%/LVGLGui/recovery/`；启动时可恢复或删除
+- 新建 / 打开 / 加载示例 / 关窗前统一「保存 / 放弃 / 取消」
 - 打开 / 保存 DSL、加载示例、校验、生成文件（可弹出目录选择）
 - 页面管理、控件放置、多选、框选、网格吸附、八方向缩放
+- **控件树**：可折叠、按 ID/类型/文字搜索、Ctrl/Shift 多选、可见/锁定快捷操作
+- **Flex/Grid 面板**：容器布局模式与轨道编辑；布局子项 X/Y 只读显示计算位置
 - 属性面板即时预览（无需依赖「应用属性」）；多选混合值编辑
+- **问题面板**：错误/警告/信息筛选；点击定位页面、控件与属性；生成前预检有错误则阻止生成
+- 页面可达性：从 `initial_page` 静态遍历跳转（含组件内 navigate）；不可达页为警告
 - 运行模式测试 `navigate` / `back` 等事件
 - `Ctrl+Z` / `Ctrl+Y` 撤销重做，`Delete` 删除
 
@@ -75,6 +83,7 @@ python ui_productivity.py doctor
 
 - GUI 固定 **LVGL 9**，默认 **Generator API v2**。
 - `generator_api_version=3` 为 opt-in，额外产出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
+- `generate` / `tune` 与 GUI 共用诊断规则；存在错误时非零退出。
 - 示例：`examples/lvgl_control_gallery.json`、`examples/lvgl_dashboard.json`、`examples/multi_page.json`。
 
 多页面 DSL 使用 `pages` + `initial_page`；按钮事件示例：
@@ -117,8 +126,18 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 ```
 
 - 快路径 / 专业编辑：`python -m unittest test_preview_fast_path test_professional_edit`
+- 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout`
 - dist 白名单：`python -m unittest test_dist_whitelist`
+- 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
 - GitHub Actions：`.github/workflows/release-gate.yml`（Windows）bootstrap → unittest → Node 冒烟 → SSIM → fixture → dist 哈希
+
+发布候选说明见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+
+### 本轮已知限制
+
+- WebView2 SDK 宿主支持关窗拦截；Edge `--app` 备用路径无完整 `FormClosing` 保护。
+- 拖动性能相对改动前 ≤10% 需同机 WebView2 手工对比（基准脚本覆盖树搜索/选中与诊断）。
+- 控件树不含拖拽换父级与虚拟滚动；完整状态样式编辑器、资源打包、内存预算不在本轮。
 
 ## 仓库说明
 

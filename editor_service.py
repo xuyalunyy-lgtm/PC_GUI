@@ -26,6 +26,18 @@ from dummy_ui import (
     DummyText,
     DummyVar,
 )
+from document_lifecycle import (
+    RecoveryStore,
+    atomic_write_text,
+    canonical_dsl_text,
+    content_fingerprint,
+    file_fingerprint,
+    pick_open_json_file,
+    pick_save_json_file,
+    read_text_if_exists,
+    spec_fingerprint,
+)
+from editor_capabilities import CAPABILITY_CATALOG_VERSION, editable_property_names, get_capability_catalog, property_support
 from editor_core import (
     CONTROL_GALLERY_EXAMPLE,
     EXAMPLE,
@@ -41,7 +53,6 @@ from editor_core import (
     WIDGET_TYPE_GROUPS,
     WIDGET_TYPE_LABELS,
     aligned_widget_xy,
-    analyze_project_issues,
     configure_runtime_log,
     empty_project,
     english_asset_name,
@@ -52,6 +63,7 @@ from editor_core import (
     localized_text,
     pick_directory,
 )
+from project_diagnostics import diagnose_project, has_errors, issues_to_ui
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
 from ui_productivity import (
@@ -81,6 +93,7 @@ except ImportError:
 
 
 Outbound = Callable[[dict[str, Any]], None]
+_LAYOUT_MISSING = object()
 
 
 class EditorService:
@@ -110,6 +123,15 @@ class EditorService:
         self._drag_state = None
         self._json_sync_guard = False
         self._dirty = False
+        self._document_path: Path | None = None
+        self._saved_fingerprint = ""
+        self._disk_fingerprint: str | None = None
+        self._dsl_draft: str | None = None
+        self._desktop_file_io = True
+        self._recovery = RecoveryStore()
+        self._recovery_prompt: list[dict[str, Any]] | None = None
+        self._last_command_result: dict[str, Any] | None = None
+        self._close_request_id: str | None = None
         self._preview_job = None
         self._preview_compile_lock = threading.Lock()
         self._preview_compile_state_lock = threading.Lock()
@@ -208,32 +230,76 @@ class EditorService:
         self._log("应用启动")
         gallery = CONTROL_GALLERY_EXAMPLE if CONTROL_GALLERY_EXAMPLE.is_file() else EXAMPLE
         if gallery.is_file():
-            self._load_text(gallery.read_text(encoding="utf-8"))
+            self._load_text(gallery.read_text(encoding="utf-8"), path=None, mark_saved=True)
         else:
-            self._write_spec_to_editor(empty_project())
-            self._set_dirty(False)
+            self._write_spec_to_editor(empty_project(), mark_dirty=False)
+            self._capture_save_baseline(path=None)
+        self._recovery_prompt = self._recovery.list_recoverable_sessions()
         self.mode_var.trace_add("write", lambda *_args: self._mode_changed())
 
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
 
-    def _emit_ui(self, *, include_scene: bool = True, include_analysis: bool = True) -> None:
+    def _emit_ui(
+        self,
+        *,
+        include_scene: bool = True,
+        include_analysis: bool = True,
+        lean: bool | None = None,
+        include_catalog: bool = False,
+    ) -> None:
         if self._on_ui is None:
             return
-        self._on_ui(self.ui_state(include_scene=include_scene, include_analysis=include_analysis))
+        if lean is None:
+            lean = (not include_scene) and (not include_analysis)
+        self._on_ui(
+            self.ui_state(
+                include_scene=include_scene,
+                include_analysis=include_analysis,
+                lean=lean,
+                include_catalog=include_catalog,
+            )
+        )
+
+    def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
+        data = spec or self._document.spec
+        version = data.get("generator_api_version", 2)
+        return "v3" if str(version) in {"3", "v3"} else "v2"
 
     def _compute_ui_analysis(self, spec: dict[str, Any], key: int) -> dict[str, Any]:
-        issues = []
+        generator = self._generator_api_version(spec)
         try:
-            issues = [{"level": level, "message": message} for level, message in analyze_project_issues(spec, IMAGE_DIR)]
-        except Exception:  # noqa: BLE001
-            pass
+            diagnosed = diagnose_project(
+                spec,
+                image_dir=IMAGE_DIR,
+                generator=generator,
+                revision=key,
+                include_pass=False,
+            )
+            issues = issues_to_ui(diagnosed)
+        except Exception as exc:  # noqa: BLE001
+            issues = [{
+                "level": "error",
+                "level_zh": "错误",
+                "stage": "diagnose",
+                "code": "diagnose.failed",
+                "message": str(exc),
+                "revision": key,
+            }]
+            diagnosed = []
         try:
             _header, code = lvgl_code(spec)
         except Exception as exc:  # noqa: BLE001
             code = str(exc)
         project = normalize_project(copy.deepcopy(spec)) if spec else {"pages": []}
-        return {"key": key, "issues": issues, "code": code, "project": project}
+        return {
+            "key": key,
+            "issues": issues,
+            "issue_objects": diagnosed,
+            "code": code,
+            "project": project,
+            "generator": generator,
+        }
 
     def _schedule_ui_analysis(self, spec: dict[str, Any], key: int) -> None:
         previous = getattr(self, "_ui_analysis_timer", None)
@@ -247,17 +313,25 @@ class EditorService:
                 return
             self._ui_analysis_cache = result
             if self._on_ui is not None:
-                self._on_ui(self.ui_state(include_scene=False, include_analysis=True))
+                self._on_ui(self.ui_state(include_scene=False, include_analysis=True, lean=False))
 
         timer = threading.Timer(0.15, finish)
         timer.daemon = True
         self._ui_analysis_timer = timer
         timer.start()
 
-    def ui_state(self, *, include_scene: bool = True, include_analysis: bool = True) -> dict[str, Any]:
-        spec = copy.deepcopy(self._document.spec)
+    def ui_state(
+        self,
+        *,
+        include_scene: bool = True,
+        include_analysis: bool = True,
+        lean: bool = False,
+        include_catalog: bool = False,
+    ) -> dict[str, Any]:
+        # 热路径避免整份文档 deepcopy；写路径（预览编译）内部会自行拷贝。
+        spec = self._document.spec
         scene = None
-        if include_scene:
+        if include_scene and not lean:
             try:
                 # UI 状态先返回轻量 Overlay；真实 LVGL 程序在后台完成后按 revision 投递。
                 scene = self.build_preview_scene(spec, include_program=False)
@@ -275,12 +349,22 @@ class EditorService:
         issues = list(cached.get("issues") or [])
         code = str(cached.get("code") or "")
         project = cached.get("project") or {"pages": []}
+        command_result = self._last_command_result
+        self._last_command_result = None
         pages = []
         for page in project.get("pages") or []:
             pages.append({"name": page.get("name"), "initial": page.get("name") == project.get("initial_page")})
         widgets = []
         for widget in self._active_widgets(spec):
-            widgets.append({"id": widget.get("id"), "type": widget.get("type"), "parent": widget_parent_id(widget)})
+            widgets.append({
+                "id": widget.get("id"),
+                "type": widget.get("type"),
+                "parent": widget_parent_id(widget),
+                "text": widget.get("text"),
+                "visible": widget.get("visible", True) is not False,
+                "locked": bool(widget.get("locked")),
+                "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
+            })
         selected = self._selected_widget_dict(spec)
         property_sources: dict[str, str] = {}
         mixed_fields: list[str] = []
@@ -305,13 +389,39 @@ class EditorService:
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
-        return {
+            layout = selected.get("layout") if isinstance(selected.get("layout"), dict) else {}
+            selected["layout_type"] = str(layout.get("type") or "absolute")
+            selected["layout"] = copy.deepcopy(layout) if layout else {"type": "absolute"}
+            selected["grid"] = copy.deepcopy(selected.get("grid")) if isinstance(selected.get("grid"), dict) else {}
+            parent_id = widget_parent_id(selected)
+            parent = next((item for item in self._active_widgets(spec) if item.get("id") == parent_id), None)
+            parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+            selected["parent_layout_type"] = str(parent_layout.get("type") or "absolute")
+            selected["managed_by_layout"] = selected["parent_layout_type"] in {"flex", "grid"}
+            if scene and isinstance(scene.get("nodes"), list):
+                node = next((item for item in scene["nodes"] if item.get("id") == selected.get("id")), None)
+                if node:
+                    selected["computed_x"] = node.get("x")
+                    selected["computed_y"] = node.get("y")
+        generator = cached.get("generator") or self._generator_api_version(spec)
+        property_capabilities: dict[str, Any] = {}
+        editable_props: list[str] = []
+        if selected and selected.get("type"):
+            type_name = str(selected.get("type"))
+            editable_props = sorted(editable_property_names(type_name, generator=generator))
+            field_names = set(editable_props) | set(selected.keys()) | {
+                "text", "asset", "image_align", "target", "checked", "visible", "locked",
+                "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
+                "border_width", "radius", "opa", "font_size", "font_family",
+                "event_trigger", "event_action", "event_page", "event_target", "parent",
+            }
+            for name in sorted(field_names):
+                property_capabilities[name] = property_support(type_name, name, generator=generator)
+        screen = spec.get("screen") or {"width": 320, "height": 240}
+        state: dict[str, Any] = {
             "type": "ui_state",
+            "lean": bool(lean),
             "revision": self._document.revision,
-            "spec": spec,
-            "dsl": json.dumps(spec, ensure_ascii=False, indent=2),
-            "scene": scene,
-            "pages": pages,
             "widgets": widgets,
             "current_page": self.current_page,
             "selected_ids": list(self.selected_ids),
@@ -319,22 +429,42 @@ class EditorService:
             "selection_summary": selection_summary,
             "mixed_fields": mixed_fields,
             "property_sources": property_sources,
+            "property_capabilities": property_capabilities,
+            "editable_properties": editable_props,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
             "run_mode": self.run_mode,
             "layout_assist": self._layout_assist,
             "grid_enabled": self.grid_enabled.get(),
             "grid_size": int(self.grid_size_var.get() or 8),
-            "screen": spec.get("screen") or {"width": 320, "height": 240},
+            "screen": screen,
             "language": self.language_var.get(),
             "status": self.status.cget("text"),
             "badge": self.preview_state_label.cget("text"),
+            "place_tool": self._place_tool,
+            "parent_options": self._parent_options(spec),
+            "options": self._canvas_options_payload(),
+            "dirty": self._dirty,
+            "document_path": str(self._document_path) if self._document_path else None,
+            "document_title": self._document_title(),
+            "desktop_file_io": bool(self._desktop_file_io),
+            "command_result": command_result,
+            "close_request_id": self._close_request_id,
+            "capability_version": CAPABILITY_CATALOG_VERSION,
+            "generator": generator,
+        }
+        if include_catalog:
+            state["capability_catalog"] = get_capability_catalog()
+        if lean:
+            return state
+        state.update({
+            "scene": scene,
+            "pages": pages,
             "kernel": self._canvas_bridge.state.value,
             "kernel_error": self._canvas_bridge.last_error,
             "log": self.log_view.get(),
-            "code": code,
-            "issues": issues,
+            "code": code if include_analysis else None,
+            "issues": issues if include_analysis else None,
             "generated": self.generation_view.get(),
-            "place_tool": self._place_tool,
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
             "widget_type_groups": [
                 {
@@ -343,13 +473,15 @@ class EditorService:
                 }
                 for title, types in WIDGET_TYPE_GROUPS
             ],
-            "parent_options": self._parent_options(spec),
             "simulator_running": self._simulator_running(),
             "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
-            "options": self._canvas_options_payload(),
             "workspace_layout": dict(self._workspace_layout),
-            "dirty": self._dirty,
-        }
+            "recovery_sessions": list(self._recovery_prompt or []),
+        })
+        # DSL 文本仅在含场景的全量刷新时序列化，避免选中/诊断推送重复 dumps。
+        if include_scene:
+            state["dsl"] = json.dumps(spec, ensure_ascii=False, indent=2)
+        return state
 
     def build_preview_scene(self, spec: dict | None = None, *, include_program: bool = True) -> dict[str, Any]:
         spec = spec or self._document.spec
@@ -687,13 +819,27 @@ class EditorService:
     def handle_command(self, command: dict[str, Any]) -> dict[str, Any]:
         name = str(command.get("name") or command.get("type") or "")
         payload = command.get("payload") or command
+        request_id = payload.get("request_id") if isinstance(payload, dict) else None
+        self._last_command_result = None
         handlers = {
-            "open_text": lambda: self._load_text(str(payload.get("text") or "")),
-            "open_example": lambda: self._load_text(CONTROL_GALLERY_EXAMPLE.read_text(encoding="utf-8")),
-            "new_project": self.new_blank_project,
-            "save_text": lambda: None,
+            "open_text": lambda: self._command_open_text(payload),
+            "open_file": lambda: self._command_open_file(payload),
+            "open_example": lambda: self._command_open_example(payload),
+            "new_project": lambda: self._command_new_project(payload),
+            "save": lambda: self._command_save(payload, save_as=False),
+            "save_as": lambda: self._command_save(payload, save_as=True),
+            "save_text": lambda: self._command_save(payload, save_as=False),
+            "export_download": lambda: self._command_export_download(payload),
+            "flush_edits": lambda: self._flush_pending_edits(payload),
+            "request_close": lambda: self._command_request_close(payload),
+            "confirm_close": lambda: self._command_confirm_close(payload),
+            "restore_recovery": lambda: self._command_restore_recovery(payload),
+            "discard_recovery": lambda: self._command_discard_recovery(payload),
+            "dismiss_recovery": lambda: self._command_dismiss_recovery(),
+            "focus_issue": lambda: self._command_focus_issue(payload),
+            "apply_layout": lambda: self._command_apply_layout(payload),
             "validate": self.validate,
-            "generate": lambda: self.generate_files(payload.get("folder")),
+            "generate": lambda: self.generate_files(payload.get("folder"), dsl_text=payload.get("dsl_text")),
             "undo": self._undo_edit,
             "redo": self._redo_edit,
             "set_run_mode": lambda: self._set_run_mode(bool(payload.get("run"))),
@@ -731,20 +877,47 @@ class EditorService:
             "start_simulator": self.start_lvgl_validation,
             "stop_simulator": self.stop_lvgl_validation,
             "dsl_replace": lambda: self._import_json_from_text(str(payload.get("text") or "")),
+            "get_capability_catalog": lambda: {
+                "ok": True,
+                "capability_catalog": get_capability_catalog(),
+                "capability_version": CAPABILITY_CATALOG_VERSION,
+            },
         }
         fn = handlers.get(name)
         if fn is None:
             return {"ok": False, "error": f"unknown command: {name}"}
         try:
-            fn()
-            fast = name in {"select", "apply_properties", "nudge"}
+            result = fn()
+            cmd_result = None
+            if isinstance(result, dict):
+                cmd_result = dict(result)
+                cmd_result.setdefault("command", name)
+                if request_id is not None:
+                    cmd_result["request_id"] = request_id
+                self._last_command_result = cmd_result
+            fast = name in {"select", "apply_properties", "nudge", "get_capability_catalog"}
+            state = self.ui_state(
+                include_scene=not fast,
+                include_analysis=not fast,
+                lean=fast,
+                include_catalog=False,
+            )
             return {
                 "ok": True,
-                "state": self.ui_state(include_scene=not fast, include_analysis=not fast),
+                "result": cmd_result,
+                "state": state,
             }
         except Exception as exc:  # noqa: BLE001
             self.status.configure(text=str(exc))
-            return {"ok": False, "error": str(exc), "state": self.ui_state()}
+            cmd_result = {
+                "command": name,
+                "ok": False,
+                "error": str(exc),
+                "request_id": request_id,
+            }
+            self._last_command_result = cmd_result
+            state = self.ui_state()
+            return {"ok": False, "error": str(exc), "result": cmd_result, "state": state}
 
     def _command_place(self, payload: dict) -> None:
         self._start_widget_placement(str(payload.get("widget_type") or "button"), asset=payload.get("asset"))
@@ -827,15 +1000,15 @@ class EditorService:
         # Intentionally not recorded in undo / DSL history.
         self._push_instant_canvas()
 
-    def apply_widget_patch(self, patch: dict[str, Any], *, interaction_id: str = "") -> None:
+    def apply_widget_patch(self, patch: dict[str, Any], *, interaction_id: str = "") -> dict[str, Any]:
         if self.run_mode:
             self.status.configure(text="运行模式为只读，请切换到设计模式")
-            return
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
         targets = list(self.selected_ids or [])
         if self.selected_widget and self.selected_widget not in targets:
             targets = [self.selected_widget]
         if not targets:
-            return
+            return {"ok": True, "skipped": True}
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         by_id = widgets_by_id(widgets)
@@ -853,9 +1026,15 @@ class EditorService:
             widget = by_id.get(target_id)
             if widget is None:
                 continue
-            if index == 0 and patch.get("id") and str(patch.get("id")) != str(widget.get("id")):
+            parent = by_id.get(widget_parent_id(widget))
+            parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+            local_patch = dict(patch)
+            if str(parent_layout.get("type") or "") in {"flex", "grid"}:
+                local_patch.pop("x", None)
+                local_patch.pop("y", None)
+            if index == 0 and local_patch.get("id") and str(local_patch.get("id")) != str(widget.get("id")):
                 old = str(widget.get("id"))
-                new = self._ident_name(str(patch.get("id")), "控件 ID")
+                new = self._ident_name(str(local_patch.get("id")), "控件 ID")
                 if any(item.get("id") == new for item in widgets):
                     raise ValueError(f"控件 ID 已存在: {new}")
                 self._rewrite_widget_ids(widgets, old, new)
@@ -863,7 +1042,7 @@ class EditorService:
                 self.selected_widget = new
                 self.selected_ids = [new if item == old else item for item in self.selected_ids]
                 by_id = widgets_by_id(widgets)
-            self._apply_patch_to_widget(widget, widgets, patch, multi=len(targets) > 1)
+            self._apply_patch_to_widget(widget, widgets, local_patch, multi=len(targets) > 1)
         validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
         self._write_spec_to_editor(spec)
@@ -872,6 +1051,7 @@ class EditorService:
         else:
             self.status.configure(text=f"已应用 {self.selected_widget} 属性")
         self.render_preview(spec)
+        return {"ok": True}
 
     def _apply_patch_to_widget(
         self,
@@ -934,6 +1114,25 @@ class EditorService:
             if parent in {PAGE_PARENT_LABEL, "(Page)"}:
                 parent = None
             self._set_parent_keeping_abs(widget, widgets, parent)
+        if "layout" in patch and not multi:
+            layout = patch["layout"]
+            if layout is None or layout == "" or (isinstance(layout, dict) and layout.get("type") in {None, "", "absolute"}):
+                widget.pop("layout", None)
+            elif isinstance(layout, dict):
+                cleaned = {key: value for key, value in layout.items() if value not in ("", None)}
+                if cleaned.get("type") in {"flex", "grid"}:
+                    widget["layout"] = cleaned
+                else:
+                    raise ValueError("layout.type 必须是 absolute / flex / grid")
+        if "grid" in patch and not multi:
+            grid = patch["grid"]
+            if grid is None or grid == "":
+                widget.pop("grid", None)
+            elif isinstance(grid, dict):
+                cleaned = {key: value for key, value in grid.items() if value not in ("", None)}
+                widget["grid"] = cleaned if cleaned else None
+                if not widget.get("grid"):
+                    widget.pop("grid", None)
 
     def _import_image(self, payload: dict) -> None:
         if self.run_mode:
@@ -1081,9 +1280,452 @@ class EditorService:
         self._log(message, level)
 
     def _set_dirty(self, dirty: bool) -> None:
+        self._dirty = bool(dirty)
+        self._schedule_recovery_draft()
+
+    def _document_title(self) -> str:
+        if self._document_path is not None:
+            return self._document_path.name
+        return "未命名工程"
+
+    def _current_fingerprint(self) -> str:
+        return spec_fingerprint(self._document.spec)
+
+    def _refresh_dirty_from_baseline(self) -> None:
+        current = self._current_fingerprint()
+        dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
         self._dirty = dirty
+        self._schedule_recovery_draft()
+
+    def _capture_save_baseline(self, *, path: Path | None) -> None:
+        self._document_path = Path(path) if path else None
+        self._saved_fingerprint = self._current_fingerprint()
+        self._disk_fingerprint = file_fingerprint(self._document_path) if self._document_path else self._saved_fingerprint
+        self._dsl_draft = None
+        self._dirty = False
+
+    def _schedule_recovery_draft(self) -> None:
+        recovery = getattr(self, "_recovery", None)
+        if recovery is None:
+            return
+        try:
+            recovery.schedule(
+                document=self._document.spec,
+                dsl_draft=self._dsl_draft,
+                document_path=self._document_path,
+                current_page=self.current_page,
+                dirty=bool(self._dirty),
+                saved_fingerprint=self._saved_fingerprint or None,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _flush_pending_edits(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = payload or {}
+        dsl_text = payload.get("dsl_text")
+        user_edited = payload.get("dsl_user_edited")
+        base_rev = payload.get("dsl_base_revision")
+        # lean ui_state 可能不刷新前端 DSL：未声明“用户改过 DSL”且版本落后时，忽略过期回传。
+        if dsl_text is not None and user_edited is False:
+            dsl_text = None
+        elif dsl_text is not None and user_edited is not True and base_rev is not None:
+            try:
+                if int(base_rev) < int(getattr(self._document, "revision", 0) or 0):
+                    dsl_text = None
+            except (TypeError, ValueError):
+                pass
+        if dsl_text is not None:
+            text = str(dsl_text)
+            current = self.editor.get("1.0", "end")
+            if text.strip() and text != current:
+                try:
+                    project = self._parse_and_validate_project(text)
+                except json.JSONDecodeError as exc:
+                    self._dsl_draft = text
+                    self._dirty = True
+                    self._schedule_recovery_draft()
+                    line = getattr(exc, "lineno", None)
+                    col = getattr(exc, "colno", None)
+                    where = f" 第 {line} 行第 {col} 列" if line else ""
+                    message = f"DSL 语法错误{where}: {exc.msg}"
+                    self.status.configure(text=message)
+                    return {"ok": False, "error": message, "dsl_error": True, "line": line, "column": col}
+                except ValueError as exc:
+                    self._dsl_draft = text
+                    self._dirty = True
+                    self._schedule_recovery_draft()
+                    self.status.configure(text=f"DSL 校验失败: {exc}")
+                    return {"ok": False, "error": str(exc), "dsl_error": True}
+                self._apply_validated_project(project, keep_history=True)
+                self._dsl_draft = None
+        self._refresh_dirty_from_baseline()
+        return {"ok": True}
+
+    def _parse_and_validate_project(self, content: str) -> dict[str, Any]:
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            raise ValueError("DSL 根节点必须是对象")
+        data["framework"] = "lvgl"
+        data["lvgl_version"] = "9"
+        data.pop("qt_version", None)
+        if data.get("pages") and not data.get("initial_page"):
+            data["initial_page"] = str(data["pages"][0].get("name") or "main")
+        project = normalize_project(data)
+        for page in project.get("pages") or []:
+            ensure_page_keyboard_links(list(page.get("widgets") or []))
+        screen = project.get("screen", {"width": 320, "height": 240})
+        project["screen"] = {"width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
+        validate_spec(project)
+        return project
+
+    def _apply_validated_project(self, project: dict[str, Any], *, keep_history: bool = False) -> None:
+        if not keep_history:
+            self._history.clear()
+            self._redo_history.clear()
+        self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
+        self.selected_ids = []
+        self.selected_widget = None
+        self.selected_image_widget = None
+        self._edit_scope = None
+        self.framework_var.set("lvgl")
+        self.target_version_var.set("LVGL 9")
+        screen = project.get("screen", {"width": 320, "height": 240})
+        self.screen_width.delete(0, "end")
+        self.screen_width.insert(0, str(screen.get("width", 320)))
+        self.screen_height.delete(0, "end")
+        self.screen_height.insert(0, str(screen.get("height", 240)))
+        self._document.replace(project)
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", canonical_dsl_text(project))
+        self._run_focus_id = None
+        self.render_preview()
+
+    def _guard_dirty_replace(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        if self._dirty and not bool(payload.get("discard")):
+            return {"ok": False, "needs_confirm": "dirty", "dirty": True}
+        return None
+
+    def _command_new_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        self.new_blank_project()
+        return {"ok": True}
+
+    def _command_open_example(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        path = CONTROL_GALLERY_EXAMPLE if CONTROL_GALLERY_EXAMPLE.is_file() else EXAMPLE
+        self._load_text(path.read_text(encoding="utf-8"), path=None, mark_saved=True)
+        self.status.configure(text="已加载示例")
+        return {"ok": True}
+
+    def _command_open_text(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        text = str(payload.get("text") or "")
+        path_raw = payload.get("path")
+        path = Path(str(path_raw)) if path_raw else None
+        try:
+            self._load_text(text, path=path, mark_saved=True)
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"打开失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": str(path) if path else None}
+
+    def _command_open_file(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        path_raw = payload.get("path")
+        if path_raw:
+            path = Path(str(path_raw))
+        else:
+            initial = self._document_path.parent if self._document_path else Path.home()
+            path = pick_open_json_file(title="打开 DSL", initialdir=initial)
+            if path is None:
+                self.status.configure(text="已取消打开")
+                return {"ok": False, "cancelled": True}
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.status.configure(text=f"打开失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+        try:
+            self._load_text(text, path=path, mark_saved=True)
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.status.configure(text=f"打开失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+        self.status.configure(text=f"已打开 {path.name}")
+        return {"ok": True, "path": str(path)}
+
+    def _command_export_download(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """浏览器调试：仅导出，不视为已确认写盘。"""
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return flush
+        text = canonical_dsl_text(self._document.spec)
+        self.status.configure(text="已导出（浏览器下载，未确认写盘）")
+        return {"ok": True, "exported": True, "text": text, "filename": self._document_title() if self._document_path else "project.json"}
+
+    def _command_save(self, payload: dict[str, Any], *, save_as: bool) -> dict[str, Any]:
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return flush
+        if not self._desktop_file_io:
+            return self._command_export_download(payload)
+
+        path = self._document_path
+        if save_as or path is None:
+            initialdir = path.parent if path else Path.home()
+            initialfile = path.name if path else "project.json"
+            chosen = pick_save_json_file(
+                title="另存为" if save_as or path is None else "保存 DSL",
+                initialdir=initialdir,
+                initialfile=initialfile,
+            )
+            if chosen is None:
+                self.status.configure(text="已取消保存")
+                return {"ok": False, "cancelled": True}
+            path = chosen
+
+        force = bool(payload.get("force_overwrite"))
+        if path.is_file() and not force:
+            disk_fp = file_fingerprint(path)
+            baseline = self._disk_fingerprint if path == self._document_path else None
+            if disk_fp is not None and baseline is not None and disk_fp != baseline:
+                self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "path": str(path),
+                    "message": "磁盘上的文件自打开/上次保存后已被修改",
+                }
+
+        text = canonical_dsl_text(self._document.spec)
+        fingerprint_before_write = content_fingerprint(text)
+        try:
+            atomic_write_text(path, text)
+        except OSError as exc:
+            self.status.configure(text=f"保存失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+        # 保存期间若文档又变了，基线只对齐已写入内容，保留未保存标记。
+        self._document_path = path
+        self._disk_fingerprint = content_fingerprint(read_text_if_exists(path) or text)
+        self._saved_fingerprint = fingerprint_before_write
+        self._dsl_draft = None
+        current = self._current_fingerprint()
+        self._dirty = current != self._saved_fingerprint
+        if not self._dirty:
+            self._recovery.clear_if_matches(fingerprint_before_write)
+        else:
+            self._schedule_recovery_draft()
+        self.status.configure(text=f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        self._log(f"已保存: {path}")
+        return {"ok": True, "path": str(path), "dirty": self._dirty}
+
+    def _command_request_close(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request_id = str(payload.get("request_id") or "")
+        self._close_request_id = request_id or None
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return {"ok": False, "allow": False, "error": flush.get("error"), "request_id": request_id}
+        if self._dirty:
+            return {"ok": True, "allow": False, "needs_confirm": "dirty", "request_id": request_id}
+        self._recovery.mark_clean_shutdown()
+        return {"ok": True, "allow": True, "request_id": request_id}
+
+    def _command_confirm_close(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "cancel")
+        request_id = str(payload.get("request_id") or self._close_request_id or "")
+        if action == "cancel":
+            self._close_request_id = None
+            return {"ok": True, "allow": False, "request_id": request_id}
+        if action == "save":
+            saved = self._command_save(payload, save_as=False)
+            if not saved.get("ok"):
+                return {**saved, "allow": False, "request_id": request_id}
+            if self._dirty:
+                return {"ok": False, "allow": False, "error": "保存后仍有未保存修改", "request_id": request_id}
+        # discard or successful save
+        self._recovery.flush_now()
+        if action == "discard":
+            self._recovery.mark_clean_shutdown()
+        else:
+            self._recovery.mark_clean_shutdown()
+        self._close_request_id = None
+        return {"ok": True, "allow": True, "request_id": request_id}
+
+    def _command_restore_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(payload.get("session_id") or "")
+        draft = self._recovery.load_session_draft(session_id)
+        if draft is None:
+            return {"ok": False, "error": "找不到恢复草稿"}
+        try:
+            project = normalize_project(draft.document)
+            validate_spec(project)
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": f"草稿无效: {exc}"}
+        self._apply_validated_project(project, keep_history=False)
+        if draft.current_page:
+            self.current_page = draft.current_page
+        path = Path(draft.document_path) if draft.document_path else None
+        self._document_path = path
+        self._saved_fingerprint = str(draft.saved_fingerprint or "")
+        self._disk_fingerprint = file_fingerprint(path) if path else None
+        self._dsl_draft = draft.dsl_draft
+        self._dirty = True
+        self._schedule_recovery_draft()
+        self._recovery.delete_session(session_id)
+        self._recovery_prompt = [item for item in (self._recovery_prompt or []) if item.get("session_id") != session_id]
+        self.status.configure(text="已恢复草稿（未保存，不会自动覆盖原文件）")
+        self.render_preview()
+        return {"ok": True, "dirty": True}
+
+    def _command_discard_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(payload.get("session_id") or "")
+        self._recovery.delete_session(session_id)
+        self._recovery_prompt = [item for item in (self._recovery_prompt or []) if item.get("session_id") != session_id]
+        return {"ok": True}
+
+    def _command_dismiss_recovery(self) -> dict[str, Any]:
+        # 全部忽略必须持久化，否则下次启动仍会弹出同一批草稿。
+        ids = [str(item.get("session_id") or "") for item in (self._recovery_prompt or [])]
+        self._recovery.ignore_sessions(ids)
+        self._recovery_prompt = []
+        return {"ok": True, "ignored": [item for item in ids if item]}
+
+    def _command_focus_issue(self, payload: dict[str, Any]) -> dict[str, Any]:
+        page_id = str(payload.get("page_id") or "")
+        widget_id = str(payload.get("widget_id") or "")
+        prop = str(payload.get("property") or "")
+        if page_id.startswith("component:"):
+            name = page_id.split(":", 1)[1]
+            self._enter_component_definition(name)
+        elif page_id:
+            if self._edit_scope:
+                self.exit_edit_scope()
+            self._select_page(page_id)
+        if widget_id:
+            self._select_ids([widget_id])
+        focus_property = prop
+        if prop in {"events", "event"} or prop.startswith("events."):
+            focus_property = "event_action"
+        elif prop in {"page", "event_page"}:
+            focus_property = "event_page"
+        elif prop in {"target", "event_target"}:
+            focus_property = "event_target"
+        return {
+            "ok": True,
+            "page_id": page_id,
+            "widget_id": widget_id,
+            "property": prop,
+            "focus_property": focus_property,
+        }
+
+    def _enter_component_definition(self, component_name: str) -> None:
+        """按组件定义名进入编辑作用域（问题定位用，可不依赖当前选中实例）。"""
+        name = str(component_name or "")
+        spec = self._document.spec
+        if not name or not any(
+            isinstance(item, dict) and str(item.get("name") or "") == name
+            for item in (spec.get("components") or [])
+        ):
+            self.status.configure(text=f"未找到组件定义: {name or '?'}")
+            return
+        instance_id = ""
+        for page in spec.get("pages") or []:
+            if str(page.get("name") or "") != str(self.current_page or ""):
+                continue
+            for widget in page.get("widgets") or []:
+                if (
+                    isinstance(widget, dict)
+                    and widget.get("type") == "component"
+                    and str(widget.get("component") or "") == name
+                ):
+                    instance_id = str(widget.get("id") or "")
+                    break
+            if instance_id:
+                break
+        self._edit_scope = {
+            "kind": "component",
+            "name": name,
+            "instance_id": instance_id,
+            "label": f"组件 {name}" + (f"（实例 {instance_id}）" if instance_id else ""),
+        }
+        self.selected_ids = []
+        self.selected_widget = None
+        self.status.configure(text=f"已进入组件定义：{name}")
+        self.render_preview()
+
+    def _command_apply_layout(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读"}
+        if len(self.selected_ids) != 1 and not self.selected_widget:
+            return {"ok": False, "error": "布局编辑仅支持单选"}
+        if len(self.selected_ids) > 1:
+            return {"ok": False, "error": "轨道/容器布局仅支持单选"}
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        target_id = self.selected_ids[0] if self.selected_ids else self.selected_widget
+        widget = by_id.get(str(target_id))
+        if widget is None:
+            return {"ok": False, "error": "未选中控件"}
+        layout = payload.get("layout", _LAYOUT_MISSING)
+        grid = payload.get("grid", _LAYOUT_MISSING)
+        # 缩减 Grid 轨道时阻止导致子项越界。
+        if layout is not _LAYOUT_MISSING and isinstance(layout, dict) and layout.get("type") == "grid":
+            columns = layout.get("columns")
+            rows = layout.get("rows")
+            blockers: list[str] = []
+            children = [item for item in widgets if widget_parent_id(item) == str(widget.get("id"))]
+            col_count = len(columns) if isinstance(columns, list) else None
+            row_count = len(rows) if isinstance(rows, list) else None
+            for child in children:
+                cell = child.get("grid") if isinstance(child.get("grid"), dict) else {}
+                col = int(cell.get("column", 0) or 0)
+                row = int(cell.get("row", 0) or 0)
+                col_span = int(cell.get("column_span", 1) or 1)
+                row_span = int(cell.get("row_span", 1) or 1)
+                if col_count is not None and col + col_span > col_count:
+                    blockers.append(str(child.get("id")))
+                if row_count is not None and row + row_span > row_count:
+                    blockers.append(str(child.get("id")))
+            if blockers:
+                unique = sorted(set(blockers))
+                message = "缩减 Grid 轨道会导致子项越界，请先调整: " + ", ".join(unique)
+                self.status.configure(text=message)
+                return {"ok": False, "error": message, "blockers": unique}
+        patch: dict[str, Any] = {}
+        if layout is not _LAYOUT_MISSING:
+            patch["layout"] = layout
+        if grid is not _LAYOUT_MISSING:
+            patch["grid"] = grid
+        # 尺寸等标量可一并提交
+        for key in ("width", "height", "x", "y"):
+            if key in payload:
+                patch[key] = payload[key]
+        try:
+            self.apply_widget_patch(patch, interaction_id=str(payload.get("interaction_id") or "layout"))
+        except ValueError as exc:
+            self.status.configure(text=str(exc))
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
+
+    def shutdown_lifecycle(self) -> None:
+        try:
+            self._recovery.flush_now()
+            if not self._dirty and not self._dsl_draft:
+                self._recovery.mark_clean_shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _schedule_auto_preview(self) -> None:
+        # 编辑路径会调用此方法；未保存标记以内容基线为准，但调度本身表示有待提交编辑。
         self._set_dirty(True)
         self._preview_job = object()
 
@@ -1179,50 +1821,21 @@ class EditorService:
         self._push_instant_canvas()
         self._redraw_canvas(spec)
 
-    def _load_text(self, content: str) -> None:
-        self._history.clear()
-        self._redo_history.clear()
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", content)
-        try:
-            data = json.loads(content)
-            data["framework"] = "lvgl"
-            data["lvgl_version"] = "9"
-            data.pop("qt_version", None)
-            if data.get("pages") and not data.get("initial_page"):
-                data["initial_page"] = str(data["pages"][0].get("name") or "main")
-            project = normalize_project(data)
-            for page in project.get("pages") or []:
-                ensure_page_keyboard_links(list(page.get("widgets") or []))
-            data = project
-            self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
-            self.selected_ids = []
-            self.selected_widget = None
-            self.selected_image_widget = None
-            self.framework_var.set("lvgl")
-            self.target_version_var.set("LVGL 9")
-            screen = data.get("screen", {"width": 320, "height": 240})
-            self.screen_width.delete(0, "end")
-            self.screen_width.insert(0, str(screen.get("width", 320)))
-            self.screen_height.delete(0, "end")
-            self.screen_height.insert(0, str(screen.get("height", 240)))
-            data["screen"] = {"width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
-            try:
-                validate_spec(data)
-            except ValueError:
-                data["framework"] = "lvgl"
-                data["lvgl_version"] = "9"
-                validate_spec(data)
-            self._document.replace(data)
-        except (ValueError, json.JSONDecodeError) as exc:
-            self._document.json_error = str(exc)
-        self._run_focus_id = None
-        self._log("已加载 DSL 内容")
-        self.render_preview()
-        self._set_dirty(False)
+    def _load_text(self, content: str, *, path: Path | None = None, mark_saved: bool = True) -> None:
+        # 先读取校验，再替换文档；失败不得清空现有工程。
+        project = self._parse_and_validate_project(content)
+        self._apply_validated_project(project, keep_history=False)
+        if mark_saved:
+            self._capture_save_baseline(path=path)
+        else:
+            self._document_path = Path(path) if path else self._document_path
+            self._dirty = True
+            self._schedule_recovery_draft()
+        self._log("已加载 DSL 内容" + (f": {path}" if path else ""))
+        self._document.json_error = None
 
     def new_blank_project(self) -> None:
-        self._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n")
+        self._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n", path=None, mark_saved=True)
         self.status.configure(text="已新建空白工程")
 
     def _import_json_from_editor(self) -> None:
@@ -1230,11 +1843,26 @@ class EditorService:
 
     def _import_json_from_text(self, text: str) -> None:
         try:
-            json.loads(text)
+            project = self._parse_and_validate_project(text)
         except json.JSONDecodeError as exc:
             self._document.json_error = str(exc)
+            self._dsl_draft = text
+            self._dirty = True
+            self._schedule_recovery_draft()
+            self.status.configure(text=f"DSL 语法错误: {exc.msg}")
             return
-        self._load_text(text)
+        except ValueError as exc:
+            self._document.json_error = str(exc)
+            self._dsl_draft = text
+            self._dirty = True
+            self._schedule_recovery_draft()
+            self.status.configure(text=f"DSL 校验失败: {exc}")
+            return
+        self._push_history()
+        self._apply_validated_project(project, keep_history=True)
+        self._dsl_draft = None
+        self._refresh_dirty_from_baseline()
+        self.status.configure(text="已应用 DSL")
 
     def _project_page(self, project: dict) -> dict:
         if not is_project_spec(project):
@@ -1381,15 +2009,18 @@ class EditorService:
         validate_spec(spec)
         return spec
 
-    def _write_spec_to_editor(self, spec: dict) -> None:
+    def _write_spec_to_editor(self, spec: dict, *, mark_dirty: bool = True) -> None:
         spec = copy.deepcopy(spec)
         spec["framework"] = "lvgl"
         spec["lvgl_version"] = "9"
         spec.pop("qt_version", None)
         self._document.replace(spec)
         self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
-        self._set_dirty(True)
+        self.editor.insert("1.0", canonical_dsl_text(spec))
+        if mark_dirty:
+            self._refresh_dirty_from_baseline()
+        else:
+            self._capture_save_baseline(path=self._document_path)
 
     def _snapshot(self) -> tuple:
         return (copy.deepcopy(self._document.spec), self.screen_width.get(), self.screen_height.get(), self.current_page)
@@ -1780,26 +2411,78 @@ class EditorService:
         return None
 
     def validate(self) -> None:
-        self.read_spec()
-        self.status.configure(text="DSL 校验通过")
-        self._log("DSL 校验通过")
+        try:
+            spec = self.read_spec()
+        except ValueError as exc:
+            self.status.configure(text=f"校验失败: {exc}")
+            self._log(f"校验失败: {exc}")
+            return
+        issues = diagnose_project(
+            spec,
+            image_dir=IMAGE_DIR,
+            generator=self._generator_api_version(spec),
+            revision=int(self._document.revision),
+        )
+        errors = sum(1 for item in issues if item.level == "error")
+        warnings = sum(1 for item in issues if item.level == "warning")
+        self._ui_analysis_cache = self._compute_ui_analysis(spec, int(self._document.revision))
+        if errors:
+            self.status.configure(text=f"校验失败：{errors} 个错误，{warnings} 个警告")
+        elif warnings:
+            self.status.configure(text=f"校验通过（有 {warnings} 个警告）")
+        else:
+            self.status.configure(text="DSL 校验通过")
+        self._log(self.status.cget("text"))
 
-    def generate_files(self, folder: str | None = None) -> None:
-        spec = self.read_spec()
+    def generate_files(self, folder: str | None = None, *, dsl_text: str | None = None) -> dict[str, Any]:
+        flush = self._flush_pending_edits({"dsl_text": dsl_text} if dsl_text is not None else {})
+        if not flush.get("ok"):
+            self.status.configure(text=f"生成前提交失败: {flush.get('error')}")
+            return {"ok": False, "error": flush.get("error"), "open_issues": True}
+        try:
+            spec = self.read_spec()
+        except ValueError as exc:
+            self.status.configure(text=f"生成失败: {exc}")
+            return {"ok": False, "error": str(exc), "open_issues": True}
+
+        issues = diagnose_project(
+            spec,
+            image_dir=IMAGE_DIR,
+            generator=self._generator_api_version(spec),
+            revision=int(self._document.revision),
+        )
+        self._ui_analysis_cache = self._compute_ui_analysis(spec, int(self._document.revision))
+        if has_errors(issues):
+            error_count = sum(1 for item in issues if item.level == "error")
+            warning_count = sum(1 for item in issues if item.level == "warning")
+            self.status.configure(text=f"生成已阻止：{error_count} 个错误（警告 {warning_count}）")
+            self._log(self.status.cget("text"))
+            return {
+                "ok": False,
+                "blocked": True,
+                "open_issues": True,
+                "errors": error_count,
+                "warnings": warning_count,
+            }
+
         ensure_placeholder_image()
         ensure_demo_gif()
         if folder:
             out = Path(folder)
         else:
-            # Toolbar sends command("generate") with no folder after WebView migration.
             initial = self.last_generated_dir or (ROOT / "build" / "generated")
             picked = pick_directory(title="选择生成目录", initialdir=initial)
             if picked is None:
                 self.status.configure(text="已取消生成")
-                return
+                return {"ok": False, "cancelled": True}
             out = picked
         out.mkdir(parents=True, exist_ok=True)
-        paths = generate(spec, out)
+        try:
+            paths = generate(spec, out)
+        except Exception as exc:  # noqa: BLE001
+            self.status.configure(text=f"生成失败: {exc}")
+            self._log(f"生成失败: {exc}")
+            return {"ok": False, "error": str(exc), "open_issues": True}
         lines = []
         for path in paths:
             state = "静态校验通过"
@@ -1807,10 +2490,21 @@ class EditorService:
                 if verify_source(path) != 0:
                     state = "静态校验失败"
             lines.append(f"{path.name}: {state}")
+        warning_count = sum(1 for item in issues if item.level == "warning")
+        if warning_count:
+            lines.append(f"警告 {warning_count} 条（见问题面板）")
         self.generation_view.delete("1.0", "end")
         self.generation_view.insert("1.0", "\n".join(lines))
         self.last_generated_dir = out
-        self.status.configure(text="已生成文件")
+        self.status.configure(
+            text="已生成文件" + (f"（含 {warning_count} 个警告）" if warning_count else "")
+        )
+        return {
+            "ok": True,
+            "path": str(out),
+            "warnings": warning_count,
+            "open_issues": warning_count > 0,
+        }
 
     def _prepare_simulator_profile(self, spec: dict) -> tuple[dict[str, str], list[str]]:
         from lvgl_assets import convert_image_to_lvgl, image_symbol

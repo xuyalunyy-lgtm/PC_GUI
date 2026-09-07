@@ -42,7 +42,16 @@ def run_editor(service: EditorService | None = None) -> int:
                     host.post_json(service.ui_state())
                 return
             result = service.handle_command(message)
-            host.post_json(result.get("state") or service.ui_state())
+            state = result.get("state") or service.ui_state()
+            host.post_json(state)
+            # 关闭允许：通知宿主退出。
+            cmd_result = result.get("result") or {}
+            if cmd_result.get("allow") and name in {"request_close", "confirm_close"}:
+                host.post_json({
+                    "type": "host_control",
+                    "name": "allow_close",
+                    "request_id": cmd_result.get("request_id"),
+                })
             return
         service._canvas_bridge.handle_web_message(message)
         if kind == "ready":
@@ -62,6 +71,7 @@ def run_editor(service: EditorService | None = None) -> int:
     try:
         return host.wait()
     finally:
+        service.shutdown_lifecycle()
         host.destroy()
 
 

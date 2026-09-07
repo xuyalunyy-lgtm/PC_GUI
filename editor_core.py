@@ -62,7 +62,7 @@ def pick_directory(
 
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "打开": "Open", "空白工程": "New Project", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
-    "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "屏幕": "Screen",
+    "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "另存为": "Save As", "屏幕": "Screen",
     "模式:": "Mode:", "语言:": "Language:", "设计模式": "Design", "运行模式": "Run",
     "页面": "Pages", "控件": "Widgets", "新建": "New", "复制": "Duplicate", "重命名": "Rename", "删除": "Delete",
     "设为初始": "Set Initial", "文本": "Label", "按钮": "Button", "滑块": "Slider", "容器": "Container",

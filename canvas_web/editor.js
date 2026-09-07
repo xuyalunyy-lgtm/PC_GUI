@@ -17,9 +17,734 @@
   let propertyInteraction = "";
   let propertyInteractionCounter = 0;
   let pendingPropertyPatch = null;
+  let propertyInflight = [];
   let pendingPreviewPatch = null;
   let pendingPreviewId = "";
   let propertyPreviewRaf = 0;
+  let editorDirty = false;
+  let desktopFileIo = true;
+  let documentTitle = "未命名工程";
+  let pendingCloseRequestId = null;
+  let recoveryShown = false;
+  let commandWaiters = [];
+  let confirmResolver = null;
+  let requestSeq = 0;
+  let capabilityCatalog = null;
+  let issueFilter = { error: true, warning: true, info: true };
+  let latestIssues = [];
+  let treeExpanded = {};
+  let treeExpandedBackup = null;
+  let treeScrollTop = 0;
+  let treeFilter = "";
+  let treeScopeKey = "page:main";
+  let lastTreeWidgets = [];
+  let lastTreeStructureKey = "";
+  let dslUserEdited = false;
+  let dslSyncedRevision = -1;
+  const CONTAINER_TYPES = new Set(["container", "custom_container", "list", "table", "tabview", "tileview"]);
+  const WIDGET_TYPE_LABELS = {
+    label: "文本", button: "按钮", slider: "滑块", image: "图片", container: "容器",
+    custom_container: "自定义容器", component: "组件", switch: "开关", checkbox: "复选框",
+    bar: "进度条", arc: "圆弧", dropdown: "下拉框", roller: "滚轮", textarea: "文本输入",
+    keyboard: "键盘", list: "列表", table: "表格", tabview: "标签页", tileview: "平铺视图",
+    chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯",
+  };
+
+  function currentTreeScopeKey(next) {
+    if (next && next.edit_scope && next.edit_scope.kind === "component") {
+      return "component:" + (next.edit_scope.name || "");
+    }
+    return "page:" + ((next && next.current_page) || "main");
+  }
+
+  function widgetMatchesFilter(widget, query) {
+    if (!query) return true;
+    const type = String(widget.type || "");
+    const typeLabel = WIDGET_TYPE_LABELS[type] || "";
+    const hay = [widget.id, type, typeLabel, widget.text]
+      .map((v) => String(v || "").toLowerCase())
+      .join(" ");
+    return hay.indexOf(query) >= 0;
+  }
+
+  function buildWidgetForest(widgets) {
+    const byId = {};
+    const children = {};
+    (widgets || []).forEach((widget) => {
+      byId[widget.id] = widget;
+      children[widget.id] = [];
+    });
+    const roots = [];
+    (widgets || []).forEach((widget) => {
+      const parent = widget.parent;
+      if (parent && byId[parent]) children[parent].push(widget);
+      else roots.push(widget);
+    });
+    return { byId: byId, children: children, roots: roots };
+  }
+
+  function collectVisibleTreeIds(forest, filter, expanded) {
+    const matched = new Set();
+    const keepAncestors = new Set();
+    function mark(widget) {
+      if (!widget || !widget.id) return false;
+      const kids = forest.children[widget.id] || [];
+      let childHit = false;
+      kids.forEach((child) => { if (mark(child)) childHit = true; });
+      const selfHit = widgetMatchesFilter(widget, filter);
+      if (selfHit || childHit) {
+        matched.add(widget.id);
+        if (childHit && filter) expanded[widget.id] = true;
+        return true;
+      }
+      return false;
+    }
+    forest.roots.forEach(mark);
+    function walkUp(id) {
+      let cur = forest.byId[id];
+      while (cur && cur.parent && forest.byId[cur.parent]) {
+        keepAncestors.add(cur.parent);
+        expanded[cur.parent] = true;
+        cur = forest.byId[cur.parent];
+      }
+    }
+    matched.forEach(walkUp);
+    return { matched: matched, keepAncestors: keepAncestors };
+  }
+
+  function treeStructureKey(widgets, filter, expanded) {
+    const parts = (widgets || []).map((widget) => [
+      widget.id || "",
+      widget.type || "",
+      widget.parent || "",
+      widget.text || "",
+      widget.visible === false ? "0" : "1",
+      widget.locked ? "1" : "0",
+      widget.layout_type || "",
+      expanded[widget.id] === false ? "0" : "1",
+    ].join("\x1f"));
+    return parts.join("\n") + "\n#" + String(filter || "");
+  }
+
+  function updateTreeSelectionOnly(host, selectedIds) {
+    const selected = new Set(selectedIds || []);
+    host.querySelectorAll(".widget-tree-row").forEach((row) => {
+      row.classList.toggle("active", selected.has(row.dataset.widget));
+    });
+    const active = host.querySelector(".widget-tree-row.active");
+    if (active && typeof active.scrollIntoView === "function") {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function renderWidgetTree(next) {
+    const host = $("widget-tree");
+    if (!host) return;
+    treeScrollTop = host.scrollTop;
+    const scope = currentTreeScopeKey(next);
+    if (scope !== treeScopeKey) {
+      treeScopeKey = scope;
+      treeExpanded = {};
+      treeFilter = "";
+      lastTreeStructureKey = "";
+      if ($("widget-search")) $("widget-search").value = "";
+    }
+    lastTreeWidgets = next.widgets || [];
+    const forest = buildWidgetForest(lastTreeWidgets);
+    const filter = String(treeFilter || "").trim().toLowerCase();
+    if (filter && treeExpandedBackup == null) treeExpandedBackup = Object.assign({}, treeExpanded);
+    if (!filter && treeExpandedBackup) {
+      treeExpanded = treeExpandedBackup;
+      treeExpandedBackup = null;
+    }
+    const expanded = Object.assign({}, treeExpanded);
+    const visibility = collectVisibleTreeIds(forest, filter, expanded);
+    const selected = new Set(next.selected_ids || []);
+    // 画布选中时展开祖先并滚动；若筛选遮挡则清除筛选。
+    selected.forEach((id) => {
+      let cur = forest.byId[id];
+      while (cur && cur.parent && forest.byId[cur.parent]) {
+        expanded[cur.parent] = true;
+        treeExpanded[cur.parent] = true;
+        cur = forest.byId[cur.parent];
+      }
+    });
+    if (filter) {
+      let hiddenSelected = false;
+      selected.forEach((id) => {
+        if (id && !visibility.matched.has(id) && !visibility.keepAncestors.has(id)) hiddenSelected = true;
+      });
+      if (hiddenSelected) {
+        treeFilter = "";
+        if ($("widget-search")) $("widget-search").value = "";
+        return renderWidgetTree(next);
+      }
+    }
+    const structKey = treeStructureKey(lastTreeWidgets, filter, expanded);
+    if (structKey === lastTreeStructureKey && host.querySelector(".widget-tree-row")) {
+      updateTreeSelectionOnly(host, next.selected_ids || []);
+      return;
+    }
+    lastTreeStructureKey = structKey;
+    host.innerHTML = "";
+    function appendRow(widget, depth) {
+      if (filter && !visibility.matched.has(widget.id) && !visibility.keepAncestors.has(widget.id)) return;
+      const kids = forest.children[widget.id] || [];
+      const row = document.createElement("div");
+      row.className = "widget-tree-row" + (selected.has(widget.id) ? " active" : "");
+      if (widget.visible === false) row.classList.add("is-hidden-node");
+      row.dataset.widget = widget.id;
+      row.style.paddingLeft = (4 + depth * 14) + "px";
+      row.setAttribute("role", "treeitem");
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "widget-tree-toggle";
+      if (kids.length) {
+        const open = expanded[widget.id] !== false;
+        toggle.textContent = open ? "▾" : "▸";
+        toggle.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          treeExpanded[widget.id] = !(expanded[widget.id] !== false);
+          lastTreeStructureKey = "";
+          renderWidgetTree(next);
+        });
+      } else {
+        toggle.textContent = "·";
+        toggle.disabled = true;
+      }
+      const label = document.createElement("span");
+      label.className = "widget-tree-label";
+      const typeLabel = WIDGET_TYPE_LABELS[widget.type] || widget.type || "";
+      const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
+      label.textContent = (widget.id || "") + " · " + typeLabel + textBit;
+      label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
+      const actions = document.createElement("span");
+      actions.className = "widget-tree-actions";
+      const visBtn = document.createElement("button");
+      visBtn.type = "button";
+      visBtn.textContent = widget.visible === false ? "隐" : "显";
+      visBtn.title = "切换可见";
+      visBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        command("select", { ids: [widget.id] });
+        command("apply_properties", { patch: { visible: widget.visible === false } });
+      });
+      const lockBtn = document.createElement("button");
+      lockBtn.type = "button";
+      lockBtn.textContent = widget.locked ? "锁" : "编";
+      lockBtn.title = "切换锁定";
+      lockBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        command("select", { ids: [widget.id] });
+        command("apply_properties", { patch: { locked: !widget.locked } });
+      });
+      actions.appendChild(visBtn);
+      actions.appendChild(lockBtn);
+      row.appendChild(toggle);
+      row.appendChild(label);
+      row.appendChild(actions);
+      row.addEventListener("click", (ev) => {
+        const ids = next.selected_ids || [];
+        if (ev.ctrlKey || ev.metaKey) {
+          const set = new Set(ids);
+          if (set.has(widget.id)) set.delete(widget.id);
+          else set.add(widget.id);
+          command("select", { ids: Array.from(set) });
+          return;
+        }
+        if (ev.shiftKey && ids.length) {
+          const visibleRows = Array.from(host.querySelectorAll(".widget-tree-row"));
+          const order = visibleRows.map((el) => el.dataset.widget);
+          const anchor = ids[ids.length - 1];
+          const a = order.indexOf(anchor);
+          const b = order.indexOf(widget.id);
+          if (a >= 0 && b >= 0) {
+            const lo = Math.min(a, b);
+            const hi = Math.max(a, b);
+            command("select", { ids: order.slice(lo, hi + 1) });
+            return;
+          }
+        }
+        command("select", { ids: [widget.id] });
+      });
+      row.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        renameWidget(widget.id);
+      });
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        command("select", { ids: [widget.id] });
+        showContextMenu(ev.clientX, ev.clientY, [
+          { label: "重命名", run: () => renameWidget(widget.id) },
+          { label: "删除", run: () => { command("select", { ids: [widget.id] }); command("delete"); } },
+        ]);
+      });
+      host.appendChild(row);
+      if (kids.length && expanded[widget.id] !== false) {
+        kids.forEach((child) => appendRow(child, depth + 1));
+      }
+    }
+    forest.roots.forEach((root) => appendRow(root, 0));
+    if (!host.querySelector(".widget-tree-row")) {
+      const empty = document.createElement("div");
+      empty.className = "widget-tree-empty";
+      empty.textContent = filter
+        ? "无匹配控件（可搜 ID、类型中英文、文字）"
+        : "当前页面暂无控件";
+      host.appendChild(empty);
+    }
+    host.scrollTop = treeScrollTop;
+    const active = host.querySelector(".widget-tree-row.active");
+    if (active && typeof active.scrollIntoView === "function") {
+      active.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function parseTrackList(raw, fallback) {
+    const text = String(raw || "").trim();
+    if (!text) return fallback.slice();
+    return text.split(",").map((part) => {
+      const item = part.trim();
+      if (!item) return null;
+      if (/^\d+(\.\d+)?$/.test(item)) return Number(item);
+      return item;
+    }).filter((item) => item != null);
+  }
+
+  function renderLayoutPanel(widget, next) {
+    const panel = $("layout-panel");
+    if (!panel) return;
+    const form = $("props");
+    const multi = (next.selected_ids || []).length > 1;
+    const type = widget && widget.type;
+    const isContainer = !!(type && CONTAINER_TYPES.has(type)) && !multi;
+    const managed = !!(widget && widget.managed_by_layout);
+    panel.hidden = !widget || multi;
+    const flexBox = panel.querySelector('[data-role="flex-layout"]');
+    const gridBox = panel.querySelector('[data-role="grid-layout"]');
+    const gridChild = panel.querySelector('[data-role="grid-child"]');
+    const containerBox = panel.querySelector('[data-role="container-layout"]');
+    if (containerBox) containerBox.hidden = !isContainer;
+    const layoutType = (widget && widget.layout_type) || "absolute";
+    if (form.elements.layout_type) form.elements.layout_type.value = layoutType;
+    if (flexBox) flexBox.hidden = !(isContainer && layoutType === "flex");
+    if (gridBox) gridBox.hidden = !(isContainer && layoutType === "grid");
+    if (gridChild) gridChild.hidden = !(widget && widget.parent_layout_type === "grid" && !multi);
+    const layout = (widget && widget.layout) || {};
+    if (form.elements.flex_flow) form.elements.flex_flow.value = layout.flow || "row_wrap";
+    if (form.elements.flex_main_place) form.elements.flex_main_place.value = layout.main_place || "start";
+    if (form.elements.flex_cross_place) form.elements.flex_cross_place.value = layout.cross_place || "start";
+    if (form.elements.flex_track_place) form.elements.flex_track_place.value = layout.track_place || "start";
+    if (form.elements.flex_row_gap) form.elements.flex_row_gap.value = layout.row_gap != null ? layout.row_gap : "";
+    if (form.elements.flex_column_gap) form.elements.flex_column_gap.value = layout.column_gap != null ? layout.column_gap : "";
+    if (form.elements.grid_columns) {
+      form.elements.grid_columns.value = Array.isArray(layout.columns) ? layout.columns.join(",") : "1fr,1fr";
+    }
+    if (form.elements.grid_rows) {
+      form.elements.grid_rows.value = Array.isArray(layout.rows) ? layout.rows.join(",") : "40,1fr";
+    }
+    const grid = (widget && widget.grid) || {};
+    ["grid_column", "grid_row", "grid_column_span", "grid_row_span", "grid_x_align", "grid_y_align"].forEach((name) => {
+      const key = name.replace(/^grid_/, "");
+      if (!form.elements[name]) return;
+      if (key === "column") form.elements[name].value = grid.column != null ? grid.column : 0;
+      else if (key === "row") form.elements[name].value = grid.row != null ? grid.row : 0;
+      else if (key === "column_span") form.elements[name].value = grid.column_span != null ? grid.column_span : 1;
+      else if (key === "row_span") form.elements[name].value = grid.row_span != null ? grid.row_span : 1;
+      else if (key === "x_align") form.elements[name].value = grid.x_align || "stretch";
+      else if (key === "y_align") form.elements[name].value = grid.y_align || "stretch";
+    });
+    // 布局管理下的子项 X/Y 显示计算位置，禁止误写绝对坐标。
+    ["x", "y"].forEach((name) => {
+      const input = form.elements[name];
+      if (!input) return;
+      if (managed) {
+        const computed = name === "x" ? widget.computed_x : widget.computed_y;
+        if (computed != null) input.value = computed;
+        input.readOnly = true;
+        input.title = "由 Flex/Grid 计算，不能写入绝对坐标";
+      } else {
+        input.readOnly = false;
+        input.title = "";
+      }
+    });
+  }
+
+  function commitLayoutPanel() {
+    const form = $("props");
+    if (!form) return;
+    const layoutType = form.elements.layout_type ? form.elements.layout_type.value : "absolute";
+    const payload = { interaction_id: "layout-" + Date.now() };
+    if (form.elements.layout_type && !form.elements.layout_type.disabled && !$("layout-panel").querySelector('[data-role="container-layout"]').hidden) {
+      if (layoutType === "absolute") {
+        payload.layout = { type: "absolute" };
+      } else if (layoutType === "flex") {
+        payload.layout = {
+          type: "flex",
+          flow: form.elements.flex_flow.value,
+          main_place: form.elements.flex_main_place.value,
+          cross_place: form.elements.flex_cross_place.value,
+          track_place: form.elements.flex_track_place.value,
+        };
+        if (form.elements.flex_row_gap.value !== "") payload.layout.row_gap = Number(form.elements.flex_row_gap.value);
+        if (form.elements.flex_column_gap.value !== "") payload.layout.column_gap = Number(form.elements.flex_column_gap.value);
+      } else if (layoutType === "grid") {
+        payload.layout = {
+          type: "grid",
+          columns: parseTrackList(form.elements.grid_columns.value, ["1fr", "1fr"]),
+          rows: parseTrackList(form.elements.grid_rows.value, [40, "1fr"]),
+        };
+      }
+    }
+    const gridChild = $("layout-panel").querySelector('[data-role="grid-child"]');
+    if (gridChild && !gridChild.hidden) {
+      payload.grid = {
+        column: Number(form.elements.grid_column.value || 0),
+        row: Number(form.elements.grid_row.value || 0),
+        column_span: Number(form.elements.grid_column_span.value || 1),
+        row_span: Number(form.elements.grid_row_span.value || 1),
+        x_align: form.elements.grid_x_align.value || "stretch",
+        y_align: form.elements.grid_y_align.value || "stretch",
+      };
+    }
+    commandAsync("apply_layout", payload).then((result) => {
+      if (result && result.error) $("status").textContent = result.error;
+    });
+  }
+
+  function normalizeIssueLevel(item) {
+    const raw = String((item && (item.level || item.level_zh)) || "info");
+    if (raw === "错误" || raw === "error") return "error";
+    if (raw === "警告" || raw === "warning") return "warning";
+    if (raw === "通过") return "info";
+    return "info";
+  }
+
+  function openIssuesPanel() {
+    const tab = document.querySelector('.side-tabs[data-group="right"] [data-panel="issues"]');
+    if (tab) tab.click();
+  }
+
+  function renderIssues(list) {
+    latestIssues = Array.isArray(list) ? list : [];
+    const host = $("issues");
+    if (!host) return;
+    try {
+      const counts = { error: 0, warning: 0, info: 0 };
+      latestIssues.forEach((item) => {
+        const level = normalizeIssueLevel(item);
+        if (counts[level] != null) counts[level] += 1;
+      });
+      if ($("issue-count-error")) $("issue-count-error").textContent = String(counts.error);
+      if ($("issue-count-warning")) $("issue-count-warning").textContent = String(counts.warning);
+      if ($("issue-count-info")) $("issue-count-info").textContent = String(counts.info);
+      host.innerHTML = "";
+      latestIssues.forEach((item) => {
+        const level = normalizeIssueLevel(item);
+        if (!issueFilter[level]) return;
+        const li = document.createElement("li");
+        li.className = "level-" + level;
+        const title = document.createElement("div");
+        title.textContent = (item.level_zh || level) + ": " + (item.message || "");
+        li.appendChild(title);
+        const meta = document.createElement("span");
+        meta.className = "issue-meta";
+        const bits = [];
+        if (item.page_id) bits.push("页面 " + item.page_id);
+        if (item.widget_id) bits.push("控件 " + item.widget_id);
+        if (item.property) bits.push("属性 " + item.property);
+        if (item.code) bits.push(item.code);
+        meta.textContent = bits.join(" · ");
+        li.appendChild(meta);
+        li.addEventListener("click", () => {
+          commandAsync("focus_issue", {
+            page_id: item.page_id || "",
+            widget_id: item.widget_id || "",
+            property: item.property || "",
+            dsl_path: item.dsl_path || "",
+          }).then((result) => {
+            openIssuesPanel();
+            if (result && result.focus_property) {
+              const input = $("props") && $("props").elements[result.focus_property];
+              if (input) {
+                input.focus();
+                input.scrollIntoView({ block: "nearest" });
+              }
+            } else if (item.dsl_path && !(result && result.widget_id)) {
+              const tab = document.querySelector('.side-tabs[data-group="right"] [data-panel="dsl"]');
+              if (tab) tab.click();
+            }
+          });
+        });
+        host.appendChild(li);
+      });
+    } catch (err) {
+      host.innerHTML = "";
+      const li = document.createElement("li");
+      li.textContent = "问题列表渲染失败: " + (err && err.message ? err.message : err);
+      host.appendChild(li);
+    }
+  }
+
+  function nextRequestId() {
+    return "req-" + (++requestSeq) + "-" + Date.now();
+  }
+
+  function commandAsync(name, payload) {
+    const request_id = nextRequestId();
+    const body = Object.assign({}, payload || {}, { request_id: request_id });
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        commandWaiters = commandWaiters.filter((item) => item.request_id !== request_id);
+        resolve({ ok: false, error: "操作超时", request_id: request_id, timeout: true });
+      }, 120000);
+      commandWaiters.push({ request_id: request_id, resolve: resolve, timer: timer });
+      command(name, body);
+    });
+  }
+
+  function resolveCommandResult(result) {
+    if (!result || result.request_id == null) return;
+    const idx = commandWaiters.findIndex((item) => item.request_id === result.request_id);
+    if (idx < 0) return;
+    const waiter = commandWaiters[idx];
+    commandWaiters.splice(idx, 1);
+    window.clearTimeout(waiter.timer);
+    waiter.resolve(result);
+  }
+
+  function askConfirm(title, hint, buttons) {
+    return new Promise((resolve) => {
+      const modal = $("confirm-modal");
+      const actions = $("confirm-modal-actions");
+      if (!modal || !actions) {
+        resolve(null);
+        return;
+      }
+      confirmResolver = resolve;
+      $("confirm-modal-title").textContent = title || "确认";
+      $("confirm-modal-hint").textContent = hint || "";
+      actions.innerHTML = "";
+      (buttons || []).forEach((btn) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.textContent = btn.label;
+        if (btn.primary) el.className = "primary";
+        el.addEventListener("click", () => {
+          modal.hidden = true;
+          const resolver = confirmResolver;
+          confirmResolver = null;
+          if (resolver) resolver(btn.value);
+        });
+        actions.appendChild(el);
+      });
+      modal.hidden = false;
+    });
+  }
+
+  function updateFileTitle(next) {
+    editorDirty = !!(next && next.dirty);
+    desktopFileIo = next && next.desktop_file_io !== false;
+    documentTitle = (next && (next.document_title || next.document_path)) || "未命名工程";
+    let el = $("file-title");
+    if (!el) {
+      const cluster = document.querySelector("#toolbar .cluster.file");
+      if (!cluster) return;
+      el = document.createElement("span");
+      el.id = "file-title";
+      el.className = "file-title";
+      cluster.appendChild(el);
+    }
+    el.textContent = documentTitle;
+    el.title = (next && next.document_path) || documentTitle;
+    el.classList.toggle("is-dirty", !!(editorDirty || dslUserEdited));
+  }
+
+  function hasUnsavedLocalEdits() {
+    return !!(
+      editorDirty
+      || dslUserEdited
+      || pendingPropertyPatch
+      || propertyCommitTimer
+      || propertyInflight.length
+    );
+  }
+
+  async function ensureSavedOrDiscard(reason) {
+    if (!hasUnsavedLocalEdits()) return true;
+    const choice = await askConfirm(
+      "有未保存的修改",
+      reason || "当前工程有未保存修改，请选择操作。",
+      [
+        { label: "取消", value: "cancel" },
+        { label: "放弃修改", value: "discard" },
+        { label: "保存", value: "save", primary: true },
+      ]
+    );
+    if (choice === "cancel" || choice == null) return false;
+    if (choice === "discard") {
+      dslUserEdited = false;
+      pendingPropertyPatch = null;
+      return true;
+    }
+    const saved = await saveProject(false);
+    return !!(saved && saved.ok);
+  }
+
+  async function handleExternalConflict() {
+    const choice = await askConfirm(
+      "外部文件已变化",
+      "磁盘上的文件自打开/上次保存后已被修改。",
+      [
+        { label: "取消", value: "cancel" },
+        { label: "另存为", value: "save_as" },
+        { label: "覆盖", value: "overwrite", primary: true },
+      ]
+    );
+    if (choice === "overwrite") return saveProject(false, { force_overwrite: true });
+    if (choice === "save_as") return saveProject(true);
+    return { ok: false, cancelled: true };
+  }
+
+  async function saveProject(saveAs, extra) {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const payload = Object.assign({}, flushed.payload, extra || {});
+    if (!desktopFileIo) {
+      const result = await commandAsync("export_download", payload);
+      if (result && result.ok && result.text != null) {
+        const blob = new Blob([result.text], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = $("file-save");
+        a.href = url;
+        a.download = result.filename || "project.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        $("status").textContent = "已导出（浏览器下载，未确认写盘）";
+      }
+      if (result && result.ok && payload.dsl_text != null) dslUserEdited = false;
+      return result;
+    }
+    const result = await commandAsync(saveAs ? "save_as" : "save", payload);
+    if (result && result.conflict) {
+      return handleExternalConflict();
+    }
+    if (result && result.ok && payload.dsl_text != null) dslUserEdited = false;
+    return result;
+  }
+
+  async function openProject() {
+    if (!(await ensureSavedOrDiscard("打开前请处理未保存修改。"))) return;
+    if (desktopFileIo) {
+      await commandAsync("open_file", { discard: true });
+      return;
+    }
+    $("file-open").click();
+  }
+
+  async function newProject() {
+    if (!(await ensureSavedOrDiscard("新建前请处理未保存修改。"))) return;
+    await commandAsync("new_project", { discard: true });
+  }
+
+  async function loadExample() {
+    if (!(await ensureSavedOrDiscard("加载示例前请处理未保存修改。"))) return;
+    await commandAsync("open_example", { discard: true });
+  }
+
+  function showRecoverySessions(sessions) {
+    const modal = $("recovery-modal");
+    const list = $("recovery-list");
+    if (!modal || !list || recoveryShown) return;
+    if (!sessions || !sessions.length) return;
+    recoveryShown = true;
+    list.innerHTML = "";
+    sessions.forEach((item) => {
+      const li = document.createElement("li");
+      const meta = document.createElement("div");
+      meta.className = "recovery-meta";
+      const when = item.timestamp ? new Date(item.timestamp * 1000).toLocaleString() : "";
+      meta.textContent = (item.document_path || "未命名工程") + (when ? " · " + when : "");
+      const actions = document.createElement("div");
+      actions.className = "recovery-actions";
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "primary";
+      restore.textContent = "恢复";
+      restore.addEventListener("click", async () => {
+        await commandAsync("restore_recovery", { session_id: item.session_id });
+        li.remove();
+        if (!list.children.length) modal.hidden = true;
+      });
+      const discard = document.createElement("button");
+      discard.type = "button";
+      discard.textContent = "删除";
+      discard.addEventListener("click", async () => {
+        await commandAsync("discard_recovery", { session_id: item.session_id });
+        li.remove();
+        if (!list.children.length) modal.hidden = true;
+      });
+      actions.appendChild(restore);
+      actions.appendChild(discard);
+      li.appendChild(meta);
+      li.appendChild(actions);
+      list.appendChild(li);
+    });
+    modal.hidden = false;
+  }
+
+  async function handleCloseRequest(requestId) {
+    pendingCloseRequestId = requestId || nextRequestId();
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) {
+      pendingCloseRequestId = null;
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
+      }
+      return;
+    }
+    const payload = Object.assign({ request_id: pendingCloseRequestId }, flushed.payload);
+    let result = await commandAsync("request_close", payload);
+    if (result && result.needs_confirm === "dirty") {
+      const choice = await askConfirm(
+        "退出前有未保存修改",
+        "保存失败或取消将保持窗口打开。",
+        [
+          { label: "取消", value: "cancel" },
+          { label: "放弃并退出", value: "discard" },
+          { label: "保存并退出", value: "save", primary: true },
+        ]
+      );
+      if (choice == null || choice === "cancel") {
+        pendingCloseRequestId = null;
+        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+          window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
+        }
+        return;
+      }
+      const flushedAgain = await flushPendingEdits();
+      if (!flushedAgain.ok) {
+        pendingCloseRequestId = null;
+        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+          window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
+        }
+        return;
+      }
+      result = await commandAsync("confirm_close", Object.assign({}, flushedAgain.payload, {
+        request_id: pendingCloseRequestId,
+        action: choice,
+      }));
+    }
+    if (result && result.allow) {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ type: "host_control", name: "allow_close", request_id: pendingCloseRequestId });
+      }
+    } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+      window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
+    }
+    pendingCloseRequestId = null;
+  }
 
   function flushPropertyPreview() {
     if (propertyPreviewRaf) window.cancelAnimationFrame(propertyPreviewRaf);
@@ -61,14 +786,54 @@
     return { ok: true, value: input.value };
   }
 
+  function trackPropertyCommit(promise) {
+    if (!promise) return null;
+    const tracked = Promise.resolve(promise).then(
+      (result) => result,
+      (err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) })
+    ).finally(() => {
+      propertyInflight = propertyInflight.filter((item) => item !== tracked);
+    });
+    propertyInflight.push(tracked);
+    return tracked;
+  }
+
   function commitPendingProperty() {
     flushPropertyPreview();
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = 0;
     const patch = pendingPropertyPatch;
     pendingPropertyPatch = null;
-    if (!patch || !Object.keys(patch).length) return;
-    command("apply_properties", { patch: patch, interaction_id: propertyInteraction });
+    if (!patch || !Object.keys(patch).length) return null;
+    return trackPropertyCommit(
+      commandAsync("apply_properties", { patch: patch, interaction_id: propertyInteraction })
+    );
+  }
+
+  async function flushPendingEdits() {
+    commitPendingProperty();
+    // 等待定时器/失焦已发出、以及本轮新发出的全部在途属性提交。
+    while (propertyInflight.length) {
+      const batch = propertyInflight.slice();
+      const results = await Promise.all(batch);
+      for (let i = 0; i < results.length; i += 1) {
+        const result = results[i];
+        if (!result || result.ok === false || result.error) {
+          const message = (result && (result.error || result.message)) || "属性提交失败";
+          if ($("status")) $("status").textContent = message;
+          return { ok: false, error: message, property_error: true };
+        }
+      }
+    }
+    // lean 推送可能不带 dsl：未改 DSL 面板时不要回传过期文本，否则会覆盖属性/拖动结果。
+    const payload = {
+      dsl_user_edited: !!dslUserEdited,
+      dsl_base_revision: dslSyncedRevision,
+    };
+    if (dslUserEdited && $("dsl")) {
+      payload.dsl_text = $("dsl").value;
+    }
+    return { ok: true, payload: payload };
   }
 
   function previewAndQueueProperty(input) {
@@ -89,45 +854,71 @@
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
     if (id) queuePropertyPreview(id, patch);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
-    propertyCommitTimer = window.setTimeout(commitPendingProperty, 150);
+    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
 
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
     try {
+      if (next.command_result) {
+        if (next.command_result.capability_catalog) {
+          capabilityCatalog = next.command_result.capability_catalog;
+        }
+        resolveCommandResult(next.command_result);
+      }
+      if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      updateFileTitle(next);
+      if (Array.isArray(next.recovery_sessions) && next.recovery_sessions.length) {
+        showRecoverySessions(next.recovery_sessions);
+      }
       $("status").textContent = next.status || "";
       $("badge").textContent = next.badge || "";
-      $("dsl").value = next.dsl || "";
-      $("code").textContent = next.code || "";
-      $("log").textContent = next.log || "";
-      $("screen-w").value = (next.screen && next.screen.width) || 320;
-      $("screen-h").value = (next.screen && next.screen.height) || 240;
-      $("layout-assist").checked = !!next.layout_assist;
-      $("grid-enabled").checked = !!next.grid_enabled;
-      $("language").value = next.language === "English" ? "English" : "中文";
-      $("btn-design").classList.toggle("on", !next.run_mode);
-      $("btn-run").classList.toggle("on", !!next.run_mode);
-      $("btn-sim").classList.toggle("on", !!next.simulator_running);
-      $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
-      $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL / 运行模拟器";
+      // 用户正在编辑 DSL 时不得用后台状态覆盖输入框。
+      if (typeof next.dsl === "string" && !dslUserEdited) {
+        $("dsl").value = next.dsl;
+        dslSyncedRevision = Number(next.revision) || dslSyncedRevision;
+      } else if (typeof next.revision === "number" && !dslUserEdited) {
+        dslSyncedRevision = next.revision;
+      }
+      if (typeof next.code === "string") $("code").textContent = next.code;
+      if (typeof next.log === "string") $("log").textContent = next.log;
+      if (next.screen) {
+        $("screen-w").value = next.screen.width || 320;
+        $("screen-h").value = next.screen.height || 240;
+      }
+      if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
+      if ("grid_enabled" in next) $("grid-enabled").checked = !!next.grid_enabled;
+      if (next.language) $("language").value = next.language === "English" ? "English" : "中文";
+      if ("run_mode" in next) {
+        $("btn-design").classList.toggle("on", !next.run_mode);
+        $("btn-run").classList.toggle("on", !!next.run_mode);
+      }
+      if ("simulator_running" in next) {
+        $("btn-sim").classList.toggle("on", !!next.simulator_running);
+        $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
+        $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL / 运行模拟器";
+      }
       if (window.CanvasBridgeClient) {
         window.CanvasBridgeClient.options = Object.assign(window.CanvasBridgeClient.options || {}, next.options || {}, {
-          run_mode: !!next.run_mode,
+          run_mode: ("run_mode" in next) ? !!next.run_mode : !!(window.CanvasBridgeClient.options || {}).run_mode,
           selected_ids: next.selected_ids || [],
           page: next.current_page,
-          layout_assist: !!next.layout_assist,
-          grid_enabled: !!next.grid_enabled,
+          layout_assist: ("layout_assist" in next) ? !!next.layout_assist : !!(window.CanvasBridgeClient.options || {}).layout_assist,
+          grid_enabled: ("grid_enabled" in next) ? !!next.grid_enabled : !!(window.CanvasBridgeClient.options || {}).grid_enabled,
           place_tool: next.place_tool || (next.options && next.options.place_tool) || null,
+
           edit_scope: next.edit_scope || (next.options && next.options.edit_scope) || null,
         });
       }
       renderLists(next);
       renderProps(next.selected_widget, next);
-      if (next.kernel === "unavailable") {
-        $("kernel-error").hidden = false;
-        $("kernel-error-detail").textContent = next.kernel_error || "";
-      } else {
-        $("kernel-error").hidden = true;
+      if ("kernel" in next) {
+        if (next.kernel === "unavailable") {
+          $("kernel-error").hidden = false;
+          $("kernel-error-detail").textContent = next.kernel_error || "";
+        } else {
+          $("kernel-error").hidden = true;
+        }
       }
       if (next.scene && window.CanvasRenderer && window.CanvasInteract) {
         if (typeof window.__previewIngestScene === "function") {
@@ -153,110 +944,92 @@
   }
 
   function renderLists(next) {
-    const pages = $("page-list");
-    pages.innerHTML = "";
-    (next.pages || []).forEach((page) => {
-      const li = document.createElement("li");
-      li.textContent = page.name + (page.initial ? " (初始)" : "");
-      li.className = page.name === next.current_page ? "active" : "";
-      li.dataset.page = page.name;
-      li.addEventListener("click", () => command("set_page", { page: page.name }));
-      li.addEventListener("dblclick", (ev) => {
-        ev.preventDefault();
-        renamePage(page.name);
-      });
-      li.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        showContextMenu(ev.clientX, ev.clientY, [
-          { label: "重命名", run: () => renamePage(page.name) },
-          { label: "设为初始页", run: () => command("set_initial_page", { page: page.name }) },
-          { label: "删除", run: () => command("delete_page", { page: page.name }), disabled: (next.pages || []).length <= 1 },
-        ]);
-      });
-      pages.appendChild(li);
-    });
-    const widgets = $("widget-list");
-    widgets.innerHTML = "";
-    const byId = {};
-    (next.widgets || []).forEach((widget) => { byId[widget.id] = widget; });
-    (next.widgets || []).forEach((widget) => {
-      const li = document.createElement("li");
-      li.textContent = (widget.id || "") + " · " + (widget.type || "");
-      li.className = (next.selected_ids || []).includes(widget.id) ? "active" : "";
-      li.dataset.widget = widget.id;
-      let depth = 0;
-      let parent = widget.parent;
-      while (parent && byId[parent] && depth < 8) {
-        depth += 1;
-        parent = byId[parent].parent;
-      }
-      li.style.paddingLeft = (6 + depth * 14) + "px";
-      li.addEventListener("click", () => command("select", { ids: [widget.id] }));
-      li.addEventListener("dblclick", (ev) => {
-        ev.preventDefault();
-        renameWidget(widget.id);
-      });
-      li.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        command("select", { ids: [widget.id] });
-        showContextMenu(ev.clientX, ev.clientY, [
-          { label: "重命名", run: () => renameWidget(widget.id) },
-          { label: "删除", run: () => { command("select", { ids: [widget.id] }); command("delete"); } },
-        ]);
-      });
-      widgets.appendChild(li);
-    });
-    const issues = $("issues");
-    issues.innerHTML = "";
-    (next.issues || []).forEach((item) => {
-      const li = document.createElement("li");
-      li.textContent = item.level + ": " + item.message;
-      issues.appendChild(li);
-    });
-    const bar = $("type-bar");
-    if (!bar.dataset.ready) {
-      const groups = next.widget_type_groups;
-      const addButton = (host, typeId, label) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.dataset.type = typeId;
-        btn.textContent = label || typeId;
-        btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
-        btn.addEventListener("click", (ev) => {
-          if (typeId === "image" && !ev.shiftKey) {
-            pickImage(false);
-            return;
-          }
-          if (ev.shiftKey) command("arm_place", { widget_type: typeId });
-          else command("add_widget", { widget_type: typeId });
+    try {
+      if (Array.isArray(next.pages)) {
+        const pages = $("page-list");
+        pages.innerHTML = "";
+        next.pages.forEach((page) => {
+          const li = document.createElement("li");
+          li.textContent = page.name + (page.initial ? " (初始)" : "");
+          li.className = page.name === next.current_page ? "active" : "";
+          li.dataset.page = page.name;
+          li.addEventListener("click", () => command("set_page", { page: page.name }));
+          li.addEventListener("dblclick", (ev) => {
+            ev.preventDefault();
+            renamePage(page.name);
+          });
+          li.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showContextMenu(ev.clientX, ev.clientY, [
+              { label: "重命名", run: () => renamePage(page.name) },
+              { label: "设为初始页", run: () => command("set_initial_page", { page: page.name }) },
+              { label: "删除", run: () => command("delete_page", { page: page.name }), disabled: (next.pages || []).length <= 1 },
+            ]);
+          });
+          pages.appendChild(li);
         });
-        host.appendChild(btn);
-      };
-      if (groups && groups.length) {
-        groups.forEach((group) => {
-          const wrap = document.createElement("div");
-          wrap.className = "type-group";
-          const title = document.createElement("h3");
-          title.textContent = group.title;
-          wrap.appendChild(title);
-          const chips = document.createElement("div");
-          chips.className = "chips";
-          (group.types || []).forEach((item) => addButton(chips, item.id, item.label));
-          wrap.appendChild(chips);
-          bar.appendChild(wrap);
-        });
-      } else {
-        (next.widget_types || []).forEach((type) => addButton(bar, type, type));
+      } else if (next.current_page) {
+        const pages = $("page-list");
+        if (pages) {
+          pages.querySelectorAll("li").forEach((li) => {
+            li.classList.toggle("active", li.dataset.page === next.current_page);
+          });
+        }
       }
-      bar.dataset.ready = "1";
+      const widgets = $("widget-tree");
+      if (widgets) renderWidgetTree(next);
+      if (Array.isArray(next.issues)) renderIssues(next.issues);
+      if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      const bar = $("type-bar");
+      if (!bar.dataset.ready) {
+        const groups = next.widget_type_groups;
+        const addButton = (host, typeId, label) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.type = typeId;
+          btn.textContent = label || typeId;
+          btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
+          btn.addEventListener("click", (ev) => {
+            if (typeId === "image" && !ev.shiftKey) {
+              pickImage(false);
+              return;
+            }
+            if (ev.shiftKey) command("arm_place", { widget_type: typeId });
+            else command("add_widget", { widget_type: typeId });
+          });
+          host.appendChild(btn);
+        };
+        if (groups && groups.length) {
+          groups.forEach((group) => {
+            const wrap = document.createElement("div");
+            wrap.className = "type-group";
+            const title = document.createElement("h3");
+            title.textContent = group.title;
+            wrap.appendChild(title);
+            const chips = document.createElement("div");
+            chips.className = "chips";
+            (group.types || []).forEach((item) => addButton(chips, item.id, item.label));
+            wrap.appendChild(chips);
+            bar.appendChild(wrap);
+          });
+          bar.dataset.ready = "1";
+        } else if (next.widget_types && next.widget_types.length) {
+          next.widget_types.forEach((type) => addButton(bar, type, type));
+          bar.dataset.ready = "1";
+        }
+      }
+      const placing = next.place_tool && next.place_tool.type;
+      if (bar.dataset.ready) {
+        bar.querySelectorAll("button[data-type]").forEach((btn) => {
+          btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
+        });
+      }
+      document.body.classList.toggle("is-placing", !!placing);
+    } catch (err) {
+      const status = $("status");
+      if (status) status.textContent = "列表刷新失败: " + (err && err.message ? err.message : err);
     }
-    const placing = next.place_tool && next.place_tool.type;
-    bar.querySelectorAll("button[data-type]").forEach((btn) => {
-      btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
-    });
-    document.body.classList.toggle("is-placing", !!placing);
   }
 
   function setFieldEnabled(form, name, enabled) {
@@ -353,29 +1126,54 @@
     }
     const action = form.elements.event_action ? form.elements.event_action.value : "";
     const multi = multiCount > 1;
-    setFieldEnabled(form, "id", !!widget && !multi);
+    const caps = (next && next.property_capabilities) || {};
+    function enableByCapability(name, baseEnabled) {
+      const cap = caps[name];
+      const editable = !cap || cap.editable || cap.editor_only;
+      const enabled = !!baseEnabled && (cap ? !!cap.editable || !!cap.editor_only : true);
+      setFieldEnabled(form, name, enabled);
+      const input = form.elements[name];
+      const label = input && input.closest("label");
+      if (!label) return;
+      if (cap && !cap.editable && widget && widget[name] != null && widget[name] !== "") {
+        label.classList.add("is-readonly-capability");
+        label.dataset.capabilityReason = cap.reason || "当前后端只读保留";
+        input.readOnly = true;
+        input.disabled = false;
+      } else {
+        label.classList.remove("is-readonly-capability");
+        delete label.dataset.capabilityReason;
+        if (name !== "type" && name !== "asset") input.readOnly = false;
+      }
+      void editable;
+    }
+    enableByCapability("id", !!widget && !multi);
     setFieldEnabled(form, "type", !!widget);
-    setFieldEnabled(form, "text", !!hasText || (multi && !type));
-    setFieldEnabled(form, "text_color", !!hasText || (multi && !type));
-    setFieldEnabled(form, "font_size", !!hasText || (multi && !type));
-    setFieldEnabled(form, "font_family", !!hasText || (multi && !type));
-    setFieldEnabled(form, "min_value", !!hasRange || (multi && !type));
-    setFieldEnabled(form, "max_value", !!hasRange || (multi && !type));
-    setFieldEnabled(form, "value", !!hasRange || (multi && !type));
-    setFieldEnabled(form, "target", !!hasTarget && !multi);
-    setFieldEnabled(form, "asset", !!hasImage && !multi);
-    setFieldEnabled(form, "image_align", !!hasImage && !multi);
-    setFieldEnabled(form, "checked", ["switch", "checkbox", "led"].includes(type) || (multi && !type));
-    setFieldEnabled(form, "visible", !!widget);
-    setFieldEnabled(form, "locked", !!widget);
-    setFieldEnabled(form, "parent", !!widget && !multi);
-    setFieldEnabled(form, "event_trigger", !!widget && !multi);
-    setFieldEnabled(form, "event_action", !!widget && !multi);
-    setFieldEnabled(form, "event_page", !!widget && !multi && action === "navigate");
-    setFieldEnabled(form, "event_target", !!widget && !multi && ["toggle", "show", "hide"].includes(action));
+    enableByCapability("text", !!hasText || (multi && !type));
+    enableByCapability("text_color", !!hasText || (multi && !type));
+    enableByCapability("font_size", !!hasText || (multi && !type));
+    enableByCapability("font_family", !!hasText || (multi && !type));
+    enableByCapability("min_value", !!hasRange || (multi && !type));
+    enableByCapability("max_value", !!hasRange || (multi && !type));
+    enableByCapability("value", !!hasRange || (multi && !type));
+    enableByCapability("target", !!hasTarget && !multi);
+    enableByCapability("asset", !!hasImage && !multi);
+    enableByCapability("image_align", !!hasImage && !multi);
+    enableByCapability("checked", ["switch", "checkbox", "led"].includes(type) || (multi && !type));
+    enableByCapability("visible", !!widget);
+    enableByCapability("locked", !!widget);
+    enableByCapability("parent", !!widget && !multi);
+    enableByCapability("event_trigger", !!widget && !multi);
+    enableByCapability("event_action", !!widget && !multi);
+    enableByCapability("event_page", !!widget && !multi && action === "navigate");
+    enableByCapability("event_target", !!widget && !multi && ["toggle", "show", "hide"].includes(action));
+    ["x", "y", "width", "height", "bg_color", "border_color", "border_width", "radius", "opa"].forEach((name) => {
+      enableByCapability(name, !!widget);
+    });
     const pick = $("btn-pick-image");
     if (pick) pick.disabled = !hasImage || multi;
     renderComponentProps(widget, next, sources);
+    renderLayoutPanel(widget, next);
   }
 
   function renderComponentProps(widget, next, sources) {
@@ -606,20 +1404,44 @@
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const cmd = btn.getAttribute("data-cmd");
-      if (cmd === "open") $("file-open").click();
-      else if (cmd === "save") saveDsl();
-      else if (cmd === "new") command("new_project");
-      else if (cmd === "example") command("open_example");
-      else if (cmd === "validate") command("validate");
-      else if (cmd === "generate") command("generate", {});
-      else if (cmd === "new-page") command("new_page");
+      if (cmd === "open") openProject();
+      else if (cmd === "save") saveProject(false);
+      else if (cmd === "save-as") saveProject(true);
+      else if (cmd === "new") newProject();
+      else if (cmd === "example") loadExample();
+      else if (cmd === "validate") {
+        flushPendingEdits().then((flushed) => {
+          if (!flushed.ok) return;
+          commandAsync("validate", flushed.payload).then((result) => {
+            if (result && result.ok !== false && flushed.payload.dsl_text != null) dslUserEdited = false;
+          });
+        });
+      }
+      else if (cmd === "generate") {
+        flushPendingEdits().then((flushed) => {
+          if (!flushed.ok) return;
+          commandAsync("generate", flushed.payload).then((result) => {
+            if (result && result.ok && flushed.payload.dsl_text != null) dslUserEdited = false;
+            if (result && result.open_issues) openIssuesPanel();
+          });
+        });
+      }      else if (cmd === "new-page") command("new_page");
       else if (cmd === "rename-page") renamePage();
       else if (cmd === "delete-page") command("delete_page", {});
       else if (cmd === "set-initial") command("set_initial_page");
-      else if (cmd === "apply-dsl") command("dsl_replace", { text: $("dsl").value });
+      else if (cmd === "apply-dsl") {
+        dslUserEdited = true;
+        command("dsl_replace", { text: $("dsl").value });
+      }
       else if (cmd === "repair") command("repair_webview2");
     });
   });
+
+  if ($("dsl")) {
+    $("dsl").addEventListener("input", () => {
+      dslUserEdited = true;
+    });
+  }
 
   $("file-image").addEventListener("change", async (ev) => {
     const file = ev.target.files && ev.target.files[0];
@@ -638,18 +1460,89 @@
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
     const text = await file.text();
-    command("open_text", { text: text });
+    commandAsync("open_text", { text: text, discard: true });
     ev.target.value = "";
   });
 
-  function saveDsl() {
-    const blob = new Blob([$("dsl").value || ""], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = $("file-save");
-    a.href = url;
-    a.download = "project.json";
-    a.click();
-    URL.revokeObjectURL(url);
+  if ($("recovery-dismiss")) {
+    $("recovery-dismiss").addEventListener("click", () => {
+      command("dismiss_recovery");
+      $("recovery-modal").hidden = true;
+    });
+  }
+
+  ["error", "warning", "info"].forEach((level) => {
+    const el = $("issue-filter-" + level);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      issueFilter[level] = !!el.checked;
+      renderIssues(latestIssues);
+    });
+  });
+
+  if ($("widget-search")) {
+    $("widget-search").addEventListener("input", (ev) => {
+      treeFilter = String(ev.target.value || "");
+      renderWidgetTree({
+        widgets: lastTreeWidgets,
+        selected_ids: (window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.selected_ids) || [],
+        current_page: treeScopeKey.indexOf("page:") === 0 ? treeScopeKey.slice(5) : "",
+        edit_scope: treeScopeKey.indexOf("component:") === 0 ? { kind: "component", name: treeScopeKey.slice(10) } : null,
+      });
+    });
+  }
+  if ($("widget-tree-expand")) {
+    $("widget-tree-expand").addEventListener("click", () => {
+      lastTreeWidgets.forEach((widget) => { treeExpanded[widget.id] = true; });
+      renderWidgetTree({
+        widgets: lastTreeWidgets,
+        selected_ids: (window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.selected_ids) || [],
+        current_page: treeScopeKey.indexOf("page:") === 0 ? treeScopeKey.slice(5) : "",
+        edit_scope: treeScopeKey.indexOf("component:") === 0 ? { kind: "component", name: treeScopeKey.slice(10) } : null,
+      });
+    });
+  }
+  if ($("widget-tree-collapse")) {
+    $("widget-tree-collapse").addEventListener("click", () => {
+      treeExpanded = {};
+      lastTreeWidgets.forEach((widget) => { treeExpanded[widget.id] = false; });
+      renderWidgetTree({
+        widgets: lastTreeWidgets,
+        selected_ids: (window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.selected_ids) || [],
+        current_page: treeScopeKey.indexOf("page:") === 0 ? treeScopeKey.slice(5) : "",
+        edit_scope: treeScopeKey.indexOf("component:") === 0 ? { kind: "component", name: treeScopeKey.slice(10) } : null,
+      });
+    });
+  }
+  if ($("btn-apply-layout")) {
+    $("btn-apply-layout").addEventListener("click", () => commitLayoutPanel());
+  }
+  document.querySelectorAll("[data-layout-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const form = $("props");
+      if (!form) return;
+      const cmd = btn.getAttribute("data-layout-cmd");
+      let cols = parseTrackList(form.elements.grid_columns.value, ["1fr", "1fr"]);
+      let rows = parseTrackList(form.elements.grid_rows.value, [40, "1fr"]);
+      if (cmd === "add-col") cols.push("1fr");
+      if (cmd === "del-col" && cols.length > 1) cols.pop();
+      if (cmd === "add-row") rows.push("40");
+      if (cmd === "del-row" && rows.length > 1) rows.pop();
+      form.elements.grid_columns.value = cols.join(",");
+      form.elements.grid_rows.value = rows.join(",");
+    });
+  });
+  if ($("props") && $("props").elements.layout_type) {
+    $("props").elements.layout_type.addEventListener("change", () => {
+      const fakeWidget = {
+        type: $("props").elements.type.value,
+        layout_type: $("props").elements.layout_type.value,
+        layout: { type: $("props").elements.layout_type.value },
+        managed_by_layout: false,
+        parent_layout_type: "absolute",
+      };
+      renderLayoutPanel(fakeWidget, { selected_ids: ["x"] });
+    });
   }
 
   $("props").addEventListener("submit", (ev) => {
@@ -732,11 +1625,24 @@
 
   window.addEventListener("keydown", (ev) => {
     const modal = $("app-modal");
-    if (modal && !modal.hidden) {
+    const confirmModal = $("confirm-modal");
+    if ((modal && !modal.hidden) || (confirmModal && !confirmModal.hidden)) {
       if (ev.key === "Escape") {
         ev.preventDefault();
-        closeModal(null);
+        if (confirmModal && !confirmModal.hidden) {
+          confirmModal.hidden = true;
+          const resolver = confirmResolver;
+          confirmResolver = null;
+          if (resolver) resolver(null);
+        } else {
+          closeModal(null);
+        }
       }
+      return;
+    }
+    if (ev.ctrlKey && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      saveProject(!!ev.shiftKey);
       return;
     }
     if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
@@ -901,6 +1807,13 @@
         codeFile.appendChild(opt);
       });
       if (current) codeFile.value = current;
+    }
+  };
+
+  window.CanvasBridgeClient.onHostEvent = function (message) {
+    if (!message) return;
+    if (message.name === "close_request") {
+      handleCloseRequest(String(message.request_id || ""));
     }
   };
 })();

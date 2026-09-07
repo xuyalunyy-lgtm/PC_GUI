@@ -18,6 +18,7 @@
       <div class="cluster file">
         <button type="button" data-cmd="open">打开</button>
         <button type="button" data-cmd="save">保存</button>
+        <button type="button" data-cmd="save-as">另存为</button>
         <button type="button" data-cmd="new">空白工程</button>
         <button type="button" data-cmd="example">加载示例</button>
         <button type="button" data-cmd="validate">校验</button>
@@ -83,7 +84,12 @@
         <section class="side-panel" data-panel="widgets">
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
-          <ul id="widget-list"></ul>
+          <div class="widget-tree-toolbar">
+            <input id="widget-search" type="search" placeholder="搜索 ID / 类型 / 文字" spellcheck="false" />
+            <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
+            <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
+          </div>
+          <div id="widget-tree" class="widget-tree" role="tree"></div>
         </section>
         <section id="props-pane">
           <h2>属性</h2>
@@ -130,6 +136,105 @@
                 <label>Y <input name="y" /></label>
                 <label>宽 <input name="width" placeholder="120 / 50% / content" /></label>
                 <label>高 <input name="height" placeholder="40 / auto / content" /></label>
+              </div>
+              <div id="layout-panel" class="layout-panel" hidden>
+                <p class="layout-hint">切换 Flex/Grid 会保留子项顺序、尺寸与原坐标；切回 Absolute 使用已保存坐标。</p>
+                <div class="prop-grid" data-role="container-layout">
+                  <label class="span-2">容器布局
+                    <select name="layout_type">
+                      <option value="absolute">Absolute</option>
+                      <option value="flex">Flex</option>
+                      <option value="grid">Grid</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="prop-grid" data-role="flex-layout" hidden>
+                  <label>方向/换行
+                    <select name="flex_flow">
+                      <option value="row">row</option>
+                      <option value="row_wrap">row_wrap</option>
+                      <option value="row_reverse">row_reverse</option>
+                      <option value="row_wrap_reverse">row_wrap_reverse</option>
+                      <option value="column">column</option>
+                      <option value="column_wrap">column_wrap</option>
+                      <option value="column_reverse">column_reverse</option>
+                      <option value="column_wrap_reverse">column_wrap_reverse</option>
+                    </select>
+                  </label>
+                  <label>主轴对齐
+                    <select name="flex_main_place">
+                      <option value="start">start</option>
+                      <option value="end">end</option>
+                      <option value="center">center</option>
+                      <option value="space_evenly">space_evenly</option>
+                      <option value="space_around">space_around</option>
+                      <option value="space_between">space_between</option>
+                    </select>
+                  </label>
+                  <label>交叉轴对齐
+                    <select name="flex_cross_place">
+                      <option value="start">start</option>
+                      <option value="end">end</option>
+                      <option value="center">center</option>
+                      <option value="space_evenly">space_evenly</option>
+                      <option value="space_around">space_around</option>
+                      <option value="space_between">space_between</option>
+                    </select>
+                  </label>
+                  <label>轨道对齐
+                    <select name="flex_track_place">
+                      <option value="start">start</option>
+                      <option value="end">end</option>
+                      <option value="center">center</option>
+                      <option value="space_evenly">space_evenly</option>
+                      <option value="space_around">space_around</option>
+                      <option value="space_between">space_between</option>
+                    </select>
+                  </label>
+                  <label>行间距 <input name="flex_row_gap" type="number" min="0" /></label>
+                  <label>列间距 <input name="flex_column_gap" type="number" min="0" /></label>
+                </div>
+                <div data-role="grid-layout" hidden>
+                  <div class="prop-grid">
+                    <label class="span-2">列轨道（逗号分隔，如 1fr,80,20%）
+                      <input name="grid_columns" placeholder="1fr,1fr" />
+                    </label>
+                    <label class="span-2">行轨道
+                      <input name="grid_rows" placeholder="40,1fr" />
+                    </label>
+                  </div>
+                  <div class="row layout-track-actions">
+                    <button type="button" data-layout-cmd="add-col">加列</button>
+                    <button type="button" data-layout-cmd="del-col">删列</button>
+                    <button type="button" data-layout-cmd="add-row">加行</button>
+                    <button type="button" data-layout-cmd="del-row">删行</button>
+                  </div>
+                </div>
+                <div class="prop-grid" data-role="grid-child" hidden>
+                  <label>列 <input name="grid_column" type="number" min="0" /></label>
+                  <label>行 <input name="grid_row" type="number" min="0" /></label>
+                  <label>跨列 <input name="grid_column_span" type="number" min="1" /></label>
+                  <label>跨行 <input name="grid_row_span" type="number" min="1" /></label>
+                  <label>水平对齐
+                    <select name="grid_x_align">
+                      <option value="stretch">stretch</option>
+                      <option value="start">start</option>
+                      <option value="center">center</option>
+                      <option value="end">end</option>
+                    </select>
+                  </label>
+                  <label>垂直对齐
+                    <select name="grid_y_align">
+                      <option value="stretch">stretch</option>
+                      <option value="start">start</option>
+                      <option value="center">center</option>
+                      <option value="end">end</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="row">
+                  <button type="button" id="btn-apply-layout" class="primary">应用布局</button>
+                </div>
               </div>
             </details>
             <details class="prop-group">
@@ -215,6 +320,11 @@
           <button type="button" data-cmd="apply-dsl">应用 DSL</button>
         </section>
         <section class="side-panel" data-panel="issues">
+          <div class="issues-toolbar">
+            <label><input type="checkbox" id="issue-filter-error" checked /> 错误 <span id="issue-count-error">0</span></label>
+            <label><input type="checkbox" id="issue-filter-warning" checked /> 警告 <span id="issue-count-warning">0</span></label>
+            <label><input type="checkbox" id="issue-filter-info" checked /> 信息 <span id="issue-count-info">0</span></label>
+          </div>
           <ul id="issues"></ul>
         </section>
         <section class="side-panel" data-panel="log">
@@ -238,6 +348,23 @@
       <div class="app-modal-actions">
         <button type="button" id="app-modal-cancel">取消</button>
         <button type="button" id="app-modal-ok" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
+  <div id="confirm-modal" hidden>
+    <div class="app-modal-card" role="dialog" aria-modal="true">
+      <h3 id="confirm-modal-title">确认</h3>
+      <p id="confirm-modal-hint"></p>
+      <div class="app-modal-actions" id="confirm-modal-actions"></div>
+    </div>
+  </div>
+  <div id="recovery-modal" hidden>
+    <div class="app-modal-card" role="dialog" aria-modal="true">
+      <h3>发现未正常退出的草稿</h3>
+      <p id="recovery-modal-hint">可恢复最近草稿；恢复后标记为未保存，不会自动覆盖原文件。</p>
+      <ul id="recovery-list"></ul>
+      <div class="app-modal-actions">
+        <button type="button" id="recovery-dismiss">全部忽略</button>
       </div>
     </div>
   </div>

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""文件生命周期：原子写盘、指纹脏状态、打开校验顺序与恢复草稿。"""
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from document_lifecycle import (
+    RecoveryStore,
+    atomic_write_text,
+    canonical_dsl_text,
+    content_fingerprint,
+    file_fingerprint,
+)
+from editor_core import empty_project
+from editor_service import EditorService
+
+
+class AtomicWriteTests(unittest.TestCase):
+    def test_atomic_write_replaces_and_keeps_original_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "中文工程.json"
+            atomic_write_text(path, '{"a":1}\n')
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"a":1}\n')
+            original = path.read_text(encoding="utf-8")
+
+            def boom(src, dst):  # noqa: ANN001
+                raise OSError("simulated replace failure")
+
+            with mock.patch("document_lifecycle.os.replace", boom):
+                with self.assertRaises(OSError):
+                    atomic_write_text(path, '{"a":2}\n')
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertTrue(path.is_file())
+
+
+class EditorLifecycleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.recovery_root = self.root / "recovery"
+        patcher = mock.patch("editor_service.RecoveryStore")
+        self.addCleanup(patcher.stop)
+        self.RecoveryStoreMock = patcher.start()
+
+        def factory(*_a, **_k):  # noqa: ANN001
+            return RecoveryStore(root=self.recovery_root)
+
+        self.RecoveryStoreMock.side_effect = factory
+        self.service = EditorService()
+        # 避免启动示例干扰：重置为空白。
+        self.service._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n", mark_saved=True)
+
+    def tearDown(self) -> None:
+        self.service.shutdown_lifecycle()
+        self._tmp.cleanup()
+
+    def test_save_roundtrip_and_dirty_baseline(self) -> None:
+        path = self.root / "demo.json"
+        self.service._document_path = path
+        self.service._capture_save_baseline(path=path)
+        self.assertFalse(self.service._dirty)
+
+        spec = self.service._document.spec
+        spec["project"] = "changed"
+        self.service._write_spec_to_editor(spec)
+        self.assertTrue(self.service._dirty)
+
+        result = self.service._command_save({"force_overwrite": True}, save_as=False)
+        self.assertTrue(result.get("ok"))
+        self.assertFalse(self.service._dirty)
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(loaded.get("project"), "changed")
+
+        # 撤销回已保存内容后应为已保存（这里直接写回保存基线内容）。
+        self.service._write_spec_to_editor(loaded)
+        # 内容与基线相同
+        self.service._refresh_dirty_from_baseline()
+        self.assertFalse(self.service._dirty)
+
+    def test_open_bad_json_keeps_current_document(self) -> None:
+        before = json.loads(canonical_dsl_text(self.service._document.spec))
+        before_ids = [w.get("id") for w in (before.get("pages") or [{}])[0].get("widgets") or []]
+        result = self.service._command_open_text({"text": "{not-json", "discard": True})
+        self.assertFalse(result.get("ok"))
+        after = self.service._document.spec
+        after_ids = [w.get("id") for w in (after.get("pages") or [{}])[0].get("widgets") or []]
+        self.assertEqual(after.get("project"), before.get("project"))
+        self.assertEqual(after_ids, before_ids)
+
+    def test_external_conflict_requires_force(self) -> None:
+        path = self.root / "conflict.json"
+        atomic_write_text(path, canonical_dsl_text(empty_project()))
+        self.service._load_text(path.read_text(encoding="utf-8"), path=path, mark_saved=True)
+        # 外部修改
+        external = empty_project()
+        external["project"] = "external"
+        atomic_write_text(path, canonical_dsl_text(external))
+        self.service._document.spec["project"] = "local-edit"
+        self.service._write_spec_to_editor(self.service._document.spec)
+        blocked = self.service._command_save({}, save_as=False)
+        self.assertTrue(blocked.get("conflict"))
+        forced = self.service._command_save({"force_overwrite": True}, save_as=False)
+        self.assertTrue(forced.get("ok"))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")).get("project"), "local-edit")
+
+    def test_save_during_edit_keeps_newer_dirty(self) -> None:
+        path = self.root / "race.json"
+        self.service._document_path = path
+        self.service._capture_save_baseline(path=path)
+        self.service._document.spec["project"] = "v1"
+        self.service._write_spec_to_editor(self.service._document.spec)
+        # 模拟写盘前内容
+        text = canonical_dsl_text(self.service._document.spec)
+        fp = content_fingerprint(text)
+        atomic_write_text(path, text)
+        # 保存逻辑后半段：写盘后文档又变了
+        self.service._document.spec["project"] = "v2"
+        self.service._document.replace(self.service._document.spec)
+        self.service._document_path = path
+        self.service._disk_fingerprint = file_fingerprint(path)
+        self.service._saved_fingerprint = fp
+        self.service._refresh_dirty_from_baseline()
+        self.assertTrue(self.service._dirty)
+
+    def test_recovery_serial_write_and_restore(self) -> None:
+        store = RecoveryStore(root=self.recovery_root)
+        other = RecoveryStore(session_id="deadbeef", root=self.recovery_root)
+        other.schedule(
+            document=empty_project(),
+            dsl_draft='{"broken"',
+            document_path=str(self.root / "x.json"),
+            current_page="main",
+            dirty=True,
+            saved_fingerprint="abc",
+            idle_sec=0.01,
+        )
+        other.flush_now()
+        sessions = store.list_recoverable_sessions()
+        self.assertTrue(any(item["session_id"] == "deadbeef" for item in sessions))
+
+        result = self.service._command_restore_recovery({"session_id": "deadbeef"})
+        self.assertTrue(result.get("ok"))
+        self.assertTrue(self.service._dirty)
+        self.assertEqual(self.service._dsl_draft, '{"broken"')
+
+
+class RecoveryStoreTimingTests(unittest.TestCase):
+    def test_continuous_edits_flush_during_input(self) -> None:
+        """截止定时器不可被后续输入推迟：持续编辑期间必须落盘。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="burst")
+            max_interval = 0.12
+            draft = store.session_dir / "draft.json"
+            seen = False
+            end = time.monotonic() + max_interval * 5
+            i = 0
+            while time.monotonic() < end:
+                doc = empty_project()
+                doc["project"] = f"v{i}"
+                store.schedule(
+                    document=doc,
+                    dsl_draft=None,
+                    document_path=None,
+                    current_page="main",
+                    dirty=True,
+                    saved_fingerprint="x",
+                    idle_sec=30.0,
+                    max_interval_sec=max_interval,
+                )
+                if draft.is_file():
+                    seen = True
+                    break
+                time.sleep(0.01)
+                i += 1
+            self.assertTrue(seen, "持续高频编辑期间应在最大间隔后写出 draft.json")
+            data = json.loads(draft.read_text(encoding="utf-8"))
+            self.assertTrue(str(data["document"]["project"]).startswith("v"))
+
+    def test_flush_now_waits_for_inflight_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="wait")
+            release = threading.Event()
+            started = threading.Event()
+            original = store._write_payload
+
+            def slow_write(payload):  # noqa: ANN001
+                started.set()
+                release.wait(timeout=2.0)
+                original(payload)
+
+            store._write_payload = slow_write  # type: ignore[method-assign]
+            doc = empty_project()
+            doc["project"] = "persisted"
+            store.schedule(
+                document=doc, dsl_draft=None, document_path=None,
+                current_page="main", dirty=True, saved_fingerprint=None, idle_sec=60,
+            )
+            done = threading.Event()
+
+            def runner() -> None:
+                store.flush_now()
+                done.set()
+
+            threading.Thread(target=runner, daemon=True).start()
+            self.assertTrue(started.wait(timeout=1.0))
+            self.assertFalse(done.is_set(), "写盘未完成时 flush_now 不得返回")
+            release.set()
+            self.assertTrue(done.wait(timeout=2.0))
+            data = json.loads((store.session_dir / "draft.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["document"]["project"], "persisted")
+
+    def test_out_of_order_writes_keep_newest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="race")
+            release_old = threading.Event()
+            started_old = threading.Event()
+            original = store._write_payload
+
+            def slow_then_write(payload):  # noqa: ANN001
+                marker = (payload.get("document") or {}).get("project")
+                if marker == "old":
+                    started_old.set()
+                    release_old.wait(timeout=2.0)
+                original(payload)
+
+            store._write_payload = slow_then_write  # type: ignore[method-assign]
+            old_doc = empty_project()
+            old_doc["project"] = "old"
+            new_doc = empty_project()
+            new_doc["project"] = "new"
+            store.schedule(
+                document=old_doc, dsl_draft=None, document_path=None,
+                current_page="main", dirty=True, saved_fingerprint=None, idle_sec=60,
+            )
+            # 启动旧版本写入但卡住
+            t_old = threading.Thread(target=store.flush_now, daemon=True)
+            t_old.start()
+            self.assertTrue(started_old.wait(timeout=1.0))
+            store.schedule(
+                document=new_doc, dsl_draft=None, document_path=None,
+                current_page="main", dirty=True, saved_fingerprint=None, idle_sec=60,
+            )
+            t_new = threading.Thread(target=store.flush_now, daemon=True)
+            t_new.start()
+            # 先让新写入有机会拿到更新 pending；再放行旧写入
+            time.sleep(0.05)
+            release_old.set()
+            t_old.join(timeout=2.0)
+            t_new.join(timeout=2.0)
+            # 确保最终落盘最新
+            store.flush_now()
+            data = json.loads((store.session_dir / "draft.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["document"]["project"], "new")
+
+    def test_corrupt_primary_falls_back_to_prev(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = RecoveryStore(root=root, session_id="viewer")
+            folder = root / "broken"
+            folder.mkdir(parents=True)
+            good = empty_project()
+            good["project"] = "from-prev"
+            prev = {
+                "format_version": 1,
+                "session_id": "broken",
+                "document_path": None,
+                "content_fingerprint": "x",
+                "document": good,
+                "dsl_draft": None,
+                "current_page": "main",
+                "timestamp": time.time(),
+                "dirty": True,
+            }
+            (folder / "draft.json").write_text("{not-json", encoding="utf-8")
+            (folder / "draft.prev.json").write_text(json.dumps(prev), encoding="utf-8")
+            sessions = store.list_recoverable_sessions()
+            self.assertTrue(any(item["session_id"] == "broken" for item in sessions))
+            draft = store.load_draft("broken")
+            self.assertEqual(draft.document.get("project"), "from-prev")
+
+    def test_ignore_sessions_persist_across_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            writer = RecoveryStore(root=root, session_id="alive")
+            other = RecoveryStore(session_id="oldsess", root=root)
+            other.schedule(
+                document=empty_project(),
+                dsl_draft=None,
+                document_path=None,
+                current_page="main",
+                dirty=True,
+                saved_fingerprint=None,
+                idle_sec=0.01,
+            )
+            other.flush_now()
+            self.assertTrue(any(item["session_id"] == "oldsess" for item in writer.list_recoverable_sessions()))
+            writer.ignore_sessions(["oldsess"])
+            self.assertFalse(any(item["session_id"] == "oldsess" for item in writer.list_recoverable_sessions()))
+
+
+if __name__ == "__main__":
+    unittest.main()

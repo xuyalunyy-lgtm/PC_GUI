@@ -124,6 +124,14 @@
       if (type === "ui_state") {
         if (message.options) Object.assign(this.options, message.options);
         if (this.onUiState) this.onUiState(message);
+        return;
+      }
+      if (type === "host_event") {
+        if (this.onHostEvent) this.onHostEvent(message);
+        return;
+      }
+      if (type === "host_control") {
+        if (this.onHostControl) this.onHostControl(message);
       }
     },
 

@@ -2023,7 +2023,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Native Qt/LVGL UI productivity tool")
     sub = parser.add_subparsers(dest="command", required=True)
     gen = sub.add_parser("generate"); gen.add_argument("spec", type=Path); gen.add_argument("-o", "--output", type=Path, required=True)
+    gen.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
     tune = sub.add_parser("tune"); tune.add_argument("spec", type=Path); tune.add_argument("--set", dest="changes", action="append", required=True); tune.add_argument("-o", "--output", type=Path, required=True)
+    tune.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
     syn = sub.add_parser("sync"); syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
     comp = sub.add_parser("compile-verify"); comp.add_argument("source", type=Path); comp.add_argument("--compiler"); comp.add_argument("-I", "--include-dir", action="append", default=[]); comp.add_argument("-D", "--define", action="append", default=[])
     ver = sub.add_parser("verify"); ver.add_argument("source", type=Path)
@@ -2045,6 +2047,24 @@ def main() -> int:
             for change in args.changes:
                 set_property(spec, change)
             args.spec.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        from project_diagnostics import diagnose_project, has_errors
+        generator = "v3" if str(spec.get("generator_api_version", 2)) in {"3", "v3"} else "v2"
+        image_dir = Path(args.spec).resolve().parent / "images"
+        if not image_dir.is_dir():
+            image_dir = Path("images")
+        # CLI 默认兼容：缺失图片仅警告；--strict / GUI 交付生成仍为错误。
+        missing_level = "error" if bool(getattr(args, "strict", False)) else "warning"
+        issues = diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            missing_asset_level=missing_level,
+        )
+        for issue in issues:
+            stream = sys.stderr if issue.level == "error" else sys.stdout
+            print(f"{issue.level}: {issue.message}", file=stream)
+        if has_errors(issues):
+            return 1
         for path in generate(spec, args.output, args.command == "tune"):
             print(path)
         return 0

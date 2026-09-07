@@ -73,11 +73,46 @@ internal static class Program
             Size = new Size(1440, 900),
             MinimumSize = new Size(960, 640),
             BackColor = Color.FromArgb(23, 27, 34),
-            Text = "UI Productivity"
+            Text = "LVGL GUI"
         };
 
         var web = new WebView2 { Dock = DockStyle.Fill };
         form.Controls.Add(web);
+
+        bool allowClose = false;
+        int closeRequestSeq = 0;
+        bool closePromptPending = false;
+
+        form.FormClosing += (sender, e) =>
+        {
+            if (allowClose || parent != IntPtr.Zero)
+                return;
+            e.Cancel = true;
+            if (closePromptPending || web.CoreWebView2 == null)
+                return;
+            closePromptPending = true;
+            int requestId = ++closeRequestSeq;
+            string payload = "{\"messages\":[{\"type\":\"host_event\",\"name\":\"close_request\",\"request_id\":\"" + requestId + "\"}]}";
+            try
+            {
+                web.CoreWebView2.PostWebMessageAsJson(payload);
+            }
+            catch
+            {
+                closePromptPending = false;
+                // 宿主异常：保留恢复草稿后允许退出。
+                var choice = MessageBox.Show(
+                    "无法与编辑器通信。是否保留恢复草稿并退出？",
+                    "退出确认",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (choice == DialogResult.Yes)
+                {
+                    allowClose = true;
+                    form.BeginInvoke(new Action(() => form.Close()));
+                }
+            }
+        };
 
         form.Shown += async (sender, e) =>
         {
@@ -105,6 +140,18 @@ internal static class Program
                     try
                     {
                         var json = message.WebMessageAsJson;
+                        if (json != null && json.IndexOf("allow_close", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            allowClose = true;
+                            closePromptPending = false;
+                            form.BeginInvoke(new Action(() => form.Close()));
+                            return;
+                        }
+                        if (json != null && json.IndexOf("close_cancelled", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            closePromptPending = false;
+                            return;
+                        }
                         using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
                             await bridgeClient.PostAsync("api/push", body);
                     }
@@ -121,7 +168,15 @@ internal static class Program
                 {
                     if (relayStarted || !navArgs.IsSuccess) return;
                     relayStarted = true;
-                    var relayTask = RelayOutboundAsync(web, bridgeClient, bridgeCancel.Token);
+                    var relayTask = RelayOutboundAsync(web, bridgeClient, bridgeCancel.Token, () =>
+                    {
+                        allowClose = true;
+                        closePromptPending = false;
+                        form.BeginInvoke(new Action(() =>
+                        {
+                            if (!form.IsDisposed) form.Close();
+                        }));
+                    });
                 };
                 web.CoreWebView2.Navigate(url);
             }
@@ -143,7 +198,11 @@ internal static class Program
         Application.Run(form);
     }
 
-    private static async Task RelayOutboundAsync(WebView2 web, HttpClient client, System.Threading.CancellationToken cancel)
+    private static async Task RelayOutboundAsync(
+        WebView2 web,
+        HttpClient client,
+        System.Threading.CancellationToken cancel,
+        Action onAllowClose)
     {
         while (!cancel.IsCancellationRequested)
         {
@@ -152,6 +211,12 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
+                if (json != null && json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0
+                    && json.IndexOf("allow_close", StringComparison.Ordinal) >= 0)
+                {
+                    onAllowClose();
+                    // 仍转发给页面，便于清理 UI 状态。
+                }
                 web.BeginInvoke(new Action(() =>
                 {
                     if (!web.IsDisposed && web.CoreWebView2 != null)

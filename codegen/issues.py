@@ -13,7 +13,10 @@ class GenerationIssue:
     code: str
     message: str
     dsl_path: str = ""
+    page_id: str = ""
     widget_id: str = ""
+    property: str = ""
+    revision: int = 0
     short_zh: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -21,3 +24,6 @@ class GenerationIssue:
 
     def gui_text(self) -> str:
         return self.short_zh or self.message
+
+    def dedupe_key(self) -> tuple[Any, ...]:
+        return (self.level, self.stage, self.code, self.dsl_path, self.page_id, self.widget_id, self.property, self.message)

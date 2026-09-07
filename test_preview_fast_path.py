@@ -118,8 +118,10 @@ class PreviewFastPathTests(unittest.TestCase):
         self.assertIn("chrome.webview", bridge)
         self.assertIn("WebMessageReceived", host)
         self.assertIn("PostWebMessageAsJson", host)
+        self.assertIn("FormClosing", host)
+        self.assertIn("allow_close", host)
         self.assertIn("api/pull?wait=20", host)
-
+        self.assertIn("host_event", bridge)
 
 if __name__ == "__main__":
     unittest.main()
