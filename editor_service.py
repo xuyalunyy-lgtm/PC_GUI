@@ -138,6 +138,11 @@ class EditorService:
         self._disk_fingerprint: str | None = None
         self._dsl_draft: str | None = None
         self._desktop_file_io = True
+        self._launch_mode = "desktop"
+        self._runtime_metrics_lock = threading.Lock()
+        self._runtime_samples: dict[str, list[float]] = {
+            "command_ms": [], "projection_ms": [], "diagnostic_ms": [], "preview_compile_ms": [],
+        }
         self._recovery = RecoveryStore()
         self._recovery_prompt: list[dict[str, Any]] | None = None
         self._last_command_result: dict[str, Any] | None = None
@@ -266,6 +271,41 @@ class EditorService:
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
 
+    def configure_launch_mode(self, mode: str) -> None:
+        """Apply host-specific file-I/O restrictions before the UI connects."""
+        if mode not in {"desktop", "browser_debug", "automation"}:
+            raise ValueError(f"unsupported launch mode: {mode}")
+        self._launch_mode = mode
+        self._desktop_file_io = mode != "browser_debug"
+        if mode == "browser_debug":
+            self.status.configure(text="浏览器调试模式：仅导入与下载 JSON，不会直接写入本地工程")
+
+    def _record_runtime_metric(self, name: str, elapsed_ms: float) -> None:
+        """Keep a bounded runtime sample window for release evidence."""
+        value = max(0.0, float(elapsed_ms))
+        with self._runtime_metrics_lock:
+            samples = self._runtime_samples.setdefault(name, [])
+            samples.append(value)
+            if len(samples) > 240:
+                del samples[:-240]
+
+    def runtime_metrics(self) -> dict[str, Any]:
+        def summary(values: list[float]) -> dict[str, float | int]:
+            if not values:
+                return {"count": 0, "last_ms": 0.0, "p95_ms": 0.0}
+            ordered = sorted(values)
+            rank = (len(ordered) - 1) * 0.95
+            low = int(rank)
+            high = min(len(ordered) - 1, low + 1)
+            p95 = ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+            return {"count": len(values), "last_ms": round(values[-1], 3), "p95_ms": round(p95, 3)}
+
+        with self._runtime_metrics_lock:
+            measured = {name: summary(list(values)) for name, values in self._runtime_samples.items()}
+        host = self._canvas_host
+        bridge = getattr(host, "bridge_telemetry", None) if host is not None else None
+        return {"backend": measured, "bridge": bridge if isinstance(bridge, dict) else {}}
+
     def format_ui_message(self, state: dict[str, Any], *, force_full: bool = False) -> dict[str, Any]:
         """Return a full state or a v2 projection delta.
 
@@ -319,6 +359,7 @@ class EditorService:
         include_code: bool = True,
         change_set: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        started = time.perf_counter()
         generator = self._generator_api_version(spec)
         try:
             previous = getattr(self, "_ui_analysis_cache", None)
@@ -371,7 +412,7 @@ class EditorService:
                 if isinstance(page, dict)
             ],
         } if spec else {"pages": []}
-        return {
+        result = {
             "key": key,
             "issues": issues,
             "issue_objects": diagnosed,
@@ -379,6 +420,8 @@ class EditorService:
             "project": project,
             "generator": generator,
         }
+        self._record_runtime_metric("diagnostic_ms", (time.perf_counter() - started) * 1000.0)
+        return result
 
     def _schedule_ui_analysis(self, spec: dict[str, Any], key: int) -> None:
         previous = getattr(self, "_ui_analysis_timer", None)
@@ -416,14 +459,18 @@ class EditorService:
         include_catalog: bool = False,
         include_code: bool | None = None,
     ) -> dict[str, Any]:
-        with self._command_lock:
-            return self._ui_state_locked(
-                include_scene=include_scene,
-                include_analysis=include_analysis,
-                lean=lean,
-                include_catalog=include_catalog,
-                include_code=include_code,
-            )
+        started = time.perf_counter()
+        try:
+            with self._command_lock:
+                return self._ui_state_locked(
+                    include_scene=include_scene,
+                    include_analysis=include_analysis,
+                    lean=lean,
+                    include_catalog=include_catalog,
+                    include_code=include_code,
+                )
+        finally:
+            self._record_runtime_metric("projection_ms", (time.perf_counter() - started) * 1000.0)
 
     def _ui_state_locked(
         self,
@@ -568,10 +615,16 @@ class EditorService:
             "document_path": str(self._document_path) if self._document_path else None,
             "document_title": self._document_title(),
             "desktop_file_io": bool(self._desktop_file_io),
+            "launch_mode": self._launch_mode,
+            "debug_notice": (
+                "浏览器调试模式：仅导入与下载 JSON"
+                if self._launch_mode == "browser_debug" else ""
+            ),
             "command_result": command_result,
             "close_request_id": self._close_request_id,
             "capability_version": CAPABILITY_CATALOG_VERSION,
             "generator": generator,
+            "runtime_metrics": self.runtime_metrics(),
         }
         if include_catalog:
             state["capability_catalog"] = get_capability_catalog()
@@ -790,6 +843,7 @@ class EditorService:
                     with self._preview_compile_lock:
                         compiled = self.build_preview_scene(snapshot, include_program=True)
                     elapsed_ms = (time.perf_counter() - started) * 1000.0
+                    self._record_runtime_metric("preview_compile_ms", elapsed_ms)
                     with self._preview_compile_state_lock:
                         has_newer_request = self._preview_compile_pending is not None
                     if requested_revision != int(self._document.revision) or requested_page != self.current_page or has_newer_request:
@@ -1127,8 +1181,12 @@ class EditorService:
             callback(message)
 
     def handle_command(self, command: dict[str, Any]) -> dict[str, Any]:
-        with self._command_lock:
-            return self._handle_command_locked(command)
+        started = time.perf_counter()
+        try:
+            with self._command_lock:
+                return self._handle_command_locked(command)
+        finally:
+            self._record_runtime_metric("command_ms", (time.perf_counter() - started) * 1000.0)
 
     def _handle_command_locked(self, command: dict[str, Any]) -> dict[str, Any]:
         name = str(command.get("name") or command.get("type") or "")
@@ -2006,6 +2064,8 @@ class EditorService:
         blocked = self._guard_dirty_replace(payload)
         if blocked:
             return blocked
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式请使用“打开”导入 JSON 文件"}
         path_raw = payload.get("path")
         if path_raw:
             path = Path(str(path_raw))
@@ -3164,6 +3224,10 @@ class EditorService:
         self._log(self.status.cget("text"))
 
     def generate_files(self, folder: str | None = None, *, dsl_text: str | None = None) -> dict[str, Any]:
+        if not self._desktop_file_io:
+            message = "浏览器调试模式不写入生成目录，请使用桌面编辑器或 CLI 生成"
+            self.status.configure(text=message)
+            return {"ok": False, "error": message}
         flush = self._flush_pending_edits({"dsl_text": dsl_text} if dsl_text is not None else {})
         if not flush.get("ok"):
             self.status.configure(text=f"生成前提交失败: {flush.get('error')}")

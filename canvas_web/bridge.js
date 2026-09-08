@@ -72,6 +72,24 @@
     sequence: 0,
     transport: "http",
     _transport: null,
+    telemetry: {
+      inbound_messages: 0,
+      inbound_bytes: 0,
+      outbound_messages: 0,
+      outbound_bytes: 0,
+    },
+
+    _recordMessage: function (direction, message) {
+      const key = direction === "in" ? "inbound" : "outbound";
+      this.telemetry[key + "_messages"] += 1;
+      try {
+        this.telemetry[key + "_bytes"] += new Blob([JSON.stringify(message || {})]).size;
+      } catch (_err) { /* Telemetry must never affect the message path. */ }
+    },
+
+    getTelemetry: function () {
+      return Object.assign({ transport: this.transport, revision: this.revision }, this.telemetry);
+    },
 
     PreviewTransport: {
       createWebView2: createWebView2Transport,
@@ -87,6 +105,7 @@
 
     handleInbound(message) {
       if (!message || typeof message !== "object") return;
+      this._recordMessage("in", message);
       const type = String(message.type || "");
       if (type === "load") {
         const rev = Number(message.revision) || 0;
@@ -194,6 +213,7 @@
         kind: String(message && message.type || "message"),
         document_revision: this.revision,
       });
+      this._recordMessage("out", payload);
       if (this._transport) {
         this._transport.send(payload);
         return;

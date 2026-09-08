@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -39,6 +41,10 @@ internal static class Program
         string url = "about:blank";
         string browserFolder = null;
         string userData = null;
+        string automationScenario = null;
+        string automationResult = null;
+        string automationScreenshots = null;
+        int automationTimeoutMs = 180000;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -59,7 +65,32 @@ internal static class Program
                 userData = args[++i];
             else if (arg.StartsWith("--user-data=", StringComparison.Ordinal))
                 userData = arg.Substring(12);
+            else if (arg == "--automation-scenario" && i + 1 < args.Length)
+                automationScenario = args[++i];
+            else if (arg.StartsWith("--automation-scenario=", StringComparison.Ordinal))
+                automationScenario = arg.Substring(22);
+            else if (arg == "--automation-result" && i + 1 < args.Length)
+                automationResult = args[++i];
+            else if (arg.StartsWith("--automation-result=", StringComparison.Ordinal))
+                automationResult = arg.Substring(20);
+            else if (arg == "--automation-screenshots" && i + 1 < args.Length)
+                automationScreenshots = args[++i];
+            else if (arg.StartsWith("--automation-screenshots=", StringComparison.Ordinal))
+                automationScreenshots = arg.Substring(25);
+            else if (arg == "--automation-timeout-ms" && i + 1 < args.Length)
+                int.TryParse(args[++i], out automationTimeoutMs);
+            else if (arg.StartsWith("--automation-timeout-ms=", StringComparison.Ordinal))
+                int.TryParse(arg.Substring(24), out automationTimeoutMs);
         }
+        bool automation = !String.IsNullOrWhiteSpace(automationScenario)
+            || !String.IsNullOrWhiteSpace(automationResult);
+        if (automation && (String.IsNullOrWhiteSpace(automationScenario) || String.IsNullOrWhiteSpace(automationResult)))
+        {
+            MessageBox.Show("自动化模式需要 --automation-scenario 和 --automation-result", "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        automationTimeoutMs = Math.Max(1000, automationTimeoutMs);
+        if (automation) AutomationTrace(automationResult, "host started");
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -73,7 +104,7 @@ internal static class Program
             Size = new Size(1440, 900),
             MinimumSize = new Size(960, 640),
             BackColor = Color.FromArgb(23, 27, 34),
-            Text = "LVGL GUI"
+            Text = automation ? "LVGL GUI Automation" : "LVGL GUI",
         };
 
         var web = new WebView2 { Dock = DockStyle.Fill };
@@ -82,20 +113,24 @@ internal static class Program
         bool allowClose = false;
         int closeRequestSeq = 0;
         bool closePromptPending = false;
+        bool automationStarted = false;
+        Action startAutomation = null;
+        System.Threading.Timer automationFallback = null;
+        CoreWebView2 core = null;
 
         form.FormClosing += (sender, e) =>
         {
             if (allowClose || parent != IntPtr.Zero)
                 return;
             e.Cancel = true;
-            if (closePromptPending || web.CoreWebView2 == null)
+            if (closePromptPending || core == null)
                 return;
             closePromptPending = true;
             int requestId = ++closeRequestSeq;
             string payload = "{\"messages\":[{\"type\":\"host_event\",\"name\":\"close_request\",\"request_id\":\"" + requestId + "\"}]}";
             try
             {
-                web.CoreWebView2.PostWebMessageAsJson(payload);
+                core.PostWebMessageAsJson(payload);
             }
             catch
             {
@@ -129,13 +164,16 @@ internal static class Program
                     string.IsNullOrWhiteSpace(userData) ? null : userData,
                     new CoreWebView2EnvironmentOptions());
                 await web.EnsureCoreWebView2Async(env);
-                web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                web.CoreWebView2.Settings.AreDevToolsEnabled = true;
-                web.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                core = web.CoreWebView2;
+                if (core == null) throw new InvalidOperationException("WebView2 core initialization returned null");
+                if (automation) AutomationTrace(automationResult, "WebView2 core ready");
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreDevToolsEnabled = true;
+                core.Settings.IsStatusBarEnabled = false;
                 var bridgeBase = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
                 var bridgeClient = new HttpClient { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
-                web.CoreWebView2.WebMessageReceived += async (source, message) =>
+                core.WebMessageReceived += async (source, message) =>
                 {
                     try
                     {
@@ -159,16 +197,47 @@ internal static class Program
                 };
                 form.FormClosed += (closedSender, closedArgs) =>
                 {
+                    if (automationFallback != null) automationFallback.Dispose();
                     bridgeCancel.Cancel();
                     bridgeClient.Dispose();
                     bridgeCancel.Dispose();
                 };
-                bool relayStarted = false;
-                web.CoreWebView2.NavigationCompleted += (navSender, navArgs) =>
+                startAutomation = () =>
                 {
-                    if (relayStarted || !navArgs.IsSuccess) return;
+                    if (!automation || automationStarted) return;
+                    automationStarted = true;
+                    if (automationFallback != null) automationFallback.Dispose();
+                    AutomationTrace(automationResult, "DOM content loaded; automation requested");
+                    var automationTask = RunAutomationAsync(
+                        core,
+                        web,
+                        form,
+                        automationScenario,
+                        automationResult,
+                        automationScreenshots,
+                        automationTimeoutMs,
+                        () =>
+                        {
+                            allowClose = true;
+                            closePromptPending = false;
+                        });
+                };
+                core.DOMContentLoaded += (domSender, domArgs) =>
+                {
+                    startAutomation();
+                };
+                bool relayStarted = false;
+                core.NavigationCompleted += (navSender, navArgs) =>
+                {
+                    if (relayStarted) return;
                     relayStarted = true;
-                    var relayTask = RelayOutboundAsync(web, bridgeClient, bridgeCancel.Token, () =>
+                    if (automation) AutomationTrace(automationResult, "navigation completed: " + navArgs.IsSuccess);
+                    if (!navArgs.IsSuccess)
+                    {
+                        startAutomation();
+                        return;
+                    }
+                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, () =>
                     {
                         allowClose = true;
                         closePromptPending = false;
@@ -178,10 +247,26 @@ internal static class Program
                         }));
                     });
                 };
-                web.CoreWebView2.Navigate(url);
+                core.Navigate(url);
+                if (automation) AutomationTrace(automationResult, "navigation requested: " + url);
+                if (automation)
+                {
+                    automationFallback = new System.Threading.Timer(_ =>
+                    {
+                        AutomationTrace(automationResult, "navigation watchdog elapsed");
+                        try { form.BeginInvoke(new Action(() => startAutomation())); }
+                        catch { /* Closing form; no report is needed twice. */ }
+                    }, null, 15000, System.Threading.Timeout.Infinite);
+                }
             }
             catch (Exception ex)
             {
+                if (automation)
+                {
+                    WriteAutomationFailure(automationResult, ex);
+                    Application.Exit();
+                    return;
+                }
                 MessageBox.Show(ex.Message, "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
             }
@@ -199,6 +284,7 @@ internal static class Program
     }
 
     private static async Task RelayOutboundAsync(
+        CoreWebView2 core,
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
@@ -219,8 +305,8 @@ internal static class Program
                 }
                 web.BeginInvoke(new Action(() =>
                 {
-                    if (!web.IsDisposed && web.CoreWebView2 != null)
-                        web.CoreWebView2.PostWebMessageAsJson(json);
+                    if (!web.IsDisposed && core != null)
+                        core.PostWebMessageAsJson(json);
                 }));
             }
             catch
@@ -230,6 +316,102 @@ internal static class Program
             }
             if (retry) await Task.Delay(150);
         }
+    }
+
+    private static async Task RunAutomationAsync(
+        CoreWebView2 core,
+        WebView2 web,
+        Form form,
+        string scenarioPath,
+        string resultPath,
+        string screenshots,
+        int timeoutMs,
+        Action markAllowClose)
+    {
+        var started = Stopwatch.StartNew();
+        long workingSetStart = Process.GetCurrentProcess().WorkingSet64;
+        string browserResult = "null";
+        string error = null;
+        try
+        {
+            AutomationTrace(resultPath, "automation script starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
+            string scenario = File.ReadAllText(scenarioPath, Encoding.UTF8);
+            var scriptTask = core.ExecuteScriptAsync(
+                "(function(){if(!window.AgentGuiAutomation)throw new Error('AgentGuiAutomation is unavailable');return window.AgentGuiAutomation.run(" + scenario + ");})()");
+            var completed = await Task.WhenAny(scriptTask, Task.Delay(timeoutMs));
+            if (completed != scriptTask)
+                throw new TimeoutException("WebView2 automation timed out");
+            browserResult = await scriptTask;
+            AutomationTrace(resultPath, "automation script completed");
+            if (String.IsNullOrWhiteSpace(browserResult)) browserResult = "null";
+            if (!String.IsNullOrWhiteSpace(screenshots))
+            {
+                Directory.CreateDirectory(screenshots);
+                string screenshot = Path.Combine(screenshots, "webview2-final.png");
+                using (var stream = File.Create(screenshot))
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.ToString();
+            AutomationTrace(resultPath, "automation failed: " + ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                string directory = Path.GetDirectoryName(Path.GetFullPath(resultPath));
+                if (!String.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+                long workingSet = Process.GetCurrentProcess().WorkingSet64;
+                string report = "{\"host\":{\"elapsed_ms\":" + started.ElapsedMilliseconds
+                    + ",\"working_set_start_bytes\":" + workingSetStart
+                    + ",\"working_set_bytes\":" + workingSet
+                    + ",\"working_set_delta_bytes\":" + (workingSet - workingSetStart)
+                    + ",\"error\":" + JsonString(error) + "},\"browser\":" + browserResult + "}";
+                File.WriteAllText(resultPath, report, Encoding.UTF8);
+                AutomationTrace(resultPath, "result written");
+            }
+            catch { /* Result write failure is reflected by the Python harness. */ }
+            markAllowClose();
+            form.BeginInvoke(new Action(() =>
+            {
+                if (!form.IsDisposed) form.Close();
+            }));
+        }
+    }
+
+    private static string JsonString(string value)
+    {
+        if (value == null) return "null";
+        return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"")
+            .Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    }
+
+    private static void AutomationTrace(string resultPath, string message)
+    {
+        if (String.IsNullOrWhiteSpace(resultPath)) return;
+        try
+        {
+            File.AppendAllText(resultPath + ".host.log", DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine, Encoding.UTF8);
+        }
+        catch { /* Automation evidence must not break the editor. */ }
+    }
+
+    private static void WriteAutomationFailure(string resultPath, Exception error)
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(Path.GetFullPath(resultPath));
+            if (!String.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+            long workingSet = Process.GetCurrentProcess().WorkingSet64;
+            string report = "{\"host\":{\"elapsed_ms\":0,\"working_set_start_bytes\":" + workingSet
+                + ",\"working_set_bytes\":" + workingSet
+                + ",\"working_set_delta_bytes\":0,\"error\":" + JsonString(error.ToString()) + "},\"browser\":null}";
+            File.WriteAllText(resultPath, report, Encoding.UTF8);
+            AutomationTrace(resultPath, "startup failed: " + error.Message);
+        }
+        catch { /* The harness reports a missing result file explicitly. */ }
     }
 
     private static IntPtr ParseHandle(string text)

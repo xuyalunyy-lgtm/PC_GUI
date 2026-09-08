@@ -52,10 +52,39 @@ class CanvasHttpBridge:
         self.port = 0
         self._lock = threading.Lock()
         self._sequence = 0
+        self._telemetry: dict[str, Any] = {
+            "inbound_messages": 0,
+            "inbound_bytes": 0,
+            "outbound_messages": 0,
+            "outbound_bytes": 0,
+            "inbound_by_type": {},
+            "outbound_by_type": {},
+        }
 
     @property
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
+
+    def _record_telemetry(self, direction: str, message: dict[str, Any], size: int) -> None:
+        prefix = "inbound" if direction == "in" else "outbound"
+        kind = str(message.get("type") or message.get("name") or "message")
+        with self._lock:
+            self._telemetry[prefix + "_messages"] += 1
+            self._telemetry[prefix + "_bytes"] += max(0, int(size))
+            counts = self._telemetry[prefix + "_by_type"]
+            counts[kind] = int(counts.get(kind, 0)) + 1
+
+    @property
+    def telemetry(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "inbound_messages": int(self._telemetry["inbound_messages"]),
+                "inbound_bytes": int(self._telemetry["inbound_bytes"]),
+                "outbound_messages": int(self._telemetry["outbound_messages"]),
+                "outbound_bytes": int(self._telemetry["outbound_bytes"]),
+                "inbound_by_type": dict(self._telemetry["inbound_by_type"]),
+                "outbound_by_type": dict(self._telemetry["outbound_by_type"]),
+            }
 
     def set_asset_root(self, name: str, folder: Path) -> None:
         self.asset_roots[name] = Path(folder).resolve()
@@ -181,6 +210,8 @@ class CanvasHttpBridge:
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     self._send(400, b"bad json", "text/plain")
                     return
+                if isinstance(message, dict):
+                    bridge._record_telemetry("in", message, len(raw))
                 if bridge.on_message is not None:
                     try:
                         bridge.on_message(message if isinstance(message, dict) else {"type": "unknown"})
@@ -204,6 +235,11 @@ class CanvasHttpBridge:
             payload.setdefault("kind", str(payload.get("type") or "message"))
             if "revision" in payload:
                 payload.setdefault("document_revision", payload.get("revision"))
+        try:
+            payload_size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        except (TypeError, ValueError):
+            payload_size = 0
+        self._record_telemetry("out", payload, payload_size)
         message_type = str(payload.get("type") or "")
         with self._outbound_condition:
             if message_type in LATEST_WINS_TYPES:

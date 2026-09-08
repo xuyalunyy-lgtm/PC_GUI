@@ -4,18 +4,41 @@ from __future__ import annotations
 
 import json
 import logging
+import argparse
 import sys
 from pathlib import Path
 
 from canvas_bridge import CanvasState
 from editor_core import IMAGE_DIR
 from editor_service import EditorService
-from webview2_embed import WebView2Host, repair_webview2
+from webview2_embed import (
+    LAUNCH_AUTOMATION,
+    LAUNCH_BROWSER_DEBUG,
+    LAUNCH_DESKTOP,
+    WebView2Host,
+    repair_webview2,
+)
 
 
-def run_editor(service: EditorService | None = None) -> int:
+def run_editor(
+    service: EditorService | None = None,
+    *,
+    mode: str = LAUNCH_DESKTOP,
+    automation_scenario: Path | None = None,
+    automation_result: Path | None = None,
+    automation_screenshots: Path | None = None,
+    automation_timeout_sec: float = 180.0,
+) -> int:
     service = service or EditorService()
-    host = WebView2Host(asset_root=IMAGE_DIR)
+    service.configure_launch_mode(mode)
+    host = WebView2Host(
+        asset_root=IMAGE_DIR,
+        mode=mode,
+        automation_scenario=automation_scenario,
+        automation_result=automation_result,
+        automation_screenshots=automation_screenshots,
+        automation_timeout_sec=automation_timeout_sec,
+    )
 
     def on_state(state: str, detail: str) -> None:
         mapped = {
@@ -83,8 +106,30 @@ def run_editor(service: EditorService | None = None) -> int:
         host.destroy()
 
 
-def main() -> int:
-    return run_editor()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="启动 LVGL GUI WebView2 编辑器")
+    parser.add_argument(
+        "--browser-debug",
+        action="store_true",
+        help="显式启动 HTTP 浏览器调试模式；仅支持导入和下载 JSON。",
+    )
+    parser.add_argument("--automation-scenario", type=Path, help="WebView2 自动化场景 JSON")
+    parser.add_argument("--automation-result", type=Path, help="WebView2 自动化结果 JSON")
+    parser.add_argument("--automation-screenshots", type=Path, help="自动化截图输出目录")
+    parser.add_argument("--automation-timeout", type=float, default=180.0, help="自动化超时秒数")
+    args = parser.parse_args(argv)
+    automation = args.automation_scenario is not None or args.automation_result is not None
+    if automation and (args.automation_scenario is None or args.automation_result is None):
+        parser.error("--automation-scenario 与 --automation-result 必须同时指定")
+    if automation and args.browser_debug:
+        parser.error("自动化模式不能与 --browser-debug 同时使用")
+    return run_editor(
+        mode=LAUNCH_AUTOMATION if automation else (LAUNCH_BROWSER_DEBUG if args.browser_debug else LAUNCH_DESKTOP),
+        automation_scenario=args.automation_scenario,
+        automation_result=args.automation_result,
+        automation_screenshots=args.automation_screenshots,
+        automation_timeout_sec=args.automation_timeout,
+    )
 
 
 if __name__ == "__main__":

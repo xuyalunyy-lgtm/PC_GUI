@@ -32,10 +32,19 @@
 
 ## 已知限制
 
-- Edge `--app` 备用宿主无 `FormClosing` 拦截（仅 WebView2 SDK 宿主完整支持关窗保护）。
+- 正式桌面端必须使用 `CanvasWebViewHost.exe` SDK 宿主；SDK 宿主不可用会阻止启动，不再自动回退 Edge `--app`，从而避免未保存修改绕过关窗保护。
+- `python ui_editor.py --browser-debug` 仅用于 HTTP 调试：可导入、编辑、下载 JSON，但禁止直接本地保存、另存为和写目录生成；状态栏会持续标记该模式。
 - 500/1000 控件树性能：Python 侧基线见 `artifacts/perf/editor_scale_report.json`；拖动 10% 退化对比需同机 WebView2 手工测量。
-- 控件树本轮不含树内拖拽换父级与虚拟滚动。
+- 控件树本轮不含树内拖拽换父级。
 - 完整状态样式编辑器、工程资源打包、设备内存预算不在本轮。
+
+## 发布验收（WebView2）
+
+```powershell
+python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --absolute
+```
+
+自动化仅在 SDK 宿主地址携带 `?automation=1` 时暴露测试接口。它装载固定 4×500 fixture，执行冷启动、拖动、八方向缩放、平移/缩放、属性编辑、搜索、多选、快速切页和 1000 次混合压力循环；会保存 JSON/Markdown 报告、最终截图、前后端遥测、消息字节、revision 连续性与宿主工作集。普通 `windows-latest` CI 运行烟测和相对退化检测；仅 `webview2-perf` 专用 Windows Runner 阻断绝对帧率目标。
 
 ## 建议验证
 

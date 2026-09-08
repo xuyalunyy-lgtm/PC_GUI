@@ -718,6 +718,26 @@
   function updateFileTitle(next) {
     editorDirty = !!(next && next.dirty);
     desktopFileIo = next && next.desktop_file_io !== false;
+    const debugMode = next && next.launch_mode === "browser_debug";
+    document.body.classList.toggle("browser-debug", !!debugMode);
+    const notice = $("mode-notice");
+    if (notice) {
+      notice.textContent = (next && next.debug_notice) || "";
+      notice.hidden = !notice.textContent;
+    }
+    document.querySelectorAll('[data-cmd="generate"]').forEach((button) => {
+      button.disabled = !!debugMode;
+      button.title = debugMode
+        ? "浏览器调试模式不写入生成目录；请使用桌面编辑器或 CLI"
+        : "生成 LVGL 源文件";
+    });
+    document.querySelectorAll('[data-cmd="save-as"]').forEach((button) => {
+      button.disabled = !!debugMode;
+      button.title = debugMode ? "浏览器调试模式请使用“保存”下载 JSON" : "另存为";
+    });
+    document.querySelectorAll('[data-cmd="save"]').forEach((button) => {
+      button.title = debugMode ? "下载 JSON（不会直接写入本地工程）" : "保存 DSL";
+    });
     documentTitle = (next && (next.document_title || next.document_path)) || "未命名工程";
     let el = $("file-title");
     if (!el) {
@@ -1622,6 +1642,7 @@
 
   window.EditorChrome = {
     flushPendingEdits: flushPendingEdits,
+    commandAsync: commandAsync,
     showContextMenu: showContextMenu,
     hideContextMenu: hideContextMenu,
     renameWidget: renameWidget,

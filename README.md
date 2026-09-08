@@ -53,6 +53,13 @@ python ui_editor.py
 python ui_productivity_gui.py
 ```
 
+## 发布候选启动与真实 WebView2 验收
+
+- `python ui_editor.py` 是正式桌面模式：只能由 `CanvasWebViewHost.exe` SDK 宿主启动，以保证关闭窗口时能执行“保存 / 放弃 / 取消”保护。宿主缺失或编译失败会拒绝启动；请使用工具栏的“修复 WebView2”后重试。
+- `python ui_editor.py --browser-debug` 是显式 HTTP 浏览器调试模式。它可导入 JSON、编辑和下载 JSON，但禁用直接本地保存、另存为和写入生成目录；状态栏会持续显示“浏览器调试模式”。它不应用于正式编辑。
+- 真实 WebView2 验收命令：`python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --absolute`。报告写入 `webview2_report.json` 与 `webview2_report.md`，并包含截图、消息字节、前后端耗时、revision 与宿主工作集。
+- 通用 Windows CI 执行 SDK 宿主烟测及相对退化比较；带 `webview2-perf` 标签且设置 `ENABLE_WEBVIEW2_PERF=true` 的专用 Runner 执行绝对性能门槛。
+
 常用能力：
 
 - **打开 / 保存 / 另存为**（桌面端原生对话框；`Ctrl+S` / `Ctrl+Shift+S`）；Python 原子写盘，成功后才更新路径与未保存状态
@@ -138,9 +145,9 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 ### 本轮已知限制
 
-- WebView2 SDK 宿主支持关窗拦截；Edge `--app` 备用路径无完整 `FormClosing` 保护。
+- 正式桌面编辑器不再回退到 Edge `--app`；该路径仅由显式 `--browser-debug` 保留，并受本地写盘限制。
 - 拖动性能相对改动前 ≤10% 需同机 WebView2 手工对比（基准脚本覆盖树搜索/选中与诊断）。
-- 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器、资源打包和 WebView2 真实设备内存预算仍需专项验收。
+- 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器、资源打包和设备内存预算仍需下一阶段处理。
 
 ## 仓库说明
 

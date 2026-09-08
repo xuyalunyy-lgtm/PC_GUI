@@ -63,6 +63,31 @@ for name in ('lvgl_preview.js','lvgl_preview.wasm','lvgl_preview_runtime.js'):
         run: |
           python -m unittest discover -s . -p "test_*.py" -v
 
+      - name: Restore WebView2 relative baseline
+        id: restore-webview2-baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: artifacts/webview2-baseline
+          key: webview2-relative-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            webview2-relative-${{ github.ref_name }}-
+
+      - name: WebView2 SDK host automation smoke
+        shell: pwsh
+        run: |
+          $arguments = @('webview2_automation.py', '--out', 'artifacts/webview2-baseline', '--rounds', '1', '--stress-cycles', '20', '--timeout', '300')
+          if (Test-Path 'artifacts/webview2-baseline/webview2_report.json') {
+            $arguments += @('--baseline', 'artifacts/webview2-baseline/webview2_report.json')
+          }
+          python @arguments
+
+      - name: Save WebView2 relative baseline
+        if: ${{ always() && steps.restore-webview2-baseline.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: artifacts/webview2-baseline
+          key: webview2-relative-${{ github.ref_name }}-${{ github.sha }}
+
       - name: Node smoke (gallery + font classify)
         shell: pwsh
         run: |
@@ -89,4 +114,50 @@ for name in ('lvgl_preview.js','lvgl_preview.wasm','lvgl_preview_runtime.js'):
           path: |
             artifacts/preview_consistency/**
             preview_wasm/dist/build-info.json
+          if-no-files-found: ignore
+
+      - name: Upload WebView2 release evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webview2-release-evidence
+          path: |
+            artifacts/webview2-baseline/**
+            ui_productivity_gui.log
+          if-no-files-found: ignore
+
+  webview2-performance:
+    # A repository variable keeps ordinary forks/runners from queuing a job
+    # that needs an interactive, fixed-configuration Windows machine.
+    if: ${{ vars.ENABLE_WEBVIEW2_PERF == 'true' }}
+    runs-on: [self-hosted, Windows, webview2-perf]
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Bootstrap runtime + build WASM
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass
+          .\bootstrap_runtime.ps1
+
+      - name: Absolute WebView2 performance acceptance
+        shell: pwsh
+        run: |
+          python webview2_automation.py --out artifacts/webview2-performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
+
+      - name: Upload WebView2 performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webview2-performance-evidence
+          path: |
+            artifacts/webview2-performance/**
+            ui_productivity_gui.log
           if-no-files-found: ignore

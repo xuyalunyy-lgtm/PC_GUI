@@ -370,7 +370,7 @@
       <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
     </div>
-    <footer id="status-bar"><span id="status">就绪</span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
+    <footer id="status-bar"><span id="status">就绪</span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
@@ -410,5 +410,6 @@
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>
   <script src="editor.js"></script>
+  <script src="automation.js"></script>
 </body>
 </html>

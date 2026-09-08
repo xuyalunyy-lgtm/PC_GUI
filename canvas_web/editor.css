@@ -62,6 +62,19 @@ html, body.editor-shell {
   background: #1f7a4d;
   border-color: #1f7a4d;
 }
+#mode-notice {
+  margin-left: 8px;
+  padding: 2px 7px;
+  border: 1px solid #8b6b2e;
+  border-radius: 999px;
+  color: #f3d58b;
+  background: #352b18;
+  white-space: nowrap;
+}
+#toolbar button:disabled {
+  cursor: not-allowed;
+  opacity: .52;
+}
 #toolbar button.simulator-action[data-running="1"] {
   background: #9b3d47;
   border-color: #b6505b;

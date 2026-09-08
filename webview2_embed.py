@@ -32,6 +32,10 @@ WEBVIEW2_NUGET = {
 
 DOWNLOAD_HEADERS = {"User-Agent": "UIProductivityTool/1.0"}
 _EDGE_WEBVIEW_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+LAUNCH_DESKTOP = "desktop"
+LAUNCH_BROWSER_DEBUG = "browser_debug"
+LAUNCH_AUTOMATION = "automation"
+_LAUNCH_MODES = frozenset({LAUNCH_DESKTOP, LAUNCH_BROWSER_DEBUG, LAUNCH_AUTOMATION})
 
 user32 = ctypes.windll.user32
 
@@ -272,7 +276,7 @@ def prepare_webview2_runtime(
     *,
     progress_callback: Callable[[str], None] | None = None,
 ) -> tuple[Path | None, list[str]]:
-    """Prepare a launchable WebView2 host. Prefer system Evergreen runtime."""
+    """Prepare the secure SDK host required by the desktop editor."""
     status: list[str] = []
     evergreen = evergreen_webview2_info()
     if evergreen:
@@ -282,16 +286,13 @@ def prepare_webview2_runtime(
     if host is not None:
         folder = find_evergreen_browser_folder() or find_fixed_runtime(destination)
         return folder, status
-    if _find_edge_browser_exe() is not None:
-        status.append("系统 Microsoft Edge 可用（备用宿主）")
-        return None, status
     status.append("即时预览宿主不可用")
     return None, status
 
 
 def repair_webview2(progress_callback: Callable[[str], None] | None = None) -> tuple[bool, list[str]]:
     _folder, status = prepare_webview2_runtime(progress_callback=progress_callback)
-    ok = host_executable_path().is_file() or _find_edge_browser_exe() is not None
+    ok = host_executable_path().is_file()
     if ok and not any("宿主" in item for item in status):
         status.append("即时预览宿主可用")
     return ok, status
@@ -308,11 +309,23 @@ class WebView2Host:
         on_state: StateHandler | None = None,
         asset_root: Path | None = None,
         start_page: str = "index.html",
+        mode: str = LAUNCH_DESKTOP,
+        automation_scenario: Path | None = None,
+        automation_result: Path | None = None,
+        automation_screenshots: Path | None = None,
+        automation_timeout_sec: float = 180.0,
     ) -> None:
+        if mode not in _LAUNCH_MODES:
+            raise ValueError(f"unsupported launch mode: {mode}")
         self.parent_widget = parent_widget
         self.on_message = on_message
         self.on_state = on_state
         self._start_page = start_page
+        self.mode = mode
+        self._automation_scenario = Path(automation_scenario).resolve() if automation_scenario else None
+        self._automation_result = Path(automation_result).resolve() if automation_result else None
+        self._automation_screenshots = Path(automation_screenshots).resolve() if automation_screenshots else None
+        self._automation_timeout_sec = max(1.0, float(automation_timeout_sec))
         self._hwnd = 0
         if parent_widget is not None and hasattr(parent_widget, "winfo_id"):
             try:
@@ -334,7 +347,7 @@ class WebView2Host:
             self._http.set_asset_root("project", Path(asset_root))
         self._base_url = ""
         self._pending_attach_tries = 0
-        self._use_sdk_host = False
+        self._use_sdk_host = mode != LAUNCH_BROWSER_DEBUG
         self._watch_timer: threading.Timer | None = None
 
     @property
@@ -348,6 +361,10 @@ class WebView2Host:
     @property
     def base_url(self) -> str:
         return self._base_url
+
+    @property
+    def bridge_telemetry(self) -> dict[str, Any]:
+        return self._http.telemetry
 
     def _emit_state(self, state: str, detail: str = "") -> None:
         self._last_error = detail
@@ -370,11 +387,21 @@ class WebView2Host:
             self._emit_state("unavailable", "即时预览内核仅支持 Windows")
             return False
 
-        stop_stale_webview_hosts()
-        host, status = ensure_webview2_host(progress_callback=lambda m: self._emit_state("loading", m))
-        edge = _find_edge_browser_exe()
-        if host is None and edge is None:
-            self._emit_state("unavailable", "即时预览内核不可用：" + "; ".join(status))
+        if self.mode != LAUNCH_BROWSER_DEBUG:
+            stop_stale_webview_hosts()
+        host: Path | None = None
+        status: list[str] = []
+        if self.mode != LAUNCH_BROWSER_DEBUG:
+            host, status = ensure_webview2_host(progress_callback=lambda m: self._emit_state("loading", m))
+        if self.mode != LAUNCH_BROWSER_DEBUG and host is None:
+            self._emit_state(
+                "unavailable",
+                "安全 WebView2 宿主不可用；请使用“修复 WebView2”后重试：" + "; ".join(status),
+            )
+            return False
+        edge = _find_edge_browser_exe() if self.mode == LAUNCH_BROWSER_DEBUG else None
+        if self.mode == LAUNCH_BROWSER_DEBUG and edge is None:
+            self._emit_state("unavailable", "浏览器调试不可用：未找到 Microsoft Edge")
             return False
 
         if self._browser_folder is None:
@@ -387,14 +414,29 @@ class WebView2Host:
             return False
 
         url = self._base_url + self._start_page.lstrip("/")
+        if self.mode == LAUNCH_AUTOMATION:
+            url += ("&" if "?" in url else "?") + "automation=1"
         try:
-            if host is not None:
+            if self.mode != LAUNCH_BROWSER_DEBUG:
+                assert host is not None
                 self._use_sdk_host = True
                 command = [str(host), f"--url={url}", f"--user-data={self._user_data}"]
                 if self._hwnd:
                     command.append(f"--parent={self._hwnd}")
                 if self._browser_folder is not None:
                     command.append(f"--browser-folder={self._browser_folder}")
+                if self.mode == LAUNCH_AUTOMATION:
+                    if self._automation_scenario is None or self._automation_result is None:
+                        self._emit_state("unavailable", "自动化模式需要场景文件和结果文件")
+                        self._http.stop()
+                        return False
+                    command.extend([
+                        f"--automation-scenario={self._automation_scenario}",
+                        f"--automation-result={self._automation_result}",
+                        f"--automation-timeout-ms={int(self._automation_timeout_sec * 1000)}",
+                    ])
+                    if self._automation_screenshots is not None:
+                        command.append(f"--automation-screenshots={self._automation_screenshots}")
                 self._edge_proc = subprocess.Popen(command, cwd=str(host.parent))
             else:
                 self._use_sdk_host = False
