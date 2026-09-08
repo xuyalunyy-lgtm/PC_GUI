@@ -3,6 +3,7 @@
   "use strict";
 
   const roots = {
+    stageWrap: document.getElementById("stage-wrap"),
     stage: document.getElementById("stage"),
     screen: document.getElementById("screen"),
     assist: document.getElementById("assist"),
@@ -483,6 +484,8 @@
       scene.__nodeById = nodeMap;
       const node = nodeMap.get(id);
       if (!node) return false;
+      const previousGeometry = { x: node.x, y: node.y, w: node.w, h: node.h };
+      let refreshSpatialIndex = false;
       let changed = false;
       Object.keys(patch).forEach(function (name) {
         const value = patch[name];
@@ -501,19 +504,26 @@
             if (name === "width") node.w = numeric;
             else if (name === "height") node.h = numeric;
             else node[name] = numeric;
+            refreshSpatialIndex = true;
           }
         } else if (["bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size", "font_family"].includes(name)) {
           node.style = Object.assign({}, node.style || {});
           node.style[name] = value;
         } else if (["text", "value", "min_value", "max_value", "checked", "visible", "locked"].includes(name)) {
           node[name] = value;
-          if (name === "visible") node.hidden = !value;
+          if (name === "visible") {
+            node.hidden = !value;
+            refreshSpatialIndex = true;
+          }
         }
         const applied = !["x", "y", "width", "height", "locked"].includes(name) && previewRuntime && previewRuntime.setTransientProperty
           ? previewRuntime.setTransientProperty(id, name, value, node)
           : false;
         changed = applied || changed;
       });
+      if (refreshSpatialIndex && window.CanvasInteract && window.CanvasInteract.updateSpatialNode) {
+        window.CanvasInteract.updateSpatialNode(node, previousGeometry);
+      }
       if (window.CanvasRenderer && window.CanvasRenderer.updateInteraction) {
         window.CanvasRenderer.updatePreviewNode(node, roots);
         window.CanvasRenderer.updateInteraction(scene, roots, node);
@@ -607,11 +617,24 @@
   if (roots.assetTelemetry) {
     roots.assetTelemetry.addEventListener("click", showAssetDiagnostics);
   }
-  window.addEventListener("resize", function () {
-    if (scene) {
-      window.CanvasRenderer.fitStage(roots.stage, scene.screen.width, scene.screen.height);
-    }
-  });
+  let stageFitRaf = 0;
+  function scheduleStageFit() {
+    if (stageFitRaf) return;
+    stageFitRaf = window.requestAnimationFrame(function () {
+      stageFitRaf = 0;
+      if (scene) {
+        window.CanvasRenderer.fitStage(roots.stage, scene.screen.width, scene.screen.height);
+      }
+    });
+  }
+  // Splitter dragging and responsive drawers resize the workspace without a window
+  // resize. Observe the stable container, then coalesce all resize sources to a
+  // single paint-frame fit calculation.
+  if (typeof window.ResizeObserver === "function" && roots.stageWrap) {
+    const stageResizeObserver = new window.ResizeObserver(scheduleStageFit);
+    stageResizeObserver.observe(roots.stageWrap);
+  }
+  window.addEventListener("resize", scheduleStageFit);
 
   setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
   tryStartWasmPreview();

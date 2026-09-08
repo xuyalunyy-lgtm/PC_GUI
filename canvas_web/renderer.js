@@ -604,20 +604,26 @@
   function updateSnapGuides(roots, guides) {
     const host = roots.assist || roots.selection;
     if (!host) return;
-    host.querySelectorAll(":scope > .snap-guide").forEach((el) => el.remove());
-    if (!guides) return;
-    (guides.x || []).forEach((x) => {
-      const line = document.createElement("div");
-      line.className = "snap-guide is-x";
-      line.style.left = x + "px";
-      host.appendChild(line);
-    });
-    (guides.y || []).forEach((y) => {
-      const line = document.createElement("div");
-      line.className = "snap-guide is-y";
-      line.style.top = y + "px";
-      host.appendChild(line);
-    });
+    const cache = host.__snapGuideElements || { x: [], y: [] };
+    host.__snapGuideElements = cache;
+    const syncAxis = (axis, values) => {
+      const lines = cache[axis];
+      const wanted = values || [];
+      for (let index = 0; index < wanted.length; index += 1) {
+        let line = lines[index];
+        if (!line) {
+          line = document.createElement("div");
+          line.className = "snap-guide is-" + axis;
+          lines[index] = line;
+          host.appendChild(line);
+        }
+        if (axis === "x") line.style.left = wanted[index] + "px";
+        else line.style.top = wanted[index] + "px";
+      }
+      while (lines.length > wanted.length) lines.pop().remove();
+    };
+    syncAxis("x", guides && guides.x);
+    syncAxis("y", guides && guides.y);
   }
 
   function updateTransformHud(roots, info) {

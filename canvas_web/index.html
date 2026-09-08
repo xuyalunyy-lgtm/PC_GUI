@@ -68,20 +68,32 @@
           <button type="button" data-panel="widgets">控件</button>
         </nav>
         <section class="side-panel is-open" data-panel="pages">
+          <div class="nav-section-heading">
+            <span class="nav-section-kicker">项目结构</span>
+            <strong>页面</strong>
+          </div>
           <div class="current-page-bar">
             <label>当前页 <select id="page-current-select"></select></label>
             <span id="page-current-badge"></span>
           </div>
           <input id="page-search" type="search" placeholder="搜索页面" spellcheck="false" />
-          <div class="row">
-            <button type="button" data-cmd="new-page">新建</button>
-            <button type="button" data-cmd="set-initial">设为初始</button>
-            <button type="button" data-cmd="rename-page">重命名</button>
-            <button type="button" data-cmd="delete-page">删除</button>
-          </div>
+          <details class="nav-actions">
+            <summary>页面管理</summary>
+            <div class="row">
+              <button type="button" data-cmd="new-page">新建</button>
+              <button type="button" data-cmd="set-initial">设为初始</button>
+              <button type="button" data-cmd="rename-page">重命名</button>
+              <button type="button" data-cmd="delete-page">删除</button>
+            </div>
+          </details>
+          <div class="nav-list-heading"><span>全部页面</span><span class="nav-list-hint">选择后编辑</span></div>
           <ul id="page-list"></ul>
         </section>
         <section class="side-panel is-open" data-panel="widgets">
+          <div class="nav-section-heading">
+            <span class="nav-section-kicker">当前页面</span>
+            <strong>控件层级</strong>
+          </div>
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
           <div class="widget-tree-toolbar">
@@ -89,6 +101,7 @@
             <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
             <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
           </div>
+          <div class="nav-list-heading"><span>对象树</span><span class="nav-list-hint">按父子关系排列</span></div>
           <div id="widget-tree" class="widget-tree" role="tree"></div>
         </section>
         <section id="props-pane">
@@ -112,14 +125,21 @@
             </div>
           </section>
           <form id="props">
-            <details class="prop-group" open>
-              <summary>基础</summary>
-              <div class="prop-grid">
+            <details class="prop-group" data-group="identity" open>
+              <summary><span>对象</span><small>身份 · 内容 · 状态</small></summary>
+              <section class="prop-subgroup">
+                <h3>身份与层级</h3>
+                <div class="prop-grid">
                 <label>ID <input name="id" /></label>
                 <label>类型 <input name="type" readonly /></label>
                 <label class="span-2" data-field="parent">父级
                   <select name="parent"></select>
                 </label>
+                </div>
+              </section>
+              <section class="prop-subgroup">
+                <h3>内容与状态</h3>
+                <div class="prop-grid">
                 <label class="span-2" data-field="text">文字 <input name="text" /></label>
                 <label class="span-2" data-field="asset">图片资源
                   <span class="file-row">
@@ -145,10 +165,11 @@
                 <label data-field="checked">选中状态
                   <select name="checked"><option value="false">未选中</option><option value="true">已选中</option></select>
                 </label>
-              </div>
+                </div>
+              </section>
             </details>
-            <details class="prop-group" open>
-              <summary>布局</summary>
+            <details class="prop-group" data-group="geometry" open>
+              <summary><span>位置与尺寸</span><small>坐标 · 容器布局</small></summary>
               <div class="prop-grid">
                 <label>X <input name="x" /></label>
                 <label>Y <input name="y" /></label>
@@ -255,8 +276,8 @@
                 </div>
               </div>
             </details>
-            <details class="prop-group">
-              <summary>外观</summary>
+            <details class="prop-group" data-group="appearance">
+              <summary><span>外观</span><small>颜色 · 字体 · 边框</small></summary>
               <div class="prop-grid">
                 <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
                 <label data-field="text_color">文字色 <input name="text_color" placeholder="#20252B" /></label>
@@ -273,16 +294,16 @@
                 </label>
               </div>
             </details>
-            <details class="prop-group">
-              <summary>数据</summary>
+            <details class="prop-group" data-group="data">
+              <summary><span>数据</span><small>范围 · 当前值</small></summary>
               <div class="prop-grid">
                 <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
                 <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
             </details>
-            <details class="prop-group">
-              <summary>事件</summary>
+            <details class="prop-group" data-group="event">
+              <summary><span>事件</span><small>触发 · 动作</small></summary>
               <div class="prop-grid">
                 <label data-field="event_trigger">事件
                   <select name="event_trigger">

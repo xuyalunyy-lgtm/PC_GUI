@@ -61,6 +61,7 @@
   let treeExpandedBackup = null;
   let treeScrollTop = 0;
   let treeFilter = "";
+  let treeSearchRaf = 0;
   let treeScopeKey = "page:main";
   let pageFilter = "";
   let recentWidgetTypes = [];
@@ -236,6 +237,7 @@
     const rows = Array.from(host.querySelectorAll(":scope > .widget-tree-row"));
     if (host.__virtualTree) {
       host.removeEventListener("scroll", host.__virtualTree.onScroll);
+      if (host.__virtualTree.raf) window.cancelAnimationFrame(host.__virtualTree.raf);
       host.__virtualTree = null;
     }
     if (rows.length <= 200) {
@@ -251,10 +253,16 @@
       rowHeight,
       top,
       bottom,
+      raf: 0,
+      start: -1,
+      end: -1,
       mount() {
         const count = Math.max(1, Math.ceil(host.clientHeight / rowHeight) + 20);
         const start = Math.max(0, Math.floor(host.scrollTop / rowHeight) - 10);
         const end = Math.min(rows.length, start + count);
+        if (start === state.start && end === state.end) return;
+        state.start = start;
+        state.end = end;
         top.style.height = (start * rowHeight) + "px";
         bottom.style.height = Math.max(0, (rows.length - end) * rowHeight) + "px";
         host.replaceChildren(top, bottom);
@@ -262,7 +270,13 @@
         rows.slice(start, end).forEach((row) => frag.appendChild(row));
         host.insertBefore(frag, bottom);
       },
-      onScroll() { state.mount(); },
+      onScroll() {
+        if (state.raf) return;
+        state.raf = window.requestAnimationFrame(() => {
+          state.raf = 0;
+          state.mount();
+        });
+      },
     };
     host.__virtualTree = state;
     state.mount();
@@ -414,11 +428,7 @@
       row.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        command("select", { ids: [widget.id] });
-        showContextMenu(ev.clientX, ev.clientY, [
-          { label: "重命名", run: () => renameWidget(widget.id) },
-          { label: "删除", run: () => { command("select", { ids: [widget.id] }); command("delete"); } },
-        ]);
+        showWidgetContextMenu(ev.clientX, ev.clientY, widget, next.selected_ids || []);
       });
       host.appendChild(row);
       if (kids.length && expanded[widget.id] !== false) {
@@ -1992,15 +2002,130 @@
     menu.innerHTML = "";
   }
 
+  function openContextInspector() {
+    const button = $("btn-properties");
+    if (button) button.click();
+    const pane = $("props-pane");
+    if (pane && typeof pane.scrollTo === "function") pane.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function contextTargetIds(widgetId, selectedIds) {
+    const current = Array.isArray(selectedIds) ? selectedIds.filter(Boolean) : [];
+    return current.includes(widgetId) ? current : [widgetId];
+  }
+
+  async function prepareContextSelection(widgetId, selectedIds) {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return null;
+    const ids = contextTargetIds(widgetId, selectedIds);
+    const result = await commandAsync("select", { ids: ids });
+    if (result && (result.ok === false || result.error)) return null;
+    return ids;
+  }
+
+  async function runWidgetContextCommand(widget, selectedIds, name, payload, successText) {
+    const ids = await prepareContextSelection(widget.id, selectedIds);
+    if (!ids) return null;
+    const result = await commandAsync(name, payload || {});
+    if (result && (result.ok === false || result.error)) {
+      if ($("status")) $("status").textContent = result.error || result.message || "操作失败";
+      return result;
+    }
+    if (successText && $("status")) $("status").textContent = successText;
+    return result;
+  }
+
+  async function patchWidgetFromContext(widget, selectedIds, patch, successText) {
+    const ids = await prepareContextSelection(widget.id, selectedIds);
+    if (!ids) return null;
+    propertyInteraction = "context-" + (++propertyInteractionCounter);
+    const payload = Object.assign(capturePropertyTarget(widget.id), {
+      target_ids: ids,
+      target_widget_id: widget.id,
+      patch: patch,
+      interaction_id: propertyInteraction,
+      property_sequence: ++propertySequence,
+    });
+    const result = await commandAsync("apply_properties", payload);
+    if (result && (result.ok === false || result.error)) {
+      if ($("status")) $("status").textContent = result.error || result.message || "操作失败";
+      return result;
+    }
+    if (successText && $("status")) $("status").textContent = successText;
+    return result;
+  }
+
+  function showWidgetContextMenu(x, y, widget, selectedIds) {
+    if (!widget) return;
+    const ids = contextTargetIds(widget.id, selectedIds);
+    // Give immediate visual feedback, while each action still awaits selection
+    // and pending Inspector input before modifying the document.
+    command("select", { ids: ids });
+    const multi = ids.length > 1;
+    const isVisible = widget.visible !== false;
+    const isLocked = !!widget.locked;
+    const items = [];
+    if (widget.type === "component") {
+      items.push({ label: "进入组件定义", run: () => command("enter_component", { id: widget.id }) });
+    }
+    items.push({ label: "在属性面板编辑", run: openContextInspector });
+    items.push({ separator: true });
+    items.push({ label: "重命名", run: async () => {
+      const prepared = await prepareContextSelection(widget.id, ids);
+      if (prepared) renameWidget(widget.id);
+    } });
+    items.push({ label: "复制", run: () => runWidgetContextCommand(widget, ids, "copy", {}, "已复制所选控件；右键可粘贴") });
+    items.push({ label: "粘贴为新控件", run: () => runWidgetContextCommand(widget, ids, "paste") });
+    items.push({ separator: true });
+    items.push({
+      label: isVisible ? (multi ? "隐藏所选控件" : "隐藏控件") : (multi ? "显示所选控件" : "显示控件"),
+      run: () => patchWidgetFromContext(widget, ids, { visible: !isVisible }, !isVisible ? "已显示所选控件" : "已隐藏所选控件"),
+    });
+    items.push({
+      label: isLocked ? (multi ? "解锁所选控件" : "解锁控件") : (multi ? "锁定所选控件" : "锁定控件"),
+      run: () => patchWidgetFromContext(widget, ids, { locked: !isLocked }, !isLocked ? "已解锁所选控件" : "已锁定所选控件"),
+    });
+    if (multi) {
+      items.push({ separator: true });
+      items.push({ label: "组合为容器", run: () => runWidgetContextCommand(widget, ids, "group", {}, "已组合所选控件") });
+      items.push({ label: "左对齐", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "left" }, "已左对齐所选控件") });
+      items.push({ label: "水平居中", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "hcenter" }, "已水平居中所选控件") });
+      items.push({ label: "顶对齐", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "top" }, "已顶对齐所选控件") });
+      items.push({ label: "垂直居中", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "vcenter" }, "已垂直居中所选控件") });
+    } else if (widget.type === "container") {
+      items.push({ separator: true });
+      items.push({ label: "解散容器", run: () => runWidgetContextCommand(widget, ids, "ungroup", {}, "已解散容器") });
+    }
+    items.push({ separator: true });
+    items.push({ label: multi ? "删除所选控件…" : "删除控件…", danger: true, run: async () => {
+      const prepared = await prepareContextSelection(widget.id, ids);
+      if (!prepared) return;
+      const choice = await askConfirm(
+        "删除控件",
+        prepared.length > 1 ? ("将删除所选的 " + prepared.length + " 个控件，操作可撤销。") : "将删除当前控件，操作可撤销。",
+        [{ label: "取消", value: "cancel" }, { label: "删除", value: "delete", primary: true }]
+      );
+      if (choice === "delete") await commandAsync("delete", {});
+    } });
+    showContextMenu(x, y, items);
+  }
+
   function showContextMenu(x, y, items) {
     const menu = $("ctx-menu");
     if (!menu) return;
     menu.innerHTML = "";
     items.forEach((item) => {
+      if (item.separator) {
+        const divider = document.createElement("hr");
+        divider.className = "ctx-menu-separator";
+        menu.appendChild(divider);
+        return;
+      }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = item.label;
       btn.disabled = !!item.disabled;
+      btn.classList.toggle("danger", !!item.danger);
       btn.addEventListener("click", () => {
         hideContextMenu();
         if (!item.disabled && item.run) item.run();
@@ -2021,6 +2146,7 @@
     showContextMenu: showContextMenu,
     hideContextMenu: hideContextMenu,
     renameWidget: renameWidget,
+    showWidgetContextMenu: showWidgetContextMenu,
     setStatus: function (text) {
       const el = $("status");
       if (el) el.textContent = String(text || "");
@@ -2254,11 +2380,15 @@
   if ($("widget-search")) {
     $("widget-search").addEventListener("input", (ev) => {
       treeFilter = String(ev.target.value || "");
-      renderWidgetTree({
-        widgets: lastTreeWidgets,
-        selected_ids: (window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.selected_ids) || [],
-        current_page: treeScopeKey.indexOf("page:") === 0 ? treeScopeKey.slice(5) : "",
-        edit_scope: treeScopeKey.indexOf("component:") === 0 ? { kind: "component", name: treeScopeKey.slice(10) } : null,
+      if (treeSearchRaf) return;
+      treeSearchRaf = window.requestAnimationFrame(() => {
+        treeSearchRaf = 0;
+        renderWidgetTree({
+          widgets: lastTreeWidgets,
+          selected_ids: (window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.selected_ids) || [],
+          current_page: treeScopeKey.indexOf("page:") === 0 ? treeScopeKey.slice(5) : "",
+          edit_scope: treeScopeKey.indexOf("component:") === 0 ? { kind: "component", name: treeScopeKey.slice(10) } : null,
+        });
       });
     });
   }
@@ -2493,8 +2623,14 @@
     label.title = "预览更新类型：" + kind;
   });
   $("props").querySelectorAll("details.prop-group").forEach((details, index) => {
-    const key = details.querySelector("summary") ? details.querySelector("summary").textContent.trim() : String(index);
+    const key = details.dataset.group || (details.querySelector("summary") ? details.querySelector("summary").textContent.trim() : String(index));
+    const legacyKeys = { identity: "基础", geometry: "布局", appearance: "外观", data: "数据", event: "事件" };
+    const legacyKey = legacyKeys[key];
     if (Object.prototype.hasOwnProperty.call(propertyGroupState, key)) details.open = !!propertyGroupState[key];
+    else if (legacyKey && Object.prototype.hasOwnProperty.call(propertyGroupState, legacyKey)) {
+      details.open = !!propertyGroupState[legacyKey];
+      propertyGroupState[key] = details.open;
+    }
     details.addEventListener("toggle", () => {
       propertyGroupState[key] = details.open;
       try { window.localStorage.setItem("agent_gui_property_groups", JSON.stringify(propertyGroupState)); } catch (_err) { /* ignore */ }

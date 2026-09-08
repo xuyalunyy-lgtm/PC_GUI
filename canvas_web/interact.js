@@ -9,6 +9,7 @@
     roots: null,
     drag: null,
     nodeById: new Map(),
+    zOrderById: new Map(),
     sceneNodesRef: null,
     spatialBuckets: new Map(),
     spatialBucketSize: 64,
@@ -34,6 +35,7 @@
       this.scene = scene;
       if (structureChanged) {
         this.nodeById = new Map(nodes.map((node) => [String(node.id), node]));
+        this.zOrderById = new Map(nodes.map((node, index) => [String(node.id), index]));
         this.sceneNodesRef = nodes;
         this.rebuildSpatialIndex();
       }
@@ -83,7 +85,9 @@
         const bottom = Math.floor((previous.y + previous.h) / size);
         for (let bx = left; bx <= right; bx += 1) for (let by = top; by <= bottom; by += 1) {
           const bucket = this.spatialBuckets.get(bx + ":" + by);
-          if (bucket) bucket.delete(node.id);
+          if (!bucket) continue;
+          bucket.delete(node.id);
+          if (!bucket.size) this.spatialBuckets.delete(bx + ":" + by);
         }
       }
       this._indexNode(node);
@@ -113,10 +117,14 @@
     hitTestAll(x, y) {
       if (!this.scene) return [];
       const candidates = this.spatialCandidates(x, y);
-      return (this.scene.nodes || []).slice().reverse().filter((node) =>
-        candidates.has(node.id) && !node.locked && !node.hidden
-        && x >= node.x && y >= node.y && x <= node.x + node.w && y <= node.y + node.h
-      );
+      const hits = [];
+      candidates.forEach((id) => {
+        const node = this.getNode(id);
+        if (!node || node.locked || node.hidden) return;
+        if (x >= node.x && y >= node.y && x <= node.x + node.w && y <= node.y + node.h) hits.push(node);
+      });
+      hits.sort((a, b) => (this.zOrderById.get(String(b.id)) || 0) - (this.zOrderById.get(String(a.id)) || 0));
+      return hits;
     },
 
     /** Ctrl/Cmd：在重叠栈中向父层穿透（更深一层）。 */
@@ -155,21 +163,14 @@
         this.cycleIndex = 0;
       }
       if (!node || !global.EditorChrome) return;
-      global.CanvasBridgeClient.intent({ type: "select", ids: [node.id] });
-      const items = [
-        { label: "重命名", run: () => global.EditorChrome.renameWidget(node.id) },
-        { label: "删除", run: () => {
-          global.CanvasBridgeClient.push({ type: "command", name: "select", payload: { ids: [node.id] } });
-          global.CanvasBridgeClient.push({ type: "command", name: "delete", payload: {} });
-        } },
-      ];
-      if (node.type === "component") {
-        items.unshift({
-          label: "进入组件定义",
-          run: () => global.CanvasBridgeClient.intent({ type: "enter_component", id: node.id }),
-        });
+      const selectedIds = (this.scene.selected_ids || []).includes(node.id)
+        ? (this.scene.selected_ids || []).slice()
+        : [node.id];
+      this.scene.selected_ids = selectedIds;
+      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+      if (typeof global.EditorChrome.showWidgetContextMenu === "function") {
+        global.EditorChrome.showWidgetContextMenu(ev.clientX, ev.clientY, node, selectedIds);
       }
-      global.EditorChrome.showContextMenu(ev.clientX, ev.clientY, items);
     },
 
     onDown(ev) {
@@ -261,6 +262,8 @@
       }
       if (!node || multi) return;
       const layoutManaged = node.parent_layout === "flex" || node.parent_layout === "grid";
+      const moving = ids.map((id) => this.getNode(id)).filter(Boolean);
+      const movingIds = new Set(moving.map((item) => item.id));
       this.drag = {
         mode: layoutManaged ? "layout_move" : "move",
         id: node.id,
@@ -268,9 +271,16 @@
         startX: pt.x,
         startY: pt.y,
         orig: { x: node.x, y: node.y, w: node.w, h: node.h },
-        originals: Object.fromEntries((this.scene.nodes || [])
-          .filter((item) => ids.includes(item.id))
-          .map((item) => [item.id, { x: item.x, y: item.y, w: item.w, h: item.h }])),
+        moving,
+        originals: Object.fromEntries(moving.map((item) => [item.id, {
+          x: item.x, y: item.y, w: item.w, h: item.h,
+        }])),
+        // Neighbours are stationary throughout this gesture. Cache their
+        // snap edges once instead of rebuilding an O(page widgets) list per frame.
+        snapTargets: layoutManaged ? null : this.collectSnapTargets(movingIds),
+        layoutSiblings: layoutManaged ? (this.scene.nodes || []).filter((item) =>
+          item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden
+        ) : null,
       };
       if (!layoutManaged && global.CanvasApp && global.CanvasApp.beginTransientEdit) {
         ids.forEach((id) => global.CanvasApp.beginTransientEdit(id));
@@ -307,34 +317,32 @@
       const screen = this.scene.screen || { width: 320, height: 240 };
       const xs = [0, screen.width / 2, screen.width];
       const ys = [0, screen.height / 2, screen.height];
-      (this.scene.nodes || []).forEach((node) => {
-        if (excludeIds.has(node.id) || node.hidden) return;
+      for (const node of (this.scene.nodes || [])) {
+        if (excludeIds.has(node.id) || node.hidden) continue;
         xs.push(node.x, node.x + node.w / 2, node.x + node.w);
         ys.push(node.y, node.y + node.h / 2, node.y + node.h);
-      });
+      }
       return { xs, ys };
     },
 
     snapAxis(value, size, targets, threshold) {
-      const points = [
-        { edge: value, locate: function (target) { return target; } },
-        { edge: value + size / 2, locate: function (target) { return target - size / 2; } },
-        { edge: value + size, locate: function (target) { return target - size; } },
-      ];
       let best = null;
-      points.forEach(function (point) {
-        targets.forEach(function (target) {
-          const delta = Math.abs(target - point.edge);
-          if (delta > threshold) return;
+      const edges = [value, value + size / 2, value + size];
+      for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+        const edge = edges[edgeIndex];
+        for (let targetIndex = 0; targetIndex < targets.length; targetIndex += 1) {
+          const target = targets[targetIndex];
+          const delta = Math.abs(target - edge);
+          if (delta > threshold) continue;
           if (!best || delta < best.delta) {
-            best = { delta: delta, guide: target, value: point.locate(target) };
+            best = { delta: delta, guide: target, value: target - (edgeIndex * size / 2) };
           }
-        });
-      });
+        }
+      }
       return best;
     },
 
-    applySmartSnap(item, excludeIds) {
+    applySmartSnap(item, targets) {
       const gridEnabled = this.scene.grid && this.scene.grid.enabled;
       const gridSize = gridEnabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 0;
       let x = item.x;
@@ -344,7 +352,6 @@
         x = Math.round(x / gridSize) * gridSize;
         y = Math.round(y / gridSize) * gridSize;
       }
-      const targets = this.collectSnapTargets(excludeIds);
       const snapX = this.snapAxis(x, item.w, targets.xs, SNAP_THRESHOLD);
       const snapY = this.snapAxis(y, item.h, targets.ys, SNAP_THRESHOLD);
       if (snapX) {
@@ -427,9 +434,7 @@
       const node = this.getNode(this.drag.id);
       if (!node) return;
       if (this.drag.mode === "layout_move") {
-        const siblings = (this.scene.nodes || []).filter((item) =>
-          item.id !== this.drag.id && item.parent === node.parent && !item.locked && !item.hidden
-        );
+        const siblings = this.drag.layoutSiblings || [];
         let target = null;
         let distance = Infinity;
         siblings.forEach((item) => {
@@ -452,26 +457,24 @@
       const gridSize = this.scene.grid && this.scene.grid.enabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 1;
       const snap = (value) => Math.round(value / gridSize) * gridSize;
       if (this.drag.mode === "move") {
-        const moving = (this.drag.ids || [node.id]).map((id) => this.getNode(id)).filter(Boolean);
-        const exclude = new Set(moving.map((item) => item.id));
+        const moving = this.drag.moving || [node];
+        const primary = moving[0] || node;
+        const primaryOrig = this.drag.originals && this.drag.originals[primary.id] || this.drag.orig;
         let guides = { x: [], y: [] };
         const transientUpdates = [];
-        moving.forEach((item, index) => {
+        const previousGeometry = new Map(moving.map((item) => [item.id, {
+          x: item.x, y: item.y, w: item.w, h: item.h,
+        }]));
+        primary.x = primaryOrig.x + dx;
+        primary.y = primaryOrig.y + dy;
+        guides = this.applySmartSnap(primary, this.drag.snapTargets || { xs: [], ys: [] });
+        const snappedDx = primary.x - primaryOrig.x;
+        const snappedDy = primary.y - primaryOrig.y;
+        moving.forEach((item) => {
           const orig = this.drag.originals && this.drag.originals[item.id] || this.drag.orig;
-          const previous = { x: item.x, y: item.y, w: item.w, h: item.h };
-          item.x = orig.x + dx;
-          item.y = orig.y + dy;
-          if (index === 0) {
-            guides = this.applySmartSnap(item, exclude);
-            const snappedDx = item.x - orig.x;
-            const snappedDy = item.y - orig.y;
-            moving.forEach((other, otherIndex) => {
-              if (otherIndex === 0) return;
-              const otherOrig = this.drag.originals[other.id];
-              other.x = otherOrig.x + snappedDx;
-              other.y = otherOrig.y + snappedDy;
-            });
-          }
+          const previous = previousGeometry.get(item.id);
+          item.x = orig.x + snappedDx;
+          item.y = orig.y + snappedDy;
           global.CanvasRenderer.updateTransientNode(item, this.roots, orig);
           this.updateSpatialNode(item, previous);
           transientUpdates.push({ id: item.id, patch: { dx: item.x - orig.x, dy: item.y - orig.y } });
@@ -483,6 +486,7 @@
         this.updateHud(moving, guides);
       } else {
         const direction = this.drag.direction || "se";
+        const previous = { x: node.x, y: node.y, w: node.w, h: node.h };
         let left = this.drag.orig.x;
         let top = this.drag.orig.y;
         let right = this.drag.orig.x + this.drag.orig.w;
@@ -495,7 +499,7 @@
         node.y = top;
         node.w = right - left;
         node.h = bottom - top;
-        this.updateSpatialNode(node, this.drag.orig);
+        this.updateSpatialNode(node, previous);
         global.CanvasRenderer.updateTransientNode(node, this.roots, this.drag.orig);
         global.CanvasRenderer.updateInteraction(this.scene, this.roots, null, { assist: false });
         if (global.CanvasApp && global.CanvasApp.updateTransientGeometry) {
