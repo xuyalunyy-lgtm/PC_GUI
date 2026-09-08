@@ -277,12 +277,34 @@ def emit_page_files(
                 target = by_id.get(str(event.payload.get("target")))
                 prop = str(event.payload.get("property", "opa"))
                 value = event.payload.get("value")
-                if target and prop == "value" and target.type in {"slider", "bar", "arc"}:
-                    setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target.type]
-                    if target.type == "arc":
-                        source.line(f"{setter}(page->{target.c_ident}, {int(value)});")
-                    else:
-                        source.line(f"{setter}(page->{target.c_ident}, {int(value)}, LV_ANIM_OFF);")
+                if target:
+                    obj = f"page->{target.c_ident}"
+                    if prop == "visible":
+                        source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+                    elif prop == "checked":
+                        source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({obj}, LV_STATE_CHECKED);")
+                    elif prop == "value" and target.type in {"slider", "bar", "arc"}:
+                        setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target.type]
+                        if target.type == "arc":
+                            source.line(f"{setter}({obj}, {int(value)});")
+                        else:
+                            source.line(f"{setter}({obj}, {int(value)}, LV_ANIM_OFF);")
+                    elif prop == "text":
+                        text = c_utf8_string(str(value))
+                        if target.type == "label":
+                            source.line(f"lv_label_set_text({obj}, {text});")
+                        elif target.type == "checkbox":
+                            source.line(f"lv_checkbox_set_text({obj}, {text});")
+                        elif target.type == "dropdown":
+                            source.line(f"lv_dropdown_set_options({obj}, {text});")
+                        elif target.type == "roller":
+                            source.line(f"lv_roller_set_options({obj}, {text}, LV_ROLLER_MODE_NORMAL);")
+                        elif target.type == "textarea":
+                            source.line(f"lv_textarea_set_text({obj}, {text});")
+                        elif target.type == "button" and target.button_label_ident:
+                            source.line(f"if (page->{target.button_label_ident}) lv_label_set_text(page->{target.button_label_ident}, {text});")
+                    elif prop == "opa":
+                        source.line(f"lv_obj_set_style_opa({obj}, {int(value)}, LV_PART_MAIN);")
             source.end_block()
 
     source.blank()

@@ -231,7 +231,9 @@ def _event_payload(action: EventAction, event: dict[str, Any], *, dsl_path: str)
         return EventActionBack()
     if action == EventAction.SET:
         target = str(event.get("target") or "").strip()
-        prop = str(event.get("property") or "").strip()
+        # API v2 accepted an omitted property as an opacity update.  Preserve
+        # that valid legacy DSL shape when lowering it into the typed v3 IR.
+        prop = str(event.get("property") or "opa").strip()
         if not target or not prop:
             raise ValueError(f"set event requires target and property at {dsl_path}")
         return EventActionSet(target=target, property=prop, value=event.get("value"))

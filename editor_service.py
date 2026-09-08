@@ -558,6 +558,9 @@ class EditorService:
             selected["event_action"] = str(event.get("action") or "")
             selected["event_page"] = str(event.get("page") or "")
             selected["event_target"] = str(event.get("target") or "")
+            selected["event_property"] = str(event.get("property") or "value")
+            selected["event_value"] = event.get("value", "")
+            selected["event_callback"] = str(event.get("name") or "")
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
@@ -595,7 +598,8 @@ class EditorService:
                 "text", "asset", "image_align", "target", "checked", "visible", "locked",
                 "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
                 "border_width", "radius", "opa", "font_size", "font_family",
-                "event_trigger", "event_action", "event_page", "event_target", "parent",
+                "event_trigger", "event_action", "event_page", "event_target", "event_property",
+                "event_value", "event_callback", "parent",
             }
             for name in sorted(field_names):
                 property_capabilities[name] = property_support(type_name, name, generator=generator)
@@ -1079,19 +1083,20 @@ class EditorService:
                 return
             if kind == "toggle":
                 self._set_run_mode(True)
-                self._run_canvas_action(str(intent.get("id") or ""))
+                widget_id = str(intent.get("id") or "")
+                self._run_canvas_event(widget_id, "value_changed")
+                self._run_canvas_event(widget_id, "clicked")
                 self._emit_ui()
                 return
             if kind == "value":
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
-                if widget_id and "value" in intent:
-                    self._apply_run_value(widget_id, int(intent.get("value")))
+                self._run_canvas_event(widget_id, "value_changed", intent.get("value"))
                 self._emit_ui()
                 return
             if kind == "focus":
                 self._set_run_mode(True)
-                self._run_focus_id = str(intent.get("id") or "") or None
+                self._run_canvas_event(str(intent.get("id") or ""), "focused")
                 self._emit_ui()
                 return
             if kind == "key":
@@ -1101,7 +1106,16 @@ class EditorService:
                 return
             if kind in {"navigate", "click"}:
                 self._set_run_mode(True)
-                self._run_canvas_action(str(intent.get("id") or ""))
+                self._run_canvas_event(str(intent.get("id") or ""), "clicked")
+                self._emit_ui()
+                return
+            if kind == "event":
+                self._set_run_mode(True)
+                self._run_canvas_event(
+                    str(intent.get("id") or ""),
+                    str(intent.get("event") or ""),
+                    intent.get("value"),
+                )
                 self._emit_ui()
                 return
         except (ValueError, TypeError, KeyError) as exc:
@@ -4053,45 +4067,70 @@ class EditorService:
         return list(spec.get("widgets") or [])
 
     def _run_canvas_action(self, widget_id: str | None) -> None:
-        if not widget_id:
+        self._run_canvas_event(widget_id, "clicked")
+
+    def _run_canvas_event(self, widget_id: str | None, event_name: str, value: Any = None) -> None:
+        """Apply the LVGL event that actually fired and its configured DSL action."""
+        if not widget_id or not event_name:
             return
-        now = time.monotonic()
-        last_id = getattr(self, "_last_runtime_click_id", None)
-        if widget_id == last_id and now - self._last_runtime_click < 0.2:
-            return
-        self._last_runtime_click = now
-        self._last_runtime_click_id = widget_id
+        event_name = str(event_name)
+        if event_name == "clicked":
+            now = time.monotonic()
+            if widget_id == getattr(self, "_last_runtime_click_id", None) and now - self._last_runtime_click < 0.2:
+                return
+            self._last_runtime_click = now
+            self._last_runtime_click_id = widget_id
         project = normalize_project(self.read_spec())
         widgets = self._runtime_page_widgets(project)
         widget = next((item for item in widgets if item.get("id") == widget_id), None)
         if widget is None:
             self.status.configure(text=f"运行态未找到控件: {widget_id}")
             return
-        if str(widget.get("type") or "") == "textarea":
+        wtype = str(widget.get("type") or "")
+        changed = False
+        history_saved = False
+
+        def save_history_once() -> None:
+            nonlocal history_saved
+            if not history_saved:
+                self._push_history()
+                history_saved = True
+
+        if event_name == "focused" or (event_name == "clicked" and wtype == "textarea"):
             self._run_focus_id = widget_id
-            self.render_preview(project)
-            return
-        if str(widget.get("type") or "") == "keyboard":
-            return
-        if str(widget.get("type") or "") in {"switch", "checkbox", "led"}:
-            self._push_history()
-            project = normalize_project(self.read_spec())
-            widgets = self._runtime_page_widgets(project)
-            widget = next(item for item in widgets if item.get("id") == widget_id)
-            self._apply_run_toggle(widget)
-            self._write_spec_to_editor(project)
-            self.render_preview(project)
-            events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
-            event = events.get("clicked") or events.get("value_changed") or {}
-        else:
-            events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
-            event = events.get("clicked") or events.get("value_changed") or {}
-        if not isinstance(event, dict):
-            event = {}
-        if event.get("action") == "navigate":
+        elif event_name == "defocused" and self._run_focus_id == widget_id:
+            self._run_focus_id = None
+
+        if event_name == "value_changed":
+            if wtype in {"switch", "checkbox", "led"}:
+                old_value = self._run_widget_is_on(widget)
+                new_value = (not old_value) if value is None else bool(int(value))
+                if new_value != old_value:
+                    save_history_once()
+                    widget["checked"] = new_value
+                    if wtype in {"switch", "led"} or "value" in widget:
+                        widget["value"] = 1 if new_value else 0
+                    changed = True
+            elif value is not None and wtype in {"slider", "bar", "arc", "dropdown", "roller", "tabview", "tileview"}:
+                try:
+                    new_value = int(value)
+                except (TypeError, ValueError):
+                    new_value = None
+                if new_value is not None and widget.get("value") != new_value:
+                    save_history_once()
+                    widget["value"] = new_value
+                    changed = True
+
+        events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+        event = events.get(event_name) if isinstance(events, dict) else None
+        event = event if isinstance(event, dict) else {}
+        action = str(event.get("action") or "")
+        if action == "navigate":
             target = str(event.get("page") or "").strip()
             page_names = [str(page.get("name")) for page in project.get("pages") or []]
             if target and target in page_names:
+                if changed:
+                    self._write_spec_to_editor(project)
                 self._runtime_history.append(self.current_page)
                 self.current_page = target
                 self.selected_widget = None
@@ -4099,16 +4138,82 @@ class EditorService:
                 self.status.configure(text=f"已跳转到页面 {target}")
                 self.render_preview(project)
             else:
-                self.status.configure(text=f"跳转失败：页面不存在 {target or '(空)'}")
+                self.status.configure(text=f"跳转失败，页面不存在 {target or '(空)'}")
             return
-        if event.get("action") == "back":
+        if action == "back":
             target = self._runtime_history.pop() if self._runtime_history else project.get("initial_page")
+            if changed:
+                self._write_spec_to_editor(project)
             if target and target != self.current_page:
                 self.current_page = target
                 self.selected_widget = None
                 self.selected_ids = []
                 self.status.configure(text=f"已返回页面 {target}")
-                self.render_preview(project)
+            self.render_preview(project)
+            return
+        if action in {"toggle", "show", "hide", "set"}:
+            target_id = str(event.get("target") or "").strip()
+            target_widget = next((item for item in widgets if item.get("id") == target_id), None)
+            if target_widget is None:
+                self.status.configure(text=f"事件目标不存在: {target_id or '(空)'}")
+            elif action == "toggle":
+                if self._apply_run_toggle(target_widget):
+                    save_history_once()
+                    changed = True
+            elif action in {"show", "hide"}:
+                visible = action == "show"
+                if target_widget.get("visible", True) is not visible:
+                    save_history_once()
+                    target_widget["visible"] = visible
+                    changed = True
+            else:
+                prop = str(event.get("property") or "")
+                raw_value = event.get("value")
+                if prop in {"visible", "checked"}:
+                    value_bool = str(raw_value).strip().lower() in {"1", "true", "yes", "on"} if isinstance(raw_value, str) else bool(raw_value)
+                    if target_widget.get(prop) is not value_bool:
+                        save_history_once()
+                        target_widget[prop] = value_bool
+                        changed = True
+                elif prop == "value":
+                    try:
+                        value_number = int(raw_value)
+                    except (TypeError, ValueError):
+                        value_number = None
+                    if value_number is None:
+                        self.status.configure(text="设置数值失败：值不是有效整数")
+                    elif target_widget.get("value") != value_number:
+                        save_history_once()
+                        target_widget["value"] = value_number
+                        changed = True
+                elif prop == "text":
+                    value_text = str(raw_value if raw_value is not None else "")
+                    if target_widget.get("text") != value_text:
+                        save_history_once()
+                        target_widget["text"] = value_text
+                        changed = True
+                elif prop == "opa":
+                    try:
+                        value_opa = max(0, min(255, int(raw_value)))
+                    except (TypeError, ValueError):
+                        value_opa = None
+                    style = dict(target_widget.get("style") or {})
+                    if value_opa is None:
+                        self.status.configure(text="设置透明度失败：值必须在 0–255 之间")
+                    elif style.get("opa") != value_opa:
+                        save_history_once()
+                        style["opa"] = value_opa
+                        target_widget["style"] = style
+                        changed = True
+                else:
+                    self.status.configure(text=f"设置属性失败：不支持字段 {prop or '(空)'}")
+        elif action == "callback":
+            name = str(event.get("name") or "").strip()
+            self.status.configure(text=f"已触发用户回调 {name or '(未命名)'}；预览不会执行外部 C 代码")
+        if changed:
+            self._write_spec_to_editor(project)
+        if changed or self._run_focus_id == widget_id or event_name == "defocused":
+            self.render_preview(project)
 
     def _run_canvas_press(self, event: Any, widget_id: str | None) -> None:
         if not self.run_mode or not widget_id:

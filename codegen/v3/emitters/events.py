@@ -79,6 +79,15 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
         prop = payload.property
         value = payload.value
         obj = widget_access(target)
+        if prop == "visible":
+            source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+            return
+        if prop == "checked":
+            source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({obj}, LV_STATE_CHECKED);")
+            return
+        if prop == "opa":
+            source.line(f"lv_obj_set_style_opa({obj}, {int(value)}, LV_PART_MAIN);")
+            return
         if prop == "value":
             cap = DEFAULT_REGISTRY.get(target.kind)
             if not cap.value_setter:
@@ -105,6 +114,8 @@ def _emit_set_text(source: CWriter, target: WidgetIR, obj: str, value: str, dsl_
         source.line(f"lv_textarea_set_text({obj}, {lit});")
     elif target.kind == WidgetKind.DROPDOWN:
         source.line(f"lv_dropdown_set_options({obj}, {lit});")
+    elif target.kind == WidgetKind.ROLLER:
+        source.line(f"lv_roller_set_options({obj}, {lit}, LV_ROLLER_MODE_NORMAL);")
     elif target.kind == WidgetKind.CHECKBOX:
         source.line(f"lv_checkbox_set_text({obj}, {lit});")
     elif target.kind == WidgetKind.BUTTON and target.button_label_ident:

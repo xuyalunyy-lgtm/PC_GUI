@@ -298,11 +298,28 @@
                     <option value="toggle">切换开关</option>
                     <option value="show">显示控件</option>
                     <option value="hide">隐藏控件</option>
+                    <option value="set">设置属性</option>
+                    <option value="callback">调用用户回调</option>
                   </select>
                 </label>
                 <label class="span-2" data-field="event_page">跳转页面 <select name="event_page"></select></label>
-                <label class="span-2" data-field="event_target">目标控件 <input name="event_target" placeholder="控件 id" /></label>
+                <label class="span-2" data-field="event_target">目标控件
+                  <input name="event_target" list="event-target-options" placeholder="输入或选择控件 ID" />
+                  <datalist id="event-target-options"></datalist>
+                </label>
+                <label data-field="event_property">设置字段
+                  <select name="event_property">
+                    <option value="value">数值</option>
+                    <option value="text">文字</option>
+                    <option value="visible">显示/隐藏</option>
+                    <option value="checked">选中状态</option>
+                    <option value="opa">透明度</option>
+                  </select>
+                </label>
+                <label data-field="event_value">设置为 <input name="event_value" placeholder="值" /></label>
+                <label class="span-2" data-field="event_callback">回调函数 <input name="event_callback" placeholder="例如 on_submit" spellcheck="false" /></label>
               </div>
+              <p id="event-capability-hint" class="panel-hint" hidden></p>
             </details>
             <button type="submit" class="props-submit-secondary" title="输入后会自动预览并提交；此按钮用于立即提交全部字段">立即提交</button>
           </form>

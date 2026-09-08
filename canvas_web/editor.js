@@ -20,6 +20,17 @@
     "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
     "font_size", "font_family", "checked", "visible", "locked",
   ]);
+  const EVENT_BINDING_FIELDS = new Set([
+    "event_trigger", "event_action", "event_page", "event_target",
+    "event_property", "event_value", "event_callback",
+  ]);
+  // These fields update document structure or control bindings, so they do
+  // not use the per-frame visual preview path.  They still follow the same
+  // debounced, optimistic property commit as the rest of the Inspector.
+  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target"]);
+  // IDs are referential names.  Commit them on blur/Enter rather than for
+  // every keystroke so partially typed IDs never rewrite references.
+  const BLUR_COMMIT_FIELDS = new Set(["id"]);
   let propertyCommitTimer = 0;
   let propertyInteraction = "";
   let propertyInteractionCounter = 0;
@@ -45,6 +56,7 @@
   let capabilityCatalog = null;
   let issueFilter = { error: true, warning: true, info: true };
   let latestIssues = [];
+  let knownPages = [];
   let treeExpanded = {};
   let treeExpandedBackup = null;
   let treeScrollTop = 0;
@@ -1104,6 +1116,154 @@
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
 
+  function currentEventBindings(form) {
+    const selected = lastUiState && lastUiState.selected_widget;
+    const raw = selected && selected.events;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).filter((entry) => entry[1] && typeof entry[1] === "object")
+      .map((entry) => [entry[0], Object.assign({}, entry[1])]));
+  }
+
+  function setEventDependentFields(form) {
+    if (!form) return;
+    const action = String((form.elements.event_action && form.elements.event_action.value) || "");
+    const supported = form.dataset.eventsSupported === "true";
+    const visibility = {
+      event_page: action === "navigate",
+      event_target: ["toggle", "show", "hide", "set"].includes(action),
+      event_property: action === "set",
+      event_value: action === "set",
+      event_callback: action === "callback",
+    };
+    Object.entries(visibility).forEach(([name, shown]) => {
+      setFieldEnabled(form, name, supported && shown);
+      const input = form.elements[name];
+      const label = input && input.closest("label");
+      if (label) label.hidden = !shown;
+    });
+    const valueInput = form.elements.event_value;
+    const property = String((form.elements.event_property && form.elements.event_property.value) || "value");
+    if (valueInput) {
+      valueInput.placeholder = property === "visible" || property === "checked"
+        ? "true 或 false"
+        : property === "opa" ? "0–255" : property === "value" ? "数值" : "文字";
+      valueInput.inputMode = property === "value" || property === "opa" ? "decimal" : "text";
+    }
+  }
+
+  function eventBindingPatch(form) {
+    const actionInput = form && form.elements.event_action;
+    const triggerInput = form && form.elements.event_trigger;
+    if (!form || !actionInput || !triggerInput || actionInput.disabled || triggerInput.disabled) {
+      return { ok: true, skip: true };
+    }
+    const action = String(actionInput.value || "");
+    const trigger = String(triggerInput.value || "");
+    const bindings = currentEventBindings(form);
+    const sourceTrigger = String(form.dataset.eventSourceTrigger || "");
+    const fail = (message, field) => ({ ok: false, message: message, field: field || null });
+    if (action && !trigger) return fail("请选择事件类型", "event_trigger");
+    const event = { action: action };
+    if (action === "navigate") {
+      const page = String((form.elements.event_page && form.elements.event_page.value) || "");
+      if (!page) return fail("选择跳转页面后将自动保存事件", "event_page");
+      event.page = page;
+    }
+    if (["toggle", "show", "hide", "set"].includes(action)) {
+      const target = String((form.elements.event_target && form.elements.event_target.value) || "").trim();
+      if (!target) return fail("选择目标控件后将自动保存事件", "event_target");
+      event.target = target;
+    }
+    if (action === "set") {
+      const property = String((form.elements.event_property && form.elements.event_property.value) || "");
+      const raw = String((form.elements.event_value && form.elements.event_value.value) || "");
+      if (!property || raw === "") return fail("选择字段并填写设置值后将自动保存事件", raw === "" ? "event_value" : "event_property");
+      if (property === "visible" || property === "checked") {
+        if (raw !== "true" && raw !== "false") return fail("显示和选中状态只能填写 true 或 false", "event_value");
+        event.value = raw === "true";
+      } else if (property === "value" || property === "opa") {
+        const number = Number(raw);
+        if (!Number.isFinite(number) || (property === "opa" && (number < 0 || number > 255))) {
+          return fail(property === "opa" ? "透明度必须在 0–255 之间" : "数值必须有效", "event_value");
+        }
+        event.value = number;
+      } else {
+        event.value = raw;
+      }
+      event.property = property;
+    }
+    if (action === "callback") {
+      const name = String((form.elements.event_callback && form.elements.event_callback.value) || "").trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return fail("回调函数名必须是有效的 C 标识符", "event_callback");
+      event.name = name;
+    }
+    if (sourceTrigger && sourceTrigger !== trigger) delete bindings[sourceTrigger];
+    if (action) bindings[trigger] = event;
+    else if (sourceTrigger) delete bindings[sourceTrigger];
+    return { ok: true, events: Object.keys(bindings).length ? bindings : null, sourceTrigger: action ? trigger : "" };
+  }
+
+  function queueEventBinding(form) {
+    if (!form || composingProperty) return;
+    const result = eventBindingPatch(form);
+    if (result.skip) return;
+    const discardPendingEvent = () => {
+      if (!pendingPropertyPatch || !Object.prototype.hasOwnProperty.call(pendingPropertyPatch, "events")) return;
+      delete pendingPropertyPatch.events;
+      if (Object.keys(pendingPropertyPatch).length) return;
+      pendingPropertyPatch = null;
+      pendingPropertyTarget = null;
+      if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+      propertyCommitTimer = 0;
+    };
+    if (!result.ok) {
+      discardPendingEvent();
+      if ($("status")) $("status").textContent = result.message;
+      return;
+    }
+    propertyInteraction = "event-" + (++propertyInteractionCounter);
+    const id = form.elements.id ? form.elements.id.value : "";
+    form.dataset.eventSourceTrigger = result.sourceTrigger;
+    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { events: result.events });
+    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
+  }
+
+  function selectEventTrigger(form) {
+    if (!form || !form.elements.event_trigger) return;
+    const trigger = String(form.elements.event_trigger.value || "");
+    const event = currentEventBindings(form)[trigger];
+    form.dataset.eventSourceTrigger = event ? trigger : "";
+    const assign = (name, value) => {
+      const input = form.elements[name];
+      if (input) input.value = value == null ? "" : String(value);
+    };
+    assign("event_action", event && event.action);
+    assign("event_page", event && event.page);
+    assign("event_target", event && event.target);
+    assign("event_property", event && event.property || "value");
+    assign("event_value", event && event.value);
+    assign("event_callback", event && event.name);
+    setEventDependentFields(form);
+  }
+
+  function queueDeferredProperty(input, allowBlurCommit) {
+    if (!input || input.disabled ||
+        (!DEFERRED_PROPERTY_FIELDS.has(input.name) && !(allowBlurCommit && BLUR_COMMIT_FIELDS.has(input.name))) ||
+        composingProperty) return;
+    const form = input.form;
+    const id = form && form.elements.id ? form.elements.id.value : "";
+    propertyInteraction = "property-" + (++propertyInteractionCounter);
+    const value = input.name === "id" ? String(input.value || "").trim() : input.value;
+    if (!value && input.name === "id") return;
+    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { [input.name]: value });
+    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
+    if (input.name === "image_align" && id) queuePropertyPreview(id, { image_align: input.value });
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
+  }
+
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
     lastUiState = next;
@@ -1216,6 +1376,7 @@
   function renderLists(next) {
     try {
       if (Array.isArray(next.pages)) {
+        knownPages = next.pages.slice();
         const pages = $("page-list");
         pages.innerHTML = "";
         const pageSelect = $("page-current-select");
@@ -1432,7 +1593,7 @@
       "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
       "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target", "checked", "visible", "locked",
+      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
     ];
     fields.forEach((name) => {
       const input = form.elements[name];
@@ -1481,13 +1642,22 @@
       blank.value = "";
       blank.textContent = "选择页面";
       pageSelect.appendChild(blank);
-      ((next && next.pages) || []).forEach((page) => {
+      ((next && next.pages) || knownPages).forEach((page) => {
         const option = document.createElement("option");
         option.value = page.name;
         option.textContent = page.name + (page.initial ? " (初始)" : "");
         pageSelect.appendChild(option);
       });
       pageSelect.value = current;
+    }
+    const targetList = $("event-target-options");
+    if (targetList) {
+      targetList.replaceChildren(...((next && next.widgets) || [])
+        .filter((item) => item && item.id)
+        .map((item) => new Option(
+          String(item.id),
+          String(item.id)
+        )));
     }
     if (form.elements.event_trigger) {
       const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
@@ -1504,7 +1674,6 @@
       triggerSelect.replaceChildren(...supportedEvents.map((eventName) => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
       triggerSelect.value = supportedEvents.includes(requested) ? requested : (supportedEvents[0] || "");
     }
-    const action = form.elements.event_action ? form.elements.event_action.value : "";
     const multi = multiCount > 1;
     const caps = (next && next.property_capabilities) || {};
     function enableByCapability(name, baseEnabled) {
@@ -1556,8 +1725,16 @@
     });
     setFieldEnabled(form, "event_trigger", eventsSupported);
     setFieldEnabled(form, "event_action", eventsSupported);
-    setFieldEnabled(form, "event_page", eventsSupported && action === "navigate");
-    setFieldEnabled(form, "event_target", eventsSupported && ["toggle", "show", "hide"].includes(action));
+    form.dataset.eventsSupported = eventsSupported ? "true" : "false";
+    form.dataset.eventSourceTrigger = (widget && widget.event_trigger) || "";
+    setEventDependentFields(form);
+    const eventHint = $("event-capability-hint");
+    if (eventHint) {
+      eventHint.hidden = eventsSupported;
+      eventHint.textContent = multi
+        ? "多选时不修改事件，避免意外覆盖每个控件的现有逻辑。"
+        : "当前控件没有可生成的事件绑定。";
+    }
     ["x", "y", "width", "height", "bg_color", "border_color", "border_width", "radius", "opa"].forEach((name) => {
       enableByCapability(name, !!widget);
     });
@@ -2176,16 +2353,15 @@
       patch[name] = input.value === "true";
     });
     if (form.elements.event_action && !form.elements.event_action.disabled) {
-      const action = form.elements.event_action.value;
-      if (!action) {
-        patch.events = null;
-      } else {
-        const trigger = (form.elements.event_trigger && form.elements.event_trigger.value) || "clicked";
-        const event = { action: action };
-        if (action === "navigate") event.page = form.elements.event_page ? form.elements.event_page.value : "";
-        if (["toggle", "show", "hide"].includes(action)) event.target = form.elements.event_target ? form.elements.event_target.value : "";
-        patch.events = {};
-        patch.events[trigger] = event;
+      const eventPatch = eventBindingPatch(form);
+      if (!eventPatch.ok) {
+        $("status").textContent = eventPatch.message;
+        if (eventPatch.field && form.elements[eventPatch.field]) form.elements[eventPatch.field].focus();
+        return;
+      }
+      if (!eventPatch.skip) {
+        patch.events = eventPatch.events;
+        form.dataset.eventSourceTrigger = eventPatch.sourceTrigger;
       }
     }
     const targetId = form.elements.id ? form.elements.id.value : "";
@@ -2196,7 +2372,7 @@
 
   $("props").addEventListener("focusin", (ev) => {
     const input = ev.target;
-    if (!input || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
+    if (!input || (!LIVE_PROPERTY_FIELDS.has(input.name) && !EVENT_BINDING_FIELDS.has(input.name) && !DEFERRED_PROPERTY_FIELDS.has(input.name) && !BLUR_COMMIT_FIELDS.has(input.name))) return;
     propertyInteraction = "property-" + (++propertyInteractionCounter);
     const form = input.form;
     if (!pendingPropertyPatch) pendingPropertyTarget = capturePropertyTarget(form && form.elements.id ? form.elements.id.value : "");
@@ -2204,17 +2380,49 @@
   $("props").addEventListener("compositionstart", () => { composingProperty = true; });
   $("props").addEventListener("compositionend", (ev) => {
     composingProperty = false;
-    previewAndQueueProperty(ev.target);
+    if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
+    else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
+    else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
+    else previewAndQueueProperty(ev.target);
   });
-  $("props").addEventListener("input", (ev) => previewAndQueueProperty(ev.target));
+  $("props").addEventListener("input", (ev) => {
+    if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
+    else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
+    else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
+    else previewAndQueueProperty(ev.target);
+  });
   $("props").addEventListener("change", (ev) => {
+    if (ev.target && ev.target.name === "event_trigger") {
+      selectEventTrigger(ev.target.form);
+      return;
+    }
+    if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) {
+      queueEventBinding(ev.target.form);
+      return;
+    }
+    if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) {
+      queueDeferredProperty(ev.target);
+      return;
+    }
     if (ev.target && ev.target.tagName === "SELECT") {
       previewAndQueueProperty(ev.target);
       commitPendingProperty();
     }
   });
   $("props").addEventListener("focusout", (ev) => {
-    if (ev.target && LIVE_PROPERTY_FIELDS.has(ev.target.name)) commitPendingProperty();
+    if (ev.target && ev.target.name === "event_trigger") {
+      // Switching the event only changes which binding is being edited; it
+      // must never rewrite the old binding until the action is changed.
+    } else if (ev.target && EVENT_BINDING_FIELDS.has(ev.target.name)) {
+      queueEventBinding(ev.target.form);
+      commitPendingProperty();
+    } else if (ev.target && DEFERRED_PROPERTY_FIELDS.has(ev.target.name)) {
+      queueDeferredProperty(ev.target);
+      commitPendingProperty();
+    } else if (ev.target && BLUR_COMMIT_FIELDS.has(ev.target.name)) {
+      queueDeferredProperty(ev.target, true);
+      commitPendingProperty();
+    } else if (ev.target && LIVE_PROPERTY_FIELDS.has(ev.target.name)) commitPendingProperty();
     window.setTimeout(() => { if (lastUiState) renderProps(lastUiState.selected_widget, lastUiState); }, 0);
   });
   $("btn-fit-canvas").addEventListener("click", () => {

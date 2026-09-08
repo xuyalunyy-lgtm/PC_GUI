@@ -375,23 +375,26 @@
   function dispatchWasmEvents(events) {
     const LV = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_EVENT;
     if (!LV || !events || !events.length) return;
+    const eventNames = {
+      [LV.PRESSED]: "pressed",
+      [LV.CLICKED]: "clicked",
+      [LV.RELEASED]: "released",
+      [LV.FOCUSED]: "focused",
+      [LV.DEFOCUSED]: "defocused",
+      [LV.VALUE_CHANGED]: "value_changed",
+    };
     for (const event of events) {
       const id = String(event.id || "");
       if (!id) continue;
       const code = Number(event.code);
-      if (code === LV.CLICKED) {
-        window.CanvasBridgeClient.intent({ type: "click", id: id });
-      } else if (code === LV.VALUE_CHANGED) {
-        const node = scene && (scene.nodes || []).find(function (item) { return item.id === id; });
-        const kind = node && node.type;
-        if (kind === "switch" || kind === "checkbox" || kind === "led") {
-          window.CanvasBridgeClient.intent({ type: "toggle", id: id });
-        } else {
-          window.CanvasBridgeClient.intent({ type: "value", id: id, value: Number(event.value) || 0 });
-        }
-      } else if (code === LV.FOCUSED) {
-        window.CanvasBridgeClient.intent({ type: "focus", id: id });
-      }
+      const eventName = eventNames[code];
+      if (!eventName) continue;
+      window.CanvasBridgeClient.intent({
+        type: "event",
+        id: id,
+        event: eventName,
+        value: Number(event.value) || 0,
+      });
     }
   }
 

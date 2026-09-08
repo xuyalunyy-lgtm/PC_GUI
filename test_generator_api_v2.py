@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ui_productivity import generate, normalize_project
+from ui_productivity import generate, normalize_project, validate_spec
 
 
 class GeneratorApiV2Tests(unittest.TestCase):
@@ -91,6 +91,43 @@ class GeneratorApiV2Tests(unittest.TestCase):
             generate(spec, out)
             self.assertTrue((out / "pages" / "page_home.cpp").is_file())
             self.assertFalse((out / "ui_generated.h").exists())
+
+    def test_event_set_actions_emit_every_validated_property(self) -> None:
+        spec = {
+            "project": "event_set", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 160, "height": 120}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "show", "type": "button", "events": {"clicked": {"action": "set", "target": "title", "property": "visible", "value": True}}},
+                {"id": "check", "type": "button", "events": {"clicked": {"action": "set", "target": "enabled", "property": "checked", "value": True}}},
+                {"id": "range_set", "type": "button", "events": {"clicked": {"action": "set", "target": "level", "property": "value", "value": 42}}},
+                {"id": "text_set", "type": "button", "events": {"clicked": {"action": "set", "target": "title", "property": "text", "value": "Done"}}},
+                {"id": "fade", "type": "button", "events": {"clicked": {"action": "set", "target": "title", "property": "opa", "value": 128}}},
+                {"id": "title", "type": "label", "text": "Before"},
+                {"id": "enabled", "type": "switch"},
+                {"id": "level", "type": "slider", "value": 0},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            self.assertIn("lv_obj_remove_flag(page->title, LV_OBJ_FLAG_HIDDEN);", source)
+            self.assertIn("lv_obj_add_state(page->enabled, LV_STATE_CHECKED);", source)
+            self.assertIn("lv_slider_set_value(page->level, 42, LV_ANIM_OFF);", source)
+            self.assertIn('lv_label_set_text(page->title, "Done");', source)
+            self.assertIn("lv_obj_set_style_opa(page->title, 128, LV_PART_MAIN);", source)
+
+    def test_event_set_rejects_values_with_the_wrong_type(self) -> None:
+        spec = {
+            "project": "invalid_event_set", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "trigger", "type": "button", "events": {"clicked": {"action": "set", "target": "target", "property": "visible", "value": "false"}}},
+                {"id": "target", "type": "label"},
+            ]}],
+        }
+        with self.assertRaisesRegex(ValueError, "requires a boolean"):
+            validate_spec(spec)
 
 
 if __name__ == "__main__":

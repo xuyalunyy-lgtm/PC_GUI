@@ -88,6 +88,39 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertIn("clicked", state["event_capability"]["events"])
         self.assertIn("pressed", state["event_capability"]["events"])
 
+    def test_event_patch_persists_for_supported_event(self) -> None:
+        self.service._select_ids(["a"])
+        result = self.service.apply_widget_patch({"events": {"pressed": {"action": "back"}}}, interaction_id="event-test")
+        self.assertTrue(result["ok"])
+        widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
+        self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
+
+    def test_runtime_uses_the_actual_event_trigger(self) -> None:
+        """A configured press action must not wait for a synthetic click event."""
+        self.service._select_ids(["a"])
+        result = self.service.apply_widget_patch({
+            "events": {"pressed": {"action": "hide", "target": "b"}},
+        }, interaction_id="runtime-event-test")
+        self.assertTrue(result["ok"])
+        widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        self.service._run_canvas_event("a", "clicked")
+        self.assertNotIn("visible", widgets["b"])
+        self.service._run_canvas_event("a", "pressed")
+        # Runtime writes through the immutable document transaction, so reacquire
+        # the authoritative widget rather than retaining the old version's dict.
+        widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        self.assertIs(widgets["b"].get("visible"), False)
+
+    def test_runtime_applies_set_action_to_preview_state(self) -> None:
+        self.service._select_ids(["a"])
+        result = self.service.apply_widget_patch({
+            "events": {"released": {"action": "set", "target": "b", "property": "visible", "value": False}},
+        }, interaction_id="runtime-set-test")
+        self.assertTrue(result["ok"])
+        self.service._run_canvas_event("a", "released")
+        widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        self.assertIs(widgets["b"].get("visible"), False)
+
     def test_lean_ui_state_omits_heavy_fields(self) -> None:
         lean = self.service.ui_state(include_scene=False, include_analysis=False, lean=True)
         full = self.service.ui_state(include_scene=True, include_analysis=True, lean=False)

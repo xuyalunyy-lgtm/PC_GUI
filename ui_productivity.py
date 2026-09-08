@@ -156,6 +156,17 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         raise ValueError(f"{widget.get('id')}.events.{event_name}.set requires a value")
     if event.get("action") == "set" and event.get("property", "opa") not in {"opa", "visible", "checked", "value", "text"}:
         raise ValueError(f"{widget.get('id')}.events.{event_name}.set has an unsupported property")
+    if event.get("action") == "set":
+        prop = str(event.get("property", "opa"))
+        value = event.get("value")
+        if prop in {"visible", "checked"} and not isinstance(value, bool):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.set {prop} requires a boolean value")
+        if prop in {"value", "opa"} and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.set {prop} requires a numeric value")
+        if prop == "opa" and not 0 <= int(value) <= 255:
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.set opa must be between 0 and 255")
+        if prop == "text" and not isinstance(value, str):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.set text requires a string value")
     if event.get("action") in {"set", "toggle"}:
         target_type = targets[str(event["target"])].get("type")
         prop = "checked" if event.get("action") == "toggle" else event.get("property", "opa")
