@@ -103,6 +103,10 @@ class EditorService:
 
     def __init__(self) -> None:
         self.logger = configure_runtime_log()
+        # The HTTP fallback uses ThreadingHTTPServer, so commands and canvas
+        # intents can arrive concurrently.  Serialize document/history/UI
+        # mutations while retaining re-entrancy for command -> ui_state calls.
+        self._command_lock = threading.RLock()
         self._document = ProjectDocument(empty_project())
         self._preview_session = PreviewSession()
         self._canvas_bridge = CanvasBridge()
@@ -137,6 +141,12 @@ class EditorService:
         self._recovery = RecoveryStore()
         self._recovery_prompt: list[dict[str, Any]] | None = None
         self._last_command_result: dict[str, Any] | None = None
+        # File generation can include diagnostics, asset materialization and
+        # many atomic writes.  Keep it off the WebView message thread so a
+        # click never makes the canvas stop painting while the export runs.
+        self._generate_state_lock = threading.Lock()
+        self._generate_thread: threading.Thread | None = None
+        self._generate_request_id: str | None = None
         self._last_ui_projection: dict[str, Any] | None = None
         self._last_bridge_scene: dict[str, Any] | None = None
         self._last_change_set: dict[str, Any] | None = None
@@ -145,6 +155,7 @@ class EditorService:
         self._close_request_id: str | None = None
         self._preview_job = None
         self._preview_compile_lock = threading.Lock()
+        self._preview_cache_lock = threading.RLock()
         self._preview_compile_state_lock = threading.Lock()
         self._preview_compile_pending: tuple[dict[str, Any], int, str | None] | None = None
         self._preview_compile_timer: threading.Timer | None = None
@@ -405,6 +416,24 @@ class EditorService:
         include_catalog: bool = False,
         include_code: bool | None = None,
     ) -> dict[str, Any]:
+        with self._command_lock:
+            return self._ui_state_locked(
+                include_scene=include_scene,
+                include_analysis=include_analysis,
+                lean=lean,
+                include_catalog=include_catalog,
+                include_code=include_code,
+            )
+
+    def _ui_state_locked(
+        self,
+        *,
+        include_scene: bool = True,
+        include_analysis: bool = True,
+        lean: bool = False,
+        include_catalog: bool = False,
+        include_code: bool | None = None,
+    ) -> dict[str, Any]:
         # 热路径避免整份文档 deepcopy；写路径（预览编译）内部会自行拷贝。
         spec = self._document.spec
         if include_code is None:
@@ -628,16 +657,17 @@ class EditorService:
             preview_key = hashlib.sha256(
                 json.dumps(preview_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
-            cached_key = getattr(self, "_preview_program_key", None)
-            cached_program = getattr(self, "_last_preview_program", None)
+            with self._preview_cache_lock:
+                cached_key = getattr(self, "_preview_program_key", None)
+                cached_program = getattr(self, "_last_preview_program", None)
+                cached_fonts = getattr(self, "_last_preview_fonts", None)
+                cached_delta = getattr(self, "_last_preview_delta", None)
             if cached_key == preview_key and isinstance(cached_program, dict):
                 scene["preview_program"] = cached_program
-                cached_fonts = getattr(self, "_last_preview_fonts", None)
                 if cached_fonts:
                     scene["preview_fonts"] = cached_fonts
                 # 缓存命中也要重新 mount：否则首次 host 未就绪 / 重启 HTTP 后字库 404 → 缺字方框。
                 self._ensure_preview_font_mount()
-                cached_delta = getattr(self, "_last_preview_delta", None)
                 if isinstance(cached_delta, dict):
                     scene["preview_delta"] = cached_delta
             else:
@@ -651,8 +681,11 @@ class EditorService:
                     json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 ).hexdigest()
                 font_assets: list[dict] = []
-                if getattr(self, "_preview_font_key", None) == font_key:
-                    font_assets = list(getattr(self, "_preview_font_assets", []) or [])
+                with self._preview_cache_lock:
+                    cached_font_key = getattr(self, "_preview_font_key", None)
+                    cached_font_assets = getattr(self, "_preview_font_assets", [])
+                if cached_font_key == font_key:
+                    font_assets = list(cached_font_assets or [])
                     self._ensure_preview_font_mount()
                 else:
                     try:
@@ -663,13 +696,15 @@ class EditorService:
                             find_embedded_runtime() or {},
                         )
                         font_dir = cache_root / "dependencies" / "fonts"
-                        self._last_preview_font_dir = font_dir if font_assets else None
-                        self._preview_font_key = font_key
-                        self._preview_font_assets = list(font_assets)
+                        with self._preview_cache_lock:
+                            self._last_preview_font_dir = font_dir if font_assets else None
+                            self._preview_font_key = font_key
+                            self._preview_font_assets = list(font_assets)
                         self._ensure_preview_font_mount()
                     except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
                         scene["preview_font_error"] = str(font_exc)
-                        self._last_preview_font_dir = None
+                        with self._preview_cache_lock:
+                            self._last_preview_font_dir = None
                 # Typed IR 按页面内容缓存；组件/翻译未变时复用整棵 ProjectIR。
                 ir_payload = {
                     "screen": preview_spec.get("screen"),
@@ -680,12 +715,16 @@ class EditorService:
                 ir_key = hashlib.sha256(
                     json.dumps(ir_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
                 ).hexdigest()
-                if getattr(self, "_typed_ir_key", None) == ir_key and getattr(self, "_typed_ir", None) is not None:
-                    project_ir = self._typed_ir
+                with self._preview_cache_lock:
+                    cached_ir_key = getattr(self, "_typed_ir_key", None)
+                    cached_ir = getattr(self, "_typed_ir", None)
+                if cached_ir_key == ir_key and cached_ir is not None:
+                    project_ir = cached_ir
                 else:
                     project_ir = lower_project(preview_spec)
-                    self._typed_ir = project_ir
-                    self._typed_ir_key = ir_key
+                    with self._preview_cache_lock:
+                        self._typed_ir = project_ir
+                        self._typed_ir_key = ir_key
                 previous_program = cached_program if isinstance(cached_program, dict) else None
                 program = emit_preview_program(
                     project_ir,
@@ -720,10 +759,11 @@ class EditorService:
                 ] if font_assets else []
                 if preview_fonts:
                     scene["preview_fonts"] = preview_fonts
-                self._preview_program_key = preview_key
-                self._last_preview_program = scene["preview_program"]
-                self._last_preview_delta = scene.get("preview_delta")
-                self._last_preview_fonts = preview_fonts
+                with self._preview_cache_lock:
+                    self._preview_program_key = preview_key
+                    self._last_preview_program = scene["preview_program"]
+                    self._last_preview_delta = scene.get("preview_delta")
+                    self._last_preview_fonts = preview_fonts
         except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
             scene["preview_error"] = str(exc)
         return scene
@@ -787,7 +827,8 @@ class EditorService:
 
     def _ensure_preview_font_mount(self) -> None:
         """Ensure WASM can fetch subset bins at /assets/preview_fonts/."""
-        font_dir = getattr(self, "_last_preview_font_dir", None)
+        with self._preview_cache_lock:
+            font_dir = getattr(self, "_last_preview_font_dir", None)
         if not font_dir:
             return
         host = self._canvas_host
@@ -834,7 +875,10 @@ class EditorService:
                 message["options"] = self._canvas_options_payload()
                 self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
             except Exception:  # noqa: BLE001
-                pass
+                # Never lose a transport update silently.  The browser can
+                # request a revision resync after a malformed scene, while
+                # the server log retains the original exception for diagnosis.
+                self.logger.exception("画布增量准备失败")
         if self._canvas_host is not None:
             self._canvas_host.post_json(message)
 
@@ -912,6 +956,10 @@ class EditorService:
             self._canvas_host.post_json({"type": "scene", "scene": self.build_preview_scene(spec)})
 
     def _on_canvas_intent(self, intent: dict) -> None:
+        with self._command_lock:
+            self._on_canvas_intent_locked(intent)
+
+    def _on_canvas_intent_locked(self, intent: dict) -> None:
         if not isinstance(intent, dict):
             return
         kind = str(intent.get("type") or "")
@@ -988,7 +1036,101 @@ class EditorService:
         except (ValueError, TypeError, KeyError) as exc:
             self.status.configure(text=f"画布意图失败: {exc}")
 
+    def _start_generate_async(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Start a WebView export without blocking the message/paint thread.
+
+        The legacy Tk-free service still executes synchronously when no UI
+        callback is bound; this keeps existing CLI-style tests and embedders
+        deterministic.  The WebView editor always binds ``_on_ui``, so its
+        generate command is deferred and completed through a later ui_state
+        carrying the original request id.
+        """
+        if self._on_ui is None:
+            return self.generate_files(payload.get("folder"), dsl_text=payload.get("dsl_text"))
+
+        request_id = str(payload.get("request_id") or f"generate-{time.monotonic_ns()}")
+        folder = payload.get("folder")
+        if not folder:
+            # A Tk filedialog cannot safely be created from the HTTP/WebView
+            # callback thread.  Use the stable default export location for
+            # the WebView command; callers that need a custom path can pass
+            # ``folder`` explicitly (the legacy desktop path keeps its picker).
+            folder = str(self.last_generated_dir or (ROOT / "build" / "generated"))
+        dsl_text = payload.get("dsl_text")
+        with self._generate_state_lock:
+            running = self._generate_thread
+            if running is not None:
+                return {"ok": False, "error": "生成正在进行，请稍候", "busy": True}
+            self._generate_request_id = request_id
+            self.status.configure(text="正在生成文件…")
+            worker = threading.Thread(
+                target=self._run_generate_async,
+                args=(request_id, str(folder), dsl_text),
+                name="editor-generate",
+                daemon=True,
+            )
+            self._generate_thread = worker
+            # Give the current WebView message handler time to return its
+            # initial "正在生成" state before the completion message can be
+            # queued.  This preserves command/result ordering even when a
+            # small project exports in a few milliseconds.
+            starter = threading.Timer(0.05, worker.start)
+            starter.daemon = True
+            starter.start()
+        # ``_handle_command_locked`` will deliberately keep this request
+        # waiter pending.  The worker publishes the matching command_result.
+        return {"ok": True, "pending": True, "_defer_command_result": True}
+
+    def _run_generate_async(self, request_id: str, folder: str, dsl_text: str | None) -> None:
+        callback: Outbound | None = None
+        message: dict[str, Any] | None = None
+        try:
+            with self._command_lock:
+                result = dict(self.generate_files(folder, dsl_text=dsl_text))
+                result.update(command="generate", request_id=request_id)
+                self._last_command_result = result
+                state = self.ui_state(
+                    include_scene=False,
+                    include_analysis=True,
+                    include_code=False,
+                )
+                callback = self._on_ui
+                if callback is not None:
+                    message = self.format_ui_message(state, force_full=True)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("异步生成失败")
+            with self._command_lock:
+                self.status.configure(text=f"生成失败: {exc}")
+                self._last_command_result = {
+                    "command": "generate",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": str(exc),
+                    "open_issues": True,
+                }
+                try:
+                    state = self.ui_state(
+                        include_scene=False,
+                        include_analysis=False,
+                        include_code=False,
+                    )
+                    callback = self._on_ui
+                    if callback is not None:
+                        message = self.format_ui_message(state, force_full=True)
+                except Exception:  # noqa: BLE001
+                    message = None
+        finally:
+            with self._generate_state_lock:
+                self._generate_thread = None
+                self._generate_request_id = None
+        if callback is not None and message is not None:
+            callback(message)
+
     def handle_command(self, command: dict[str, Any]) -> dict[str, Any]:
+        with self._command_lock:
+            return self._handle_command_locked(command)
+
+    def _handle_command_locked(self, command: dict[str, Any]) -> dict[str, Any]:
         name = str(command.get("name") or command.get("type") or "")
         payload = command.get("payload") or command
         request_id = payload.get("request_id") if isinstance(payload, dict) else None
@@ -1011,7 +1153,7 @@ class EditorService:
             "focus_issue": lambda: self._command_focus_issue(payload),
             "apply_layout": lambda: self._command_apply_layout(payload),
             "validate": self.validate,
-            "generate": lambda: self.generate_files(payload.get("folder"), dsl_text=payload.get("dsl_text")),
+            "generate": lambda: self._start_generate_async(payload),
             "request_code": self._request_code,
             "undo": self._undo_edit,
             "redo": self._redo_edit,
@@ -1069,21 +1211,23 @@ class EditorService:
             result = fn()
             if result is None:
                 result = {"ok": True}
+            deferred = isinstance(result, dict) and bool(result.get("_defer_command_result"))
             if name == "request_code":
                 result.update(command=name, request_id=request_id)
                 return {"ok": result.get("ok", False), "result": result}
             cmd_result = None
             if isinstance(result, dict):
                 cmd_result = dict(result)
+                cmd_result.pop("_defer_command_result", None)
                 cmd_result.setdefault("command", name)
-                if request_id is not None:
+                if request_id is not None and not deferred:
                     cmd_result["request_id"] = request_id
-                self._last_command_result = cmd_result
-            fast = name in {"select", "apply_properties", "nudge", "get_capability_catalog"}
+                self._last_command_result = None if deferred else cmd_result
+            fast = name in {"select", "apply_properties", "nudge", "get_capability_catalog"} or deferred
             analysis_now = name in {
                 "validate", "generate", "open_text", "open_file", "open_example",
                 "new_project", "dsl_replace", "restore_recovery",
-            }
+            } and not deferred
             state = self.ui_state(
                 include_scene=not fast,
                 include_analysis=analysis_now,
@@ -1093,11 +1237,11 @@ class EditorService:
                 # generation commands still compute it explicitly; ordinary
                 # edits only refresh diagnostics and the lightweight
                 # projection.
-                include_code=name in {"validate", "generate"},
+                include_code=name in {"validate", "generate"} and not deferred,
             )
             return {
                 "ok": True,
-                "result": cmd_result,
+                "result": None if deferred else cmd_result,
                 "state": state,
             }
         except Exception as exc:  # noqa: BLE001
@@ -1178,14 +1322,46 @@ class EditorService:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             layout = data.get("workspace_layout") if isinstance(data, dict) else None
             if isinstance(layout, dict):
+                # v1 stored the old two-side layout directly and could leave the
+                # inspector collapsed (or a 480px tree) after the v2 migration.
+                # Do not carry those stale values into the canvas-first layout.
+                try:
+                    incoming_version = int(layout.get("layout_version", 1) or 1)
+                except (TypeError, ValueError):
+                    incoming_version = 1
+                if incoming_version < 2:
+                    migrated = dict(layout)
+                    migrated.update({
+                        "layout_version": 2,
+                        "left_width": 240,
+                        "right_width": 300,
+                        "left_collapsed": False,
+                        "right_collapsed": False,
+                        "drawer_open": False,
+                        "drawer_panel": "issues",
+                        "drawer_height": 240,
+                    })
+                    layout = migrated
                 self._workspace_layout.update({key: layout[key] for key in self._workspace_layout if key in layout})
+                # Normalize values loaded from hand-edited/older settings so a
+                # malformed width cannot make the inspector disappear or starve
+                # the canvas.  Persist once so the next launch is deterministic.
+                self._workspace_layout["left_width"] = max(200, min(360, int(self._workspace_layout.get("left_width", 240))))
+                self._workspace_layout["right_width"] = max(280, min(440, int(self._workspace_layout.get("right_width", 300))))
+                self._workspace_layout["layout_version"] = 2
+                self._workspace_layout["right_collapsed"] = bool(self._workspace_layout.get("right_collapsed", False))
+                if incoming_version < 2:
+                    self._save_workspace_settings()
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
 
     def _save_workspace_settings(self) -> None:
         payload = {"workspace_layout": dict(self._workspace_layout)}
         try:
-            SETTINGS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            atomic_write_text(
+                SETTINGS_PATH,
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            )
         except OSError:
             pass
 
@@ -1942,7 +2118,10 @@ class EditorService:
             if self._dirty:
                 return {"ok": False, "allow": False, "error": "保存后仍有未保存修改", "request_id": request_id}
         # discard or successful save
-        self._recovery.flush_now()
+        flushed = self._recovery.flush_now()
+        if not flushed:
+            self.status.configure(text="恢复草稿仍在写盘，请稍后再关闭")
+            return {"ok": False, "allow": False, "error": "恢复草稿写盘超时", "request_id": request_id}
         if action == "discard":
             self._recovery.mark_clean_shutdown()
         else:
@@ -1952,9 +2131,10 @@ class EditorService:
 
     def _command_restore_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
         session_id = str(payload.get("session_id") or "")
-        draft = self._recovery.load_session_draft(session_id)
-        if draft is None:
-            return {"ok": False, "error": "找不到恢复草稿"}
+        try:
+            draft = self._recovery.load_session_draft(session_id)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error": f"恢复草稿不可用: {exc}"}
         try:
             project = normalize_project(draft.document)
             validate_spec(project)
@@ -1978,7 +2158,10 @@ class EditorService:
 
     def _command_discard_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
         session_id = str(payload.get("session_id") or "")
-        self._recovery.delete_session(session_id)
+        try:
+            self._recovery.delete_session(session_id)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"恢复会话不可用: {exc}"}
         self._recovery_prompt = [item for item in (self._recovery_prompt or []) if item.get("session_id") != session_id]
         return {"ok": True}
 
@@ -2109,9 +2292,11 @@ class EditorService:
 
     def shutdown_lifecycle(self) -> None:
         try:
-            self._recovery.flush_now()
-            if not self._dirty and not self._dsl_draft:
+            flushed = self._recovery.flush_now()
+            if flushed and not self._dirty and not self._dsl_draft:
                 self._recovery.mark_clean_shutdown()
+            elif not flushed:
+                self._log("恢复草稿写盘超时，保留恢复会话", logging.WARNING)
         except Exception:  # noqa: BLE001
             pass
 

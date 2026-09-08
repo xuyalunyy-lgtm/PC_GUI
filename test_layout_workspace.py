@@ -60,6 +60,30 @@ class LayoutEngineTests(unittest.TestCase):
 
 
 class WorkspacePersistTests(unittest.TestCase):
+    def test_legacy_layout_migrates_with_visible_inspector(self) -> None:
+        from editor_service import EditorService
+
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Path(folder) / "settings.json"
+            settings.write_text(json.dumps({
+                "workspace_layout": {
+                    "left_width": 480,
+                    "right_width": 300,
+                    "left_collapsed": False,
+                    "right_collapsed": True,
+                    "zoom": 120,
+                    "zoom_mode": "fit",
+                }
+            }), encoding="utf-8")
+            with mock.patch("editor_service.SETTINGS_PATH", settings):
+                app = EditorService()
+                self.assertEqual(app._workspace_layout["layout_version"], 2)
+                self.assertEqual(app._workspace_layout["left_width"], 240)
+                self.assertEqual(app._workspace_layout["right_width"], 300)
+                self.assertFalse(app._workspace_layout["right_collapsed"])
+                saved = json.loads(settings.read_text(encoding="utf-8"))
+                self.assertFalse(saved["workspace_layout"]["right_collapsed"])
+
     def test_workspace_layout_persists(self) -> None:
         from editor_service import EditorService
         with tempfile.TemporaryDirectory() as folder:

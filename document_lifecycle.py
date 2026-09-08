@@ -40,7 +40,7 @@ def file_fingerprint(path: Path | str | None) -> str | None:
         return None
     try:
         return content_fingerprint(target.read_text(encoding="utf-8"))
-    except OSError:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -52,7 +52,7 @@ def read_text_if_exists(path: Path | str | None) -> str | None:
         return None
     try:
         return target.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -143,6 +143,18 @@ class RecoveryStore:
     def session_dir(self) -> Path:
         return self.root / self.session_id
 
+    def _session_folder(self, session_id: str) -> Path:
+        """Resolve a recovery session without allowing root escape."""
+        root = self.root.resolve()
+        candidate = (root / str(session_id)).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("非法恢复会话 ID") from exc
+        if candidate == root:
+            raise ValueError("恢复会话 ID 不能为空")
+        return candidate
+
     def mark_clean_shutdown(self) -> None:
         self._clean_shutdown = True
         marker = self.session_dir / "clean_shutdown"
@@ -218,9 +230,9 @@ class RecoveryStore:
             self._idle_timer = idle_timer
             idle_timer.start()
 
-    def flush_now(self) -> None:
-        """同步落盘：等待在途写盘结束，并确保最新 pending 已持久化。"""
-        deadline = time.monotonic() + 30.0
+    def flush_now(self, *, timeout_sec: float = 30.0) -> bool:
+        """同步落盘并报告结果；超时不得被误认为已经持久化。"""
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
         while time.monotonic() < deadline:
             with self._lock:
                 self._cancel_idle_timer_locked()
@@ -234,7 +246,8 @@ class RecoveryStore:
                 with self._write_lock:
                     pass
                 continue
-            return
+            return True
+        return False
 
     def _flush_version(self, version: int) -> None:
         with self._lock:
@@ -298,27 +311,33 @@ class RecoveryStore:
 
     def clear_if_matches(self, fingerprint: str) -> None:
         """正式保存成功后清理与该指纹一致的草稿。"""
-        with self._lock:
-            self._cancel_idle_timer_locked()
-            self._cancel_deadline_timer_locked()
-            self._pending = None
-            self._first_pending_at = 0.0
-        folder = self.session_dir
-        current = folder / "draft.json"
-        if not current.is_file():
-            return
-        try:
-            data = json.loads(current.read_text(encoding="utf-8"))
-            if str(data.get("content_fingerprint") or "") == fingerprint:
-                current.unlink(missing_ok=True)
-                prev = folder / "draft.prev.json"
-                if prev.is_file():
-                    prev.unlink(missing_ok=True)
-        except (OSError, json.JSONDecodeError):
-            pass
+        # Serialize cleanup with the writer.  Otherwise a save can delete the
+        # current draft while an older recovery write is still in flight, and
+        # that writer can recreate the stale draft immediately afterwards.
+        # Keep the write lock outermost: _flush_version releases _lock before
+        # acquiring it, so this ordering cannot deadlock with the write path.
+        with self._write_lock:
+            with self._lock:
+                self._cancel_idle_timer_locked()
+                self._cancel_deadline_timer_locked()
+                self._pending = None
+                self._first_pending_at = 0.0
+            folder = self.session_dir
+            current = folder / "draft.json"
+            if not current.is_file():
+                return
+            try:
+                data = json.loads(current.read_text(encoding="utf-8"))
+                if str(data.get("content_fingerprint") or "") == fingerprint:
+                    current.unlink(missing_ok=True)
+                    prev = folder / "draft.prev.json"
+                    if prev.is_file():
+                        prev.unlink(missing_ok=True)
+            except (OSError, json.JSONDecodeError):
+                pass
 
     def delete_session(self, session_id: str) -> None:
-        folder = self.root / session_id
+        folder = self._session_folder(session_id)
         if not folder.is_dir():
             return
         for path in folder.glob("*"):
@@ -342,8 +361,13 @@ class RecoveryStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            if isinstance(data, dict) and data.get("document"):
-                return data
+            if not isinstance(data, dict) or not data.get("document"):
+                continue
+            try:
+                draft = RecoveryDraft.from_dict(data)
+            except (TypeError, ValueError, KeyError):
+                continue
+            return draft.to_dict()
         return None
 
     def list_recoverable_sessions(self) -> list[dict[str, Any]]:
@@ -351,7 +375,11 @@ class RecoveryStore:
         if not root.is_dir():
             return []
         rows: list[dict[str, Any]] = []
-        for folder in root.iterdir():
+        try:
+            folders = list(root.iterdir())
+        except OSError:
+            return []
+        for folder in folders:
             if not folder.is_dir():
                 continue
             if folder.name == self.session_id:
@@ -363,19 +391,26 @@ class RecoveryStore:
             data = self._read_draft_dict(folder)
             if data is None:
                 continue
+            try:
+                draft = RecoveryDraft.from_dict(data)
+            except (TypeError, ValueError, KeyError):
+                # A truncated/hand-edited recovery file must not prevent the
+                # editor from starting; the previous valid file can still be
+                # selected by _read_draft_dict on the next pass.
+                continue
             rows.append({
                 "session_id": folder.name,
-                "document_path": data.get("document_path"),
-                "timestamp": data.get("timestamp"),
-                "dirty": bool(data.get("dirty")),
-                "content_fingerprint": data.get("content_fingerprint"),
+                "document_path": draft.document_path,
+                "timestamp": draft.timestamp,
+                "dirty": draft.dirty,
+                "content_fingerprint": draft.content_fingerprint,
             })
         rows.sort(key=lambda item: float(item.get("timestamp") or 0.0), reverse=True)
         return rows
 
     def ignore_session(self, session_id: str) -> None:
         """标记会话为已忽略，下次启动不再提示（草稿文件仍保留至手动清理）。"""
-        folder = self.root / str(session_id)
+        folder = self._session_folder(str(session_id))
         if not folder.is_dir():
             return
         try:
@@ -387,10 +422,13 @@ class RecoveryStore:
     def ignore_sessions(self, session_ids: list[str]) -> None:
         for session_id in session_ids:
             if session_id:
-                self.ignore_session(str(session_id))
+                try:
+                    self.ignore_session(str(session_id))
+                except ValueError:
+                    continue
 
     def load_draft(self, session_id: str) -> RecoveryDraft:
-        data = self._read_draft_dict(self.root / session_id)
+        data = self._read_draft_dict(self._session_folder(session_id))
         if data is None:
             raise ValueError("找不到可用恢复草稿")
         return RecoveryDraft.from_dict(data)

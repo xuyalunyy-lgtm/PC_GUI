@@ -38,6 +38,12 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), original)
             self.assertTrue(path.is_file())
 
+    def test_binary_external_file_is_treated_as_unreadable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "external.json"
+            path.write_bytes(b"\xff\xfe\x00")
+            self.assertIsNone(file_fingerprint(path))
+
 
 class EditorLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -218,6 +224,26 @@ class RecoveryStoreTimingTests(unittest.TestCase):
             data = json.loads((store.session_dir / "draft.json").read_text(encoding="utf-8"))
             self.assertEqual(data["document"]["project"], "persisted")
 
+    def test_flush_now_reports_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="timeout")
+            release = threading.Event()
+
+            def slow_write(_payload):  # noqa: ANN001
+                release.wait(timeout=2.0)
+
+            store._write_payload = slow_write  # type: ignore[method-assign]
+            store.schedule(
+                document=empty_project(), dsl_draft=None, document_path=None,
+                current_page="main", dirty=True, saved_fingerprint=None, idle_sec=60,
+            )
+            worker = threading.Thread(target=lambda: store.flush_now(), daemon=True)
+            worker.start()
+            time.sleep(0.05)
+            self.assertFalse(store.flush_now(timeout_sec=0.05))
+            release.set()
+            worker.join(timeout=2.0)
+
     def test_out_of_order_writes_keep_newest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = RecoveryStore(root=Path(tmp), session_id="race")
@@ -261,6 +287,40 @@ class RecoveryStoreTimingTests(unittest.TestCase):
             data = json.loads((store.session_dir / "draft.json").read_text(encoding="utf-8"))
             self.assertEqual(data["document"]["project"], "new")
 
+    def test_clear_waits_for_inflight_write_and_does_not_resurrect_draft(self) -> None:
+        """保存清理不能被并发的旧恢复写盘重新创建。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="clear-race")
+            release = threading.Event()
+            started = threading.Event()
+            original = store._write_payload
+
+            def slow_write(payload):  # noqa: ANN001
+                started.set()
+                release.wait(timeout=2.0)
+                original(payload)
+
+            store._write_payload = slow_write  # type: ignore[method-assign]
+            doc = empty_project()
+            doc["project"] = "stale"
+            fingerprint = content_fingerprint(canonical_dsl_text(doc))
+            store.schedule(
+                document=doc, dsl_draft=None, document_path=None,
+                current_page="main", dirty=True, saved_fingerprint=None, idle_sec=60,
+            )
+            writer = threading.Thread(target=store.flush_now, daemon=True)
+            writer.start()
+            self.assertTrue(started.wait(timeout=1.0))
+            cleaner = threading.Thread(target=lambda: store.clear_if_matches(fingerprint), daemon=True)
+            cleaner.start()
+            time.sleep(0.05)
+            self.assertTrue(cleaner.is_alive(), "清理应等待在途写盘完成")
+            release.set()
+            writer.join(timeout=2.0)
+            cleaner.join(timeout=2.0)
+            self.assertFalse(cleaner.is_alive())
+            self.assertFalse((store.session_dir / "draft.json").exists())
+
     def test_corrupt_primary_falls_back_to_prev(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -286,6 +346,35 @@ class RecoveryStoreTimingTests(unittest.TestCase):
             self.assertTrue(any(item["session_id"] == "broken" for item in sessions))
             draft = store.load_draft("broken")
             self.assertEqual(draft.document.get("project"), "from-prev")
+
+    def test_malformed_recovery_metadata_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = RecoveryStore(root=root, session_id="viewer")
+            broken = root / "broken"
+            broken.mkdir(parents=True)
+            (broken / "draft.json").write_text(json.dumps({
+                "document": {"project": "bad"}, "timestamp": "not-a-number",
+            }), encoding="utf-8")
+            self.assertEqual(store.list_recoverable_sessions(), [])
+
+    def test_recovery_session_id_cannot_escape_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = RecoveryStore(root=root, session_id="viewer")
+            outside = root.parent / "outside-recovery-check"
+            outside.mkdir(exist_ok=True)
+            marker = outside / "keep.txt"
+            marker.write_text("keep", encoding="utf-8")
+            try:
+                with self.assertRaises(ValueError):
+                    store.delete_session(str(Path("..") / outside.name))
+                with self.assertRaises(ValueError):
+                    store.load_draft(str(Path("..") / outside.name))
+                self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+            finally:
+                marker.unlink(missing_ok=True)
+                outside.rmdir()
 
     def test_ignore_sessions_persist_across_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

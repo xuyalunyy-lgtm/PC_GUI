@@ -64,6 +64,11 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertIn("id=\"dsl\"", html)
         self.assertIn("side-tabs", html)
         self.assertIn("id=\"props-pane\"", html)
+        self.assertIn("id=\"btn-properties\"", html)
+        self.assertIn("id=\"btn-sim\"", html)
+        toolbar_menu = html.split('<div class="toolbar-menu"', 1)[1].split("</div>", 1)[0]
+        self.assertNotIn('id="btn-sim"', toolbar_menu)
+        self.assertIn("id=\"drawer-right\"", html)
         self.assertIn(".side-panel.is-open", css)
         self.assertIn("minmax(0, 1fr)", css)
         self.assertIn("setFieldEnabled", js)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import threading
+import tempfile
 import time
 import unittest
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 from canvas_http import CanvasHttpBridge
@@ -110,6 +112,46 @@ class PreviewFastPathTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
         self.assertEqual(result["messages"][0]["type"], "probe")
         self.assertGreater(result["messages"][0]["sequence"], 0)
+
+    def test_http_bridge_rejects_traversal_and_malformed_posts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "web"
+            root.mkdir()
+            (root / "index.html").write_text("ok", encoding="utf-8")
+            outside = Path(tmp) / "secret.txt"
+            outside.write_text("secret", encoding="utf-8")
+            bridge = CanvasHttpBridge(root)
+            bridge.start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as traversal:
+                    urllib.request.urlopen(bridge.base_url + "../secret.txt", timeout=2)
+                self.assertEqual(traversal.exception.code, 404)
+                request = urllib.request.Request(
+                    bridge.base_url + "api/push", data=b"not-json", method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as malformed:
+                    urllib.request.urlopen(request, timeout=2)
+                self.assertEqual(malformed.exception.code, 400)
+                wrong = urllib.request.Request(bridge.base_url + "other", data=b"{}", method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as wrong_path:
+                    urllib.request.urlopen(wrong, timeout=2)
+                self.assertEqual(wrong_path.exception.code, 404)
+            finally:
+                bridge.stop()
+
+    def test_http_bridge_coalesces_only_latest_wins_messages(self) -> None:
+        bridge = CanvasHttpBridge(ROOT / "canvas_web")
+        for value in range(20):
+            bridge.post_json({"type": "preview_program", "document_revision": value})
+            bridge.post_json({"type": "options", "selected_ids": [str(value)]})
+        bridge.post_json({"type": "patch", "revision": 1})
+        bridge.post_json({"type": "patch", "revision": 2})
+        with bridge._outbound_condition:
+            queued = list(bridge._outbound)
+        self.assertEqual([item["document_revision"] for item in queued if item["type"] == "preview_program"], [19])
+        self.assertEqual([item["selected_ids"] for item in queued if item["type"] == "options"], [["19"]])
+        self.assertEqual([item["revision"] for item in queued if item["type"] == "patch"], [1, 2])
 
     def test_webview2_bridge_has_native_transport(self) -> None:
         bridge = (ROOT / "canvas_web" / "bridge.js").read_text(encoding="utf-8")

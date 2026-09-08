@@ -1081,6 +1081,9 @@
           capabilityCatalog = next.command_result.capability_catalog;
         }
         resolveCommandResult(next.command_result);
+        if (next.command_result.command === "generate" && next.command_result.open_issues) {
+          openIssuesPanel();
+        }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       updateFileTitle(next);
@@ -1122,7 +1125,7 @@
       if ("simulator_running" in next) {
         $("btn-sim").classList.toggle("on", !!next.simulator_running);
         $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
-        $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL / 运行模拟器";
+        $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL";
       }
       if (window.CanvasBridgeClient) {
         window.CanvasBridgeClient.options = Object.assign(window.CanvasBridgeClient.options || {}, next.options || {}, {
@@ -2179,7 +2182,27 @@
 
   function applyWorkspaceLayout(layout) {
     if (!layout || !workspace) return;
+    let incomingVersion = Number(layout.layout_version || 1);
+    if (!Number.isFinite(incomingVersion)) incomingVersion = 1;
+    if (incomingVersion < 2) {
+      // A pre-v2 host may still send the old 480px/hidden-inspector layout.
+      // Migrate it in the browser as well, so the panel is usable even before
+      // the desktop host has persisted its normalized settings.
+      layout = Object.assign({}, layout, {
+        layout_version: 2,
+        left_width: 240,
+        right_width: 300,
+        left_collapsed: false,
+        right_collapsed: false,
+        drawer_open: false,
+        drawer_panel: "issues",
+        drawer_height: 240,
+      });
+    }
     workspaceLayout = Object.assign(workspaceLayout, layout);
+    workspaceLayout.layout_version = 2;
+    workspaceLayout.left_width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240));
+    workspaceLayout.right_width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300));
     const left = $("left");
     const right = $("right");
     if (left) left.style.width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240)) + "px";
@@ -2193,6 +2216,7 @@
       zoomPct.value = String(workspaceLayout.zoom || 100);
       zoomPct.disabled = (workspaceLayout.zoom_mode || "fit") === "fit";
     }
+    if (incomingVersion < 2) persistWorkspaceLayout();
     if (window.CanvasRenderer && typeof window.CanvasRenderer.setZoom === "function") {
       window.CanvasRenderer.setZoom(workspaceLayout.zoom_mode === "fit" ? "fit" : (Number(workspaceLayout.zoom) || 100) / 100);
     }
@@ -2301,6 +2325,20 @@
       persistWorkspaceLayout();
     });
   }
+  if ($("btn-properties")) {
+    $("btn-properties").addEventListener("click", () => {
+      workspaceLayout.right_collapsed = false;
+      applyWorkspaceLayout(workspaceLayout);
+      // On narrow screens the inspector is a mutually-exclusive drawer.
+      if (workspace.classList.contains("auto-narrow-right")) {
+        workspace.classList.remove("drawer-left-open");
+        workspace.classList.add("drawer-right-open");
+      }
+      persistWorkspaceLayout();
+      const props = $("props-pane");
+      if (props && !props.hidden) props.querySelector("input, select, textarea, button")?.focus();
+    });
+  }
   if ($("drawer-left")) {
     $("drawer-left").addEventListener("click", () => {
       const open = !workspace.classList.contains("drawer-left-open");
@@ -2348,6 +2386,7 @@
       ["撤销", "Ctrl+Z", () => command("undo")],
       ["重做", "Ctrl+Y", () => command("redo")],
       ["添加控件", "", () => { $("add-widget-popover").hidden = false; $("widget-type-search").focus(); }],
+      ["打开属性", "", () => $("btn-properties") && $("btn-properties").click()],
       ["适应页面", "", () => window.CanvasApp && window.CanvasApp.fitCanvas()],
       ["定位选中", "", () => window.CanvasApp && window.CanvasApp.focusSelection()],
       ["打开问题", "", () => openBottomDrawer("issues")],

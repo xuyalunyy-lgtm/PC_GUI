@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -70,6 +71,43 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.app._show_instant_unavailable("Edge missing")
         scene = self.app.build_preview_scene()
         self.assertGreater(len(scene["nodes"]), 0)
+
+    def test_webview_generate_is_async_and_reports_completion(self) -> None:
+        from editor_core import ensure_placeholder_image
+
+        ensure_placeholder_image()
+        messages: list[dict] = []
+        completed = threading.Event()
+
+        def on_ui(message: dict) -> None:
+            messages.append(message)
+            if (message.get("command_result") or {}).get("request_id") == "generate-test":
+                completed.set()
+
+        self.app.bind_ui(on_ui)
+        with tempfile.TemporaryDirectory() as folder:
+            self.app.last_generated_dir = Path(folder)
+            accepted = self.app.handle_command({
+                "name": "generate",
+                "payload": {"request_id": "generate-test"},
+            })
+            self.assertTrue(accepted["ok"], accepted)
+            self.assertIsNone(accepted["result"])
+            self.assertIn("正在生成", accepted["state"]["status"])
+            self.assertIsNone(accepted["state"].get("command_result"))
+            duplicate = self.app.handle_command({
+                "name": "generate",
+                "payload": {"request_id": "generate-duplicate"},
+            })
+            self.assertTrue(duplicate["ok"])
+            self.assertTrue((duplicate["result"] or {}).get("busy"))
+            self.assertTrue(completed.wait(20), messages)
+            final = next(
+                item for item in messages
+                if (item.get("command_result") or {}).get("request_id") == "generate-test"
+            )
+            self.assertTrue(final["command_result"]["ok"], final)
+            self.assertTrue(any(Path(folder).rglob("*.c")))
 
     def test_nudge_updates_geometry(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")

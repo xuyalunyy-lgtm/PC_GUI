@@ -252,6 +252,17 @@ class UiProductivityTests(unittest.TestCase):
             data = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(data["pages"][0]["name"], "home")
             self.assertEqual(data["pages"][0]["widgets"][0]["id"], "save")
+
+    def test_atomic_generated_write_repairs_invalid_existing_file(self):
+        from ui_productivity import _write_if_changed
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "generated.c"
+            output.write_bytes(b"\xff\xfe\x00")
+            self.assertTrue(_write_if_changed(output, "/* repaired */\n"))
+            self.assertEqual(output.read_text(encoding="utf-8"), "/* repaired */\n")
+            self.assertFalse(_write_if_changed(output, "/* repaired */\n"))
+
     def test_spec_validation_rejects_duplicate_or_unknown_widgets(self):
         base = {"page": "main", "framework": "qt", "widgets": [{"id": "a", "type": "button"}]}
         validate_spec(base)

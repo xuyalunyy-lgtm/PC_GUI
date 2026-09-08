@@ -28,16 +28,17 @@
         <button type="button" id="btn-run">运行</button>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
         <button type="button" data-cmd="generate" class="accent">生成</button>
+        <button type="button" id="btn-sim" class="accent simulator-action" title="验证 LVGL / 运行模拟器">验证 LVGL</button>
+        <button type="button" id="btn-properties" title="显示属性面板">属性</button>
         <details class="toolbar-more">
           <summary>更多</summary>
           <div class="toolbar-menu" aria-label="工程与工作区操作">
           <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
-          <button type="button" id="btn-toggle-right" title="折叠右侧">右侧</button>
+          <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
           <button type="button" data-cmd="new">空白工程</button>
           <button type="button" data-cmd="save-as">另存为</button>
           <button type="button" data-cmd="example">加载示例</button>
           <button type="button" data-cmd="validate">校验</button>
-          <button type="button" id="btn-sim" class="accent">验证 LVGL / 运行模拟器</button>
           <button type="button" data-cmd="repair">修复 WebView2</button>
           </div>
         </details>
@@ -350,7 +351,7 @@
         </section>
       </aside>
       <button type="button" id="drawer-left" class="drawer-btn" hidden>面板</button>
-      <button type="button" id="drawer-right" class="drawer-btn drawer-right" hidden>代码</button>
+      <button type="button" id="drawer-right" class="drawer-btn drawer-right" hidden>属性</button>
     </div>
     <section id="bottom-drawer" hidden aria-label="开发抽屉">
       <div id="bottom-drawer-resizer" role="separator" aria-orientation="horizontal"></div>

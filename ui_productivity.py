@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -1668,9 +1670,28 @@ UI_EXPORT void ui_router_destroy(ui_router_t *router) {{
 def _write_if_changed(path: Path, content: str) -> bool:
     """Avoid touching generated files when their semantic content is unchanged."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.read_text(encoding="utf-8") == content:
-        return False
-    path.write_text(content, encoding="utf-8", newline="\n")
+    if path.exists():
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                return False
+        except (OSError, UnicodeError):
+            # A partially-written or manually replaced generated file should
+            # be repaired atomically below, rather than making generation
+            # fail before it has a chance to replace the invalid contents.
+            pass
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
     return True
 
 
@@ -1939,7 +1960,7 @@ def sync(source: Path, output: Path) -> None:
         result = {"project": output.stem, "framework": framework, **version_data, "screen": {"width": 320, "height": 240}, "initial_page": page_name, "pages": [{"name": page_name, "widgets": widgets}]}
     else:
         result = {"page": source.stem, "framework": framework, **version_data, "widgets": widgets}
-    output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_if_changed(output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 
 
 def compile_verify(source: Path, compiler: str | None, include_dirs: list[str] | None = None, defines: list[str] | None = None) -> int:

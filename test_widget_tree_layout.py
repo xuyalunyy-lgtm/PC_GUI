@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -140,6 +141,35 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertEqual(self.service._document.spec["pages"][0]["widgets"][1]["text"], "COW")
         self.assertIs(self.service._document.spec["pages"][0]["widgets"][0], old_root["pages"][0]["widgets"][0])
         self.assertEqual((self.service._last_transaction or {}).get("revision"), self.service._document.revision)
+
+    def test_concurrent_http_commands_are_serialized(self) -> None:
+        self.service.bind_ui(lambda _message: None)
+        self.service._select_ids(["a"])
+        base_revision = self.service._document.revision
+        results: list[dict] = []
+        threads = []
+
+        def edit(index: int) -> None:
+            results.append(self.service.handle_command({
+                "name": "apply_properties",
+                "payload": {
+                    "patch": {"text": f"parallel-{index}"},
+                    "target_page": "main",
+                    "target_ids": ["a"],
+                    "target_widget_id": "a",
+                    "interaction_id": f"parallel-{index}",
+                },
+            }))
+
+        for index in range(8):
+            thread = threading.Thread(target=edit, args=(index,), daemon=True)
+            threads.append(thread)
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2.0)
+        self.assertTrue(all(result.get("ok") for result in results))
+        self.assertEqual(len(results), 8)
+        self.assertEqual(self.service._document.revision, base_revision + 8)
 
     def test_property_target_rejects_late_page_or_selection_response(self) -> None:
         self.service._select_ids(["a"])

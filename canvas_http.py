@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import queue
 import threading
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -13,6 +13,17 @@ from urllib.parse import unquote, urlparse
 
 
 MessageHandler = Callable[[dict[str, Any]], None]
+MAX_POST_BYTES = 8 * 1024 * 1024
+LATEST_WINS_TYPES = frozenset({"preview_program", "ui_delta", "options"})
+
+
+def _is_within(root: Path, candidate: Path) -> bool:
+    """Return whether a resolved path is inside (or equal to) a root."""
+    try:
+        candidate.relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 class CanvasHttpBridge:
@@ -31,7 +42,11 @@ class CanvasHttpBridge:
         self.extra_roots: dict[str, Path] = {
             key: Path(value).resolve() for key, value in (extra_roots or {}).items()
         }
-        self._outbound: queue.Queue[dict[str, Any]] = queue.Queue()
+        # A deque + condition lets us coalesce transient messages without
+        # touching queue.Queue's private internals.  load/patch/command_result
+        # remain ordered; only messages explicitly marked latest-wins collapse.
+        self._outbound: deque[dict[str, Any]] = deque()
+        self._outbound_condition = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port = 0
@@ -49,6 +64,8 @@ class CanvasHttpBridge:
         self.extra_roots[mount.strip("/")] = Path(folder).resolve()
 
     def start(self) -> str:
+        if self._server is not None:
+            return self.base_url
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,13 +77,19 @@ class CanvasHttpBridge:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                # The bridge is localhost-only; avoid granting arbitrary web
+                # pages cross-origin access to the local editor channel.
+                origin = self.headers.get("Origin", "")
+                if not origin or origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
+                    self.send_header("Access-Control-Allow-Origin", origin or "*")
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
                 self.send_response(204)
-                self.send_header("Access-Control-Allow-Origin", "*")
+                origin = self.headers.get("Origin", "")
+                if not origin or origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
+                    self.send_header("Access-Control-Allow-Origin", origin or "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.end_headers()
@@ -76,14 +99,14 @@ class CanvasHttpBridge:
                 path = unquote(parsed.path)
                 if path == "/api/pull":
                     messages: list[dict[str, Any]] = []
-                    try:
-                        # 长轮询：消息一到立即返回，消除 Web 端固定 50ms 等待。
-                        if "wait=" in (parsed.query or ""):
-                            messages.append(bridge._outbound.get(timeout=20.0))
-                        while True:
-                            messages.append(bridge._outbound.get_nowait())
-                    except queue.Empty:
-                        pass
+                    # 长轮询：消息一到立即返回，消除 Web 端固定 50ms 等待。
+                    with bridge._outbound_condition:
+                        if "wait=" in (parsed.query or "") and not bridge._outbound:
+                            bridge._outbound_condition.wait(timeout=20.0)
+                        if bridge._outbound:
+                            messages.append(bridge._outbound.popleft())
+                        while bridge._outbound:
+                            messages.append(bridge._outbound.popleft())
                     payload = json.dumps({"messages": messages}, ensure_ascii=False).encode("utf-8")
                     self._send(200, payload, "application/json; charset=utf-8")
                     return
@@ -94,7 +117,7 @@ class CanvasHttpBridge:
                     if len(parts) == 2 and parts[0] in bridge.asset_roots:
                         file_path = (bridge.asset_roots[parts[0]] / parts[1]).resolve()
                         root = bridge.asset_roots[parts[0]]
-                        if str(file_path).startswith(str(root)) and file_path.is_file():
+                        if _is_within(root, file_path) and file_path.is_file():
                             data = file_path.read_bytes()
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                             if file_path.suffix == ".wasm":
@@ -108,7 +131,7 @@ class CanvasHttpBridge:
                     if path == f"/{mount}" or path.startswith(prefix):
                         rel = path[len(prefix):] if path.startswith(prefix) else "index.html"
                         file_path = (root / rel).resolve()
-                        if str(file_path).startswith(str(root)) and file_path.is_file():
+                        if _is_within(root, file_path) and file_path.is_file():
                             data = file_path.read_bytes()
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                             if file_path.suffix == ".js":
@@ -121,7 +144,7 @@ class CanvasHttpBridge:
                         return
                 rel_path = path.lstrip("/") or "index.html"
                 file_path = (bridge.web_root / rel_path).resolve()
-                if not str(file_path).startswith(str(bridge.web_root)) or not file_path.is_file():
+                if not _is_within(bridge.web_root, file_path) or not file_path.is_file():
                     self._send(404, b"not found", "text/plain")
                     return
                 data = file_path.read_bytes()
@@ -138,15 +161,32 @@ class CanvasHttpBridge:
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
-                length = int(self.headers.get("Content-Length", "0") or 0)
+                if parsed.path != "/api/push":
+                    self._send(404, b"not found", "text/plain")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except (TypeError, ValueError):
+                    self._send(400, b"invalid content length", "text/plain")
+                    return
+                if length < 0:
+                    self._send(400, b"invalid content length", "text/plain")
+                    return
+                if length > MAX_POST_BYTES:
+                    self._send(413, b"request too large", "text/plain")
+                    return
                 raw = self.rfile.read(length) if length else b"{}"
                 try:
                     message = json.loads(raw.decode("utf-8"))
-                except json.JSONDecodeError:
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     self._send(400, b"bad json", "text/plain")
                     return
-                if parsed.path == "/api/push" and bridge.on_message is not None:
-                    bridge.on_message(message if isinstance(message, dict) else {"type": "unknown"})
+                if bridge.on_message is not None:
+                    try:
+                        bridge.on_message(message if isinstance(message, dict) else {"type": "unknown"})
+                    except Exception:  # noqa: BLE001
+                        self._send(500, b"message handler failed", "text/plain")
+                        return
                 self._send(200, b'{"ok":true}', "application/json")
 
         # Bind ephemeral port on localhost only.
@@ -164,11 +204,25 @@ class CanvasHttpBridge:
             payload.setdefault("kind", str(payload.get("type") or "message"))
             if "revision" in payload:
                 payload.setdefault("document_revision", payload.get("revision"))
-        self._outbound.put(payload)
+        message_type = str(payload.get("type") or "")
+        with self._outbound_condition:
+            if message_type in LATEST_WINS_TYPES:
+                self._outbound = deque(
+                    item for item in self._outbound
+                    if str(item.get("type") or "") != message_type
+                )
+            self._outbound.append(payload)
+            self._outbound_condition.notify()
 
     def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
+        server = self._server
+        thread = self._thread
+        self._server = None
         self._thread = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        with self._outbound_condition:
+            self._outbound_condition.notify_all()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
