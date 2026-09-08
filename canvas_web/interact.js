@@ -13,6 +13,9 @@
     sceneNodesRef: null,
     spatialBuckets: new Map(),
     spatialBucketSize: 64,
+    // Position changes are deliberate: use Inspector values or keyboard nudge,
+    // never a pointer drag on a selected control.
+    allowNodeMove: false,
     moveRaf: 0,
     pendingPoint: null,
     cycleKey: "",
@@ -261,6 +264,12 @@
         return;
       }
       if (!node || multi) return;
+      if (!this.allowNodeMove) {
+        // Selection, marquee, context menus and resize handles remain available.
+        // Do not arm a move/layout_move gesture from the control body.
+        ev.preventDefault();
+        return;
+      }
       const layoutManaged = node.parent_layout === "flex" || node.parent_layout === "grid";
       const moving = ids.map((id) => this.getNode(id)).filter(Boolean);
       const movingIds = new Set(moving.map((item) => item.id));

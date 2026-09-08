@@ -34,6 +34,8 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertNotIn("this.collectSnapTargets(excludeIds)", interact)
         self.assertIn("if (!bucket.size) this.spatialBuckets.delete", interact)
         self.assertIn("showWidgetContextMenu", interact)
+        self.assertIn("allowNodeMove: false", interact)
+        self.assertIn("Do not arm a move/layout_move gesture", interact)
 
     def test_indicator_styles_flow_into_scene(self) -> None:
         spec = {
