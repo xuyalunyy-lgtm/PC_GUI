@@ -75,6 +75,7 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertEqual(after.get("text"), "A2")
 
     def test_ui_state_exposes_tree_fields(self) -> None:
+        self.service._select_ids(["a"])
         state = self.service.ui_state(include_scene=False, include_analysis=False)
         ids = {item["id"] for item in state["widgets"]}
         self.assertEqual(ids, {"box", "a", "b"})
@@ -83,6 +84,9 @@ class LayoutPanelTests(unittest.TestCase):
         child = next(item for item in state["widgets"] if item["id"] == "a")
         self.assertEqual(child["parent"], "box")
         self.assertIn("text", child)
+        self.assertTrue(state["event_capability"]["supported"])
+        self.assertIn("clicked", state["event_capability"]["events"])
+        self.assertIn("pressed", state["event_capability"]["events"])
 
     def test_lean_ui_state_omits_heavy_fields(self) -> None:
         lean = self.service.ui_state(include_scene=False, include_analysis=False, lean=True)

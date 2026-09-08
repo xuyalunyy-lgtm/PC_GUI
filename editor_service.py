@@ -39,7 +39,13 @@ from document_lifecycle import (
     read_text_if_exists,
     spec_fingerprint,
 )
-from editor_capabilities import CAPABILITY_CATALOG_VERSION, editable_property_names, get_capability_catalog, property_support
+from editor_capabilities import (
+    CAPABILITY_CATALOG_VERSION,
+    editable_property_names,
+    get_capability_catalog,
+    property_support,
+    widget_capability,
+)
 from editor_core import (
     CONTROL_GALLERY_EXAMPLE,
     EXAMPLE,
@@ -572,9 +578,19 @@ class EditorService:
         generator = cached.get("generator") or self._generator_api_version(spec)
         property_capabilities: dict[str, Any] = {}
         editable_props: list[str] = []
+        # Events are structural DSL entries, not ordinary widget properties.
+        # Keep their capability payload separate so the web Inspector does not
+        # mistake them for unsupported style/property fields.
+        event_capability: dict[str, Any] = {"supported": False, "events": [], "actions": []}
         if selected and selected.get("type"):
             type_name = str(selected.get("type"))
             editable_props = sorted(editable_property_names(type_name, generator=generator))
+            widget_events = widget_capability(type_name)
+            event_capability = {
+                "supported": bool(widget_events.get("events")),
+                "events": list(widget_events.get("events") or []),
+                "actions": list(widget_events.get("actions") or []),
+            }
             field_names = set(editable_props) | set(selected.keys()) | {
                 "text", "asset", "image_align", "target", "checked", "visible", "locked",
                 "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
@@ -598,6 +614,7 @@ class EditorService:
             "mixed_fields": mixed_fields,
             "property_sources": property_sources,
             "property_capabilities": property_capabilities,
+            "event_capability": event_capability,
             "editable_properties": editable_props,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
             "run_mode": self.run_mode,

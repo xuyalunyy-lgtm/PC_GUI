@@ -24,6 +24,8 @@
   let propertyInteraction = "";
   let propertyInteractionCounter = 0;
   let propertySequence = 0;
+  let summaryCommandInflight = false;
+  let summaryNameComposing = false;
   let propertyFailure = null;
   let pendingPropertyTarget = null;
   let composingProperty = false;
@@ -87,6 +89,17 @@
     bar: "进度条", arc: "圆弧", dropdown: "下拉框", roller: "滚轮", textarea: "文本输入",
     keyboard: "键盘", list: "列表", table: "表格", tabview: "标签页", tileview: "平铺视图",
     chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯",
+  };
+  const EVENT_LABELS = {
+    clicked: "点击",
+    pressed: "按下",
+    released: "释放",
+    value_changed: "值变化",
+    ready: "就绪",
+    cancel: "取消",
+    focused: "获得焦点",
+    defocused: "失去焦点",
+    scroll: "滚动",
   };
 
   function currentTreeScopeKey(next) {
@@ -1331,10 +1344,65 @@
     if (label) label.classList.toggle("is-disabled", !enabled);
   }
 
+  function renderComponentSummary(widget, next, mixed, hasSelection) {
+    const summary = $("component-summary");
+    if (!summary) return;
+    summary.hidden = !hasSelection;
+    if (!hasSelection) return;
+    const ids = (next && next.selected_ids) || [];
+    const multi = ids.length > 1;
+    const type = $("component-summary-type");
+    const name = $("component-summary-name");
+    const context = $("component-summary-context");
+    const count = $("component-summary-count");
+    const visible = $("component-summary-visible");
+    const lock = $("component-summary-lock");
+    const copy = $("component-summary-copy");
+    const remove = $("component-summary-delete");
+    const readOnly = !!(next && next.run_mode) || summaryCommandInflight;
+    summary.classList.toggle("is-multi", multi);
+    if (type) type.textContent = multi ? "多选" : (WIDGET_TYPE_LABELS[(widget && widget.type) || ""] || (widget && widget.type) || "控件");
+    if (context) {
+      const scope = next && next.edit_scope;
+      context.textContent = scope ? ("组件 / " + (scope.label || scope.name || "定义")) : ("页面 / " + ((next && next.current_page) || ""));
+    }
+    if (count) {
+      count.hidden = !multi;
+      count.textContent = multi ? (ids.length + " 个") : "";
+    }
+    if (name) {
+      name.disabled = multi || readOnly || !widget;
+      if (multi) {
+        name.value = "";
+        name.placeholder = "已选择 " + ids.length + " 个控件";
+        delete name.dataset.widgetId;
+      } else if (name !== document.activeElement) {
+        name.value = (widget && widget.id) || "";
+        name.placeholder = "控件 ID";
+        name.dataset.widgetId = (widget && widget.id) || "";
+      }
+    }
+    const visibleMixed = mixed && mixed.has("visible");
+    const lockedMixed = mixed && mixed.has("locked");
+    if (visible) {
+      visible.disabled = readOnly || multi && visibleMixed || !widget;
+      visible.textContent = visibleMixed ? "可见 · 混合" : (widget && widget.visible === false ? "显示" : "隐藏");
+      visible.title = visibleMixed ? "多选控件的可见性不一致" : (widget && widget.visible === false ? "显示所选控件" : "隐藏所选控件");
+    }
+    if (lock) {
+      lock.disabled = readOnly || multi && lockedMixed || !widget;
+      lock.textContent = lockedMixed ? "锁定 · 混合" : (widget && widget.locked ? "解锁" : "锁定");
+      lock.title = lockedMixed ? "多选控件的锁定状态不一致" : (widget && widget.locked ? "解锁所选控件" : "锁定所选控件");
+    }
+    if (copy) copy.disabled = readOnly || !ids.length;
+    if (remove) remove.disabled = readOnly || !ids.length;
+  }
+
   function renderProps(widget, next) {
     const form = $("props");
+    const summaryName = $("component-summary-name");
     if (form.dataset.selectionKey === JSON.stringify(next.selected_ids || []) &&
-        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || form.contains(document.activeElement))) return;
+        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || form.contains(document.activeElement) || summaryName === document.activeElement)) return;
     const propsPane = $("props-pane");
     const pagePane = $("page-settings-pane");
     const heading = document.querySelector("#props-pane > h2");
@@ -1344,6 +1412,7 @@
     const hasSelection = !!widget || multiCount > 0;
     if (propsPane) propsPane.hidden = !hasSelection;
     if (pagePane) pagePane.hidden = hasSelection;
+    renderComponentSummary(widget, next, mixed, hasSelection);
     if (!hasSelection) return;
     if (heading) {
       if (next && next.edit_scope) {
@@ -1424,6 +1493,17 @@
       const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
       if (!(widget && widget.event_trigger)) form.elements.event_trigger.value = fallback;
     }
+    const eventCapability = (next && next.event_capability) || null;
+    const supportedEvents = eventCapability && Array.isArray(eventCapability.events)
+      ? eventCapability.events
+      : Array.from((form.elements.event_trigger && form.elements.event_trigger.options) || []).map((option) => option.value);
+    const eventsSupported = !!widget && multiCount <= 1 && (!eventCapability || eventCapability.supported !== false) && supportedEvents.length > 0;
+    const triggerSelect = form.elements.event_trigger;
+    if (triggerSelect && eventCapability) {
+      const requested = (widget && widget.event_trigger) || triggerSelect.value;
+      triggerSelect.replaceChildren(...supportedEvents.map((eventName) => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
+      triggerSelect.value = supportedEvents.includes(requested) ? requested : (supportedEvents[0] || "");
+    }
     const action = form.elements.event_action ? form.elements.event_action.value : "";
     const multi = multiCount > 1;
     const caps = (next && next.property_capabilities) || {};
@@ -1463,10 +1543,21 @@
     enableByCapability("visible", !!widget);
     enableByCapability("locked", !!widget);
     enableByCapability("parent", !!widget && !multi);
-    enableByCapability("event_trigger", !!widget && !multi);
-    enableByCapability("event_action", !!widget && !multi);
-    enableByCapability("event_page", !!widget && !multi && action === "navigate");
-    enableByCapability("event_target", !!widget && !multi && ["toggle", "show", "hide"].includes(action));
+    // Event bindings are represented by `events` in the DSL, not by a field
+    // in property_capabilities.  Their support must therefore come from the
+    // widget's event capability, otherwise every event control is disabled.
+    ["event_trigger", "event_action", "event_page", "event_target"].forEach((name) => {
+      const input = form.elements[name];
+      const label = input && input.closest("label");
+      if (label) {
+        label.classList.remove("is-readonly-capability");
+        delete label.dataset.capabilityReason;
+      }
+    });
+    setFieldEnabled(form, "event_trigger", eventsSupported);
+    setFieldEnabled(form, "event_action", eventsSupported);
+    setFieldEnabled(form, "event_page", eventsSupported && action === "navigate");
+    setFieldEnabled(form, "event_target", eventsSupported && ["toggle", "show", "hide"].includes(action));
     ["x", "y", "width", "height", "bg_color", "border_color", "border_width", "radius", "opa"].forEach((name) => {
       enableByCapability(name, !!widget);
     });
@@ -1610,6 +1701,113 @@
     });
   }
 
+  async function runSummaryCommand(name, payload, successText) {
+    if (summaryCommandInflight) return { ok: false, skipped: true };
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    if (summaryCommandInflight) return { ok: false, skipped: true };
+    summaryCommandInflight = true;
+    if (lastUiState) {
+      renderComponentSummary(
+        lastUiState.selected_widget,
+        lastUiState,
+        new Set(lastUiState.mixed_fields || []),
+        !!(lastUiState.selected_widget || (lastUiState.selected_ids || []).length)
+      );
+    }
+    try {
+      const result = await commandAsync(name, payload || {});
+      if (!result || result.ok === false || result.error) {
+        const message = (result && (result.error || result.message)) || "操作失败";
+        if ($("status")) $("status").textContent = message;
+        return result || { ok: false, error: message };
+      }
+      if (successText && $("status")) $("status").textContent = successText;
+      return result;
+    } finally {
+      summaryCommandInflight = false;
+      if (lastUiState) {
+        renderComponentSummary(
+          lastUiState.selected_widget,
+          lastUiState,
+          new Set(lastUiState.mixed_fields || []),
+          !!(lastUiState.selected_widget || (lastUiState.selected_ids || []).length)
+        );
+      }
+    }
+  }
+
+  function selectedSummaryWidget() {
+    const state = lastUiState || {};
+    const ids = state.selected_ids || [];
+    return { state: state, ids: ids, widget: state.selected_widget || null };
+  }
+
+  async function toggleSummaryProperty(name) {
+    const selected = selectedSummaryWidget();
+    if (!selected.widget || !selected.ids.length) return;
+    const current = name === "visible" ? selected.widget[name] !== false : !!selected.widget[name];
+    propertyInteraction = "summary-" + (++propertyInteractionCounter);
+    const payload = Object.assign({
+      patch: { [name]: !current },
+      interaction_id: propertyInteraction,
+      property_sequence: ++propertySequence,
+    }, capturePropertyTarget(selected.widget.id));
+    const label = name === "visible"
+      ? (!current ? "已显示所选控件" : "已隐藏所选控件")
+      : (!current ? "已锁定所选控件" : "已解锁所选控件");
+    await runSummaryCommand("apply_properties", payload, label);
+  }
+
+  function bindComponentSummary() {
+    const name = $("component-summary-name");
+    const visible = $("component-summary-visible");
+    const lock = $("component-summary-lock");
+    const copy = $("component-summary-copy");
+    const remove = $("component-summary-delete");
+    if (name) {
+      const commitRename = async () => {
+        if (summaryNameComposing || name.disabled) return;
+        const oldId = name.dataset.widgetId || "";
+        const nextId = String(name.value || "").trim();
+        if (!oldId || !nextId || nextId === oldId) {
+          name.value = oldId;
+          return;
+        }
+        const result = await runSummaryCommand("rename_widget", { id: oldId, name: nextId }, "控件已重命名为 " + nextId);
+        if (result && result.ok !== false && !result.error) name.dataset.widgetId = nextId;
+        else if (!result || !result.skipped) name.value = oldId;
+      };
+      name.addEventListener("compositionstart", () => { summaryNameComposing = true; });
+      name.addEventListener("compositionend", () => { summaryNameComposing = false; });
+      name.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.isComposing) {
+          ev.preventDefault();
+          void commitRename().then(() => name.blur());
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          name.value = name.dataset.widgetId || "";
+          name.blur();
+        }
+      });
+      name.addEventListener("focusout", () => { void commitRename(); });
+    }
+    if (visible) visible.addEventListener("click", () => { void toggleSummaryProperty("visible"); });
+    if (lock) lock.addEventListener("click", () => { void toggleSummaryProperty("locked"); });
+    if (copy) copy.addEventListener("click", () => { void runSummaryCommand("copy", {}, "已复制所选控件；可用 Ctrl+V 粘贴"); });
+    if (remove) remove.addEventListener("click", async () => {
+      const selected = selectedSummaryWidget();
+      if (!selected.ids.length) return;
+      const count = selected.ids.length;
+      const choice = await askConfirm(
+        "删除控件",
+        count > 1 ? ("将删除所选的 " + count + " 个控件，操作可撤销。") : "将删除当前控件，操作可撤销。",
+        [{ label: "取消", value: "cancel" }, { label: "删除", value: "delete", primary: true }]
+      );
+      if (choice === "delete") await runSummaryCommand("delete", {}, "已删除所选控件");
+    });
+  }
+
   function hideContextMenu() {
     const menu = $("ctx-menu");
     if (!menu) return;
@@ -1686,6 +1884,7 @@
   window.addEventListener("resize", hideContextMenu);
 
   relocateWorkspacePanels();
+  bindComponentSummary();
   bindLayerTabs($("left"));
   bindLayerTabs($("bottom-drawer"));
   const bottomNav = document.querySelector('.side-tabs[data-group="bottom"]');

@@ -93,6 +93,24 @@
         </section>
         <section id="props-pane">
           <h2>属性</h2>
+          <section id="component-summary" class="component-summary" aria-label="控件摘要" hidden>
+            <div class="component-summary-main">
+              <span id="component-summary-type" class="component-summary-type">控件</span>
+              <div class="component-summary-identity">
+                <label class="sr-only" for="component-summary-name">控件 ID</label>
+                <input id="component-summary-name" type="text" autocomplete="off" spellcheck="false"
+                       placeholder="控件 ID" title="控件 ID；按 Enter 或离开输入框后重命名" />
+                <span id="component-summary-context" class="component-summary-context"></span>
+              </div>
+              <span id="component-summary-count" class="component-summary-count" hidden></span>
+            </div>
+            <div class="component-summary-actions" aria-label="控件快捷操作">
+              <button type="button" id="component-summary-visible" title="切换可见性">隐藏</button>
+              <button type="button" id="component-summary-lock" title="切换编辑锁定">锁定</button>
+              <button type="button" id="component-summary-copy" title="复制所选控件">复制</button>
+              <button type="button" id="component-summary-delete" class="danger" title="删除所选控件">删除</button>
+            </div>
+          </section>
           <form id="props">
             <details class="prop-group" open>
               <summary>基础</summary>
