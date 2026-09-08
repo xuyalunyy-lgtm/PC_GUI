@@ -5,6 +5,13 @@
   const $ = (id) => document.getElementById(id);
 
   function command(name, payload) {
+    if (["set_page", "select", "undo", "redo", "exit_scope", "enter_component"].includes(name) &&
+        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || $("props").querySelector('[aria-invalid="true"]'))) {
+      flushPendingEdits().then((result) => {
+        if (result.ok) window.CanvasBridgeClient.push({ type: "command", name, payload: payload || {} });
+      });
+      return;
+    }
     window.CanvasBridgeClient.push({ type: "command", name: name, payload: payload || {} });
   }
 
@@ -16,6 +23,10 @@
   let propertyCommitTimer = 0;
   let propertyInteraction = "";
   let propertyInteractionCounter = 0;
+  let propertySequence = 0;
+  let propertyFailure = null;
+  let pendingPropertyTarget = null;
+  let composingProperty = false;
   let pendingPropertyPatch = null;
   let propertyInflight = [];
   let pendingPreviewPatch = null;
@@ -37,10 +48,38 @@
   let treeScrollTop = 0;
   let treeFilter = "";
   let treeScopeKey = "page:main";
+  let pageFilter = "";
+  let recentWidgetTypes = [];
+  try { recentWidgetTypes = JSON.parse(window.localStorage.getItem("agent_gui_recent_widgets") || "[]"); } catch (_err) { recentWidgetTypes = []; }
+  let propertyGroupState = {};
+  try { propertyGroupState = JSON.parse(window.localStorage.getItem("agent_gui_property_groups") || "{}"); } catch (_err) { propertyGroupState = {}; }
   let lastTreeWidgets = [];
   let lastTreeStructureKey = "";
   let dslUserEdited = false;
   let dslSyncedRevision = -1;
+  let codeRefreshTimer = 0;
+  let latestRevision = -1;
+  let lastUiState = null;
+  let codeFiles = {};
+  let codeRequest = null;
+  function refreshCode() {
+    if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
+    if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
+    const requestedRevision = latestRevision;
+    codeRequest = commandAsync("request_code", {}).then((result) => {
+      if (!result || result.ok === false || Number(result.revision) !== latestRevision) return;
+      codeFiles = result.files || { "preview.c": result.code || "" };
+      const select = $("code-file");
+      const previous = select.value;
+      select.replaceChildren(...Object.keys(codeFiles).map((name) => new Option(name, name)));
+      if (Object.prototype.hasOwnProperty.call(codeFiles, previous)) select.value = previous;
+      if (!$("bottom-drawer").hidden) $("code").textContent = codeFiles[select.value] || "";
+      $("code").dataset.revision = String(result.revision);
+    }).finally(() => {
+      codeRequest = null;
+      if (requestedRevision !== latestRevision) window.setTimeout(refreshCode, 300);
+    });
+  }
   const CONTAINER_TYPES = new Set(["container", "custom_container", "list", "table", "tabview", "tileview"]);
   const WIDGET_TYPE_LABELS = {
     label: "文本", button: "按钮", slider: "滑块", image: "图片", container: "容器",
@@ -65,6 +104,24 @@
       .map((v) => String(v || "").toLowerCase())
       .join(" ");
     return hay.indexOf(query) >= 0;
+  }
+
+  function setHighlightedText(host, text, query) {
+    host.textContent = "";
+    const source = String(text || "");
+    const needle = String(query || "").toLowerCase();
+    if (!needle) { host.textContent = source; return; }
+    let cursor = 0;
+    let at = source.toLowerCase().indexOf(needle);
+    while (at >= 0) {
+      host.appendChild(document.createTextNode(source.slice(cursor, at)));
+      const mark = document.createElement("mark");
+      mark.textContent = source.slice(at, at + needle.length);
+      host.appendChild(mark);
+      cursor = at + needle.length;
+      at = source.toLowerCase().indexOf(needle, cursor);
+    }
+    host.appendChild(document.createTextNode(source.slice(cursor)));
   }
 
   function buildWidgetForest(widgets) {
@@ -159,7 +216,7 @@
     if (rows.length <= 200) {
       return;
     }
-    const rowHeight = 28;
+    const rowHeight = 30;
     const top = document.createElement("div");
     const bottom = document.createElement("div");
     top.setAttribute("aria-hidden", "true");
@@ -244,6 +301,7 @@
       row.className = "widget-tree-row" + (selected.has(widget.id) ? " active" : "");
       if (widget.visible === false) row.classList.add("is-hidden-node");
       row.dataset.widget = widget.id;
+      row.tabIndex = 0;
       row.style.paddingLeft = (4 + depth * 14) + "px";
       row.setAttribute("role", "treeitem");
       const toggle = document.createElement("button");
@@ -266,7 +324,8 @@
       label.className = "widget-tree-label";
       const typeLabel = WIDGET_TYPE_LABELS[widget.type] || widget.type || "";
       const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
-      label.textContent = (widget.id || "") + " · " + typeLabel + textBit;
+      const labelText = (widget.id || "") + " · " + typeLabel + textBit;
+      setHighlightedText(label, labelText, filter);
       label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
       const actions = document.createElement("span");
       actions.className = "widget-tree-actions";
@@ -274,19 +333,25 @@
       visBtn.type = "button";
       visBtn.textContent = widget.visible === false ? "隐" : "显";
       visBtn.title = "切换可见";
-      visBtn.addEventListener("click", (ev) => {
+      visBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        command("select", { ids: [widget.id] });
-        command("apply_properties", { patch: { visible: widget.visible === false } });
+        const flushed = await flushPendingEdits();
+        if (!flushed.ok) return;
+        const selectedResult = await commandAsync("select", { ids: [widget.id] });
+        if (selectedResult && selectedResult.ok === false) return;
+        await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { visible: widget.visible === false } }));
       });
       const lockBtn = document.createElement("button");
       lockBtn.type = "button";
       lockBtn.textContent = widget.locked ? "锁" : "编";
       lockBtn.title = "切换锁定";
-      lockBtn.addEventListener("click", (ev) => {
+      lockBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        command("select", { ids: [widget.id] });
-        command("apply_properties", { patch: { locked: !widget.locked } });
+        const flushed = await flushPendingEdits();
+        if (!flushed.ok) return;
+        const selectedResult = await commandAsync("select", { ids: [widget.id] });
+        if (selectedResult && selectedResult.ok === false) return;
+        await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { locked: !widget.locked } }));
       });
       actions.appendChild(visBtn);
       actions.appendChild(lockBtn);
@@ -303,7 +368,7 @@
           return;
         }
         if (ev.shiftKey && ids.length) {
-          const visibleRows = Array.from(host.querySelectorAll(".widget-tree-row"));
+          const visibleRows = host.__virtualTree ? host.__virtualTree.rows : Array.from(host.querySelectorAll(".widget-tree-row"));
           const order = visibleRows.map((el) => el.dataset.widget);
           const anchor = ids[ids.length - 1];
           const a = order.indexOf(anchor);
@@ -339,9 +404,20 @@
     if (!host.querySelector(".widget-tree-row")) {
       const empty = document.createElement("div");
       empty.className = "widget-tree-empty";
-      empty.textContent = filter
-        ? "无匹配控件（可搜 ID、类型中英文、文字）"
-        : "当前页面暂无控件";
+      empty.textContent = filter ? "无匹配控件（可搜 ID、类型中英文、文字）" : "当前页面暂无控件";
+      if (filter) {
+        const clear = document.createElement("button");
+        clear.type = "button";
+        clear.textContent = "清除搜索";
+        clear.addEventListener("click", () => {
+          treeFilter = "";
+          if ($("widget-search")) $("widget-search").value = "";
+          lastTreeStructureKey = "";
+          renderWidgetTree(next);
+        });
+        empty.appendChild(document.createElement("br"));
+        empty.appendChild(clear);
+      }
       host.appendChild(empty);
     }
     installVirtualTree(host);
@@ -473,15 +549,54 @@
     return "info";
   }
 
-  function openIssuesPanel() {
-    const tab = document.querySelector('.side-tabs[data-group="right"] [data-panel="issues"]');
+  function relocateWorkspacePanels() {
+    const right = $("right");
+    const props = $("props-pane");
+    const drawer = $("bottom-drawer");
+    if (right && props && props.parentElement !== right) right.insertBefore(props, right.firstChild);
+    const rightNav = right && right.querySelector(':scope > .side-tabs[data-group="right"]');
+    const head = drawer && drawer.querySelector(".bottom-drawer-head");
+    if (rightNav) rightNav.remove();
+    if (right && drawer) {
+      Array.from(right.querySelectorAll(':scope > .side-panel')).forEach((panel) => drawer.appendChild(panel));
+    }
+  }
+
+  function openBottomDrawer(panel) {
+    const drawer = $("bottom-drawer");
+    if (!drawer) return;
+    const name = panel || "issues";
+    drawer.hidden = false;
+    const tab = drawer.querySelector('.side-tabs[data-group="bottom"] [data-panel="' + name + '"]');
     if (tab) tab.click();
+    if (name === "issues") renderIssues(latestIssues);
+    const layout = window.__workspaceLayout;
+    if (layout) {
+      layout.drawer_open = true;
+      layout.drawer_panel = name;
+      if (typeof window.__persistWorkspaceLayout === "function") window.__persistWorkspaceLayout();
+    }
+  }
+
+  function closeBottomDrawer() {
+    const drawer = $("bottom-drawer");
+    if (!drawer) return;
+    drawer.hidden = true;
+    if (codeRefreshTimer) { window.clearTimeout(codeRefreshTimer); codeRefreshTimer = 0; }
+    const layout = window.__workspaceLayout;
+    if (layout) {
+      layout.drawer_open = false;
+      if (typeof window.__persistWorkspaceLayout === "function") window.__persistWorkspaceLayout();
+    }
+  }
+
+  function openIssuesPanel() {
+    openBottomDrawer("issues");
   }
 
   function renderIssues(list) {
     latestIssues = Array.isArray(list) ? list : [];
     const host = $("issues");
-    if (!host) return;
     try {
       const counts = { error: 0, warning: 0, info: 0 };
       latestIssues.forEach((item) => {
@@ -491,6 +606,11 @@
       if ($("issue-count-error")) $("issue-count-error").textContent = String(counts.error);
       if ($("issue-count-warning")) $("issue-count-warning").textContent = String(counts.warning);
       if ($("issue-count-info")) $("issue-count-info").textContent = String(counts.info);
+      const total = counts.error + counts.warning + counts.info;
+      if ($("issue-count-total")) $("issue-count-total").textContent = String(total);
+      if ($("drawer-issue-count")) $("drawer-issue-count").textContent = String(total);
+      const drawer = $("bottom-drawer");
+      if (!host || (drawer && drawer.hidden)) return;
       host.innerHTML = "";
       latestIssues.forEach((item) => {
         const level = normalizeIssueLevel(item);
@@ -524,7 +644,7 @@
                 input.scrollIntoView({ block: "nearest" });
               }
             } else if (item.dsl_path && !(result && result.widget_id)) {
-              const tab = document.querySelector('.side-tabs[data-group="right"] [data-panel="dsl"]');
+              const tab = document.querySelector('.side-tabs[data-group="bottom"] [data-panel="dsl"]');
               if (tab) tab.click();
             }
           });
@@ -819,6 +939,18 @@
     }
   }
 
+  function capturePropertyTarget(widgetId) {
+    const options = window.CanvasBridgeClient && window.CanvasBridgeClient.options || {};
+    const scope = options.edit_scope || {};
+    return {
+      interaction_id: propertyInteraction,
+      target_page: String(options.page || currentPageName() || ""),
+      target_scope: scope && scope.kind === "component" ? String(scope.name || "") : "",
+      target_widget_id: String(widgetId || ""),
+      target_ids: (options.selected_ids || []).slice(),
+    };
+  }
+
   function parseLiveProperty(input) {
     const name = input.name;
     const raw = String(input.value == null ? "" : input.value).trim();
@@ -851,21 +983,49 @@
   }
 
   function commitPendingProperty() {
+    if (composingProperty) return null;
     flushPropertyPreview();
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = 0;
+    if (propertyInflight.length) return null;
     const patch = pendingPropertyPatch;
     pendingPropertyPatch = null;
     if (!patch || !Object.keys(patch).length) return null;
-    return trackPropertyCommit(
-      commandAsync("apply_properties", { patch: patch, interaction_id: propertyInteraction })
+    const target = pendingPropertyTarget || capturePropertyTarget($("props") && $("props").elements.id ? $("props").elements.id.value : "");
+    const sequence = ++propertySequence;
+    pendingPropertyTarget = null;
+    const tracked = trackPropertyCommit(
+      commandAsync("apply_properties", Object.assign({
+        patch: patch,
+        interaction_id: propertyInteraction,
+        property_sequence: sequence,
+      }, target)).then((result) => {
+        if (!result || result.ok === false || result.error) {
+          propertyFailure = result || { error: "属性提交失败" };
+          pendingPropertyPatch = Object.assign({}, patch, pendingPropertyPatch || {});
+          pendingPropertyTarget = target;
+          $("status").textContent = propertyFailure.error || "属性提交失败";
+        } else propertyFailure = null;
+        return result;
+      })
     );
+    if (tracked) tracked.then(() => {
+      if (pendingPropertyPatch && !propertyFailure) window.setTimeout(commitPendingProperty, 0);
+      else if (!propertyFailure && lastUiState) renderProps(lastUiState.selected_widget, lastUiState);
+    });
+    return tracked;
   }
 
   async function flushPendingEdits() {
+    if (composingProperty || $("props").querySelector('[aria-invalid="true"]')) {
+      $("status").textContent = "请先完成输入并修正无效属性";
+      return { ok: false, property_error: true };
+    }
     commitPendingProperty();
     // 等待定时器/失焦已发出、以及本轮新发出的全部在途属性提交。
-    while (propertyInflight.length) {
+    while (propertyInflight.length || pendingPropertyPatch) {
+      if (!propertyInflight.length && pendingPropertyPatch) commitPendingProperty();
+      if (!propertyInflight.length) continue;
       const batch = propertyInflight.slice();
       const results = await Promise.all(batch);
       for (let i = 0; i < results.length; i += 1) {
@@ -890,6 +1050,7 @@
 
   function previewAndQueueProperty(input) {
     if (!input || input.disabled || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
+    if (composingProperty) return;
     if (input.placeholder === "混合值" && String(input.value || "").trim() === "") return;
     const parsed = parseLiveProperty(input);
     input.classList.toggle("is-invalid", !parsed.ok);
@@ -904,6 +1065,7 @@
     const patch = {};
     patch[input.name] = parsed.value;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
+    pendingPropertyTarget = pendingPropertyTarget || capturePropertyTarget(id);
     if (id) queuePropertyPreview(id, patch);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
@@ -911,7 +1073,9 @@
 
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
+    lastUiState = next;
     try {
+      if (typeof next.revision === "number") latestRevision = next.revision;
       if (next.command_result) {
         if (next.command_result.capability_catalog) {
           capabilityCatalog = next.command_result.capability_catalog;
@@ -932,11 +1096,21 @@
       } else if (typeof next.revision === "number" && !dslUserEdited) {
         dslSyncedRevision = next.revision;
       }
-      if (typeof next.code === "string") $("code").textContent = next.code;
       if (typeof next.log === "string") $("log").textContent = next.log;
       if (next.screen) {
-        $("screen-w").value = next.screen.width || 320;
-        $("screen-h").value = next.screen.height || 240;
+        const width = next.screen.width || 320;
+        const height = next.screen.height || 240;
+        $("screen-w").value = width;
+        $("screen-h").value = height;
+        if ($("page-screen-w")) $("page-screen-w").value = width;
+        if ($("page-screen-h")) $("page-screen-h").value = height;
+      }
+      const scopeBreadcrumb = $("scope-breadcrumb");
+      if (scopeBreadcrumb) {
+        const scope = next.edit_scope;
+        scopeBreadcrumb.textContent = scope ? (scope.label || ("组件 / " + (scope.name || ""))) : ("页面 / " + (next.current_page || "main"));
+        scopeBreadcrumb.title = scope ? "点击退出组件编辑" : "当前页面编辑范围";
+        scopeBreadcrumb.classList.toggle("is-component", !!scope);
       }
       if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
       if ("grid_enabled" in next) $("grid-enabled").checked = !!next.grid_enabled;
@@ -964,6 +1138,14 @@
       }
       renderLists(next);
       renderProps(next.selected_widget, next);
+      const codePanel = $("bottom-drawer") && $("bottom-drawer").querySelector('.side-panel[data-panel="code"].is-open');
+      if (codePanel && !$("bottom-drawer").hidden && Number($("code").dataset.revision) !== latestRevision && typeof next.revision === "number") {
+        if (codeRefreshTimer) window.clearTimeout(codeRefreshTimer);
+        codeRefreshTimer = window.setTimeout(() => {
+          codeRefreshTimer = 0;
+          refreshCode();
+        }, 300);
+      }
       if ("kernel" in next) {
         if (next.kernel === "unavailable") {
           $("kernel-error").hidden = false;
@@ -1000,6 +1182,19 @@
       if (Array.isArray(next.pages)) {
         const pages = $("page-list");
         pages.innerHTML = "";
+        const pageSelect = $("page-current-select");
+        if (pageSelect) {
+          pageSelect.innerHTML = "";
+          next.pages.forEach((page) => {
+            const option = document.createElement("option");
+            option.value = page.name;
+            option.textContent = page.name + (page.initial ? " · 初始" : "");
+            pageSelect.appendChild(option);
+          });
+          pageSelect.value = next.current_page || (next.pages[0] && next.pages[0].name) || "";
+        }
+        const currentPage = next.pages.find((page) => page.name === next.current_page);
+        if ($("page-current-badge")) $("page-current-badge").textContent = currentPage && currentPage.initial ? "初始页" : "";
         next.pages.forEach((page) => {
           const li = document.createElement("li");
           li.textContent = page.name + (page.initial ? " (初始)" : "");
@@ -1019,6 +1214,7 @@
               { label: "删除", run: () => command("delete_page", { page: page.name }), disabled: (next.pages || []).length <= 1 },
             ]);
           });
+          li.hidden = !!pageFilter && String(page.name || "").toLowerCase().indexOf(pageFilter) < 0;
           pages.appendChild(li);
         });
       } else if (next.current_page) {
@@ -1028,6 +1224,8 @@
             li.classList.toggle("active", li.dataset.page === next.current_page);
           });
         }
+        const pageSelect = $("page-current-select");
+        if (pageSelect) pageSelect.value = next.current_page;
       }
       const widgets = $("widget-tree");
       if (widgets) renderWidgetTree(next);
@@ -1043,6 +1241,8 @@
           btn.textContent = label || typeId;
           btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
           btn.addEventListener("click", (ev) => {
+            recentWidgetTypes = [typeId].concat(recentWidgetTypes.filter((item) => item !== typeId)).slice(0, 8);
+            try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* ignore */ }
             if (typeId === "image" && !ev.shiftKey) {
               pickImage(false);
               return;
@@ -1053,6 +1253,17 @@
           host.appendChild(btn);
         };
         if (groups && groups.length) {
+          const recent = document.createElement("div");
+          recent.className = "type-group recent-widget-types";
+          const recentTitle = document.createElement("h3");
+          recentTitle.textContent = "最近使用";
+          recent.appendChild(recentTitle);
+          const recentChips = document.createElement("div");
+          recentChips.className = "chips";
+          const catalog = new Map();
+          groups.forEach((group) => (group.types || []).forEach((item) => catalog.set(item.id, item.label)));
+          recentWidgetTypes.forEach((typeId) => { if (catalog.has(typeId)) addButton(recentChips, typeId, catalog.get(typeId)); });
+          if (recentChips.children.length) { recent.appendChild(recentChips); bar.appendChild(recent); }
           groups.forEach((group) => {
             const wrap = document.createElement("div");
             wrap.className = "type-group";
@@ -1077,6 +1288,11 @@
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
         });
       }
+      const addContext = $("add-widget-context");
+      if (addContext) {
+        const selected = next.selected_widget || ((next.selected_ids || []).length ? (next.selected_ids || []).join(", ") : "");
+        addContext.textContent = selected ? "将添加到控件：" + selected : "将添加到当前页面";
+      }
       document.body.classList.toggle("is-placing", !!placing);
     } catch (err) {
       const status = $("status");
@@ -1094,10 +1310,18 @@
 
   function renderProps(widget, next) {
     const form = $("props");
+    if (form.dataset.selectionKey === JSON.stringify(next.selected_ids || []) &&
+        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || form.contains(document.activeElement))) return;
+    const propsPane = $("props-pane");
+    const pagePane = $("page-settings-pane");
     const heading = document.querySelector("#props-pane > h2");
     const mixed = new Set((next && next.mixed_fields) || []);
     const sources = (next && next.property_sources) || {};
     const multiCount = (next && next.selected_ids && next.selected_ids.length) || 0;
+    const hasSelection = !!widget || multiCount > 0;
+    if (propsPane) propsPane.hidden = !hasSelection;
+    if (pagePane) pagePane.hidden = hasSelection;
+    if (!hasSelection) return;
     if (heading) {
       if (next && next.edit_scope) {
         heading.textContent = "属性 · " + (next.edit_scope.label || "组件定义");
@@ -1122,6 +1346,7 @@
       const input = form.elements[name];
       if (!input) return;
       const label = input.closest("label");
+      if ((document.activeElement === input || pendingPropertyPatch || propertyInflight.length || propertyFailure) && form.dataset.selectionKey === JSON.stringify(next.selected_ids || [])) return;
       if (mixed.has(name)) {
         input.value = "";
         input.placeholder = "混合值";
@@ -1226,6 +1451,7 @@
     if (pick) pick.disabled = !hasImage || multi;
     renderComponentProps(widget, next, sources);
     renderLayoutPanel(widget, next);
+    form.dataset.selectionKey = JSON.stringify(next.selected_ids || []);
   }
 
   function renderComponentProps(widget, next, sources) {
@@ -1295,7 +1521,8 @@
   }
 
   function bindLayerTabs(root) {
-    const nav = root.querySelector(":scope > .side-tabs");
+    if (!root) return;
+    const nav = root.querySelector(":scope > .side-tabs") || root.querySelector(".bottom-drawer-head > .side-tabs");
     if (!nav) return;
     nav.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-panel]");
@@ -1391,6 +1618,7 @@
   }
 
   window.EditorChrome = {
+    flushPendingEdits: flushPendingEdits,
     showContextMenu: showContextMenu,
     hideContextMenu: hideContextMenu,
     renameWidget: renameWidget,
@@ -1420,14 +1648,43 @@
     ev.preventDefault();
   });
   document.addEventListener("click", (ev) => {
+    document.querySelectorAll('.toolbar-more[open]').forEach((menu) => {
+      if (!menu.contains(ev.target) || ev.target.closest('.toolbar-menu button')) menu.open = false;
+    });
     const menu = $("ctx-menu");
     if (menu && !menu.hidden && !menu.contains(ev.target)) hideContextMenu();
+    const popover = $("add-widget-popover");
+    if (popover && !popover.hidden && !popover.contains(ev.target) && ev.target !== $("btn-add-widget")) popover.hidden = true;
+    const diagnostic = $("status-diagnostics-popover");
+    if (diagnostic && !diagnostic.hidden && !diagnostic.contains(ev.target) && ev.target !== $("status-diagnostics")) diagnostic.hidden = true;
   });
   window.addEventListener("blur", hideContextMenu);
   window.addEventListener("resize", hideContextMenu);
 
+  relocateWorkspacePanels();
   bindLayerTabs($("left"));
-  bindLayerTabs($("right"));
+  bindLayerTabs($("bottom-drawer"));
+  const bottomNav = document.querySelector('.side-tabs[data-group="bottom"]');
+  if (bottomNav) bottomNav.addEventListener("click", (ev) => {
+    const tab = ev.target.closest("[data-panel]");
+    if (!tab) return;
+    if (window.__workspaceLayout) {
+      window.__workspaceLayout.drawer_panel = tab.dataset.panel || "issues";
+      if (typeof window.__persistWorkspaceLayout === "function") window.__persistWorkspaceLayout();
+    }
+    if (tab.dataset.panel !== "code") return;
+    refreshCode();
+  });
+  $("code-file").addEventListener("change", () => { $("code").textContent = codeFiles[$("code-file").value] || ""; });
+
+  function relocateTypeBar() {
+    const popover = $("add-widget-popover");
+    const bar = $("type-bar");
+    const hint = $("type-hint");
+    if (popover && bar && bar.parentElement !== popover) popover.appendChild(bar);
+    if (popover && hint && hint.parentElement !== popover) popover.appendChild(hint);
+  }
+  relocateTypeBar();
 
   $("btn-pick-image").addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -1452,6 +1709,67 @@
   $("grid-enabled").addEventListener("change", (ev) => command("set_grid", { enabled: ev.target.checked }));
   $("screen-w").addEventListener("change", () => command("set_screen", { width: Number($("screen-w").value), height: Number($("screen-h").value) }));
   $("screen-h").addEventListener("change", () => command("set_screen", { width: Number($("screen-w").value), height: Number($("screen-h").value) }));
+  $("page-screen-w").addEventListener("change", () => {
+    $("screen-w").value = $("page-screen-w").value;
+    command("set_screen", { width: Number($("page-screen-w").value), height: Number($("page-screen-h").value) });
+  });
+  $("page-screen-h").addEventListener("change", () => {
+    $("screen-h").value = $("page-screen-h").value;
+    command("set_screen", { width: Number($("page-screen-w").value), height: Number($("page-screen-h").value) });
+  });
+  $("page-current-select").addEventListener("change", (ev) => command("set_page", { page: ev.target.value }));
+  $("page-search").addEventListener("input", (ev) => {
+    pageFilter = String(ev.target.value || "").trim().toLowerCase();
+    const list = $("page-list");
+    if (list) list.querySelectorAll("li[data-page]").forEach((li) => {
+      li.hidden = !!pageFilter && String(li.dataset.page || "").toLowerCase().indexOf(pageFilter) < 0;
+    });
+  });
+  $("scope-breadcrumb").addEventListener("click", () => {
+    const options = window.CanvasBridgeClient && window.CanvasBridgeClient.options;
+    if (options && options.edit_scope) window.CanvasBridgeClient.intent({ type: "exit_scope" });
+  });
+  $("btn-open-drawer").addEventListener("click", () => openBottomDrawer($("btn-open-drawer").dataset.drawerPanel || "issues"));
+  $("btn-close-drawer").addEventListener("click", closeBottomDrawer);
+  $("btn-add-widget").addEventListener("click", () => {
+    const popover = $("add-widget-popover");
+    if (!popover) return;
+    popover.hidden = !popover.hidden;
+    if (!popover.hidden) {
+      const input = $("widget-type-search");
+      if (input) { input.value = ""; input.focus(); }
+    }
+  });
+  $("btn-close-add").addEventListener("click", () => { $("add-widget-popover").hidden = true; });
+  $("status-diagnostics").addEventListener("click", () => {
+    let panel = $("status-diagnostics-popover");
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.id = "status-diagnostics-popover";
+      panel.hidden = true;
+      document.body.appendChild(panel);
+    }
+    const perf = window.CanvasApp && window.CanvasApp.getPerformanceSnapshot ? window.CanvasApp.getPerformanceSnapshot() : null;
+    panel.textContent = perf
+      ? "编辑 P95 " + Number(perf.overlay_ms.p95 || 0).toFixed(1) + "ms · LVGL P95 " + Number(perf.wasm_ms.p95 || 0).toFixed(1) + "ms · 长帧 " + perf.long_frames
+      : "当前暂无性能采样";
+    panel.hidden = !panel.hidden;
+  });
+  $("widget-type-search").addEventListener("input", (ev) => {
+    const query = String(ev.target.value || "").trim().toLowerCase();
+    $("type-bar").querySelectorAll(".type-group").forEach((group) => {
+      let visible = false;
+      group.querySelectorAll("button[data-type]").forEach((button) => {
+        const hit = !query || (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) >= 0;
+        button.hidden = !hit;
+        visible = visible || hit;
+      });
+      group.hidden = !visible;
+    });
+    $("type-bar").querySelectorAll(":scope > button[data-type]").forEach((button) => {
+      button.hidden = !!query && (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) < 0;
+    });
+  });
 
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1461,6 +1779,7 @@
       else if (cmd === "save-as") saveProject(true);
       else if (cmd === "new") newProject();
       else if (cmd === "example") loadExample();
+      else if (cmd === "undo" || cmd === "redo") command(cmd);
       else if (cmd === "validate") {
         flushPendingEdits().then((flushed) => {
           if (!flushed.ok) return;
@@ -1646,13 +1965,23 @@
         patch.events[trigger] = event;
       }
     }
-    command("apply_properties", { patch: patch });
+    const targetId = form.elements.id ? form.elements.id.value : "";
+    pendingPropertyPatch = patch;
+    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || targetId);
+    commitPendingProperty();
   });
 
   $("props").addEventListener("focusin", (ev) => {
     const input = ev.target;
     if (!input || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
     propertyInteraction = "property-" + (++propertyInteractionCounter);
+    const form = input.form;
+    if (!pendingPropertyPatch) pendingPropertyTarget = capturePropertyTarget(form && form.elements.id ? form.elements.id.value : "");
+  });
+  $("props").addEventListener("compositionstart", () => { composingProperty = true; });
+  $("props").addEventListener("compositionend", (ev) => {
+    composingProperty = false;
+    previewAndQueueProperty(ev.target);
   });
   $("props").addEventListener("input", (ev) => previewAndQueueProperty(ev.target));
   $("props").addEventListener("change", (ev) => {
@@ -1663,7 +1992,65 @@
   });
   $("props").addEventListener("focusout", (ev) => {
     if (ev.target && LIVE_PROPERTY_FIELDS.has(ev.target.name)) commitPendingProperty();
+    window.setTimeout(() => { if (lastUiState) renderProps(lastUiState.selected_widget, lastUiState); }, 0);
   });
+  $("btn-fit-canvas").addEventListener("click", () => {
+    workspaceLayout.zoom_mode = "fit";
+    applyWorkspaceLayout(workspaceLayout);
+    persistWorkspaceLayout();
+    if (window.CanvasApp && window.CanvasApp.fitCanvas) window.CanvasApp.fitCanvas();
+  });
+  $("btn-focus-selection").addEventListener("click", () => {
+    if (window.CanvasApp && window.CanvasApp.focusSelection) window.CanvasApp.focusSelection();
+  });
+  let spaceHeld = false;
+  let canvasPan = null;
+  window.addEventListener("keydown", (ev) => { if (ev.code === "Space" && !ev.repeat) spaceHeld = true; });
+  window.addEventListener("keyup", (ev) => { if (ev.code === "Space") spaceHeld = false; });
+  const stageWrap = $("stage-wrap");
+  if (stageWrap) {
+    stageWrap.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 1 && !(ev.button === 0 && spaceHeld)) return;
+      canvasPan = { x: ev.clientX, y: ev.clientY, left: stageWrap.scrollLeft, top: stageWrap.scrollTop };
+      stageWrap.setPointerCapture(ev.pointerId);
+      stageWrap.classList.add("is-panning");
+      ev.preventDefault();
+      ev.stopPropagation();
+    }, true);
+    stageWrap.addEventListener("pointermove", (ev) => {
+      if (!canvasPan) return;
+      stageWrap.scrollLeft = canvasPan.left - (ev.clientX - canvasPan.x);
+      stageWrap.scrollTop = canvasPan.top - (ev.clientY - canvasPan.y);
+      ev.preventDefault();
+    });
+    stageWrap.addEventListener("pointerup", () => {
+      canvasPan = null;
+      stageWrap.classList.remove("is-panning");
+    });
+    stageWrap.addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey || !window.CanvasRenderer) return;
+      ev.preventDefault();
+      const mode = $("zoom-mode");
+      const input = $("zoom-pct");
+      const stage = $("stage");
+      const oldRect = stage.getBoundingClientRect();
+      const oldScale = Number(stage.dataset.scale) || 1;
+      const point = { x: (ev.clientX - oldRect.left) / oldScale, y: (ev.clientY - oldRect.top) / oldScale };
+      let zoom = oldScale * 100;
+      zoom = Math.max(25, Math.min(400, zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
+      if (mode) mode.value = "manual";
+      if (input) input.value = String(Math.round(zoom));
+      workspaceLayout.zoom_mode = "manual";
+      workspaceLayout.zoom = Math.round(zoom);
+      applyWorkspaceLayout(workspaceLayout);
+      const newRect = stage.getBoundingClientRect();
+      const newScale = Number(stage.dataset.scale) || 1;
+      stageWrap.scrollLeft += newRect.left + point.x * newScale - ev.clientX;
+      stageWrap.scrollTop += newRect.top + point.y * newScale - ev.clientY;
+      persistWorkspaceLayout();
+      ev.stopPropagation();
+    }, { passive: false, capture: true });
+  }
   $("props").querySelectorAll("[name]").forEach((input) => {
     const label = input.closest("label");
     if (!label) return;
@@ -1673,6 +2060,14 @@
     if (["event_trigger", "event_action", "event_page", "event_target"].includes(input.name)) kind = "逻辑";
     label.dataset.updateKind = kind;
     label.title = "预览更新类型：" + kind;
+  });
+  $("props").querySelectorAll("details.prop-group").forEach((details, index) => {
+    const key = details.querySelector("summary") ? details.querySelector("summary").textContent.trim() : String(index);
+    if (Object.prototype.hasOwnProperty.call(propertyGroupState, key)) details.open = !!propertyGroupState[key];
+    details.addEventListener("toggle", () => {
+      propertyGroupState[key] = details.open;
+      try { window.localStorage.setItem("agent_gui_property_groups", JSON.stringify(propertyGroupState)); } catch (_err) { /* ignore */ }
+    });
   });
 
   window.addEventListener("keydown", (ev) => {
@@ -1697,6 +2092,21 @@
       saveProject(!!ev.shiftKey);
       return;
     }
+    if (ev.ctrlKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openCommandPalette();
+      return;
+    }
+    if (ev.key === "Escape") {
+      hideContextMenu();
+      const openMenu = document.querySelector('.toolbar-more[open]');
+      if (openMenu) { openMenu.open = false; openMenu.querySelector('summary').focus(); ev.preventDefault(); return; }
+      const overlays = ["command-palette", "status-diagnostics-popover", "add-widget-popover", "bottom-drawer"];
+      for (const id of overlays) {
+        const overlay = $(id);
+        if (overlay && !overlay.hidden) { if (id === "bottom-drawer") closeBottomDrawer(); else overlay.hidden = true; ev.preventDefault(); return; }
+      }
+    }
     if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
     if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
@@ -1706,7 +2116,7 @@
       ev.preventDefault();
       command("redo");
     }
-    if (ev.key === "F2") {
+    if (ev.key === "F2" && !(ev.target.closest && ev.target.closest('.widget-tree-row'))) {
       ev.preventDefault();
       const form = $("props");
       const selected = form && form.elements.id ? form.elements.id.value : "";
@@ -1715,10 +2125,33 @@
     }
     if (ev.key === "Escape") {
       hideContextMenu();
+      if ($("command-palette") && !$("command-palette").hidden) { $("command-palette").hidden = true; ev.preventDefault(); return; }
+      if ($("status-diagnostics-popover") && !$("status-diagnostics-popover").hidden) { $("status-diagnostics-popover").hidden = true; ev.preventDefault(); return; }
+      if ($("add-widget-popover") && !$("add-widget-popover").hidden) { $("add-widget-popover").hidden = true; ev.preventDefault(); return; }
+      if ($("bottom-drawer") && !$("bottom-drawer").hidden) { closeBottomDrawer(); ev.preventDefault(); return; }
       if (!(window.CanvasInteract && window.CanvasInteract.selectParent && window.CanvasInteract.selectParent())) {
         command("cancel_place");
       }
       ev.preventDefault();
+    }
+    const treeRow = ev.target && ev.target.closest && ev.target.closest(".widget-tree-row");
+    if (treeRow && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "F2"].includes(ev.key)) {
+      const virtual = $("widget-tree").__virtualTree;
+      const rows = virtual ? virtual.rows : Array.from($("widget-tree").querySelectorAll(".widget-tree-row"));
+      const index = rows.indexOf(treeRow);
+      if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+        const nextRow = rows[Math.max(0, Math.min(rows.length - 1, index + (ev.key === "ArrowUp" ? -1 : 1)))];
+        if (nextRow) {
+          if (virtual) { $("widget-tree").scrollTop = rows.indexOf(nextRow) * virtual.rowHeight; virtual.mount(); }
+          nextRow.focus();
+        }
+      } else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        const toggle = treeRow.querySelector(".widget-tree-toggle:not(:disabled)");
+        if (toggle && ((ev.key === "ArrowLeft" && toggle.textContent === "▾") || (ev.key === "ArrowRight" && toggle.textContent === "▸"))) toggle.click();
+      } else if (ev.key === "Enter") command("select", { ids: [treeRow.dataset.widget] });
+      else if (ev.key === "F2") renameWidget(treeRow.dataset.widget);
+      ev.preventDefault();
+      return;
     }
     if (ev.key === "Delete") command("delete");
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) {
@@ -1730,13 +2163,18 @@
   // --- Workspace layout: splitters, collapse, zoom, persistence ---
   const workspace = $("workspace");
   let workspaceLayout = {
-    left_width: 280,
+    layout_version: 2,
+    left_width: 240,
     right_width: 300,
     left_collapsed: false,
     right_collapsed: false,
     zoom: 100,
     zoom_mode: "fit",
+    drawer_open: false,
+    drawer_panel: "issues",
+    drawer_height: 240,
   };
+  window.__workspaceLayout = workspaceLayout;
   let layoutSaveTimer = null;
 
   function applyWorkspaceLayout(layout) {
@@ -1744,8 +2182,8 @@
     workspaceLayout = Object.assign(workspaceLayout, layout);
     const left = $("left");
     const right = $("right");
-    if (left) left.style.width = Math.max(180, Number(workspaceLayout.left_width) || 280) + "px";
-    if (right) right.style.width = Math.max(180, Number(workspaceLayout.right_width) || 300) + "px";
+    if (left) left.style.width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240)) + "px";
+    if (right) right.style.width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300)) + "px";
     workspace.classList.toggle("left-collapsed", !!workspaceLayout.left_collapsed);
     workspace.classList.toggle("right-collapsed", !!workspaceLayout.right_collapsed);
     const zoomMode = $("zoom-mode");
@@ -1758,6 +2196,21 @@
     if (window.CanvasRenderer && typeof window.CanvasRenderer.setZoom === "function") {
       window.CanvasRenderer.setZoom(workspaceLayout.zoom_mode === "fit" ? "fit" : (Number(workspaceLayout.zoom) || 100) / 100);
     }
+    const drawer = $("bottom-drawer");
+    if (drawer) {
+      const maxHeight = Math.max(160, Math.floor(window.innerHeight * 0.5));
+      const height = Math.max(160, Math.min(maxHeight, Number(workspaceLayout.drawer_height) || 240));
+      drawer.style.height = height + "px";
+      drawer.hidden = !workspaceLayout.drawer_open;
+      const tab = drawer.querySelector('.side-tabs[data-group="bottom"] [data-panel="' + (workspaceLayout.drawer_panel || "issues") + '"]');
+      if (tab) {
+        drawer.querySelectorAll('[data-panel]').forEach((item) => {
+          const active = item.dataset.panel === workspaceLayout.drawer_panel;
+          if (item.matches('button')) item.classList.toggle('on', active);
+          else item.classList.toggle('is-open', active);
+        });
+      }
+    }
   }
 
   function persistWorkspaceLayout() {
@@ -1766,6 +2219,7 @@
       command("set_workspace_layout", { workspace_layout: workspaceLayout });
     }, 150);
   }
+  window.__persistWorkspaceLayout = persistWorkspaceLayout;
 
   function bindSplitter(el, side) {
     if (!el) return;
@@ -1775,16 +2229,18 @@
       const startW = side === "left"
         ? ($("left") ? $("left").getBoundingClientRect().width : 280)
         : ($("right") ? $("right").getBoundingClientRect().width : 300);
+      let raf = 0;
       const onMove = (moveEv) => {
         const dx = moveEv.clientX - startX;
         if (side === "left") {
-          workspaceLayout.left_width = Math.max(180, Math.min(480, Math.round(startW + dx)));
+          workspaceLayout.left_width = Math.max(200, Math.min(360, Math.round(startW + dx)));
         } else {
-          workspaceLayout.right_width = Math.max(180, Math.min(520, Math.round(startW - dx)));
+          workspaceLayout.right_width = Math.max(280, Math.min(440, Math.round(startW - dx)));
         }
-        applyWorkspaceLayout(workspaceLayout);
+        if (!raf) raf = window.requestAnimationFrame(() => { raf = 0; applyWorkspaceLayout(workspaceLayout); });
       };
       const onUp = () => {
+        if (raf) { window.cancelAnimationFrame(raf); raf = 0; applyWorkspaceLayout(workspaceLayout); }
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         persistWorkspaceLayout();
@@ -1795,17 +2251,41 @@
   }
   bindSplitter($("splitter-left"), "left");
   bindSplitter($("splitter-right"), "right");
+  if ($("bottom-drawer-resizer")) {
+    $("bottom-drawer-resizer").addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = Number(workspaceLayout.drawer_height) || 240;
+      let raf = 0;
+      const onMove = (moveEv) => {
+        const maxHeight = Math.max(160, Math.floor(window.innerHeight * 0.5));
+        workspaceLayout.drawer_height = Math.max(160, Math.min(maxHeight, Math.round(startH - (moveEv.clientY - startY))));
+        if (!raf) raf = window.requestAnimationFrame(() => { raf = 0; applyWorkspaceLayout(workspaceLayout); });
+      };
+      const onUp = () => {
+        if (raf) { window.cancelAnimationFrame(raf); raf = 0; applyWorkspaceLayout(workspaceLayout); }
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        persistWorkspaceLayout();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
 
   function updateNarrowMode() {
     if (!workspace) return;
-    const narrow = window.innerWidth <= 1024;
+    const narrow = window.innerWidth <= 1199;
+    const veryNarrow = window.innerWidth <= 959;
     workspace.classList.toggle("auto-narrow", narrow);
+    workspace.classList.toggle("auto-narrow-right", veryNarrow);
     if (!narrow) {
       workspace.classList.remove("drawer-left-open", "drawer-right-open");
     }
   }
   window.addEventListener("resize", updateNarrowMode);
   updateNarrowMode();
+  applyWorkspaceLayout(workspaceLayout);
 
   if ($("btn-toggle-left")) {
     $("btn-toggle-left").addEventListener("click", () => {
@@ -1822,10 +2302,18 @@
     });
   }
   if ($("drawer-left")) {
-    $("drawer-left").addEventListener("click", () => workspace.classList.toggle("drawer-left-open"));
+    $("drawer-left").addEventListener("click", () => {
+      const open = !workspace.classList.contains("drawer-left-open");
+      workspace.classList.toggle("drawer-left-open", open);
+      if (open) workspace.classList.remove("drawer-right-open");
+    });
   }
   if ($("drawer-right")) {
-    $("drawer-right").addEventListener("click", () => workspace.classList.toggle("drawer-right-open"));
+    $("drawer-right").addEventListener("click", () => {
+      const open = !workspace.classList.contains("drawer-right-open");
+      workspace.classList.toggle("drawer-right-open", open);
+      if (open) workspace.classList.remove("drawer-left-open");
+    });
   }
   if ($("zoom-mode")) {
     $("zoom-mode").addEventListener("change", () => {
@@ -1843,6 +2331,54 @@
       applyWorkspaceLayout(workspaceLayout);
       persistWorkspaceLayout();
     });
+  }
+
+  function openCommandPalette() {
+    let palette = $("command-palette");
+    if (!palette) {
+      palette = document.createElement("div");
+      palette.id = "command-palette";
+      palette.innerHTML = '<input type="search" placeholder="输入命令…" aria-label="命令搜索"><div class="command-items"></div>';
+      document.body.appendChild(palette);
+    }
+    const input = palette.querySelector("input");
+    const host = palette.querySelector(".command-items");
+    const commands = [
+      ["保存工程", "Ctrl+S", () => saveProject(false)],
+      ["撤销", "Ctrl+Z", () => command("undo")],
+      ["重做", "Ctrl+Y", () => command("redo")],
+      ["添加控件", "", () => { $("add-widget-popover").hidden = false; $("widget-type-search").focus(); }],
+      ["适应页面", "", () => window.CanvasApp && window.CanvasApp.fitCanvas()],
+      ["定位选中", "", () => window.CanvasApp && window.CanvasApp.focusSelection()],
+      ["打开问题", "", () => openBottomDrawer("issues")],
+      ["打开代码", "", () => openBottomDrawer("code")],
+      ["打开 DSL", "", () => openBottomDrawer("dsl")],
+      ["打开日志", "", () => openBottomDrawer("log")],
+    ];
+    function render() {
+      const q = String(input.value || "").toLowerCase();
+      host.innerHTML = "";
+      commands.filter((item) => !q || item[0].toLowerCase().indexOf(q) >= 0).forEach((item, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.innerHTML = "<span>" + item[0] + "</span><kbd>" + item[1] + "</kbd>";
+        button.addEventListener("click", () => { palette.hidden = true; item[2](); });
+        if (index === 0) button.classList.add("active");
+        host.appendChild(button);
+      });
+    }
+    input.value = "";
+    palette.hidden = false;
+    input.oninput = render;
+    input.onkeydown = (ev) => {
+      if (ev.key === "Escape") { palette.hidden = true; ev.preventDefault(); return; }
+      if (ev.key === "Enter") {
+        const first = host.querySelector("button");
+        if (first) { first.click(); ev.preventDefault(); }
+      }
+    };
+    render();
+    input.focus();
   }
 
   window.CanvasBridgeClient.onUiState = function (next) {

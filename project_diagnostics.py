@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -359,6 +360,124 @@ def diagnose_project(
                 f"页面可能不可达: {name}（无法从 initial_page 静态证明到达；动态钩子不计入）",
                 dsl_path=f"/pages/{name}", page_id=name, revision=revision,
             ))
+
+    unique = _unique(findings)
+    if include_pass and not unique:
+        unique.append(_issue("info", "validate", "ok", "未发现生成前问题", revision=revision))
+    return unique
+
+
+def diagnose_project_incremental(
+    spec: dict[str, Any],
+    *,
+    previous_spec: dict[str, Any] | None = None,
+    previous_issues: list[GenerationIssue] | None = None,
+    change_set: dict[str, Any] | None = None,
+    image_dir: Path = IMAGE_DIR,
+    generator: str = "v2",
+    revision: int = 0,
+    include_pass: bool = False,
+    missing_asset_level: str = "error",
+) -> list[GenerationIssue]:
+    """Refresh only diagnostics affected by a local document change.
+
+    Diagnostics are intentionally conservative: structural or unknown changes
+    fall back to :func:`diagnose_project`.  For a hot property edit we retain
+    findings for untouched pages/components and re-run the same checks only for
+    the changed scope.  This keeps ordinary text/geometry edits proportional to
+    one page instead of the complete project while preserving the existing
+    diagnostic output and revision metadata.
+    """
+    if not previous_spec or previous_issues is None or not change_set:
+        return diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            revision=revision,
+            include_pass=include_pass,
+            missing_asset_level=missing_asset_level,
+        )
+    kinds = {str(item) for item in (change_set.get("kinds") or [])}
+    if change_set.get("full") or change_set.get("structural") or "structure" in kinds:
+        return diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            revision=revision,
+            include_pass=include_pass,
+            missing_asset_level=missing_asset_level,
+        )
+
+    try:
+        project = normalize_project(spec)
+    except Exception:
+        return diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            revision=revision,
+            include_pass=include_pass,
+            missing_asset_level=missing_asset_level,
+        )
+
+    changed_pages = {str(item) for item in (change_set.get("pages") or []) if item}
+    changed_widget_ids = {str(item) for item in (change_set.get("widget_ids") or []) if item}
+    if not changed_pages and not changed_widget_ids:
+        # A hot top-level change (for example the screen size) is not scoped to
+        # one widget, and is cheap/safe to handle through the regular path.
+        return diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            revision=revision,
+            include_pass=include_pass,
+            missing_asset_level=missing_asset_level,
+        )
+
+    # A changed widget may be referenced by an event on another page.  Keep
+    # those pages in scope as well; this is still much smaller than a project
+    # wide pass for ordinary style/geometry edits.
+    for page_id, widget, _path in _iter_page_widgets(project):
+        events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+        if any(
+            isinstance(event, dict) and str(event.get("target") or "") in changed_widget_ids
+            for event in events.values()
+        ):
+            changed_pages.add(page_id)
+    for comp_name, widget, _path in _iter_component_widgets(project):
+        events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+        if any(
+            isinstance(event, dict) and str(event.get("target") or "") in changed_widget_ids
+            for event in events.values()
+        ):
+            changed_pages.add(f"component:{comp_name}")
+
+    findings: list[GenerationIssue] = []
+    # Preserve global reachability findings and untouched scope findings.  They
+    # are immutable values; only the revision is refreshed for the new model.
+    for issue in previous_issues:
+        scope = str(issue.page_id or "")
+        if scope in changed_pages or issue.widget_id in changed_widget_ids:
+            continue
+        findings.append(replace(issue, revision=revision))
+
+    for page_id, widget, dsl_path in _iter_page_widgets(project):
+        if page_id not in changed_pages and not (str(widget.get("id") or "") in changed_widget_ids):
+            continue
+        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_assets(
+            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+        ))
+    for comp_name, widget, dsl_path in _iter_component_widgets(project):
+        page_id = f"component:{comp_name}"
+        if page_id not in changed_pages and str(widget.get("id") or "") not in changed_widget_ids:
+            continue
+        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_assets(
+            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+        ))
 
     unique = _unique(findings)
     if include_pass and not unique:

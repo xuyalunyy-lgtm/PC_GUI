@@ -9,7 +9,9 @@ import json
 import logging
 import math
 import re
+import shutil
 import threading
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -63,7 +65,7 @@ from editor_core import (
     localized_text,
     pick_directory,
 )
-from project_diagnostics import diagnose_project, has_errors, issues_to_ui
+from project_diagnostics import diagnose_project, diagnose_project_incremental, has_errors, issues_to_ui
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
 from ui_productivity import (
@@ -137,6 +139,9 @@ class EditorService:
         self._last_command_result: dict[str, Any] | None = None
         self._last_ui_projection: dict[str, Any] | None = None
         self._last_bridge_scene: dict[str, Any] | None = None
+        self._last_change_set: dict[str, Any] | None = None
+        self._last_transaction: dict[str, Any] | None = None
+        self._ui_analysis_spec: dict[str, Any] | None = None
         self._close_request_id: str | None = None
         self._preview_job = None
         self._preview_compile_lock = threading.Lock()
@@ -163,12 +168,16 @@ class EditorService:
         self._force_tk_preview = False
         self._subwindow_mode = "canvas"
         self._workspace_layout = {
-            "left_width": 280,
+            "layout_version": 2,
+            "left_width": 240,
             "right_width": 300,
             "left_collapsed": False,
             "right_collapsed": False,
             "zoom": 100,
             "zoom_mode": "fit",
+            "drawer_open": False,
+            "drawer_panel": "issues",
+            "drawer_height": 240,
         }
         self._load_workspace_settings()
         self.last_generated_dir: Path | None = None
@@ -291,16 +300,39 @@ class EditorService:
         version = data.get("generator_api_version", 2)
         return "v3" if str(version) in {"3", "v3"} else "v2"
 
-    def _compute_ui_analysis(self, spec: dict[str, Any], key: int, *, include_code: bool = True) -> dict[str, Any]:
+    def _compute_ui_analysis(
+        self,
+        spec: dict[str, Any],
+        key: int,
+        *,
+        include_code: bool = True,
+        change_set: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         generator = self._generator_api_version(spec)
         try:
-            diagnosed = diagnose_project(
-                spec,
-                image_dir=IMAGE_DIR,
-                generator=generator,
-                revision=key,
-                include_pass=False,
-            )
+            previous = getattr(self, "_ui_analysis_cache", None)
+            previous_issues = previous.get("issue_objects") if isinstance(previous, dict) else None
+            previous_key = previous.get("key") if isinstance(previous, dict) else None
+            previous_spec = getattr(self, "_ui_analysis_spec", None)
+            if previous_key == key - 1 and isinstance(previous_spec, dict) and isinstance(previous_issues, list):
+                diagnosed = diagnose_project_incremental(
+                    spec,
+                    previous_spec=previous_spec,
+                    previous_issues=previous_issues,
+                    change_set=change_set,
+                    image_dir=IMAGE_DIR,
+                    generator=generator,
+                    revision=key,
+                    include_pass=False,
+                )
+            else:
+                diagnosed = diagnose_project(
+                    spec,
+                    image_dir=IMAGE_DIR,
+                    generator=generator,
+                    revision=key,
+                    include_pass=False,
+                )
             issues = issues_to_ui(diagnosed)
         except Exception as exc:  # noqa: BLE001
             issues = [{
@@ -346,10 +378,16 @@ class EditorService:
         snapshot = spec
 
         def finish() -> None:
-            result = self._compute_ui_analysis(snapshot, key, include_code=False)
+            result = self._compute_ui_analysis(
+                snapshot,
+                key,
+                include_code=False,
+                change_set=getattr(self, "_last_change_set", None),
+            )
             if int(getattr(self._document, "revision", -1)) != key:
                 return
             self._ui_analysis_cache = result
+            self._ui_analysis_spec = snapshot
             if self._on_ui is not None:
                 self._on_ui(self.ui_state(include_scene=False, include_analysis=True, lean=False))
 
@@ -383,8 +421,14 @@ class EditorService:
         cached = getattr(self, "_ui_analysis_cache", None)
         if not isinstance(cached, dict) or cached.get("key") != analysis_key:
             if include_analysis or not isinstance(cached, dict):
-                cached = self._compute_ui_analysis(spec, analysis_key, include_code=bool(include_code))
+                cached = self._compute_ui_analysis(
+                    spec,
+                    analysis_key,
+                    include_code=bool(include_code),
+                    change_set=getattr(self, "_last_change_set", None),
+                )
                 self._ui_analysis_cache = cached
+                self._ui_analysis_spec = spec
             else:
                 self._schedule_ui_analysis(spec, analysis_key)
         issues = list(cached.get("issues") or [])
@@ -757,13 +801,36 @@ class EditorService:
                 snapshot = message.get("snapshot") or self._document.spec
                 message.setdefault("protocol", 2)
                 if message.get("type") == "patch":
-                    message["change_set"] = self._classify_patch_operations(message.get("operations") or [])
-                message["scene"] = self.build_preview_scene(snapshot, include_program=False)
-                if message.get("type") == "patch":
-                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, message["scene"])
+                    message["change_set"] = message.get("change_set") or self._classify_patch_operations(message.get("operations") or [])
+                hot_patch = message.get("type") == "patch" and bool(message["change_set"].get("hot"))
+                # Property/geometry edits are already painted optimistically by
+                # the browser overlay.  Avoid rebuilding a 500-node scene on
+                # commit; the async PreviewProgram is still revision-scoped.
+                if hot_patch and self._last_bridge_scene is not None:
+                    built_scene = self._last_bridge_scene
+                    previous_screen = built_scene.get("screen") or {}
+                    message["scene_delta"] = {
+                        "kind": "incremental",
+                        "upsert_nodes": [],
+                        "remove_ids": [],
+                        "selected_ids": list(self.selected_ids or []),
+                        "screen": previous_screen,
+                    }
                 else:
-                    message["scene_delta"] = {"kind": "full"}
-                self._last_bridge_scene = message["scene"]
+                    built_scene = self.build_preview_scene(snapshot, include_program=False)
+                    message["scene"] = built_scene
+                if message.get("type") == "patch" and "scene_delta" not in message:
+                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, message["scene"])
+                    # Hot patches are consumed through the incremental scene
+                    # path; keep the full scene only for structural edits and
+                    # v1-compatible load/resync messages.
+                    if message["change_set"].get("hot") and message["scene_delta"].get("kind") == "incremental":
+                        message.pop("scene", None)
+                else:
+                    if message.get("type") != "patch":
+                        message["scene_delta"] = {"kind": "full"}
+                if not hot_patch:
+                    self._last_bridge_scene = built_scene
                 message["options"] = self._canvas_options_payload()
                 self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
             except Exception:  # noqa: BLE001
@@ -833,7 +900,12 @@ class EditorService:
         if force_full or self._canvas_bridge.revision == 0:
             emitted = self._canvas_bridge.load(spec, self._document.revision)
         else:
-            emitted = self._canvas_bridge.sync_from_document(spec, self._document.revision)
+            emitted = self._canvas_bridge.sync_from_document(
+                spec,
+                self._document.revision,
+                change_set=getattr(self, "_last_change_set", None),
+                operations=(getattr(self, "_last_transaction", None) or {}).get("operations"),
+            )
         # load/patch 已由 _on_bridge_outbound 附带 scene+options；noop 时才补投。
         if self._canvas_host is not None and (not emitted or emitted.get("type") == "noop"):
             self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
@@ -940,6 +1012,7 @@ class EditorService:
             "apply_layout": lambda: self._command_apply_layout(payload),
             "validate": self.validate,
             "generate": lambda: self.generate_files(payload.get("folder"), dsl_text=payload.get("dsl_text")),
+            "request_code": self._request_code,
             "undo": self._undo_edit,
             "redo": self._redo_edit,
             "set_run_mode": lambda: self._set_run_mode(bool(payload.get("run"))),
@@ -947,7 +1020,13 @@ class EditorService:
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
             "apply_properties": lambda: self.apply_widget_patch(
-                payload.get("patch") or {}, interaction_id=str(payload.get("interaction_id") or "")
+                payload.get("patch") or {},
+                interaction_id=str(payload.get("interaction_id") or ""),
+                expected_page=str(payload.get("target_page") or ""),
+                expected_scope=payload.get("target_scope"),
+                expected_ids=payload.get("target_ids"),
+                expected_widget_id=str(payload.get("target_widget_id") or ""),
+                property_sequence=payload.get("property_sequence"),
             ),
             "import_image": lambda: self._import_image(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
@@ -988,6 +1067,11 @@ class EditorService:
             return {"ok": False, "error": f"unknown command: {name}"}
         try:
             result = fn()
+            if result is None:
+                result = {"ok": True}
+            if name == "request_code":
+                result.update(command=name, request_id=request_id)
+                return {"ok": result.get("ok", False), "result": result}
             cmd_result = None
             if isinstance(result, dict):
                 cmd_result = dict(result)
@@ -1027,6 +1111,23 @@ class EditorService:
             self._last_command_result = cmd_result
             state = self.ui_state()
             return {"ok": False, "error": str(exc), "result": cmd_result, "state": state}
+
+    def _request_code(self) -> dict[str, Any]:
+        revision = self._document.revision
+        cached = getattr(self, "_code_files_cache", None)
+        if cached and cached["revision"] == revision:
+            return dict(cached)
+        snapshot = self._document.spec
+        with tempfile.TemporaryDirectory(prefix="agent-gui-code-") as folder:
+            root = Path(folder)
+            paths = generate(snapshot, root)
+            files = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+                     for path in paths if path.suffix in {".c", ".h", ".cpp"}}
+        result = {"ok": True, "revision": revision, "files": files,
+                  "code": next((value for name, value in files.items() if name.endswith((".c", ".cpp"))), "")}
+        if self._document.revision == revision:
+            self._code_files_cache = result
+        return dict(result)
 
     def _command_place(self, payload: dict) -> None:
         self._start_widget_placement(str(payload.get("widget_type") or "button"), asset=payload.get("asset"))
@@ -1092,7 +1193,7 @@ class EditorService:
         layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload
         if not isinstance(layout, dict):
             return
-        for key in ("left_width", "right_width", "zoom"):
+        for key in ("left_width", "right_width", "zoom", "drawer_height", "layout_version"):
             if key in layout:
                 try:
                     self._workspace_layout[key] = int(layout[key])
@@ -1101,6 +1202,11 @@ class EditorService:
         for key in ("left_collapsed", "right_collapsed"):
             if key in layout:
                 self._workspace_layout[key] = bool(layout[key])
+        if "drawer_open" in layout:
+            self._workspace_layout["drawer_open"] = bool(layout["drawer_open"])
+        if "drawer_panel" in layout:
+            panel = str(layout["drawer_panel"] or "issues")
+            self._workspace_layout["drawer_panel"] = panel if panel in {"issues", "code", "dsl", "log"} else "issues"
         if "zoom_mode" in layout:
             mode = str(layout["zoom_mode"] or "fit")
             self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"
@@ -1109,18 +1215,184 @@ class EditorService:
         # Intentionally not recorded in undo / DSL history.
         self._push_instant_canvas()
 
-    def apply_widget_patch(self, patch: dict[str, Any], *, interaction_id: str = "") -> dict[str, Any]:
+    def _apply_hot_widget_patch_cow(
+        self,
+        patch: dict[str, Any],
+        targets: list[str],
+        *,
+        interaction_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Apply scalar/style Inspector edits with path-level COW.
+
+        Returns ``None`` for legacy/structural patches.  Browser editing uses
+        this path for text, geometry, value and style changes; parent/layout,
+        event, ID and component edits retain the validated legacy path.
+        """
+        if self._on_ui is None:
+            return None
+        allowed = {
+            "x", "y", "width", "height", "text", "image_align",
+            "min_value", "max_value", "value", "checked", "visible", "locked",
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+            "font_size", "font_family", "indicator_color", "knob_color", "style",
+        }
+        if not patch or any(key not in allowed for key in patch):
+            return None
+        if "style" in patch and not isinstance(patch.get("style"), dict):
+            return None
+        spec = self._document.spec
+        widgets = self._active_widgets(spec)
+        by_id = {str(item.get("id")): (index, item) for index, item in enumerate(widgets) if item.get("id")}
+        if not by_id:
+            return {"ok": True, "skipped": True}
+
+        # Locate the active page/component array once; JSON Pointer operations
+        # then copy only the page, widget list and touched widget containers.
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        collection_path: list[str | int] | None = None
+        if scope and scope.get("kind") == "component":
+            name = str(scope.get("name") or "")
+            for component_index, component in enumerate(spec.get("components") or []):
+                if isinstance(component, dict) and str(component.get("name") or "") == name:
+                    collection_path = ["components", component_index, "widgets"]
+                    break
+        else:
+            for page_index, page in enumerate(spec.get("pages") or []):
+                if isinstance(page, dict) and page.get("name") == self.current_page:
+                    collection_path = ["pages", page_index, "widgets"]
+                    break
+        if collection_path is None:
+            return None
+
+        scalar_keys = {
+            "x", "y", "width", "height", "text", "image_align",
+            "min_value", "max_value", "value", "checked", "visible", "locked",
+        }
+        style_keys = {
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+            "font_size", "font_family", "indicator_color", "knob_color",
+        }
+        empty_removes = {"text", "image_align"}
+        numeric_style = {"border_width", "radius", "opa", "pad_all", "font_size"}
+        operations: list[dict[str, Any]] = []
+        affected_ids: list[str] = []
+        for target_id in targets:
+            entry = by_id.get(str(target_id))
+            if entry is None:
+                continue
+            index, widget = entry
+            parent_id = str(widget_parent_id(widget) or "")
+            parent = by_id.get(parent_id)
+            parent_layout = parent[1].get("layout") if parent and isinstance(parent[1].get("layout"), dict) else {}
+            local_patch = dict(patch)
+            if str(parent_layout.get("type") or "") in {"flex", "grid"}:
+                local_patch.pop("x", None)
+                local_patch.pop("y", None)
+            affected_ids.append(str(target_id))
+            base = [*collection_path, index]
+            for key in scalar_keys:
+                if key not in local_patch:
+                    continue
+                value = local_patch[key]
+                path = "/" + "/".join(str(part) for part in [*base, key])
+                if value in ("", None) and key in empty_removes:
+                    if key in widget:
+                        operations.append({"op": "remove", "path": path})
+                    continue
+                if value in ("", None):
+                    return None
+                operations.append({"op": "replace" if key in widget else "add", "path": path, "value": value})
+            style_patch = dict(local_patch.get("style") or {})
+            style_patch.update({key: local_patch[key] for key in style_keys if key in local_patch})
+            old_style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+            if style_patch and not old_style:
+                operations.append({"op": "add", "path": "/" + "/".join(str(part) for part in [*base, "style"]), "value": {}})
+            for key, value in style_patch.items():
+                if key not in style_keys:
+                    return None
+                if value in ("", None):
+                    if isinstance(widget.get("style"), dict) and key in widget.get("style", {}):
+                        operations.append({"op": "remove", "path": "/" + "/".join(str(part) for part in [*base, "style", key])})
+                    continue
+                if key in numeric_style:
+                    try:
+                        value = int(value)
+                    except (TypeError, ValueError):
+                        continue
+                operations.append({
+                    "op": "replace" if key in old_style else "add",
+                    "path": "/" + "/".join(str(part) for part in [*base, "style", key]),
+                    "value": value,
+                })
+            remaining_style = dict(old_style)
+            for key, value in style_patch.items():
+                if value in ("", None):
+                    remaining_style.pop(key, None)
+                else:
+                    remaining_style[key] = value
+            if old_style and not remaining_style:
+                operations.append({"op": "remove", "path": "/" + "/".join(str(part) for part in [*base, "style"])})
+        if not operations:
+            return {"ok": True, "skipped": True}
+        change_set = {
+            "kinds": ["hot"],
+            "pages": [f"component:{scope.get('name')}" if scope and scope.get("kind") == "component" else str(self.current_page)],
+            "widget_ids": sorted(set(affected_ids)),
+            "hot": True,
+            "structural": False,
+        }
+        self._document.transact(operations, change_set=change_set)
+        self._last_transaction = {
+            "operations": operations,
+            "change_set": change_set,
+            "revision": self._document.revision,
+        }
+        self._last_change_set = change_set
+        self._active_widget_cache_key = None
+        self._dirty = True
+        self._schedule_recovery_draft()
+        if len(targets) > 1:
+            self.status.configure(text=f"已应用 {len(affected_ids)} 个控件属性")
+        else:
+            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+        self.render_preview(self._document.spec)
+        return {"ok": True}
+
+    def apply_widget_patch(
+        self,
+        patch: dict[str, Any],
+        *,
+        interaction_id: str = "",
+        expected_page: str = "",
+        expected_scope: str | None = None,
+        expected_ids: list[str] | None = None,
+        expected_widget_id: str = "",
+        property_sequence: Any = None,
+    ) -> dict[str, Any]:
+        sequence = None
+        try:
+            if property_sequence is not None:
+                sequence = int(property_sequence)
+        except (TypeError, ValueError):
+            sequence = None
+        if expected_page and str(self.current_page or "") != str(expected_page):
+            return {"ok": False, "error": "属性提交已过期：当前页面已切换", "property_stale": True, "property_sequence": sequence}
+        active_scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        current_scope = str((active_scope or {}).get("name") or "")
+        if expected_scope is not None and current_scope != str(expected_scope):
+            return {"ok": False, "error": "属性提交已过期：编辑作用域已切换", "property_stale": True, "property_sequence": sequence}
         if self.run_mode:
             self.status.configure(text="运行模式为只读，请切换到设计模式")
             return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
         targets = list(self.selected_ids or [])
         if self.selected_widget and self.selected_widget not in targets:
             targets = [self.selected_widget]
+        if expected_widget_id and expected_widget_id not in targets:
+            return {"ok": False, "error": "属性提交已过期：选区已切换", "property_stale": True, "property_sequence": sequence}
+        if expected_ids is not None and set(expected_ids) != set(targets):
+            return {"ok": False, "error": "属性提交已过期：多选范围已变化", "property_stale": True, "property_sequence": sequence}
         if not targets:
-            return {"ok": True, "skipped": True}
-        spec = self.read_spec()
-        widgets = self._active_widgets(spec)
-        by_id = widgets_by_id(widgets)
+            return {"ok": True, "skipped": True, "property_sequence": sequence}
         now = time.monotonic()
         previous_interaction = getattr(self, "_property_interaction_id", "")
         previous_stamp = float(getattr(self, "_property_interaction_stamp", 0.0) or 0.0)
@@ -1128,6 +1400,14 @@ class EditorService:
             self._push_history()
         self._property_interaction_id = interaction_id
         self._property_interaction_stamp = now
+        fast_result = self._apply_hot_widget_patch_cow(patch, targets, interaction_id=interaction_id)
+        if fast_result is not None:
+            if sequence is not None:
+                fast_result["property_sequence"] = sequence
+            return fast_result
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
         # 多选时禁止改 ID，避免歧义。
         if len(targets) > 1:
             patch = {key: value for key, value in patch.items() if key != "id"}
@@ -1160,7 +1440,7 @@ class EditorService:
         else:
             self.status.configure(text=f"已应用 {self.selected_widget} 属性")
         self.render_preview(spec)
-        return {"ok": True}
+        return {"ok": True, "property_sequence": sequence}
 
     def _apply_patch_to_widget(
         self,
@@ -2149,16 +2429,136 @@ class EditorService:
         validate_spec(spec)
         return spec
 
-    def _write_spec_to_editor(self, spec: dict, *, mark_dirty: bool = True) -> None:
+    @staticmethod
+    def _derive_change_set(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        """Describe the smallest affected scopes for diagnostics/preview.
+
+        The editor still accepts whole-spec mutations from legacy Tk handlers;
+        this adapter turns those mutations into a compact ChangeSet so newer
+        workers can avoid treating a one-field edit as a project-wide change.
+        Unknown top-level changes remain conservative and are marked structural.
+        """
+        hot_fields = {
+            "x", "y", "width", "height", "text", "value", "min_value", "max_value",
+            "checked", "visible", "locked", "bg_color", "text_color", "border_color",
+            "border_width", "radius", "opa", "font_size", "font_family", "pad_all",
+        }
+        pages: set[str] = set()
+        widget_ids: set[str] = set()
+        kinds: set[str] = set()
+        structural = False
+
+        def compare_scope(scope_name: str, old_items: Any, new_items: Any, *, component: bool = False) -> None:
+            nonlocal structural
+            old_order = [str(item.get("name")) for item in (old_items or []) if isinstance(item, dict) and item.get("name") is not None]
+            new_order = [str(item.get("name")) for item in (new_items or []) if isinstance(item, dict) and item.get("name") is not None]
+            if old_order != new_order:
+                structural = True
+                kinds.add("structure")
+            old_map = {
+                str(item.get("name")): item
+                for item in (old_items or [])
+                if isinstance(item, dict) and item.get("name") is not None
+            } if component else {
+                str(item.get("name")): item
+                for item in (old_items or [])
+                if isinstance(item, dict) and item.get("name") is not None
+            }
+            new_map = {
+                str(item.get("name")): item
+                for item in (new_items or [])
+                if isinstance(item, dict) and item.get("name") is not None
+            }
+            for name in set(old_map) | set(new_map):
+                old_scope = old_map.get(name)
+                new_scope = new_map.get(name)
+                scope_id = f"component:{name}" if component else name
+                if old_scope == new_scope:
+                    continue
+                pages.add(scope_id)
+                old_widgets = (old_scope or {}).get("widgets") or []
+                new_widgets = (new_scope or {}).get("widgets") or []
+                old_by_id = {str(w.get("id")): w for w in old_widgets if isinstance(w, dict) and w.get("id")}
+                new_by_id = {str(w.get("id")): w for w in new_widgets if isinstance(w, dict) and w.get("id")}
+                for wid in set(old_by_id) | set(new_by_id):
+                    left, right = old_by_id.get(wid), new_by_id.get(wid)
+                    if left == right:
+                        continue
+                    widget_ids.add(wid)
+                    if left is None or right is None:
+                        structural = True
+                        kinds.add("structure")
+                        continue
+                    changed = set(left) | set(right)
+                    changed_fields = {key for key in changed if left.get(key) != right.get(key)}
+                    # style values are exposed as flat Inspector fields.
+                    if "style" in changed_fields:
+                        old_style = left.get("style") if isinstance(left.get("style"), dict) else {}
+                        new_style = right.get("style") if isinstance(right.get("style"), dict) else {}
+                        changed_fields.discard("style")
+                        changed_fields.update({key for key in set(old_style) | set(new_style) if old_style.get(key) != new_style.get(key)})
+                    if changed_fields and changed_fields.issubset(hot_fields):
+                        kinds.add("hot")
+                    else:
+                        structural = True
+                        kinds.add("structure")
+            if set(old_map) != set(new_map):
+                structural = True
+                kinds.add("structure")
+
+        compare_scope("pages", before.get("pages"), after.get("pages"))
+        compare_scope("components", before.get("components"), after.get("components"), component=True)
+        ignored = {"pages", "components"}
+        if any(before.get(key) != after.get(key) for key in set(before) | set(after) if key not in ignored):
+            # Screen and generator changes affect the active scene/diagnostics;
+            # keep the normal structural path for correctness.
+            structural = True
+            kinds.add("structure")
+        if not kinds:
+            kinds.add("hot")
+        return {
+            "kinds": sorted(kinds),
+            "pages": sorted(pages),
+            "widget_ids": sorted(widget_ids),
+            "hot": kinds == {"hot"},
+            "structural": structural,
+        }
+
+    def _write_spec_to_editor(
+        self,
+        spec: dict,
+        *,
+        mark_dirty: bool = True,
+        change_set: dict[str, Any] | None = None,
+        sync_editor: bool | None = None,
+    ) -> None:
+        before = self._document.spec
         spec = copy.deepcopy(spec)
         spec["framework"] = "lvgl"
         spec["lvgl_version"] = "9"
         spec.pop("qt_version", None)
+        self._last_change_set = dict(change_set or self._derive_change_set(before, spec))
+        self._last_transaction = None
         self._document.replace(spec)
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", canonical_dsl_text(spec))
+        # WebView clients receive `dsl` in the next full projection and do not
+        # need the legacy Tk text widget rewritten for every keystroke.  Keep
+        # the native editor behavior when no bridge is bound, while avoiding a
+        # full pretty-print on the browser hot path.
+        if sync_editor is None:
+            sync_editor = self._on_ui is None
+        if sync_editor:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", canonical_dsl_text(spec))
         if mark_dirty:
-            self._refresh_dirty_from_baseline()
+            if sync_editor is False:
+                # A local property/geometry edit cannot make a clean document
+                # dirty again; avoid hashing/pretty-printing all 2,000 widgets
+                # on every keystroke.  The canonical fingerprint is refreshed
+                # by save/flush paths.
+                self._dirty = True
+                self._schedule_recovery_draft()
+            else:
+                self._refresh_dirty_from_baseline()
         else:
             self._capture_save_baseline(path=self._document_path)
 
@@ -2622,23 +3022,52 @@ class EditorService:
             out = picked
         out.mkdir(parents=True, exist_ok=True)
         try:
-            paths = generate(spec, out)
+            # Validate an isolated package before touching an existing export.
+            # Seed it with existing files so user hooks retain generator semantics.
+            with tempfile.TemporaryDirectory(prefix="agent-gui-export-") as temporary:
+                staging = Path(temporary) / "package"
+                shutil.copytree(out, staging)
+                staged_paths = generate(spec, staging)
+                failed = [path.relative_to(staging).as_posix() for path in staged_paths
+                          if path.suffix in {".c", ".h", ".cpp"} and verify_source(path) != 0]
+                if failed:
+                    return {"ok": False, "error": "生成结果静态校验失败", "failed_files": failed, "open_issues": True}
+                for source in staging.rglob("*"):
+                    if not source.is_file():
+                        continue
+                    destination = out / source.relative_to(staging)
+                    if destination.is_file() and destination.read_bytes() == source.read_bytes():
+                        continue
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as pending:
+                        pending.write(source.read_bytes())
+                        pending_path = Path(pending.name)
+                    try:
+                        pending_path.replace(destination)
+                    finally:
+                        pending_path.unlink(missing_ok=True)
+                paths = [out / path.relative_to(staging) for path in staged_paths]
         except Exception as exc:  # noqa: BLE001
             self.status.configure(text=f"生成失败: {exc}")
             self._log(f"生成失败: {exc}")
             return {"ok": False, "error": str(exc), "open_issues": True}
         lines = []
+        failed_files = []
         for path in paths:
             state = "静态校验通过"
             if path.suffix in {".c", ".h", ".cpp"}:
                 if verify_source(path) != 0:
                     state = "静态校验失败"
+                    failed_files.append(str(path))
             lines.append(f"{path.name}: {state}")
         warning_count = sum(1 for item in issues if item.level == "warning")
         if warning_count:
             lines.append(f"警告 {warning_count} 条（见问题面板）")
         self.generation_view.delete("1.0", "end")
         self.generation_view.insert("1.0", "\n".join(lines))
+        if failed_files:
+            self.status.configure(text="生成结果校验失败，请查看问题")
+            return {"ok": False, "error": "生成结果静态校验失败", "failed_files": failed_files, "open_issues": True}
         self.last_generated_dir = out
         self.status.configure(
             text="已生成文件" + (f"（含 {warning_count} 个警告）" if warning_count else "")

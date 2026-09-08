@@ -42,6 +42,9 @@ def run_editor(service: EditorService | None = None) -> int:
                     host.post_json(service.ui_state())
                 return
             result = service.handle_command(message)
+            if name == "request_code":
+                host.post_json({"type": "command_result", "result": result.get("result") or {}})
+                return
             state = result.get("state") or service.ui_state()
             cmd_result = result.get("result") or {}
             if isinstance(cmd_result, dict) and cmd_result.get("request_id") is not None:

@@ -178,6 +178,9 @@ class RecoveryStoreTimingTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
                 i += 1
+            # Join the writer and cancel pending timers before TempDirectory cleanup.
+            # `seen` still records the deadline result before this explicit flush.
+            store.flush_now()
             self.assertTrue(seen, "持续高频编辑期间应在最大间隔后写出 draft.json")
             data = json.loads(draft.read_text(encoding="utf-8"))
             self.assertTrue(str(data["document"]["project"]).startswith("v"))

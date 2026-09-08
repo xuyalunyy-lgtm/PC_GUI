@@ -5,7 +5,12 @@ from __future__ import annotations
 import unittest
 
 from editor_capabilities import editable_property_names, get_capability_catalog, property_support
-from project_diagnostics import compute_reachable_pages, diagnose_project, has_errors
+from project_diagnostics import (
+    compute_reachable_pages,
+    diagnose_project,
+    diagnose_project_incremental,
+    has_errors,
+)
 
 
 class CapabilityCatalogTests(unittest.TestCase):
@@ -167,6 +172,37 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(hit.page_id, "component:card")
         self.assertEqual(hit.widget_id, "inner")
         self.assertEqual(hit.property, "event_page")
+
+    def test_incremental_hot_change_reuses_untouched_page(self) -> None:
+        spec = {
+            "project": "demo",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "pages": [
+                {"name": "main", "widgets": [{"id": "a", "type": "button", "text": "A", "x": 0, "y": 0, "width": 40, "height": 20}]},
+                {"name": "other", "widgets": [{
+                    "id": "b", "type": "button", "text": "B", "x": 0, "y": 0, "width": 40, "height": 20,
+                    "events": {"clicked": {"action": "navigate", "page": "missing"}},
+                }]},
+            ],
+        }
+        old_issues = diagnose_project(spec, revision=1)
+        changed = {**spec, "pages": [
+            {"name": "main", "widgets": [{"id": "a", "type": "button", "text": "updated", "x": 0, "y": 0, "width": 40, "height": 20}]},
+            spec["pages"][1],
+        ]}
+        issues = diagnose_project_incremental(
+            changed,
+            previous_spec=spec,
+            previous_issues=old_issues,
+            change_set={"kinds": ["hot"], "pages": ["main"], "widget_ids": ["a"], "hot": True},
+            revision=2,
+        )
+        self.assertEqual(len(issues), len(old_issues))
+        self.assertTrue(all(item.revision == 2 for item in issues))
+        self.assertTrue(any(item.page_id == "other" and item.code == "event.navigate.unknown_page" for item in issues))
 
 
 if __name__ == "__main__":

@@ -486,7 +486,7 @@
         if (["x", "y", "width", "height"].includes(name)) {
           const numeric = Number(value);
           if (Number.isFinite(numeric)) {
-            if (!previewRuntime._transientEdits || !previewRuntime._transientEdits[id]) {
+            if (previewRuntime && (!previewRuntime._transientEdits || !previewRuntime._transientEdits[id])) {
               previewRuntime.beginTransientEdit(id);
             }
             const geometry = {};
@@ -494,7 +494,7 @@
             else if (name === "y") geometry.dy = numeric - node.y;
             else if (name === "width") geometry.width = numeric;
             else geometry.height = numeric;
-            changed = previewRuntime.setTransientGeometry(id, geometry) || changed;
+            changed = !!(previewRuntime && previewRuntime.setTransientGeometry(id, geometry)) || changed;
             if (name === "width") node.w = numeric;
             else if (name === "height") node.h = numeric;
             else node[name] = numeric;
@@ -512,6 +512,7 @@
         changed = applied || changed;
       });
       if (window.CanvasRenderer && window.CanvasRenderer.updateInteraction) {
+        window.CanvasRenderer.updatePreviewNode(node, roots);
         window.CanvasRenderer.updateInteraction(scene, roots, node);
       }
       return changed;
@@ -521,6 +522,21 @@
       scene.selected_ids = Array.isArray(ids) ? ids.slice() : [];
       window.CanvasInteract.setScene(scene);
       window.CanvasRenderer.updateInteraction(scene, roots);
+    },
+    fitCanvas: function () {
+      if (!scene || !scene.screen || !window.CanvasRenderer) return;
+      window.CanvasRenderer.setZoom("fit");
+      window.CanvasRenderer.fitStage(roots.stage, scene.screen.width, scene.screen.height);
+    },
+    focusSelection: function () {
+      const id = scene && scene.selected_ids && scene.selected_ids[0];
+      const element = id && roots.screen && roots.screen.__widgetElements && roots.screen.__widgetElements.get(id);
+      if (element && typeof element.scrollIntoView === "function") {
+        element.scrollIntoView({ block: "center", inline: "center" });
+        return true;
+      }
+      if (roots.stage && typeof roots.stage.scrollIntoView === "function") roots.stage.scrollIntoView({ block: "center", inline: "center" });
+      return false;
     },
   };
 
@@ -590,8 +606,7 @@
   }
   window.addEventListener("resize", function () {
     if (scene) {
-      window.CanvasRenderer.paintScene(scene, roots);
-      syncPreviewChrome();
+      window.CanvasRenderer.fitStage(roots.stage, scene.screen.width, scene.screen.height);
     }
   });
 

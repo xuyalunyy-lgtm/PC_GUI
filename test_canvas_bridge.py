@@ -58,6 +58,21 @@ class CanvasBridgeTests(unittest.TestCase):
         self.assertEqual(outbound[-1]["type"], "patch")
         self.assertEqual(bridge.snapshot["value"], 2)
 
+    def test_sync_from_document_accepts_transaction_ops(self) -> None:
+        outbound: list[dict] = []
+        bridge = CanvasBridge(on_outbound=outbound.append)
+        bridge.load({"pages": [{"name": "main", "widgets": [{"id": "a", "text": "A"}]}]}, 1)
+        outbound.clear()
+        bridge.sync_from_document(
+            {"pages": [{"name": "main", "widgets": [{"id": "a", "text": "B"}]}]},
+            2,
+            operations=[{"op": "replace", "path": "/pages/0/widgets/0/text", "value": "B"}],
+            change_set={"kinds": ["hot"]},
+        )
+        self.assertEqual(outbound[-1]["type"], "patch")
+        self.assertEqual(outbound[-1]["change_set"]["kinds"], ["hot"])
+        self.assertEqual(bridge.snapshot["pages"][0]["widgets"][0]["text"], "B")
+
     def test_ui_projection_delta_is_latest_revision_scoped(self) -> None:
         from editor_service import EditorService
 

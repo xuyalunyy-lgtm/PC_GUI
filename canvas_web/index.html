@@ -18,43 +18,37 @@
       <div class="cluster file">
         <button type="button" data-cmd="open">打开</button>
         <button type="button" data-cmd="save">保存</button>
-        <button type="button" data-cmd="save-as">另存为</button>
-        <button type="button" data-cmd="new">空白工程</button>
-        <button type="button" data-cmd="example">加载示例</button>
-        <button type="button" data-cmd="validate">校验</button>
-        <button type="button" data-cmd="generate">生成文件</button>
+        <button type="button" data-cmd="undo" title="撤销 (Ctrl+Z)">撤销</button>
+        <button type="button" data-cmd="redo" title="重做 (Ctrl+Y)">重做</button>
+        <span id="file-title" class="file-title">未命名工程</span>
       </div>
       <div class="cluster stage">
+        <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+K)">添加控件</button>
         <button type="button" id="btn-design" class="on">编辑</button>
         <button type="button" id="btn-run">运行</button>
-        <label>屏幕 <input id="screen-w" type="number" value="320" /> × <input id="screen-h" type="number" value="240" /></label>
-        <label><input id="layout-assist" type="checkbox" checked /> 布局辅助</label>
-        <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
-        <label>缩放
-          <select id="zoom-mode">
-            <option value="fit">适应</option>
-            <option value="manual">手动</option>
-          </select>
-          <input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" />%
-        </label>
-        <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
-        <button type="button" id="btn-toggle-right" title="折叠右侧">右侧</button>
+        <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
+        <button type="button" data-cmd="generate" class="accent">生成</button>
         <details class="toolbar-more">
           <summary>更多</summary>
+          <div class="toolbar-menu" aria-label="工程与工作区操作">
+          <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
+          <button type="button" id="btn-toggle-right" title="折叠右侧">右侧</button>
+          <button type="button" data-cmd="new">空白工程</button>
+          <button type="button" data-cmd="save-as">另存为</button>
+          <button type="button" data-cmd="example">加载示例</button>
+          <button type="button" data-cmd="validate">校验</button>
+          <button type="button" id="btn-sim" class="accent">验证 LVGL / 运行模拟器</button>
           <button type="button" data-cmd="repair">修复 WebView2</button>
+          </div>
         </details>
       </div>
       <div class="cluster run">
-        <button type="button" id="btn-sim" class="accent">验证 LVGL / 运行模拟器</button>
-        <button type="button" data-cmd="repair">修复 WebView2</button>
         <select id="language">
           <option value="中文">中文</option>
           <option value="English">English</option>
         </select>
         <span id="badge">加载中</span>
         <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
-        <span id="perf-telemetry" class="perf-telemetry" title="最近一次编辑覆盖层与 LVGL 同步耗时">编辑 — · LVGL —</span>
-        <button type="button" id="asset-telemetry" class="asset-telemetry" title="点击查看资源缓存详情">资源 —</button>
       </div>
     </header>
     <dialog id="asset-diag-dialog">
@@ -73,6 +67,11 @@
           <button type="button" data-panel="widgets">控件</button>
         </nav>
         <section class="side-panel is-open" data-panel="pages">
+          <div class="current-page-bar">
+            <label>当前页 <select id="page-current-select"></select></label>
+            <span id="page-current-badge"></span>
+          </div>
+          <input id="page-search" type="search" placeholder="搜索页面" spellcheck="false" />
           <div class="row">
             <button type="button" data-cmd="new-page">新建</button>
             <button type="button" data-cmd="set-initial">设为初始</button>
@@ -81,7 +80,7 @@
           </div>
           <ul id="page-list"></ul>
         </section>
-        <section class="side-panel" data-panel="widgets">
+        <section class="side-panel is-open" data-panel="widgets">
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
           <div class="widget-tree-toolbar">
@@ -292,6 +291,15 @@
       </aside>
       <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical"></div>
       <main id="stage-wrap">
+        <div id="canvas-toolbar" aria-label="画布工具">
+          <button type="button" id="btn-fit-canvas" title="适应页面">适应页面</button>
+          <button type="button" id="btn-focus-selection" title="定位选中">定位选中</button>
+          <label><input id="layout-assist" type="checkbox" checked /> 辅助</label>
+          <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
+          <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
+          <input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%
+          <span id="scope-breadcrumb" class="scope-breadcrumb">页面 / main</span>
+        </div>
         <div id="stage-slot">
           <div id="stage">
             <canvas id="lvgl-canvas" hidden aria-label="LVGL WASM preview"></canvas>
@@ -303,6 +311,16 @@
       </main>
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical"></div>
       <aside id="right">
+        <section id="page-settings-pane" class="page-settings-pane" hidden>
+          <h2>页面设置</h2>
+          <div class="prop-grid">
+            <label>宽 <input id="page-screen-w" type="number" min="1" /></label>
+            <label>高 <input id="page-screen-h" type="number" min="1" /></label>
+            <input id="screen-w" type="number" hidden aria-hidden="true" />
+            <input id="screen-h" type="number" hidden aria-hidden="true" />
+          </div>
+          <p class="panel-hint">未选中控件时编辑当前页面画布尺寸。</p>
+        </section>
         <nav class="side-tabs" data-group="right">
           <button type="button" data-panel="code" class="on">代码</button>
           <button type="button" data-panel="dsl">DSL</button>
@@ -334,7 +352,24 @@
       <button type="button" id="drawer-left" class="drawer-btn" hidden>面板</button>
       <button type="button" id="drawer-right" class="drawer-btn drawer-right" hidden>代码</button>
     </div>
-    <footer id="status">就绪</footer>
+    <section id="bottom-drawer" hidden aria-label="开发抽屉">
+      <div id="bottom-drawer-resizer" role="separator" aria-orientation="horizontal"></div>
+      <div class="bottom-drawer-head">
+        <nav class="side-tabs" data-group="bottom">
+          <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count">0</span></button>
+          <button type="button" data-panel="code">代码</button>
+          <button type="button" data-panel="dsl">DSL</button>
+          <button type="button" data-panel="log">日志</button>
+        </nav>
+        <button type="button" id="btn-close-drawer" title="关闭抽屉">关闭</button>
+      </div>
+    </section>
+    <div id="add-widget-popover" hidden>
+      <div class="popover-head"><strong>添加控件</strong><button type="button" id="btn-close-add">关闭</button></div>
+      <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
+      <p id="add-widget-context" class="panel-hint"></p>
+    </div>
+    <footer id="status-bar"><span id="status">就绪</span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />

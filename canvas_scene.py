@@ -104,7 +104,7 @@ def resolve_geometry(page: dict[str, Any], screen_w: int, screen_h: int) -> dict
         "pages": [page if isinstance(page, dict) else {"name": "main", "widgets": []}],
         "initial_page": (page.get("name") if isinstance(page, dict) else "main") or "main",
     }
-    return resolve_page_layout(project, page).as_dict()
+    return resolve_page_layout(project, page, copy_data=False).as_dict()
 
 
 def build_widget_node(
@@ -168,7 +168,9 @@ def build_scene(
     focus_id: str | None = None,
     edit_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    project = normalize_project(copy.deepcopy(spec))
+    # ProjectDocument publishes immutable roots; scene construction only reads
+    # them, so avoid a 2,000-widget deepcopy on every hot patch.
+    project = normalize_project(spec, copy_data=False)
     scope = edit_scope if isinstance(edit_scope, dict) else None
     if scope and scope.get("kind") == "component":
         component_name = str(scope.get("name") or "")

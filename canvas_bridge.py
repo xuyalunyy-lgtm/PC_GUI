@@ -101,15 +101,19 @@ class CanvasBridge:
         *,
         change_set: dict[str, Any] | None = None,
         scene_delta: dict[str, Any] | None = None,
+        operations: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Push document changes: patch when continuous, otherwise full load."""
         revision = int(revision)
         if revision == self.revision and snapshot == self.snapshot:
             return {"type": "noop", "revision": revision}
         if revision == self.revision + 1:
-            from dsl_patch import diff_docs
+            if operations is None:
+                from dsl_patch import diff_docs
 
-            ops = diff_docs(self.snapshot, snapshot)
+                ops = diff_docs(self.snapshot, snapshot)
+            else:
+                ops = list(operations)
             if ops:
                 return self.patch(ops, revision, change_set=change_set, scene_delta=scene_delta)
             self.snapshot = copy.deepcopy(snapshot)

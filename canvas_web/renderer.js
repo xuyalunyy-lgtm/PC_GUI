@@ -396,6 +396,7 @@
         else screen.appendChild(next);
         el = next;
       }
+      existing.set(node.id, el);
       // A transient drag uses a transform to avoid layout.  A committed
       // scene owns the canonical left/top again.
       el.style.transform = "";
@@ -537,9 +538,8 @@
       box.style.top = node.y + "px";
       box.style.width = node.w + "px";
       box.style.height = node.h + "px";
-      existing.delete(id);
     });
-    existing.forEach((box, id) => { box.remove(); existing.delete(id); });
+    existing.forEach((box, id) => { if (!selected.has(id) || !nodes.has(id)) { box.remove(); existing.delete(id); } });
   }
 
   /** 仅更新交互覆盖层；选择、拖动和辅助线变化不得重建控件 DOM。 */
@@ -678,13 +678,16 @@
     fitStage(roots.stage, sw, sh);
   }
 
+  let zoomOverride = null;
   function fitStage(stage, sw, sh) {
     const slot = document.getElementById("stage-slot") || stage.parentElement;
     const wrap = document.getElementById("stage-wrap") || (slot && slot.parentElement);
     const pad = 24;
     const aw = Math.max(40, (wrap ? wrap.clientWidth : 320) - pad);
-    const ah = Math.max(40, (wrap ? wrap.clientHeight : 240) - pad);
-    const scale = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
+    const toolbar = document.getElementById("canvas-toolbar");
+    const ah = Math.max(40, (wrap ? wrap.clientHeight : 240) - pad * 2 - (toolbar ? toolbar.offsetHeight : 0));
+    const fitScale = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
+    const scale = zoomOverride == null ? fitScale : Math.max(0.15, Math.min(Number(zoomOverride) || fitScale, 4));
     if (slot) {
       slot.style.width = Math.round(sw * scale) + "px";
       slot.style.height = Math.round(sh * scale) + "px";
@@ -696,10 +699,28 @@
     stage.dataset.scale = String(scale);
   }
 
+  function setZoom(value) {
+    zoomOverride = value === "fit" || value == null ? null : Number(value);
+    const current = document.getElementById("screen");
+    const stage = document.getElementById("stage");
+    if (current && stage && current.style.width && current.style.height) {
+      fitStage(stage, parseFloat(current.style.width), parseFloat(current.style.height));
+    }
+  }
+
   global.CanvasRenderer = {
     buildSceneFromSnapshot,
     paintScene,
     updateInteraction,
+    updatePreviewNode: function (node, roots) {
+      const cache = roots.screen.__widgetElements;
+      const old = cache && cache.get(node.id);
+      if (!old) return;
+      const next = renderNode(node);
+      next.dataset.signature = nodeSignature(node);
+      old.replaceWith(next);
+      cache.set(node.id, next);
+    },
     updateSelectionOnly: function (scene, selection) { updateSelection(scene, selection); },
     updateTransientNode,
     updateMarquee,
@@ -708,6 +729,7 @@
     updateTransformHud,
     updateEditScope,
     fitStage,
+    setZoom,
     asInt,
     dim,
   };

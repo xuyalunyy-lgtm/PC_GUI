@@ -129,6 +129,7 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 - 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout`
 - dist 白名单：`python -m unittest test_dist_whitelist`
 - 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
+- 交互基线：`python bench_editor_interactions.py`（4×500 fixture，属性编辑/撤销重做/切页，写入 `artifacts/perf/editor_interaction_report.json`）
 - GitHub Actions：`.github/workflows/release-gate.yml`（Windows）bootstrap → unittest → Node 冒烟 → SSIM → fixture → dist 哈希
 
 编辑器桥接协议使用 v2 revision/base_revision 与增量 `ui_delta`；普通属性编辑不会同步生成完整 C 代码，控件树和画布交互使用增量索引/虚拟行。规模基准同时覆盖 4 页共 2000 控件（活动页 500 控件）。WebView2 端可通过 `window.CanvasApp.getPerformanceSnapshot()` 查看覆盖层、WASM 和预览编译 P50/P95。
@@ -139,7 +140,7 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 - WebView2 SDK 宿主支持关窗拦截；Edge `--app` 备用路径无完整 `FormClosing` 保护。
 - 拖动性能相对改动前 ≤10% 需同机 WebView2 手工对比（基准脚本覆盖树搜索/选中与诊断）。
-- 控件树不含拖拽换父级与虚拟滚动；完整状态样式编辑器、资源打包、内存预算不在本轮。
+- 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器、资源打包和 WebView2 真实设备内存预算仍需专项验收。
 
 ## 仓库说明
 

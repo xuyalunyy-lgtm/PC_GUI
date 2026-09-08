@@ -151,9 +151,14 @@ def _grid_place(children: list[dict[str, Any]], box: Rect, layout: dict[str, Any
     return positions
 
 
-def resolve_page_layout(project: dict[str, Any], page: dict[str, Any] | str | None = None) -> LayoutSnapshot:
+def resolve_page_layout(
+    project: dict[str, Any],
+    page: dict[str, Any] | str | None = None,
+    *,
+    copy_data: bool = True,
+) -> LayoutSnapshot:
     """Resolve absolute geometry for one page; Flex/Grid parents place children."""
-    project = normalize_project(project)
+    project = normalize_project(project, copy_data=copy_data)
     pages = project.get("pages") or []
     if isinstance(page, dict):
         current = page

@@ -110,7 +110,9 @@
         // property edit; callers that need a pure helper still use the
         // exported applyDslOps function below.
         this.snapshot = applyOpsInPlace(this.snapshot || {}, message.operations || []);
+        if (message.options) Object.assign(this.options, message.options);
         if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null, message.scene_delta || null);
+        if (message.options && this.onOptions) this.onOptions(this.options);
         this.ack();
         return;
       }
@@ -176,6 +178,12 @@
 
     intent(intent) {
       const payload = Object.assign({}, intent || {});
+      if (["select", "exit_scope", "enter_component"].includes(payload.type) && global.EditorChrome && global.EditorChrome.flushPendingEdits) {
+        global.EditorChrome.flushPendingEdits().then((result) => {
+          if (result.ok) this.push({ type: "intent", intent: payload });
+        });
+        return;
+      }
       if (!payload.interaction_id) payload.interaction_id = "web-" + (this.sequence + 1);
       this.push({ type: "intent", intent: payload });
     },

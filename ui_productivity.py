@@ -109,10 +109,16 @@ def is_project_spec(data: dict[str, Any]) -> bool:
     return isinstance(data, dict) and isinstance(data.get("pages"), list)
 
 
-def normalize_project(data: dict[str, Any]) -> dict[str, Any]:
-    """Return the project form while keeping legacy page specs readable."""
+def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[str, Any]:
+    """Return the project form while keeping legacy page specs readable.
+
+    Published editor revisions are immutable.  Scene/layout readers may opt
+    into a shallow project view with ``copy_data=False`` to avoid cloning all
+    pages before every canvas delta; mutation-capable callers retain the safe
+    deep-copy default.
+    """
     if is_project_spec(data):
-        project = copy.deepcopy(data)
+        project = copy.deepcopy(data) if copy_data else dict(data)
         project.setdefault("schema_version", 2)
         project.setdefault("model", {})
         return project

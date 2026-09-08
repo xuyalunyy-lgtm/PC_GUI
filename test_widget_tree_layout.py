@@ -130,6 +130,72 @@ class LayoutPanelTests(unittest.TestCase):
         kept2 = next(w for w in self.service._document.spec["pages"][0]["widgets"] if w["id"] == "a")
         self.assertEqual(kept2.get("text"), "STALE-SAFE")
 
+    def test_browser_hot_property_uses_transaction_cow(self) -> None:
+        self.service.bind_ui(lambda _message: None)
+        self.service._select_ids(["a"])
+        old_root = self.service._document.spec
+        with mock.patch.object(self.service, "render_preview"):
+            result = self.service.apply_widget_patch({"text": "COW"}, interaction_id="hot")
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(self.service._document.spec["pages"][0]["widgets"][1]["text"], "COW")
+        self.assertIs(self.service._document.spec["pages"][0]["widgets"][0], old_root["pages"][0]["widgets"][0])
+        self.assertEqual((self.service._last_transaction or {}).get("revision"), self.service._document.revision)
+
+    def test_property_target_rejects_late_page_or_selection_response(self) -> None:
+        self.service._select_ids(["a"])
+        before_revision = self.service._document.revision
+        before_text = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")["text"]
+        result = self.service.apply_widget_patch(
+            {"text": "late"},
+            interaction_id="property-1",
+            expected_page="other-page",
+            expected_widget_id="a",
+            property_sequence=7,
+        )
+        self.assertFalse(result.get("ok"))
+        self.assertTrue(result.get("property_stale"))
+        self.assertEqual(result.get("property_sequence"), 7)
+        self.assertEqual(self.service._document.revision, before_revision)
+        self.assertEqual(next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")["text"], before_text)
+
+    def test_property_target_checks_entire_selection_and_empty_scope(self) -> None:
+        self.service._select_ids(["a", "b"])
+        revision = self.service._document.revision
+        result = self.service.apply_widget_patch({"text": "wrong"}, expected_ids=["a"], expected_widget_id="a")
+        self.assertFalse(result["ok"])
+        self.service._edit_scope = {"kind": "component", "name": "card"}
+        result = self.service.apply_widget_patch({"text": "wrong"}, expected_scope="")
+        self.assertFalse(result["ok"])
+        self.assertEqual(revision, self.service._document.revision)
+
+    def test_code_request_uses_export_files_and_no_ui_projection(self) -> None:
+        def fake_generate(spec, root):
+            path = root / "page.c"
+            path.write_text("/* exported */", encoding="utf-8")
+            return [path]
+        with mock.patch("editor_service.generate", side_effect=fake_generate) as generate_mock, mock.patch.object(self.service, "ui_state", side_effect=AssertionError("unexpected projection")):
+            first = self.service.handle_command({"name": "request_code", "payload": {"request_id": "code-1"}})
+            second = self.service.handle_command({"name": "request_code", "payload": {"request_id": "code-2"}})
+        self.assertEqual(first["result"]["files"], {"page.c": "/* exported */"})
+        self.assertNotIn("state", first)
+        self.assertEqual(second["result"]["request_id"], "code-2")
+        self.assertEqual(generate_mock.call_count, 1)
+
+    def test_failed_generated_package_preserves_existing_export(self) -> None:
+        out = Path(self._tmp.name) / "export"
+        out.mkdir()
+        existing = out / "page.c"
+        existing.write_text("old valid package", encoding="utf-8")
+        def bad_generate(spec, root):
+            path = root / "page.c"
+            path.write_text("invalid", encoding="utf-8")
+            return [path]
+        with mock.patch("editor_service.generate", side_effect=bad_generate), mock.patch("editor_service.verify_source", return_value=1), mock.patch("editor_service.diagnose_project", return_value=[]), mock.patch("editor_service.ensure_placeholder_image"), mock.patch("editor_service.ensure_demo_gif"):
+            result = self.service.generate_files(str(out))
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["open_issues"])
+        self.assertEqual(existing.read_text(encoding="utf-8"), "old valid package")
+
     def test_flush_applies_explicit_user_dsl_edit(self) -> None:
         self.service._select_ids(["a"])
         edited = json.loads(self.service.ui_state(include_scene=True, lean=False)["dsl"])
