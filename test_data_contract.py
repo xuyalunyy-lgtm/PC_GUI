@@ -86,6 +86,18 @@ class DataContractTests(unittest.TestCase):
         spec["data_contract"]["points"][1]["ownership"] = "last_write_wins"
         self.assertNotIn("data.binding.write_conflict", {item.code for item in collect_data_contract_issues(spec)})
 
+    def test_projection_exposes_binding_priority(self) -> None:
+        spec = _project()
+        spec["data_contract"]["points"][1]["ownership"] = "ui"
+        projection = contract_projection(spec)
+        enabled = next(item for item in projection["points"] if item["id"] == "device.enabled")
+        binding = next(item for item in projection["bindings"] if item["point"] == "device.enabled")
+        self.assertEqual(enabled["priority"], "session")
+        self.assertEqual(binding["priority"], "session")
+        spec["data_contract"]["points"][1]["ownership"] = "external"
+        projection = contract_projection(spec)
+        self.assertEqual(next(item for item in projection["bindings"] if item["point"] == "device.enabled")["priority"], "data")
+
     def test_v3_package_has_device_port_mock_and_replay_vectors(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -100,11 +112,20 @@ class DataContractTests(unittest.TestCase):
             self.assertIn("ui_data_port_t", source)
             self.assertIn("ui_data_write_main_enabled_checked", source)
             self.assertIn("ui_data_bindings_refresh_active", source)
+            self.assertIn("ui_data_bindings_write", source)
+            self.assertIn("UI_DATA_OWNERSHIP_EXTERNAL", source)
+            self.assertIn("pending_local", source)
+            self.assertIn("previous_pending", source)
+            self.assertIn("had_previous", source)
+            self.assertIn("ui_data_bindings_reset_local", source)
             self.assertIn("data/ui_data_bindings.c", cmake)
             self.assertNotIn("preview_wasm", cmake)
             self.assertNotIn("SDL", cmake)
             self.assertFalse(manifest["delivery"]["simulator_dependency"])
             self.assertEqual(manifest["delivery"]["runtime_dependencies"], ["lvgl"])
+            manifest_points = {point["id"]: point for point in manifest["data_contract"]["points"]}
+            self.assertEqual(manifest_points["device.enabled"]["priority"], "data")
+            self.assertEqual(next(route for route in manifest["data_contract"]["routes"] if route["point"] == "device.enabled")["priority"], "data")
             self.assertTrue(manifest["wasm_preview"]["not_a_delivery_dependency"])
             self.assertEqual(len(manifest["generated_files"]), len(set(manifest["generated_files"])))
             self.assertEqual({point["id"] for point in vectors["points"]}, {"sensor.temperature", "device.enabled", "device.level"})

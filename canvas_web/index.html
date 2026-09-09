@@ -423,6 +423,16 @@
               <button type="button" id="btn-data-new">新建数据点</button>
             </div>
             <div id="data-point-list" class="data-point-list" role="list" aria-label="数据点"></div>
+            <section id="runtime-state-panel" class="runtime-state-panel" aria-label="Runtime state layers">
+              <div class="runtime-state-head"><strong>运行状态分层</strong><span id="runtime-state-active">设计态</span></div>
+              <div id="runtime-state-layers" class="runtime-state-layers"></div>
+              <div class="runtime-state-actions">
+                <button type="button" id="btn-reset-page-state">重置当前页</button>
+                <button type="button" id="btn-reset-session-state">重置会话</button>
+                <button type="button" id="btn-reset-all-state" class="danger">重置全部</button>
+              </div>
+              <p id="runtime-state-hint" class="panel-hint">设计值只读；页面快照、当前会话和数据源按优先级叠加。</p>
+            </section>
             <form id="data-point-form" class="data-point-form">
               <label>数据点 ID <input name="id" required placeholder="device.temperature" spellcheck="false" /></label>
               <label>类型

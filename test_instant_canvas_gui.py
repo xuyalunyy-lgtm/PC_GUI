@@ -207,6 +207,26 @@ class InstantCanvasGuiTests(unittest.TestCase):
         saved = next(item for item in self.app.read_spec()["pages"][0]["widgets"] if item["id"] == "enabled")
         self.assertFalse(saved["checked"])
 
+    def test_runtime_state_layers_and_reset_do_not_edit_dsl(self) -> None:
+        spec = {
+            "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 120, "height": 80},
+            "initial_page": "main", "pages": [{"name": "main", "widgets": [
+                {"id": "enable", "type": "switch", "checked": False},
+            ]}],
+        }
+        self.app.current_page = "main"
+        self.app._write_spec_to_editor(spec)
+        self.app._set_run_mode(True)
+        self.app._run_canvas_action("enable")
+        before = self.app.read_spec()
+        projection = self.app._runtime_state_projection(before)
+        self.assertEqual(projection["active_layer"], "session")
+        self.assertGreater(projection["page_snapshots"]["main"], 0)
+        result = self.app.handle_command({"name": "reset_runtime_state", "payload": {"layer": "page"}})
+        self.assertTrue(result["ok"])
+        self.assertFalse(next(w for w in self.app.build_preview_scene(include_program=False)["nodes"] if w["id"] == "enable")["checked"])
+        self.assertFalse(next(w for w in self.app.read_spec()["pages"][0]["widgets"] if w["id"] == "enable")["checked"])
+
     def test_run_mode_navigates_gallery_next_button(self) -> None:
         gallery = (ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8")
         self.app._load_text(gallery)

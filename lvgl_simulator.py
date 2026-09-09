@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ui_productivity import CONTAINER_TYPES, generate, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
+from ui_productivity import CONTAINER_TYPES, generate, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, requires_data_port, validate_spec
 
 
 LVGL9_SIMULATOR_TAG = "v9.5.0"
@@ -941,7 +941,10 @@ def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
     assets_dir = Path(str(profile.get("assets_dir", "")))
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
     generated_sources = []
-    for folder in ("pages", "components", "router", "user"):
+    # Generator API v3 keeps the data contract implementation in its own
+    # directory. Treat it as a first-class simulator source/include root so a
+    # data-enabled preview exercises the same runtime as a device build.
+    for folder in ("pages", "components", "data", "router", "user"):
         root = project.generated_dir / folder
         if root.is_dir():
             generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in root.glob("*.c")))
@@ -991,6 +994,7 @@ target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
+    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/data"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/user"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
@@ -1054,6 +1058,27 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
     font_cases = "\n".join(f"    case {size}: return &{project_font_symbol(size)};" for size in project_font_sizes(project))
     fingerprint = dsl_ipc_fingerprint(project)
     backend_name = normalize_preview_backend(backend)
+    # Generator API v3 is caller-owned (ui_project_t), while v2 exposes the
+    # heap-backed ui_router_create() helper. Keep the simulator startup in
+    # lockstep with the generated delivery API.
+    is_v3 = requires_data_port(project) or str(project.get("generator_api_version", "2")) in {"3", "v3"}
+    if is_v3:
+        router_startup = """    ui_project_t project;
+    ui_project_hooks_t hooks;
+    memset(&project, 0, sizeof(project));
+    ui_project_hooks_init(&hooks);
+    if (!ui_project_init(&project, lv_display_get_screen_active(display), &hooks, NULL)) {
+        lv_unlock();
+        return 4;
+    }
+    ui_router_t *router = &project.router;
+    ui_live_router = router;"""
+    else:
+        router_startup = """    ui_project_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    ui_user_hooks_configure(&hooks);
+    ui_router_t *router = ui_router_create(lv_display_get_screen_active(display), &hooks, NULL);
+    ui_live_router = router;"""
     return f'''#include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -1606,11 +1631,7 @@ int main(int argc, char **argv) {{
         lv_unlock();
         return 3;
     }}
-    ui_project_hooks_t hooks;
-    memset(&hooks, 0, sizeof(hooks));
-    ui_user_hooks_configure(&hooks);
-    ui_router_t *router = ui_router_create(lv_display_get_screen_active(display), &hooks, NULL);
-    ui_live_router = router;
+{router_startup}
     ui_page_generation = 1;
     if (router) {{
         ui_live_ensure_font_tree(lv_display_get_screen_active(display));

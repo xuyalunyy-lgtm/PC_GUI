@@ -255,6 +255,16 @@ html, body.editor-shell {
 .data-center { display: flex; flex-direction: column; gap: 9px; min-height: 0; height: 100%; overflow: auto; }
 .data-center-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #dce6f2; }
 .data-center-head small { display: block; margin-top: 2px; color: #8795a8; font-size: 11px; }
+.runtime-state-panel { border: 1px solid #303b4b; border-radius: 6px; padding: 8px; background: linear-gradient(145deg, #151d28, #11161e); }
+.runtime-state-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #dce6f2; font-size: 12px; }
+.runtime-state-head span { color: #79b8ff; font-size: 10px; }
+.runtime-state-layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: 7px; }
+.runtime-state-layer { min-width: 0; border: 1px solid #303b4b; border-radius: 4px; padding: 4px 5px; color: #9eabbc; background: #10151c; font-size: 10px; }
+.runtime-state-layer strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dce6f2; font-size: 10px; }
+.runtime-state-layer small { display: block; margin-top: 2px; color: #738197; }
+.runtime-state-layer.is-active { border-color: #4a91e2; background: #1b2b40; }
+.runtime-state-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.runtime-state-actions button { padding: 4px 7px; font-size: 10px; }
 .data-point-list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow: auto; }
 .data-point-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; border: 1px solid #303b4b; border-radius: 5px; padding: 6px 8px; color: #cbd7e7; background: #12161d; text-align: left; cursor: pointer; }
 .data-point-row:hover, .data-point-row.active { border-color: #4a91e2; background: #1b2b40; }

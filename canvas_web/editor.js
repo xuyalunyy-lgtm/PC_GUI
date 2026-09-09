@@ -1337,7 +1337,8 @@
     const compatible = allPoints.filter((point) => point && point.type === expected);
     pointSelect.replaceChildren(new Option("未连接", ""));
     compatible.forEach((point) => {
-      const label = point.id + (point.unit ? " · " + point.unit : "") + (point.declared === false ? " · legacy" : "");
+      const priority = point.priority ? " · priority:" + point.priority : "";
+      const label = point.id + (point.unit ? " · " + point.unit : "") + priority + (point.declared === false ? " · legacy" : "");
       pointSelect.appendChild(new Option(label, point.id));
     });
     if (existing.point && !compatible.some((point) => point.id === existing.point)) {
@@ -1357,8 +1358,10 @@
     $("btn-data-disconnect").disabled = !!next.run_mode || !existing.point;
     $("btn-data-center").disabled = !!next.run_mode;
     if (hint) {
+      const selectedPoint = compatible.find((point) => point.id === existing.point);
+      const priority = (existing.priority || (selectedPoint && selectedPoint.priority) || "data");
       hint.textContent = compatible.length
-        ? (writable ? "选择数据点后自动保存；双向同步会在控件值变化时写入设备端口。" : "此属性仅支持设备 → 控件；需要交互写回请使用输入型控件。")
+        ? ((writable ? "选择数据点后自动保存；双向同步会在控件值变化时写入设备端口。" : "此属性仅支持设备 → 控件；需要交互写回请使用输入型控件。") + " 当前优先级：" + priority)
         : "数据中心还没有与此属性类型匹配的数据点。先创建数据点，再连接。";
     }
     group.open = !!existing.point || group.open;
@@ -1513,11 +1516,46 @@
     if ($("btn-data-delete")) $("btn-data-delete").disabled = false;
   }
 
+  function renderRuntimeState(next) {
+    const host = $("runtime-state-layers");
+    const active = $("runtime-state-active");
+    if (!host || !active) return;
+    const state = (next && next.runtime_state) || {};
+    const labels = { design: "设计态", page: "页面态", session: "会话态", data: "数据态" };
+    const activeId = String(state.active_layer || "design");
+    active.textContent = labels[activeId] || activeId;
+    const snapshots = state.page_snapshots || {};
+    host.replaceChildren(...(Array.isArray(state.layers) ? state.layers : []).map((layer) => {
+      const item = document.createElement("div");
+      item.className = "runtime-state-layer" + (String(layer.id) === activeId ? " is-active" : "");
+      const title = document.createElement("strong");
+      title.textContent = labels[layer.id] || layer.label || layer.id || "state";
+      const detail = document.createElement("small");
+      if (layer.id === "page") {
+        const count = Object.values(snapshots).reduce((total, value) => total + Number(value || 0), 0);
+        detail.textContent = count ? `${count} 个字段` : "无快照";
+      } else if (layer.id === "session") {
+        const session = state.session || {};
+        detail.textContent = session.focus_id ? `聚焦 ${session.focus_id}` : `历史 ${Number(session.history_depth || 0)}`;
+      } else if (layer.id === "data") {
+        const counts = state.binding_priority_counts || {};
+        detail.textContent = `${Number(counts.data || 0)} 个绑定`;
+      } else {
+        detail.textContent = `优先级 ${Number(layer.priority || 0)}`;
+      }
+      item.append(title, detail);
+      return item;
+    }));
+    const hint = $("runtime-state-hint");
+    if (hint) hint.textContent = "设计值只读；页面快照、当前会话和数据源按优先级叠加。数据绑定会显示最终仲裁策略。";
+  }
+
   function renderDataCenter(next) {
     const list = $("data-point-list");
     const form = $("data-point-form");
     if (!list || !form) return;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
+    renderRuntimeState(next);
     const points = Array.isArray(projection.points) ? projection.points : [];
     list.replaceChildren(...points.map((point) => {
       const row = document.createElement("button");
@@ -1528,7 +1566,7 @@
       const name = document.createElement("strong");
       name.textContent = point.id || "(未命名)";
       const detail = document.createElement("small");
-      detail.textContent = [point.type, point.access, point.update].filter(Boolean).join(" · ");
+      detail.textContent = [point.type, point.access, point.update, point.priority ? "优先级 " + point.priority : ""].filter(Boolean).join(" · ");
       info.append(name, detail);
       const usage = document.createElement("em");
       const count = (projection.bindings || []).filter((binding) => binding && binding.point === point.id).length;
@@ -2763,6 +2801,9 @@
       queueDataBinding(form, true);
     });
   }
+  if ($("btn-reset-page-state")) $("btn-reset-page-state").addEventListener("click", () => command("reset_runtime_state", { layer: "page" }));
+  if ($("btn-reset-session-state")) $("btn-reset-session-state").addEventListener("click", () => command("reset_runtime_state", { layer: "session" }));
+  if ($("btn-reset-all-state")) $("btn-reset-all-state").addEventListener("click", () => command("reset_runtime_state", { layer: "all" }));
   if ($("btn-data-new")) {
     $("btn-data-new").addEventListener("click", () => {
       resetDataPointForm();
@@ -3214,6 +3255,8 @@
       ["打开代码", "", () => openBottomDrawer("code")],
       ["打开 DSL", "", () => openBottomDrawer("dsl")],
       ["打开日志", "", () => openBottomDrawer("log")],
+      ["重置当前页运行态", "", () => command("reset_runtime_state", { layer: "page" })],
+      ["重置全部运行态", "", () => command("reset_runtime_state", { layer: "all" })],
     ];
     function render() {
       const q = String(input.value || "").toLowerCase();

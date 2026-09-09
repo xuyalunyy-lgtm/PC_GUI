@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.cwriter import CWriter
+from data_contract import binding_priority, ownership_priority
 from codegen.v3.ir import ProjectIR
 from codegen.v3.lower import lower_project
 from codegen.v3.emitters.pages import emit_page_files
@@ -121,6 +122,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
     from codegen.v3.resources import collect_resources, estimate_context_bytes
 
     bindings: dict[str, Any] = {}
+    points_by_id = {point.point_id: point for point in project.data_points}
     for page in project.pages:
         page_map: dict[str, dict[str, str]] = {"text": {}, "value": {}, "checked": {}, "visible": {}}
         prefix = page_prefix(page)
@@ -151,6 +153,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
             "property": binding.kind.value,
             "point": binding.key,
             "mode": binding.mode,
+            "priority": binding_priority(binding, points_by_id.get(binding.key).ownership if points_by_id.get(binding.key) else "external"),
             "legacy": binding.legacy,
         }
         for page in project.pages
@@ -164,6 +167,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
             "property": binding.kind.value,
             "point": binding.key,
             "mode": binding.mode,
+            "priority": binding_priority(binding, points_by_id.get(binding.key).ownership if points_by_id.get(binding.key) else "external"),
             "legacy": binding.legacy,
         }
         for component in project.components
@@ -191,6 +195,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
                     "access": point.access,
                     "update": point.update,
                     "ownership": point.ownership,
+                    "priority": ownership_priority(point.ownership),
                     "default": point.default,
                     "unit": point.unit,
                     "description": point.description,

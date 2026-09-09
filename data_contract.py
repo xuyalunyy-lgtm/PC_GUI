@@ -24,6 +24,16 @@ DATA_ACCESS = frozenset({"read", "write", "read_write"})
 DATA_UPDATES = frozenset({"push", "poll", "on_page_show", "manual"})
 BINDING_MODES = frozenset({"read", "write", "two_way"})
 OWNERSHIP = frozenset({"external", "ui", "last_write_wins"})
+# Runtime state is deliberately layered.  The DSL/design value is the base,
+# a page snapshot restores navigation state, session state covers the current
+# interaction, and a bound data point may be authoritative at the edge.
+STATE_LAYERS = ("design", "page", "session", "data")
+STATE_LAYER_PRIORITY = {"design": 0, "page": 10, "session": 20, "data": 30}
+OWNERSHIP_PRIORITY = {
+    "external": "data",
+    "ui": "session",
+    "last_write_wins": "latest",
+}
 
 _POINT_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.:/-]*\Z")
 _PROPERTY_TYPES = {
@@ -73,6 +83,20 @@ class DataBinding:
     mode: str
     transform: str
     legacy: bool
+
+
+def ownership_priority(ownership: str) -> str:
+    """Return the default winner for competing runtime layers."""
+    return OWNERSHIP_PRIORITY.get(str(ownership), "data")
+
+
+def binding_priority(binding: DataBinding, ownership: str) -> str:
+    """Resolve a binding's effective priority without changing old DSLs."""
+    if binding.mode == "read":
+        return "data"
+    if binding.mode == "write":
+        return "session"
+    return ownership_priority(ownership)
 
 
 def _point_path(index: int, suffix: str = "") -> str:
@@ -356,15 +380,18 @@ def canonical_data_points(project: dict[str, Any]) -> tuple[DataPoint, ...]:
 def contract_projection(project: dict[str, Any]) -> dict[str, Any]:
     """Small UI/manifest projection; never returns the entire DSL document."""
     points = canonical_data_points(project)
+    points_by_id = {point.point_id: point for point in points}
     bindings: list[dict[str, Any]] = []
     for scope, widget_id, _widget, path, binding, _issues in iter_widget_bindings(project):
         if binding is not None:
+            point = points_by_id.get(binding.point_id)
             bindings.append({
                 "scope": scope,
                 "widget_id": widget_id,
                 "property": binding.property,
                 "point": binding.point_id,
                 "mode": binding.mode,
+                "priority": binding_priority(binding, point.ownership if point else "external"),
                 "legacy": binding.legacy,
                 "dsl_path": _binding_path(path, binding.property),
             })
@@ -377,6 +404,7 @@ def contract_projection(project: dict[str, Any]) -> dict[str, Any]:
                 "access": point.access,
                 "update": point.update,
                 "ownership": point.ownership,
+                "priority": ownership_priority(point.ownership),
                 "default": point.default,
                 "unit": point.unit,
                 "description": point.description,

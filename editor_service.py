@@ -660,6 +660,7 @@ class EditorService:
             "capability_version": CAPABILITY_CATALOG_VERSION,
             "generator": generator,
             "runtime_metrics": self.runtime_metrics(),
+            "runtime_state": self._runtime_state_projection(spec),
             "data_contract": contract_projection(spec),
         }
         if include_catalog:
@@ -1281,6 +1282,7 @@ class EditorService:
             "undo": self._undo_edit,
             "redo": self._redo_edit,
             "set_run_mode": lambda: self._set_run_mode(bool(payload.get("run"))),
+            "reset_runtime_state": lambda: self._reset_runtime_state(payload),
             "set_language": lambda: self._choose_language(str(payload.get("language") or "中文")),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
@@ -4230,6 +4232,53 @@ class EditorService:
     def _runtime_fields() -> tuple[str, ...]:
         """Widget fields that are interaction state rather than DSL structure."""
         return ("checked", "value", "text", "visible", "style")
+
+    def _runtime_state_projection(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """Expose the state layers without leaking the mutable runtime map."""
+        contract = contract_projection(spec)
+        priority_counts: dict[str, int] = {}
+        for binding in contract.get("bindings") or []:
+            priority = str(binding.get("priority") or "data")
+            priority_counts[priority] = priority_counts.get(priority, 0) + 1
+        page_snapshots = {
+            page: sum(len(fields) for fields in widgets.values())
+            for page, widgets in self._runtime_page_state.items()
+        }
+        return {
+            "active_layer": "session" if self.run_mode else "design",
+            "layers": [
+                {"id": "design", "priority": 0, "label": "design default"},
+                {"id": "page", "priority": 10, "label": "page snapshot"},
+                {"id": "session", "priority": 20, "label": "current interaction"},
+                {"id": "data", "priority": 30, "label": "bound data"},
+            ],
+            "page_snapshots": page_snapshots,
+            "session": {
+                "focus_id": self._run_focus_id,
+                "history_depth": len(self._runtime_history),
+            },
+            "binding_priority_counts": priority_counts,
+        }
+
+    def _reset_runtime_state(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Reset a selected runtime layer without touching the DSL document."""
+        layer = str(payload.get("layer") or "all").strip().lower()
+        if layer not in {"page", "session", "all"}:
+            raise ValueError("runtime state layer must be page, session, or all")
+        if layer in {"page", "all"}:
+            if layer == "page":
+                self._runtime_page_state.pop(str(self.current_page or ""), None)
+            else:
+                self._runtime_page_state.clear()
+        if layer in {"session", "all"}:
+            self._run_focus_id = None
+            if layer == "all":
+                self._runtime_history.clear()
+        self._last_runtime_click_id = None
+        self._bump_runtime_state_revision()
+        self.status.configure(text=f"已重置运行态：{layer}")
+        self.render_preview()
+        return {"ok": True, "layer": layer}
 
     def _bump_runtime_state_revision(self) -> None:
         """Invalidate asynchronous PreviewProgram work for the old run frame."""
