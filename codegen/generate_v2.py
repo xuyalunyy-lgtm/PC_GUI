@@ -13,6 +13,12 @@ from typing import Any
 from codegen.cwriter import CWriter
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
+from codegen.runtime_state import (
+    emit_runtime_state_declarations,
+    emit_runtime_state_functions,
+    emit_runtime_state_header,
+    runtime_state_type_name,
+)
 from ui_productivity import (
     BEGIN,
     END,
@@ -130,6 +136,8 @@ def emit_page_files(
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
+    header.include_sys("stdbool.h")
+    header.include_sys("stdint.h")
     header.line("typedef struct ui_router_t ui_router_t;")
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
@@ -161,10 +169,16 @@ def emit_page_files(
         header.line(f"lv_obj_t *{widget.c_ident};")
         if widget.visual_ident:
             header.line(f"lv_obj_t *{widget.visual_ident};")
+        if widget.button_label_ident:
+            header.line(f"lv_obj_t *{widget.button_label_ident};")
+        if widget.arc_label_ident:
+            header.line(f"lv_obj_t *{widget.arc_label_ident};")
     header.line("ui_router_t *router;")
     header.line(f"const {hooks_name} *hooks;")
     header.line("void *user_data;")
+    header.line("bool restoring_runtime_state;")
     header.end_block(";")
+    emit_runtime_state_header(header, page)
     header.blank()
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
     header.line(f"void ui_page_{page.name}_deinit({type_name} *page);")
@@ -173,6 +187,7 @@ def emit_page_files(
     header.line(f"bool ui_page_{page.name}_set_value({type_name} *page, {prefix.lower()}_value_key_t key, int32_t value);")
     header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
+    emit_runtime_state_declarations(header, page, type_name)
 
     source = CWriter()
     source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
@@ -246,7 +261,7 @@ def emit_page_files(
             source.blank()
             source.begin_block(f"static void {cb}(lv_event_t *e)")
             source.line(f"{type_name} *page = ({type_name} *)lv_event_get_user_data(e);")
-            source.line("if (!page) return;")
+            source.line("if (!page || page->restoring_runtime_state) return;")
             action = event.action
             if action == "navigate":
                 target = str(event.payload.get("page") or "")
@@ -371,9 +386,9 @@ def emit_page_files(
         if widget.needs_button_label and widget.button_label_ident:
             source.line("{")
             source._indent += 1
-            source.line(f"lv_obj_t *{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
-            source.line(f"lv_label_set_text({widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
-            source.line(f"lv_obj_center({widget.button_label_ident});")
+            source.line(f"page->{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
+            source.line(f"lv_label_set_text(page->{widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
+            source.line(f"lv_obj_center(page->{widget.button_label_ident});")
             source._indent -= 1
             source.line("}")
         if widget.type == "image" and widget.props.get("asset"):
@@ -402,9 +417,9 @@ def emit_page_files(
                 if widget.arc_label_ident:
                     source.line("{")
                     source._indent += 1
-                    source.line(f"lv_obj_t *{widget.arc_label_ident} = lv_label_create(page->{widget.c_ident});")
-                    source.line(f"lv_label_set_text({widget.arc_label_ident}, {c_utf8_string(label_text)});")
-                    source.line(f"lv_obj_center({widget.arc_label_ident});")
+                    source.line(f"page->{widget.arc_label_ident} = lv_label_create(page->{widget.c_ident});")
+                    source.line(f"lv_label_set_text(page->{widget.arc_label_ident}, {c_utf8_string(label_text)});")
+                    source.line(f"lv_obj_center(page->{widget.arc_label_ident});")
                     source._indent -= 1
                     source.line("}")
             else:
@@ -528,6 +543,16 @@ def emit_page_files(
     source.line("return page ? page->root : NULL;")
     source.end_block()
 
+    emit_runtime_state_functions(
+        source,
+        page,
+        type_name,
+        widget_access=lambda widget: f"page->{widget.c_ident}",
+        button_label_access=lambda widget: (
+            f"page->{widget.button_label_ident}" if widget.button_label_ident else None
+        ),
+    )
+
     def emit_setter(kind: str, key_type: str, value_type: str, body_builder) -> None:
         source.blank()
         source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
@@ -628,14 +653,45 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     for page in project.pages:
         source.line(f"ui_page_{page.name}_t {page.name};")
     source.end_block(" active;")
+    # Every page needs an independent snapshot. A union would overwrite Home
+    # as soon as Details is captured, so use a compact per-page struct here.
+    source.begin_block("struct")
+    for page in project.pages:
+        source.line(f"{runtime_state_type_name(page)} {page.name};")
+    source.end_block(" runtime;")
     source.line("bool has_page;")
     source.end_block(";")
+    source.blank()
+    source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
+    source.line("if (!router || !router->has_page) return;")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_capture_runtime_state(&router->active.{page.name}, &router->runtime.{page.name});"
+        )
+    source.end_block()
+    source.blank()
+    source.begin_block("static void ui_router_restore_page(ui_router_t *router, ui_page_id_t page)")
+    source.line("if (!router) return;")
+    source.begin_block("switch (page)")
+    for page in project.pages:
+        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
+        source._indent += 1
+        source.line(
+            f"ui_page_{page.name}_restore_runtime_state(&router->active.{page.name}, &router->runtime.{page.name});"
+        )
+        source.line("break;")
+        source._indent -= 1
+    source.line("default: break;")
+    source.end_block()
+    source.end_block()
     source.blank()
     source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
     source.line("if (!router) return false;")
     source.line("ui_page_id_t previous = router->current;")
     source.line("bool had_page = router->has_page;")
     source.begin_block("if (router->has_page)")
+    source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
     source.line("router->has_page = false;")
@@ -649,6 +705,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source._indent -= 1
     source.line("default: return false;")
     source.end_block()
+    source.line("ui_router_restore_page(router, page);")
     source.begin_block("if (push_history && had_page)")
     source.line("if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }")
     source.line("router->history[router->history_len++] = previous;")
@@ -696,6 +753,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.begin_block("void ui_router_destroy(ui_router_t *router)")
     source.line("if (!router) return;")
     source.begin_block("if (router->has_page)")
+    source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
     source.end_block()

@@ -1116,6 +1116,21 @@ int preview_host_get_value(preview_host_t *host, uint32_t handle)
     return item ? (int)read_widget_value(item) : 0;
 }
 
+int preview_host_get_text(preview_host_t *host, uint32_t handle, char *output, uint32_t output_capacity)
+{
+    preview_object_t *item = find_object(host, handle);
+    if(!item || !item->obj || item->kind != PREVIEW_WIDGET_TEXTAREA) return -1;
+    const char *text = lv_textarea_get_text(item->obj);
+    if(!text) text = "";
+    size_t length = strlen(text);
+    if(output && output_capacity > 0) {
+        size_t copied = length < (size_t)(output_capacity - 1u) ? length : (size_t)(output_capacity - 1u);
+        memcpy(output, text, copied);
+        output[copied] = '\0';
+    }
+    return length > INT32_MAX ? INT32_MAX : (int)length;
+}
+
 uint32_t preview_host_object_count(const preview_host_t *host)
 {
     if(!host) return 0;
@@ -1277,4 +1292,5 @@ EXPORT void js_preview_host_set_key(preview_host_t *h, uint32_t key, int pressed
 EXPORT void js_preview_host_add_wheel(preview_host_t *h, int32_t diff) { preview_host_add_wheel(h, diff); }
 EXPORT int js_preview_host_poll_event(preview_host_t *h, uint32_t *g, uint32_t *id, int32_t *code, int32_t *value) { return preview_host_poll_event(h, g, id, code, value); }
 EXPORT int js_preview_host_get_value(preview_host_t *h, uint32_t id) { return preview_host_get_value(h, id); }
+EXPORT int js_preview_host_get_text(preview_host_t *h, uint32_t id, char *out, uint32_t size) { return preview_host_get_text(h, id, out, size); }
 #endif

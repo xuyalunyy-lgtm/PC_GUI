@@ -1397,6 +1397,27 @@
     return events;
   };
 
+  /** Read textarea content after LVGL input so a PreviewProgram rebuild can
+   * restore it without treating the text as a design-time DSL edit. */
+  LvglPreviewRuntime.prototype.getText = function (id) {
+    const handle = this._idToHandle[String(id || "")];
+    if (!handle || !this.module || !this.host || typeof this.module._js_preview_host_get_text !== "function") return null;
+    const length = Number(this.module._js_preview_host_get_text(this.host, handle, 0, 0));
+    // A UI preview must never allocate an unbounded browser buffer for a
+    // malformed textarea. Normal editor input is far below this limit.
+    if (!Number.isFinite(length) || length < 0 || length > 262144) return null;
+    const capacity = length + 1;
+    const ptr = this.module._malloc(capacity);
+    if (!ptr) return null;
+    try {
+      const copied = Number(this.module._js_preview_host_get_text(this.host, handle, ptr, capacity));
+      if (!Number.isFinite(copied) || copied < 0) return null;
+      return new TextDecoder().decode(this.module.HEAPU8.subarray(ptr, ptr + Math.min(length, copied)));
+    } finally {
+      this.module._free(ptr);
+    }
+  };
+
   LvglPreviewRuntime.prototype._paint = function () {
     if (!this.canvas || !this.host) return;
     const context = this.canvas.getContext("2d", { alpha: false });

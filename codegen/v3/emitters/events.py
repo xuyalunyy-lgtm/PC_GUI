@@ -34,7 +34,7 @@ def emit_event_callbacks(source: CWriter, page: PageIR) -> None:
             source.blank()
             source.begin_block(f"static void {cb}(lv_event_t *e)")
             source.line(f"{type_name} *page = ({type_name} *)lv_event_get_user_data(e);")
-            source.line("if (!page || !page->initialized) return;")
+            source.line("if (!page || !page->initialized || page->restoring_runtime_state) return;")
             _emit_action(source, page, event, by_id)
             source.end_block()
 

@@ -142,6 +142,8 @@ void preview_host_add_wheel(preview_host_t *host, int32_t diff);
 /** 弹出一条事件；返回 1 有数据，0 为空。旧 generation 由 JS 侧丢弃。 */
 int preview_host_poll_event(preview_host_t *host, uint32_t *generation, uint32_t *handle, int32_t *code, int32_t *value);
 int preview_host_get_value(preview_host_t *host, uint32_t handle);
+/** Return the full text length and copy a NUL-terminated textarea value when output is provided. */
+int preview_host_get_text(preview_host_t *host, uint32_t handle, char *output, uint32_t output_capacity);
 
 bool preview_host_take_dirty(preview_host_t *host);
 int32_t preview_host_dirty_x(const preview_host_t *host);

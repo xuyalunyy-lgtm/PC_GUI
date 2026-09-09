@@ -198,6 +198,9 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertIn("__previewIngestScene", editor)
         self.assertIn("hasFontWarnings", app)
         self.assertIn("scheduleFontRetry", app)
+        self.assertIn("sceneRuntimeRevision", app)
+        self.assertIn("runtime_revision", app)
+        self.assertIn("runtimeRevision < sceneRuntimeRevision", app)
 
 
 if __name__ == "__main__":

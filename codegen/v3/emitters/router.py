@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.runtime_state import runtime_state_type_name
 from codegen.v3.ir import ProjectIR
 
 
@@ -44,6 +45,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     for page in project.pages:
         header.line(f"ui_page_{page.name}_t {page.name};")
     header.end_block(" slots[2];")
+    # Keep one snapshot for every route. The active-page slots can be a union,
+    # but runtime state must survive visits to other pages.
+    header.begin_block("struct")
+    for page in project.pages:
+        header.line(f"{runtime_state_type_name(page)} {page.name};")
+    header.end_block(" runtime;")
     header.line("uint8_t active_slot;")
     header.line("bool has_page;")
     header.end_block(";")
@@ -79,14 +86,41 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.blank()
 
     # Active page helpers
+    source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
+    source.line("if (!router || !router->has_page) return;")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_capture_runtime_state(&router->slots[router->active_slot].{page.name}, &router->runtime.{page.name});"
+        )
+    source.end_block()
+    source.blank()
+
     source.begin_block("static void ui_router_deinit_active(ui_router_t *router)")
     source.line("if (!router || !router->has_page) return;")
+    source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
             f"ui_page_{page.name}_deinit(&router->slots[router->active_slot].{page.name});"
         )
     source.line("router->has_page = false;")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("static void ui_router_restore_page(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
+    source.line("if (!router || slot > 1) return;")
+    source.begin_block("switch (page)")
+    for page in project.pages:
+        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
+        source._indent += 1
+        source.line(
+            f"ui_page_{page.name}_restore_runtime_state(&router->slots[slot].{page.name}, &router->runtime.{page.name});"
+        )
+        source.line("break;")
+        source._indent -= 1
+    source.line("default: break;")
+    source.end_block()
     source.end_block()
     source.blank()
 
@@ -148,6 +182,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
             f"ui_page_{page.name}_hide(&router->slots[router->active_slot].{page.name});"
         )
+    source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
@@ -157,6 +192,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->active_slot = pending;")
     source.line("router->current = page;")
     source.line("router->has_page = true;")
+    source.line("ui_router_restore_page(router, page, pending);")
     source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
     source.line("ui_router_show_page(router, page, pending);")
     source.line("return true;")

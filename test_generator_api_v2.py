@@ -129,6 +129,41 @@ class GeneratorApiV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a boolean"):
             validate_spec(spec)
 
+    def test_router_preserves_page_runtime_state_across_navigation(self) -> None:
+        spec = {
+            "project": "runtime_state", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 160, "height": 120}, "initial_page": "home",
+            "pages": [
+                {"name": "home", "widgets": [
+                    {"id": "enabled", "type": "switch"},
+                    {"id": "level", "type": "slider", "value": 25},
+                    {"id": "entry", "type": "textarea", "text": "draft"},
+                    {"id": "go", "type": "button", "text": "Next",
+                     "events": {"clicked": {"action": "navigate", "page": "details"}}},
+                ]},
+                {"name": "details", "widgets": [
+                    {"id": "back", "type": "button", "text": "Back",
+                     "events": {"clicked": {"action": "back"}}},
+                ]},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            header = (out / "pages" / "ui_page_home.h").read_text(encoding="utf-8")
+            page_source = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
+            router = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
+            self.assertIn("ui_page_home_runtime_state_t", header)
+            self.assertIn("bool restoring_runtime_state;", header)
+            self.assertIn("ui_page_home_capture_runtime_state", page_source)
+            self.assertIn("lv_slider_get_value(page->level)", page_source)
+            self.assertIn("lv_textarea_get_text(page->entry)", page_source)
+            self.assertIn("if (!page || page->restoring_runtime_state) return;", page_source)
+            self.assertIn("struct {\n        ui_page_home_runtime_state_t home;", router)
+            self.assertIn("} runtime;", router)
+            self.assertIn("ui_router_capture_active(router);", router)
+            self.assertIn("ui_router_restore_page(router, page);", router)
+
 
 if __name__ == "__main__":
     unittest.main()

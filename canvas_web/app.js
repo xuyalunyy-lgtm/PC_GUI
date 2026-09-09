@@ -140,6 +140,10 @@
   let lastPaintedGeneration = NaN;
   let fontRetryTimer = 0;
   let fontRetryGeneration = NaN;
+  // A Run-mode interaction does not alter the DSL revision. Keep a second
+  // ordering token so a late compiler result cannot restore the old frame.
+  let sceneDocumentRevision = NaN;
+  let sceneRuntimeRevision = -1;
 
   function hasWasmHost() {
     return !!(previewRuntime && previewRuntime.host);
@@ -215,6 +219,19 @@
     if (!nextScene) {
       refreshFromSnapshot();
       return;
+    }
+    const documentRevision = Number(opts.documentRevision);
+    if (Number.isFinite(documentRevision)) {
+      if (Number.isFinite(sceneDocumentRevision) && documentRevision < sceneDocumentRevision) return;
+      if (documentRevision > sceneDocumentRevision || !Number.isFinite(sceneDocumentRevision)) {
+        sceneDocumentRevision = documentRevision;
+        sceneRuntimeRevision = -1;
+      }
+    }
+    const runtimeRevision = Number(nextScene.runtime_revision);
+    if (Number.isFinite(runtimeRevision)) {
+      if (runtimeRevision < sceneRuntimeRevision) return;
+      sceneRuntimeRevision = runtimeRevision;
     }
     paintSceneKeepingWasm(nextScene);
     if (opts.skipWasm) return;
@@ -390,11 +407,19 @@
       const code = Number(event.code);
       const eventName = eventNames[code];
       if (!eventName) continue;
+      // Numeric LVGL events carry their value directly. Textarea edits need
+      // one bounded read from the active WASM object; otherwise the next
+      // PreviewProgram refresh would restore the document's initial text.
+      let value = Number(event.value) || 0;
+      if (eventName === "value_changed" && previewRuntime && typeof previewRuntime.getText === "function") {
+        const text = previewRuntime.getText(id);
+        if (text != null) value = text;
+      }
       window.CanvasBridgeClient.intent({
         type: "event",
         id: id,
         event: eventName,
-        value: Number(event.value) || 0,
+        value: value,
       });
     }
   }
@@ -579,12 +604,12 @@
     }, { passive: false });
   }
 
-  window.CanvasBridgeClient.onLoad = function (_snapshot, _rev, maybeScene) {
-    ingestScene(maybeScene);
+  window.CanvasBridgeClient.onLoad = function (_snapshot, revision, maybeScene) {
+    ingestScene(maybeScene, { documentRevision: revision });
   };
-  window.CanvasBridgeClient.onPatch = function (_ops, _rev, _snapshot, maybeScene, sceneDelta) {
+  window.CanvasBridgeClient.onPatch = function (_ops, revision, _snapshot, maybeScene, sceneDelta) {
     if (maybeScene) {
-      ingestScene(maybeScene);
+      ingestScene(maybeScene, { documentRevision: revision });
       return;
     }
     if (!scene || !sceneDelta || sceneDelta.kind !== "incremental") return;
@@ -600,6 +625,8 @@
   window.CanvasBridgeClient.onPreviewProgram = function (message) {
     if (!message) return;
     if (message.page && scene && String(message.page) !== String(scene.page)) return;
+    const runtimeRevision = Number(message.runtime_revision);
+    if (Number.isFinite(runtimeRevision) && runtimeRevision < sceneRuntimeRevision) return;
     if (message.metrics && Number.isFinite(Number(message.metrics.preview_compile_ms))) {
       recordPerformance("compile_ms", Number(message.metrics.preview_compile_ms));
     }

@@ -170,7 +170,9 @@ class EditorService:
         self._preview_compile_lock = threading.Lock()
         self._preview_cache_lock = threading.RLock()
         self._preview_compile_state_lock = threading.Lock()
-        self._preview_compile_pending: tuple[dict[str, Any], int, str | None] | None = None
+        # A document revision alone is not enough to identify a PreviewProgram:
+        # Run mode changes controls without changing the DSL revision.
+        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int] | None = None
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
@@ -179,6 +181,12 @@ class EditorService:
         self._nudge_stamp = None
         self._runtime_history: list[str] = []
         self._run_focus_id: str | None = None
+        # Run-mode values deliberately live outside the editable DSL.  A
+        # PreviewProgram may be rebuilt many times while the user is trying a
+        # flow; rebuilding must not reset controls to the document defaults or
+        # turn a simulator interaction into a saved design edit.
+        self._runtime_page_state: dict[str, dict[str, dict[str, Any]]] = {}
+        self._runtime_state_revision = 0
         self._gif_items: dict = {}
         self._gif_jobs: dict = {}
         self._image_refs: dict = {}
@@ -687,12 +695,15 @@ class EditorService:
 
     def build_preview_scene(self, spec: dict | None = None, *, include_program: bool = True) -> dict[str, Any]:
         spec = spec or self._document.spec
+        # The document remains the source of truth for design/save/generate.
+        # Only a run-mode render sees the small per-page runtime overlay.
+        preview_source = self._runtime_project_view(spec) if self.run_mode else spec
 
         def asset_url_for(name: str) -> str:
             return "/assets/project/" + str(name).lstrip("/")
 
         scene = build_scene(
-            spec,
+            preview_source,
             page_name=self.current_page,
             selected_ids=list(self.selected_ids),
             layout_assist=self._layout_assist or self._preview_display_mode == "compare",
@@ -703,6 +714,10 @@ class EditorService:
             focus_id=self._run_focus_id,
             edit_scope=self._edit_scope,
         )
+        # This monotonically increases independently of ProjectDocument.  It
+        # prevents a late compiler result for the same DSL revision from
+        # replacing a newer interactive switch/text/slider frame in WebView2.
+        scene["runtime_revision"] = int(self._runtime_state_revision)
         if not include_program:
             return scene
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
@@ -718,7 +733,7 @@ class EditorService:
 
             # Published document roots are immutable; only override the two
             # top-level generator tags in a shallow view.
-            preview_spec = dict(spec)
+            preview_spec = dict(preview_source)
             preview_spec["framework"] = "lvgl"
             preview_spec["lvgl_version"] = "9"
             # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
@@ -852,7 +867,12 @@ class EditorService:
     def _schedule_preview_compile(self, spec: dict[str, Any], revision: int) -> None:
         """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
         with self._preview_compile_state_lock:
-            self._preview_compile_pending = (spec, int(revision), self.current_page)
+            self._preview_compile_pending = (
+                spec,
+                int(revision),
+                self.current_page,
+                int(self._runtime_state_revision),
+            )
         previous = self._preview_compile_timer
         if previous is not None:
             previous.cancel()
@@ -866,7 +886,7 @@ class EditorService:
                         if pending is None:
                             self._preview_compile_thread = None
                             return
-                    snapshot, requested_revision, requested_page = pending
+                    snapshot, requested_revision, requested_page, requested_runtime_revision = pending
                     started = time.perf_counter()
                     with self._preview_compile_lock:
                         compiled = self.build_preview_scene(snapshot, include_program=True)
@@ -874,12 +894,19 @@ class EditorService:
                     self._record_runtime_metric("preview_compile_ms", elapsed_ms)
                     with self._preview_compile_state_lock:
                         has_newer_request = self._preview_compile_pending is not None
-                    if requested_revision != int(self._document.revision) or requested_page != self.current_page or has_newer_request:
+                    current_runtime_revision = int(self._runtime_state_revision)
+                    if (
+                        requested_revision != int(self._document.revision)
+                        or requested_page != self.current_page
+                        or requested_runtime_revision != current_runtime_revision
+                        or has_newer_request
+                    ):
                         continue
                     payload = {
                         "type": "preview_program",
                         "protocol": 2,
                         "document_revision": requested_revision,
+                        "runtime_revision": requested_runtime_revision,
                         "page": requested_page,
                         "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
                         "program": compiled.get("preview_program"),
@@ -2183,6 +2210,7 @@ class EditorService:
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", canonical_dsl_text(project))
         self._run_focus_id = None
+        self._clear_runtime_page_state()
         self.render_preview()
 
     def _guard_dirty_replace(self, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -2557,8 +2585,13 @@ class EditorService:
         self._mode_changed()
 
     def _mode_changed(self) -> None:
+        was_run_mode = bool(self.run_mode)
         self.run_mode = str(self.mode_var.get()) in {"运行模式", "Run"}
+        if was_run_mode != self.run_mode:
+            self._bump_runtime_state_revision()
         if not self.run_mode:
+            if self._run_focus_id is not None:
+                self._bump_runtime_state_revision()
             self._run_focus_id = None
         state = "disabled" if self.run_mode else "normal"
         self.screen_width.configure(state=state)
@@ -2938,6 +2971,10 @@ class EditorService:
         sync_editor: bool | None = None,
     ) -> None:
         before = self._document.spec
+        # Any design-time document edit becomes the new baseline.  Runtime
+        # values must never mask it when the user later presses Run again.
+        if not self.run_mode:
+            self._clear_runtime_page_state()
         spec = copy.deepcopy(spec)
         spec["framework"] = "lvgl"
         spec["lvgl_version"] = "9"
@@ -3221,6 +3258,8 @@ class EditorService:
         self._page_mutation(action)
 
     def _page_mutation(self, action) -> None:  # noqa: ANN001
+        # Page management is a design-time document change.  It must start
+        # from an owned copy, never the copy-on-write view used by Run mode.
         project = normalize_project(self.read_spec())
         self._push_history()
         action(project)
@@ -4127,14 +4166,15 @@ class EditorService:
             return False
 
     def _apply_run_key(self, keyboard_id: str, key: str) -> None:
-        spec = self.read_spec()
-        widgets = self._active_widgets(spec)
+        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        widgets = self._runtime_page_widgets(spec)
         keyboard = next((item for item in widgets if item.get("id") == keyboard_id), None)
         if not keyboard or keyboard.get("type") != "keyboard":
             return
         textarea = textarea_for_keyboard(widgets, keyboard, self._run_focus_id)
         if not textarea:
             return
+        focus_before = self._run_focus_id
         text = str(textarea.get("text") or "")
         if key in {"bksp", "backspace"}:
             text = text[:-1]
@@ -4144,10 +4184,11 @@ class EditorService:
             self._run_focus_id = None
         else:
             text += key
-        self._push_history()
         textarea["text"] = text
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+        if self._run_focus_id != focus_before:
+            self._bump_runtime_state_revision()
+        self._remember_runtime_page_state(spec)
+        self.render_preview()
 
     def _apply_run_toggle(self, widget: dict) -> bool:
         wtype = str(widget.get("type") or "")
@@ -4160,18 +4201,18 @@ class EditorService:
         return True
 
     def _apply_run_value(self, widget_id: str, value: int) -> None:
-        spec = self.read_spec()
-        widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
+        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        widget = next(item for item in self._runtime_page_widgets(spec) if item.get("id") == widget_id)
         widget["value"] = value
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+        self._remember_runtime_page_state(spec)
+        self.render_preview()
 
     def _apply_run_value_at(self, event: Any, *, commit: bool) -> None:
         state = self._drag_state
         if not state or state.get("mode") != "run_value":
             return
-        spec = state["spec"]
-        widgets = self._active_widgets(spec)
+        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        widgets = self._runtime_page_widgets(spec)
         widget = next(item for item in widgets if item.get("id") == state["id"])
         scale, ox, oy = self._canvas_transform
         ax, ay = widget_abs_xy(widget, widgets)
@@ -4182,8 +4223,128 @@ class EditorService:
         ratio = max(0.0, min(1.0, local_x / max(float(width), 1.0)))
         value = int(round(min_v + ratio * (max_v - min_v)))
         widget["value"] = value
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+        self._remember_runtime_page_state(spec)
+        self.render_preview()
+
+    @staticmethod
+    def _runtime_fields() -> tuple[str, ...]:
+        """Widget fields that are interaction state rather than DSL structure."""
+        return ("checked", "value", "text", "visible", "style")
+
+    def _bump_runtime_state_revision(self) -> None:
+        """Invalidate asynchronous PreviewProgram work for the old run frame."""
+        self._runtime_state_revision = int(self._runtime_state_revision) + 1
+
+    def _clear_runtime_page_state(self) -> None:
+        if self._runtime_page_state:
+            self._runtime_page_state.clear()
+            self._bump_runtime_state_revision()
+
+    def _runtime_project_view(self, spec: dict, *, mutable_page: str | None = None) -> dict:
+        """Overlay retained run state on just the pages that need it.
+
+        It is intentionally copy-on-write: untouched pages/widgets keep the
+        published document objects, while the active page can be made mutable
+        for an interaction without cloning a 2,000-control project.
+        """
+        if not is_project_spec(spec):
+            return spec
+        pages = spec.get("pages") or []
+        active = str(mutable_page or "")
+        copied_pages: list[Any] = []
+        any_copy = False
+        for page in pages:
+            if not isinstance(page, dict):
+                copied_pages.append(page)
+                continue
+            page_name = str(page.get("name") or "")
+            state = self._runtime_page_state.get(page_name) or {}
+            copy_page = bool(state) or page_name == active
+            if not copy_page:
+                copied_pages.append(page)
+                continue
+            next_page = dict(page)
+            widgets: list[Any] = []
+            for widget in page.get("widgets") or []:
+                if not isinstance(widget, dict):
+                    widgets.append(widget)
+                    continue
+                patch = state.get(str(widget.get("id") or "")) or {}
+                # The mutable active page needs independent widget dictionaries
+                # even before its first state field changes.
+                if patch or page_name == active:
+                    next_widget = dict(widget)
+                    for key, value in patch.items():
+                        if key == "style" and isinstance(value, dict):
+                            next_widget["style"] = copy.deepcopy(value)
+                        else:
+                            next_widget[key] = copy.deepcopy(value)
+                    widgets.append(next_widget)
+                else:
+                    widgets.append(widget)
+            next_page["widgets"] = widgets
+            copied_pages.append(next_page)
+            any_copy = True
+        if not any_copy:
+            return spec
+        view = dict(spec)
+        view["pages"] = copied_pages
+        return view
+
+    def _remember_runtime_page_state(self, runtime_project: dict, page_name: str | None = None) -> bool:
+        """Store the interaction delta of one mutable runtime page.
+
+        Keeping only fields that differ from the immutable document makes the
+        state inexpensive, makes save/generate naturally ignore it, and lets a
+        design edit supersede an old runtime value by simply clearing the map.
+        """
+        name = str(page_name or self.current_page or "")
+        if not name or not is_project_spec(runtime_project):
+            return False
+        source_page = next(
+            (page for page in self._document.spec.get("pages") or []
+             if isinstance(page, dict) and str(page.get("name") or "") == name),
+            None,
+        )
+        runtime_page = next(
+            (page for page in runtime_project.get("pages") or []
+             if isinstance(page, dict) and str(page.get("name") or "") == name),
+            None,
+        )
+        if not isinstance(source_page, dict) or not isinstance(runtime_page, dict):
+            return False
+        source_widgets = {
+            str(widget.get("id") or ""): widget
+            for widget in source_page.get("widgets") or []
+            if isinstance(widget, dict) and widget.get("id")
+        }
+        page_state: dict[str, dict[str, Any]] = {}
+        for widget in runtime_page.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            widget_id = str(widget.get("id") or "")
+            source = source_widgets.get(widget_id)
+            if not source:
+                continue
+            patch: dict[str, Any] = {}
+            for field in self._runtime_fields():
+                current = widget.get(field)
+                original = source.get(field)
+                if current != original:
+                    patch[field] = copy.deepcopy(current)
+            if patch:
+                page_state[widget_id] = patch
+        previous = self._runtime_page_state.get(name)
+        if page_state:
+            if previous == page_state:
+                return False
+            self._runtime_page_state[name] = page_state
+        else:
+            if previous is None:
+                return False
+            self._runtime_page_state.pop(name, None)
+        self._bump_runtime_state_revision()
+        return True
 
     def _runtime_page_widgets(self, spec: dict) -> list:
         """运行态事件始终解析当前页面控件，不受组件定义编辑作用域影响。"""
@@ -4209,7 +4370,14 @@ class EditorService:
                 return
             self._last_runtime_click = now
             self._last_runtime_click_id = widget_id
-        project = normalize_project(self.read_spec())
+        # Interactions belong to a copy-on-write run session, not the DSL.
+        # In particular, a PreviewProgram rebuild or page navigation must not
+        # reset a switch, slider, textarea or event-driven visibility change
+        # back to its design-time initial value.
+        project = self._runtime_project_view(
+            self._document.spec,
+            mutable_page=str(self.current_page or ""),
+        )
         widgets = self._runtime_page_widgets(project)
         widget = next((item for item in widgets if item.get("id") == widget_id), None)
         if widget is None:
@@ -4217,28 +4385,27 @@ class EditorService:
             return
         wtype = str(widget.get("type") or "")
         changed = False
-        history_saved = False
-
-        def save_history_once() -> None:
-            nonlocal history_saved
-            if not history_saved:
-                self._push_history()
-                history_saved = True
+        focus_before = self._run_focus_id
 
         if event_name == "focused" or (event_name == "clicked" and wtype == "textarea"):
             self._run_focus_id = widget_id
         elif event_name == "defocused" and self._run_focus_id == widget_id:
             self._run_focus_id = None
+        if self._run_focus_id != focus_before:
+            self._bump_runtime_state_revision()
 
         if event_name == "value_changed":
             if wtype in {"switch", "checkbox", "led"}:
                 old_value = self._run_widget_is_on(widget)
                 new_value = (not old_value) if value is None else bool(int(value))
                 if new_value != old_value:
-                    save_history_once()
                     widget["checked"] = new_value
                     if wtype in {"switch", "led"} or "value" in widget:
                         widget["value"] = 1 if new_value else 0
+                    changed = True
+            elif wtype == "textarea" and isinstance(value, str):
+                if widget.get("text") != value:
+                    widget["text"] = value
                     changed = True
             elif value is not None and wtype in {"slider", "bar", "arc", "dropdown", "roller", "tabview", "tileview"}:
                 try:
@@ -4246,39 +4413,46 @@ class EditorService:
                 except (TypeError, ValueError):
                     new_value = None
                 if new_value is not None and widget.get("value") != new_value:
-                    save_history_once()
                     widget["value"] = new_value
                     changed = True
 
         events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
         event = events.get(event_name) if isinstance(events, dict) else None
         event = event if isinstance(event, dict) else {}
+        # The real LVGL host normally follows a switch/checkbox click with a
+        # VALUE_CHANGED event.  Keep the DOM fallback and direct automation
+        # equally usable when that follow-up event is unavailable, without
+        # overriding an explicitly configured clicked action.
+        if event_name == "clicked" and not event and self._apply_run_toggle(widget):
+            changed = True
         action = str(event.get("action") or "")
         if action == "navigate":
             target = str(event.get("page") or "").strip()
             page_names = [str(page.get("name")) for page in project.get("pages") or []]
             if target and target in page_names:
                 if changed:
-                    self._write_spec_to_editor(project)
+                    self._remember_runtime_page_state(project)
                 self._runtime_history.append(self.current_page)
                 self.current_page = target
+                self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
                 self.status.configure(text=f"已跳转到页面 {target}")
-                self.render_preview(project)
+                self.render_preview()
             else:
                 self.status.configure(text=f"跳转失败，页面不存在 {target or '(空)'}")
             return
         if action == "back":
             target = self._runtime_history.pop() if self._runtime_history else project.get("initial_page")
             if changed:
-                self._write_spec_to_editor(project)
+                self._remember_runtime_page_state(project)
             if target and target != self.current_page:
                 self.current_page = target
+                self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
                 self.status.configure(text=f"已返回页面 {target}")
-            self.render_preview(project)
+            self.render_preview()
             return
         if action in {"toggle", "show", "hide", "set"}:
             target_id = str(event.get("target") or "").strip()
@@ -4287,12 +4461,10 @@ class EditorService:
                 self.status.configure(text=f"事件目标不存在: {target_id or '(空)'}")
             elif action == "toggle":
                 if self._apply_run_toggle(target_widget):
-                    save_history_once()
                     changed = True
             elif action in {"show", "hide"}:
                 visible = action == "show"
                 if target_widget.get("visible", True) is not visible:
-                    save_history_once()
                     target_widget["visible"] = visible
                     changed = True
             else:
@@ -4301,7 +4473,6 @@ class EditorService:
                 if prop in {"visible", "checked"}:
                     value_bool = str(raw_value).strip().lower() in {"1", "true", "yes", "on"} if isinstance(raw_value, str) else bool(raw_value)
                     if target_widget.get(prop) is not value_bool:
-                        save_history_once()
                         target_widget[prop] = value_bool
                         changed = True
                 elif prop == "value":
@@ -4312,13 +4483,11 @@ class EditorService:
                     if value_number is None:
                         self.status.configure(text="设置数值失败：值不是有效整数")
                     elif target_widget.get("value") != value_number:
-                        save_history_once()
                         target_widget["value"] = value_number
                         changed = True
                 elif prop == "text":
                     value_text = str(raw_value if raw_value is not None else "")
                     if target_widget.get("text") != value_text:
-                        save_history_once()
                         target_widget["text"] = value_text
                         changed = True
                 elif prop == "opa":
@@ -4330,7 +4499,6 @@ class EditorService:
                     if value_opa is None:
                         self.status.configure(text="设置透明度失败：值必须在 0–255 之间")
                     elif style.get("opa") != value_opa:
-                        save_history_once()
                         style["opa"] = value_opa
                         target_widget["style"] = style
                         changed = True
@@ -4340,19 +4508,18 @@ class EditorService:
             name = str(event.get("name") or "").strip()
             self.status.configure(text=f"已触发用户回调 {name or '(未命名)'}；预览不会执行外部 C 代码")
         if changed:
-            self._write_spec_to_editor(project)
+            self._remember_runtime_page_state(project)
         if changed or self._run_focus_id == widget_id or event_name == "defocused":
-            self.render_preview(project)
+            self.render_preview()
 
     def _run_canvas_press(self, event: Any, widget_id: str | None) -> None:
         if not self.run_mode or not widget_id:
             return
-        spec = self.read_spec()
-        widget = next(item for item in self._active_widgets(spec) if item.get("id") == widget_id)
+        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        widget = next(item for item in self._runtime_page_widgets(spec) if item.get("id") == widget_id)
         wtype = str(widget.get("type") or "")
         if wtype in {"slider", "arc"}:
-            self._push_history()
-            self._drag_state = {"id": widget_id, "mode": "run_value", "spec": spec, "history_saved": True}
+            self._drag_state = {"id": widget_id, "mode": "run_value"}
             self._apply_run_value_at(event, commit=False)
             return
         self._run_canvas_action(widget_id)

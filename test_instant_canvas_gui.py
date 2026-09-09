@@ -153,8 +153,10 @@ class InstantCanvasGuiTests(unittest.TestCase):
         updated = self.app.read_spec()
         page = next(p for p in updated["pages"] if p["name"] == "basic")
         switch = next(w for w in page["widgets"] if w["id"] == "enable")
-        self.assertTrue(switch.get("checked"))
-        self.app._drag_state = {"id": "volume", "mode": "run_value", "spec": self.app.read_spec(), "history_saved": True}
+        self.assertFalse(switch.get("checked"))
+        scene = self.app.build_preview_scene(include_program=False)
+        self.assertTrue(next(node for node in scene["nodes"] if node["id"] == "enable")["checked"])
+        self.app._drag_state = {"id": "volume", "mode": "run_value"}
         event = mock.Mock()
         with mock.patch.object(self.app, "_canvas_transform", (1.0, 0.0, 0.0)):
             with mock.patch.object(self.app, "_layout_widget_size", return_value=(160.0, 20.0)):
@@ -164,7 +166,46 @@ class InstantCanvasGuiTests(unittest.TestCase):
                     self.app._apply_run_value_at(event, commit=True)
         page2 = next(p for p in self.app.read_spec()["pages"] if p["name"] == "basic")
         slider = next(w for w in page2["widgets"] if w["id"] == "volume")
-        self.assertEqual(int(slider["value"]), 50)
+        self.assertEqual(int(slider["value"]), 10)
+        scene = self.app.build_preview_scene(include_program=False)
+        self.assertEqual(next(node for node in scene["nodes"] if node["id"] == "volume")["value"], 50)
+
+    def test_run_state_survives_page_return_and_preview_rebuild(self) -> None:
+        """Run interactions are session state, not DSL edits or one-frame UI."""
+        spec = {
+            "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240}, "initial_page": "main",
+            "pages": [
+                {"name": "main", "widgets": [
+                    {"id": "enabled", "type": "switch", "x": 16, "y": 16, "width": 56, "height": 28, "checked": False},
+                    {"id": "next", "type": "button", "x": 16, "y": 64, "width": 80, "height": 32,
+                     "events": {"clicked": {"action": "navigate", "page": "details"}}},
+                ]},
+                {"name": "details", "widgets": [
+                    {"id": "back", "type": "button", "x": 16, "y": 16, "width": 80, "height": 32,
+                     "events": {"clicked": {"action": "back"}}},
+                ]},
+            ],
+        }
+        self.app._write_spec_to_editor(spec)
+        self.app.current_page = "main"
+        self.app._set_run_mode(True)
+        before_runtime_revision = self.app._runtime_state_revision
+        self.app._run_canvas_event("enabled", "value_changed", 1)
+        self.assertGreater(self.app._runtime_state_revision, before_runtime_revision)
+        self.app._run_canvas_action("next")
+        self.assertEqual(self.app.current_page, "details")
+        self.app._run_canvas_action("back")
+        self.assertEqual(self.app.current_page, "main")
+
+        # A fresh PreviewProgram scene still gets the runtime overlay, while
+        # save/generate source remains the original design-time value.
+        scene = self.app.build_preview_scene(include_program=False)
+        node = next(item for item in scene["nodes"] if item["id"] == "enabled")
+        self.assertTrue(node["checked"])
+        self.assertEqual(scene["runtime_revision"], self.app._runtime_state_revision)
+        saved = next(item for item in self.app.read_spec()["pages"][0]["widgets"] if item["id"] == "enabled")
+        self.assertFalse(saved["checked"])
 
     def test_run_mode_navigates_gallery_next_button(self) -> None:
         gallery = (ROOT / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8")
@@ -185,8 +226,8 @@ class InstantCanvasGuiTests(unittest.TestCase):
         switch = next(w for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "enable")
         before = bool(switch.get("checked"))
         self.app._run_canvas_action("enable")
-        after = next(w for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "enable")
-        self.assertNotEqual(bool(after.get("checked")), before)
+        after = next(node for node in self.app.build_preview_scene(include_program=False)["nodes"] if node["id"] == "enable")
+        self.assertNotEqual(bool(after["checked"]), before)
 
     def test_command_undo_restores_text(self) -> None:
         self.app._load_text(json.dumps({
@@ -440,7 +481,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertFalse(keyboard["hidden"])
         before = next(w for w in self.app._active_widgets(self.app.read_spec()) if w["id"] == "name_input")["text"]
         self.app._on_canvas_intent({"type": "key", "id": "keyboard", "key": "A"})
-        after = next(w for w in self.app._active_widgets(self.app.read_spec()) if w["id"] == "name_input")["text"]
+        after = next(node for node in self.app.build_preview_scene(include_program=False)["nodes"] if node["id"] == "name_input")["text"]
         self.assertEqual(after, before + "A")
 
     def test_textarea_auto_links_keyboard(self) -> None:
@@ -462,7 +503,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         scene = self.app.build_preview_scene()
         self.assertFalse(next(node for node in scene["nodes"] if node["id"] == keyboard["id"])["hidden"])
         self.app._on_canvas_intent({"type": "key", "id": keyboard["id"], "key": "B"})
-        after = next(item for item in self.app._active_widgets(self.app.read_spec()) if item["id"] == textarea["id"])
+        after = next(node for node in self.app.build_preview_scene(include_program=False)["nodes"] if node["id"] == textarea["id"])
         self.assertTrue(str(after.get("text") or "").endswith("B"))
 
     def test_rename_page_rewrites_navigate_events(self) -> None:

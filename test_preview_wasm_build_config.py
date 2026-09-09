@@ -37,6 +37,9 @@ class PreviewWasmBuildConfigTests(unittest.TestCase):
         self.assertIn("_js_preview_host_set_pointer", cmake)
         self.assertIn("preview_host_set_pointer", header)
         self.assertIn("preview_host_poll_event", header)
+        self.assertIn("_js_preview_host_get_text", cmake)
+        self.assertIn("preview_host_get_text", header)
+        self.assertIn("getText", runtime)
 
 
 if __name__ == "__main__":

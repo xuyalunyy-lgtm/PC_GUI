@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.runtime_state import (
+    emit_runtime_state_declarations,
+    emit_runtime_state_functions,
+    emit_runtime_state_header,
+)
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR
 from codegen.v3.emitters._util import (
@@ -33,6 +38,8 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
+    header.include_sys("stdbool.h")
+    header.include_sys("stdint.h")
     for widget in page.widgets:
         if widget.kind == WidgetKind.COMPONENT and widget.component_name:
             header.include_local(f"ui_component_{widget.component_name}.h")
@@ -98,7 +105,9 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line("void *user_data;")
     header.line("bool initialized;")
     header.line("bool visible;")
+    header.line("bool restoring_runtime_state;")
     header.end_block(";")
+    emit_runtime_state_header(header, page)
 
     header.blank()
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
@@ -111,6 +120,7 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
     header.line(f"bool ui_page_{page.name}_set_visible({type_name} *page, {prefix.lower()}_visible_key_t key, bool visible);")
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
+    emit_runtime_state_declarations(header, page, type_name)
     return header.text()
 
 
@@ -246,6 +256,16 @@ def emit_page_source(
     source.begin_block(f"lv_obj_t *ui_page_{page.name}_root({type_name} *page)")
     source.line("return (page && page->initialized) ? page->root : NULL;")
     source.end_block()
+
+    emit_runtime_state_functions(
+        source,
+        page,
+        type_name,
+        widget_access=widget_access,
+        button_label_access=lambda widget: (
+            f"page->internal.{widget.button_label_ident}" if widget.button_label_ident else None
+        ),
+    )
 
     emit_binding_setters(source, page)
 

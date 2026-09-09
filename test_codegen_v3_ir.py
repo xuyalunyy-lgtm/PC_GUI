@@ -260,6 +260,44 @@ class CodegenV3IrTests(unittest.TestCase):
             self.assertIn('lv_label_set_text(page->widgets.title, "Done");', source)
             self.assertIn("lv_obj_set_style_opa(page->widgets.title, 128, LV_PART_MAIN);", source)
 
+    def test_generate_v3_preserves_runtime_state_when_router_rebuilds_a_page(self) -> None:
+        import tempfile
+
+        spec = {
+            "project": "runtime_state", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 160, "height": 120}, "initial_page": "home",
+            "pages": [
+                {"name": "home", "widgets": [
+                    {"id": "enabled", "type": "switch"},
+                    {"id": "level", "type": "slider", "value": 25},
+                    {"id": "entry", "type": "textarea", "text": "draft"},
+                    {"id": "go", "type": "button", "text": "Next",
+                     "events": {"clicked": {"action": "navigate", "page": "details"}}},
+                ]},
+                {"name": "details", "widgets": [
+                    {"id": "back", "type": "button", "text": "Back",
+                     "events": {"clicked": {"action": "back"}}},
+                ]},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out, generator_api_version=3)
+            header = (out / "pages" / "ui_page_home.h").read_text(encoding="utf-8")
+            page_source = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
+            router = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
+            router_header = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
+            self.assertIn("ui_page_home_runtime_state_t", header)
+            self.assertIn("bool restoring_runtime_state;", header)
+            self.assertIn("ui_page_home_capture_runtime_state", page_source)
+            self.assertIn("lv_slider_get_value(page->widgets.level)", page_source)
+            self.assertIn("lv_textarea_get_text(page->widgets.entry)", page_source)
+            self.assertIn("page->restoring_runtime_state", page_source)
+            self.assertIn("struct {\n        ui_page_home_runtime_state_t home;", router_header)
+            self.assertIn("} runtime;", router_header)
+            self.assertIn("ui_router_capture_active(router);", router)
+            self.assertIn("ui_router_restore_page(router, page, pending);", router)
+
 
     def test_generate_v3_embeds_component_context(self) -> None:
         import tempfile
