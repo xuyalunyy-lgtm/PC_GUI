@@ -423,6 +423,22 @@
               <button type="button" id="btn-data-new">新建数据点</button>
             </div>
             <div id="data-point-list" class="data-point-list" role="list" aria-label="数据点"></div>
+            <section id="runtime-data-panel" class="runtime-data-panel" aria-label="运行数据 Mock 控制">
+              <div class="runtime-data-head"><strong>运行数据</strong><span id="runtime-data-session">未启动</span></div>
+              <p id="runtime-data-summary" class="panel-hint">运行态数据不写入 DSL；可用于预览、模拟器和设备接线前的验证。</p>
+              <div class="runtime-data-controls">
+                <label>数据点 <select id="runtime-data-point" aria-label="选择运行数据点"></select></label>
+                <label>Mock 值 <input id="runtime-data-value" placeholder="输入设备最新值" /></label>
+              </div>
+              <div class="runtime-data-actions">
+                <button type="button" id="btn-runtime-data-inject">注入 Mock</button>
+                <button type="button" id="btn-runtime-data-disconnect">断线</button>
+                <button type="button" id="btn-runtime-data-connect">重连</button>
+                <button type="button" id="btn-runtime-data-release">恢复数据控制</button>
+                <button type="button" id="btn-runtime-data-retry">重试写入</button>
+              </div>
+              <div id="runtime-data-log" class="runtime-data-log" aria-live="polite"></div>
+            </section>
             <section id="runtime-state-panel" class="runtime-state-panel" aria-label="Runtime state layers">
               <div class="runtime-state-head"><strong>运行状态分层</strong><span id="runtime-state-active">设计态</span></div>
               <div id="runtime-state-layers" class="runtime-state-layers"></div>

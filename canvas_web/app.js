@@ -455,6 +455,9 @@
   }
 
   window.CanvasApp = {
+    startWasmPreview: function () {
+      return tryStartWasmPreview();
+    },
     useWasmInput: function () {
       return !!(
         previewRuntime
@@ -664,7 +667,13 @@
   window.addEventListener("resize", scheduleStageFit);
 
   setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
-  tryStartWasmPreview();
+  // Real WebView2 automation first installs its fixed fixture and exercises
+  // the non-blocking overlay. It invokes CanvasApp.startWasmPreview() at the
+  // explicit WASM acceptance step, so an obsolete default-project program
+  // cannot delay the test handshake.
+  if (new URLSearchParams(window.location.search).get("defer_wasm") !== "1") {
+    tryStartWasmPreview();
+  }
 
   window.CanvasBridgeClient.ready();
   window.CanvasBridgeClient.pullLoop();

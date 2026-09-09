@@ -81,6 +81,7 @@
   let codeFiles = {};
   let codeRequest = null;
   let dataPointEditingId = "";
+  let runtimeDataPointId = "";
   function refreshCode() {
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
@@ -1554,26 +1555,56 @@
     const list = $("data-point-list");
     const form = $("data-point-form");
     if (!list || !form) return;
+    const dataPanel = document.querySelector('.side-panel[data-panel="data"]');
+    // Keep the data-center DOM cold while its panel is hidden.  The next
+    // explicit panel open renders from the latest cached ui_state.
+    if (dataPanel && !dataPanel.classList.contains("is-open")) return;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
+    const runtime = (next && next.runtime_data) || { points: [], log: [] };
+    const runtimeById = new Map((Array.isArray(runtime.points) ? runtime.points : []).map((point) => [String(point.id || ""), point]));
     renderRuntimeState(next);
     const points = Array.isArray(projection.points) ? projection.points : [];
     list.replaceChildren(...points.map((point) => {
-      const row = document.createElement("button");
-      row.type = "button";
+      const row = document.createElement("div");
       row.className = "data-point-row" + (String(point.id) === dataPointEditingId ? " active" : "");
       row.dataset.point = String(point.id || "");
       const info = document.createElement("span");
       const name = document.createElement("strong");
       name.textContent = point.id || "(未命名)";
       const detail = document.createElement("small");
-      detail.textContent = [point.type, point.access, point.update, point.priority ? "优先级 " + point.priority : ""].filter(Boolean).join(" · ");
+      const live = runtimeById.get(String(point.id || ""));
+      const liveDetail = live
+        ? `${live.connected ? "在线" : "离线"} · ${live.source || "design"} · ${String(live.display_value == null ? "—" : live.display_value)}`
+        : "未启动运行会话";
+      detail.textContent = [point.type, point.access, point.update, point.priority ? "优先级 " + point.priority : "", liveDetail].filter(Boolean).join(" · ");
       info.append(name, detail);
       const usage = document.createElement("em");
       const count = (projection.bindings || []).filter((binding) => binding && binding.point === point.id).length;
-      usage.textContent = count ? (count + " 个连接") : "未连接";
-      row.append(info, usage);
+      usage.textContent = live && live.pending ? "写入中" : (live && live.failed_value != null ? "写入失败" : (count ? (count + " 个连接") : "未连接"));
+      const actions = document.createElement("span");
+      actions.className = "data-point-actions";
+      const addAction = (label, name, payload) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          commandAsync(name, payload).then((result) => {
+            if (!result || result.ok === false) $("status").textContent = (result && result.error) || "运行数据操作失败";
+          });
+        });
+        actions.appendChild(button);
+      };
+      if (live && (live.has_ui_override || live.pending)) addAction("恢复", "release_data_override", { point: point.id });
+      if (live && live.failed_value != null) addAction("重试", "retry_data_write", { point: point.id });
+      if (live && live.pending) {
+        addAction("确认", "confirm_data_write", { point: point.id, request_id: live.pending.request_id, accepted: true, value: live.pending.value });
+        addAction("拒绝", "confirm_data_write", { point: point.id, request_id: live.pending.request_id, accepted: false, reason: "Mock 拒绝写入" });
+      }
+      row.append(info, usage, actions);
       row.addEventListener("click", () => {
         editDataPoint(point);
+        runtimeDataPointId = String(point.id || "");
         renderDataCenter(lastUiState);
       });
       return row;
@@ -1587,6 +1618,33 @@
     const selected = points.find((point) => String(point.id) === dataPointEditingId);
     if (selected && !form.contains(document.activeElement)) editDataPoint(selected);
     if (!selected && dataPointEditingId && !form.contains(document.activeElement)) resetDataPointForm();
+
+    const selector = $("runtime-data-point");
+    if (selector) {
+      const previous = runtimeDataPointId || selector.value;
+      selector.replaceChildren(...points.map((point) => new Option(String(point.id || ""), String(point.id || ""))));
+      runtimeDataPointId = points.some((point) => String(point.id) === previous) ? previous : String((points[0] && points[0].id) || "");
+      selector.value = runtimeDataPointId;
+    }
+    const activeRuntime = runtimeById.get(runtimeDataPointId);
+    const valueInput = $("runtime-data-value");
+    if (valueInput && document.activeElement !== valueInput && activeRuntime) {
+      valueInput.value = activeRuntime.data_value == null ? "" : String(activeRuntime.data_value);
+      valueInput.placeholder = activeRuntime.type === "boolean" ? "true / false" : "输入设备最新值";
+    }
+    const session = $("runtime-data-session");
+    if (session) session.textContent = runtime.session_id ? `会话 ${String(runtime.session_id).slice(0, 8)}` : "未启动";
+    const summary = $("runtime-data-summary");
+    if (summary) {
+      const pending = (runtime.points || []).filter((point) => point && point.pending).length;
+      const offline = (runtime.points || []).filter((point) => point && !point.connected).length;
+      summary.textContent = `运行态不写入 DSL；${runtime.points ? runtime.points.length : 0} 个数据点，${pending} 个写入等待，${offline} 个离线。`;
+    }
+    const log = $("runtime-data-log");
+    if (log) {
+      const rows = Array.isArray(runtime.log) ? runtime.log.slice(-8) : [];
+      log.textContent = rows.map((item) => `${item.sequence || ""} ${item.event || ""} ${item.point || ""}`).join("\n") || "暂无运行数据记录";
+    }
   }
 
   function renderLists(next) {
@@ -2041,6 +2099,7 @@
       root.querySelectorAll(":scope > .side-panel").forEach((panel) => {
         panel.classList.toggle("is-open", panel.getAttribute("data-panel") === name);
       });
+      if (name === "data" && lastUiState) renderDataCenter(lastUiState);
     });
   }
 
@@ -2804,6 +2863,53 @@
   if ($("btn-reset-page-state")) $("btn-reset-page-state").addEventListener("click", () => command("reset_runtime_state", { layer: "page" }));
   if ($("btn-reset-session-state")) $("btn-reset-session-state").addEventListener("click", () => command("reset_runtime_state", { layer: "session" }));
   if ($("btn-reset-all-state")) $("btn-reset-all-state").addEventListener("click", () => command("reset_runtime_state", { layer: "all" }));
+  function runtimePointPayload() {
+    const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "").trim();
+    const runtime = (lastUiState && lastUiState.runtime_data) || { points: [] };
+    const item = (runtime.points || []).find((candidate) => candidate && String(candidate.id) === point);
+    const raw = String(($("runtime-data-value") && $("runtime-data-value").value) || "");
+    if (!point || !item) return { error: "请先选择数据点" };
+    if (item.type === "number") {
+      const value = Number(raw);
+      if (!Number.isFinite(value)) return { error: "数值数据点需要有效数字" };
+      return { point, value };
+    }
+    if (item.type === "boolean") {
+      if (!["true", "false", "1", "0"].includes(raw.trim().toLowerCase())) return { error: "布尔数据点仅接受 true、false、1 或 0" };
+      return { point, value: ["true", "1"].includes(raw.trim().toLowerCase()) };
+    }
+    return { point, value: raw };
+  }
+  async function runRuntimeDataCommand(name, payload) {
+    const result = await commandAsync(name, payload);
+    if (!result || result.ok === false) $("status").textContent = (result && result.error) || "运行数据操作失败";
+    return result;
+  }
+  if ($("runtime-data-point")) $("runtime-data-point").addEventListener("change", (ev) => {
+    runtimeDataPointId = String(ev.target.value || "");
+    renderDataCenter(lastUiState);
+  });
+  if ($("btn-runtime-data-inject")) $("btn-runtime-data-inject").addEventListener("click", () => {
+    const payload = runtimePointPayload();
+    if (payload.error) { $("status").textContent = payload.error; return; }
+    runRuntimeDataCommand("inject_data", payload);
+  });
+  if ($("btn-runtime-data-disconnect")) $("btn-runtime-data-disconnect").addEventListener("click", () => {
+    const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "");
+    if (point) runRuntimeDataCommand("set_data_connection", { point, connected: false });
+  });
+  if ($("btn-runtime-data-connect")) $("btn-runtime-data-connect").addEventListener("click", () => {
+    const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "");
+    if (point) runRuntimeDataCommand("set_data_connection", { point, connected: true });
+  });
+  if ($("btn-runtime-data-release")) $("btn-runtime-data-release").addEventListener("click", () => {
+    const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "");
+    if (point) runRuntimeDataCommand("release_data_override", { point });
+  });
+  if ($("btn-runtime-data-retry")) $("btn-runtime-data-retry").addEventListener("click", () => {
+    const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "");
+    if (point) runRuntimeDataCommand("retry_data_write", { point });
+  });
   if ($("btn-data-new")) {
     $("btn-data-new").addEventListener("click", () => {
       resetDataPointForm();

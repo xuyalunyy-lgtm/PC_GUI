@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
-from data_contract import contract_projection
+from data_contract import contract_projection, parse_binding
 from dummy_ui import (
     DummyBool,
     DummyCanvas,
@@ -73,6 +73,7 @@ from editor_core import (
     pick_directory,
 )
 from project_diagnostics import diagnose_project, diagnose_project_incremental, has_errors, issues_to_ui
+from runtime_data import RuntimeDataSession
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
 from ui_productivity import (
@@ -187,6 +188,8 @@ class EditorService:
         # turn a simulator interaction into a saved design edit.
         self._runtime_page_state: dict[str, dict[str, dict[str, Any]]] = {}
         self._runtime_state_revision = 0
+        self._runtime_data = RuntimeDataSession()
+        self._runtime_data.configure(self._document.spec, preserve=False)
         self._gif_items: dict = {}
         self._gif_jobs: dict = {}
         self._image_refs: dict = {}
@@ -331,7 +334,11 @@ class EditorService:
         """
         previous = self._last_ui_projection
         self._last_ui_projection = dict(state)
-        if force_full or previous is None or not state.get("lean") or not previous.get("lean"):
+        # A lean projection is always safe to diff against the last authority
+        # snapshot, including a preceding full page switch. Requiring the
+        # previous state to be lean made the first selection/data update after
+        # navigation resend the complete 500-row tree and inspector.
+        if force_full or previous is None or not state.get("lean"):
             return state
         changes = {key: value for key, value in state.items() if previous.get(key) != value}
         return {
@@ -661,6 +668,7 @@ class EditorService:
             "generator": generator,
             "runtime_metrics": self.runtime_metrics(),
             "runtime_state": self._runtime_state_projection(spec),
+            "runtime_data": self._runtime_data.projection(),
             "data_contract": contract_projection(spec),
         }
         if include_catalog:
@@ -698,7 +706,12 @@ class EditorService:
         spec = spec or self._document.spec
         # The document remains the source of truth for design/save/generate.
         # Only a run-mode render sees the small per-page runtime overlay.
-        preview_source = self._runtime_project_view(spec) if self.run_mode else spec
+        preview_source = self._runtime_project_view(
+            spec,
+            mutable_page=str(self.current_page or ""),
+        ) if self.run_mode else spec
+        if self.run_mode:
+            self._apply_runtime_data_to_project(preview_source)
 
         def asset_url_for(name: str) -> str:
             return "/assets/project/" + str(name).lstrip("/")
@@ -1121,28 +1134,28 @@ class EditorService:
                 widget_id = str(intent.get("id") or "")
                 self._run_canvas_event(widget_id, "value_changed")
                 self._run_canvas_event(widget_id, "clicked")
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "value":
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
                 self._run_canvas_event(widget_id, "value_changed", intent.get("value"))
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "focus":
                 self._set_run_mode(True)
                 self._run_canvas_event(str(intent.get("id") or ""), "focused")
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "key":
                 self._set_run_mode(True)
                 self._apply_run_key(str(intent.get("id") or ""), str(intent.get("key") or ""))
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind in {"navigate", "click"}:
                 self._set_run_mode(True)
                 self._run_canvas_event(str(intent.get("id") or ""), "clicked")
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "event":
                 self._set_run_mode(True)
@@ -1151,7 +1164,7 @@ class EditorService:
                     str(intent.get("event") or ""),
                     intent.get("value"),
                 )
-                self._emit_ui()
+                self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
         except (ValueError, TypeError, KeyError) as exc:
             self.status.configure(text=f"画布意图失败: {exc}")
@@ -1283,6 +1296,12 @@ class EditorService:
             "redo": self._redo_edit,
             "set_run_mode": lambda: self._set_run_mode(bool(payload.get("run"))),
             "reset_runtime_state": lambda: self._reset_runtime_state(payload),
+            "inject_data": lambda: self._inject_runtime_data(payload),
+            "confirm_data_write": lambda: self._confirm_runtime_data_write(payload),
+            "release_data_override": lambda: self._release_runtime_data_override(payload),
+            "retry_data_write": lambda: self._retry_runtime_data_write(payload),
+            "set_data_connection": lambda: self._set_runtime_data_connection(payload),
+            "get_runtime_data": lambda: self._runtime_data_snapshot(payload),
             "set_language": lambda: self._choose_language(str(payload.get("language") or "中文")),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
@@ -1350,7 +1369,16 @@ class EditorService:
                 if request_id is not None and not deferred:
                     cmd_result["request_id"] = request_id
                 self._last_command_result = None if deferred else cmd_result
-            fast = name in {"select", "apply_properties", "nudge", "get_capability_catalog"} or deferred
+            # Runtime data is intentionally outside the document revision and
+            # undo stack. Treat its commands like selection: returning a full
+            # inspector/tree projection for every device push turns a
+            # 500-control page into a multi-megabyte WebView message burst.
+            fast = name in {
+                "select", "apply_properties", "nudge", "get_capability_catalog",
+                "set_run_mode", "reset_runtime_state", "inject_data",
+                "confirm_data_write", "release_data_override", "retry_data_write",
+                "set_data_connection", "get_runtime_data",
+            } or deferred
             analysis_now = name in {
                 "validate", "generate", "open_text", "open_file", "open_example",
                 "new_project", "dsl_replace", "restore_recovery",
@@ -2209,6 +2237,11 @@ class EditorService:
         self.screen_height.delete(0, "end")
         self.screen_height.insert(0, str(screen.get("height", 240)))
         self._document.replace(project)
+        # Opening/replacing a project starts a new runtime session.  This is
+        # deliberately separate from ordinary document edits: device values
+        # never become DSL content or undo history.
+        self._runtime_data.reset()
+        self._runtime_data.configure(project, preserve=False)
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", canonical_dsl_text(project))
         self._run_focus_id = None
@@ -2984,6 +3017,11 @@ class EditorService:
         self._last_change_set = dict(change_set or self._derive_change_set(before, spec))
         self._last_transaction = None
         self._document.replace(spec)
+        # Reconcile contract edits while retaining valid live data.  Removed
+        # points and type changes are discarded by the session; its values are
+        # never written back to the immutable document.
+        self._runtime_data.configure(spec, preserve=True)
+        self._prune_runtime_page_state_for_bindings(spec)
         # WebView clients receive `dsl` in the next full projection and do not
         # need the legacy Tk text widget rewritten for every keystroke.  Keep
         # the native editor behavior when no bridge is bound, while avoiding a
@@ -3033,23 +3071,26 @@ class EditorService:
             self._history = self._history[-50:]
             self._redo_history.clear()
 
-    def _undo_edit(self, event: Any | None = None) -> str | None:
+    def _undo_edit(self, event: Any | None = None) -> str | dict[str, Any] | None:
         if event is not None and getattr(event, "widget", None) is self.editor:
             return "break"
         if not self._history:
-            return None
+            return {"ok": True, "skipped": True}
         self._redo_history.append(self._snapshot())
         self._restore_snapshot(self._history.pop())
         self.status.configure(text="已撤销操作")
-        return "break"
+        # A keyboard binding needs Tk's ``break`` sentinel, but the WebView2
+        # command protocol needs a request-id-bearing object. Returning the
+        # latter here lets commandAsync resolve instead of waiting forever.
+        return {"ok": True}
 
-    def _redo_edit(self) -> str | None:
+    def _redo_edit(self) -> str | dict[str, Any] | None:
         if not self._redo_history:
-            return None
+            return {"ok": True, "skipped": True}
         self._history.append(self._snapshot())
         self._restore_snapshot(self._redo_history.pop())
         self.status.configure(text="已重做操作")
-        return "break"
+        return {"ok": True}
 
     def _grid_size(self) -> int:
         try:
@@ -4214,6 +4255,7 @@ class EditorService:
         if not state or state.get("mode") != "run_value":
             return
         spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        self._apply_runtime_data_to_project(spec)
         widgets = self._runtime_page_widgets(spec)
         widget = next(item for item in widgets if item.get("id") == state["id"])
         scale, ox, oy = self._canvas_transform
@@ -4225,6 +4267,7 @@ class EditorService:
         ratio = max(0.0, min(1.0, local_x / max(float(width), 1.0)))
         value = int(round(min_v + ratio * (max_v - min_v)))
         widget["value"] = value
+        self._request_runtime_data_write(widget, "value", value)
         self._remember_runtime_page_state(spec)
         self.render_preview()
 
@@ -4232,6 +4275,155 @@ class EditorService:
     def _runtime_fields() -> tuple[str, ...]:
         """Widget fields that are interaction state rather than DSL structure."""
         return ("checked", "value", "text", "visible", "style")
+
+    @staticmethod
+    def _runtime_binding(widget: dict[str, Any], property_name: str) -> tuple[str, str] | None:
+        """Return a valid ``(point, mode)`` pair for one widget property."""
+        bindings = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
+        raw = bindings.get(property_name)
+        if raw is None:
+            return None
+        binding, issues = parse_binding(raw, property_name)
+        if binding is None or any(issue.level == "error" for issue in issues):
+            return None
+        return binding.point_id, binding.mode
+
+    def _apply_runtime_data_to_project(self, project: dict[str, Any]) -> None:
+        """Overlay arbitrated data values onto the mutable preview projection."""
+        if not is_project_spec(project):
+            return
+        page_name = str(self.current_page or "")
+        page = next(
+            (item for item in project.get("pages") or []
+             if isinstance(item, dict) and str(item.get("name") or "") == page_name),
+            None,
+        )
+        if not isinstance(page, dict):
+            return
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            for property_name in ("text", "value", "checked", "visible", "options"):
+                descriptor = self._runtime_binding(widget, property_name)
+                if descriptor is None:
+                    continue
+                point_id, mode = descriptor
+                available, value, _source = self._runtime_data.value_for(point_id, mode)
+                if available:
+                    widget[property_name] = value
+
+    def _request_runtime_data_write(self, widget: dict[str, Any], property_name: str, value: Any) -> None:
+        descriptor = self._runtime_binding(widget, property_name)
+        if descriptor is None:
+            return
+        point_id, mode = descriptor
+        if mode not in {"write", "two_way"}:
+            return
+        try:
+            result = self._runtime_data.request_write(point_id, value)
+        except ValueError as exc:
+            self.status.configure(text=str(exc))
+            return
+        self._bump_runtime_state_revision()
+        request_id = str(result.get("request_id") or "")
+        self.status.configure(text=(f"等待设备确认：{point_id}" if request_id else f"已合并待发送值：{point_id}"))
+
+    def _request_runtime_bound_widget_values(self, widget: dict[str, Any]) -> None:
+        """Forward changed user-facing values to their write/two-way points.
+
+        Read bindings are intentionally ignored here.  The data arbiter owns
+        their value and will repaint it on the next projection instead of
+        accidentally treating a DOM event as an authoritative device write.
+        """
+        for property_name in ("checked", "value", "text", "visible", "options"):
+            descriptor = self._runtime_binding(widget, property_name)
+            if descriptor is None or descriptor[1] not in {"write", "two_way"}:
+                continue
+            if property_name in widget:
+                self._request_runtime_data_write(widget, property_name, widget[property_name])
+
+    def _runtime_data_updated(self, message: str = "") -> None:
+        self._runtime_data.tick()
+        self._bump_runtime_state_revision()
+        if message:
+            self.status.configure(text=message)
+        self.render_preview()
+
+    def _inject_runtime_data(self, payload: dict[str, Any]) -> dict[str, Any]:
+        point_id = str(payload.get("point") or payload.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("缺少数据点 ID")
+        result = self._runtime_data.receive(
+            point_id,
+            payload.get("value"),
+            sequence=payload.get("sequence"),
+            connected=bool(payload.get("connected", True)),
+            request_id=str(payload.get("request_id") or "") or None,
+        )
+        self._runtime_data_updated(f"已接收数据：{point_id}")
+        return result
+
+    def _confirm_runtime_data_write(self, payload: dict[str, Any]) -> dict[str, Any]:
+        point_id = str(payload.get("point") or payload.get("id") or "").strip()
+        request_id = str(payload.get("request_id") or "").strip()
+        if not point_id or not request_id:
+            raise ValueError("确认写入需要数据点 ID 和 request_id")
+        result = self._runtime_data.confirm(
+            point_id,
+            request_id,
+            accepted=bool(payload.get("accepted")),
+            value=payload.get("value"),
+            reason=str(payload.get("reason") or ""),
+            sequence=payload.get("sequence"),
+        )
+        self._runtime_data_updated(f"数据写入{'已确认' if payload.get('accepted') else '被拒绝'}：{point_id}")
+        return result
+
+    def _release_runtime_data_override(self, payload: dict[str, Any]) -> dict[str, Any]:
+        point_id = str(payload.get("point") or payload.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("缺少数据点 ID")
+        result = self._runtime_data.release(point_id)
+        self._runtime_data_updated(f"已恢复数据控制：{point_id}")
+        return result
+
+    def _retry_runtime_data_write(self, payload: dict[str, Any]) -> dict[str, Any]:
+        point_id = str(payload.get("point") or payload.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("缺少数据点 ID")
+        result = self._runtime_data.retry(point_id)
+        if result.get("ok"):
+            self._runtime_data_updated(f"已重试数据写入：{point_id}")
+        return result
+
+    def _set_runtime_data_connection(self, payload: dict[str, Any]) -> dict[str, Any]:
+        point_id = str(payload.get("point") or payload.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("缺少数据点 ID")
+        result = self._runtime_data.set_connected(point_id, bool(payload.get("connected")))
+        self._runtime_data_updated(f"数据点 {point_id}{'已连接' if result['connected'] else '已断线'}")
+        return result
+
+    def _runtime_data_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Read one runtime point (or the bounded session projection) for hosts.
+
+        This is a diagnostic/readback endpoint only: it never edits the DSL,
+        creates an undo entry, or advances the document revision.  The real
+        WebView2 acceptance runner uses it after dispatching a canvas event so
+        browser-side panel scheduling cannot hide a correctly queued device
+        write.
+        """
+        requested = str(payload.get("point") or payload.get("id") or "").strip()
+        projection = self._runtime_data.projection()
+        if not requested:
+            return {"ok": True, "runtime_data": projection}
+        point = next(
+            (item for item in projection.get("points") or [] if str(item.get("id") or "") == requested),
+            None,
+        )
+        if point is None:
+            raise ValueError(f"未知数据点：{requested}")
+        return {"ok": True, "point": requested, "runtime_point": point}
 
     def _runtime_state_projection(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Expose the state layers without leaking the mutable runtime map."""
@@ -4244,6 +4436,9 @@ class EditorService:
             page: sum(len(fields) for fields in widgets.values())
             for page, widgets in self._runtime_page_state.items()
         }
+        data_state = self._runtime_data.projection()
+        pending_count = sum(1 for item in data_state["points"] if item.get("pending"))
+        override_count = sum(1 for item in data_state["points"] if item.get("has_ui_override"))
         return {
             "active_layer": "session" if self.run_mode else "design",
             "layers": [
@@ -4256,7 +4451,9 @@ class EditorService:
             "session": {
                 "focus_id": self._run_focus_id,
                 "history_depth": len(self._runtime_history),
+                "data_overrides": override_count,
             },
+            "data": {"pending_count": pending_count, "point_count": len(data_state["points"])},
             "binding_priority_counts": priority_counts,
         }
 
@@ -4272,8 +4469,11 @@ class EditorService:
                 self._runtime_page_state.clear()
         if layer in {"session", "all"}:
             self._run_focus_id = None
-            if layer == "all":
-                self._runtime_history.clear()
+            # A session reset intentionally retains the newest device values.
+            # It only releases UI overrides/pending writes and navigation/focus
+            # that belong to this editor run session.
+            self._runtime_history.clear()
+            self._runtime_data.reset_overrides()
         self._last_runtime_click_id = None
         self._bump_runtime_state_revision()
         self.status.configure(text=f"已重置运行态：{layer}")
@@ -4287,6 +4487,46 @@ class EditorService:
     def _clear_runtime_page_state(self) -> None:
         if self._runtime_page_state:
             self._runtime_page_state.clear()
+            self._bump_runtime_state_revision()
+
+    def _prune_runtime_page_state_for_bindings(self, spec: dict[str, Any]) -> None:
+        """Invalidate only runtime fields that a design edit made data-owned.
+
+        This prevents an old page snapshot from resurfacing when a property is
+        newly bound, while leaving unrelated controls interactive during a
+        design-time adjustment in a running session.
+        """
+        if not self._runtime_page_state or not is_project_spec(spec):
+            return
+        changed = False
+        for page in spec.get("pages") or []:
+            if not isinstance(page, dict):
+                continue
+            page_name = str(page.get("name") or "")
+            stored = self._runtime_page_state.get(page_name)
+            if not stored:
+                continue
+            widgets = {
+                str(widget.get("id") or ""): widget
+                for widget in page.get("widgets") or []
+                if isinstance(widget, dict) and widget.get("id")
+            }
+            for widget_id in list(stored):
+                widget = widgets.get(widget_id)
+                if widget is None:
+                    stored.pop(widget_id, None)
+                    changed = True
+                    continue
+                fields = stored[widget_id]
+                for field in list(fields):
+                    if self._runtime_binding(widget, field) is not None:
+                        fields.pop(field, None)
+                        changed = True
+                if not fields:
+                    stored.pop(widget_id, None)
+            if not stored:
+                self._runtime_page_state.pop(page_name, None)
+        if changed:
             self._bump_runtime_state_revision()
 
     def _runtime_project_view(self, spec: dict, *, mutable_page: str | None = None) -> dict:
@@ -4377,6 +4617,11 @@ class EditorService:
                 continue
             patch: dict[str, Any] = {}
             for field in self._runtime_fields():
+                # Bound values have a dedicated page-independent arbiter.
+                # Snapshotting them here would let an old page display value
+                # incorrectly outrank fresh device telemetry after navigation.
+                if self._runtime_binding(widget, field) is not None:
+                    continue
                 current = widget.get(field)
                 original = source.get(field)
                 if current != original:
@@ -4427,6 +4672,7 @@ class EditorService:
             self._document.spec,
             mutable_page=str(self.current_page or ""),
         )
+        self._apply_runtime_data_to_project(project)
         widgets = self._runtime_page_widgets(project)
         widget = next((item for item in widgets if item.get("id") == widget_id), None)
         if widget is None:
@@ -4557,6 +4803,9 @@ class EditorService:
             name = str(event.get("name") or "").strip()
             self.status.configure(text=f"已触发用户回调 {name or '(未命名)'}；预览不会执行外部 C 代码")
         if changed:
+            self._request_runtime_bound_widget_values(widget)
+            if action in {"toggle", "show", "hide", "set"} and target_widget is not None:
+                self._request_runtime_bound_widget_values(target_widget)
             self._remember_runtime_page_state(project)
         if changed or self._run_focus_id == widget_id or event_name == "defocused":
             self.render_preview()

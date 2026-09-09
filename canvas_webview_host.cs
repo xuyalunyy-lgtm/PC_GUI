@@ -173,11 +173,32 @@ internal static class Program
                 var bridgeBase = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
                 var bridgeClient = new HttpClient { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
+                var automationCompletion = new TaskCompletionSource<string>();
                 core.WebMessageReceived += async (source, message) =>
                 {
                     try
                     {
                         var json = message.WebMessageAsJson;
+                        if (automation && json != null && json.IndexOf("\"automation_result\"", StringComparison.Ordinal) >= 0)
+                        {
+                            string result = ExtractAutomationResult(json);
+                            if (!String.IsNullOrWhiteSpace(result)) automationCompletion.TrySetResult(result);
+                            return;
+                        }
+                        if (automation && json != null && json.IndexOf("\"automation_started\"", StringComparison.Ordinal) >= 0)
+                        {
+                            AutomationTrace(automationResult, "browser accepted automation message");
+                            return;
+                        }
+                        if (automation && json != null && json.IndexOf("\"automation_progress\"", StringComparison.Ordinal) >= 0)
+                        {
+                            AutomationTrace(automationResult, "browser progress: " + json);
+                            return;
+                        }
+                        if (automation && json != null && json.IndexOf("\"type\":\"ready\"", StringComparison.Ordinal) >= 0)
+                            AutomationTrace(automationResult, "browser bridge ready");
+                        if (automation && json != null && json.IndexOf("\"type\":\"command\"", StringComparison.Ordinal) >= 0)
+                            AutomationTrace(automationResult, "browser command: " + json);
                         if (json != null && json.IndexOf("allow_close", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             allowClose = true;
@@ -216,6 +237,7 @@ internal static class Program
                         automationResult,
                         automationScreenshots,
                         automationTimeoutMs,
+                        automationCompletion.Task,
                         () =>
                         {
                             allowClose = true;
@@ -224,7 +246,12 @@ internal static class Program
                 };
                 core.DOMContentLoaded += (domSender, domArgs) =>
                 {
-                    startAutomation();
+                    // Posting an automation message directly from the DOM
+                    // callback can re-enter the WebView COM callback. Queue
+                    // it on the WinForms loop so the initial bridge exchange
+                    // has unwound before the scenario begins.
+                    try { form.BeginInvoke(new Action(startAutomation)); }
+                    catch { /* Form is closing; the watchdog handles it. */ }
                 };
                 bool relayStarted = false;
                 core.NavigationCompleted += (navSender, navArgs) =>
@@ -245,6 +272,9 @@ internal static class Program
                         {
                             if (!form.IsDisposed) form.Close();
                         }));
+                    }, text =>
+                    {
+                        if (automation) AutomationTrace(automationResult, text);
                     });
                 };
                 core.Navigate(url);
@@ -288,7 +318,8 @@ internal static class Program
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
-        Action onAllowClose)
+        Action onAllowClose,
+        Action<string> trace)
     {
         while (!cancel.IsCancellationRequested)
         {
@@ -297,6 +328,8 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
+                if (json != null && json.IndexOf("command_result", StringComparison.Ordinal) >= 0)
+                    trace("relay command result: " + json);
                 if (json != null && json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0
                     && json.IndexOf("allow_close", StringComparison.Ordinal) >= 0)
                 {
@@ -326,6 +359,7 @@ internal static class Program
         string resultPath,
         string screenshots,
         int timeoutMs,
+        Task<string> browserResultTask,
         Action markAllowClose)
     {
         var started = Stopwatch.StartNew();
@@ -334,16 +368,22 @@ internal static class Program
         string error = null;
         try
         {
-            AutomationTrace(resultPath, "automation script starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
+            // Start through the normal WebView message channel.  This avoids
+            // ExecuteScriptAsync's differing Promise serialization behavior
+            // across Evergreen builds and uses the same transport as editor
+            // commands in the release host.
+            await Task.Delay(250);
+            AutomationTrace(resultPath, "automation message starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
             string scenario = File.ReadAllText(scenarioPath, Encoding.UTF8);
-            var scriptTask = core.ExecuteScriptAsync(
-                "(function(){if(!window.AgentGuiAutomation)throw new Error('AgentGuiAutomation is unavailable');return window.AgentGuiAutomation.run(" + scenario + ");})()");
-            var completed = await Task.WhenAny(scriptTask, Task.Delay(timeoutMs));
-            if (completed != scriptTask)
+            core.PostWebMessageAsJson("{\"type\":\"automation_start\",\"scenario\":" + scenario + "}");
+            var completed = await Task.WhenAny(browserResultTask, Task.Delay(timeoutMs));
+            if (completed != browserResultTask)
                 throw new TimeoutException("WebView2 automation timed out");
-            browserResult = await scriptTask;
-            AutomationTrace(resultPath, "automation script completed");
-            if (String.IsNullOrWhiteSpace(browserResult)) browserResult = "null";
+            browserResult = await browserResultTask;
+            if (String.IsNullOrWhiteSpace(browserResult)) throw new InvalidOperationException("Browser automation returned no result");
+            if (browserResult.IndexOf("\"ok\":false", StringComparison.Ordinal) >= 0)
+                throw new InvalidOperationException("Browser automation failed: " + browserResult);
+            AutomationTrace(resultPath, "automation message completed");
             if (!String.IsNullOrWhiteSpace(screenshots))
             {
                 Directory.CreateDirectory(screenshots);
@@ -388,11 +428,44 @@ internal static class Program
             .Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
     }
 
+    private static string ExtractAutomationResult(string json)
+    {
+        const string key = "\"result\":";
+        int keyIndex = json.IndexOf(key, StringComparison.Ordinal);
+        if (keyIndex < 0) return null;
+        int start = keyIndex + key.Length;
+        while (start < json.Length && Char.IsWhiteSpace(json[start])) start++;
+        if (start >= json.Length || json[start] != '{') return null;
+        int depth = 0;
+        bool quoted = false;
+        bool escaped = false;
+        for (int index = start; index < json.Length; index++)
+        {
+            char current = json[index];
+            if (quoted)
+            {
+                if (escaped) escaped = false;
+                else if (current == '\\') escaped = true;
+                else if (current == '\"') quoted = false;
+                continue;
+            }
+            if (current == '\"') { quoted = true; continue; }
+            if (current == '{') depth++;
+            else if (current == '}' && --depth == 0) return json.Substring(start, index - start + 1);
+        }
+        return null;
+    }
+
     private static void AutomationTrace(string resultPath, string message)
     {
         if (String.IsNullOrWhiteSpace(resultPath)) return;
         try
         {
+            // A 4x500 ui_state can be several megabytes. Keep logs useful for
+            // protocol diagnosis without letting one message dominate the CI
+            // artifact or delay the relay thread itself.
+            if (message != null && message.Length > 1200)
+                message = message.Substring(0, 1200) + " …[truncated]";
             File.AppendAllText(resultPath + ".host.log", DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine, Encoding.UTF8);
         }
         catch { /* Automation evidence must not break the editor. */ }

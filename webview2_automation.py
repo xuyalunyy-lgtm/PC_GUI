@@ -35,13 +35,28 @@ ABSOLUTE_LIMITS: dict[str, float] = {
 
 def build_scenario(*, rounds: int = 30, stress_cycles: int = 1000) -> dict[str, Any]:
     """Return the fixed 4 × 500 project and repeatable interaction contract."""
+    project = build_multi_page_spec(2000, 4)
+    # Keep the fixture size stable while reserving one real two-way textarea
+    # for the WebView2 data-arbitration scenario.
+    runtime_input = project["pages"][0]["widgets"][0]
+    runtime_input.update({
+        "type": "textarea", "text": "device initial", "width": 96, "height": 24,
+        "binding": {"text": {"point": "automation.text", "mode": "two_way"}},
+    })
+    project["data_contract"] = {
+        "version": 1,
+        "points": [{
+            "id": "automation.text", "type": "string", "access": "read_write",
+            "ownership": "ui", "update": "push", "default": "device initial",
+        }],
+    }
     return {
         "schema": "agent-gui-webview2-automation-v1",
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
         "warmup_rounds": 1,
         "rounds": max(1, int(rounds)),
         "stress_cycles": max(0, int(stress_cycles)),
-        "project": build_multi_page_spec(2000, 4),
+        "project": project,
     }
 
 
@@ -85,6 +100,8 @@ def validate_report(report: dict[str, Any], *, absolute: bool = False, baseline:
         failures.append("browser automation did not finish successfully")
     if not browser.get("stale_guard_ok"):
         failures.append("stale page/preview guard did not hold")
+    if not browser.get("data_arbitration_ok"):
+        failures.append("runtime data arbitration did not preserve the UI/data ownership result")
     if not browser.get("revision_continuous"):
         failures.append("document revision was not continuous")
     if int(browser.get("revision", 0) or 0) <= 0:

@@ -271,6 +271,17 @@ html, body.editor-shell {
 .data-point-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .data-point-row small { color: #8795a8; font-size: 10px; }
 .data-point-row em { color: #81b6ee; font-size: 10px; font-style: normal; }
+.data-point-row .data-point-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.data-point-row .data-point-actions button { padding: 3px 5px; font-size: 10px; }
+.runtime-data-panel { border: 1px solid #303b4b; border-radius: 6px; padding: 8px; background: #10161f; }
+.runtime-data-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #dce6f2; font-size: 12px; }
+.runtime-data-head span { color: #79b8ff; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-data-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
+.runtime-data-controls label { display: flex; min-width: 0; flex-direction: column; gap: 3px; color: #9eabbc; font-size: 10px; }
+.runtime-data-controls select, .runtime-data-controls input { min-width: 0; }
+.runtime-data-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.runtime-data-actions button { padding: 4px 6px; font-size: 10px; }
+.runtime-data-log { max-height: 70px; margin-top: 7px; overflow: auto; border-top: 1px solid #2b3340; color: #8795a8; font: 10px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 .data-point-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 8px; border-top: 1px solid #2b3340; }
 .data-point-form label { display: flex; flex-direction: column; gap: 3px; color: #9eabbc; font-size: 11px; }
 .data-point-form input, .data-point-form select { min-width: 0; }

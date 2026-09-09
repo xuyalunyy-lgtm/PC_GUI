@@ -415,7 +415,13 @@ class WebView2Host:
 
         url = self._base_url + self._start_page.lstrip("/")
         if self.mode == LAUNCH_AUTOMATION:
-            url += ("&" if "?" in url else "?") + "automation=1"
+            # Delay WASM startup until the automation scenario has installed
+            # its fixture and recorded the DOM-overlay path.  The scenario
+            # explicitly starts it later for the real-WASM measurement; this
+            # avoids a stale default-project compiler result monopolising the
+            # WebView main thread during the initial handshake.
+            separator = "&" if "?" in url else "?"
+            url += separator + "automation=1&defer_wasm=1"
         try:
             if self.mode != LAUNCH_BROWSER_DEBUG:
                 assert host is not None

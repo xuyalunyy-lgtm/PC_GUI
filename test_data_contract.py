@@ -105,6 +105,9 @@ class DataContractTests(unittest.TestCase):
             manifest = json.loads((root / "ui_manifest.json").read_text(encoding="utf-8"))
             budget = json.loads((root / "ui_budget_report.json").read_text(encoding="utf-8"))
             source = (root / "data" / "ui_data_bindings.c").read_text(encoding="utf-8")
+            port_header = (root / "data" / "ui_data_port.h").read_text(encoding="utf-8")
+            bindings_header = (root / "data" / "ui_data_bindings.h").read_text(encoding="utf-8")
+            mock_header = (root / "test_support" / "ui_mock_data_port.h").read_text(encoding="utf-8")
             cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
             vectors = json.loads((root / "test_support" / "ui_data_test_vectors.json").read_text(encoding="utf-8"))
             self.assertTrue((root / "user" / "ui_device_data_port.c").is_file())
@@ -118,6 +121,14 @@ class DataContractTests(unittest.TestCase):
             self.assertIn("previous_pending", source)
             self.assertIn("had_previous", source)
             self.assertIn("ui_data_bindings_reset_local", source)
+            self.assertIn("UI_DATA_PORT_VERSION 2u", port_header)
+            self.assertIn("ui_data_write_request_t", port_header)
+            self.assertIn("write_async", port_header)
+            self.assertIn("UI_DATA_STRING_CAPACITY 256u", bindings_header)
+            self.assertIn("value_text", bindings_header)
+            self.assertIn("ui_data_value_copy", source)
+            self.assertIn("ui_data_bindings_on_write_ack", source)
+            self.assertIn("ui_mock_data_port_confirm_pending", mock_header)
             self.assertIn("data/ui_data_bindings.c", cmake)
             self.assertNotIn("preview_wasm", cmake)
             self.assertNotIn("SDL", cmake)
@@ -129,6 +140,8 @@ class DataContractTests(unittest.TestCase):
             self.assertTrue(manifest["wasm_preview"]["not_a_delivery_dependency"])
             self.assertEqual(len(manifest["generated_files"]), len(set(manifest["generated_files"])))
             self.assertEqual({point["id"] for point in vectors["points"]}, {"sensor.temperature", "device.enabled", "device.level"})
+            self.assertEqual(vectors["version"], 2)
+            self.assertEqual({item["id"] for item in vectors["state_vectors"]}, {"external_confirm", "ui_release", "last_write_wins", "write_rejected"})
             self.assertEqual(next(point for point in vectors["points"] if point["id"] == "device.enabled")["access"], "read_write")
             self.assertEqual(budget["counts"]["data_points"], 3)
             self.assertIn("data_bindings_context", budget["ram_estimate_bytes"])
@@ -204,6 +217,35 @@ class DataContractTests(unittest.TestCase):
         self.assertEqual(bound["point"], "device.power")
         with self.assertRaisesRegex(ValueError, "仍被使用"):
             service._delete_data_point({"id": "device.power"})
+
+    def test_editor_runtime_data_overlay_does_not_dirty_or_mutate_dsl(self) -> None:
+        service = EditorService()
+        spec = _project()
+        spec["data_contract"]["points"][1]["ownership"] = "ui"
+        service._write_spec_to_editor(spec, mark_dirty=False)
+        service.current_page = "main"
+        service._set_run_mode(True)
+        before_spec = service.read_spec()
+        before_dirty = service._dirty
+        self.assertTrue(service.handle_command({"name": "inject_data", "payload": {
+            "point": "device.enabled", "value": False, "sequence": 10,
+        }})["ok"])
+        service._run_canvas_event("enabled", "value_changed", 1)
+        pending = next(point for point in service.ui_state()["runtime_data"]["points"] if point["id"] == "device.enabled")["pending"]
+        self.assertIsNotNone(pending)
+        service.handle_command({"name": "inject_data", "payload": {
+            "point": "device.enabled", "value": False, "sequence": 12,
+        }})
+        service.handle_command({"name": "confirm_data_write", "payload": {
+            "point": "device.enabled", "request_id": pending["request_id"], "accepted": True, "value": True, "sequence": 11,
+        }})
+        scene = service.build_preview_scene(include_program=False)
+        self.assertTrue(next(node for node in scene["nodes"] if node["id"] == "enabled")["checked"])
+        self.assertEqual(service.read_spec(), before_spec)
+        self.assertEqual(service._dirty, before_dirty)
+        self.assertTrue(service.handle_command({"name": "release_data_override", "payload": {"point": "device.enabled"}})["ok"])
+        scene = service.build_preview_scene(include_program=False)
+        self.assertFalse(next(node for node in scene["nodes"] if node["id"] == "enabled")["checked"])
 
 
 if __name__ == "__main__":

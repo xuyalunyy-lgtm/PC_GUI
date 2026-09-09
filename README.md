@@ -199,6 +199,14 @@ git push -u origin main
 - `preview/preview_program.json` 仅供编辑器诊断/预览使用；清单明确标记为非交付运行时依赖。设备侧将 `ui_device_data_port_init()` 填入实际总线、网络或应用模型回调，再通过 `ui_project_init_with_data()` 或 `ui_project_set_data_port()` 接入。
 - 刷新策略有明确运行时语义：`push` 由端口订阅推送并缓存，端口注册后应主动发送当前快照；`on_page_show` 在进入页面时读取，`poll` 由设备的 LVGL/UI 定时器调用 `ui_data_bindings_poll_active()`，`manual` 则按需调用 `ui_data_bindings_refresh_point()`。端口的 `subscribe` 回调必须在 LVGL/UI 线程执行；来自 ISR、网络或工作线程的数据应先投递回应用的 UI 任务。文本数据的指针需由设备适配层保持有效，直到该数据点的下一次更新或端口卸载。
 
+### 运行态仲裁与 v2 端口
+
+- 设计态（DSL）、页面态、会话态和数据态相互隔离：保存、撤销和生成只处理 DSL；数据注入、写入确认、断线与 Mock 操作只影响当前运行会话。刷新 WebView2、重建预览和切页都会恢复会话态；关闭工程或进程才创建新会话。
+- `external`（设备优先）在设备确认前短暂显示用户输入，确认后采用最新设备值；`ui`（用户覆盖优先）会缓存设备新值，点击“恢复数据控制”后立即显示该缓存；`last_write_wins` 以会话操作序号裁决，迟到确认不会回写较新的值。当前页重置只清页面态，会话/全部重置会释放用户覆盖与导航/焦点，但都会保留最新设备数据。
+- `ui_data_port_t` 仍兼容 v1 同步 `write()`：返回 `true` 即表示同步接受。新生成的 v2 端口可实现 `write_async()`，其 `ui_data_write_request_t` 携带 `session_id`、`point_sequence`、`request_id`；设备必须原样回传这些字段到确认回调，并在 LVGL/UI 线程中回调。每个数据点最多一个异步写入在途，后续输入合并为最后一个待发送值。
+- 生成端的数据缓存自有字符串与值存储，默认字符串上限为 255 个 UTF-8 字节加终止符；超长值会显式失败，绝不保存 LVGL 或设备回调的临时文本指针。`test_support/ui_mock_data_port.*` 提供断线、拒绝、延迟确认和手动确认控制，不进入生产 CMake。
+- 生成的 `test_support/ui_data_test_vectors.json` 包含 external/UI/last-write-wins、拒绝写入和乱序确认的公共测试向量；可作为设备适配器、模拟器和预览集成的对照输入。
+
 ```c
 ui_data_port_t port;
 ui_device_data_port_init(&port, app_context);
