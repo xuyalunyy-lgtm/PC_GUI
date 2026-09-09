@@ -188,6 +188,24 @@ class BindingRef:
     kind: BindingKind
     key: str
     dsl_path: str
+    mode: str = "read"
+    transform: str = "identity"
+    legacy: bool = False
+
+
+@dataclass(frozen=True)
+class DataPointIR:
+    """One device-facing data point, independent of any preview runtime."""
+
+    point_id: str
+    value_type: str
+    access: str
+    update: str
+    ownership: str
+    default: str | int | float | bool | None
+    unit: str
+    description: str
+    declared: bool
 
 
 def frozen_map(data: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:

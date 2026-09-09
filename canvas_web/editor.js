@@ -24,6 +24,9 @@
     "event_trigger", "event_action", "event_page", "event_target",
     "event_property", "event_value", "event_callback",
   ]);
+  const DATA_BINDING_FIELDS = new Set([
+    "data_binding_property", "data_binding_point", "data_binding_mode",
+  ]);
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
   // debounced, optimistic property commit as the rest of the Inspector.
@@ -77,6 +80,7 @@
   let lastUiState = null;
   let codeFiles = {};
   let codeRequest = null;
+  let dataPointEditingId = "";
   function refreshCode() {
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
@@ -203,6 +207,7 @@
       widget.text || "",
       widget.visible === false ? "0" : "1",
       widget.locked ? "1" : "0",
+      widget.data_bound ? "1" : "0",
       widget.layout_type || "",
       expanded[widget.id] === false ? "0" : "1",
     ].join("\x1f"));
@@ -361,6 +366,7 @@
       }
       const label = document.createElement("span");
       label.className = "widget-tree-label";
+      if (widget.data_bound) label.dataset.dataBound = "true";
       const typeLabel = WIDGET_TYPE_LABELS[widget.type] || widget.type || "";
       const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
       const labelText = (widget.id || "") + " · " + typeLabel + textBit;
@@ -1258,6 +1264,107 @@
     setEventDependentFields(form);
   }
 
+  function dataBindingProperties(type) {
+    const entries = [];
+    if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push(["text", "文字"]);
+    if (["dropdown", "roller"].includes(type)) entries.push(["options", "选项"]);
+    if (["slider", "bar", "arc"].includes(type)) entries.push(["value", "数值"]);
+    if (["switch", "checkbox"].includes(type)) entries.push(["checked", "选中状态"]);
+    entries.push(["visible", "可见性"]);
+    return entries;
+  }
+
+  function currentDataBindings(form) {
+    try {
+      const raw = JSON.parse(form.dataset.dataBindings || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  function dataBindingPatch(form) {
+    const property = String(form.elements.data_binding_property && form.elements.data_binding_property.value || "");
+    const point = String(form.elements.data_binding_point && form.elements.data_binding_point.value || "");
+    const mode = String(form.elements.data_binding_mode && form.elements.data_binding_mode.value || "read");
+    if (!property) return { ok: false, message: "当前控件没有可连接的数据属性" };
+    const bindings = currentDataBindings(form);
+    if (!point) delete bindings[property];
+    else bindings[property] = { point: point, mode: mode || "read", transform: "identity" };
+    return { ok: true, bindings: Object.keys(bindings).length ? bindings : null };
+  }
+
+  function queueDataBinding(form, immediate) {
+    if (!form || composingProperty) return;
+    const result = dataBindingPatch(form);
+    if (!result.ok) {
+      if ($("status")) $("status").textContent = result.message;
+      return;
+    }
+    propertyInteraction = "data-binding-" + (++propertyInteractionCounter);
+    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { binding: result.bindings });
+    const id = form.elements.id ? form.elements.id.value : "";
+    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, immediate ? 0 : 150);
+  }
+
+  function renderDataBinding(widget, next) {
+    const form = $("props");
+    const group = $("data-binding-group");
+    if (!form || !group) return;
+    const multi = ((next && next.selected_ids) || []).length > 1;
+    const entries = widget && !multi ? dataBindingProperties(widget.type || "") : [];
+    group.hidden = !entries.length;
+    if (!entries.length) return;
+    const propSelect = form.elements.data_binding_property;
+    const pointSelect = form.elements.data_binding_point;
+    const modeSelect = form.elements.data_binding_mode;
+    const hint = $("data-binding-hint");
+    const bindings = (widget && (widget.data_bindings || widget.binding)) || {};
+    const available = new Set(entries.map((item) => item[0]));
+    let selectedProperty = String(form.dataset.dataBindingProperty || "");
+    if (!available.has(selectedProperty)) {
+      selectedProperty = Object.keys(bindings).find((key) => available.has(key)) || entries[0][0];
+    }
+    form.dataset.dataBindingProperty = selectedProperty;
+    propSelect.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
+    propSelect.value = selectedProperty;
+    const raw = bindings[selectedProperty];
+    const existing = typeof raw === "string" ? { point: raw, mode: "read", legacy: true } : (raw || {});
+    const expected = { text: "string", options: "string", value: "number", checked: "boolean", visible: "boolean" }[selectedProperty];
+    const allPoints = (next && next.data_contract && Array.isArray(next.data_contract.points)) ? next.data_contract.points : [];
+    const compatible = allPoints.filter((point) => point && point.type === expected);
+    pointSelect.replaceChildren(new Option("未连接", ""));
+    compatible.forEach((point) => {
+      const label = point.id + (point.unit ? " · " + point.unit : "") + (point.declared === false ? " · legacy" : "");
+      pointSelect.appendChild(new Option(label, point.id));
+    });
+    if (existing.point && !compatible.some((point) => point.id === existing.point)) {
+      pointSelect.appendChild(new Option(existing.point + " · 类型不匹配/旧绑定", existing.point));
+    }
+    pointSelect.value = existing.point || "";
+    const writable = (selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
+      || (selectedProperty === "checked" && ["switch", "checkbox"].includes(widget.type))
+      || (selectedProperty === "text" && widget.type === "textarea");
+    Array.from(modeSelect.options).forEach((option) => {
+      option.disabled = option.value !== "read" && !writable;
+    });
+    modeSelect.value = writable && ["write", "two_way"].includes(existing.mode) ? existing.mode : "read";
+    propSelect.disabled = !!next.run_mode;
+    pointSelect.disabled = !!next.run_mode || !compatible.length && !existing.point;
+    modeSelect.disabled = !!next.run_mode || !pointSelect.value;
+    $("btn-data-disconnect").disabled = !!next.run_mode || !existing.point;
+    $("btn-data-center").disabled = !!next.run_mode;
+    if (hint) {
+      hint.textContent = compatible.length
+        ? (writable ? "选择数据点后自动保存；双向同步会在控件值变化时写入设备端口。" : "此属性仅支持设备 → 控件；需要交互写回请使用输入型控件。")
+        : "数据中心还没有与此属性类型匹配的数据点。先创建数据点，再连接。";
+    }
+    group.open = !!existing.point || group.open;
+    form.dataset.dataBindings = JSON.stringify(bindings || {});
+  }
+
   function queueDeferredProperty(input, allowBlurCommit) {
     if (!input || input.disabled ||
         (!DEFERRED_PROPERTY_FIELDS.has(input.name) && !(allowBlurCommit && BLUR_COMMIT_FIELDS.has(input.name))) ||
@@ -1383,6 +1490,67 @@
     }
   }
 
+  function resetDataPointForm() {
+    const form = $("data-point-form");
+    if (!form) return;
+    dataPointEditingId = "";
+    form.reset();
+    form.elements.type.value = "number";
+    form.elements.access.value = "read";
+    form.elements.update.value = "push";
+    form.elements.ownership.value = "external";
+    if ($("btn-data-delete")) $("btn-data-delete").disabled = true;
+  }
+
+  function editDataPoint(point) {
+    const form = $("data-point-form");
+    if (!form || !point) return;
+    dataPointEditingId = String(point.id || "");
+    ["id", "type", "access", "update", "ownership", "unit", "description"].forEach((name) => {
+      if (form.elements[name]) form.elements[name].value = point[name] == null ? "" : String(point[name]);
+    });
+    form.elements.default.value = point.default == null ? "" : String(point.default);
+    if ($("btn-data-delete")) $("btn-data-delete").disabled = false;
+  }
+
+  function renderDataCenter(next) {
+    const list = $("data-point-list");
+    const form = $("data-point-form");
+    if (!list || !form) return;
+    const projection = (next && next.data_contract) || { points: [], bindings: [] };
+    const points = Array.isArray(projection.points) ? projection.points : [];
+    list.replaceChildren(...points.map((point) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "data-point-row" + (String(point.id) === dataPointEditingId ? " active" : "");
+      row.dataset.point = String(point.id || "");
+      const info = document.createElement("span");
+      const name = document.createElement("strong");
+      name.textContent = point.id || "(未命名)";
+      const detail = document.createElement("small");
+      detail.textContent = [point.type, point.access, point.update].filter(Boolean).join(" · ");
+      info.append(name, detail);
+      const usage = document.createElement("em");
+      const count = (projection.bindings || []).filter((binding) => binding && binding.point === point.id).length;
+      usage.textContent = count ? (count + " 个连接") : "未连接";
+      row.append(info, usage);
+      row.addEventListener("click", () => {
+        editDataPoint(point);
+        renderDataCenter(lastUiState);
+      });
+      return row;
+    }));
+    if (!points.length) {
+      const empty = document.createElement("p");
+      empty.className = "panel-hint";
+      empty.textContent = "还没有数据点。先创建一个可复用的设备数据点，再在组件属性中连接它。";
+      list.appendChild(empty);
+    }
+    const selected = points.find((point) => String(point.id) === dataPointEditingId);
+    if (selected && !form.contains(document.activeElement)) editDataPoint(selected);
+    if (!selected && dataPointEditingId && !form.contains(document.activeElement)) resetDataPointForm();
+  }
+
   function renderLists(next) {
     try {
       if (Array.isArray(next.pages)) {
@@ -1437,6 +1605,7 @@
       const widgets = $("widget-tree");
       if (widgets) renderWidgetTree(next);
       if (Array.isArray(next.issues)) renderIssues(next.issues);
+      renderDataCenter(next);
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
       if (!bar.dataset.ready) {
@@ -1752,6 +1921,7 @@
     if (pick) pick.disabled = !hasImage || multi;
     renderComponentProps(widget, next, sources);
     renderLayoutPanel(widget, next);
+    renderDataBinding(widget, next);
     form.dataset.selectionKey = JSON.stringify(next.selected_ids || []);
   }
 
@@ -2494,6 +2664,10 @@
         form.dataset.eventSourceTrigger = eventPatch.sourceTrigger;
       }
     }
+    if (form.elements.data_binding_property && !$("data-binding-group").hidden) {
+      const bindingPatch = dataBindingPatch(form);
+      if (bindingPatch.ok) patch.binding = bindingPatch.bindings;
+    }
     const targetId = form.elements.id ? form.elements.id.value : "";
     pendingPropertyPatch = patch;
     pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || targetId);
@@ -2502,7 +2676,7 @@
 
   $("props").addEventListener("focusin", (ev) => {
     const input = ev.target;
-    if (!input || (!LIVE_PROPERTY_FIELDS.has(input.name) && !EVENT_BINDING_FIELDS.has(input.name) && !DEFERRED_PROPERTY_FIELDS.has(input.name) && !BLUR_COMMIT_FIELDS.has(input.name))) return;
+    if (!input || (!LIVE_PROPERTY_FIELDS.has(input.name) && !EVENT_BINDING_FIELDS.has(input.name) && !DATA_BINDING_FIELDS.has(input.name) && !DEFERRED_PROPERTY_FIELDS.has(input.name) && !BLUR_COMMIT_FIELDS.has(input.name))) return;
     propertyInteraction = "property-" + (++propertyInteractionCounter);
     const form = input.form;
     if (!pendingPropertyPatch) pendingPropertyTarget = capturePropertyTarget(form && form.elements.id ? form.elements.id.value : "");
@@ -2512,12 +2686,18 @@
     composingProperty = false;
     if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
+    else if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
+      if (ev.target.name !== "data_binding_property") queueDataBinding(ev.target.form);
+    }
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
   $("props").addEventListener("input", (ev) => {
     if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
+    else if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
+      if (ev.target.name !== "data_binding_property") queueDataBinding(ev.target.form);
+    }
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
@@ -2528,6 +2708,15 @@
     }
     if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) {
       queueEventBinding(ev.target.form);
+      return;
+    }
+    if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
+      if (ev.target.name === "data_binding_property") {
+        ev.target.form.dataset.dataBindingProperty = ev.target.value;
+        if (lastUiState) renderDataBinding(lastUiState.selected_widget, lastUiState);
+      } else {
+        queueDataBinding(ev.target.form, true);
+      }
       return;
     }
     if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) {
@@ -2546,6 +2735,9 @@
     } else if (ev.target && EVENT_BINDING_FIELDS.has(ev.target.name)) {
       queueEventBinding(ev.target.form);
       commitPendingProperty();
+    } else if (ev.target && DATA_BINDING_FIELDS.has(ev.target.name) && ev.target.name !== "data_binding_property") {
+      queueDataBinding(ev.target.form, true);
+      commitPendingProperty();
     } else if (ev.target && DEFERRED_PROPERTY_FIELDS.has(ev.target.name)) {
       queueDeferredProperty(ev.target);
       commitPendingProperty();
@@ -2555,6 +2747,71 @@
     } else if (ev.target && LIVE_PROPERTY_FIELDS.has(ev.target.name)) commitPendingProperty();
     window.setTimeout(() => { if (lastUiState) renderProps(lastUiState.selected_widget, lastUiState); }, 0);
   });
+  if ($("btn-data-center")) {
+    $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
+  }
+  if ($("btn-data-disconnect")) {
+    $("btn-data-disconnect").addEventListener("click", () => {
+      const form = $("props");
+      const prop = form && form.elements.data_binding_property && form.elements.data_binding_property.value;
+      if (!form || !prop) return;
+      const bindings = currentDataBindings(form);
+      delete bindings[prop];
+      form.dataset.dataBindings = JSON.stringify(bindings);
+      form.elements.data_binding_point.value = "";
+      form.elements.data_binding_mode.value = "read";
+      queueDataBinding(form, true);
+    });
+  }
+  if ($("btn-data-new")) {
+    $("btn-data-new").addEventListener("click", () => {
+      resetDataPointForm();
+      const input = $("data-point-form").elements.id;
+      if (input) input.focus();
+      renderDataCenter(lastUiState);
+    });
+  }
+  if ($("data-point-form")) {
+    $("data-point-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const form = ev.target;
+      const type = String(form.elements.type.value || "string");
+      const rawDefault = String(form.elements.default.value || "").trim();
+      let value;
+      if (rawDefault) {
+        if (type === "number") {
+          value = Number(rawDefault);
+          if (!Number.isFinite(value)) { $("status").textContent = "默认 Mock 值必须是有效数值"; return; }
+        } else if (type === "boolean") {
+          if (!["true", "false"].includes(rawDefault.toLowerCase())) { $("status").textContent = "布尔默认值只能是 true 或 false"; return; }
+          value = rawDefault.toLowerCase() === "true";
+        } else value = rawDefault;
+      }
+      const point = {
+        id: String(form.elements.id.value || "").trim(),
+        type: type,
+        access: form.elements.access.value,
+        update: form.elements.update.value,
+        ownership: form.elements.ownership.value,
+        unit: String(form.elements.unit.value || "").trim(),
+        description: String(form.elements.description.value || "").trim(),
+      };
+      if (!point.id) { $("status").textContent = "数据点 ID 不能为空"; form.elements.id.focus(); return; }
+      if (rawDefault) point.default = value;
+      const result = await commandAsync("upsert_data_point", { point: point, old_id: dataPointEditingId || point.id });
+      if (!result || result.ok === false) $("status").textContent = (result && result.error) || "保存数据点失败";
+      else dataPointEditingId = point.id;
+    });
+  }
+  if ($("btn-data-delete")) {
+    $("btn-data-delete").addEventListener("click", async () => {
+      if (!dataPointEditingId) return;
+      if (!window.confirm("删除数据点 '" + dataPointEditingId + "'？已连接的组件会阻止删除。")) return;
+      const result = await commandAsync("delete_data_point", { id: dataPointEditingId });
+      if (!result || result.ok === false) { $("status").textContent = (result && result.error) || "删除数据点失败"; return; }
+      resetDataPointForm();
+    });
+  }
   $("btn-fit-canvas").addEventListener("click", () => {
     workspaceLayout.zoom_mode = "fit";
     applyWorkspaceLayout(workspaceLayout);

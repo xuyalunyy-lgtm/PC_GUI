@@ -2,11 +2,13 @@
 """Full-pipeline component emission for Generator API v3."""
 from __future__ import annotations
 
+from typing import Any
+
 from codegen.cwriter import CWriter
 from codegen.v3.capability import DEFAULT_REGISTRY
-from codegen.v3.enums import LayoutKind, StylePart, StyleState, WidgetKind
+from codegen.v3.enums import BindingKind, LayoutKind, StylePart, StyleState, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
-from codegen.v3.emitters._util import fingerprint, size_expr, style_prop_payload
+from codegen.v3.emitters._util import collect_bindings, enum_token, fingerprint, size_expr, style_prop_payload
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, obj_set_call
 from ui_productivity import BEGIN, END, c_utf8_string
 
@@ -23,6 +25,102 @@ def _creator(widget: WidgetIR) -> str:
     if widget.kind == WidgetKind.COMPONENT:
         raise ValueError(f"nested components not supported yet at {widget.dsl_path}")
     return DEFAULT_REGISTRY.get(widget.kind).creator
+
+
+def _component_binding_prefix(component: ComponentIR) -> str:
+    return f"UI_COMPONENT_{component.name.upper()}"
+
+
+def _emit_component_binding_declarations(header: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str) -> None:
+    bindings = collect_bindings(fake_page)
+    prefix = _component_binding_prefix(component)
+    for kind in ("text", "value", "checked", "visible"):
+        seen: set[str] = set()
+        keys: list[str] = []
+        for _widget, binding in bindings.get(kind, []):
+            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
+            if token not in seen:
+                seen.add(token)
+                keys.append(token)
+        header.blank()
+        header.begin_block("typedef enum")
+        header.line(f"{prefix}_{kind.upper()}_NONE = 0,")
+        for token in keys:
+            header.line(f"{token},")
+        header.end_block(f" {prefix.lower()}_{kind}_key_t;")
+    header.blank()
+    header.line(f"bool ui_component_{component.name}_set_text({type_name} *comp, {prefix.lower()}_text_key_t key, const char *value);")
+    header.line(f"bool ui_component_{component.name}_set_value({type_name} *comp, {prefix.lower()}_value_key_t key, int32_t value);")
+    header.line(f"bool ui_component_{component.name}_set_checked({type_name} *comp, {prefix.lower()}_checked_key_t key, bool checked);")
+    header.line(f"bool ui_component_{component.name}_set_visible({type_name} *comp, {prefix.lower()}_visible_key_t key, bool visible);")
+
+
+def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str) -> None:
+    bindings = collect_bindings(fake_page)
+    prefix = _component_binding_prefix(component)
+
+    def emit_setter(kind: str, value_type: str, body) -> None:
+        source.blank()
+        source.begin_block(f"bool ui_component_{component.name}_set_{kind}({type_name} *comp, {prefix.lower()}_{kind}_key_t key, {value_type} value)")
+        source.line("if (!comp || !comp->initialized) return false;")
+        source.begin_block("switch (key)")
+        seen: set[str] = set()
+        for widget, binding in bindings.get(kind, []):
+            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
+            if token in seen:
+                continue
+            seen.add(token)
+            source.line(f"case {token}:")
+            source._indent += 1
+            for other_widget, other_binding in bindings.get(kind, []):
+                if other_binding.key == binding.key:
+                    body(other_widget, other_binding)
+            source.line("return true;")
+            source._indent -= 1
+        source.line("default: return false;")
+        source.end_block()
+        source.end_block()
+
+    def text_body(widget: WidgetIR, binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        if widget.kind == WidgetKind.BUTTON and widget.button_label_ident:
+            source.line(f"if (comp->internal.{widget.button_label_ident}) lv_label_set_text(comp->internal.{widget.button_label_ident}, value);")
+            return
+        cap = DEFAULT_REGISTRY.get(widget.kind)
+        if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
+            if widget.kind == WidgetKind.ROLLER:
+                source.line(f"if ({obj}) lv_roller_set_options({obj}, value, LV_ROLLER_MODE_NORMAL);")
+            elif widget.kind == WidgetKind.DROPDOWN:
+                source.line(f"if ({obj}) lv_dropdown_set_options({obj}, value);")
+            return
+        if cap.text_setter:
+            source.line(f"if ({obj}) {cap.text_setter}({obj}, value);")
+
+    def value_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        cap = DEFAULT_REGISTRY.get(widget.kind)
+        if not cap.value_setter:
+            return
+        if widget.kind == WidgetKind.ARC:
+            source.line(f"if ({obj}) {cap.value_setter}({obj}, value);")
+            if widget.arc_label_ident:
+                source.line("{ char buf[16]; lv_snprintf(buf, sizeof(buf), \"%d\", (int)value);")
+                source.line(f"  if (comp->internal.{widget.arc_label_ident}) lv_label_set_text(comp->internal.{widget.arc_label_ident}, buf); }}")
+        else:
+            source.line(f"if ({obj}) {cap.value_setter}({obj}, value, LV_ANIM_OFF);")
+
+    def checked_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        source.line(f"if ({obj}) {{ if (value) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
+
+    def visible_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        source.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+
+    emit_setter("text", "const char *", text_body)
+    emit_setter("value", "int32_t", value_body)
+    emit_setter("checked", "bool", checked_body)
+    emit_setter("visible", "bool", visible_body)
 
 
 def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[str, str]:
@@ -86,6 +184,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     header.line(f"UI_API void ui_component_{name}_deinit({type_name} *comp);")
     header.line(f"UI_API bool ui_component_{name}_apply_props({type_name} *comp, const {props_type} *props);")
     header.line(f"UI_API lv_obj_t *ui_component_{name}_root(const {type_name} *comp);")
+    _emit_component_binding_declarations(header, component, fake_page, type_name)
 
     source = CWriter()
     source.comment(f"Generated component source v{project.generator_api_version}: {name}")
@@ -181,6 +280,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     source.begin_block(f"UI_API lv_obj_t *ui_component_{name}_root(const {type_name} *comp)")
     source.line("return (comp && comp->initialized) ? comp->root : NULL;")
     source.end_block()
+
+    _emit_component_binding_setters(source, component, fake_page, type_name)
     source.line(END)
     return header.text(), source.text()
 

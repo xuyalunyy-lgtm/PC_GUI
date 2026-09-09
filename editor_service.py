@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
+from data_contract import contract_projection
 from dummy_ui import (
     DummyBool,
     DummyCanvas,
@@ -83,6 +84,7 @@ from ui_productivity import (
     lvgl_code,
     normalize_project,
     ordered_widgets,
+    requires_data_port,
     ensure_page_keyboard_links,
     textarea_for_keyboard,
     validate_spec,
@@ -354,6 +356,8 @@ class EditorService:
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
         data = spec or self._document.spec
+        if requires_data_port(data):
+            return "v3"
         version = data.get("generator_api_version", 2)
         return "v3" if str(version) in {"3", "v3"} else "v2"
 
@@ -535,6 +539,7 @@ class EditorService:
                 "text": widget.get("text"),
                 "visible": widget.get("visible", True) is not False,
                 "locked": bool(widget.get("locked")),
+                "data_bound": bool(widget.get("binding")),
                 "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
             })
         selected = self._selected_widget_dict(spec)
@@ -561,6 +566,7 @@ class EditorService:
             selected["event_property"] = str(event.get("property") or "value")
             selected["event_value"] = event.get("value", "")
             selected["event_callback"] = str(event.get("name") or "")
+            selected["data_bindings"] = copy.deepcopy(selected.get("binding") or {})
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
@@ -646,6 +652,7 @@ class EditorService:
             "capability_version": CAPABILITY_CATALOG_VERSION,
             "generator": generator,
             "runtime_metrics": self.runtime_metrics(),
+            "data_contract": contract_projection(spec),
         }
         if include_catalog:
             state["capability_catalog"] = get_capability_catalog()
@@ -1278,6 +1285,8 @@ class EditorService:
             "set_screen": lambda: self._set_screen(payload),
             "set_grid": lambda: self._set_grid(payload),
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
+            "upsert_data_point": lambda: self._upsert_data_point(payload),
+            "delete_data_point": lambda: self._delete_data_point(payload),
             "set_workspace_layout": lambda: self._set_workspace_layout(payload),
             "nudge": lambda: self.nudge(str(payload.get("keysym") or "Right"), int(payload.get("state") or 0)),
             "enter_component": lambda: self.enter_component_scope(str(payload.get("id") or "") or None),
@@ -1471,7 +1480,7 @@ class EditorService:
             self._workspace_layout["drawer_open"] = bool(layout["drawer_open"])
         if "drawer_panel" in layout:
             panel = str(layout["drawer_panel"] or "issues")
-            self._workspace_layout["drawer_panel"] = panel if panel in {"issues", "code", "dsl", "log"} else "issues"
+            self._workspace_layout["drawer_panel"] = panel if panel in {"issues", "code", "data", "dsl", "log"} else "issues"
         if "zoom_mode" in layout:
             mode = str(layout["zoom_mode"] or "fit")
             self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"
@@ -1479,6 +1488,110 @@ class EditorService:
         self._save_workspace_settings()
         # Intentionally not recorded in undo / DSL history.
         self._push_instant_canvas()
+
+    @staticmethod
+    def _rewrite_data_point_references(spec: dict[str, Any], old_id: str, new_id: str) -> None:
+        """Keep bindings stable when a human renames a managed data point."""
+        for collection_name in ("pages", "components"):
+            for scope in spec.get(collection_name) or []:
+                if not isinstance(scope, dict):
+                    continue
+                for widget in scope.get("widgets") or []:
+                    if not isinstance(widget, dict) or not isinstance(widget.get("binding"), dict):
+                        continue
+                    bindings = widget["binding"]
+                    for prop, raw in list(bindings.items()):
+                        if raw == old_id:
+                            bindings[prop] = new_id
+                        elif isinstance(raw, dict) and raw.get("point") == old_id:
+                            updated = dict(raw)
+                            updated["point"] = new_id
+                            bindings[prop] = updated
+
+    def _upsert_data_point(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        raw_point = payload.get("point")
+        if not isinstance(raw_point, dict):
+            raise ValueError("数据中心需要一个数据点对象")
+        point = copy.deepcopy(raw_point)
+        point_id = str(point.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("数据点 ID 不能为空")
+        point["id"] = point_id
+        old_id = str(payload.get("old_id") or point_id).strip()
+        spec = self.read_spec()
+        contract = copy.deepcopy(spec.get("data_contract") or {"version": 1, "points": []})
+        points = list(contract.get("points") or [])
+        if not isinstance(contract, dict) or not isinstance(points, list):
+            raise ValueError("data_contract 格式无效")
+        index = next((i for i, item in enumerate(points) if isinstance(item, dict) and item.get("id") == old_id), None)
+        if index is None:
+            if any(isinstance(item, dict) and item.get("id") == point_id for item in points):
+                raise ValueError(f"数据点 ID 已存在：{point_id}")
+            points.append(point)
+        else:
+            if old_id != point_id and any(
+                i != index and isinstance(item, dict) and item.get("id") == point_id
+                for i, item in enumerate(points)
+            ):
+                raise ValueError(f"数据点 ID 已存在：{point_id}")
+            points[index] = point
+            if old_id != point_id:
+                self._rewrite_data_point_references(spec, old_id, point_id)
+        contract["version"] = 1
+        contract["points"] = points
+        spec["data_contract"] = contract
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec, change_set={
+            "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
+        })
+        self.status.configure(text=f"已保存数据点：{point_id}")
+        self.render_preview(spec)
+        return {"ok": True, "point": point_id}
+
+    def _delete_data_point(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        point_id = str(payload.get("id") or "").strip()
+        if not point_id:
+            raise ValueError("缺少要删除的数据点 ID")
+        spec = self.read_spec()
+        users: list[str] = []
+        for collection_name in ("pages", "components"):
+            for scope in spec.get(collection_name) or []:
+                if not isinstance(scope, dict):
+                    continue
+                scope_name = str(scope.get("name") or "")
+                for widget in scope.get("widgets") or []:
+                    binding = widget.get("binding") if isinstance(widget, dict) else None
+                    if not isinstance(binding, dict):
+                        continue
+                    for prop, raw in binding.items():
+                        bound = raw if isinstance(raw, str) else raw.get("point") if isinstance(raw, dict) else None
+                        if bound == point_id:
+                            users.append(f"{scope_name}.{widget.get('id')}.{prop}")
+        if users:
+            raise ValueError(f"数据点仍被使用：{'、'.join(users)}；请先在组件属性中断开绑定")
+        contract = copy.deepcopy(spec.get("data_contract") or {})
+        points = [
+            item for item in (contract.get("points") or [])
+            if not isinstance(item, dict) or item.get("id") != point_id
+        ]
+        if len(points) == len(contract.get("points") or []):
+            return {"ok": True, "skipped": True}
+        contract["version"] = 1
+        contract["points"] = points
+        spec["data_contract"] = contract
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec, change_set={
+            "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
+        })
+        self.status.configure(text=f"已删除数据点：{point_id}")
+        self.render_preview(spec)
+        return {"ok": True}
 
     def _apply_hot_widget_patch_cow(
         self,
@@ -1763,6 +1876,22 @@ class EditorService:
                 widget.pop("events", None)
             else:
                 widget["events"] = patch["events"]
+        if "binding" in patch and not multi:
+            binding = patch["binding"]
+            if binding is None or binding == "":
+                widget.pop("binding", None)
+            elif isinstance(binding, dict):
+                cleaned = {
+                    str(key): copy.deepcopy(value)
+                    for key, value in binding.items()
+                    if value not in ("", None)
+                }
+                if cleaned:
+                    widget["binding"] = cleaned
+                else:
+                    widget.pop("binding", None)
+            else:
+                raise ValueError("数据绑定必须是对象")
         if "parent" in patch and not multi:
             parent = patch["parent"] or None
             if parent in {PAGE_PARENT_LABEL, "(Page)"}:

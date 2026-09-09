@@ -14,6 +14,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
     header.include_local("ui_hooks.h")
+    header.include_local("data/ui_data_bindings.h")
     header.include_sys("stdbool.h")
     header.include_sys("stddef.h")
     for page in project.pages:
@@ -35,6 +36,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("lv_obj_t *parent;")
     header.line("const ui_project_hooks_t *hooks;")
     header.line("void *user_data;")
+    header.line("ui_data_bindings_t *data_bindings;")
     header.line("ui_page_id_t current;")
     header.line("ui_page_id_t history[UI_ROUTER_HISTORY_CAPACITY];")
     header.line("int history_len;")
@@ -50,12 +52,15 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("ui_router_t router;")
     header.line("ui_project_hooks_t hooks_storage;")
     header.line("const ui_project_hooks_t *hooks;")
+    header.line("ui_data_bindings_t data_bindings;")
     header.line("bool initialized;")
     header.end_block(";")
     header.blank()
     header.line("UI_API void ui_project_hooks_init(ui_project_hooks_t *hooks);")
     header.line("UI_API bool ui_project_init(ui_project_t *project, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data);")
+    header.line("UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data, const ui_data_port_t *data_port);")
     header.line("UI_API void ui_project_deinit(ui_project_t *project);")
+    header.line("UI_API void ui_project_set_data_port(ui_project_t *project, const ui_data_port_t *data_port);")
     header.line("UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page);")
     header.line("UI_API bool ui_project_back(ui_project_t *project);")
     header.line("UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page);")
@@ -152,6 +157,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->active_slot = pending;")
     source.line("router->current = page;")
     source.line("router->has_page = true;")
+    source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
     source.line("ui_router_show_page(router, page, pending);")
     source.line("return true;")
     source.end_block()
@@ -165,8 +171,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.blank()
 
     source.begin_block(
-        "UI_API bool ui_project_init(ui_project_t *project, lv_obj_t *parent, "
-        "const ui_project_hooks_t *hooks, void *user_data)"
+        "UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, "
+        "const ui_project_hooks_t *hooks, void *user_data, const ui_data_port_t *data_port)"
     )
     source.line("if (!project || !parent) return false;")
     source.line("if (project->initialized) return false;")
@@ -182,8 +188,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("project->router.hooks = project->hooks;")
     source.line("project->router.user_data = user_data;")
     source.line("project->router.active_slot = 0;")
+    source.line("project->router.data_bindings = &project->data_bindings;")
+    source.line("ui_data_bindings_init(&project->data_bindings, &project->router, data_port);")
     source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{")
     source._indent += 1
+    source.line("ui_data_bindings_deinit(&project->data_bindings);")
     source.line("memset(project, 0, sizeof(*project));")
     source.line("return false;")
     source._indent -= 1
@@ -193,10 +202,25 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block()
     source.blank()
 
+    source.begin_block(
+        "UI_API bool ui_project_init(ui_project_t *project, lv_obj_t *parent, "
+        "const ui_project_hooks_t *hooks, void *user_data)"
+    )
+    source.line("return ui_project_init_with_data(project, parent, hooks, user_data, NULL);")
+    source.end_block()
+    source.blank()
+
     source.begin_block("UI_API void ui_project_deinit(ui_project_t *project)")
     source.line("if (!project || !project->initialized) return;")
     source.line("ui_router_deinit_active(&project->router);")
+    source.line("ui_data_bindings_deinit(&project->data_bindings);")
     source.line("memset(project, 0, sizeof(*project));")
+    source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API void ui_project_set_data_port(ui_project_t *project, const ui_data_port_t *data_port)")
+    source.line("if (!project || !project->initialized) return;")
+    source.line("ui_data_bindings_set_port(&project->data_bindings, data_port);")
     source.end_block()
     source.blank()
 

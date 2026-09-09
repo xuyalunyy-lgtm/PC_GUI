@@ -14,6 +14,14 @@ from codegen.v3.lower import lower_project
 from codegen.v3.emitters.pages import emit_page_files
 from codegen.v3.emitters.router import emit_router_files
 from codegen.v3.emitters.components import emit_component_files
+from codegen.v3.emitters.data import (
+    data_test_vectors,
+    emit_data_bindings_header,
+    emit_data_bindings_source,
+    emit_data_port_header,
+    emit_device_port_stub,
+    emit_mock_data_port,
+)
 from ui_productivity import materialize_dependencies, normalize_project, validate_project
 
 
@@ -136,6 +144,32 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         }
         for item in collect_resources(project)
     ]
+    data_routes = [
+        {
+            "page": page.name,
+            "widget": widget.object_id,
+            "property": binding.kind.value,
+            "point": binding.key,
+            "mode": binding.mode,
+            "legacy": binding.legacy,
+        }
+        for page in project.pages
+        for widget in page.widgets
+        for binding in widget.bindings
+    ]
+    data_routes.extend(
+        {
+            "page": f"component:{component.name}",
+            "widget": widget.object_id,
+            "property": binding.kind.value,
+            "point": binding.key,
+            "mode": binding.mode,
+            "legacy": binding.legacy,
+        }
+        for component in project.components
+        for widget in component.widgets
+        for binding in widget.bindings
+    )
     payload = {
         "generator_api_version": project.generator_api_version,
         "project": project.project,
@@ -148,6 +182,24 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         "components": [component.name for component in project.components],
         "generated_files": generated_rel,
         "bindings": bindings,
+        "data_contract": {
+            "version": 1,
+            "points": [
+                {
+                    "id": point.point_id,
+                    "type": point.value_type,
+                    "access": point.access,
+                    "update": point.update,
+                    "ownership": point.ownership,
+                    "default": point.default,
+                    "unit": point.unit,
+                    "description": point.description,
+                    "declared": point.declared,
+                }
+                for point in project.data_points
+            ],
+            "routes": data_routes,
+        },
         "resources": resources,
         "context_budget": estimate_context_bytes(project),
         "warnings": list(project.warnings),
@@ -155,8 +207,14 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
             "status": "emitter_ready",
             "protocol_version": 1,
             "program_ops": len((preview_program or {}).get("ops") or []),
-            "artifact": "preview_wasm/dist/lvgl_preview.js",
-            "runtime_js": "preview_wasm/js/lvgl_preview_runtime.js",
+            "editor_only": True,
+            "not_a_delivery_dependency": True,
+        },
+        "delivery": {
+            "runtime_dependencies": ["lvgl"],
+            "simulator_dependency": False,
+            "device_port": "user/ui_device_data_port.c",
+            "test_vectors": "test_support/ui_data_test_vectors.json",
         },
         "input": {"requires_driver": False},
         "languages": [locale for locale, _ in project.translations],
@@ -173,14 +231,17 @@ project({project.project} C)
 # Portable LVGL UI package; Generator API v3.
 add_library(ui_generated STATIC
     {pages}
+    data/ui_data_bindings.c
     router/ui_router.c
     user/ui_user_hooks.c
+    user/ui_device_data_port.c
     {components}
 )
 target_include_directories(ui_generated PUBLIC
     ${{CMAKE_CURRENT_SOURCE_DIR}}
     ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
     ${{CMAKE_CURRENT_SOURCE_DIR}}/components
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/data
     ${{CMAKE_CURRENT_SOURCE_DIR}}/router
     ${{CMAKE_CURRENT_SOURCE_DIR}}/user
 )
@@ -194,6 +255,7 @@ def emit_ui_generated_header(project: ProjectIR) -> str:
     w.line("#pragma once")
     w.include_local("ui_common.h")
     w.include_local("ui_hooks.h")
+    w.include_local("data/ui_data_bindings.h")
     w.include_local("ui_router.h")
     for page in project.pages:
         w.include_local(f"ui_page_{page.name}.h")
@@ -223,7 +285,22 @@ def generate_v3(
     paths.append(_write(out / "ui_common.h", emit_common_header()))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
-    generated_rel.extend(["ui_common.h", "ui_hooks.h", "ui_generated.h"])
+    paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header()))
+    paths.append(_write(out / "data" / "ui_data_bindings.h", emit_data_bindings_header(ir)))
+    paths.append(_write(out / "data" / "ui_data_bindings.c", emit_data_bindings_source(ir)))
+    mock_h, mock_c = emit_mock_data_port(ir)
+    paths.append(_write(out / "test_support" / "ui_mock_data_port.h", mock_h))
+    paths.append(_write(out / "test_support" / "ui_mock_data_port.c", mock_c))
+    paths.append(_write(
+        out / "test_support" / "ui_data_test_vectors.json",
+        json.dumps(data_test_vectors(ir), ensure_ascii=False, indent=2) + "\n",
+    ))
+    generated_rel.extend([
+        "ui_common.h", "ui_hooks.h", "ui_generated.h",
+        "data/ui_data_port.h", "data/ui_data_bindings.h", "data/ui_data_bindings.c",
+        "test_support/ui_mock_data_port.h", "test_support/ui_mock_data_port.c",
+        "test_support/ui_data_test_vectors.json",
+    ])
 
     for page in ir.pages:
         header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font)
@@ -253,6 +330,17 @@ def generate_v3(
         paths.append(_write(user_h, uh))
         paths.append(_write(user_c, uc))
     generated_rel.extend(["user/ui_user_hooks.h", "user/ui_user_hooks.c"])
+
+    device_h = out / "user" / "ui_device_data_port.h"
+    device_c = out / "user" / "ui_device_data_port.c"
+    if not (preserve_user and device_c.is_file()):
+        dh, dc = emit_device_port_stub()
+        paths.append(_write(device_h, dh))
+        paths.append(_write(device_c, dc))
+    elif not device_h.is_file():
+        dh, _dc = emit_device_port_stub()
+        paths.append(_write(device_h, dh))
+    generated_rel.extend(["user/ui_device_data_port.h", "user/ui_device_data_port.c"])
 
     paths.append(_write(out / "CMakeLists.txt", emit_cmake(ir)))
     from codegen.v3.quality import write_quality_artifacts

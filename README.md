@@ -171,3 +171,39 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 git remote add origin https://gitee.com/yydmm/lvgl-development-tool.git
 git push -u origin main
 ```
+
+## 数据契约与设备接入
+
+“数据连接”采用页面无关的数据契约：先在底部抽屉的“数据”中声明数据点，再在右侧组件属性的“数据连接”中选择控件属性、数据点与同步方向。数据点由整个工程统一管理，重命名会同步引用；仍被组件使用的数据点不能删除。
+
+```json
+{
+  "data_contract": {
+    "version": 1,
+    "points": [
+      {"id": "sensor.temperature", "type": "string", "access": "read", "update": "push", "default": "21 C", "unit": "C"},
+      {"id": "device.enabled", "type": "boolean", "access": "read_write", "default": true}
+    ]
+  },
+  "binding": {
+    "text": {"point": "sensor.temperature", "mode": "read"},
+    "checked": {"point": "device.enabled", "mode": "two_way"}
+  }
+}
+```
+
+- 支持 `number`、`boolean`、`string`；绑定方向为 `read`（设备→控件）、`write`（控件→设备）或 `two_way`。
+- 数据契约会校验类型、读写权限、多个写入控件冲突和不支持写回的控件；问题面板会定位到对应组件属性。
+- 含声明数据点或对象式绑定的 LVGL 9 工程会自动使用 Generator API v3，避免旧生成器静默丢失设备接口；既有字符串式绑定仍可在同一工程中保留，并会以 `legacy` 数据点标记，方便逐项迁移。
+- 生成目录包含 `data/ui_data_port.h`、`data/ui_data_bindings.c`、可保留修改的 `user/ui_device_data_port.c`、测试专用 `test_support/ui_mock_data_port.*` 与 `ui_data_test_vectors.json`。生产 CMake 只依赖 `lvgl`，不链接 WebView2、WASM、SDL 或 PC 模拟器。
+- `preview/preview_program.json` 仅供编辑器诊断/预览使用；清单明确标记为非交付运行时依赖。设备侧将 `ui_device_data_port_init()` 填入实际总线、网络或应用模型回调，再通过 `ui_project_init_with_data()` 或 `ui_project_set_data_port()` 接入。
+- 刷新策略有明确运行时语义：`push` 由端口订阅推送并缓存，端口注册后应主动发送当前快照；`on_page_show` 在进入页面时读取，`poll` 由设备的 LVGL/UI 定时器调用 `ui_data_bindings_poll_active()`，`manual` 则按需调用 `ui_data_bindings_refresh_point()`。端口的 `subscribe` 回调必须在 LVGL/UI 线程执行；来自 ISR、网络或工作线程的数据应先投递回应用的 UI 任务。文本数据的指针需由设备适配层保持有效，直到该数据点的下一次更新或端口卸载。
+
+```c
+ui_data_port_t port;
+ui_device_data_port_init(&port, app_context);
+ui_project_init_with_data(&project, lv_screen_active(), NULL, app_context, &port);
+
+/* 在应用自己的 LVGL 定时器/主循环中调用；生成器不擅自创建轮询节奏。 */
+ui_data_bindings_poll_active(&project.data_bindings);
+```

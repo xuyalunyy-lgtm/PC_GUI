@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from codegen.issues import GenerationIssue
+from data_contract import collect_data_contract_issues
 from editor_capabilities import EDITOR_ONLY_FIELDS, property_support, widget_capability
 from editor_core import IMAGE_DIR
 from ui_productivity import STYLE_PROPERTIES, normalize_project, validate_spec
@@ -308,6 +309,24 @@ _EVENT_STRUCTURE_CODES = frozenset({
 })
 
 
+def _check_data_contract(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
+    """Expose data-boundary errors in the existing Problems drawer."""
+    findings: list[GenerationIssue] = []
+    for item in collect_data_contract_issues(project):
+        findings.append(_issue(
+            item.level,
+            "data",
+            item.code,
+            item.message,
+            dsl_path=item.dsl_path,
+            page_id=str(item.scope or ""),
+            widget_id=item.widget_id,
+            property=item.property,
+            revision=revision,
+        ))
+    return findings
+
+
 def diagnose_project(
     spec: dict[str, Any],
     *,
@@ -332,6 +351,12 @@ def diagnose_project(
         return _unique(findings)
 
     # validate_spec 的事件类错误改由页面/组件专项检查产出（带 page_id / 焦点字段）。
+    data_findings = _check_data_contract(project, revision=revision)
+    if any(item.level == "error" for item in data_findings):
+        # validate_spec reports only the first failure.  The structured rows
+        # below carry the point, component and precise DSL path instead.
+        structure_issue = None
+    findings.extend(data_findings)
     if structure_issue is not None and structure_issue.code not in _EVENT_STRUCTURE_CODES:
         findings.append(structure_issue)
 
@@ -411,6 +436,16 @@ def diagnose_project_incremental(
     try:
         project = normalize_project(spec)
     except Exception:
+        return diagnose_project(
+            spec,
+            image_dir=image_dir,
+            generator=generator,
+            revision=revision,
+            include_pass=include_pass,
+            missing_asset_level=missing_asset_level,
+        )
+
+    if "data" in kinds or "data_contract" in kinds or "binding" in kinds:
         return diagnose_project(
             spec,
             image_dir=image_dir,

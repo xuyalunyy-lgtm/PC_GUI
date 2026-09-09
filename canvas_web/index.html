@@ -302,6 +302,31 @@
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
             </details>
+            <details id="data-binding-group" class="prop-group" data-group="data-binding">
+              <summary><span>数据连接</span><small>设备端口 · Mock</small></summary>
+              <div class="prop-grid">
+                <label class="span-2">控件属性
+                  <select name="data_binding_property"></select>
+                </label>
+                <label class="span-2">数据点
+                  <select name="data_binding_point"></select>
+                </label>
+                <label>同步方向
+                  <select name="data_binding_mode">
+                    <option value="read">设备 → 控件</option>
+                    <option value="write">控件 → 设备</option>
+                    <option value="two_way">双向同步</option>
+                  </select>
+                </label>
+                <label>管理
+                  <span class="data-binding-actions">
+                    <button type="button" id="btn-data-center">数据中心</button>
+                    <button type="button" id="btn-data-disconnect">断开</button>
+                  </span>
+                </label>
+              </div>
+              <p id="data-binding-hint" class="panel-hint"></p>
+            </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
               <div class="prop-grid">
@@ -380,6 +405,7 @@
         </section>
         <nav class="side-tabs" data-group="right">
           <button type="button" data-panel="code" class="on">代码</button>
+          <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
           <button type="button" data-panel="issues">问题</button>
           <button type="button" data-panel="log">日志</button>
@@ -389,6 +415,37 @@
             <select id="code-file"></select>
           </label>
           <pre id="code"></pre>
+        </section>
+        <section class="side-panel" data-panel="data">
+          <div id="data-center" class="data-center">
+            <div class="data-center-head">
+              <div><strong>数据中心</strong><small>设备接口与 Mock 数据共用一份契约</small></div>
+              <button type="button" id="btn-data-new">新建数据点</button>
+            </div>
+            <div id="data-point-list" class="data-point-list" role="list" aria-label="数据点"></div>
+            <form id="data-point-form" class="data-point-form">
+              <label>数据点 ID <input name="id" required placeholder="device.temperature" spellcheck="false" /></label>
+              <label>类型
+                <select name="type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select>
+              </label>
+              <label>访问
+                <select name="access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select>
+              </label>
+              <label>刷新
+                <select name="update"><option value="push">推送</option><option value="poll">轮询</option><option value="on_page_show">显示页面时</option><option value="manual">手动</option></select>
+              </label>
+              <label>写入归属
+                <select name="ownership"><option value="external">外部设备</option><option value="ui">界面</option><option value="last_write_wins">最后写入优先</option></select>
+              </label>
+              <label>默认 Mock 值 <input name="default" placeholder="可留空" /></label>
+              <label>单位 <input name="unit" placeholder="°C / %" /></label>
+              <label class="span-2">说明 <input name="description" placeholder="给设备端集成人员的说明" /></label>
+              <div class="data-point-actions span-2">
+                <button type="submit" class="primary">保存数据点</button>
+                <button type="button" id="btn-data-delete" class="danger">删除</button>
+              </div>
+            </form>
+          </div>
         </section>
         <section class="side-panel" data-panel="dsl">
           <textarea id="dsl" spellcheck="false"></textarea>
@@ -415,6 +472,7 @@
         <nav class="side-tabs" data-group="bottom">
           <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count">0</span></button>
           <button type="button" data-panel="code">代码</button>
+          <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
           <button type="button" data-panel="log">日志</button>
         </nav>

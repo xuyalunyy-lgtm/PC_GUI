@@ -15,6 +15,7 @@ from codegen.v3.enums import (
 )
 from codegen.v3.types import (
     BindingRef,
+    DataPointIR,
     EventPayload,
     FlexLayout,
     GridCell,
@@ -102,5 +103,6 @@ class ProjectIR:
     components: tuple[ComponentIR, ...]
     model: tuple[tuple[str, str], ...]
     translations: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
+    data_points: tuple[DataPointIR, ...]
     generator_api_version: int = 3
     warnings: tuple[str, ...] = ()

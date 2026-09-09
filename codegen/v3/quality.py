@@ -106,6 +106,17 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
     widget_count = sum(len(page.widgets) for page in project.pages)
     component_count = len(project.components)
     image_count = sum(1 for item in resources if item.kind == "image")
+    data_routes = [
+        binding
+        for page in project.pages
+        for widget in page.widgets
+        for binding in widget.bindings
+    ] + [
+        binding
+        for component in project.components
+        for widget in component.widgets
+        for binding in widget.bindings
+    ]
 
     # 口径：指针按 4 字节估算；静态上下文≈ pointer_fields * 4；ROM≈源码字节近似。
     pointer_bytes = 4
@@ -114,6 +125,12 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
         static_ram += int(page_info["pointer_fields"]) * pointer_bytes
     static_ram += int(context["router"]["history_capacity"]) * pointer_bytes
     static_ram += int(context["router"]["page_unions"]) * pointer_bytes
+    # ui_data_bindings_t retains the last value per declared point so a newly
+    # activated page can be populated from push data without a simulator or a
+    # transport-specific global cache.  The estimate deliberately rounds a
+    # value entry up to its likely 32-bit alignment boundary.
+    data_cache_entry = pointer_bytes + 8 + 4 + 4
+    data_binding_context = pointer_bytes * 2 + 4 + max(1, len(project.data_points)) * data_cache_entry
 
     return {
         "schema": "ui_budget.v1",
@@ -129,6 +146,8 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
             "widgets": widget_count,
             "components": component_count,
             "images": image_count,
+            "data_points": len(project.data_points),
+            "data_routes": len(data_routes),
             "generated_c_files": object_files,
         },
         "rom_estimate_bytes": {
@@ -137,7 +156,23 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
         },
         "ram_estimate_bytes": {
             "static_context": static_ram,
+            "data_bindings_context": data_binding_context,
+            "data_binding_cache_entry": data_cache_entry,
             "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆",
+        },
+        "data_port": {
+            "transport_dependency": "none; application supplies ui_data_port_t callbacks",
+            "test_adapter": "test_support/ui_mock_data_port.c is not linked into ui_generated",
+            "points": [
+                {
+                    "id": point.point_id,
+                    "type": point.value_type,
+                    "access": point.access,
+                    "update": point.update,
+                    "declared": point.declared,
+                }
+                for point in project.data_points
+            ],
         },
         "context_budget": context,
         "resources": [

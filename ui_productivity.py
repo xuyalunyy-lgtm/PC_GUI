@@ -111,6 +111,28 @@ def is_project_spec(data: dict[str, Any]) -> bool:
     return isinstance(data, dict) and isinstance(data.get("pages"), list)
 
 
+def requires_data_port(project: dict[str, Any]) -> bool:
+    """Whether a project needs the v3 portable device-data runtime.
+
+    Legacy string model bindings retain the established v2 output unless the
+    author opts into a declared contract.  Object bindings and declared points
+    are intentional device integration work, so generation must never silently
+    fall back to a backend that cannot emit ``ui_data_port_t``.
+    """
+    contract = project.get("data_contract")
+    if isinstance(contract, dict) and bool(contract.get("points")):
+        return True
+    for collection_name in ("pages", "components"):
+        for scope in project.get(collection_name) or []:
+            if not isinstance(scope, dict):
+                continue
+            for widget in scope.get("widgets") or []:
+                binding = widget.get("binding") if isinstance(widget, dict) else None
+                if isinstance(binding, dict) and any(isinstance(value, dict) for value in binding.values()):
+                    return True
+    return False
+
+
 def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[str, Any]:
     """Return the project form while keeping legacy page specs readable.
 
@@ -134,6 +156,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "initial_page": str(data.get("page", "main")),
         "components": copy.deepcopy(data.get("components", [])),
         "model": copy.deepcopy(data.get("model", {})),
+        **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
@@ -224,6 +247,10 @@ def validate_project(data: dict[str, Any]) -> None:
                     raise ValueError(f"{widget['id']}.events must be an object")
                 for event_name, event in events.items():
                     _validate_event(widget, str(event_name), event, page_names, targets)
+    # Imported lazily so this low-level module remains usable by the data
+    # contract itself without a circular import.
+    from data_contract import validate_data_contract
+    validate_data_contract(data)
 
 
 def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
@@ -344,8 +371,11 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                 if grid.get(key, "stretch") not in GRID_ALIGNS:
                     raise ValueError(f"{wid}.grid.{key} is unsupported")
         binding = widget.get("binding")
-        if binding is not None and (not isinstance(binding, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in binding.items())):
-            raise ValueError(f"{wid}.binding must map properties to model keys")
+        if binding is not None and (
+            not isinstance(binding, dict)
+            or not all(isinstance(key, str) and isinstance(value, (str, dict)) for key, value in binding.items())
+        ):
+            raise ValueError(f"{wid}.binding must map properties to model keys or binding objects")
         if "text_key" in widget and not isinstance(widget["text_key"], str):
             raise ValueError(f"{wid}.text_key must be a string")
         if "focus_order" in widget and (not isinstance(widget["focus_order"], int) or widget["focus_order"] < 0):
@@ -1814,6 +1844,10 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
         2 if generator_api_version is None else int(generator_api_version)
     )
+    if requires_data_port(project):
+        if str(project.get("lvgl_version", "9")) != "9":
+            raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
+        api = 3
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
@@ -1873,6 +1907,10 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
     api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
         2 if generator_api_version is None else int(generator_api_version)
     )
+    if requires_data_port(project):
+        if str(project.get("lvgl_version", "9")) != "9":
+            raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
+        api = 3
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)

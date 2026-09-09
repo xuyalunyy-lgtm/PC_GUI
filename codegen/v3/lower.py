@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from data_contract import canonical_data_points, parse_binding
+
 from codegen.names import CNameRegistry
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapability, WidgetCapabilityRegistry
 from codegen.v3.enums import (
@@ -22,6 +24,7 @@ from codegen.v3.ir import ComponentIR, EventIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.types import (
     AutoSize,
     BindingRef,
+    DataPointIR,
     Color,
     ContentSize,
     EventActionBack,
@@ -286,14 +289,25 @@ def _events(widget: dict[str, Any], dsl_path: str, object_id: str, cap: WidgetCa
 def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[BindingRef, ...]:
     binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
     items: list[BindingRef] = []
-    for prop, key in binding.items():
+    for prop, raw_binding in binding.items():
         bind_path = f"{dsl_path}/binding/{prop}"
         kind = _enum(BindingKind, prop, dsl_path=bind_path)
         if kind not in cap.supported_bindings:
             raise ValueError(
                 f"widget '{cap.kind.value}' does not support binding '{kind.value}' at {bind_path}"
             )
-        items.append(BindingRef(kind=kind, key=str(key), dsl_path=bind_path))
+        parsed, issues = parse_binding(raw_binding, str(prop), dsl_path=bind_path)
+        if parsed is None:
+            message = issues[0].message if issues else f"invalid binding at {bind_path}"
+            raise ValueError(message)
+        items.append(BindingRef(
+            kind=kind,
+            key=parsed.point_id,
+            dsl_path=bind_path,
+            mode=parsed.mode,
+            transform=parsed.transform,
+            legacy=parsed.legacy,
+        ))
     return tuple(items)
 
 
@@ -455,6 +469,20 @@ def lower_project(
         components=tuple(components),
         model=frozen_map({str(k): str(v) for k, v in (project.get("model") or {}).items()}),
         translations=translations,
+        data_points=tuple(
+            DataPointIR(
+                point_id=point.point_id,
+                value_type=point.value_type,
+                access=point.access,
+                update=point.update,
+                ownership=point.ownership,
+                default=point.default,
+                unit=point.unit,
+                description=point.description,
+                declared=point.declared,
+            )
+            for point in canonical_data_points(project)
+        ),
         generator_api_version=3,
         warnings=tuple(warnings),
     )
