@@ -723,6 +723,30 @@
     });
   }
 
+  async function generateProject() {
+    const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
+    const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
+    if (!picked || picked.cancelled) {
+      if ($("status")) $("status").textContent = "已取消生成";
+      return;
+    }
+    if (picked.ok === false || !picked.folder) {
+      if ($("status")) $("status").textContent = picked.error || "无法选择生成目录";
+      return;
+    }
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return;
+    if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
+    const result = await commandAsync("generate", Object.assign({}, flushed.payload, { folder: picked.folder }));
+    if (result && result.ok) {
+      if (flushed.payload.dsl_text != null) dslUserEdited = false;
+      if ($("status")) $("status").textContent = "已生成到 " + (result.path || picked.folder);
+    } else if (result && result.error && $("status")) {
+      $("status").textContent = "生成失败：" + result.error;
+    }
+    if (result && result.open_issues) openIssuesPanel();
+  }
+
   function resolveCommandResult(result) {
     if (!result || result.request_id == null) return;
     const idx = commandWaiters.findIndex((item) => item.request_id === result.request_id);
@@ -776,7 +800,7 @@
       button.disabled = !!debugMode;
       button.title = debugMode
         ? "浏览器调试模式不写入生成目录；请使用桌面编辑器或 CLI"
-        : "生成 LVGL 源文件";
+        : "选择目录并生成 LVGL 源文件";
     });
     document.querySelectorAll('[data-cmd="save-as"]').forEach((button) => {
       button.disabled = !!debugMode;
@@ -2871,13 +2895,7 @@
         });
       }
       else if (cmd === "generate") {
-        flushPendingEdits().then((flushed) => {
-          if (!flushed.ok) return;
-          commandAsync("generate", flushed.payload).then((result) => {
-            if (result && result.ok && flushed.payload.dsl_text != null) dslUserEdited = false;
-            if (result && result.open_issues) openIssuesPanel();
-          });
-        });
+        void generateProject();
       }      else if (cmd === "new-page") command("new_page");
       else if (cmd === "rename-page") renamePage();
       else if (cmd === "delete-page") command("delete_page", {});

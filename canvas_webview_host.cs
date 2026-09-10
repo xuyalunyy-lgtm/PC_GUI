@@ -243,6 +243,46 @@ internal static class Program
                             closePromptPending = false;
                             return;
                         }
+                        if (messageType == "command" && messageName == "pick_output_folder")
+                        {
+                            object rawPayload;
+                            var commandPayload = parsed != null && parsed.TryGetValue("payload", out rawPayload)
+                                ? rawPayload as System.Collections.Generic.IDictionary<string, object>
+                                : null;
+                            string requestId = MessageString(commandPayload, "request_id");
+                            string initialFolder = MessageString(commandPayload, "initial_folder");
+                            string selectedFolder = null;
+                            using (var dialog = new FolderBrowserDialog
+                            {
+                                Description = "选择 LVGL 生成文件的存放目录",
+                                ShowNewFolderButton = true,
+                                SelectedPath = Directory.Exists(initialFolder) ? initialFolder : "",
+                            })
+                            {
+                                if (dialog.ShowDialog(form) == DialogResult.OK)
+                                    selectedFolder = dialog.SelectedPath;
+                            }
+                            var pickerResult = new
+                            {
+                                messages = new object[]
+                                {
+                                    new
+                                    {
+                                        type = "command_result",
+                                        result = new
+                                        {
+                                            command = "pick_output_folder",
+                                            request_id = requestId,
+                                            ok = !String.IsNullOrWhiteSpace(selectedFolder),
+                                            cancelled = String.IsNullOrWhiteSpace(selectedFolder),
+                                            folder = selectedFolder,
+                                        },
+                                    },
+                                },
+                            };
+                            core.PostWebMessageAsJson(Json.Serialize(pickerResult));
+                            return;
+                        }
                         using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
                             await bridgeClient.PostAsync("api/push", body);
                     }
@@ -399,45 +439,51 @@ internal static class Program
         string error = null;
         try
         {
-            // Start through the normal WebView message channel.  This avoids
-            // ExecuteScriptAsync's differing Promise serialization behavior
-            // across Evergreen builds and uses the same transport as editor
-            // commands in the release host.
-            await Task.Delay(250);
-            AutomationTrace(resultPath, "automation message starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
-            string scenario = File.ReadAllText(scenarioPath, Encoding.UTF8);
-            core.PostWebMessageAsJson("{\"type\":\"automation_start\",\"scenario\":" + scenario + "}");
-            var completed = await Task.WhenAny(browserResultTask, Task.Delay(timeoutMs));
-            if (completed != browserResultTask)
-                throw new TimeoutException("WebView2 automation timed out");
-            browserResult = await browserResultTask;
-            if (String.IsNullOrWhiteSpace(browserResult)) throw new InvalidOperationException("Browser automation returned no result");
-            if (browserResult.IndexOf("\"ok\":false", StringComparison.Ordinal) >= 0)
-                throw new InvalidOperationException("Browser automation failed: " + browserResult);
-            AutomationTrace(resultPath, "automation message completed");
-            if (!String.IsNullOrWhiteSpace(screenshots))
-            {
-                Directory.CreateDirectory(screenshots);
-                string screenshot = Path.Combine(screenshots, "webview2-final.png");
-                using (var stream = File.Create(screenshot))
-                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            }
-        }
-        catch (Exception ex)
-        {
-            error = ex.ToString();
-            AutomationTrace(resultPath, "automation failed: " + ex.Message);
             try
             {
+                // Start through the normal WebView message channel.  This avoids
+                // ExecuteScriptAsync's differing Promise serialization behavior
+                // across Evergreen builds and uses the same transport as editor
+                // commands in the release host.
+                await Task.Delay(250);
+                AutomationTrace(resultPath, "automation message starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
+                string scenario = File.ReadAllText(scenarioPath, Encoding.UTF8);
+                core.PostWebMessageAsJson("{\"type\":\"automation_start\",\"scenario\":" + scenario + "}");
+                var completed = await Task.WhenAny(browserResultTask, Task.Delay(timeoutMs));
+                if (completed != browserResultTask)
+                    throw new TimeoutException("WebView2 automation timed out");
+                browserResult = await browserResultTask;
+                if (String.IsNullOrWhiteSpace(browserResult)) throw new InvalidOperationException("Browser automation returned no result");
+                if (browserResult.IndexOf("\"ok\":false", StringComparison.Ordinal) >= 0)
+                    throw new InvalidOperationException("Browser automation failed: " + browserResult);
+                AutomationTrace(resultPath, "automation message completed");
                 if (!String.IsNullOrWhiteSpace(screenshots))
                 {
                     Directory.CreateDirectory(screenshots);
-                    string screenshot = Path.Combine(screenshots, "webview2-failure.png");
+                    string screenshot = Path.Combine(screenshots, "webview2-final.png");
                     using (var stream = File.Create(screenshot))
                         await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
                 }
             }
-            catch { /* Preserve the primary automation failure. */ }
+            catch (Exception ex)
+            {
+                error = ex.ToString();
+                AutomationTrace(resultPath, "automation failed: " + ex.Message);
+            }
+            if (error != null)
+            {
+                try
+                {
+                    if (!String.IsNullOrWhiteSpace(screenshots))
+                    {
+                        Directory.CreateDirectory(screenshots);
+                        string screenshot = Path.Combine(screenshots, "webview2-failure.png");
+                        using (var stream = File.Create(screenshot))
+                            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                    }
+                }
+                catch { /* Preserve the primary automation failure. */ }
+            }
         }
         finally
         {

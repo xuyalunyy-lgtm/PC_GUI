@@ -89,7 +89,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
             self.app.last_generated_dir = Path(folder)
             accepted = self.app.handle_command({
                 "name": "generate",
-                "payload": {"request_id": "generate-test"},
+                "payload": {"request_id": "generate-test", "folder": folder},
             })
             self.assertTrue(accepted["ok"], accepted)
             self.assertIsNone(accepted["result"])
@@ -97,7 +97,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
             self.assertIsNone(accepted["state"].get("command_result"))
             duplicate = self.app.handle_command({
                 "name": "generate",
-                "payload": {"request_id": "generate-duplicate"},
+                "payload": {"request_id": "generate-duplicate", "folder": folder},
             })
             self.assertTrue(duplicate["ok"])
             self.assertTrue((duplicate["result"] or {}).get("busy"))
@@ -107,7 +107,19 @@ class InstantCanvasGuiTests(unittest.TestCase):
                 if (item.get("command_result") or {}).get("request_id") == "generate-test"
             )
             self.assertTrue(final["command_result"]["ok"], final)
+            self.assertEqual(Path(final["command_result"]["path"]), Path(folder))
             self.assertTrue(any(Path(folder).rglob("*.c")))
+
+    def test_webview_generate_requires_explicit_folder(self) -> None:
+        self.app.bind_ui(lambda _message: None)
+        result = self.app.handle_command({
+            "name": "generate",
+            "payload": {"request_id": "generate-without-folder"},
+        })
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["result"]["ok"])
+        self.assertTrue(result["result"]["requires_folder"])
+        self.assertIn("选择", result["result"]["error"])
 
     def test_nudge_updates_geometry(self) -> None:
         dashboard = (ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8")

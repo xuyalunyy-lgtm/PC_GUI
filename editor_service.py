@@ -670,6 +670,7 @@ class EditorService:
             "dirty": self._dirty,
             "document_path": str(self._document_path) if self._document_path else None,
             "document_title": self._document_title(),
+            "last_generated_dir": str(self.last_generated_dir) if self.last_generated_dir else None,
             "desktop_file_io": bool(self._desktop_file_io),
             "launch_mode": self._launch_mode,
             "debug_notice": (
@@ -1234,11 +1235,13 @@ class EditorService:
         request_id = str(payload.get("request_id") or f"generate-{time.monotonic_ns()}")
         folder = payload.get("folder")
         if not folder:
-            # A Tk filedialog cannot safely be created from the HTTP/WebView
-            # callback thread.  Use the stable default export location for
-            # the WebView command; callers that need a custom path can pass
-            # ``folder`` explicitly (the legacy desktop path keeps its picker).
-            folder = str(self.last_generated_dir or (ROOT / "build" / "generated"))
+            # The SDK host owns native dialogs.  Never silently export from a
+            # WebView command: doing so makes it unclear which package the
+            # user is about to deploy.  The legacy Tk/CLI path above keeps its
+            # existing picker when no UI callback is bound.
+            message = "请先选择生成文件的存放目录"
+            self.status.configure(text=message)
+            return {"ok": False, "error": message, "requires_folder": True}
         dsl_text = payload.get("dsl_text")
         with self._generate_state_lock:
             running = self._generate_thread
