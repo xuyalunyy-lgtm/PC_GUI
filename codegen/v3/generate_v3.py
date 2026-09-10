@@ -23,6 +23,7 @@ from codegen.v3.emitters.data import (
     emit_device_port_stub,
     emit_mock_data_port,
 )
+from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
 from ui_productivity import materialize_dependencies, normalize_project, validate_project
 
 
@@ -300,11 +301,17 @@ def generate_v3(
         out / "test_support" / "ui_data_test_vectors.json",
         json.dumps(data_test_vectors(ir), ensure_ascii=False, indent=2) + "\n",
     ))
+    scenario_h, scenario_c = emit_scenario_runner()
+    paths.append(_write(out / "test_support" / "ui_scenario_runner.h", scenario_h))
+    paths.append(_write(out / "test_support" / "ui_scenario_runner.c", scenario_c))
+    paths.append(_write(out / "test_support" / "scenario_to_c.py", scenario_converter_script()))
     generated_rel.extend([
         "ui_common.h", "ui_hooks.h", "ui_generated.h",
         "data/ui_data_port.h", "data/ui_data_bindings.h", "data/ui_data_bindings.c",
         "test_support/ui_mock_data_port.h", "test_support/ui_mock_data_port.c",
         "test_support/ui_data_test_vectors.json",
+        "test_support/ui_scenario_runner.h", "test_support/ui_scenario_runner.c",
+        "test_support/scenario_to_c.py",
     ])
 
     for page in ir.pages:

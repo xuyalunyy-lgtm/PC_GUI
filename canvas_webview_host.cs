@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -16,6 +17,34 @@ using Microsoft.Web.WebView2.WinForms;
 /// </summary>
 internal static class Program
 {
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+
+    private static string MessageString(System.Collections.Generic.IDictionary<string, object> message, string key)
+    {
+        object value;
+        return message != null && message.TryGetValue(key, out value) && value != null ? Convert.ToString(value) : "";
+    }
+
+    private static System.Collections.Generic.IDictionary<string, object> ParseMessage(string json)
+    {
+        try { return Json.DeserializeObject(json) as System.Collections.Generic.IDictionary<string, object>; }
+        catch { return null; }
+    }
+
+    private static bool EnvelopeContains(string json, string type, string name)
+    {
+        var envelope = ParseMessage(json);
+        object raw;
+        if (envelope == null || !envelope.TryGetValue("messages", out raw)) return false;
+        var messages = raw as object[];
+        if (messages == null) return false;
+        foreach (var item in messages)
+        {
+            var message = item as System.Collections.Generic.IDictionary<string, object>;
+            if (MessageString(message, "type") == type && (String.IsNullOrEmpty(name) || MessageString(message, "name") == name)) return true;
+        }
+        return false;
+    }
     [DllImport("user32.dll")]
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
@@ -179,34 +208,37 @@ internal static class Program
                     try
                     {
                         var json = message.WebMessageAsJson;
-                        if (automation && json != null && json.IndexOf("\"automation_result\"", StringComparison.Ordinal) >= 0)
+                        var parsed = ParseMessage(json);
+                        var messageType = MessageString(parsed, "type");
+                        var messageName = MessageString(parsed, "name");
+                        if (automation && messageType == "automation_result")
                         {
                             string result = ExtractAutomationResult(json);
                             if (!String.IsNullOrWhiteSpace(result)) automationCompletion.TrySetResult(result);
                             return;
                         }
-                        if (automation && json != null && json.IndexOf("\"automation_started\"", StringComparison.Ordinal) >= 0)
+                        if (automation && messageType == "automation_started")
                         {
                             AutomationTrace(automationResult, "browser accepted automation message");
                             return;
                         }
-                        if (automation && json != null && json.IndexOf("\"automation_progress\"", StringComparison.Ordinal) >= 0)
+                        if (automation && messageType == "automation_progress")
                         {
                             AutomationTrace(automationResult, "browser progress: " + json);
                             return;
                         }
-                        if (automation && json != null && json.IndexOf("\"type\":\"ready\"", StringComparison.Ordinal) >= 0)
+                        if (automation && messageType == "ready")
                             AutomationTrace(automationResult, "browser bridge ready");
-                        if (automation && json != null && json.IndexOf("\"type\":\"command\"", StringComparison.Ordinal) >= 0)
+                        if (automation && messageType == "command")
                             AutomationTrace(automationResult, "browser command: " + json);
-                        if (json != null && json.IndexOf("allow_close", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (messageType == "host_control" && messageName == "allow_close")
                         {
                             allowClose = true;
                             closePromptPending = false;
                             form.BeginInvoke(new Action(() => form.Close()));
                             return;
                         }
-                        if (json != null && json.IndexOf("close_cancelled", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (messageType == "host_control" && messageName == "close_cancelled")
                         {
                             closePromptPending = false;
                             return;
@@ -328,10 +360,9 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
-                if (json != null && json.IndexOf("command_result", StringComparison.Ordinal) >= 0)
+                if (EnvelopeContains(json, "command_result", ""))
                     trace("relay command result: " + json);
-                if (json != null && json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0
-                    && json.IndexOf("allow_close", StringComparison.Ordinal) >= 0)
+                if (EnvelopeContains(json, "host_control", "allow_close"))
                 {
                     onAllowClose();
                     // 仍转发给页面，便于清理 UI 状态。
@@ -396,6 +427,17 @@ internal static class Program
         {
             error = ex.ToString();
             AutomationTrace(resultPath, "automation failed: " + ex.Message);
+            try
+            {
+                if (!String.IsNullOrWhiteSpace(screenshots))
+                {
+                    Directory.CreateDirectory(screenshots);
+                    string screenshot = Path.Combine(screenshots, "webview2-failure.png");
+                    using (var stream = File.Create(screenshot))
+                        await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                }
+            }
+            catch { /* Preserve the primary automation failure. */ }
         }
         finally
         {

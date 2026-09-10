@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import unittest
+import tempfile
+from pathlib import Path
 
 from canvas_bridge import CanvasBridge, CanvasState
+from canvas_http import CanvasHttpBridge
 
 
 class CanvasBridgeTests(unittest.TestCase):
@@ -84,7 +87,28 @@ class CanvasBridgeTests(unittest.TestCase):
         delta = service.format_ui_message(second)
         self.assertEqual(delta["type"], "ui_delta")
         self.assertEqual(delta["base_revision"], 1)
+        self.assertEqual(delta["base_projection_sequence"], 1)
         self.assertEqual(delta["changes"]["selected_ids"], ["button_1"])
+
+    def test_http_coalesces_ui_delta_fields_without_losing_projection_continuity(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = CanvasHttpBridge(Path(folder))
+            bridge.post_json({
+                "type": "ui_delta", "base_revision": 3, "revision": 3,
+                "base_projection_sequence": 8, "projection_sequence": 9,
+                "changes": {"selected_ids": ["a"]},
+            })
+            bridge.post_json({
+                "type": "ui_delta", "base_revision": 3, "revision": 3,
+                "base_projection_sequence": 9, "projection_sequence": 10,
+                "changes": {"status": "完成"},
+            })
+            self.assertEqual(len(bridge._outbound), 1)
+            merged = bridge._outbound[0]
+            self.assertEqual(merged["base_projection_sequence"], 8)
+            self.assertEqual(merged["projection_sequence"], 10)
+            self.assertEqual(merged["changes"]["selected_ids"], ["a"])
+            self.assertEqual(merged["changes"]["status"], "完成")
 
 
 if __name__ == "__main__":

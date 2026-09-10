@@ -60,6 +60,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("ui_project_hooks_t hooks_storage;")
     header.line("const ui_project_hooks_t *hooks;")
     header.line("ui_data_bindings_t data_bindings;")
+    header.line("lv_timer_t *data_timer;")
     header.line("bool initialized;")
     header.end_block(";")
     header.blank()
@@ -68,6 +69,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data, const ui_data_port_t *data_port);")
     header.line("UI_API void ui_project_deinit(ui_project_t *project);")
     header.line("UI_API void ui_project_set_data_port(ui_project_t *project, const ui_data_port_t *data_port);")
+    header.line("UI_API void ui_project_process_data(ui_project_t *project, uint32_t now_ms);")
     header.line("UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page);")
     header.line("UI_API bool ui_project_back(ui_project_t *project);")
     header.line("UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page);")
@@ -83,6 +85,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source = CWriter()
     source.include_local("ui_router.h")
     source.include_sys("string.h")
+    source.blank()
+    source.begin_block("static void ui_project_data_timer_cb(lv_timer_t *timer)")
+    source.line("ui_project_t *project = (ui_project_t *)lv_timer_get_user_data(timer);")
+    source.line("if (project && project->initialized) ui_data_bindings_process_pending(&project->data_bindings, lv_tick_get());")
+    source.end_block()
     source.blank()
 
     # Active page helpers
@@ -234,6 +241,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source._indent -= 1
     source.line("}")
     source.line("project->initialized = true;")
+    source.line("project->data_timer = lv_timer_create(ui_project_data_timer_cb, 10u, project);")
     source.line("return true;")
     source.end_block()
     source.blank()
@@ -248,6 +256,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
 
     source.begin_block("UI_API void ui_project_deinit(ui_project_t *project)")
     source.line("if (!project || !project->initialized) return;")
+    source.line("if (project->data_timer) { lv_timer_delete(project->data_timer); project->data_timer = NULL; }")
     source.line("ui_router_deinit_active(&project->router);")
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
     source.line("memset(project, 0, sizeof(*project));")
@@ -257,6 +266,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.begin_block("UI_API void ui_project_set_data_port(ui_project_t *project, const ui_data_port_t *data_port)")
     source.line("if (!project || !project->initialized) return;")
     source.line("ui_data_bindings_set_port(&project->data_bindings, data_port);")
+    source.end_block()
+    source.blank()
+    source.begin_block("UI_API void ui_project_process_data(ui_project_t *project, uint32_t now_ms)")
+    source.line("if (!project || !project->initialized) return;")
+    source.line("ui_data_bindings_process_pending(&project->data_bindings, now_ms);")
     source.end_block()
     source.blank()
 

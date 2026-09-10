@@ -62,6 +62,10 @@
       compile_ms: { last: perfStats.compile_ms, p50: percentile(perfSamples.compile_ms, 0.5), p95: percentile(perfSamples.compile_ms, 0.95) },
       long_frames: perfStats.long_frames,
       delta_count: perfStats.delta_count,
+      requested_generation: lastProgramGeneration,
+      painted_generation: lastPaintedGeneration,
+      scene_document_revision: sceneDocumentRevision,
+      scene_runtime_revision: sceneRuntimeRevision,
     };
   }
 
@@ -506,6 +510,17 @@
     },
     recordPerformance: recordPerformance,
     getPerformanceSnapshot: getPerformanceSnapshot,
+    getSceneSnapshot: function () {
+      return scene ? {
+        page: scene.page,
+        document_revision: sceneDocumentRevision,
+        runtime_revision: sceneRuntimeRevision,
+        selected_ids: (scene.selected_ids || []).slice(),
+        nodes: (scene.nodes || []).map(function (node) {
+          return { id: node.id, x: node.x, y: node.y, w: node.w, h: node.h, text: node.text };
+        }),
+      } : null;
+    },
     previewPropertyPatch: function (id, patch) {
       if (!id || !patch || !scene) return false;
       const nodeMap = scene.__nodeById || new Map((scene.nodes || []).map(function (item) { return [item.id, item]; }));
@@ -640,7 +655,14 @@
     applyWasmProgram(message.program, message.preview_delta);
   };
   window.CanvasBridgeClient.onOptions = function () {
-    refreshFromSnapshot();
+    const options = window.CanvasBridgeClient.options || {};
+    if (!scene) {
+      refreshFromSnapshot();
+      return;
+    }
+    if (Array.isArray(options.selected_ids)) {
+      window.CanvasApp.updateSelection(options.selected_ids);
+    }
   };
 
   window.CanvasInteract.bind(roots);

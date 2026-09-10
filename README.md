@@ -215,3 +215,5 @@ ui_project_init_with_data(&project, lv_screen_active(), NULL, app_context, &port
 /* 在应用自己的 LVGL 定时器/主循环中调用；生成器不擅自创建轮询节奏。 */
 ui_data_bindings_poll_active(&project.data_bindings);
 ```
+
+绑定向导、状态来源解释、`.agscenario.json` 录制/重放和设备侧场景运行器见 [数据绑定与三端场景调试](docs/data_binding_scenarios.md)。

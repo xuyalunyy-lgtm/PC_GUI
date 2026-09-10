@@ -17,6 +17,26 @@ MAX_POST_BYTES = 8 * 1024 * 1024
 LATEST_WINS_TYPES = frozenset({"preview_program", "ui_delta", "options"})
 
 
+def _merge_transient_message(older: dict[str, Any], newer: dict[str, Any]) -> dict[str, Any]:
+    """Merge coalescible messages without dropping independent fields."""
+    kind = str(newer.get("type") or "")
+    if kind == "ui_delta":
+        merged = dict(newer)
+        merged_changes = dict(older.get("changes") or {})
+        merged_changes.update(newer.get("changes") or {})
+        merged["changes"] = merged_changes
+        merged["base_revision"] = older.get("base_revision")
+        merged["base_projection_sequence"] = older.get("base_projection_sequence")
+        return merged
+    if kind == "options":
+        merged = dict(newer)
+        options = dict(older.get("options") or {})
+        options.update(newer.get("options") or {})
+        merged["options"] = options
+        return merged
+    return newer
+
+
 def _is_within(root: Path, candidate: Path) -> bool:
     """Return whether a resolved path is inside (or equal to) a root."""
     try:
@@ -243,10 +263,13 @@ class CanvasHttpBridge:
         message_type = str(payload.get("type") or "")
         with self._outbound_condition:
             if message_type in LATEST_WINS_TYPES:
-                self._outbound = deque(
-                    item for item in self._outbound
-                    if str(item.get("type") or "") != message_type
-                )
+                retained: deque[dict[str, Any]] = deque()
+                for item in self._outbound:
+                    if str(item.get("type") or "") == message_type:
+                        payload = _merge_transient_message(item, payload)
+                    else:
+                        retained.append(item)
+                self._outbound = retained
             self._outbound.append(payload)
             self._outbound_condition.notify()
 

@@ -326,6 +326,10 @@
                 </label>
               </div>
               <p id="data-binding-hint" class="panel-hint"></p>
+              <div id="selected-value-sources" class="selected-value-sources"></div>
+              <div class="data-binding-primary-actions">
+                <button type="button" id="btn-binding-wizard" class="primary">连接数据…</button>
+              </div>
             </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
@@ -449,6 +453,21 @@
               </div>
               <p id="runtime-state-hint" class="panel-hint">设计值只读；页面快照、当前会话和数据源按优先级叠加。</p>
             </section>
+            <section class="scenario-panel" aria-label="可重放调试场景">
+              <div class="runtime-data-head"><strong>调试场景</strong><span id="scenario-status">未录制</span></div>
+              <p class="panel-hint">只记录运行态数据、控件操作和页面跳转，不写入工程 DSL。</p>
+              <div class="scenario-actions">
+                <button type="button" id="btn-scenario-record">开始录制</button>
+                <button type="button" id="btn-scenario-pause">暂停</button>
+                <button type="button" id="btn-scenario-stop">停止</button>
+                <button type="button" id="btn-scenario-save">保存场景</button>
+                <button type="button" id="btn-scenario-open">打开场景</button>
+                <button type="button" id="btn-scenario-replay">重放</button>
+                <button type="button" id="btn-scenario-step">单步</button>
+                <button type="button" id="btn-scenario-replay-stop">结束重放</button>
+              </div>
+              <div id="scenario-difference" class="scenario-difference" hidden></div>
+            </section>
             <form id="data-point-form" class="data-point-form">
               <label>数据点 ID <input name="id" required placeholder="device.temperature" spellcheck="false" /></label>
               <label>类型
@@ -514,6 +533,7 @@
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
+  <input id="file-scenario" type="file" accept=".agscenario.json,application/json" hidden />
   <a id="file-save" hidden></a>
   <div id="ctx-menu" hidden></div>
   <div id="app-modal" hidden>
@@ -534,6 +554,36 @@
       <div class="app-modal-actions" id="confirm-modal-actions"></div>
     </div>
   </div>
+  <div id="binding-wizard" hidden>
+    <div class="binding-wizard-card" role="dialog" aria-modal="true" aria-labelledby="binding-wizard-title">
+      <header><div><small id="binding-wizard-step-label">步骤 1 / 4</small><h3 id="binding-wizard-title">连接数据</h3></div><button type="button" id="binding-wizard-close" aria-label="关闭">×</button></header>
+      <ol class="binding-wizard-steps" aria-label="绑定步骤">
+        <li data-step="1" class="active">选择属性</li><li data-step="2">选择数据点</li><li data-step="3">同步方向</li><li data-step="4">预览确认</li>
+      </ol>
+      <section class="binding-step" data-step="1">
+        <p id="binding-target-summary" class="panel-hint"></p>
+        <label>批量操作 <select id="binding-operation"><option value="bind">连接到同一数据点</option><option value="unbind">解绑共同属性</option><option value="set_ownership">修改数据点归属策略</option></select></label>
+        <div id="binding-property-options" class="binding-choice-list"></div>
+      </section>
+      <section class="binding-step" data-step="2" hidden>
+        <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
+        <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
+        <div id="binding-point-options" class="binding-choice-list"></div>
+        <details class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+      </section>
+      <section class="binding-step" data-step="3" hidden>
+        <div id="binding-mode-options" class="binding-choice-list"></div>
+        <label id="binding-ownership-row" hidden>归属策略 <select id="binding-ownership"><option value="external">设备优先</option><option value="ui">用户覆盖优先</option><option value="last_write_wins">最新操作优先</option></select></label>
+      </section>
+      <section class="binding-step" data-step="4" hidden>
+        <div id="binding-preview" class="binding-preview"></div>
+        <div id="binding-target-results" class="binding-target-results"></div>
+        <div id="binding-issues" class="binding-issues" aria-live="polite"></div>
+      </section>
+      <footer><button type="button" id="binding-wizard-back">上一步</button><span></span><button type="button" id="binding-wizard-cancel">取消</button><button type="button" id="binding-wizard-next" class="primary">下一步</button><button type="button" id="binding-wizard-apply" class="primary" hidden>应用绑定</button></footer>
+    </div>
+  </div>
+  <div id="value-source-popover" hidden></div>
   <div id="recovery-modal" hidden>
     <div class="app-modal-card" role="dialog" aria-modal="true">
       <h3>发现未正常退出的草稿</h3>

@@ -237,8 +237,13 @@ class DataContractTests(unittest.TestCase):
             "point": "device.enabled", "value": False, "sequence": 12,
         }})
         service.handle_command({"name": "confirm_data_write", "payload": {
-            "point": "device.enabled", "request_id": pending["request_id"], "accepted": True, "value": True, "sequence": 11,
+            "point": "device.enabled", "request_id": "rpc-confirm-1",
+            "write_request_id": pending["write_request_id"],
+            "session_id": service._runtime_data.session_id,
+            "accepted": True, "value": True, "sequence": 11,
         }})
+        after_confirm = next(point for point in service.ui_state()["runtime_data"]["points"] if point["id"] == "device.enabled")
+        self.assertIsNone(after_confirm["pending"])
         scene = service.build_preview_scene(include_program=False)
         self.assertTrue(next(node for node in scene["nodes"] if node["id"] == "enabled")["checked"])
         self.assertEqual(service.read_spec(), before_spec)

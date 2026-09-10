@@ -50,6 +50,36 @@ _WRITABLE_WIDGETS = {
 }
 
 
+def binding_property_type(property_name: str) -> str | None:
+    """Return the portable data type required by a bindable property."""
+    return _PROPERTY_TYPES.get(str(property_name))
+
+
+def bindable_properties(widget_type: str) -> tuple[str, ...]:
+    """Properties that can consume data for the given widget type.
+
+    ``visible`` is deliberately universal.  The remaining capability mapping
+    mirrors the Inspector and is kept here so preflight, UI and codegen do not
+    slowly acquire different ideas of what can be bound.
+    """
+    widget_type = str(widget_type)
+    result: list[str] = []
+    if widget_type in {"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"}:
+        result.append("text")
+    if widget_type in {"dropdown", "roller"}:
+        result.append("options")
+    if widget_type in {"slider", "bar", "arc"}:
+        result.append("value")
+    if widget_type in {"switch", "checkbox"}:
+        result.append("checked")
+    result.append("visible")
+    return tuple(result)
+
+
+def widget_can_write_binding(widget_type: str, property_name: str) -> bool:
+    return str(widget_type) in _WRITABLE_WIDGETS.get(str(property_name), frozenset())
+
+
 @dataclass(frozen=True)
 class DataContractIssue:
     """A non-throwing validation finding used by diagnostics and tests."""
@@ -395,6 +425,37 @@ def contract_projection(project: dict[str, Any]) -> dict[str, Any]:
                 "legacy": binding.legacy,
                 "dsl_path": _binding_path(path, binding.property),
             })
+    # Expand component-definition bindings into their concrete page instance
+    # locations for the data center.  The DSL remains definition-based; these
+    # rows are a read-only navigation projection.
+    component_rows: dict[str, list[dict[str, Any]]] = {}
+    for row in bindings:
+        scope = str(row.get("scope") or "")
+        if scope.startswith("component:"):
+            component_rows.setdefault(scope.split(":", 1)[1], []).append(row)
+    instance_bindings: list[dict[str, Any]] = []
+    for page in project.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        page_name = str(page.get("name") or "")
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict) or str(widget.get("type") or "") != "component":
+                continue
+            instance_id = str(widget.get("id") or "")
+            component_name = str(widget.get("component") or "")
+            for definition in component_rows.get(component_name, []):
+                expanded = dict(definition)
+                expanded.update({
+                    "scope": page_name,
+                    "page": page_name,
+                    "instance_path": instance_id,
+                    "component": component_name,
+                    "definition_scope": f"component:{component_name}",
+                    "effective_widget_id": f"{instance_id}/{definition['widget_id']}",
+                    "projection_only": True,
+                })
+                instance_bindings.append(expanded)
+    bindings.extend(instance_bindings)
     return {
         "version": DATA_CONTRACT_VERSION,
         "points": [

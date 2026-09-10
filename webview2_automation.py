@@ -12,6 +12,7 @@ import json
 import platform
 import subprocess
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ ABSOLUTE_LIMITS: dict[str, float] = {
     "property_feedback": 80.0,
     "select": 150.0,
     "search": 150.0,
+    "binding_preflight": 150.0,
+    "source_explain": 150.0,
     "page_overlay": 250.0,
     "page_wasm": 1000.0,
     "long_frame_ratio": 0.05,
@@ -52,6 +55,7 @@ def build_scenario(*, rounds: int = 30, stress_cycles: int = 1000) -> dict[str, 
     }
     return {
         "schema": "agent-gui-webview2-automation-v1",
+        "run_id": uuid.uuid4().hex,
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
         "warmup_rounds": 1,
         "rounds": max(1, int(rounds)),
@@ -114,6 +118,8 @@ def validate_report(report: dict[str, Any], *, absolute: bool = False, baseline:
             "property_feedback": _number_at(browser, "timings.property_feedback.p95_ms"),
             "select": _number_at(browser, "timings.select.p95_ms"),
             "search": _number_at(browser, "timings.search.p95_ms"),
+            "binding_preflight": _number_at(browser, "timings.binding_preflight.p95_ms"),
+            "source_explain": _number_at(browser, "timings.source_explain.p95_ms"),
             "page_overlay": _number_at(browser, "timings.page_overlay.p95_ms"),
             "page_wasm": _number_at(browser, "timings.page_wasm.p95_ms"),
             "long_frame_ratio": _number_at(browser, "long_frame_ratio"),
@@ -155,6 +161,8 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         ("属性本地反馈", "timings.property_feedback.p95_ms"),
         ("选择", "timings.select.p95_ms"),
         ("树搜索", "timings.search.p95_ms"),
+        ("绑定预检查", "timings.binding_preflight.p95_ms"),
+        ("来源展开", "timings.source_explain.p95_ms"),
         ("切页 Overlay", "timings.page_overlay.p95_ms"),
         ("切页 WASM", "timings.page_wasm.p95_ms"),
         ("长帧比例", "long_frame_ratio"),
@@ -173,11 +181,13 @@ def run_automation(
     if platform.system() != "Windows":
         raise RuntimeError("真实 WebView2 自动化只能在 Windows 上运行")
     out_dir = Path(out_dir).resolve()
-    shots = out_dir / "screenshots"
+    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles)
+    run_id = str(scenario["run_id"])
+    shots = out_dir / "screenshots" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
-    scenario_path = out_dir / "scenario.json"
-    host_result = out_dir / "host_result.json"
-    scenario_path.write_text(json.dumps(build_scenario(rounds=rounds, stress_cycles=stress_cycles), ensure_ascii=False, indent=2), encoding="utf-8")
+    scenario_path = out_dir / f"scenario-{run_id}.json"
+    host_result = out_dir / f"host-result-{run_id}.json"
+    scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
     command = [
         sys.executable, str(ROOT / "ui_editor.py"),
         "--automation-scenario", str(scenario_path),
@@ -189,6 +199,9 @@ def run_automation(
     if not host_result.is_file():
         raise RuntimeError("automation host did not produce a result file\n" + (completed.stderr or completed.stdout)[-2000:])
     report = json.loads(host_result.read_text(encoding="utf-8-sig"))
+    browser = _browser_report(report)
+    if browser and browser.get("run_id") != run_id:
+        raise RuntimeError("automation result run_id does not match this invocation")
     report["harness"] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "command_exit_code": completed.returncode,

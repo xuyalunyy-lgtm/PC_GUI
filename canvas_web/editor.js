@@ -82,6 +82,11 @@
   let codeRequest = null;
   let dataPointEditingId = "";
   let runtimeDataPointId = "";
+  let bindingWizardState = null;
+  let lastScenarioDocument = null;
+  let scenarioReplayTimer = 0;
+  let scenarioReplayPaused = false;
+  let scenarioReplayStartedAt = 0;
   function refreshCode() {
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
@@ -1302,27 +1307,48 @@
       if ($("status")) $("status").textContent = result.message;
       return;
     }
-    propertyInteraction = "data-binding-" + (++propertyInteractionCounter);
-    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { binding: result.bindings });
-    const id = form.elements.id ? form.elements.id.value : "";
-    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
+    const property = String(form.elements.data_binding_property.value || "");
+    const point = String(form.elements.data_binding_point.value || "");
+    const mode = String(form.elements.data_binding_mode.value || "read");
+    const target = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || "");
+    const request = {
+      operation: point ? "bind" : "unbind", base_revision: latestRevision,
+      target_page: target.target_page, target_scope: target.target_scope || "", target_ids: target.target_ids,
+      property: property, point: point, mode: mode,
+    };
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
-    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, immediate ? 0 : 150);
+    propertyCommitTimer = window.setTimeout(async () => {
+      const checked = await commandAsync("preflight_data_binding", request);
+      if (!checked || checked.ok === false || !checked.can_apply) {
+        if ($("status")) $("status").textContent = (checked && (checked.error || ((checked.errors || [])[0] || {}).message)) || "绑定预检查未通过";
+        return;
+      }
+      const applied = await commandAsync("apply_data_binding_plan", { plan: checked.plan });
+      if (!applied || applied.ok === false) $("status").textContent = (applied && applied.error) || "绑定失败";
+    }, immediate ? 0 : 150);
   }
 
   function renderDataBinding(widget, next) {
     const form = $("props");
     const group = $("data-binding-group");
     if (!form || !group) return;
-    const multi = ((next && next.selected_ids) || []).length > 1;
-    const entries = widget && !multi ? dataBindingProperties(widget.type || "") : [];
+    const selectedIds = ((next && next.selected_ids) || []);
+    const multi = selectedIds.length > 1;
+    let entries = widget ? dataBindingProperties(widget.type || "") : [];
+    if (multi) {
+      const selectedTypes = selectedIds.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
+      const common = selectedTypes.map((type) => new Set(dataBindingProperties(type).map((item) => item[0])));
+      const names = common.length ? Array.from(common[0]).filter((name) => common.every((set) => set.has(name))) : [];
+      const labels = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
+      entries = names.map((name) => [name, labels[name] || name]);
+    }
     group.hidden = !entries.length;
     if (!entries.length) return;
     const propSelect = form.elements.data_binding_property;
     const pointSelect = form.elements.data_binding_point;
     const modeSelect = form.elements.data_binding_mode;
     const hint = $("data-binding-hint");
-    const bindings = (widget && (widget.data_bindings || widget.binding)) || {};
+    const bindings = (!multi && widget && (widget.data_bindings || widget.binding)) || {};
     const available = new Set(entries.map((item) => item[0]));
     let selectedProperty = String(form.dataset.dataBindingProperty || "");
     if (!available.has(selectedProperty)) {
@@ -1346,18 +1372,19 @@
       pointSelect.appendChild(new Option(existing.point + " · 类型不匹配/旧绑定", existing.point));
     }
     pointSelect.value = existing.point || "";
-    const writable = (selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
+    const writable = !multi && ((selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
       || (selectedProperty === "checked" && ["switch", "checkbox"].includes(widget.type))
-      || (selectedProperty === "text" && widget.type === "textarea");
+      || (selectedProperty === "text" && widget.type === "textarea"));
     Array.from(modeSelect.options).forEach((option) => {
       option.disabled = option.value !== "read" && !writable;
     });
     modeSelect.value = writable && ["write", "two_way"].includes(existing.mode) ? existing.mode : "read";
     propSelect.disabled = !!next.run_mode;
-    pointSelect.disabled = !!next.run_mode || !compatible.length && !existing.point;
+    pointSelect.disabled = !!next.run_mode || multi || (!compatible.length && !existing.point);
     modeSelect.disabled = !!next.run_mode || !pointSelect.value;
-    $("btn-data-disconnect").disabled = !!next.run_mode || !existing.point;
+    $("btn-data-disconnect").disabled = !!next.run_mode || multi || !existing.point;
     $("btn-data-center").disabled = !!next.run_mode;
+    if ($("btn-binding-wizard")) $("btn-binding-wizard").disabled = !!next.run_mode || !entries.length;
     if (hint) {
       const selectedPoint = compatible.find((point) => point.id === existing.point);
       const priority = (existing.priority || (selectedPoint && selectedPoint.priority) || "data");
@@ -1367,6 +1394,187 @@
     }
     group.open = !!existing.point || group.open;
     form.dataset.dataBindings = JSON.stringify(bindings || {});
+  }
+
+  const BINDING_LABELS = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
+  const BINDING_TYPES = { text: "string", options: "string", value: "number", checked: "boolean", visible: "boolean" };
+
+  function selectedBindingProperties(next) {
+    const ids = (next && next.selected_ids) || [];
+    const types = ids.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
+    if (!types.length && next && next.selected_widget) types.push(next.selected_widget.type);
+    const sets = types.map((type) => new Set(dataBindingProperties(type).map((row) => row[0])));
+    return sets.length ? Array.from(sets[0]).filter((name) => sets.every((set) => set.has(name))) : [];
+  }
+
+  function bindingModeCompatible(point, mode, property, next) {
+    if (!point) return false;
+    const canRead = ["read", "read_write"].includes(point.access);
+    const canWritePoint = ["write", "read_write"].includes(point.access);
+    const selected = (next.selected_ids || []).map((id) => (next.widgets || []).find((row) => row.id === id)).filter(Boolean);
+    const canWriteWidget = selected.every((widget) => (property === "value" && ["slider", "bar", "arc"].includes(widget.type)) || (property === "checked" && ["switch", "checkbox"].includes(widget.type)) || (property === "text" && widget.type === "textarea"));
+    return mode === "read" ? canRead : mode === "write" ? (canWritePoint && canWriteWidget) : (canRead && canWritePoint && canWriteWidget);
+  }
+
+  function closeBindingWizard() {
+    if ($("binding-wizard")) $("binding-wizard").hidden = true;
+    bindingWizardState = null;
+  }
+
+  function openBindingWizard() {
+    if (!lastUiState || !(lastUiState.selected_ids || []).length) return;
+    const properties = selectedBindingProperties(lastUiState);
+    if (!properties.length) return;
+    bindingWizardState = {
+      step: 1, operation: "bind", property: properties[0], point: "", mode: "read",
+      ownership: "external", excluded: new Set(), preflight: null,
+    };
+    $("binding-wizard").hidden = false;
+    renderBindingWizard();
+  }
+
+  function bindingWizardRequest() {
+    const state = bindingWizardState;
+    const target = capturePropertyTarget((lastUiState.selected_ids || [])[0]);
+    const newId = String($("binding-new-id").value || "").trim();
+    let defaultValue = $("binding-new-default").value;
+    const newType = $("binding-new-type").value;
+    if (newType === "number" && defaultValue !== "") defaultValue = Number(defaultValue);
+    if (newType === "boolean" && defaultValue !== "") defaultValue = /^(true|1|yes|是)$/i.test(defaultValue);
+    const newPoint = newId ? { id: newId, type: newType, access: $("binding-new-access").value } : undefined;
+    if (newPoint && defaultValue !== "") newPoint.default = defaultValue;
+    return {
+      operation: state.operation, base_revision: latestRevision,
+      target_page: target.target_page, target_scope: target.target_scope,
+      target_ids: target.target_ids, excluded_ids: Array.from(state.excluded),
+      property: state.property, point: newId || state.point, mode: state.mode,
+      ownership: state.ownership,
+      new_point: state.operation === "bind" ? newPoint : undefined,
+    };
+  }
+
+  async function refreshBindingPreflight() {
+    if (!bindingWizardState) return;
+    const result = await commandAsync("preflight_data_binding", bindingWizardRequest());
+    if (!bindingWizardState) return;
+    bindingWizardState.preflight = result;
+    renderBindingWizardReview();
+  }
+
+  function makeBindingChoice(label, description, checked, disabled, onChoose) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "binding-choice" + (checked ? " selected" : "") + (disabled ? " incompatible" : "");
+    button.disabled = !!disabled;
+    const marker = document.createElement("span"); marker.textContent = checked ? "●" : "○";
+    const title = document.createElement("strong"); title.textContent = label;
+    const hint = document.createElement("small"); hint.textContent = description || "";
+    button.append(marker, title, hint);
+    button.addEventListener("click", onChoose);
+    return button;
+  }
+
+  function renderBindingWizard() {
+    const state = bindingWizardState;
+    if (!state) return;
+    $("binding-wizard-step-label").textContent = "步骤 " + state.step + " / 4";
+    document.querySelectorAll(".binding-wizard-steps li").forEach((row) => row.classList.toggle("active", Number(row.dataset.step) === state.step));
+    document.querySelectorAll(".binding-step").forEach((row) => { row.hidden = Number(row.dataset.step) !== state.step; });
+    $("binding-wizard-back").disabled = state.step === 1;
+    $("binding-wizard-next").hidden = state.step === 4;
+    $("binding-wizard-apply").hidden = state.step !== 4;
+    $("binding-target-summary").textContent = (lastUiState.selected_ids || []).length > 1 ? "将预检查当前选中的 " + lastUiState.selected_ids.length + " 个控件；不兼容项不会被静默跳过。" : "为 " + (lastUiState.selected_ids || [""])[0] + " 连接数据。";
+    if (state.step === 1) {
+      $("binding-operation").value = state.operation;
+      const host = $("binding-property-options"); host.replaceChildren();
+      selectedBindingProperties(lastUiState).forEach((property) => host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + BINDING_TYPES[property] + " 数据", state.property === property, false, () => { state.property = property; state.point = ""; renderBindingWizard(); })));
+    } else if (state.step === 2) {
+      const host = $("binding-point-options"); host.replaceChildren();
+      const query = String($("binding-point-search").value || "").toLowerCase();
+      const showBad = $("binding-show-incompatible").checked;
+      ((lastUiState.data_contract || {}).points || []).forEach((point) => {
+        const typeOk = state.operation === "set_ownership" || point.type === BINDING_TYPES[state.property];
+        const visible = String(point.id || "").toLowerCase().includes(query);
+        if (!visible || (!typeOk && !showBad)) return;
+        const reason = typeOk ? (point.type + " · " + point.access) : ("类型为 " + point.type + "，需要 " + BINDING_TYPES[state.property]);
+        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !typeOk, () => { state.point = point.id; renderBindingWizard(); }));
+      });
+      $("binding-new-type").value = BINDING_TYPES[state.property] || "string";
+    } else if (state.step === 3) {
+      const host = $("binding-mode-options"); host.replaceChildren();
+      const ownershipRow = $("binding-ownership-row"); ownershipRow.hidden = state.operation !== "set_ownership";
+      $("binding-ownership").value = state.ownership;
+      const point = ((lastUiState.data_contract || {}).points || []).find((row) => row.id === state.point) || { access: $("binding-new-access").value };
+      if (state.operation === "unbind") host.appendChild(makeBindingChoice("解除连接", "只移除所选控件共同属性的绑定", true, false, () => {}));
+      else if (state.operation === "set_ownership") host.appendChild(makeBindingChoice("修改全工程归属", "预检查会列出该数据点的所有读写位置", true, false, () => {}));
+      else [["read", "只接收", "设备更新控件"], ["write", "只写出", "控件操作写入设备"], ["two_way", "双向", "设备与控件互相同步"]].forEach(([mode, label, hint]) => {
+        const compatible = bindingModeCompatible(point, mode, state.property, lastUiState);
+        host.appendChild(makeBindingChoice(label, compatible ? hint : hint + "（权限或控件能力不支持）", state.mode === mode, !compatible, () => { state.mode = mode; renderBindingWizard(); }));
+      });
+    } else if (state.step === 4) {
+      refreshBindingPreflight();
+    }
+  }
+
+  function renderBindingWizardReview() {
+    const checked = bindingWizardState && bindingWizardState.preflight;
+    if (!checked) return;
+    const preview = checked.preview || {};
+    const host = $("binding-preview"); host.replaceChildren();
+    [["设计值", preview.design_value], ["模拟设备值", preview.device_value], ["用户输入", preview.user_value], ["最终优先级", preview.priority]].forEach(([label, value]) => {
+      const row = document.createElement("div"); const strong = document.createElement("strong"); strong.textContent = label + "："; row.append(strong, document.createTextNode(value == null ? "—" : String(value))); host.appendChild(row);
+    });
+    const targets = $("binding-target-results"); targets.replaceChildren();
+    (checked.targets || []).forEach((item) => {
+      const row = document.createElement("div"); row.className = item.status === "incompatible" || item.status === "error" ? "error" : "";
+      const box = document.createElement("input"); box.type = "checkbox"; box.checked = !bindingWizardState.excluded.has(item.widget_id);
+      box.addEventListener("change", () => { if (box.checked) bindingWizardState.excluded.delete(item.widget_id); else bindingWizardState.excluded.add(item.widget_id); refreshBindingPreflight(); });
+      row.append(box, document.createTextNode(" " + item.widget_id + " · " + item.status + (item.reason ? " · " + item.reason : ""))); targets.appendChild(row);
+    });
+    $("binding-issues").textContent = (checked.errors || []).concat(checked.warnings || []).map((item) => item.message || String(item)).join("\n");
+    $("binding-wizard-apply").disabled = !checked.can_apply;
+  }
+
+  function showValueSourceDetail(row, anchor) {
+    const panel = $("value-source-popover"); panel.replaceChildren();
+    const title = document.createElement("strong"); title.textContent = row.property + " · " + row.source_label;
+    const reason = document.createElement("p"); reason.textContent = row.reason;
+    const dl = document.createElement("dl"); dl.className = "source-detail-grid";
+    [["数据点", row.point], ["方向", row.mode], ["设计值", row.design_value], ["页面值", row.page_value], ["设备值", row.device_value], ["用户值", row.user_value], ["等待写入", row.pending && row.pending.value], ["待办值", row.queued_value], ["失败输入", row.failed_value], ["最终显示", row.final_value]].forEach(([key, value]) => { const dt = document.createElement("dt"); dt.textContent = key; const dd = document.createElement("dd"); dd.textContent = value == null ? "—" : String(value); dl.append(dt, dd); });
+    const restore = document.createElement("button"); restore.type = "button"; restore.textContent = "恢复数据控制（将显示 " + (row.restore_value == null ? "—" : row.restore_value) + "）";
+    restore.addEventListener("click", async () => { const answer = await askConfirm("恢复数据控制", "恢复后将采用设备值：" + (row.restore_value == null ? "—" : row.restore_value), [{ label: "取消", value: false }, { label: "恢复", value: true, primary: true }]); if (answer) command("release_data_override", { point: row.point }); panel.hidden = true; });
+    panel.append(title, reason, dl, restore); panel.hidden = false;
+    const rect = anchor.getBoundingClientRect(); panel.style.left = Math.min(window.innerWidth - 392, Math.max(12, rect.left)) + "px"; panel.style.top = Math.min(window.innerHeight - 320, rect.bottom + 6) + "px";
+  }
+
+  function renderSelectedValueSources(next) {
+    const rows = (next && next.selected_value_sources) || [];
+    const host = $("selected-value-sources"); if (host) host.replaceChildren();
+    rows.forEach((row) => { const line = document.createElement("div"); line.className = "value-source-row"; const label = document.createElement("span"); label.textContent = (BINDING_LABELS[row.property] || row.property) + " · " + row.final_value; const button = document.createElement("button"); button.type = "button"; button.textContent = row.source_label + " · 为什么？"; button.addEventListener("click", () => showValueSourceDetail(row, button)); line.append(label, button); host.appendChild(line); });
+    document.querySelectorAll(".canvas-value-source-badge").forEach((item) => item.remove());
+    if (rows.length && (next.selected_ids || []).length === 1) {
+      const box = Array.from(document.querySelectorAll("#selection .sel-box")).find((item) => item.dataset.id === next.selected_ids[0]);
+      if (box) { const badge = document.createElement("button"); badge.type = "button"; badge.className = "canvas-value-source-badge"; badge.textContent = rows[0].source_label; badge.addEventListener("click", () => showValueSourceDetail(rows[0], badge)); box.appendChild(badge); }
+    }
+  }
+
+  function renderScenarioStatus(status) {
+    if (!status || !$("scenario-status")) return;
+    const label = status.replaying ? ("重放 " + status.replay_index + " / " + status.replay_total)
+      : status.state === "recording" ? ("录制中 · " + status.action_count + " 个动作")
+      : status.state === "paused" ? ("已暂停 · " + status.action_count + " 个动作")
+      : status.loaded ? ("已载入 · " + (status.action_count || 0) + " 个动作") : "未录制";
+    $("scenario-status").textContent = label;
+    $("btn-scenario-pause").disabled = status.state !== "recording" && !status.replaying;
+    $("btn-scenario-pause").textContent = status.replaying ? (scenarioReplayPaused ? "继续重放" : "暂停重放") : (status.state === "paused" ? "继续录制" : "暂停");
+    $("btn-scenario-stop").disabled = !["recording", "paused"].includes(status.state);
+    $("btn-scenario-step").disabled = !status.replaying;
+    $("btn-scenario-replay-stop").disabled = !status.replaying;
+    const difference = $("scenario-difference");
+    if (status.difference) {
+      difference.hidden = false;
+      difference.textContent = "首个差异：动作 " + (Number(status.difference.index) + 1) + "，字段 " + status.difference.field + "；预期 " + JSON.stringify(status.difference.expected) + "，实际 " + JSON.stringify(status.difference.actual);
+    } else difference.hidden = true;
   }
 
   function queueDeferredProperty(input, allowBlurCommit) {
@@ -1455,6 +1663,7 @@
       }
       renderLists(next);
       renderProps(next.selected_widget, next);
+      renderScenarioStatus(next.scenario);
       const codePanel = $("bottom-drawer") && $("bottom-drawer").querySelector('.side-panel[data-panel="code"].is-open');
       if (codePanel && !$("bottom-drawer").hidden && Number($("code").dataset.revision) !== latestRevision && typeof next.revision === "number") {
         if (codeRefreshTimer) window.clearTimeout(codeRefreshTimer);
@@ -1489,6 +1698,7 @@
       } else if (window.CanvasApp && window.CanvasApp.updateSelection) {
         window.CanvasApp.updateSelection(next.selected_ids || []);
       }
+      window.requestAnimationFrame(() => renderSelectedValueSources(next));
     } catch (err) {
       $("status").textContent = "界面刷新失败: " + (err && err.message ? err.message : err);
     }
@@ -1556,14 +1766,17 @@
     const form = $("data-point-form");
     if (!list || !form) return;
     const dataPanel = document.querySelector('.side-panel[data-panel="data"]');
+    const dataDrawer = $("bottom-drawer");
     // Keep the data-center DOM cold while its panel is hidden.  The next
     // explicit panel open renders from the latest cached ui_state.
-    if (dataPanel && !dataPanel.classList.contains("is-open")) return;
+    if ((dataDrawer && dataDrawer.hidden) || (dataPanel && !dataPanel.classList.contains("is-open"))) return;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
     const runtime = (next && next.runtime_data) || { points: [], log: [] };
     const runtimeById = new Map((Array.isArray(runtime.points) ? runtime.points : []).map((point) => [String(point.id || ""), point]));
     renderRuntimeState(next);
     const points = Array.isArray(projection.points) ? projection.points : [];
+    const expandedPoints = new Set(Array.from(list.querySelectorAll(".data-point-row > details[open]")).map((item) => String(item.closest(".data-point-row").dataset.point || "")));
+    const previousScrollTop = list.scrollTop;
     list.replaceChildren(...points.map((point) => {
       const row = document.createElement("div");
       row.className = "data-point-row" + (String(point.id) === dataPointEditingId ? " active" : "");
@@ -1573,10 +1786,12 @@
       name.textContent = point.id || "(未命名)";
       const detail = document.createElement("small");
       const live = runtimeById.get(String(point.id || ""));
+      const sourceLabels = { design: "设计值", data: "设备值", session: "用户覆盖", pending: "等待确认" };
+      const ownershipLabels = { external: "设备优先", ui: "用户覆盖优先", last_write_wins: "最新操作优先" };
       const liveDetail = live
-        ? `${live.connected ? "在线" : "离线"} · ${live.source || "design"} · ${String(live.display_value == null ? "—" : live.display_value)}`
+        ? `${live.connected ? "在线" : "离线"} · ${sourceLabels[live.source] || live.source || "设计值"} · ${String(live.display_value == null ? "—" : live.display_value)}`
         : "未启动运行会话";
-      detail.textContent = [point.type, point.access, point.update, point.priority ? "优先级 " + point.priority : "", liveDetail].filter(Boolean).join(" · ");
+      detail.textContent = [ownershipLabels[point.ownership] || point.ownership, point.type, liveDetail].filter(Boolean).join(" · ");
       info.append(name, detail);
       const usage = document.createElement("em");
       const count = (projection.bindings || []).filter((binding) => binding && binding.point === point.id).length;
@@ -1595,20 +1810,94 @@
         });
         actions.appendChild(button);
       };
-      if (live && (live.has_ui_override || live.pending)) addAction("恢复", "release_data_override", { point: point.id });
+      if (live && (live.has_ui_override || live.pending)) {
+        const restoreValue = live.data_value == null ? live.default_value : live.data_value;
+        addAction("恢复", "release_data_override", { point: point.id });
+        actions.lastChild.title = "恢复后显示：" + String(restoreValue == null ? "—" : restoreValue);
+      }
       if (live && live.failed_value != null) addAction("重试", "retry_data_write", { point: point.id });
       if (live && live.pending) {
-        addAction("确认", "confirm_data_write", { point: point.id, request_id: live.pending.request_id, accepted: true, value: live.pending.value });
-        addAction("拒绝", "confirm_data_write", { point: point.id, request_id: live.pending.request_id, accepted: false, reason: "Mock 拒绝写入" });
+        const writeRequestId = live.pending.write_request_id || live.pending.request_id;
+        const sessionId = runtime.session_id || "";
+        addAction("确认", "confirm_data_write", { point: point.id, write_request_id: writeRequestId, session_id: sessionId, accepted: true, value: live.pending.value });
+        addAction("拒绝", "confirm_data_write", { point: point.id, write_request_id: writeRequestId, session_id: sessionId, accepted: false, reason: "Mock 拒绝写入" });
       }
       row.append(info, usage, actions);
+      const pointBindings = (projection.bindings || []).filter((binding) => binding && binding.point === point.id && !String(binding.scope || "").startsWith("component:"));
+      if (pointBindings.length) {
+        const byScope = new Map();
+        pointBindings.forEach((binding) => {
+          const scope = String(binding.page || binding.scope || "未分组");
+          if (!byScope.has(scope)) byScope.set(scope, []);
+          byScope.get(scope).push(binding);
+        });
+        const connections = document.createElement("details");
+        connections.className = "data-point-connections";
+        connections.open = expandedPoints.has(String(point.id || ""));
+        const summary = document.createElement("summary");
+        summary.textContent = "绑定位置 · " + pointBindings.length;
+        connections.appendChild(summary);
+        byScope.forEach((items, scope) => {
+          const group = document.createElement("section");
+          const heading = document.createElement("strong");
+          heading.textContent = "页面 " + scope;
+          group.appendChild(heading);
+          items.forEach((binding) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "data-binding-location";
+            const path = binding.instance_path ? (binding.instance_path + " › ") : "";
+            button.textContent = path + binding.widget_id + " › " + binding.property;
+            button.addEventListener("click", async (ev) => {
+              ev.stopPropagation();
+              if (scope && scope !== currentPageName()) await commandAsync("set_page", { page: scope });
+              const target = binding.instance_path || binding.widget_id;
+              await commandAsync("select", { ids: [target] });
+            });
+            group.appendChild(button);
+          });
+          connections.appendChild(group);
+        });
+        connections.addEventListener("click", (ev) => ev.stopPropagation());
+        row.appendChild(connections);
+      }
       row.addEventListener("click", () => {
         editDataPoint(point);
         runtimeDataPointId = String(point.id || "");
         renderDataCenter(lastUiState);
       });
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const firstBinding = pointBindings[0];
+        showContextMenu(ev.clientX, ev.clientY, [
+          {
+            label: "定位第一个绑定",
+            disabled: !firstBinding,
+            run: async () => {
+              const scope = firstBinding && String(firstBinding.page || firstBinding.scope || "");
+              if (scope && scope !== currentPageName()) await commandAsync("set_page", { page: scope });
+              if (firstBinding) await commandAsync("select", { ids: [firstBinding.instance_path || firstBinding.widget_id] });
+            },
+          },
+          {
+            label: "复制数据点 ID",
+            run: () => navigator.clipboard.writeText(String(point.id || "")).catch(() => { $("status").textContent = "无法访问剪贴板"; }),
+          },
+          {
+            label: "查看状态来源",
+            run: () => { runtimeDataPointId = String(point.id || ""); renderDataCenter(lastUiState); },
+          },
+          {
+            label: "恢复数据控制",
+            disabled: !(live && (live.has_ui_override || live.pending)),
+            run: () => command("release_data_override", { point: point.id }),
+          },
+        ]);
+      });
       return row;
     }));
+    list.scrollTop = previousScrollTop;
     if (!points.length) {
       const empty = document.createElement("p");
       empty.className = "panel-hint";
@@ -1643,7 +1932,7 @@
     const log = $("runtime-data-log");
     if (log) {
       const rows = Array.isArray(runtime.log) ? runtime.log.slice(-8) : [];
-      log.textContent = rows.map((item) => `${item.sequence || ""} ${item.event || ""} ${item.point || ""}`).join("\n") || "暂无运行数据记录";
+      log.textContent = rows.map((item) => `${item.operation || item.sequence || ""} ${item.event || ""} ${item.point || ""}`).join("\n") || "暂无运行数据记录";
     }
   }
 
@@ -2847,6 +3136,24 @@
   if ($("btn-data-center")) {
     $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
   }
+  if ($("btn-binding-wizard")) $("btn-binding-wizard").addEventListener("click", openBindingWizard);
+  ["binding-wizard-close", "binding-wizard-cancel"].forEach((id) => { if ($(id)) $(id).addEventListener("click", closeBindingWizard); });
+  if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => { if (!bindingWizardState) return; bindingWizardState.step = Math.max(1, bindingWizardState.step - 1); renderBindingWizard(); });
+  if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
+    if (!bindingWizardState) return;
+    if (bindingWizardState.step === 2 && bindingWizardState.operation !== "unbind" && !bindingWizardState.point && !String($("binding-new-id").value || "").trim()) { $("status").textContent = "请选择或新建数据点"; return; }
+    bindingWizardState.step = Math.min(4, bindingWizardState.step + 1); renderBindingWizard();
+  });
+  if ($("binding-wizard-apply")) $("binding-wizard-apply").addEventListener("click", async () => {
+    if (!bindingWizardState || !bindingWizardState.preflight || !bindingWizardState.preflight.can_apply) return;
+    const result = await commandAsync("apply_data_binding_plan", { plan: bindingWizardState.preflight.plan });
+    if (!result || result.ok === false) { $("status").textContent = (result && result.error) || "应用绑定失败"; if (result && result.revision_conflict) refreshBindingPreflight(); return; }
+    closeBindingWizard();
+  });
+  if ($("binding-point-search")) $("binding-point-search").addEventListener("input", renderBindingWizard);
+  if ($("binding-show-incompatible")) $("binding-show-incompatible").addEventListener("change", renderBindingWizard);
+  if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => { if (!bindingWizardState) return; bindingWizardState.operation = ev.target.value; bindingWizardState.point = ""; renderBindingWizard(); });
+  if ($("binding-ownership")) $("binding-ownership").addEventListener("change", (ev) => { if (bindingWizardState) bindingWizardState.ownership = ev.target.value; });
   if ($("btn-data-disconnect")) {
     $("btn-data-disconnect").addEventListener("click", () => {
       const form = $("props");
@@ -2910,6 +3217,64 @@
     const point = String(($("runtime-data-point") && $("runtime-data-point").value) || "");
     if (point) runRuntimeDataCommand("retry_data_write", { point });
   });
+  async function runScenarioCommand(name, payload) {
+    const result = await commandAsync(name, payload || {});
+    if (!result || result.ok === false) $("status").textContent = (result && (result.error || ((result.errors || [])[0]))) || "调试场景操作失败";
+    if (result && result.scenario) lastScenarioDocument = result.scenario;
+    if (result && lastUiState && Object.prototype.hasOwnProperty.call(result, "replaying")) {
+      lastUiState.scenario = Object.assign({}, lastUiState.scenario || {}, result);
+    }
+    if (result) renderScenarioStatus(result);
+    return result;
+  }
+  if ($("btn-scenario-record")) $("btn-scenario-record").addEventListener("click", () => runScenarioCommand("scenario_record_start"));
+  if ($("btn-scenario-pause")) $("btn-scenario-pause").addEventListener("click", async () => {
+    if (lastUiState && lastUiState.scenario && lastUiState.scenario.replaying) {
+      scenarioReplayPaused = !scenarioReplayPaused;
+      if (scenarioReplayTimer) { window.clearTimeout(scenarioReplayTimer); scenarioReplayTimer = 0; }
+      renderScenarioStatus(lastUiState.scenario);
+      if (!scenarioReplayPaused) scheduleScenarioReplayStep();
+      return;
+    }
+    const paused = lastUiState && lastUiState.scenario && lastUiState.scenario.state === "paused";
+    await runScenarioCommand(paused ? "scenario_record_resume" : "scenario_record_pause");
+  });
+  if ($("btn-scenario-stop")) $("btn-scenario-stop").addEventListener("click", () => runScenarioCommand("scenario_record_stop"));
+  if ($("btn-scenario-save")) $("btn-scenario-save").addEventListener("click", async () => {
+    const result = await runScenarioCommand("scenario_export");
+    if (!result || !result.text) return;
+    const blob = new Blob([result.text], { type: "application/json;charset=utf-8" });
+    const href = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = href; link.download = result.filename || "debug-session.agscenario.json"; link.click(); window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  });
+  if ($("btn-scenario-open")) $("btn-scenario-open").addEventListener("click", () => $("file-scenario").click());
+  if ($("file-scenario")) $("file-scenario").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0]; if (!file) return;
+    await runScenarioCommand("scenario_import", { text: await file.text() }); ev.target.value = "";
+  });
+  async function scheduleScenarioReplayStep() {
+    if (scenarioReplayPaused) return;
+    const status = lastUiState && lastUiState.scenario;
+    const index = status && Number(status.replay_index || 0);
+    const actions = (lastScenarioDocument && lastScenarioDocument.actions) || [];
+    if (!status || !status.replaying || index >= actions.length) return;
+    const previousAt = index > 0 ? Number(actions[index - 1].at_ms || 0) : 0;
+    const currentAt = Number(actions[index].at_ms || 0);
+    const delay = Math.max(0, Math.min(10000, currentAt - previousAt));
+    scenarioReplayTimer = window.setTimeout(async () => {
+      scenarioReplayTimer = 0;
+      const result = await runScenarioCommand("scenario_replay_step");
+      if (result && result.ok !== false && !result.complete) scheduleScenarioReplayStep();
+    }, delay);
+  }
+  if ($("btn-scenario-replay")) $("btn-scenario-replay").addEventListener("click", async (ev) => {
+    const started = await runScenarioCommand("scenario_replay_start");
+    if (!started || !started.ok) return;
+    scenarioReplayPaused = false; scenarioReplayStartedAt = performance.now();
+    if (ev.shiftKey) runScenarioCommand("scenario_replay_continue", { max_actions: 10000 });
+    else scheduleScenarioReplayStep();
+  });
+  if ($("btn-scenario-step")) $("btn-scenario-step").addEventListener("click", () => runScenarioCommand("scenario_replay_step"));
+  if ($("btn-scenario-replay-stop")) $("btn-scenario-replay-stop").addEventListener("click", () => { if (scenarioReplayTimer) window.clearTimeout(scenarioReplayTimer); scenarioReplayTimer = 0; scenarioReplayPaused = false; runScenarioCommand("scenario_replay_stop"); });
   if ($("btn-data-new")) {
     $("btn-data-new").addEventListener("click", () => {
       resetDataPointForm();
@@ -3072,7 +3437,7 @@
       hideContextMenu();
       const openMenu = document.querySelector('.toolbar-more[open]');
       if (openMenu) { openMenu.open = false; openMenu.querySelector('summary').focus(); ev.preventDefault(); return; }
-      const overlays = ["command-palette", "status-diagnostics-popover", "add-widget-popover", "bottom-drawer"];
+      const overlays = ["binding-wizard", "value-source-popover", "command-palette", "status-diagnostics-popover", "add-widget-popover", "bottom-drawer"];
       for (const id of overlays) {
         const overlay = $(id);
         if (overlay && !overlay.hidden) { if (id === "bottom-drawer") closeBottomDrawer(); else overlay.hidden = true; ev.preventDefault(); return; }
@@ -3099,6 +3464,8 @@
       if ($("command-palette") && !$("command-palette").hidden) { $("command-palette").hidden = true; ev.preventDefault(); return; }
       if ($("status-diagnostics-popover") && !$("status-diagnostics-popover").hidden) { $("status-diagnostics-popover").hidden = true; ev.preventDefault(); return; }
       if ($("add-widget-popover") && !$("add-widget-popover").hidden) { $("add-widget-popover").hidden = true; ev.preventDefault(); return; }
+      if ($("value-source-popover") && !$("value-source-popover").hidden) { $("value-source-popover").hidden = true; ev.preventDefault(); return; }
+      if ($("binding-wizard") && !$("binding-wizard").hidden) { closeBindingWizard(); ev.preventDefault(); return; }
       if ($("bottom-drawer") && !$("bottom-drawer").hidden) { closeBottomDrawer(); ev.preventDefault(); return; }
       if (!(window.CanvasInteract && window.CanvasInteract.selectParent && window.CanvasInteract.selectParent())) {
         command("cancel_place");

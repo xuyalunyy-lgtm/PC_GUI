@@ -26,6 +26,7 @@ def _passing_report() -> dict:
             "timings": {
                 "property_feedback": {"p95_ms": 20}, "select": {"p95_ms": 30},
                 "search": {"p95_ms": 40}, "page_overlay": {"p95_ms": 50},
+                "binding_preflight": {"p95_ms": 45}, "source_explain": {"p95_ms": 12},
                 "page_wasm": {"p95_ms": 60},
             },
         },

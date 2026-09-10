@@ -18,7 +18,9 @@ from typing import Any, Callable
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
-from data_contract import contract_projection, parse_binding
+from data_contract import bindable_properties, contract_projection, parse_binding
+from data_binding_workflow import preflight_data_binding
+from debug_scenario import ScenarioRecorder, compare_results, validate_scenario
 from dummy_ui import (
     DummyBool,
     DummyCanvas,
@@ -162,6 +164,7 @@ class EditorService:
         self._generate_thread: threading.Thread | None = None
         self._generate_request_id: str | None = None
         self._last_ui_projection: dict[str, Any] | None = None
+        self._ui_projection_sequence = 0
         self._last_bridge_scene: dict[str, Any] | None = None
         self._last_change_set: dict[str, Any] | None = None
         self._last_transaction: dict[str, Any] | None = None
@@ -173,7 +176,7 @@ class EditorService:
         self._preview_compile_state_lock = threading.Lock()
         # A document revision alone is not enough to identify a PreviewProgram:
         # Run mode changes controls without changing the DSL revision.
-        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int] | None = None
+        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int, bool] | None = None
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
@@ -190,6 +193,12 @@ class EditorService:
         self._runtime_state_revision = 0
         self._runtime_data = RuntimeDataSession()
         self._runtime_data.configure(self._document.spec, preserve=False)
+        self._runtime_timeout_lock = threading.Lock()
+        self._runtime_timeout_timer: threading.Timer | None = None
+        self._scenario_recorder = ScenarioRecorder()
+        self._scenario_document: dict[str, Any] | None = None
+        self._scenario_replay: dict[str, Any] | None = None
+        self._scenario_replaying = False
         self._gif_items: dict = {}
         self._gif_jobs: dict = {}
         self._image_refs: dict = {}
@@ -333,19 +342,24 @@ class EditorService:
         inspector edits do not repeatedly serialize unchanged page metadata.
         """
         previous = self._last_ui_projection
-        self._last_ui_projection = dict(state)
+        self._ui_projection_sequence = int(getattr(self, "_ui_projection_sequence", 0)) + 1
+        current = dict(state)
+        current["projection_sequence"] = self._ui_projection_sequence
+        self._last_ui_projection = current
         # A lean projection is always safe to diff against the last authority
         # snapshot, including a preceding full page switch. Requiring the
         # previous state to be lean made the first selection/data update after
         # navigation resend the complete 500-row tree and inspector.
         if force_full or previous is None or not state.get("lean"):
-            return state
-        changes = {key: value for key, value in state.items() if previous.get(key) != value}
+            return current
+        changes = {key: value for key, value in current.items() if previous.get(key) != value}
         return {
             "type": "ui_delta",
             "protocol": 2,
             "base_revision": previous.get("revision"),
-            "revision": state.get("revision"),
+            "revision": current.get("revision"),
+            "base_projection_sequence": previous.get("projection_sequence"),
+            "projection_sequence": current.get("projection_sequence"),
             "changes": changes,
         }
 
@@ -670,6 +684,8 @@ class EditorService:
             "runtime_state": self._runtime_state_projection(spec),
             "runtime_data": self._runtime_data.projection(),
             "data_contract": contract_projection(spec),
+            "selected_value_sources": self._selected_value_sources(spec),
+            "scenario": self._scenario_status(),
         }
         if include_catalog:
             state["capability_catalog"] = get_capability_catalog()
@@ -702,15 +718,26 @@ class EditorService:
             state["dsl"] = json.dumps(spec, ensure_ascii=False, indent=2)
         return state
 
-    def build_preview_scene(self, spec: dict | None = None, *, include_program: bool = True) -> dict[str, Any]:
+    def build_preview_scene(
+        self,
+        spec: dict | None = None,
+        *,
+        include_program: bool = True,
+        page_name: str | None = None,
+        run_mode: bool | None = None,
+        runtime_revision: int | None = None,
+        prepared_runtime: bool = False,
+    ) -> dict[str, Any]:
         spec = spec or self._document.spec
+        selected_page = self.current_page if page_name is None else page_name
+        selected_run_mode = self.run_mode if run_mode is None else bool(run_mode)
         # The document remains the source of truth for design/save/generate.
         # Only a run-mode render sees the small per-page runtime overlay.
         preview_source = self._runtime_project_view(
             spec,
-            mutable_page=str(self.current_page or ""),
-        ) if self.run_mode else spec
-        if self.run_mode:
+            mutable_page=str(selected_page or ""),
+        ) if selected_run_mode and not prepared_runtime else spec
+        if selected_run_mode and not prepared_runtime:
             self._apply_runtime_data_to_project(preview_source)
 
         def asset_url_for(name: str) -> str:
@@ -718,20 +745,22 @@ class EditorService:
 
         scene = build_scene(
             preview_source,
-            page_name=self.current_page,
+            page_name=selected_page,
             selected_ids=list(self.selected_ids),
             layout_assist=self._layout_assist or self._preview_display_mode == "compare",
             grid_enabled=bool(self.grid_enabled.get()),
             grid_size=self._grid_size(),
             asset_url_for=asset_url_for,
-            run_mode=bool(self.run_mode),
+            run_mode=selected_run_mode,
             focus_id=self._run_focus_id,
             edit_scope=self._edit_scope,
         )
         # This monotonically increases independently of ProjectDocument.  It
         # prevents a late compiler result for the same DSL revision from
         # replacing a newer interactive switch/text/slider frame in WebView2.
-        scene["runtime_revision"] = int(self._runtime_state_revision)
+        scene["runtime_revision"] = int(
+            self._runtime_state_revision if runtime_revision is None else runtime_revision
+        )
         if not include_program:
             return scene
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
@@ -754,7 +783,7 @@ class EditorService:
             # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
             pages = preview_spec.get("pages") or []
             active_page = next(
-                (page for page in pages if isinstance(page, dict) and page.get("name") == self.current_page),
+                (page for page in pages if isinstance(page, dict) and page.get("name") == selected_page),
                 pages[0] if pages else {},
             )
             # 页面级内容指纹：修改其他页面时不让当前预览做无意义 lowering / apply。
@@ -839,7 +868,7 @@ class EditorService:
                 program = emit_preview_program(
                     project_ir,
                     generation=self._wasm_preview_generation,
-                    page_name=self.current_page,
+                    page_name=selected_page,
                     fonts=[
                         {
                             "size": item["size"],
@@ -880,12 +909,21 @@ class EditorService:
 
     def _schedule_preview_compile(self, spec: dict[str, Any], revision: int) -> None:
         """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
+        requested_page = self.current_page
+        requested_run_mode = bool(self.run_mode)
+        requested_runtime_revision = int(self._runtime_state_revision)
+        prepared = self._runtime_project_view(
+            spec, mutable_page=str(requested_page or "")
+        ) if requested_run_mode else spec
+        if requested_run_mode:
+            self._apply_runtime_data_to_project(prepared)
         with self._preview_compile_state_lock:
             self._preview_compile_pending = (
-                spec,
+                prepared,
                 int(revision),
-                self.current_page,
-                int(self._runtime_state_revision),
+                requested_page,
+                requested_runtime_revision,
+                requested_run_mode,
             )
         previous = self._preview_compile_timer
         if previous is not None:
@@ -900,10 +938,23 @@ class EditorService:
                         if pending is None:
                             self._preview_compile_thread = None
                             return
-                    snapshot, requested_revision, requested_page, requested_runtime_revision = pending
+                    snapshot, requested_revision, requested_page, requested_runtime_revision, requested_run_mode = pending
                     started = time.perf_counter()
-                    with self._preview_compile_lock:
-                        compiled = self.build_preview_scene(snapshot, include_program=True)
+                    try:
+                        with self._preview_compile_lock:
+                            compiled = self.build_preview_scene(
+                                snapshot,
+                                include_program=True,
+                                page_name=requested_page,
+                                run_mode=requested_run_mode,
+                                runtime_revision=requested_runtime_revision,
+                                prepared_runtime=True,
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        # A failed background build must not leave the worker
+                        # pointer wedged or silently strand a later page task.
+                        self.logger.exception("后台预览编译失败")
+                        compiled = {"preview_error": str(exc)}
                     elapsed_ms = (time.perf_counter() - started) * 1000.0
                     self._record_runtime_metric("preview_compile_ms", elapsed_ms)
                     with self._preview_compile_state_lock:
@@ -967,21 +1018,15 @@ class EditorService:
                 if message.get("type") == "patch":
                     message["change_set"] = message.get("change_set") or self._classify_patch_operations(message.get("operations") or [])
                 hot_patch = message.get("type") == "patch" and bool(message["change_set"].get("hot"))
-                # Property/geometry edits are already painted optimistically by
-                # the browser overlay.  Avoid rebuilding a 500-node scene on
-                # commit; the async PreviewProgram is still revision-scoped.
-                if hot_patch and self._last_bridge_scene is not None:
-                    built_scene = self._last_bridge_scene
-                    previous_screen = built_scene.get("screen") or {}
-                    message["scene_delta"] = {
-                        "kind": "incremental",
-                        "upsert_nodes": [],
-                        "remove_ids": [],
-                        "selected_ids": list(self.selected_ids or []),
-                        "screen": previous_screen,
-                    }
+                # Even optimistically painted edits receive an authoritative
+                # node delta.  Validation corrections, layout side effects and
+                # undo must never depend on the browser's guessed result.
+                built_scene = self.build_preview_scene(snapshot, include_program=False)
+                if not hot_patch:
+                    message["scene"] = built_scene
+                elif self._last_bridge_scene is not None:
+                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, built_scene)
                 else:
-                    built_scene = self.build_preview_scene(snapshot, include_program=False)
                     message["scene"] = built_scene
                 if message.get("type") == "patch" and "scene_delta" not in message:
                     message["scene_delta"] = self._scene_delta(self._last_bridge_scene, message["scene"])
@@ -993,8 +1038,7 @@ class EditorService:
                 else:
                     if message.get("type") != "patch":
                         message["scene_delta"] = {"kind": "full"}
-                if not hot_patch:
-                    self._last_bridge_scene = built_scene
+                self._last_bridge_scene = built_scene
                 message["options"] = self._canvas_options_payload()
                 self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
             except Exception:  # noqa: BLE001
@@ -1076,7 +1120,8 @@ class EditorService:
         # load/patch 已由 _on_bridge_outbound 附带 scene+options；noop 时才补投。
         if self._canvas_host is not None and (not emitted or emitted.get("type") == "noop"):
             self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
-            self._canvas_host.post_json({"type": "scene", "scene": self.build_preview_scene(spec)})
+            self._canvas_host.post_json({"type": "scene", "scene": self.build_preview_scene(spec, include_program=False)})
+            self._schedule_preview_compile(spec, int(self._document.revision))
 
     def _on_canvas_intent(self, intent: dict) -> None:
         with self._command_lock:
@@ -1134,12 +1179,14 @@ class EditorService:
                 widget_id = str(intent.get("id") or "")
                 self._run_canvas_event(widget_id, "value_changed")
                 self._run_canvas_event(widget_id, "clicked")
+                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "target": {"page": self.current_page, "instance_path": "", "widget_id": widget_id}})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "value":
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
                 self._run_canvas_event(widget_id, "value_changed", intent.get("value"))
+                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "value": intent.get("value"), "target": {"page": self.current_page, "instance_path": "", "widget_id": widget_id}})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "focus":
@@ -1150,11 +1197,13 @@ class EditorService:
             if kind == "key":
                 self._set_run_mode(True)
                 self._apply_run_key(str(intent.get("id") or ""), str(intent.get("key") or ""))
+                self._record_scenario_action({"type": "key", "key": str(intent.get("key") or ""), "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind in {"navigate", "click"}:
                 self._set_run_mode(True)
                 self._run_canvas_event(str(intent.get("id") or ""), "clicked")
+                self._record_scenario_action({"type": "widget_event", "event": "clicked", "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "event":
@@ -1164,6 +1213,7 @@ class EditorService:
                     str(intent.get("event") or ""),
                     intent.get("value"),
                 )
+                self._record_scenario_action({"type": "widget_event", "event": str(intent.get("event") or ""), "value": intent.get("value"), "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
         except (ValueError, TypeError, KeyError) as exc:
@@ -1302,6 +1352,19 @@ class EditorService:
             "retry_data_write": lambda: self._retry_runtime_data_write(payload),
             "set_data_connection": lambda: self._set_runtime_data_connection(payload),
             "get_runtime_data": lambda: self._runtime_data_snapshot(payload),
+            "preflight_data_binding": lambda: self._preflight_data_binding(payload),
+            "apply_data_binding_plan": lambda: self._apply_data_binding_plan(payload),
+            "scenario_record_start": self._scenario_record_start,
+            "scenario_record_pause": self._scenario_record_pause,
+            "scenario_record_resume": self._scenario_record_resume,
+            "scenario_record_stop": self._scenario_record_stop,
+            "scenario_status": self._scenario_status,
+            "scenario_import": lambda: self._scenario_import(payload),
+            "scenario_export": self._scenario_export,
+            "scenario_replay_start": lambda: self._scenario_replay_start(payload),
+            "scenario_replay_step": self._scenario_replay_step,
+            "scenario_replay_continue": lambda: self._scenario_replay_continue(payload),
+            "scenario_replay_stop": self._scenario_replay_stop,
             "set_language": lambda: self._choose_language(str(payload.get("language") or "中文")),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
@@ -1378,6 +1441,10 @@ class EditorService:
                 "set_run_mode", "reset_runtime_state", "inject_data",
                 "confirm_data_write", "release_data_override", "retry_data_write",
                 "set_data_connection", "get_runtime_data",
+                "preflight_data_binding", "apply_data_binding_plan",
+                "scenario_record_start", "scenario_record_pause", "scenario_record_resume",
+                "scenario_record_stop", "scenario_status", "scenario_import", "scenario_export",
+                "scenario_replay_start", "scenario_replay_step", "scenario_replay_continue", "scenario_replay_stop",
             } or deferred
             analysis_now = name in {
                 "validate", "generate", "open_text", "open_file", "open_example",
@@ -1442,11 +1509,14 @@ class EditorService:
     def _select_page(self, name: str) -> None:
         if not name:
             return
+        previous_page = str(self.current_page or "")
         self._edit_scope = None
         self.current_page = name
         self.selected_ids = []
         self.selected_widget = None
         self.render_preview()
+        if previous_page != name:
+            self._record_scenario_action({"type": "navigate", "page": name, "from_page": previous_page})
 
     def _set_screen(self, payload: dict) -> None:
         width = int(payload.get("width") or self.screen_width.get())
@@ -1877,6 +1947,307 @@ class EditorService:
         self.render_preview(spec)
         return {"ok": True, "property_sequence": sequence}
 
+    def _binding_scope_name(self) -> str:
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        if scope and scope.get("kind") == "component":
+            return f"component:{scope.get('name') or ''}"
+        return ""
+
+    def _preflight_data_binding(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request = dict(payload or {})
+        request.setdefault("target_page", str(self.current_page or ""))
+        request.setdefault("target_scope", self._binding_scope_name())
+        request.setdefault("target_ids", list(self.selected_ids or ([self.selected_widget] if self.selected_widget else [])))
+        result = preflight_data_binding(
+            self._document.spec,
+            revision=int(self._document.revision),
+            payload=request,
+        )
+        result.pop("candidate", None)
+        return result
+
+    def _apply_data_binding_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式不能修改数据绑定"}
+        plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else payload
+        try:
+            base_revision = int(plan.get("base_revision"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "绑定计划缺少文档版本"}
+        if base_revision != int(self._document.revision):
+            return {
+                "ok": False, "error": "工程已发生变化，请刷新绑定预检查后重试",
+                "revision_conflict": True, "revision": int(self._document.revision),
+            }
+        checked = preflight_data_binding(
+            self._document.spec,
+            revision=int(self._document.revision),
+            payload=plan,
+        )
+        if not checked.get("can_apply"):
+            checked.pop("candidate", None)
+            checked.update(ok=False, error="绑定预检查未通过")
+            return checked
+        candidate = checked.pop("candidate")
+        validate_spec(candidate)
+        self._push_history()
+        self._write_spec_to_editor(
+            candidate,
+            change_set={
+                "kind": "data_binding",
+                "pages": [str(plan.get("target_page") or self.current_page or "")],
+                "widgets": list(plan.get("target_ids") or []),
+                "structural": False,
+            },
+            sync_editor=False,
+        )
+        self.status.configure(text=f"已应用数据绑定（{len(checked.get('targets') or [])} 个控件）")
+        self.render_preview(candidate)
+        checked.update(ok=True, revision=int(self._document.revision))
+        return checked
+
+    def _selected_value_sources(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        """Explain the final value for each binding on the primary selection."""
+        selected = self._selected_widget_dict(spec)
+        if not isinstance(selected, dict):
+            return []
+        bindings = selected.get("binding")
+        if not isinstance(bindings, dict):
+            return []
+        runtime = self._runtime_data.projection()
+        point_states = {str(row.get("id") or ""): row for row in runtime.get("points") or []}
+        page_fields = ((self._runtime_page_state.get(str(self.current_page or "")) or {}).get(str(selected.get("id") or "")) or {})
+        rows: list[dict[str, Any]] = []
+        labels = {
+            "design": "设计值", "page": "页面状态", "session": "用户覆盖",
+            "data": "设备值", "pending": "等待设备", "offline": "离线缓存", "failed": "写入失败",
+        }
+        for property_name, raw in bindings.items():
+            binding, issues = parse_binding(raw, str(property_name))
+            if binding is None or issues:
+                continue
+            point = point_states.get(binding.point_id, {})
+            available, value, source = self._runtime_data.value_for(binding.point_id, binding.mode)
+            page_value = page_fields.get(str(property_name))
+            if not available and page_value is not None:
+                value, source = page_value, "page"
+            if not available and value is None:
+                value, source = selected.get(str(property_name)), "design"
+            pending = point.get("pending") if isinstance(point.get("pending"), dict) else None
+            if point.get("failed_value") is not None:
+                display_source = "failed"
+            elif pending is not None:
+                display_source = "pending"
+            elif point.get("connected") is False and point.get("data_value") is not None:
+                display_source = "offline"
+            else:
+                display_source = source
+            reason = {
+                "design": "尚无页面状态或有效设备值，采用设计初始值",
+                "page": "未绑定属性恢复了本页运行快照",
+                "session": "当前归属策略保留用户输入，直到恢复数据控制",
+                "data": "当前绑定由最新有效设备数据控制",
+                "pending": "已本地反馈，正在等待设备确认",
+                "offline": "设备离线，保留最后一次有效设备值",
+                "failed": "最近一次写入失败，保留失败输入供重试",
+            }.get(display_source, "按当前绑定方向与归属策略仲裁")
+            rows.append({
+                "widget_id": str(selected.get("id") or ""), "property": str(property_name),
+                "point": binding.point_id, "mode": binding.mode,
+                "design_value": copy.deepcopy(selected.get(str(property_name))),
+                "page_value": copy.deepcopy(page_value),
+                "device_value": copy.deepcopy(point.get("data_value")),
+                "user_value": copy.deepcopy(point.get("local_value")),
+                "pending": copy.deepcopy(pending), "queued_value": copy.deepcopy(point.get("queued_value")),
+                "failed_value": copy.deepcopy(point.get("failed_value")),
+                "final_value": copy.deepcopy(value), "source": display_source,
+                "source_label": labels.get(display_source, display_source), "reason": reason,
+                "connected": point.get("connected", True),
+                "restore_value": copy.deepcopy(point.get("data_value") if point.get("data_value") is not None else point.get("default_value")),
+            })
+        return rows
+
+    def _scenario_checkpoint(self) -> dict[str, Any]:
+        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        self._apply_runtime_data_to_project(spec)
+        controls: dict[str, dict[str, Any]] = {}
+        for widget in self._runtime_page_widgets(spec):
+            if not isinstance(widget, dict) or not widget.get("id"):
+                continue
+            values = {field: copy.deepcopy(widget.get(field)) for field in self._runtime_fields() if field in widget}
+            if values:
+                controls[str(widget.get("id"))] = values
+        points = {
+            str(row.get("id")): {
+                "value": copy.deepcopy(row.get("display_value")), "source": row.get("source"),
+                "device_value": copy.deepcopy(row.get("data_value")),
+                "user_value": copy.deepcopy(row.get("local_value")),
+                "pending": bool(row.get("pending")), "failed": copy.deepcopy(row.get("failed_value")),
+            }
+            for row in self._runtime_data.projection().get("points") or []
+        }
+        return {
+            "page": str(self.current_page or ""), "focus": self._run_focus_id,
+            "controls": controls, "data_points": points,
+        }
+
+    def _record_scenario_action(self, action: dict[str, Any]) -> None:
+        if self._scenario_replaying or not self.run_mode or self._scenario_recorder.state != "recording":
+            return
+        self._scenario_recorder.record(action, checkpoint=self._scenario_checkpoint())
+
+    def _scenario_status(self) -> dict[str, Any]:
+        status = self._scenario_recorder.status()
+        if self._scenario_document is not None and status.get("state") not in {"recording", "paused"}:
+            status["action_count"] = len(self._scenario_document.get("actions") or [])
+            status["duration_ms"] = int(self._scenario_document.get("duration_ms") or status.get("duration_ms") or 0)
+        replay = self._scenario_replay
+        status.update({
+            "loaded": self._scenario_document is not None,
+            "replaying": replay is not None,
+            "replay_index": int((replay or {}).get("index", 0)),
+            "replay_total": len(((replay or {}).get("document") or {}).get("actions") or []),
+            "difference": copy.deepcopy((replay or {}).get("difference")),
+        })
+        return {"ok": True, **status}
+
+    def _scenario_record_start(self) -> dict[str, Any]:
+        if not self.run_mode:
+            self._set_run_mode(True)
+        self._scenario_recorder.start(self._document.spec, initial_page=str(self.current_page or ""))
+        return self._scenario_status()
+
+    def _scenario_record_pause(self) -> dict[str, Any]:
+        self._scenario_recorder.pause()
+        return self._scenario_status()
+
+    def _scenario_record_resume(self) -> dict[str, Any]:
+        self._scenario_recorder.resume()
+        return self._scenario_status()
+
+    def _scenario_record_stop(self) -> dict[str, Any]:
+        self._scenario_document = self._scenario_recorder.stop()
+        return {**self._scenario_status(), "scenario": copy.deepcopy(self._scenario_document)}
+
+    def _scenario_export(self) -> dict[str, Any]:
+        document = self._scenario_document or self._scenario_recorder.document()
+        return {
+            "ok": True, "filename": "debug-session.agscenario.json",
+            "text": json.dumps(document, ensure_ascii=False, indent=2) + "\n",
+        }
+
+    def _scenario_import(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            document = json.loads(str(payload.get("text") or ""))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error": f"场景 JSON 无效：{exc}"}
+        checked = validate_scenario(document, self._document.spec, strict=True)
+        if not checked.get("ok"):
+            return {"ok": False, "error": "；".join(checked.get("errors") or []), **checked}
+        self._scenario_document = copy.deepcopy(document)
+        return {"ok": True, **checked, "scenario": copy.deepcopy(document)}
+
+    def _scenario_replay_start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        document = payload.get("scenario") if isinstance(payload.get("scenario"), dict) else self._scenario_document
+        checked = validate_scenario(document, self._document.spec, strict=True)
+        if not checked.get("ok"):
+            return {"ok": False, "error": "；".join(checked.get("errors") or []), **checked}
+        if self._scenario_replay is not None:
+            self._scenario_replay_stop()
+        backup = {
+            "runtime_data": copy.deepcopy(self._runtime_data), "page_state": copy.deepcopy(self._runtime_page_state),
+            "page": self.current_page, "history": list(self._runtime_history), "focus": self._run_focus_id,
+            "run_mode": self.run_mode,
+        }
+        self._runtime_data = RuntimeDataSession(write_timeout_seconds=backup["runtime_data"].write_timeout_seconds)
+        self._runtime_data.configure(self._document.spec, preserve=False)
+        self._runtime_page_state = {}
+        self._runtime_history = []
+        self._run_focus_id = None
+        self.run_mode = True
+        self._select_page(str(document.get("initial_page") or self.current_page or ""))
+        self._scenario_replay = {"document": copy.deepcopy(document), "index": 0, "results": [], "backup": backup, "difference": None}
+        return self._scenario_status()
+
+    def _apply_scenario_action(self, action: dict[str, Any]) -> None:
+        kind = str(action.get("type") or "")
+        if kind == "data":
+            self._runtime_data.receive(str(action.get("point") or ""), action.get("value"), sequence=action.get("sequence"))
+        elif kind == "connection":
+            self._runtime_data.set_connected(str(action.get("point") or ""), bool(action.get("connected")))
+        elif kind == "write_confirmation":
+            self._runtime_data.confirm(
+                str(action.get("point") or ""), str(action.get("write_request_id") or ""),
+                accepted=bool(action.get("accepted")), value=action.get("value"), sequence=action.get("sequence"),
+                reason=str(action.get("reason") or ""),
+            )
+        elif kind in {"navigate", "back"}:
+            self._select_page(str(action.get("page") or ""))
+        elif kind in {"widget_event", "key"}:
+            target = action.get("target") if isinstance(action.get("target"), dict) else {}
+            widget_id = str(target.get("widget_id") or "")
+            if kind == "key":
+                self._apply_run_key(widget_id, str(action.get("key") or ""))
+            else:
+                self._run_canvas_event(widget_id, str(action.get("event") or "clicked"), action.get("value"))
+        elif kind == "wait":
+            self._runtime_data.tick()
+
+    def _scenario_replay_step(self) -> dict[str, Any]:
+        replay = self._scenario_replay
+        if replay is None:
+            return {"ok": False, "error": "没有正在重放的场景"}
+        actions = replay["document"].get("actions") or []
+        index = int(replay.get("index", 0))
+        if index >= len(actions):
+            return {**self._scenario_status(), "complete": True, "results": copy.deepcopy(replay["results"])}
+        action = actions[index]
+        self._scenario_replaying = True
+        try:
+            self._apply_scenario_action(action)
+        finally:
+            self._scenario_replaying = False
+        checkpoint = self._scenario_checkpoint()
+        actual = {"index": index, "type": action.get("type"), "checkpoint": checkpoint}
+        replay["results"].append(actual)
+        replay["index"] = index + 1
+        expected = action.get("checkpoint")
+        if isinstance(expected, dict):
+            difference = compare_results({"actions": [{"checkpoint": expected}]}, {"actions": [actual]})
+            if not difference.get("ok"):
+                difference["index"] = index
+                replay["difference"] = difference
+                return {**self._scenario_status(), "ok": False, "difference": copy.deepcopy(difference), "stopped_on_difference": True}
+        self._bump_runtime_state_revision()
+        self.render_preview()
+        return {**self._scenario_status(), "complete": replay["index"] >= len(actions), "checkpoint": checkpoint}
+
+    def _scenario_replay_continue(self, payload: dict[str, Any]) -> dict[str, Any]:
+        limit = max(1, min(int(payload.get("max_actions") or 10_000), 10_000))
+        result: dict[str, Any] = {"ok": True}
+        for _ in range(limit):
+            result = self._scenario_replay_step()
+            if not result.get("ok") or result.get("complete"):
+                break
+        return result
+
+    def _scenario_replay_stop(self) -> dict[str, Any]:
+        replay = self._scenario_replay
+        if replay is None:
+            return self._scenario_status()
+        backup = replay["backup"]
+        report = {"schema": "agent-gui-debug-result-v1", "actions": copy.deepcopy(replay["results"]), "difference": copy.deepcopy(replay.get("difference"))}
+        self._runtime_data = backup["runtime_data"]
+        self._runtime_page_state = backup["page_state"]
+        self.current_page = backup["page"]
+        self._runtime_history = backup["history"]
+        self._run_focus_id = backup["focus"]
+        self.run_mode = backup["run_mode"]
+        self._scenario_replay = None
+        self._bump_runtime_state_revision()
+        self.render_preview()
+        return {"ok": True, "result": report, **self._scenario_status()}
+
     def _apply_patch_to_widget(
         self,
         widget: dict[str, Any],
@@ -2242,6 +2613,7 @@ class EditorService:
         # never become DSL content or undo history.
         self._runtime_data.reset()
         self._runtime_data.configure(project, preserve=False)
+        self._arm_runtime_timeout()
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", canonical_dsl_text(project))
         self._run_focus_id = None
@@ -2574,6 +2946,11 @@ class EditorService:
         return {"ok": True}
 
     def shutdown_lifecycle(self) -> None:
+        with self._runtime_timeout_lock:
+            timer = self._runtime_timeout_timer
+            self._runtime_timeout_timer = None
+            if timer is not None:
+                timer.cancel()
         try:
             flushed = self._recovery.flush_now()
             if flushed and not self._dirty and not self._dsl_draft:
@@ -3006,10 +3383,6 @@ class EditorService:
         sync_editor: bool | None = None,
     ) -> None:
         before = self._document.spec
-        # Any design-time document edit becomes the new baseline.  Runtime
-        # values must never mask it when the user later presses Run again.
-        if not self.run_mode:
-            self._clear_runtime_page_state()
         spec = copy.deepcopy(spec)
         spec["framework"] = "lvgl"
         spec["lvgl_version"] = "9"
@@ -3021,6 +3394,7 @@ class EditorService:
         # points and type changes are discarded by the session; its values are
         # never written back to the immutable document.
         self._runtime_data.configure(spec, preserve=True)
+        self._invalidate_runtime_page_state(before, spec)
         self._prune_runtime_page_state_for_bindings(spec)
         # WebView clients receive `dsl` in the next full projection and do not
         # need the legacy Tk text widget rewritten for every keystroke.  Keep
@@ -4327,6 +4701,7 @@ class EditorService:
         self._bump_runtime_state_revision()
         request_id = str(result.get("request_id") or "")
         self.status.configure(text=(f"等待设备确认：{point_id}" if request_id else f"已合并待发送值：{point_id}"))
+        self._arm_runtime_timeout()
 
     def _request_runtime_bound_widget_values(self, widget: dict[str, Any]) -> None:
         """Forward changed user-facing values to their write/two-way points.
@@ -4344,6 +4719,7 @@ class EditorService:
 
     def _runtime_data_updated(self, message: str = "") -> None:
         self._runtime_data.tick()
+        self._arm_runtime_timeout()
         self._bump_runtime_state_revision()
         if message:
             self.status.configure(text=message)
@@ -4358,26 +4734,65 @@ class EditorService:
             payload.get("value"),
             sequence=payload.get("sequence"),
             connected=bool(payload.get("connected", True)),
-            request_id=str(payload.get("request_id") or "") or None,
+            write_request_id=str(payload.get("write_request_id") or "") or None,
+            session_id=str(payload.get("session_id") or "") or None,
         )
         self._runtime_data_updated(f"已接收数据：{point_id}")
+        self._record_scenario_action({
+            "type": "data", "point": point_id, "value": copy.deepcopy(payload.get("value")),
+            "sequence": payload.get("sequence"), "write_request_id": payload.get("write_request_id"),
+        })
         return result
 
     def _confirm_runtime_data_write(self, payload: dict[str, Any]) -> dict[str, Any]:
         point_id = str(payload.get("point") or payload.get("id") or "").strip()
-        request_id = str(payload.get("request_id") or "").strip()
-        if not point_id or not request_id:
-            raise ValueError("确认写入需要数据点 ID 和 request_id")
+        write_request_id = str(
+            payload.get("write_request_id") or payload.get("request_id") or ""
+        ).strip()
+        if not point_id or not write_request_id:
+            raise ValueError("确认写入需要数据点 ID 和 write_request_id")
         result = self._runtime_data.confirm(
             point_id,
-            request_id,
+            write_request_id,
             accepted=bool(payload.get("accepted")),
             value=payload.get("value"),
             reason=str(payload.get("reason") or ""),
             sequence=payload.get("sequence"),
+            session_id=str(payload.get("session_id") or "") or None,
         )
         self._runtime_data_updated(f"数据写入{'已确认' if payload.get('accepted') else '被拒绝'}：{point_id}")
+        self._record_scenario_action({
+            "type": "write_confirmation", "point": point_id, "write_request_id": write_request_id,
+            "accepted": bool(payload.get("accepted")), "value": copy.deepcopy(payload.get("value")),
+            "sequence": payload.get("sequence"), "reason": str(payload.get("reason") or ""),
+        })
         return result
+
+    def _arm_runtime_timeout(self) -> None:
+        """Wake on the earliest device acknowledgement deadline."""
+        delay = self._runtime_data.next_timeout_delay()
+        with self._runtime_timeout_lock:
+            previous = self._runtime_timeout_timer
+            self._runtime_timeout_timer = None
+            if previous is not None and previous is not threading.current_thread():
+                previous.cancel()
+            if delay is None:
+                return
+
+            def expire() -> None:
+                with self._command_lock:
+                    expired = self._runtime_data.tick()
+                    if expired:
+                        self._bump_runtime_state_revision()
+                        self.status.configure(text="设备写入确认超时：" + "、".join(expired))
+                        self.render_preview()
+                        self._emit_ui(include_scene=False, include_analysis=False, lean=True)
+                    self._arm_runtime_timeout()
+
+            timer = threading.Timer(max(0.01, delay), expire)
+            timer.daemon = True
+            self._runtime_timeout_timer = timer
+            timer.start()
 
     def _release_runtime_data_override(self, payload: dict[str, Any]) -> dict[str, Any]:
         point_id = str(payload.get("point") or payload.get("id") or "").strip()
@@ -4402,6 +4817,7 @@ class EditorService:
             raise ValueError("缺少数据点 ID")
         result = self._runtime_data.set_connected(point_id, bool(payload.get("connected")))
         self._runtime_data_updated(f"数据点 {point_id}{'已连接' if result['connected'] else '已断线'}")
+        self._record_scenario_action({"type": "connection", "point": point_id, "connected": bool(result["connected"])})
         return result
 
     def _runtime_data_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -4423,7 +4839,12 @@ class EditorService:
         )
         if point is None:
             raise ValueError(f"未知数据点：{requested}")
-        return {"ok": True, "point": requested, "runtime_point": point}
+        return {
+            "ok": True,
+            "point": requested,
+            "session_id": projection.get("session_id"),
+            "runtime_point": point,
+        }
 
     def _runtime_state_projection(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Expose the state layers without leaking the mutable runtime map."""
@@ -4523,6 +4944,51 @@ class EditorService:
                         fields.pop(field, None)
                         changed = True
                 if not fields:
+                    stored.pop(widget_id, None)
+            if not stored:
+                self._runtime_page_state.pop(page_name, None)
+        if changed:
+            self._bump_runtime_state_revision()
+
+    def _invalidate_runtime_page_state(self, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """Drop only runtime fields whose design source actually changed."""
+        if not self._runtime_page_state:
+            return
+        old_pages = {
+            str(page.get("name") or ""): page for page in before.get("pages") or []
+            if isinstance(page, dict)
+        }
+        new_pages = {
+            str(page.get("name") or ""): page for page in after.get("pages") or []
+            if isinstance(page, dict)
+        }
+        changed = False
+        for page_name in list(self._runtime_page_state):
+            old_page, new_page = old_pages.get(page_name), new_pages.get(page_name)
+            if old_page is None or new_page is None:
+                self._runtime_page_state.pop(page_name, None)
+                changed = True
+                continue
+            old_widgets = {
+                str(widget.get("id") or ""): widget for widget in old_page.get("widgets") or []
+                if isinstance(widget, dict) and widget.get("id")
+            }
+            new_widgets = {
+                str(widget.get("id") or ""): widget for widget in new_page.get("widgets") or []
+                if isinstance(widget, dict) and widget.get("id")
+            }
+            stored = self._runtime_page_state[page_name]
+            for widget_id in list(stored):
+                old_widget, new_widget = old_widgets.get(widget_id), new_widgets.get(widget_id)
+                if old_widget is None or new_widget is None:
+                    stored.pop(widget_id, None)
+                    changed = True
+                    continue
+                for field in list(stored[widget_id]):
+                    if old_widget.get(field) != new_widget.get(field):
+                        stored[widget_id].pop(field, None)
+                        changed = True
+                if not stored[widget_id]:
                     stored.pop(widget_id, None)
             if not stored:
                 self._runtime_page_state.pop(page_name, None)

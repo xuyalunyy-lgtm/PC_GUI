@@ -10,7 +10,7 @@
       start: function (bridge) {
         global.chrome.webview.addEventListener("message", function (event) {
           const envelope = event.data || {};
-          for (const message of (envelope.messages || [])) bridge.handleInbound(message);
+          for (const message of (envelope.messages || [])) bridge.safeHandleInbound(message);
         });
       },
       send: function (payload) {
@@ -28,7 +28,7 @@
             try {
               const res = await fetch("/api/pull?wait=20", { cache: "no-store" });
               const data = await res.json();
-              for (const message of (data.messages || [])) bridge.handleInbound(message);
+              for (const message of (data.messages || [])) bridge.safeHandleInbound(message);
             } catch (_err) {
               await new Promise(function (r) { setTimeout(r, 150); });
             }
@@ -69,6 +69,7 @@
     onUiState: null,
     onUiDelta: null,
     uiProjection: null,
+    uiSyncPending: false,
     sequence: 0,
     transport: "http",
     _transport: null,
@@ -77,7 +78,9 @@
       inbound_bytes: 0,
       outbound_messages: 0,
       outbound_bytes: 0,
+      revision_discontinuities: 0,
     },
+    revisionHistory: [],
 
     _recordMessage: function (direction, message) {
       const key = direction === "in" ? "inbound" : "outbound";
@@ -88,7 +91,11 @@
     },
 
     getTelemetry: function () {
-      return Object.assign({ transport: this.transport, revision: this.revision }, this.telemetry);
+      return Object.assign({
+        transport: this.transport,
+        revision: this.revision,
+        revision_history: this.revisionHistory.slice(),
+      }, this.telemetry);
     },
 
     PreviewTransport: {
@@ -103,6 +110,24 @@
       this._transport.start(this);
     },
 
+    safeHandleInbound(message) {
+      try {
+        this.handleInbound(message);
+      } catch (error) {
+        this.push({
+          type: "client_error",
+          message_type: String((message && message.type) || ""),
+          error: String((error && error.message) || error || "unknown"),
+        });
+      }
+    },
+
+    requestUiSync() {
+      if (this.uiSyncPending) return;
+      this.uiSyncPending = true;
+      this.push({ type: "request_ui_sync" });
+    },
+
     handleInbound(message) {
       if (!message || typeof message !== "object") return;
       this._recordMessage("in", message);
@@ -111,6 +136,8 @@
         const rev = Number(message.revision) || 0;
         this.revision = rev;
         this.snapshot = message.snapshot || {};
+        this.revisionHistory.push({ type: "load", revision: rev });
+        if (this.revisionHistory.length > 2048) this.revisionHistory.shift();
         if (message.options) Object.assign(this.options, message.options);
         if (this.onLoad) this.onLoad(this.snapshot, this.revision, message.scene || null);
         this.ack();
@@ -120,6 +147,7 @@
         const rev = Number(message.revision) || 0;
         const base = message.base_revision == null ? this.revision : Number(message.base_revision);
         if (base !== this.revision || rev !== this.revision + 1) {
+          this.telemetry.revision_discontinuities += 1;
           this.requestFullSync();
           return;
         }
@@ -129,6 +157,8 @@
         // property edit; callers that need a pure helper still use the
         // exported applyDslOps function below.
         this.snapshot = applyOpsInPlace(this.snapshot || {}, message.operations || []);
+        this.revisionHistory.push({ type: "patch", base_revision: base, revision: rev });
+        if (this.revisionHistory.length > 2048) this.revisionHistory.shift();
         if (message.options) Object.assign(this.options, message.options);
         if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null, message.scene_delta || null);
         if (message.options && this.onOptions) this.onOptions(this.options);
@@ -153,18 +183,24 @@
       if (type === "ui_state") {
         if (message.options) Object.assign(this.options, message.options);
         this.uiProjection = message;
+        this.uiSyncPending = false;
         if (this.onUiState) this.onUiState(message);
         return;
       }
       if (type === "ui_delta") {
-        const base = message.base_revision == null ? null : Number(message.base_revision);
-        const current = this.uiProjection && Number(this.uiProjection.revision);
-        if (this.uiProjection && base != null && Number.isFinite(current) && base !== current) {
-          this.push({ type: "request_ui_sync" });
+        const baseRevision = message.base_revision == null ? null : Number(message.base_revision);
+        const currentRevision = this.uiProjection && Number(this.uiProjection.revision);
+        const baseProjection = message.base_projection_sequence == null ? null : Number(message.base_projection_sequence);
+        const currentProjection = this.uiProjection && Number(this.uiProjection.projection_sequence);
+        if (!this.uiProjection ||
+            (baseRevision != null && Number.isFinite(currentRevision) && baseRevision !== currentRevision) ||
+            (baseProjection != null && Number.isFinite(currentProjection) && baseProjection !== currentProjection)) {
+          this.requestUiSync();
           return;
         }
         this.uiProjection = Object.assign({}, this.uiProjection || {}, message.changes || {}, {
           type: "ui_state", protocol: 2, revision: message.revision,
+          projection_sequence: message.projection_sequence,
         });
         if (this.onUiState) this.onUiState(this.uiProjection);
         if (this.onUiDelta) this.onUiDelta(message);

@@ -14,18 +14,14 @@
   }
 
   function frame() {
-    // A hosted WebView can temporarily throttle rAF when Windows decides the
-    // tool window is occluded. The benchmark wants one paint opportunity, not
-    // an unbounded wait, so keep a short timer fallback for automation only.
-    return new Promise(function (resolve) {
-      let complete = false;
-      const finish = function () {
-        if (complete) return;
-        complete = true;
+    return new Promise(function (resolve, reject) {
+      const timer = global.setTimeout(function () {
+        reject(new Error("No animation frame produced by the visible WebView"));
+      }, 1000);
+      global.requestAnimationFrame(function () {
+        global.clearTimeout(timer);
         resolve();
-      };
-      global.requestAnimationFrame(finish);
-      global.setTimeout(finish, 50);
+      });
     });
   }
 
@@ -62,13 +58,29 @@
       return Promise.reject(new Error("Editor command surface is unavailable"));
     }
     const timeoutMs = 15000;
-    const timed = new Promise(function (_resolve, reject) {
-      global.setTimeout(function () { reject(new Error("Timed out waiting for command " + name)); }, timeoutMs);
+    return new Promise(function (resolve, reject) {
+      const timer = global.setTimeout(function () {
+        reject(new Error("Timed out waiting for command " + name));
+      }, timeoutMs);
+      chrome.commandAsync(name, payload || {}).then(function (result) {
+        global.clearTimeout(timer);
+        if (!result || result.ok === false) {
+          reject(new Error((result && result.error) || (name + " failed")));
+          return;
+        }
+        resolve(result);
+      }, function (error) {
+        global.clearTimeout(timer);
+        reject(error);
+      });
     });
-    return Promise.race([chrome.commandAsync(name, payload || {}), timed]).then(function (result) {
-      if (!result || result.ok === false) throw new Error((result && result.error) || (name + " failed"));
-      return result;
-    });
+  }
+
+  function sceneNode(id) {
+    const snapshot = global.CanvasApp && global.CanvasApp.getSceneSnapshot
+      ? global.CanvasApp.getSceneSnapshot() : null;
+    return snapshot && Array.isArray(snapshot.nodes)
+      ? snapshot.nodes.find(function (node) { return node.id === id; }) : null;
   }
 
   function currentPage() {
@@ -91,13 +103,16 @@
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     pointer(handle, "pointerdown", x, y);
-    pointer(global, "pointermove", x + 4, y + 4);
-    pointer(global, "pointerup", x + 4, y + 4);
+    const id = String(handle.dataset.id || "");
+    const before = Object.assign({}, sceneNode(id));
+    pointer(global, "pointermove", x + 16, y + 16);
     await frame();
-    // Some layout-managed fixtures correctly reject a geometry write. The
-    // pointer path is still exercised in all eight directions; keep a short
-    // settle window without treating a rejected write as an automation error.
-    await sleep(220);
+    pointer(global, "pointerup", x + 16, y + 16);
+    await frame();
+    await waitFor(function () {
+      const after = sceneNode(id);
+      return after && before && (after.x !== before.x || after.y !== before.y || after.w !== before.w || after.h !== before.h);
+    }, "authoritative resize " + direction, 5000);
   }
 
   async function setSelectedPage(page, id) {
@@ -114,18 +129,22 @@
   }
 
   async function propertyEdit(id, value, sequence) {
-    const page = currentPage();
+    const input = document.querySelector('#props [name="text"]');
+    if (!input) throw new Error("Inspector text input is unavailable");
+    input.focus();
     const feedbackStarted = now();
-    // The full Inspector IME path is covered by browser unit/integration
-    // tests. In this release benchmark use the same versioned property
-    // command directly: a hidden WebView cannot reliably keep a native IME
-    // composition focus while a 500-node WASM frame is being applied.
-    await command("apply_properties", {
-      target_page: page, target_ids: [id], target_widget_id: id,
-      property_sequence: sequence, interaction_id: "automation-property-" + sequence,
-      patch: { text: value },
-    });
-    return { feedback_ms: now() - feedbackStarted };
+    input.value = value;
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+    await waitFor(function () {
+      const node = sceneNode(id);
+      return node && node.text === value;
+    }, "local property preview", 1000);
+    const feedback = now() - feedbackStarted;
+    const beforeRevision = bridge.revision;
+    const flushed = await chrome.flushPendingEdits();
+    if (!flushed || flushed.ok === false) throw new Error((flushed && flushed.error) || "property flush failed");
+    await waitFor(function () { return bridge.revision > beforeRevision && sceneNode(id) && sceneNode(id).text === value; }, "authoritative property commit", 5000);
+    return { feedback_ms: feedback, sequence: sequence };
   }
 
   async function canvasNavigation() {
@@ -151,7 +170,10 @@
     while (now() - started < 10000) {
       const result = await command("get_runtime_data", { point: point });
       const current = result && result.runtime_point;
-      if (current && predicate(current)) return current;
+      if (current && predicate(current)) {
+        current.session_id = result.session_id || "";
+        return current;
+      }
       await sleep(40);
     }
     throw new Error("Timed out waiting for " + label);
@@ -170,10 +192,13 @@
     const pending = pendingState.pending;
     await command("inject_data", { point: point, value: "device-30", sequence: 12 });
     await command("confirm_data_write", {
-      point: point, request_id: pending.request_id, accepted: true, value: "ui-20", sequence: 11,
+      point: point,
+      write_request_id: pending.write_request_id || pending.request_id,
+      session_id: pendingState.session_id,
+      accepted: true, value: "ui-20", sequence: 11,
     });
     await waitForRuntimePoint(point, function (state) {
-      return state.display_value === "ui-20" && state.source === "session";
+      return !state.pending && state.display_value === "ui-20" && state.source === "session";
     }, "UI-owned data overlay");
     await command("release_data_override", { point: point });
     await waitForRuntimePoint(point, function (state) {
@@ -191,9 +216,10 @@
     postAutomationProgress("wasm_start_requested");
     await app.startWasmPreview();
     await waitFor(function () {
-      const mode = document.getElementById("preview-mode");
-      const text = String((mode && mode.textContent) || "");
-      return /LVGL WASM/.test(text) && !/同步中/.test(text);
+      const state = app.getPerformanceSnapshot();
+      return Number.isFinite(Number(state.painted_generation))
+        && Number(state.painted_generation) === Number(state.requested_generation)
+        && Number(state.scene_document_revision) === Number(bridge.revision);
     }, "initial WASM frame", 30000);
     postAutomationProgress("wasm_ready");
   }
@@ -204,7 +230,17 @@
       throw new Error("Automation scenario must contain a project with pages");
     }
     const started = now();
-    const timings = { property_feedback: [], property_commit: [], select: [], search: [], drag: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
+    const frameDurations = [];
+    let monitorFrames = true;
+    let previousFrame = 0;
+    function monitorFrame(timestamp) {
+      if (!monitorFrames) return;
+      if (previousFrame) frameDurations.push(timestamp - previousFrame);
+      previousFrame = timestamp;
+      global.requestAnimationFrame(monitorFrame);
+    }
+    global.requestAnimationFrame(monitorFrame);
+    const timings = { property_feedback: [], property_commit: [], select: [], search: [], binding_preflight: [], source_explain: [], drag: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
     // DOM startup initially sends ready before the WebView2 transport has
     // selected itself.  Repeat the handshake once automation is explicitly
     // started so the host cannot miss the first full document projection.
@@ -240,6 +276,21 @@
       await command("select", { ids: [firstId] });
       await frame();
       timings.select.push(now() - began);
+
+      began = now();
+      await command("preflight_data_binding", {
+        base_revision: bridge.revision, operation: "bind", target_page: firstPage,
+        target_ids: [firstId], property: "text", point: "automation.text", mode: "read",
+      });
+      timings.binding_preflight.push(now() - began);
+      await command("select", { ids: ["p0_btn_0"] });
+      await frame();
+      const sourceButton = document.querySelector("#selected-value-sources button");
+      if (!sourceButton) throw new Error("Selected value-source explanation is unavailable");
+      began = now(); sourceButton.click(); await frame(); timings.source_explain.push(now() - began);
+      const sourcePanel = document.getElementById("value-source-popover"); if (sourcePanel) sourcePanel.hidden = true;
+      await command("select", { ids: [firstId] });
+      await frame();
 
       began = now();
       const propertyResult = await propertyEdit(firstId, "自动化文本 " + round, round + 1);
@@ -290,9 +341,13 @@
       await setSelectedPage(page, "p" + nextIndex + "_btn_42");
       timings.page_overlay.push(now() - began);
       const wasmStarted = now();
+      const priorPaint = Number((global.CanvasApp.getPerformanceSnapshot() || {}).painted_generation);
       await waitFor(function () {
-        const mode = document.getElementById("preview-mode");
-        return !mode || !/同步中/.test(mode.textContent || "");
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        return Number.isFinite(Number(state.painted_generation))
+          && Number(state.painted_generation) !== priorPaint
+          && Number(state.painted_generation) === Number(state.requested_generation)
+          && Number(state.scene_document_revision) === Number(bridge.revision);
       }, "preview sync", 10000);
       timings.page_wasm.push(now() - wasmStarted);
       await setSelectedPage(firstPage, firstId);
@@ -324,24 +379,29 @@
       else await command("redo", {});
     }
     await frame();
+    monitorFrames = false;
 
-    const operationCount = Object.keys(timings).reduce(function (total, key) { return total + timings[key].length; }, 0);
     const snapshot = global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
       ? global.CanvasApp.getPerformanceSnapshot() : {};
+    const bridgeTelemetry = bridge.getTelemetry ? bridge.getTelemetry() : {};
+    const longFrames = frameDurations.filter(function (duration) { return duration > 33; }).length;
     return {
       ok: true,
+      run_id: String(scenario.run_id || ""),
       elapsed_ms: Number((now() - started).toFixed(3)),
       cold_start_to_editable_ms: Number(coldStart.toFixed(3)),
       timings: Object.keys(timings).reduce(function (result, key) { result[key] = summarize(timings[key]); return result; }, {}),
       frontend: snapshot,
-      bridge: bridge.getTelemetry ? bridge.getTelemetry() : {},
+      bridge: bridgeTelemetry,
       backend: (bridge.uiProjection && bridge.uiProjection.runtime_metrics) || {},
       revision: bridge.revision,
-      revision_continuous: bridge.revision >= initialRevision,
+      revision_continuous: Number(bridgeTelemetry.revision_discontinuities || 0) === 0,
       stale_guard_ok: staleGuardOk,
       data_arbitration_ok: dataArbitrationOk,
       stress_cycles: stressCycles,
-      long_frame_ratio: operationCount ? Number(((snapshot.long_frames || 0) / operationCount).toFixed(5)) : 0,
+      frame_count: frameDurations.length,
+      frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),
+      long_frame_ratio: frameDurations.length ? Number((longFrames / frameDurations.length).toFixed(5)) : 1,
     };
   }
 

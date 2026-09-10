@@ -54,11 +54,20 @@ class RuntimeDataSessionTests(unittest.TestCase):
         state.receive("device.value", 1, sequence=1)
         request = state.request_write("device.value", 2, sequence=2)
         state.receive("device.value", 3, sequence=3)
+        self.assertEqual(state.value_for("device.value", "two_way")[1:], (3, "data"))
         state.confirm("device.value", request["request_id"], accepted=True, value=2, sequence=2)
         self.assertEqual(state.value_for("device.value", "two_way")[1:], (3, "data"))
         stale = state.receive("device.value", 1, sequence=1)
         self.assertTrue(stale["stale"])
         self.assertEqual(state.value_for("device.value", "two_way")[1], 3)
+
+    def test_unsequenced_late_confirmation_cannot_replace_new_device_value(self) -> None:
+        state = self.session("last_write_wins")
+        state.receive("device.value", 10, sequence=1)
+        request = state.request_write("device.value", 20)
+        state.receive("device.value", 30, sequence=2)
+        state.confirm("device.value", request["write_request_id"], accepted=True, value=20)
+        self.assertEqual(state.value_for("device.value", "two_way")[1:], (30, "data"))
 
     def test_one_pending_write_coalesces_and_rejection_restores_previous_value(self) -> None:
         state = self.session("external")
@@ -74,6 +83,37 @@ class RuntimeDataSessionTests(unittest.TestCase):
         point = state.projection()["points"][0]
         self.assertEqual(point["failed_value"], 30)
         self.assertEqual(point["failure_reason"], "rejected")
+
+    def test_ui_rejection_restores_previous_valid_override(self) -> None:
+        state = self.session("ui")
+        state.receive("device.value", 10, sequence=1)
+        accepted = state.request_write("device.value", 20)
+        state.confirm("device.value", accepted["write_request_id"], accepted=True)
+        state.receive("device.value", 30, sequence=2)
+        rejected = state.request_write("device.value", 40)
+        state.confirm("device.value", rejected["write_request_id"], accepted=False, reason="拒绝")
+        self.assertEqual(state.value_for("device.value", "two_way")[1:], (20, "session"))
+
+    def test_old_session_and_duplicate_device_callbacks_are_discarded(self) -> None:
+        state = self.session("external")
+        old_session = state.session_id
+        state.receive("device.value", 10, sequence=5, session_id=old_session)
+        duplicate = state.receive("device.value", 11, sequence=5, session_id=old_session)
+        self.assertTrue(duplicate["stale"])
+        state.reset()
+        state.configure(project("external"), preserve=False)
+        late = state.receive("device.value", 99, sequence=6, session_id=old_session)
+        self.assertTrue(late["old_session"])
+
+    def test_binding_direction_changes_visible_value(self) -> None:
+        state = self.session("ui")
+        state.receive("device.value", 10, sequence=1)
+        request = state.request_write("device.value", 20)
+        self.assertEqual(state.value_for("device.value", "read")[1:], (10, "data"))
+        self.assertEqual(state.value_for("device.value", "write")[1:], (20, "session"))
+        state.confirm("device.value", request["write_request_id"], accepted=True)
+        state.receive("device.value", 30, sequence=2)
+        self.assertEqual(state.value_for("device.value", "write")[1], 20)
 
     def test_offline_timeout_and_string_boundary_are_visible_without_touching_design(self) -> None:
         state = self.session("external")
