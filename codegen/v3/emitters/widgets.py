@@ -67,16 +67,17 @@ def emit_widget_create(
         if not widget.component_name:
             raise ValueError(f"component widget missing component name at {widget.dsl_path}")
         comp_storage = f"page->components.{widget.c_ident}"
+        router_arg = "page->router, " if project.generator_api_version >= 4 else ""
         if widget.component_props:
             fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in widget.component_props)
             source.line(f"ui_component_{widget.component_name}_props_t {widget.c_ident}_props = {{ {fields} }};")
             source.line(
-                f"if (!ui_component_{widget.component_name}_init(&{comp_storage}, {parent_c}, "
+                f"if (!ui_component_{widget.component_name}_init(&{comp_storage}, {router_arg}{parent_c}, "
                 f"{size_expr(widget.width)}, {size_expr(widget.height)}, &{widget.c_ident}_props)) {{"
             )
         else:
             source.line(
-                f"if (!ui_component_{widget.component_name}_init(&{comp_storage}, {parent_c}, "
+                f"if (!ui_component_{widget.component_name}_init(&{comp_storage}, {router_arg}{parent_c}, "
                 f"{size_expr(widget.width)}, {size_expr(widget.height)}, NULL)) {{"
             )
         source._indent += 1

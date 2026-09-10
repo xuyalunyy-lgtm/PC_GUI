@@ -179,6 +179,25 @@ class CodegenV3IrTests(unittest.TestCase):
             text = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
             self.assertNotIn("struct {\n    lv_obj_t *title;\n} widgets;", text)
 
+    def test_external_control_v3_emits_direct_ui_api_without_data_point(self) -> None:
+        import tempfile
+
+        spec = {
+            "project": "external_api", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 100, "height": 80}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "title", "type": "label", "text": "Hi", "external_control": True},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out, generator_api_version=3)
+            header = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
+            source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+        self.assertIn("ui_page_main_title_set_text", header)
+        self.assertIn("lv_label_set_text(page->widgets.title, value)", source)
+        self.assertNotIn("device.", header + source)
+
     def test_generate_v3_emits_nested_widgets_and_lifecycle(self) -> None:
         import tempfile
 

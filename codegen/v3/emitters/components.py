@@ -34,7 +34,20 @@ def _component_binding_prefix(component: ComponentIR) -> str:
 def _emit_component_binding_declarations(header: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str) -> None:
     bindings = collect_bindings(fake_page)
     prefix = _component_binding_prefix(component)
-    for kind in ("text", "value", "checked", "visible"):
+    # Public ports are intentionally separate from per-child setter keys.  A
+    # page instance wires these names in the binding table; component code can
+    # therefore be reused without knowing any device point IDs.
+    header.blank()
+    header.comment("Public component data ports; device point wiring lives in the Binding Runtime.")
+    header.begin_block("typedef enum")
+    header.line(f"{prefix}_PORT_NONE = 0,")
+    for port in component.data_ports:
+        port_id = str(port.get("id") or "") if isinstance(port, dict) else ""
+        if port_id:
+            header.line(f"{enum_token(prefix + '_PORT', port_id)},")
+    header.end_block(f" {prefix.lower()}_port_key_t;")
+    header.line(f"#define {prefix}_PORT_COUNT {len(component.data_ports)}u")
+    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
         seen: set[str] = set()
         keys: list[str] = []
         for _widget, binding in bindings.get(kind, []):
@@ -53,6 +66,21 @@ def _emit_component_binding_declarations(header: CWriter, component: ComponentIR
     header.line(f"bool ui_component_{component.name}_set_value({type_name} *comp, {prefix.lower()}_value_key_t key, int32_t value);")
     header.line(f"bool ui_component_{component.name}_set_checked({type_name} *comp, {prefix.lower()}_checked_key_t key, bool checked);")
     header.line(f"bool ui_component_{component.name}_set_visible({type_name} *comp, {prefix.lower()}_visible_key_t key, bool visible);")
+    header.line(f"bool ui_component_{component.name}_set_enabled({type_name} *comp, {prefix.lower()}_enabled_key_t key, bool enabled);")
+    header.line(f"bool ui_component_{component.name}_set_asset({type_name} *comp, {prefix.lower()}_asset_key_t key, const void *asset);")
+    header.line(f"bool ui_component_{component.name}_set_bg_color({type_name} *comp, {prefix.lower()}_bg_color_key_t key, uint32_t color);")
+    header.line(f"bool ui_component_{component.name}_set_text_color({type_name} *comp, {prefix.lower()}_text_color_key_t key, uint32_t color);")
+    value_types = {
+        BindingKind.TEXT: "const char *", BindingKind.OPTIONS: "const char *",
+        BindingKind.VALUE: "int32_t", BindingKind.CHECKED: "bool",
+        BindingKind.VISIBLE: "bool", BindingKind.ENABLED: "bool",
+        BindingKind.ASSET: "const void *", BindingKind.BG_COLOR: "uint32_t",
+        BindingKind.TEXT_COLOR: "uint32_t",
+    }
+    for widget in component.widgets:
+        for binding in widget.bindings:
+            if "/external_control/" in binding.dsl_path and binding.kind in value_types:
+                header.line(f"bool ui_component_{component.name}_{widget.c_ident}_set_{binding.kind.value}({type_name} *comp, {value_types[binding.kind]} value);")
 
 
 def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str) -> None:
@@ -117,13 +145,52 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         obj = _comp_widget_access(widget)
         source.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
 
+    def enabled_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        source.line(f"if ({obj}) {{ if (value) lv_obj_remove_state({obj}, LV_STATE_DISABLED); else lv_obj_add_state({obj}, LV_STATE_DISABLED); }}")
+
+    def asset_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        if widget.kind == WidgetKind.IMAGE:
+            source.line(f"if ({obj}) lv_image_set_src({obj}, value);")
+
+    def bg_color_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        source.line(f"if ({obj}) lv_obj_set_style_bg_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
+    def text_color_body(widget: WidgetIR, _binding: Any) -> None:
+        obj = _comp_widget_access(widget)
+        source.line(f"if ({obj}) lv_obj_set_style_text_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
     emit_setter("text", "const char *", text_body)
     emit_setter("value", "int32_t", value_body)
     emit_setter("checked", "bool", checked_body)
     emit_setter("visible", "bool", visible_body)
+    emit_setter("enabled", "bool", enabled_body)
+    emit_setter("asset", "const void *", asset_body)
+    emit_setter("bg_color", "uint32_t", bg_color_body)
+    emit_setter("text_color", "uint32_t", text_color_body)
+    value_types = {
+        BindingKind.TEXT: "const char *", BindingKind.OPTIONS: "const char *",
+        BindingKind.VALUE: "int32_t", BindingKind.CHECKED: "bool",
+        BindingKind.VISIBLE: "bool", BindingKind.ENABLED: "bool",
+        BindingKind.ASSET: "const void *", BindingKind.BG_COLOR: "uint32_t",
+        BindingKind.TEXT_COLOR: "uint32_t",
+    }
+    for widget in component.widgets:
+        for binding in widget.bindings:
+            if "/external_control/" not in binding.dsl_path or binding.kind not in value_types:
+                continue
+            setter_kind = "text" if binding.kind == BindingKind.OPTIONS else binding.kind.value
+            token = enum_token(f"{prefix}_{setter_kind.upper()}", binding.key)
+            source.blank()
+            source.begin_block(f"bool ui_component_{component.name}_{widget.c_ident}_set_{binding.kind.value}({type_name} *comp, {value_types[binding.kind]} value)")
+            source.line(f"return ui_component_{component.name}_set_{setter_kind}(comp, {token}, value);")
+            source.end_block()
 
 
 def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[str, str]:
+    from codegen.v3.emitters.events import emit_component_event_callbacks, emit_component_event_registrations
     name = component.name
     type_name = f"ui_component_{name}_t"
     props_type = f"ui_component_{name}_props_t"
@@ -141,6 +208,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
+    if project.generator_api_version >= 4:
+        header.line("typedef struct ui_router_t ui_router_t;")
     header.blank()
     header.begin_block("typedef struct")
     if component.props:
@@ -152,6 +221,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     header.blank()
     header.begin_block(f"typedef struct {type_name}")
     header.line("lv_obj_t *root;")
+    if project.generator_api_version >= 4:
+        header.line("ui_router_t *router;")
     header.begin_block("struct")
     if component.widgets:
         for widget in component.widgets:
@@ -177,10 +248,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     header.line("bool initialized;")
     header.end_block(f" {type_name};")
     header.blank()
-    header.line(
-        f"UI_API bool ui_component_{name}_init({type_name} *comp, lv_obj_t *parent, int w, int h, "
-        f"const {props_type} *props);"
-    )
+    router_arg = "ui_router_t *router, " if project.generator_api_version >= 4 else ""
+    header.line(f"UI_API bool ui_component_{name}_init({type_name} *comp, {router_arg}lv_obj_t *parent, int w, int h, const {props_type} *props);")
     header.line(f"UI_API void ui_component_{name}_deinit({type_name} *comp);")
     header.line(f"UI_API bool ui_component_{name}_apply_props({type_name} *comp, const {props_type} *props);")
     header.line(f"UI_API lv_obj_t *ui_component_{name}_root(const {type_name} *comp);")
@@ -189,18 +258,24 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     source = CWriter()
     source.comment(f"Generated component source v{project.generator_api_version}: {name}")
     source.include_local(f"ui_component_{name}.h")
+    if project.generator_api_version >= 4:
+        source.include_local("ui_router.h")
     source.include_sys("string.h")
     source.blank()
     source.line(BEGIN)
     emit_style_statics(source, pools)
+    if project.generator_api_version >= 4:
+        emit_component_event_callbacks(source, component, project)
 
     source.begin_block(
-        f"UI_API bool ui_component_{name}_init({type_name} *comp, lv_obj_t *parent, int w, int h, "
+        f"UI_API bool ui_component_{name}_init({type_name} *comp, {router_arg}lv_obj_t *parent, int w, int h, "
         f"const {props_type} *props)"
     )
     source.line("if (!comp || !parent) return false;")
     source.line("if (comp->initialized) return false;")
     source.line("memset(comp, 0, sizeof(*comp));")
+    if project.generator_api_version >= 4:
+        source.line("comp->router = router;")
     if pools:
         source.line("ui_styles_init();")
     source.line("comp->root = lv_obj_create(parent);")
@@ -249,6 +324,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
         f"ui_component_{name}_deinit(comp); return false; }}"
     )
     source.line("comp->initialized = true;")
+    if project.generator_api_version >= 4:
+        emit_component_event_registrations(source, component)
     source.line("return true;")
     source.end_block()
 

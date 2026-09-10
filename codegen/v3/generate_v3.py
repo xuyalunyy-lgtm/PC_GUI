@@ -22,6 +22,7 @@ from codegen.v3.emitters.data import (
     emit_data_port_header,
     emit_device_port_stub,
     emit_mock_data_port,
+    emit_v2_compat_adapter,
 )
 from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
 from ui_productivity import materialize_dependencies, normalize_project, validate_project
@@ -147,34 +148,34 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         }
         for item in collect_resources(project)
     ]
-    data_routes = [
-        {
-            "page": page.name,
-            "widget": widget.object_id,
-            "property": binding.kind.value,
-            "point": binding.key,
-            "mode": binding.mode,
-            "priority": binding_priority(binding, points_by_id.get(binding.key).ownership if points_by_id.get(binding.key) else "external"),
-            "legacy": binding.legacy,
-        }
-        for page in project.pages
-        for widget in page.widgets
-        for binding in widget.bindings
-    ]
-    data_routes.extend(
-        {
-            "page": f"component:{component.name}",
-            "widget": widget.object_id,
-            "property": binding.kind.value,
-            "point": binding.key,
-            "mode": binding.mode,
-            "priority": binding_priority(binding, points_by_id.get(binding.key).ownership if points_by_id.get(binding.key) else "external"),
-            "legacy": binding.legacy,
-        }
-        for component in project.components
-        for widget in component.widgets
-        for binding in widget.bindings
-    )
+    # The canonical expanded graph is the manifest's source of truth.  The
+    # old implementation keyed ownership by ``BindingRef.key``; API v4 uses a
+    # stable UI endpoint key there (``widget__property``), so that silently
+    # reported every route as external.  Reading the graph keeps point IDs and
+    # component instance paths correct without exposing Router internals.
+    data_routes = []
+    for route in project.binding_routes:
+        point_id = str(route.get("point") or "")
+        point = points_by_id.get(point_id)
+        mode = str(route.get("mode") or "read")
+        priority = "data" if mode == "read" else ("session" if mode == "write" else ownership_priority(point.ownership if point else "external"))
+        data_routes.append({
+            "route_id": route.get("route_id") or route.get("target"),
+            "page": route.get("page") or "",
+            "instance_path": route.get("instance_path") or "",
+            "widget": route.get("widget_id") or "",
+            "effective_widget_id": route.get("effective_widget_id") or route.get("widget_id") or "",
+            "property": route.get("property") or "",
+            "target": route.get("target") or "",
+            "point": point_id,
+            "port": route.get("port") or None,
+            "mode": mode,
+            "transform": route.get("transform") or {"read": [], "write": []},
+            "priority": priority,
+            "legacy": route.get("source") == "component_legacy",
+            "source": route.get("source") or "",
+            "component": route.get("component") or None,
+        })
     payload = {
         "generator_api_version": project.generator_api_version,
         "project": project.project,
@@ -188,7 +189,12 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         "generated_files": generated_rel,
         "bindings": bindings,
         "data_contract": {
-            "version": 1,
+            "version": 2 if project.generator_api_version >= 4 else 1,
+            "runtime": {
+                "string_capacity": project.string_capacity,
+                "event_queue_capacity": project.event_queue_capacity,
+                "command_queue_capacity": project.command_queue_capacity,
+            },
             "points": [
                 {
                     "id": point.point_id,
@@ -201,10 +207,18 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
                     "unit": point.unit,
                     "description": point.description,
                     "declared": point.declared,
+                    "subscription": point.subscription,
+                    "interval_ms": point.interval_ms,
                 }
                 for point in project.data_points
             ],
             "routes": data_routes,
+            "expanded_routes": list(project.binding_routes),
+            "commands": list(project.commands),
+            "component_ports": [
+                {"component": component.name, "ports": [dict(port) for port in component.data_ports]}
+                for component in project.components if component.data_ports
+            ],
         },
         "resources": resources,
         "context_budget": estimate_context_bytes(project),
@@ -234,13 +248,14 @@ def emit_cmake(project: ProjectIR) -> str:
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.project} C)
 
-# Portable LVGL UI package; Generator API v3.
+# Portable LVGL UI package; Generator API v{project.generator_api_version}.
 add_library(ui_generated STATIC
     {pages}
     data/ui_data_bindings.c
     router/ui_router.c
     user/ui_user_hooks.c
     user/ui_device_data_port.c
+    user/ui_data_port_v2_compat.c
     {components}
 )
 target_include_directories(ui_generated PUBLIC
@@ -277,10 +292,13 @@ def generate_v3(
     preserve_user: bool = True,
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
+    api_version: int = 3,
 ) -> list[Path]:
     project_dict = normalize_project(spec)
     validate_project(project_dict)
-    ir = lower_project(project_dict, generator_api_version=3)
+    if api_version not in {3, 4}:
+        raise ValueError("Generator API must be v3 or v4")
+    ir = lower_project(project_dict, generator_api_version=api_version)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     materialize_dependencies(project_dict, out)
@@ -291,7 +309,10 @@ def generate_v3(
     paths.append(_write(out / "ui_common.h", emit_common_header()))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
-    paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header()))
+    paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header(api_version=api_version)))
+    compat_header, compat_source = emit_v2_compat_adapter()
+    paths.append(_write(out / "user" / "ui_data_port_v2_compat.h", compat_header))
+    paths.append(_write(out / "user" / "ui_data_port_v2_compat.c", compat_source))
     paths.append(_write(out / "data" / "ui_data_bindings.h", emit_data_bindings_header(ir)))
     paths.append(_write(out / "data" / "ui_data_bindings.c", emit_data_bindings_source(ir)))
     mock_h, mock_c = emit_mock_data_port(ir)

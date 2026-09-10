@@ -2,9 +2,11 @@
 """Lower validated DSL into typed immutable Generator API v3 IR."""
 from __future__ import annotations
 
+import copy
 from typing import Any
 
-from data_contract import canonical_data_points, parse_binding
+from data_binding_graph import route_projection
+from data_contract import canonical_data_points, declared_commands, parse_binding
 
 from codegen.names import CNameRegistry
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapability, WidgetCapabilityRegistry
@@ -29,6 +31,7 @@ from codegen.v3.types import (
     ContentSize,
     EventActionBack,
     EventActionCallback,
+    EventActionCommand,
     EventActionNavigate,
     EventActionSet,
     EventActionShowHide,
@@ -260,6 +263,11 @@ def _event_payload(action: EventAction, event: dict[str, Any], *, dsl_path: str)
         if not name:
             raise ValueError(f"callback event requires name at {dsl_path}")
         return EventActionCallback(name=name)
+    if action == EventAction.COMMAND:
+        command = str(event.get("command") or "").strip()
+        if not command:
+            raise ValueError(f"command event requires command at {dsl_path}")
+        return EventActionCommand(command=command, payload=event.get("payload"))
     raise ValueError(f"unsupported event action at {dsl_path}")
 
 
@@ -286,7 +294,7 @@ def _events(widget: dict[str, Any], dsl_path: str, object_id: str, cap: WidgetCa
     return tuple(items)
 
 
-def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[BindingRef, ...]:
+def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability, *, stable_keys: bool = False) -> tuple[BindingRef, ...]:
     binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
     items: list[BindingRef] = []
     for prop, raw_binding in binding.items():
@@ -300,14 +308,37 @@ def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> t
         if parsed is None:
             message = issues[0].message if issues else f"invalid binding at {bind_path}"
             raise ValueError(message)
+        # Component definitions expose a public port.  Use that port as the
+        # stable setter key instead of leaking the child widget/property pair
+        # into generated component APIs.  Direct page bindings retain the
+        # endpoint key behaviour (API v4) and legacy API v3 output remains
+        # unchanged.
+        if parsed.port_id:
+            endpoint_key = parsed.port_id
+        else:
+            endpoint_key = f"{str(widget.get('id') or '')}__{str(prop)}" if stable_keys else parsed.point_id
         items.append(BindingRef(
             kind=kind,
-            key=parsed.point_id,
+            key=endpoint_key,
             dsl_path=bind_path,
             mode=parsed.mode,
             transform=parsed.transform,
             legacy=parsed.legacy,
+            point=parsed.point_id,
+            port=parsed.port_id,
         ))
+    if widget.get("external_control") is True:
+        existing = {item.kind for item in items}
+        for kind in sorted(cap.supported_bindings, key=lambda item: item.value):
+            if kind in existing:
+                continue
+            items.append(BindingRef(
+                kind=kind,
+                key=str(widget.get("id") or ""),
+                dsl_path=f"{dsl_path}/external_control/{kind.value}",
+                mode="read",
+                transform="identity",
+            ))
     return tuple(items)
 
 
@@ -323,6 +354,8 @@ def _lower_widgets(
     registry: CNameRegistry,
     caps: WidgetCapabilityRegistry,
     warnings: list[str],
+    *,
+    stable_keys: bool = False,
 ) -> tuple[WidgetIR, ...]:
     ordered = ordered_widgets(list(widgets))
     sibling_counters: dict[str | None, int] = {}
@@ -381,7 +414,7 @@ def _lower_widgets(
             layout_kind=layout_kind,
             grid=_grid_cell(widget, dsl_path),
             events=_events(widget, dsl_path, wid, cap),
-            bindings=_bindings(widget, dsl_path, cap),
+            bindings=_bindings(widget, dsl_path, cap, stable_keys=stable_keys),
             text=None if widget.get("text") is None else str(widget.get("text")),
             value=_optional_int(widget.get("value")),
             min_value=_optional_int(widget.get("min_value")),
@@ -403,6 +436,33 @@ def _lower_widgets(
     return tuple(result)
 
 
+def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
+    """Read bounded generated-runtime capacities from the data contract.
+
+    Both the compact top-level form and ``data_contract.runtime`` are
+    accepted so device projects can keep transport settings together without
+    leaking them into page/component definitions.  Invalid values fall back
+    to safe defaults; the DSL validator remains responsible for reporting
+    contract errors elsewhere.
+    """
+    contract = project.get("data_contract") if isinstance(project.get("data_contract"), dict) else {}
+    runtime = contract.get("runtime") if isinstance(contract.get("runtime"), dict) else {}
+
+    def read(name: str, default: int, lower: int, upper: int) -> int:
+        raw = runtime.get(name, contract.get(name, default))
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = default
+        return max(lower, min(upper, value))
+
+    return (
+        read("string_capacity", 256, 2, 65535),
+        read("event_queue_capacity", 32, 2, 4096),
+        read("command_queue_capacity", 32, 2, 4096),
+    )
+
+
 def lower_project(
     spec: dict[str, Any],
     *,
@@ -410,8 +470,8 @@ def lower_project(
     registry: WidgetCapabilityRegistry | None = None,
 ) -> ProjectIR:
     """Lower DSL into typed immutable IR. Does not emit C and is not the default generate() path."""
-    if generator_api_version != 3:
-        raise ValueError(f"codegen.v3.lower_project only supports generator_api_version=3, got {generator_api_version}")
+    if generator_api_version not in {3, 4}:
+        raise ValueError(f"codegen.v3.lower_project only supports generator_api_version=3 or 4, got {generator_api_version}")
     project = normalize_project(spec)
     caps = registry or DEFAULT_REGISTRY
     warnings: list[str] = []
@@ -421,7 +481,7 @@ def lower_project(
         name = str(page.get("name"))
         dsl_path = f"/pages/{page_index}"
         page_ident = name_registry.must_register(f"page_{name}", owner_id=f"page:{name}", dsl_path=dsl_path)
-        widgets = _lower_widgets(list(page.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings)
+        widgets = _lower_widgets(list(page.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings, stable_keys=generator_api_version >= 4)
         callbacks = sorted({
             event.payload.name
             for widget in widgets
@@ -441,6 +501,18 @@ def lower_project(
         dsl_path = f"/components/{comp_index}"
         c_ident = name_registry.must_register(f"comp_{name}", owner_id=f"comp:{name}", dsl_path=dsl_path)
         props = component.get("props") if isinstance(component.get("props"), dict) else {}
+        raw_ports = component.get("data_ports") if isinstance(component.get("data_ports"), list) else []
+        data_ports = tuple(
+            {
+                **{str(key): copy.deepcopy(value) for key, value in item.items()
+                   if str(key) in {"id", "name", "kind", "type", "direction", "default"}},
+                "id": str(item.get("id") or ""),
+                "type": str(item.get("type") or "string"),
+                "direction": str(item.get("direction") or "inout"),
+                "kind": str(item.get("kind") or "state"),
+            }
+            for item in raw_ports if isinstance(item, dict) and item.get("id")
+        )
         components.append(ComponentIR(
             dsl_path=dsl_path,
             name=name,
@@ -448,7 +520,8 @@ def lower_project(
             width=int(component.get("width") or 0),
             height=int(component.get("height") or 0),
             props=frozen_map({str(k): str(v) for k, v in props.items()}),
-            widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings),
+            widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings, stable_keys=generator_api_version >= 4),
+            data_ports=data_ports,
         ))
     if not pages:
         raise ValueError("project requires at least one page")
@@ -458,6 +531,10 @@ def lower_project(
         (str(locale), frozen_map(entries if isinstance(entries, dict) else {}))
         for locale, entries in translations_raw.items()
     )
+    commands, command_issues = declared_commands(project)
+    if command_issues:
+        raise ValueError(command_issues[0].message)
+    string_capacity, event_queue_capacity, command_queue_capacity = _runtime_limits(project)
     return ProjectIR(
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),
         framework=str(project.get("framework") or "lvgl"),
@@ -480,9 +557,22 @@ def lower_project(
                 unit=point.unit,
                 description=point.description,
                 declared=point.declared,
+                subscription=point.subscription,
+                interval_ms=point.interval_ms,
             )
             for point in canonical_data_points(project)
         ),
-        generator_api_version=3,
+        generator_api_version=generator_api_version,
         warnings=tuple(warnings),
+        binding_routes=tuple(route_projection(project)),
+        commands=tuple({
+            "id": item.command_id,
+            "payload_type": item.payload_type,
+            "requires_confirmation": item.requires_confirmation,
+            "timeout_ms": item.timeout_ms,
+            "description": item.description,
+        } for item in commands),
+        string_capacity=string_capacity,
+        event_queue_capacity=event_queue_capacity,
+        command_queue_capacity=command_queue_capacity,
     )

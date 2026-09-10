@@ -30,7 +30,7 @@
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
   // debounced, optimistic property commit as the rest of the Inspector.
-  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target"]);
+  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target", "external_control"]);
   // IDs are referential names.  Commit them on blur/Enter rather than for
   // every keystroke so partially typed IDs never rewrite references.
   const BLUR_COMMIT_FIELDS = new Set(["id"]);
@@ -78,6 +78,7 @@
   let codeRefreshTimer = 0;
   let latestRevision = -1;
   let lastUiState = null;
+  let runtimeDataCache = null;
   let codeFiles = {};
   let codeRequest = null;
   let dataPointEditingId = "";
@@ -609,7 +610,7 @@
     }
   }
 
-  function openBottomDrawer(panel) {
+  async function openBottomDrawer(panel) {
     const drawer = $("bottom-drawer");
     if (!drawer) return;
     const name = panel || "issues";
@@ -617,6 +618,16 @@
     const tab = drawer.querySelector('.side-tabs[data-group="bottom"] [data-panel="' + name + '"]');
     if (tab) tab.click();
     if (name === "issues") renderIssues(latestIssues);
+    if (name === "data") {
+      // Lean deltas intentionally omit the complete point list.  Fetch the
+      // bounded diagnostic snapshot only when the user explicitly opens the
+      // data drawer, then render from the refreshed cache.
+      const result = await commandAsync("get_runtime_data", {});
+      if (result && result.ok && result.runtime_data) {
+        if (lastUiState) lastUiState.runtime_data = result.runtime_data;
+        renderDataCenter(lastUiState || { runtime_data: result.runtime_data });
+      }
+    }
     const layout = window.__workspaceLayout;
     if (layout) {
       layout.drawer_open = true;
@@ -1295,12 +1306,20 @@
   }
 
   function dataBindingProperties(type) {
+    const newType = $("binding-new-type");
+    if (newType && !newType.querySelector('option[value="color"]')) {
+      const option = document.createElement("option"); option.value = "color"; option.textContent = "color"; newType.appendChild(option);
+    }
     const entries = [];
     if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push(["text", "文字"]);
     if (["dropdown", "roller"].includes(type)) entries.push(["options", "选项"]);
     if (["slider", "bar", "arc"].includes(type)) entries.push(["value", "数值"]);
     if (["switch", "checkbox"].includes(type)) entries.push(["checked", "选中状态"]);
     entries.push(["visible", "可见性"]);
+    entries.push(["enabled", "可用状态"]);
+    if (type === "image") entries.push(["asset", "图片资源"]);
+    entries.push(["bg_color", "背景色"]);
+    entries.push(["text_color", "文字颜色"]);
     return entries;
   }
 
@@ -1321,7 +1340,12 @@
     const bindings = currentDataBindings(form);
     if (!point) delete bindings[property];
     else bindings[property] = { point: point, mode: mode || "read", transform: "identity" };
-    return { ok: true, bindings: Object.keys(bindings).length ? bindings : null };
+    return {
+      ok: true,
+      bindings: Object.keys(bindings).length ? bindings : null,
+      component: form.dataset.dataBindingComponent === "1",
+      componentDefinition: form.dataset.dataBindingComponentDefinition === "1",
+    };
   }
 
   function queueDataBinding(form, immediate) {
@@ -1356,15 +1380,40 @@
     const form = $("props");
     const group = $("data-binding-group");
     if (!form || !group) return;
+    const control = form.elements.external_control;
+    const apiSelectedIds = ((next && next.selected_ids) || []);
+    const apiMulti = apiSelectedIds.length > 1;
+    group.hidden = !widget || apiMulti;
+    if (!widget || apiMulti || !control) return;
+    control.value = widget.external_control === true ? "true" : "false";
+    control.disabled = !!next.run_mode;
+    const properties = dataBindingProperties(widget.type || "").map((entry) => entry[1]);
+    const apiHint = $("data-binding-hint");
+    if (apiHint) apiHint.textContent = control.value === "true"
+      ? "生成：" + properties.join("、") + "属性 API。业务数据层只调用这些 API，UI 代码不保存数据点 ID。"
+      : "开启后生成稳定的控件属性 API；不会创建数据点、订阅或设备依赖。";
+    group.open = control.value === "true" || group.open;
+  }
+
+  // Kept as an internal compatibility renderer for old documents and the
+  // standalone data center.  The Inspector intentionally does not call it.
+  function renderLegacyDataBinding(widget, next) {
+    const form = $("props");
+    const group = $("data-binding-group");
+    if (!form || !group) return;
     const selectedIds = ((next && next.selected_ids) || []);
     const multi = selectedIds.length > 1;
     let entries = widget ? dataBindingProperties(widget.type || "") : [];
+    const componentPorts = widget && widget.type === "component"
+      ? ((((next && next.data_contract) || {}).component_ports || []).find((row) => row && row.component === widget.component) || {}).ports || []
+      : [];
+    if (componentPorts.length) entries = componentPorts.map((port) => [String(port.id || ""), String(port.name || port.id || "组件端口")]);
     if (multi) {
       const selectedTypes = selectedIds.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
       const common = selectedTypes.map((type) => new Set(dataBindingProperties(type).map((item) => item[0])));
       const names = common.length ? Array.from(common[0]).filter((name) => common.every((set) => set.has(name))) : [];
       const labels = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
-      entries = names.map((name) => [name, labels[name] || name]);
+      entries = names.map((name) => [name, BINDING_LABELS[name] || labels[name] || name]);
     }
     group.hidden = !entries.length;
     if (!entries.length) return;
@@ -1373,6 +1422,9 @@
     const modeSelect = form.elements.data_binding_mode;
     const hint = $("data-binding-hint");
     const bindings = (!multi && widget && (widget.data_bindings || widget.binding)) || {};
+    const componentDefinition = !!(next && next.edit_scope && next.edit_scope.kind === "component") && !!widget && widget.type !== "component";
+    form.dataset.dataBindingComponent = widget && widget.type === "component" ? "1" : "0";
+    form.dataset.dataBindingComponentDefinition = componentDefinition ? "1" : "0";
     const available = new Set(entries.map((item) => item[0]));
     let selectedProperty = String(form.dataset.dataBindingProperty || "");
     if (!available.has(selectedProperty)) {
@@ -1383,7 +1435,8 @@
     propSelect.value = selectedProperty;
     const raw = bindings[selectedProperty];
     const existing = typeof raw === "string" ? { point: raw, mode: "read", legacy: true } : (raw || {});
-    const expected = { text: "string", options: "string", value: "number", checked: "boolean", visible: "boolean" }[selectedProperty];
+    const portMeta = componentPorts.find((port) => String(port.id || "") === selectedProperty);
+    const expected = (portMeta && portMeta.type) || BINDING_TYPES[selectedProperty];
     const allPoints = (next && next.data_contract && Array.isArray(next.data_contract.points)) ? next.data_contract.points : [];
     const compatible = allPoints.filter((point) => point && point.type === expected);
     pointSelect.replaceChildren(new Option("未连接", ""));
@@ -1396,23 +1449,35 @@
       pointSelect.appendChild(new Option(existing.point + " · 类型不匹配/旧绑定", existing.point));
     }
     pointSelect.value = existing.point || "";
-    const writable = !multi && ((selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
+    const writable = !multi && (portMeta ? ["out", "inout"].includes(String(portMeta.direction || "inout")) : ((selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
       || (selectedProperty === "checked" && ["switch", "checkbox"].includes(widget.type))
-      || (selectedProperty === "text" && widget.type === "textarea"));
+      || (selectedProperty === "text" && widget.type === "textarea")));
     Array.from(modeSelect.options).forEach((option) => {
       option.disabled = option.value !== "read" && !writable;
     });
     modeSelect.value = writable && ["write", "two_way"].includes(existing.mode) ? existing.mode : "read";
     propSelect.disabled = !!next.run_mode;
-    pointSelect.disabled = !!next.run_mode || multi || (!compatible.length && !existing.point);
-    modeSelect.disabled = !!next.run_mode || !pointSelect.value;
-    $("btn-data-disconnect").disabled = !!next.run_mode || multi || !existing.point;
+    // Batch binding is intentionally supported by the wizard: all selected
+    // controls can be wired to the same point after preflight lists any
+    // incompatible rows.
+    pointSelect.disabled = !!next.run_mode || componentDefinition || (!compatible.length && !existing.point);
+    modeSelect.disabled = !!next.run_mode || componentDefinition || !pointSelect.value;
+    $("btn-data-disconnect").disabled = !!next.run_mode || componentDefinition || multi || !existing.point;
     $("btn-data-center").disabled = !!next.run_mode;
     if ($("btn-binding-wizard")) $("btn-binding-wizard").disabled = !!next.run_mode || !entries.length;
+    const exposePort = $("btn-expose-port");
+    if (exposePort) {
+      const inComponentDefinition = !!(next.edit_scope && next.edit_scope.kind === "component");
+      exposePort.hidden = !inComponentDefinition || multi || !widget || widget.type === "component" || !!next.run_mode;
+      exposePort.disabled = exposePort.hidden || !selectedProperty;
+      exposePort.title = exposePort.hidden ? "在组件定义中选中内部控件后可公开端口" : "把当前属性公开为稳定组件端口";
+    }
     if (hint) {
       const selectedPoint = compatible.find((point) => point.id === existing.point);
       const priority = (existing.priority || (selectedPoint && selectedPoint.priority) || "data");
-      hint.textContent = compatible.length
+      hint.textContent = componentDefinition
+        ? "组件定义只负责公开稳定端口；请选择‘公开为组件端口’，再到每个组件实例接入工程数据点。"
+        : compatible.length
         ? ((writable ? "选择数据点后自动保存；双向同步会在控件值变化时写入设备端口。" : "此属性仅支持设备 → 控件；需要交互写回请使用输入型控件。") + " 当前优先级：" + priority)
         : "数据中心还没有与此属性类型匹配的数据点。先创建数据点，再连接。";
     }
@@ -1423,10 +1488,17 @@
   const BINDING_LABELS = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
   const BINDING_TYPES = { text: "string", options: "string", value: "number", checked: "boolean", visible: "boolean" };
 
+  Object.assign(BINDING_LABELS, { enabled: "enabled", asset: "asset", bg_color: "bg_color", text_color: "text_color" });
+  Object.assign(BINDING_TYPES, { enabled: "boolean", asset: "string", bg_color: "color", text_color: "color" });
+
   function selectedBindingProperties(next) {
     const ids = (next && next.selected_ids) || [];
     const types = ids.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
     if (!types.length && next && next.selected_widget) types.push(next.selected_widget.type);
+    if (types.length === 1 && types[0] === "component" && next && next.selected_widget) {
+      const component = ((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component);
+      return (component && component.ports || []).map((port) => String(port.id || "")).filter(Boolean);
+    }
     const sets = types.map((type) => new Set(dataBindingProperties(type).map((row) => row[0])));
     return sets.length ? Array.from(sets[0]).filter((name) => sets.every((set) => set.has(name))) : [];
   }
@@ -1436,7 +1508,12 @@
     const canRead = ["read", "read_write"].includes(point.access);
     const canWritePoint = ["write", "read_write"].includes(point.access);
     const selected = (next.selected_ids || []).map((id) => (next.widgets || []).find((row) => row.id === id)).filter(Boolean);
-    const canWriteWidget = selected.every((widget) => (property === "value" && ["slider", "bar", "arc"].includes(widget.type)) || (property === "checked" && ["switch", "checkbox"].includes(widget.type)) || (property === "text" && widget.type === "textarea"));
+    const componentPort = next && next.selected_widget && next.selected_widget.type === "component"
+      ? ((((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(property || ""))
+      : null;
+    const canWriteWidget = componentPort
+      ? ["out", "inout"].includes(String(componentPort.direction || "inout"))
+      : selected.every((widget) => (property === "value" && ["slider", "bar", "arc"].includes(widget.type)) || (property === "checked" && ["switch", "checkbox"].includes(widget.type)) || (property === "text" && widget.type === "textarea"));
     return mode === "read" ? canRead : mode === "write" ? (canWritePoint && canWriteWidget) : (canRead && canWritePoint && canWriteWidget);
   }
 
@@ -1462,17 +1539,33 @@
     const target = capturePropertyTarget((lastUiState.selected_ids || [])[0]);
     const newId = String($("binding-new-id").value || "").trim();
     let defaultValue = $("binding-new-default").value;
-    const newType = $("binding-new-type").value;
+    const portMeta = lastUiState && lastUiState.selected_widget && lastUiState.selected_widget.type === "component"
+      ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === lastUiState.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
+      : null;
+    const newType = portMeta && portMeta.type ? String(portMeta.type) : $("binding-new-type").value;
     if (newType === "number" && defaultValue !== "") defaultValue = Number(defaultValue);
     if (newType === "boolean" && defaultValue !== "") defaultValue = /^(true|1|yes|是)$/i.test(defaultValue);
     const newPoint = newId ? { id: newId, type: newType, access: $("binding-new-access").value } : undefined;
     if (newPoint && defaultValue !== "") newPoint.default = defaultValue;
+    const transformOp = String($("binding-transform-op") && $("binding-transform-op").value || "identity");
+    let transform = "identity";
+    if (transformOp === "scale") transform = { read: [{ op: "scale", factor: Number($("binding-transform-factor").value || 1), offset: Number($("binding-transform-offset").value || 0) }] };
+    else if (transformOp === "clamp") transform = { read: [{ op: "clamp", min: Number($("binding-transform-min").value), max: Number($("binding-transform-max").value) }] };
+    else if (transformOp === "round") transform = { read: [{ op: "round", step: Number($("binding-transform-factor").value || 1) }] };
+    else if (transformOp === "format") transform = { read: [{ op: "format", template: String($("binding-transform-template").value || "{value}"), decimals: 1 }] };
+    if (transformOp !== "identity" && state.mode === "write") {
+      transform = { read: [], write: (transform.read || []).slice() };
+    } else if (transformOp !== "identity" && state.mode === "two_way" && transformOp !== "format") {
+      transform.write = (transform.read || []).slice();
+    }
+    state.transform = transform;
     return {
       operation: state.operation, base_revision: latestRevision,
       target_page: target.target_page, target_scope: target.target_scope,
       target_ids: target.target_ids, excluded_ids: Array.from(state.excluded),
       property: state.property, point: newId || state.point, mode: state.mode,
       ownership: state.ownership,
+      transform: state.transform || "identity",
       new_point: state.operation === "bind" ? newPoint : undefined,
     };
   }
@@ -1516,14 +1609,19 @@
       const host = $("binding-point-options"); host.replaceChildren();
       const query = String($("binding-point-search").value || "").toLowerCase();
       const showBad = $("binding-show-incompatible").checked;
+      const selectedWidget = lastUiState && lastUiState.selected_widget;
+      const componentMeta = selectedWidget && selectedWidget.type === "component"
+        ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === selectedWidget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
+        : null;
+      const expectedType = (componentMeta && componentMeta.type) || BINDING_TYPES[state.property];
       ((lastUiState.data_contract || {}).points || []).forEach((point) => {
-        const typeOk = state.operation === "set_ownership" || point.type === BINDING_TYPES[state.property];
+        const typeOk = state.operation === "set_ownership" || point.type === expectedType;
         const visible = String(point.id || "").toLowerCase().includes(query);
         if (!visible || (!typeOk && !showBad)) return;
         const reason = typeOk ? (point.type + " · " + point.access) : ("类型为 " + point.type + "，需要 " + BINDING_TYPES[state.property]);
         host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !typeOk, () => { state.point = point.id; renderBindingWizard(); }));
       });
-      $("binding-new-type").value = BINDING_TYPES[state.property] || "string";
+      $("binding-new-type").value = expectedType || "string";
     } else if (state.step === 3) {
       const host = $("binding-mode-options"); host.replaceChildren();
       const ownershipRow = $("binding-ownership-row"); ownershipRow.hidden = state.operation !== "set_ownership";
@@ -1608,7 +1706,8 @@
     const form = input.form;
     const id = form && form.elements.id ? form.elements.id.value : "";
     propertyInteraction = "property-" + (++propertyInteractionCounter);
-    const value = input.name === "id" ? String(input.value || "").trim() : input.value;
+    const value = input.name === "id" ? String(input.value || "").trim()
+      : input.name === "external_control" ? input.value === "true" : input.value;
     if (!value && input.name === "id") return;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { [input.name]: value });
     pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
@@ -1737,6 +1836,8 @@
     form.elements.access.value = "read";
     form.elements.update.value = "push";
     form.elements.ownership.value = "external";
+    if (form.elements.subscription) form.elements.subscription.value = "session";
+    if (form.elements.interval_ms) form.elements.interval_ms.value = "1000";
     if ($("btn-data-delete")) $("btn-data-delete").disabled = true;
   }
 
@@ -1744,7 +1845,7 @@
     const form = $("data-point-form");
     if (!form || !point) return;
     dataPointEditingId = String(point.id || "");
-    ["id", "type", "access", "update", "ownership", "unit", "description"].forEach((name) => {
+    ["id", "type", "access", "update", "ownership", "subscription", "interval_ms", "unit", "description"].forEach((name) => {
       if (form.elements[name]) form.elements[name].value = point[name] == null ? "" : String(point[name]);
     });
     form.elements.default.value = point.default == null ? "" : String(point.default);
@@ -1795,10 +1896,169 @@
     // explicit panel open renders from the latest cached ui_state.
     if ((dataDrawer && dataDrawer.hidden) || (dataPanel && !dataPanel.classList.contains("is-open"))) return;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
-    const runtime = (next && next.runtime_data) || { points: [], log: [] };
+    const incomingRuntime = (next && next.runtime_data) || { points: [], log: [] };
+    const incomingPoints = Array.isArray(incomingRuntime.points) ? incomingRuntime.points : [];
+    const incomingCount = Number(incomingRuntime.point_count);
+    if (!runtimeDataCache ||
+        (incomingRuntime.session_id && runtimeDataCache.session_id !== incomingRuntime.session_id) ||
+        (!Number.isFinite(incomingCount) || incomingCount <= incomingPoints.length)) {
+      runtimeDataCache = Object.assign({}, incomingRuntime, { points: incomingPoints.slice() });
+    } else {
+      const merged = new Map((Array.isArray(runtimeDataCache.points) ? runtimeDataCache.points : []).map((point) => [String(point.id || ""), point]));
+      incomingPoints.forEach((point) => merged.set(String(point.id || ""), point));
+      runtimeDataCache = Object.assign({}, runtimeDataCache, incomingRuntime, { points: Array.from(merged.values()) });
+    }
+    const runtime = runtimeDataCache;
+    if (next) next.runtime_data = runtime;
     const runtimeById = new Map((Array.isArray(runtime.points) ? runtime.points : []).map((point) => [String(point.id || ""), point]));
     renderRuntimeState(next);
     const points = Array.isArray(projection.points) ? projection.points : [];
+    const routeRows = Array.isArray(projection.routes) ? projection.routes : (projection.bindings || []);
+    const commands = Array.isArray((next && next.runtime_commands && next.runtime_commands.commands))
+      ? next.runtime_commands.commands
+      : (Array.isArray(projection.commands) ? projection.commands : []);
+    const componentPorts = Array.isArray(projection.component_ports) ? projection.component_ports : [];
+    const categoryNav = $("data-center-categories");
+    if (categoryNav && categoryNav.dataset.bound !== "1") {
+      categoryNav.dataset.bound = "1";
+      categoryNav.dataset.active = categoryNav.dataset.active || "points";
+      categoryNav.addEventListener("click", (ev) => {
+        const button = ev.target.closest("[data-data-category]");
+        if (!button || !categoryNav.contains(button)) return;
+        const active = button.getAttribute("data-data-category") || "points";
+        categoryNav.dataset.active = active;
+        categoryNav.querySelectorAll("[data-data-category]").forEach((item) => item.classList.toggle("on", item === button));
+        const pointList = $("data-point-list");
+        if (pointList) pointList.hidden = active !== "points";
+        document.querySelectorAll(".data-center-category").forEach((panel) => {
+          panel.hidden = panel.getAttribute("data-category") !== active;
+        });
+        if (lastUiState) renderDataCenter(lastUiState);
+      });
+    }
+    const activeCategory = (categoryNav && categoryNav.dataset.active) || "points";
+    if (categoryNav) {
+      categoryNav.querySelectorAll("[data-data-category]").forEach((item) => item.classList.toggle("on", item.getAttribute("data-data-category") === activeCategory));
+    }
+    const pointList = $("data-point-list");
+    if (pointList) pointList.hidden = activeCategory !== "points";
+    document.querySelectorAll(".data-center-category").forEach((panel) => {
+      panel.hidden = panel.getAttribute("data-category") !== activeCategory;
+    });
+    if (categoryNav) {
+      const countPoints = categoryNav.querySelector('[data-count="points"]');
+      const countCommands = categoryNav.querySelector('[data-count="commands"]');
+      const countPorts = categoryNav.querySelector('[data-count="ports"]');
+      if (countPoints) countPoints.textContent = String(points.length);
+      if (countCommands) countCommands.textContent = String(commands.length);
+      if (countPorts) countPorts.textContent = String(componentPorts.reduce((total, item) => total + ((item && item.ports) || []).length, 0));
+    }
+    const commandList = $("data-command-list");
+    if (commandList) {
+      const pendingCommands = new Map(((next && next.runtime_commands && next.runtime_commands.pending) || []).map((item) => [String(item.command_request_id || ""), item]));
+      commandList.replaceChildren(...commands.map((command) => {
+        const row = document.createElement("div");
+        row.className = "data-command-row";
+        const title = document.createElement("strong");
+        title.textContent = String(command.id || "");
+        const detail = document.createElement("small");
+        detail.textContent = [command.payload_type && ("参数 " + command.payload_type), command.requires_confirmation ? "需要确认" : "无需确认"].filter(Boolean).join(" · ");
+        const controls = document.createElement("span");
+        controls.className = "data-point-actions";
+        let payloadInput = null;
+        if (command.payload_type && command.payload_type !== "none") {
+          payloadInput = document.createElement("input");
+          payloadInput.className = "data-command-payload";
+          payloadInput.placeholder = command.payload_type;
+          payloadInput.setAttribute("aria-label", String(command.id || "") + " payload");
+          controls.appendChild(payloadInput);
+        }
+        const invoke = document.createElement("button");
+        invoke.type = "button";
+        invoke.textContent = "调用";
+        invoke.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          let payload;
+          if (command.payload_type === "boolean") payload = payloadInput && /^(true|1|yes)$/i.test(payloadInput.value);
+          else if (command.payload_type === "number") payload = Number(payloadInput && payloadInput.value);
+          else if (command.payload_type === "color") payload = String((payloadInput && payloadInput.value) || "#000000");
+          else if (command.payload_type === "string") payload = String((payloadInput && payloadInput.value) || "");
+          commandAsync("invoke_command", { command: command.id, payload }).then((result) => {
+            if (!result || result.ok === false) $("status").textContent = (result && result.error) || "命令调用失败";
+          });
+        });
+        controls.appendChild(invoke);
+        const pending = Array.from(pendingCommands.values()).find((item) => item.command === command.id);
+        if (pending) {
+          const confirm = document.createElement("button");
+          confirm.type = "button";
+          confirm.textContent = "确认";
+          confirm.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            commandAsync("confirm_command", { command_request_id: pending.command_request_id, accepted: true, session_id: next.runtime_commands.session_id });
+          });
+          const reject = document.createElement("button");
+          reject.type = "button";
+          reject.textContent = "拒绝";
+          reject.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            commandAsync("confirm_command", { command_request_id: pending.command_request_id, accepted: false, session_id: next.runtime_commands.session_id });
+          });
+          controls.append(confirm, reject);
+          detail.textContent += " · 等待确认";
+        }
+        row.append(title, detail, controls);
+        return row;
+      }));
+      if (!commands.length) {
+        const empty = document.createElement("p");
+        empty.className = "panel-hint";
+        empty.textContent = "当前契约没有一次性设备命令。";
+        commandList.appendChild(empty);
+      }
+    }
+    const portList = $("data-component-port-list");
+    if (portList) {
+      portList.replaceChildren(...componentPorts.map((component) => {
+        const group = document.createElement("details");
+        group.className = "data-component-port-group";
+        const summary = document.createElement("summary");
+        summary.textContent = String(component.component || "组件");
+        group.appendChild(summary);
+        const ports = Array.isArray(component.ports) ? component.ports : [];
+        ports.forEach((port) => {
+          const row = document.createElement("div");
+          row.className = "data-component-port-row";
+          const routes = routeRows.filter((route) => route && route.component === component.component && route.port === port.id);
+          const label = document.createElement("span");
+          label.textContent = String(port.id || "") + " · " + String(port.type || "") + " · " + String(port.direction || "inout");
+          const state = document.createElement("small");
+          state.textContent = routes.length ? (routes.length + " 个实例已接线") : "未连接，使用默认值";
+          row.append(label, state);
+          routes.forEach((route) => {
+            const locate = document.createElement("button");
+            locate.type = "button";
+            locate.className = "data-binding-location";
+            locate.textContent = "定位 " + String(route.effective_widget_id || route.instance_path || route.widget_id || "实例");
+            locate.addEventListener("click", async (ev) => {
+              ev.stopPropagation();
+              const page = String(route.page || "");
+              if (page && page !== currentPageName()) await commandAsync("set_page", { page });
+              await commandAsync("select", { ids: [route.effective_widget_id || route.instance_path || route.widget_id] });
+            });
+            row.appendChild(locate);
+          });
+          group.appendChild(row);
+        });
+        return group;
+      }));
+      if (!componentPorts.length) {
+        const empty = document.createElement("p");
+        empty.className = "panel-hint";
+        empty.textContent = "当前工程没有公开组件端口。";
+        portList.appendChild(empty);
+      }
+    }
     const expandedPoints = new Set(Array.from(list.querySelectorAll(".data-point-row > details[open]")).map((item) => String(item.closest(".data-point-row").dataset.point || "")));
     const previousScrollTop = list.scrollTop;
     list.replaceChildren(...points.map((point) => {
@@ -1818,7 +2078,8 @@
       detail.textContent = [ownershipLabels[point.ownership] || point.ownership, point.type, liveDetail].filter(Boolean).join(" · ");
       info.append(name, detail);
       const usage = document.createElement("em");
-      const count = (projection.bindings || []).filter((binding) => binding && binding.point === point.id).length;
+      const routeRows = Array.isArray(projection.routes) ? projection.routes : (projection.bindings || []);
+      const count = routeRows.filter((binding) => binding && binding.point === point.id).length;
       usage.textContent = live && live.pending ? "写入中" : (live && live.failed_value != null ? "写入失败" : (count ? (count + " 个连接") : "未连接"));
       const actions = document.createElement("span");
       actions.className = "data-point-actions";
@@ -1847,7 +2108,7 @@
         addAction("拒绝", "confirm_data_write", { point: point.id, write_request_id: writeRequestId, session_id: sessionId, accepted: false, reason: "Mock 拒绝写入" });
       }
       row.append(info, usage, actions);
-      const pointBindings = (projection.bindings || []).filter((binding) => binding && binding.point === point.id && !String(binding.scope || "").startsWith("component:"));
+      const pointBindings = routeRows.filter((binding) => binding && binding.point === point.id);
       if (pointBindings.length) {
         const byScope = new Map();
         pointBindings.forEach((binding) => {
@@ -1875,7 +2136,7 @@
             button.addEventListener("click", async (ev) => {
               ev.stopPropagation();
               if (scope && scope !== currentPageName()) await commandAsync("set_page", { page: scope });
-              const target = binding.instance_path || binding.widget_id;
+              const target = binding.effective_widget_id || binding.instance_path || binding.widget_id;
               await commandAsync("select", { ids: [target] });
             });
             group.appendChild(button);
@@ -1901,7 +2162,7 @@
             run: async () => {
               const scope = firstBinding && String(firstBinding.page || firstBinding.scope || "");
               if (scope && scope !== currentPageName()) await commandAsync("set_page", { page: scope });
-              if (firstBinding) await commandAsync("select", { ids: [firstBinding.instance_path || firstBinding.widget_id] });
+              if (firstBinding) await commandAsync("select", { ids: [firstBinding.effective_widget_id || firstBinding.instance_path || firstBinding.widget_id] });
             },
           },
           {
@@ -2181,7 +2442,7 @@
       "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
       "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
+      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked", "external_control",
     ];
     fields.forEach((name) => {
       const input = form.elements[name];
@@ -2195,7 +2456,7 @@
       } else {
         input.placeholder = input.getAttribute("data-placeholder") || input.placeholder || "";
         if (label) label.classList.remove("is-mixed");
-        if (["checked", "visible", "locked"].includes(name)) {
+        if (["checked", "visible", "locked", "external_control"].includes(name)) {
           const fallback = name === "visible" ? true : false;
           input.value = String(widget && widget[name] != null ? !!widget[name] : fallback);
         } else {
@@ -3051,7 +3312,7 @@
       if (!input || input.disabled) return;
       patch[name] = input.value;
     });
-    ["checked", "visible", "locked"].forEach((name) => {
+    ["checked", "visible", "locked", "external_control"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
       patch[name] = input.value === "true";
@@ -3067,10 +3328,6 @@
         patch.events = eventPatch.events;
         form.dataset.eventSourceTrigger = eventPatch.sourceTrigger;
       }
-    }
-    if (form.elements.data_binding_property && !$("data-binding-group").hidden) {
-      const bindingPatch = dataBindingPatch(form);
-      if (bindingPatch.ok) patch.binding = bindingPatch.bindings;
     }
     const targetId = form.elements.id ? form.elements.id.value : "";
     pendingPropertyPatch = patch;
@@ -3155,6 +3412,31 @@
     $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
   }
   if ($("btn-binding-wizard")) $("btn-binding-wizard").addEventListener("click", openBindingWizard);
+  if ($("btn-expose-port")) $("btn-expose-port").addEventListener("click", async () => {
+    const state = lastUiState;
+    const widget = state && state.selected_widget;
+    const form = $("props");
+    const property = String(form && form.elements.data_binding_property && form.elements.data_binding_property.value || "");
+    const scope = state && state.edit_scope;
+    if (!state || !widget || !property || !scope || scope.kind !== "component") return;
+    const request = {
+      operation: "expose_port", base_revision: latestRevision,
+      target_page: state.current_page || "", target_scope: "component:" + String(scope.name || ""),
+      target_ids: [String(widget.id || "")], property,
+      mode: String(form.elements.data_binding_mode && form.elements.data_binding_mode.value || "read"),
+    };
+    const checked = await commandAsync("preflight_data_binding", request);
+    if (!checked || checked.ok === false || !checked.can_apply) {
+      if ($("status")) $("status").textContent = (checked && ((checked.errors || [])[0] || {}).message) || "公开端口预检查未通过";
+      return;
+    }
+    const applied = await commandAsync("apply_data_binding_plan", { plan: checked.plan });
+    if (!applied || applied.ok === false) {
+      if ($("status")) $("status").textContent = (applied && applied.error) || "公开端口失败";
+      return;
+    }
+    if ($("status")) $("status").textContent = "已公开组件端口；请在组件实例上接线";
+  });
   ["binding-wizard-close", "binding-wizard-cancel"].forEach((id) => { if ($(id)) $(id).addEventListener("click", closeBindingWizard); });
   if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => { if (!bindingWizardState) return; bindingWizardState.step = Math.max(1, bindingWizardState.step - 1); renderBindingWizard(); });
   if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
@@ -3323,6 +3605,8 @@
         access: form.elements.access.value,
         update: form.elements.update.value,
         ownership: form.elements.ownership.value,
+        subscription: form.elements.subscription ? form.elements.subscription.value : "session",
+        interval_ms: form.elements.interval_ms ? Math.max(50, Number(form.elements.interval_ms.value || 1000)) : 1000,
         unit: String(form.elements.unit.value || "").trim(),
         description: String(form.elements.description.value || "").trim(),
       };

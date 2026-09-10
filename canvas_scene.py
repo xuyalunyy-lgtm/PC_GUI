@@ -206,6 +206,14 @@ def build_scene(
     selected = set(selected_ids or [])
     geometry = resolve_geometry(current, screen_w, screen_h)
     nodes = []
+    components_by_name = {
+        str(item.get("name") or ""): item
+        for item in project.get("components") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    runtime_component_overrides = project.get("_runtime_component_overrides")
+    if not isinstance(runtime_component_overrides, dict):
+        runtime_component_overrides = {}
     for widget in ordered_widgets(list(current.get("widgets") or [])):
         wid = str(widget.get("id") or "")
         if not wid or wid not in geometry:
@@ -221,6 +229,54 @@ def build_scene(
                 asset_url=asset_url,
             )
         )
+        # Runtime pages render component internals with an instance-qualified
+        # target ID. Design mode keeps the compact component node so editing
+        # and selection semantics remain unchanged.
+        if run_mode and str(widget.get("type") or "") == "component":
+            component = components_by_name.get(str(widget.get("component") or ""))
+            if component:
+                child_page = {
+                    "name": f"component:{component.get('name')}",
+                    "widgets": list(component.get("widgets") or []),
+                }
+                child_geometry = resolve_geometry(
+                    child_page,
+                    _as_int(component.get("width"), geometry[wid]["w"]),
+                    _as_int(component.get("height"), geometry[wid]["h"]),
+                )
+                instance_id = wid
+                for child in ordered_widgets(list(child_page["widgets"])):
+                    child_id = str(child.get("id") or "")
+                    if not child_id or child_id not in child_geometry:
+                        continue
+                    effective = copy.deepcopy(child)
+                    target_prefix = f"{page_label}/{instance_id}/{child_id}/"
+                    for prop in ("text", "options", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
+                        target = target_prefix + prop
+                        if target in runtime_component_overrides:
+                            if prop in {"bg_color", "text_color"}:
+                                effective.setdefault("style", {})[prop] = runtime_component_overrides[target]
+                            else:
+                                effective[prop] = runtime_component_overrides[target]
+                    raw_child_geometry = child_geometry[child_id]
+                    child_geom = {
+                        "x": geometry[wid]["x"] + raw_child_geometry["x"],
+                        "y": geometry[wid]["y"] + raw_child_geometry["y"],
+                        "w": raw_child_geometry["w"],
+                        "h": raw_child_geometry["h"],
+                    }
+                    child_node = build_widget_node(
+                        effective,
+                        child_geom,
+                        selected=(f"{instance_id}/{child_id}" in selected),
+                        asset_url=asset_url_for(str(effective.get("asset"))) if asset_url_for is not None and effective.get("asset") else None,
+                    )
+                    child_node["id"] = f"{instance_id}/{child_id}"
+                    child_node["component_instance"] = instance_id
+                    child_node["component_widget_id"] = child_id
+                    parent_id = widget_parent_id(child)
+                    child_node["parent"] = f"{instance_id}/{parent_id}" if parent_id else instance_id
+                    nodes.append(child_node)
         if run_mode and nodes[-1]["type"] == "keyboard":
             bound = keyboard_for_textarea(list(current.get("widgets") or []), focus_id)
             nodes[-1]["hidden"] = bound is None or str(bound.get("id")) != wid

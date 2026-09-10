@@ -81,6 +81,10 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("UI_API bool ui_router_replace(ui_router_t *router, ui_page_id_t page);")
     header.line("UI_API lv_obj_t *ui_router_current_root(ui_router_t *router);")
     header.line("UI_API ui_page_id_t ui_router_current_page(const ui_router_t *router);")
+    header.line("UI_API bool ui_router_has_page(const ui_router_t *router);")
+    header.line("UI_API ui_data_bindings_t *ui_router_data_bindings(ui_router_t *router);")
+    for page in project.pages:
+        header.line(f"UI_API ui_page_{page.name}_t *ui_router_page_{page.name}(ui_router_t *router);")
 
     source = CWriter()
     source.include_local("ui_router.h")
@@ -328,5 +332,26 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.begin_block("UI_API ui_page_id_t ui_router_current_page(const ui_router_t *router)")
     source.line(f"return router ? router->current : UI_PAGE_ID_{project.initial_page.upper()};")
     source.end_block()
+    source.blank()
+
+    source.begin_block("UI_API bool ui_router_has_page(const ui_router_t *router)")
+    source.line("return router && router->has_page;")
+    source.end_block()
+    source.blank()
+
+    # Page/component code must not reach into Router storage to find the
+    # Binding Runtime.  Keep the pointer opaque and expose one stable
+    # accessor; Router remains the owner of its slots and lifecycle.
+    source.begin_block("UI_API ui_data_bindings_t *ui_router_data_bindings(ui_router_t *router)")
+    source.line("return router ? router->data_bindings : NULL;")
+    source.end_block()
+    source.blank()
+
+    for page in project.pages:
+        source.begin_block(f"UI_API ui_page_{page.name}_t *ui_router_page_{page.name}(ui_router_t *router)")
+        source.line("if (!router || !router->has_page || router->current != UI_PAGE_ID_%s) return NULL;" % page.name.upper())
+        source.line(f"return &router->slots[router->active_slot].{page.name};")
+        source.end_block()
+        source.blank()
 
     return header.text(), source.text()

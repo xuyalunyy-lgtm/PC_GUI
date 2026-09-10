@@ -38,6 +38,10 @@ class BindingKind(Enum):
     CHECKED = "checked"
     VISIBLE = "visible"
     OPTIONS = "options"
+    ENABLED = "enabled"
+    ASSET = "asset"
+    BG_COLOR = "bg_color"
+    TEXT_COLOR = "text_color"
 
 
 class StylePart(Enum):
@@ -80,6 +84,7 @@ class EventAction(Enum):
     SHOW = "show"
     HIDE = "hide"
     CALLBACK = "callback"
+    COMMAND = "command"
 
 
 class LayoutKind(Enum):

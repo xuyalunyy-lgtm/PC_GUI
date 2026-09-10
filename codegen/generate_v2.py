@@ -57,18 +57,27 @@ def _widget_by_id(page: PageIR) -> dict[str, WidgetIR]:
 
 
 def _collect_bindings(page: PageIR) -> dict[str, list[tuple[WidgetIR, BindingIR]]]:
-    groups: dict[str, list[tuple[WidgetIR, BindingIR]]] = {"text": [], "value": [], "checked": []}
+    groups: dict[str, list[tuple[WidgetIR, BindingIR]]] = {
+        "text": [], "value": [], "checked": [], "visible": [], "enabled": [],
+        "asset": [], "bg_color": [], "text_color": [],
+    }
     for widget in page.widgets:
         for binding in widget.bindings:
             if binding.prop in {"text", "label", "options"}:
                 groups["text"].append((widget, binding))
             elif binding.prop == "value":
                 groups["value"].append((widget, binding))
-            elif binding.prop in {"checked", "visible"}:
-                groups.setdefault(binding.prop, []).append((widget, binding))
-                if binding.prop == "checked":
-                    groups["checked"].append((widget, binding))
+            elif binding.prop in groups:
+                groups[binding.prop].append((widget, binding))
     return groups
+
+
+def _external_control_bindings(page: PageIR) -> list[tuple[WidgetIR, BindingIR]]:
+    return [
+        (widget, binding)
+        for widget in page.widgets for binding in widget.bindings
+        if "/external_control/" in binding.dsl_path
+    ]
 
 
 def _creator(widget: WidgetIR, lvgl_version: str) -> str:
@@ -141,7 +150,7 @@ def emit_page_files(
     header.line("typedef struct ui_router_t ui_router_t;")
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
-    for kind in ("text", "value", "checked"):
+    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
         entries = bindings.get(kind, [])
         keys = []
         seen = set()
@@ -186,6 +195,20 @@ def emit_page_files(
     header.line(f"bool ui_page_{page.name}_set_text({type_name} *page, {prefix.lower()}_text_key_t key, const char *value);")
     header.line(f"bool ui_page_{page.name}_set_value({type_name} *page, {prefix.lower()}_value_key_t key, int32_t value);")
     header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
+    header.line(f"bool ui_page_{page.name}_set_visible({type_name} *page, {prefix.lower()}_visible_key_t key, bool visible);")
+    header.line(f"bool ui_page_{page.name}_set_enabled({type_name} *page, {prefix.lower()}_enabled_key_t key, bool enabled);")
+    header.line(f"bool ui_page_{page.name}_set_asset({type_name} *page, {prefix.lower()}_asset_key_t key, const void *asset);")
+    header.line(f"bool ui_page_{page.name}_set_bg_color({type_name} *page, {prefix.lower()}_bg_color_key_t key, uint32_t color);")
+    header.line(f"bool ui_page_{page.name}_set_text_color({type_name} *page, {prefix.lower()}_text_color_key_t key, uint32_t color);")
+    for widget, binding in _external_control_bindings(page):
+        api_kind = binding.prop
+        value_type = {
+            "text": "const char *", "options": "const char *", "value": "int32_t",
+            "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
+            "bg_color": "uint32_t", "text_color": "uint32_t",
+        }.get(api_kind)
+        if value_type:
+            header.line(f"bool ui_page_{page.name}_{widget.c_ident}_set_{api_kind}({type_name} *page, {value_type} value);")
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
     emit_runtime_state_declarations(header, page, type_name)
 
@@ -585,6 +608,8 @@ def emit_page_files(
         if setter:
             extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
             w.line(f"if (page->{widget.c_ident}) {setter}(page->{widget.c_ident}, value{extra});")
+        elif widget.type == "button" and widget.button_label_ident:
+            w.line(f"if (page->{widget.button_label_ident}) lv_label_set_text(page->{widget.button_label_ident}, value);")
 
     def value_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         if widget.type in {"slider", "bar"}:
@@ -595,9 +620,46 @@ def emit_page_files(
     def checked_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED); else lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_CHECKED); }}")
 
+    def visible_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN); }}")
+
+    def enabled_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_DISABLED); else lv_obj_add_state(page->{widget.c_ident}, LV_STATE_DISABLED); }}")
+
+    def asset_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        if widget.type == "image":
+            w.line(f"if (page->{widget.c_ident}) lv_image_set_src(page->{widget.c_ident}, value);")
+
+    def bg_color_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        w.line(f"if (page->{widget.c_ident}) lv_obj_set_style_bg_color(page->{widget.c_ident}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
+    def text_color_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        w.line(f"if (page->{widget.c_ident}) lv_obj_set_style_text_color(page->{widget.c_ident}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
     emit_setter("text", f"{prefix.lower()}_text_key_t", "const char *", text_body)
     emit_setter("value", f"{prefix.lower()}_value_key_t", "int32_t", value_body)
     emit_setter("checked", f"{prefix.lower()}_checked_key_t", "bool", checked_body)
+    emit_setter("visible", f"{prefix.lower()}_visible_key_t", "bool", visible_body)
+    emit_setter("enabled", f"{prefix.lower()}_enabled_key_t", "bool", enabled_body)
+    emit_setter("asset", f"{prefix.lower()}_asset_key_t", "const void *", asset_body)
+    emit_setter("bg_color", f"{prefix.lower()}_bg_color_key_t", "uint32_t", bg_color_body)
+    emit_setter("text_color", f"{prefix.lower()}_text_color_key_t", "uint32_t", text_color_body)
+
+    for widget, binding in _external_control_bindings(page):
+        api_kind = binding.prop
+        setter_kind = "text" if api_kind in {"text", "options"} else api_kind
+        value_type = {
+            "text": "const char *", "options": "const char *", "value": "int32_t",
+            "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
+            "bg_color": "uint32_t", "text_color": "uint32_t",
+        }.get(api_kind)
+        if not value_type:
+            continue
+        token = _enum_token(f"{prefix}_{setter_kind.upper()}", binding.key)
+        source.blank()
+        source.begin_block(f"bool ui_page_{page.name}_{widget.c_ident}_set_{api_kind}({type_name} *page, {value_type} value)")
+        source.line(f"return ui_page_{page.name}_set_{setter_kind}(page, {token}, value);")
+        source.end_block()
 
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
@@ -619,6 +681,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_sys("stdbool.h")
     header.line("typedef struct ui_router_t ui_router_t;")
     header.line("typedef struct ui_project_hooks_t ui_project_hooks_t;")
+    for page in project.pages:
+        header.line(f"typedef struct ui_page_{page.name}_t ui_page_{page.name}_t;")
     header.blank()
     header.begin_block("typedef enum")
     for page in project.pages:
@@ -631,6 +695,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("bool ui_router_replace(ui_router_t *router, ui_page_id_t page);")
     header.line("lv_obj_t *ui_router_current_root(ui_router_t *router);")
     header.line("ui_page_id_t ui_router_current_page(const ui_router_t *router);")
+    for page in project.pages:
+        header.line(f"ui_page_{page.name}_t *ui_router_page_{page.name}(ui_router_t *router);")
     header.line("void ui_router_destroy(ui_router_t *router);")
 
     source = CWriter()
@@ -749,6 +815,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.begin_block("ui_page_id_t ui_router_current_page(const ui_router_t *router)")
     source.line(f"return router ? router->current : UI_PAGE_ID_{project.initial_page.upper()};")
     source.end_block()
+    for page in project.pages:
+        source.blank()
+        source.begin_block(f"ui_page_{page.name}_t *ui_router_page_{page.name}(ui_router_t *router)")
+        source.line(f"if (!router || !router->has_page || router->current != UI_PAGE_ID_{page.name.upper()}) return NULL;")
+        source.line(f"return &router->active.{page.name};")
+        source.end_block()
     source.blank()
     source.begin_block("void ui_router_destroy(ui_router_t *router)")
     source.line("if (!router) return;")
@@ -819,9 +891,31 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
 
 def emit_component_files(component) -> tuple[str, str]:
     name = component.name
+    external_bindings = [
+        (widget, binding)
+        for widget in component.widgets
+        for binding in widget.bindings
+        if "/external_control/" in binding.dsl_path
+    ]
+
+    def component_widget_expr(widget: WidgetIR) -> str:
+        """Resolve a generated child without storing business/data identifiers."""
+        by_id = {item.user_id: item for item in component.widgets}
+        path: list[int] = []
+        current: WidgetIR | None = widget
+        while current is not None:
+            path.append(current.sibling_index)
+            current = by_id.get(current.parent_id) if current.parent_id else None
+        expr = "component"
+        for index in reversed(path):
+            expr = f"lv_obj_get_child({expr}, {index})"
+        return expr
+
     header = CWriter()
     header.line("#pragma once")
     header.include_local("lvgl.h")
+    header.include_sys("stdbool.h")
+    header.include_sys("stdint.h")
     props_type = f"ui_component_{name}_props_t"
     header.begin_block(f"typedef struct")
     if component.props:
@@ -832,6 +926,15 @@ def emit_component_files(component) -> tuple[str, str]:
     header.end_block(f" {props_type};")
     header.line(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h);")
     header.line(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props);")
+    value_types = {
+        "text": "const char *", "options": "const char *", "value": "int32_t",
+        "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
+        "bg_color": "uint32_t", "text_color": "uint32_t",
+    }
+    for widget, binding in external_bindings:
+        value_type = value_types.get(binding.prop)
+        if value_type:
+            header.line(f"bool ui_component_{name}_{widget.c_ident}_set_{binding.prop}(lv_obj_t *component, {value_type} value);")
     # alias for emitter creator names used above
     header.line(f"#define comp_{name}_create ui_component_{name}_create")
     header.line(f"#define comp_{name}_create_with_props ui_component_{name}_create_with_props")
@@ -858,19 +961,79 @@ def emit_component_files(component) -> tuple[str, str]:
                 source.line(f"lv_label_set_text({widget.c_ident}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
             else:
                 source.line(f"lv_label_set_text({widget.c_ident}, {c_utf8_string(text)});")
+        if widget.type == "button" and "text" in widget.props:
+            label_ident = widget.button_label_ident or f"{widget.c_ident}_label"
+            source.line(f"lv_obj_t *{label_ident} = lv_label_create({widget.c_ident});")
+            source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
+            source.line(f"lv_obj_center({label_ident});")
+        if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
+            setters = {
+                "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options",
+                "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
+            }
+            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
+            source.line(f"{setters[widget.type]}({widget.c_ident}, {c_utf8_string(str(widget.props['text']))}{extra});")
     source.line("return root;")
     source.end_block()
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h)")
     source.line(f"return ui_component_{name}_create_with_props(parent, w, h, NULL);")
     source.end_block()
+    for widget, binding in external_bindings:
+        prop = binding.prop
+        value_type = value_types.get(prop)
+        if not value_type:
+            continue
+        source.blank()
+        source.begin_block(f"bool ui_component_{name}_{widget.c_ident}_set_{prop}(lv_obj_t *component, {value_type} value)")
+        source.line("if (!component) return false;")
+        source.line(f"lv_obj_t *widget = {component_widget_expr(widget)};")
+        source.line("if (!widget) return false;")
+        if prop in {"text", "options"}:
+            if widget.type == "button":
+                source.line("lv_obj_t *label = lv_obj_get_child(widget, 0);")
+                source.line("if (!label) return false;")
+                source.line("lv_label_set_text(label, value);")
+            elif widget.type == "roller":
+                source.line("lv_roller_set_options(widget, value, LV_ROLLER_MODE_NORMAL);")
+            else:
+                setter = {
+                    "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text",
+                    "dropdown": "lv_dropdown_set_options", "textarea": "lv_textarea_set_text",
+                }.get(widget.type)
+                if setter:
+                    source.line(f"{setter}(widget, value);")
+                else:
+                    source.line("return false;")
+        elif prop == "value":
+            if widget.type == "arc":
+                source.line("lv_arc_set_value(widget, value);")
+            else:
+                source.line(f"lv_{widget.type}_set_value(widget, value, LV_ANIM_OFF);")
+        elif prop == "checked":
+            source.line("if (value) lv_obj_add_state(widget, LV_STATE_CHECKED); else lv_obj_remove_state(widget, LV_STATE_CHECKED);")
+        elif prop == "visible":
+            source.line("if (value) lv_obj_remove_flag(widget, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(widget, LV_OBJ_FLAG_HIDDEN);")
+        elif prop == "enabled":
+            source.line("if (value) lv_obj_remove_state(widget, LV_STATE_DISABLED); else lv_obj_add_state(widget, LV_STATE_DISABLED);")
+        elif prop == "asset":
+            source.line("lv_image_set_src(widget, value);")
+        elif prop == "bg_color":
+            source.line("lv_obj_set_style_bg_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+        elif prop == "text_color":
+            source.line("lv_obj_set_style_text_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+        source.line("return true;")
+        source.end_block()
     return header.text(), source.text()
 
 
 def emit_manifest(project: ProjectIR) -> str:
     bindings: dict[str, Any] = {}
     for page in project.pages:
-        page_map: dict[str, dict[str, str]] = {"text": {}, "value": {}, "checked": {}}
+        page_map: dict[str, dict[str, str]] = {
+            "text": {}, "value": {}, "checked": {}, "visible": {}, "enabled": {},
+            "asset": {}, "bg_color": {}, "text_color": {},
+        }
         prefix = f"UI_PAGE_{page.name.upper()}"
         for widget in page.widgets:
             for binding in widget.bindings:

@@ -18,7 +18,8 @@ from typing import Any, Callable
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
-from data_contract import bindable_properties, contract_projection, parse_binding
+from data_binding_graph import apply_transform, iter_binding_routes
+from data_contract import bindable_properties, contract_projection, migrate_project_to_v2, parse_binding
 from data_binding_workflow import preflight_data_binding
 from debug_scenario import ScenarioRecorder, compare_results, validate_scenario
 from dummy_ui import (
@@ -76,6 +77,7 @@ from editor_core import (
 )
 from project_diagnostics import diagnose_project, diagnose_project_incremental, has_errors, issues_to_ui
 from runtime_data import RuntimeDataSession
+from runtime_commands import RuntimeCommandSession
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
 from ui_productivity import (
@@ -88,6 +90,7 @@ from ui_productivity import (
     normalize_project,
     ordered_widgets,
     requires_data_port,
+    requires_data_port_v4,
     ensure_page_keyboard_links,
     textarea_for_keyboard,
     validate_spec,
@@ -190,9 +193,15 @@ class EditorService:
         # flow; rebuilding must not reset controls to the document defaults or
         # turn a simulator interaction into a saved design edit.
         self._runtime_page_state: dict[str, dict[str, dict[str, Any]]] = {}
+        # Component children need an instance-qualified runtime snapshot;
+        # storing it separately keeps component definitions immutable and
+        # prevents two instances from sharing interaction state.
+        self._runtime_component_state: dict[str, dict[str, Any]] = {}
         self._runtime_state_revision = 0
         self._runtime_data = RuntimeDataSession()
         self._runtime_data.configure(self._document.spec, preserve=False)
+        self._runtime_commands = RuntimeCommandSession()
+        self._runtime_commands.configure(self._document.spec, preserve=False)
         self._runtime_timeout_lock = threading.Lock()
         self._runtime_timeout_timer: threading.Timer | None = None
         self._scenario_recorder = ScenarioRecorder()
@@ -231,6 +240,7 @@ class EditorService:
         # 组件定义编辑作用域：进入后 _active_widgets 指向组件内部，与页面实例隔离。
         self._edit_scope: dict[str, Any] | None = None
         self.current_page: str | None = "main"
+        self._runtime_data.set_active_page(self._document.spec, self.current_page)
         self.run_mode = False
         self.language_var = DummyVar("中文")
         self.mode_var = DummyVar("设计模式")
@@ -385,6 +395,8 @@ class EditorService:
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
         data = spec or self._document.spec
+        if requires_data_port_v4(data):
+            return "v4"
         if requires_data_port(data):
             return "v3"
         version = data.get("generator_api_version", 2)
@@ -511,6 +523,27 @@ class EditorService:
         finally:
             self._record_runtime_metric("projection_ms", (time.perf_counter() - started) * 1000.0)
 
+    def _runtime_data_ui_projection(self, spec: dict[str, Any], *, lean: bool) -> dict[str, Any]:
+        """Keep routine UI deltas small while preserving source explanations.
+
+        The data drawer is an explicit diagnostic surface.  When it is closed
+        (or a lean patch is being published), send only points referenced by
+        the selected control plus counts and status metadata; opening the
+        drawer causes the next normal UI state to carry the complete cache.
+        """
+        drawer_open = bool(self._workspace_layout.get("drawer_open"))
+        drawer_panel = str(self._workspace_layout.get("drawer_panel") or "")
+        full = drawer_open and drawer_panel == "data" and not lean
+        if full:
+            return self._runtime_data.projection()
+        selected_points = {
+            str(row.get("point") or "")
+            for row in self._selected_value_sources(spec)
+            if isinstance(row, dict) and row.get("point")
+        }
+        selected_points.update(self._runtime_data.active_projection_point_ids())
+        return self._runtime_data.projection(point_ids=selected_points, include_log=False)
+
     def _ui_state_locked(
         self,
         *,
@@ -568,7 +601,7 @@ class EditorService:
                 "text": widget.get("text"),
                 "visible": widget.get("visible", True) is not False,
                 "locked": bool(widget.get("locked")),
-                "data_bound": bool(widget.get("binding")),
+                "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
                 "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
             })
         selected = self._selected_widget_dict(spec)
@@ -595,7 +628,7 @@ class EditorService:
             selected["event_property"] = str(event.get("property") or "value")
             selected["event_value"] = event.get("value", "")
             selected["event_callback"] = str(event.get("name") or "")
-            selected["data_bindings"] = copy.deepcopy(selected.get("binding") or {})
+            selected["data_bindings"] = copy.deepcopy(selected.get("data_bindings") or selected.get("binding") or {})
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
@@ -683,7 +716,8 @@ class EditorService:
             "generator": generator,
             "runtime_metrics": self.runtime_metrics(),
             "runtime_state": self._runtime_state_projection(spec),
-            "runtime_data": self._runtime_data.projection(),
+            "runtime_data": self._runtime_data_ui_projection(spec, lean=lean),
+            "runtime_commands": self._runtime_commands.projection(),
             "data_contract": contract_projection(spec),
             "selected_value_sources": self._selected_value_sources(spec),
             "scenario": self._scenario_status(),
@@ -1128,6 +1162,26 @@ class EditorService:
         with self._command_lock:
             self._on_canvas_intent_locked(intent)
 
+    @staticmethod
+    def _scenario_target(page: str | None, widget_id: Any) -> dict[str, str]:
+        """Return a stable semantic target for a recorded runtime action.
+
+        Canvas/runtime IDs use ``instance/child`` for component children so
+        hit testing can resolve them without carrying a second object.  The
+        scenario format intentionally keeps those pieces separate: this
+        prevents an instance ID from being mistaken for a top-level widget
+        after a component is reused or the layout changes.
+        """
+        raw = str(widget_id or "")
+        instance_path, child_id = "", raw
+        if "/" in raw:
+            instance_path, child_id = raw.split("/", 1)
+        return {
+            "page": str(page or ""),
+            "instance_path": instance_path,
+            "widget_id": child_id,
+        }
+
     def _on_canvas_intent_locked(self, intent: dict) -> None:
         if not isinstance(intent, dict):
             return
@@ -1178,16 +1232,18 @@ class EditorService:
             if kind == "toggle":
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
+                event_page = self.current_page
                 self._run_canvas_event(widget_id, "value_changed")
                 self._run_canvas_event(widget_id, "clicked")
-                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "target": {"page": self.current_page, "instance_path": "", "widget_id": widget_id}})
+                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "target": self._scenario_target(event_page, widget_id)})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "value":
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
+                event_page = self.current_page
                 self._run_canvas_event(widget_id, "value_changed", intent.get("value"))
-                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "value": intent.get("value"), "target": {"page": self.current_page, "instance_path": "", "widget_id": widget_id}})
+                self._record_scenario_action({"type": "widget_event", "event": "value_changed", "value": intent.get("value"), "target": self._scenario_target(event_page, widget_id)})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "focus":
@@ -1198,23 +1254,25 @@ class EditorService:
             if kind == "key":
                 self._set_run_mode(True)
                 self._apply_run_key(str(intent.get("id") or ""), str(intent.get("key") or ""))
-                self._record_scenario_action({"type": "key", "key": str(intent.get("key") or ""), "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
+                self._record_scenario_action({"type": "key", "key": str(intent.get("key") or ""), "target": self._scenario_target(self.current_page, intent.get("id"))})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind in {"navigate", "click"}:
                 self._set_run_mode(True)
+                event_page = self.current_page
                 self._run_canvas_event(str(intent.get("id") or ""), "clicked")
-                self._record_scenario_action({"type": "widget_event", "event": "clicked", "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
+                self._record_scenario_action({"type": "widget_event", "event": "clicked", "target": self._scenario_target(event_page, intent.get("id"))})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "event":
                 self._set_run_mode(True)
+                event_page = self.current_page
                 self._run_canvas_event(
                     str(intent.get("id") or ""),
                     str(intent.get("event") or ""),
                     intent.get("value"),
                 )
-                self._record_scenario_action({"type": "widget_event", "event": str(intent.get("event") or ""), "value": intent.get("value"), "target": {"page": self.current_page, "instance_path": "", "widget_id": str(intent.get("id") or "")}})
+                self._record_scenario_action({"type": "widget_event", "event": str(intent.get("event") or ""), "value": intent.get("value"), "target": self._scenario_target(event_page, intent.get("id"))})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
         except (ValueError, TypeError, KeyError) as exc:
@@ -1350,11 +1408,15 @@ class EditorService:
             "set_run_mode": lambda: self._set_run_mode(bool(payload.get("run"))),
             "reset_runtime_state": lambda: self._reset_runtime_state(payload),
             "inject_data": lambda: self._inject_runtime_data(payload),
+            "inject_data_batch": lambda: self._inject_runtime_data_batch(payload),
             "confirm_data_write": lambda: self._confirm_runtime_data_write(payload),
             "release_data_override": lambda: self._release_runtime_data_override(payload),
             "retry_data_write": lambda: self._retry_runtime_data_write(payload),
             "set_data_connection": lambda: self._set_runtime_data_connection(payload),
             "get_runtime_data": lambda: self._runtime_data_snapshot(payload),
+            "invoke_command": lambda: self._invoke_runtime_command(payload),
+            "confirm_command": lambda: self._confirm_runtime_command(payload),
+            "get_runtime_commands": lambda: {"ok": True, "runtime_commands": self._runtime_commands.projection()},
             "preflight_data_binding": lambda: self._preflight_data_binding(payload),
             "apply_data_binding_plan": lambda: self._apply_data_binding_plan(payload),
             "scenario_record_start": self._scenario_record_start,
@@ -1442,8 +1504,10 @@ class EditorService:
             fast = name in {
                 "select", "apply_properties", "nudge", "get_capability_catalog",
                 "set_run_mode", "reset_runtime_state", "inject_data",
+                "inject_data_batch",
                 "confirm_data_write", "release_data_override", "retry_data_write",
                 "set_data_connection", "get_runtime_data",
+                "invoke_command", "confirm_command", "get_runtime_commands",
                 "preflight_data_binding", "apply_data_binding_plan",
                 "scenario_record_start", "scenario_record_pause", "scenario_record_resume",
                 "scenario_record_stop", "scenario_status", "scenario_import", "scenario_export",
@@ -1515,6 +1579,7 @@ class EditorService:
         previous_page = str(self.current_page or "")
         self._edit_scope = None
         self.current_page = name
+        self._runtime_data.set_active_page(self._document.spec, name)
         self.selected_ids = []
         self.selected_widget = None
         self.render_preview()
@@ -1627,16 +1692,19 @@ class EditorService:
                 if not isinstance(scope, dict):
                     continue
                 for widget in scope.get("widgets") or []:
-                    if not isinstance(widget, dict) or not isinstance(widget.get("binding"), dict):
+                    if not isinstance(widget, dict):
                         continue
-                    bindings = widget["binding"]
-                    for prop, raw in list(bindings.items()):
-                        if raw == old_id:
-                            bindings[prop] = new_id
-                        elif isinstance(raw, dict) and raw.get("point") == old_id:
-                            updated = dict(raw)
-                            updated["point"] = new_id
-                            bindings[prop] = updated
+                    for field_name in ("binding", "data_bindings"):
+                        bindings = widget.get(field_name)
+                        if not isinstance(bindings, dict):
+                            continue
+                        for prop, raw in list(bindings.items()):
+                            if raw == old_id:
+                                bindings[prop] = new_id
+                            elif isinstance(raw, dict) and raw.get("point") == old_id:
+                                updated = dict(raw)
+                                updated["point"] = new_id
+                                bindings[prop] = updated
 
     def _upsert_data_point(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
@@ -1650,7 +1718,10 @@ class EditorService:
             raise ValueError("数据点 ID 不能为空")
         point["id"] = point_id
         old_id = str(payload.get("old_id") or point_id).strip()
-        spec = self.read_spec()
+        # Editing the data center is the first write boundary for legacy
+        # projects.  Migrate once to v2 so new points and component-instance
+        # wires never reintroduce the old global binding shape.
+        spec = migrate_project_to_v2(self.read_spec())
         contract = copy.deepcopy(spec.get("data_contract") or {"version": 1, "points": []})
         points = list(contract.get("points") or [])
         if not isinstance(contract, dict) or not isinstance(points, list):
@@ -1669,7 +1740,7 @@ class EditorService:
             points[index] = point
             if old_id != point_id:
                 self._rewrite_data_point_references(spec, old_id, point_id)
-        contract["version"] = 1
+        contract["version"] = 2
         contract["points"] = points
         spec["data_contract"] = contract
         validate_spec(spec)
@@ -1687,7 +1758,7 @@ class EditorService:
         point_id = str(payload.get("id") or "").strip()
         if not point_id:
             raise ValueError("缺少要删除的数据点 ID")
-        spec = self.read_spec()
+        spec = migrate_project_to_v2(self.read_spec())
         users: list[str] = []
         for collection_name in ("pages", "components"):
             for scope in spec.get(collection_name) or []:
@@ -1695,13 +1766,16 @@ class EditorService:
                     continue
                 scope_name = str(scope.get("name") or "")
                 for widget in scope.get("widgets") or []:
-                    binding = widget.get("binding") if isinstance(widget, dict) else None
-                    if not isinstance(binding, dict):
+                    if not isinstance(widget, dict):
                         continue
-                    for prop, raw in binding.items():
-                        bound = raw if isinstance(raw, str) else raw.get("point") if isinstance(raw, dict) else None
-                        if bound == point_id:
-                            users.append(f"{scope_name}.{widget.get('id')}.{prop}")
+                    for field_name in ("binding", "data_bindings"):
+                        binding = widget.get(field_name)
+                        if not isinstance(binding, dict):
+                            continue
+                        for prop, raw in binding.items():
+                            bound = raw if isinstance(raw, str) else raw.get("point") if isinstance(raw, dict) else None
+                            if bound == point_id:
+                                users.append(f"{scope_name}.{widget.get('id')}.{prop}")
         if users:
             raise ValueError(f"数据点仍被使用：{'、'.join(users)}；请先在组件属性中断开绑定")
         contract = copy.deepcopy(spec.get("data_contract") or {})
@@ -1711,7 +1785,7 @@ class EditorService:
         ]
         if len(points) == len(contract.get("points") or []):
             return {"ok": True, "skipped": True}
-        contract["version"] = 1
+        contract["version"] = 2
         contract["points"] = points
         spec["data_contract"] = contract
         validate_spec(spec)
@@ -1914,6 +1988,23 @@ class EditorService:
                 fast_result["property_sequence"] = sequence
             return fast_result
         spec = self.read_spec()
+        # Any direct Inspector binding edit is a data-configuration edit.  If
+        # this is the first such edit on a v1 document, migrate the candidate
+        # transactionally so the persisted DSL becomes v2 without marking a
+        # merely opened legacy project dirty.
+        raw_contract = spec.get("data_contract") if isinstance(spec.get("data_contract"), dict) else {}
+        if ("binding" in patch or "data_bindings" in patch) and int(raw_contract.get("version", 1) or 1) < 2:
+            spec = migrate_project_to_v2(spec)
+        # Component definitions expose UI ports; they must never regain a
+        # device-point ID through the generic Inspector submit path.  Device
+        # wiring belongs to each component instance's ``data_bindings``.
+        if "binding" in patch and isinstance(patch.get("binding"), dict):
+            edit_scope = self._edit_scope if isinstance(self._edit_scope, dict) else {}
+            if edit_scope.get("kind") == "component":
+                for property_name, raw_binding in patch["binding"].items():
+                    parsed_binding, binding_issues = parse_binding(raw_binding, str(property_name))
+                    if parsed_binding is not None and not binding_issues and parsed_binding.point_id and not parsed_binding.port_id:
+                        raise ValueError("组件定义只能绑定公开端口；请先使用‘公开为组件端口’，再到组件实例接入数据点")
         widgets = self._active_widgets(spec)
         by_id = widgets_by_id(widgets)
         # 多选时禁止改 ID，避免歧义。
@@ -1992,6 +2083,9 @@ class EditorService:
             checked.update(ok=False, error="绑定预检查未通过")
             return checked
         candidate = checked.pop("candidate")
+        raw_contract = candidate.get("data_contract") if isinstance(candidate.get("data_contract"), dict) else {}
+        if int(raw_contract.get("version", 1) or 1) < 2:
+            candidate = migrate_project_to_v2(candidate)
         validate_spec(candidate)
         self._push_history()
         self._write_spec_to_editor(
@@ -2000,7 +2094,7 @@ class EditorService:
                 "kind": "data_binding",
                 "pages": [str(plan.get("target_page") or self.current_page or "")],
                 "widgets": list(plan.get("target_ids") or []),
-                "structural": False,
+                "structural": str(plan.get("operation") or "") == "expose_port",
             },
             sync_editor=False,
         )
@@ -2012,10 +2106,33 @@ class EditorService:
     def _selected_value_sources(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Explain the final value for each binding on the primary selection."""
         selected = self._selected_widget_dict(spec)
+        target_scope = ""
+        if selected is None and self.selected_widget:
+            selected, target_scope = self._runtime_target_widget(spec, str(self.selected_widget))
         if not isinstance(selected, dict):
             return []
+        # A component instance exposes data_bindings at the instance boundary;
+        # its definition bindings live on child widgets and therefore are not
+        # present in ``selected['binding']``.  Build the same canonical route
+        # view used by preview/codegen so the Inspector can explain a port
+        # without leaking a device point into the component definition.
+        if str(selected.get("type") or "") == "component" and isinstance(selected.get("data_bindings"), dict):
+            target_scope = f"{self.current_page}/{selected.get('id') or ''}"
         bindings = selected.get("binding")
         if not isinstance(bindings, dict):
+            bindings = {}
+        route_map = {
+            (
+                route.target[len(target_scope) + 1:]
+                if target_scope and route.target.startswith(target_scope + "/")
+                else route.property
+            ): route
+            for route in iter_binding_routes(spec, page_name=str(self.current_page or ""))
+            if target_scope and route.target.startswith(target_scope + "/")
+        }
+        if target_scope:
+            bindings = {name: {} for name in route_map}
+        if not bindings:
             return []
         runtime = self._runtime_data.projection()
         point_states = {str(row.get("id") or ""): row for row in runtime.get("points") or []}
@@ -2026,16 +2143,39 @@ class EditorService:
             "data": "设备值", "pending": "等待设备", "offline": "离线缓存", "failed": "写入失败",
         }
         for property_name, raw in bindings.items():
-            binding, issues = parse_binding(raw, str(property_name))
-            if binding is None or issues:
-                continue
-            point = point_states.get(binding.point_id, {})
-            available, value, source = self._runtime_data.value_for(binding.point_id, binding.mode)
-            page_value = page_fields.get(str(property_name))
+            route = route_map.get(str(property_name)) if target_scope else None
+            field_name = route.property if route is not None else str(property_name)
+            design_widget = selected
+            if route is not None and "/" in str(property_name):
+                child_id = str(property_name).split("/", 1)[0]
+                child, _child_scope = self._runtime_target_widget(
+                    spec, f"{selected.get('id') or ''}/{child_id}"
+                )
+                if isinstance(child, dict):
+                    design_widget = child
+            if target_scope:
+                if route is None or not route.point:
+                    continue
+                point_id, mode, transform = route.point, route.mode, route.transform
+            else:
+                binding, issues = parse_binding(raw, str(property_name))
+                if binding is None or issues:
+                    continue
+                point_id, mode, transform = binding.point_id, binding.mode, binding.transform
+            point = point_states.get(point_id, {})
+            available, value, source = self._runtime_data.value_for(point_id, mode)
+            if available:
+                try:
+                    value = apply_transform(value, transform, direction="read")
+                except (TypeError, ValueError):
+                    available = False
+            page_value = page_fields.get(field_name)
             if not available and page_value is not None:
                 value, source = page_value, "page"
             if not available and value is None:
-                value, source = selected.get(str(property_name)), "design"
+                value, source = design_widget.get(field_name), "design"
+                if field_name in {"bg_color", "text_color"}:
+                    value = (design_widget.get("style") or {}).get(field_name)
             pending = point.get("pending") if isinstance(point.get("pending"), dict) else None
             if point.get("failed_value") is not None:
                 display_source = "failed"
@@ -2055,9 +2195,18 @@ class EditorService:
                 "failed": "最近一次写入失败，保留失败输入供重试",
             }.get(display_source, "按当前绑定方向与归属策略仲裁")
             rows.append({
-                "widget_id": str(selected.get("id") or ""), "property": str(property_name),
-                "point": binding.point_id, "mode": binding.mode,
-                "design_value": copy.deepcopy(selected.get(str(property_name))),
+                "widget_id": str(selected.get("id") or ""),
+                "target": route.target if target_scope and route is not None else f"{self.current_page}/{selected.get('id')}/{property_name}",
+                "instance_path": route.instance_path if target_scope and route is not None else "",
+                "property": field_name,
+                "property_path": str(property_name),
+                "point": point_id, "mode": mode,
+                "port": route.port if route is not None else "",
+                "design_value": copy.deepcopy(
+                    (design_widget.get("style") or {}).get(field_name)
+                    if field_name in {"bg_color", "text_color"}
+                    else design_widget.get(field_name)
+                ),
                 "page_value": copy.deepcopy(page_value),
                 "device_value": copy.deepcopy(point.get("data_value")),
                 "user_value": copy.deepcopy(point.get("local_value")),
@@ -2080,6 +2229,23 @@ class EditorService:
             values = {field: copy.deepcopy(widget.get(field)) for field in self._runtime_fields() if field in widget}
             if values:
                 controls[str(widget.get("id"))] = values
+            if str(widget.get("type") or "") != "component":
+                continue
+            component = next(
+                (item for item in spec.get("components") or []
+                 if isinstance(item, dict) and str(item.get("name") or "") == str(widget.get("component") or "")),
+                None,
+            )
+            for child in (component or {}).get("widgets") or []:
+                if not isinstance(child, dict) or not child.get("id"):
+                    continue
+                child_id = f"{widget.get('id')}/{child.get('id')}"
+                effective, target = self._runtime_target_widget(spec, child_id)
+                if effective is None:
+                    continue
+                values = {field: copy.deepcopy(effective.get(field)) for field in self._runtime_fields() if field in effective}
+                if values:
+                    controls[child_id] = values
         points = {
             str(row.get("id")): {
                 "value": copy.deepcopy(row.get("display_value")), "source": row.get("source"),
@@ -2159,42 +2325,112 @@ class EditorService:
             self._scenario_replay_stop()
         backup = {
             "runtime_data": copy.deepcopy(self._runtime_data), "page_state": copy.deepcopy(self._runtime_page_state),
+            "component_state": copy.deepcopy(self._runtime_component_state),
+            "runtime_commands": copy.deepcopy(self._runtime_commands),
             "page": self.current_page, "history": list(self._runtime_history), "focus": self._run_focus_id,
             "run_mode": self.run_mode,
         }
         self._runtime_data = RuntimeDataSession(write_timeout_seconds=backup["runtime_data"].write_timeout_seconds)
         self._runtime_data.configure(self._document.spec, preserve=False)
+        self._runtime_commands = RuntimeCommandSession()
+        self._runtime_commands.configure(self._document.spec, preserve=False)
         self._runtime_page_state = {}
+        self._runtime_component_state = {}
         self._runtime_history = []
         self._run_focus_id = None
         self.run_mode = True
         self._select_page(str(document.get("initial_page") or self.current_page or ""))
-        self._scenario_replay = {"document": copy.deepcopy(document), "index": 0, "results": [], "backup": backup, "difference": None}
+        self._scenario_replay = {
+            "document": copy.deepcopy(document), "index": 0, "results": [],
+            "backup": backup, "difference": None, "request_map": {},
+        }
         return self._scenario_status()
 
     def _apply_scenario_action(self, action: dict[str, Any]) -> None:
         kind = str(action.get("type") or "")
         if kind == "data":
-            self._runtime_data.receive(str(action.get("point") or ""), action.get("value"), sequence=action.get("sequence"))
+            self._runtime_data.receive(
+                str(action.get("point") or ""), action.get("value"), sequence=action.get("sequence"),
+                timestamp_ms=action.get("timestamp_ms"), quality=str(action.get("quality") or "good"),
+                connected=bool(action.get("connected", True)),
+                write_request_id=str(action.get("write_request_id") or "") or None,
+                session_id=str(action.get("session_id") or "") or None,
+            )
         elif kind == "connection":
             self._runtime_data.set_connected(str(action.get("point") or ""), bool(action.get("connected")))
         elif kind == "write_confirmation":
-            self._runtime_data.confirm(
-                str(action.get("point") or ""), str(action.get("write_request_id") or ""),
-                accepted=bool(action.get("accepted")), value=action.get("value"), sequence=action.get("sequence"),
-                reason=str(action.get("reason") or ""),
+            write_request_id = str(action.get("write_request_id") or "")
+            # Request IDs are session-local.  If the replayed widget event
+            # created a new pending write, bind the recorded confirmation to
+            # that live request instead of treating it as stale.
+            point_row = next(
+                (row for row in self._runtime_data.projection().get("points") or []
+                 if str(row.get("id") or "") == str(action.get("point") or "")),
+                None,
             )
-        elif kind in {"navigate", "back"}:
+            pending = point_row.get("pending") if isinstance(point_row, dict) else None
+            if isinstance(pending, dict) and pending.get("write_request_id"):
+                write_request_id = str(pending.get("write_request_id"))
+            self._runtime_data.confirm(
+                str(action.get("point") or ""), write_request_id,
+                accepted=bool(action.get("accepted")), value=action.get("value"), sequence=action.get("sequence"),
+                reason=str(action.get("reason") or ""), session_id=str(action.get("session_id") or "") or None,
+            )
+        elif kind == "command":
+            result = self._runtime_commands.invoke(
+                str(action.get("command") or ""), copy.deepcopy(action.get("payload"))
+            )
+            if result.get("ok") and action.get("command_request_id"):
+                replay = self._scenario_replay
+                if isinstance(replay, dict):
+                    replay.setdefault("request_map", {})[str(action.get("command_request_id"))] = result.get("command_request_id")
+            if result.get("ok") and action.get("command_request_id") and action.get("accepted") is not None:
+                self._runtime_commands.confirm(
+                    str(result.get("command_request_id") or ""),
+                    accepted=bool(action.get("accepted")),
+                    result=copy.deepcopy(action.get("result")),
+                    reason=str(action.get("reason") or ""),
+                )
+        elif kind == "command_confirmation":
+            replay = self._scenario_replay or {}
+            request_id = (replay.get("request_map") or {}).get(
+                str(action.get("command_request_id") or ""),
+                str(action.get("command_request_id") or ""),
+            )
+            self._runtime_commands.confirm(
+                str(request_id),
+                accepted=bool(action.get("accepted")),
+                result=copy.deepcopy(action.get("result")),
+                reason=str(action.get("reason") or ""),
+                session_id=str(action.get("session_id") or "") or None,
+            )
+        elif kind == "navigate":
             self._select_page(str(action.get("page") or ""))
+        elif kind == "back":
+            target = str(action.get("page") or "")
+            if not target:
+                target = str(
+                    self._runtime_history.pop()
+                    if self._runtime_history
+                    else self._document.spec.get("initial_page") or ""
+                )
+            self._select_page(target)
         elif kind in {"widget_event", "key"}:
             target = action.get("target") if isinstance(action.get("target"), dict) else {}
             widget_id = str(target.get("widget_id") or "")
+            instance_path = str(target.get("instance_path") or "").strip("/")
+            # The portable scenario format stores component instance and
+            # child IDs separately.  Runtime hit testing still consumes its
+            # compact instance/child form, so compose it only at dispatch.
+            if instance_path and widget_id and "/" not in widget_id:
+                widget_id = f"{instance_path}/{widget_id}"
             if kind == "key":
                 self._apply_run_key(widget_id, str(action.get("key") or ""))
             else:
                 self._run_canvas_event(widget_id, str(action.get("event") or "clicked"), action.get("value"))
         elif kind == "wait":
             self._runtime_data.tick()
+            self._runtime_commands.tick()
 
     def _scenario_replay_step(self) -> dict[str, Any]:
         replay = self._scenario_replay
@@ -2241,7 +2477,9 @@ class EditorService:
         backup = replay["backup"]
         report = {"schema": "agent-gui-debug-result-v1", "actions": copy.deepcopy(replay["results"]), "difference": copy.deepcopy(replay.get("difference"))}
         self._runtime_data = backup["runtime_data"]
+        self._runtime_commands = backup["runtime_commands"]
         self._runtime_page_state = backup["page_state"]
+        self._runtime_component_state = backup["component_state"]
         self.current_page = backup["page"]
         self._runtime_history = backup["history"]
         self._run_focus_id = backup["focus"]
@@ -2262,11 +2500,17 @@ class EditorService:
         for key in (
             "x", "y", "width", "height", "text", "asset", "component", "image_align",
             "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",
+            "external_control",
         ):
             if key in patch:
                 value = patch[key]
                 if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
                     widget.pop(key, None)
+                elif key == "external_control":
+                    if bool(value):
+                        widget[key] = True
+                    else:
+                        widget.pop(key, None)
                 else:
                     widget[key] = value
         if "props" in patch and isinstance(patch["props"], dict) and widget.get("type") == "component":
@@ -2323,6 +2567,24 @@ class EditorService:
                     widget.pop("binding", None)
             else:
                 raise ValueError("数据绑定必须是对象")
+        if "data_bindings" in patch and not multi:
+            if str(widget.get("type") or "") != "component":
+                raise ValueError("仅组件实例支持 data_bindings")
+            bindings = patch["data_bindings"]
+            if bindings is None or bindings == "":
+                widget.pop("data_bindings", None)
+            elif isinstance(bindings, dict):
+                cleaned = {
+                    str(key): copy.deepcopy(value)
+                    for key, value in bindings.items()
+                    if value not in ("", None)
+                }
+                if cleaned:
+                    widget["data_bindings"] = cleaned
+                else:
+                    widget.pop("data_bindings", None)
+            else:
+                raise ValueError("组件数据接线必须是对象")
         if "parent" in patch and not multi:
             parent = patch["parent"] or None
             if parent in {PAGE_PARENT_LABEL, "(Page)"}:
@@ -2616,6 +2878,9 @@ class EditorService:
         # never become DSL content or undo history.
         self._runtime_data.reset()
         self._runtime_data.configure(project, preserve=False)
+        self._runtime_commands.reset()
+        self._runtime_commands.configure(project, preserve=False)
+        self._runtime_data.set_active_page(project, str(self.current_page or ""))
         self._arm_runtime_timeout()
         self.editor.delete("1.0", "end")
         self.editor.insert("1.0", canonical_dsl_text(project))
@@ -3295,6 +3560,7 @@ class EditorService:
             "x", "y", "width", "height", "text", "value", "min_value", "max_value",
             "checked", "visible", "locked", "bg_color", "text_color", "border_color",
             "border_width", "radius", "opa", "font_size", "font_family", "pad_all",
+            "external_control",
         }
         pages: set[str] = set()
         widget_ids: set[str] = set()
@@ -3397,6 +3663,8 @@ class EditorService:
         # points and type changes are discarded by the session; its values are
         # never written back to the immutable document.
         self._runtime_data.configure(spec, preserve=True)
+        self._runtime_commands.configure(spec, preserve=True)
+        self._runtime_data.set_active_page(spec, str(self.current_page or ""))
         self._invalidate_runtime_page_state(before, spec)
         self._prune_runtime_page_state_for_bindings(spec)
         # WebView clients receive `dsl` in the next full projection and do not
@@ -3765,6 +4033,10 @@ class EditorService:
             self._rewrite_page_refs(project, old, new)
             self.current_page = new if self.current_page == old else self.current_page
             self._runtime_history = [new if item == old else item for item in self._runtime_history]
+            remapped: dict[str, dict[str, Any]] = {}
+            for target, fields in self._runtime_component_state.items():
+                remapped[target.replace(old + "/", new + "/", 1) if target.startswith(old + "/") else target] = fields
+            self._runtime_component_state = remapped
 
         self._page_mutation(action)
         self.status.configure(text=f"页面已重命名为 {new}")
@@ -3786,6 +4058,9 @@ class EditorService:
             if self.current_page == old:
                 self.current_page = str(project.get("initial_page") or remaining[0])
             self._runtime_history = [item for item in self._runtime_history if item != old]
+            for target in list(self._runtime_component_state):
+                if target.startswith(old + "/"):
+                    self._runtime_component_state.pop(target, None)
             self.selected_widget = None
             self.selected_ids = []
 
@@ -4634,7 +4909,11 @@ class EditorService:
         spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
         self._apply_runtime_data_to_project(spec)
         widgets = self._runtime_page_widgets(spec)
-        widget = next(item for item in widgets if item.get("id") == state["id"])
+        widget, target_scope = self._runtime_target_widget(spec, str(state["id"]))
+        if widget is None:
+            return
+        if target_scope:
+            widget["_runtime_target"] = target_scope
         scale, ox, oy = self._canvas_transform
         ax, ay = widget_abs_xy(widget, widgets)
         width, height = self._layout_widget_size(widget, widgets)
@@ -4651,19 +4930,79 @@ class EditorService:
     @staticmethod
     def _runtime_fields() -> tuple[str, ...]:
         """Widget fields that are interaction state rather than DSL structure."""
-        return ("checked", "value", "text", "visible", "style")
+        return (
+            "checked", "value", "text", "options", "visible", "enabled",
+            "asset", "bg_color", "text_color", "style",
+        )
 
     @staticmethod
-    def _runtime_binding(widget: dict[str, Any], property_name: str) -> tuple[str, str] | None:
-        """Return a valid ``(point, mode)`` pair for one widget property."""
+    def _runtime_binding(widget: dict[str, Any], property_name: str) -> tuple[str, str, dict[str, Any]] | None:
+        """Return a valid ``(point, mode, transform)`` tuple for one widget property."""
         bindings = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
         raw = bindings.get(property_name)
         if raw is None:
             return None
         binding, issues = parse_binding(raw, property_name)
-        if binding is None or any(issue.level == "error" for issue in issues):
+        if binding is None or not binding.point_id or any(issue.level == "error" for issue in issues):
             return None
-        return binding.point_id, binding.mode
+        return binding.point_id, binding.mode, binding.transform
+
+    def _runtime_target_widget(self, project: dict[str, Any], widget_id: str) -> tuple[dict[str, Any] | None, str]:
+        """Resolve a page widget or an instance-qualified component child."""
+        widgets = self._runtime_page_widgets(project)
+        direct = next((item for item in widgets if str(item.get("id") or "") == str(widget_id)), None)
+        if direct is not None:
+            return direct, ""
+        parts = str(widget_id or "").split("/", 1)
+        if len(parts) != 2 or not is_project_spec(project):
+            return None, ""
+        instance_id, child_id = parts
+        instance = next(
+            (item for item in widgets
+             if str(item.get("id") or "") == instance_id and str(item.get("type") or "") == "component"),
+            None,
+        )
+        if not isinstance(instance, dict):
+            return None, ""
+        component_name = str(instance.get("component") or "")
+        component = next(
+            (item for item in project.get("components") or []
+             if isinstance(item, dict) and str(item.get("name") or "") == component_name),
+            None,
+        )
+        if not isinstance(component, dict):
+            return None, ""
+        child = next(
+            (item for item in component.get("widgets") or []
+             if isinstance(item, dict) and str(item.get("id") or "") == child_id),
+            None,
+        )
+        if not isinstance(child, dict):
+            return None, ""
+        effective = copy.deepcopy(child)
+        prefix = f"{self.current_page}/{instance_id}/{child_id}/"
+        overrides = project.get("_runtime_component_overrides")
+        if isinstance(overrides, dict):
+            for prop in ("text", "options", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
+                key = prefix + prop
+                if key not in overrides:
+                    continue
+                if prop in {"bg_color", "text_color"}:
+                    style = dict(effective.get("style") or {})
+                    style[prop] = copy.deepcopy(overrides[key])
+                    effective["style"] = style
+                else:
+                    effective[prop] = copy.deepcopy(overrides[key])
+        return effective, f"{self.current_page}/{instance_id}/{child_id}"
+
+    def _runtime_binding_for_target(self, target: str, property_name: str) -> tuple[str, str, dict[str, Any]] | None:
+        if not target:
+            return None
+        for route in iter_binding_routes(self._document.spec, page_name=str(self.current_page or "")):
+            if route.target == f"{target}/{property_name}" or route.route_id == f"{target}/{property_name}":
+                if route.point:
+                    return route.point, route.mode, route.transform
+        return None
 
     def _apply_runtime_data_to_project(self, project: dict[str, Any]) -> None:
         """Overlay arbitrated data values onto the mutable preview projection."""
@@ -4677,27 +5016,110 @@ class EditorService:
         )
         if not isinstance(page, dict):
             return
-        for widget in page.get("widgets") or []:
-            if not isinstance(widget, dict):
+        component_overrides: dict[str, Any] = {}
+        for target, fields in self._runtime_component_state.items():
+            if not target.startswith(page_name + "/"):
                 continue
-            for property_name in ("text", "value", "checked", "visible", "options"):
-                descriptor = self._runtime_binding(widget, property_name)
-                if descriptor is None:
-                    continue
-                point_id, mode = descriptor
-                available, value, _source = self._runtime_data.value_for(point_id, mode)
-                if available:
-                    widget[property_name] = value
+            for field, field_value in (fields or {}).items():
+                component_overrides[f"{target}/{field}"] = copy.deepcopy(field_value)
+        for route in iter_binding_routes(project, page_name=page_name):
+            if not route.point:
+                continue
+            available, value, _source = self._runtime_data.value_for(route.point, route.mode)
+            if not available:
+                continue
+            try:
+                value = apply_transform(value, route.transform, direction="read")
+            except (TypeError, ValueError):
+                continue
+            if route.instance_path:
+                component_overrides[route.target] = copy.deepcopy(value)
+                continue
+            target_widget = next(
+                (item for item in page.get("widgets") or []
+                 if isinstance(item, dict) and str(item.get("id") or "") == route.widget_id),
+                None,
+            )
+            if not isinstance(target_widget, dict):
+                continue
+            if route.property in {"bg_color", "text_color"}:
+                style = dict(target_widget.get("style") or {})
+                style[route.property] = value
+                target_widget["style"] = style
+            else:
+                target_widget[route.property] = value
+        if component_overrides:
+            project["_runtime_component_overrides"] = component_overrides
+        else:
+            project.pop("_runtime_component_overrides", None)
+
+    def _remember_runtime_component_state(self, widget: dict[str, Any], target_scope: str) -> bool:
+        """Persist unbound component-child interaction fields by instance path."""
+        if not target_scope or "/" not in target_scope:
+            return False
+        page_name, instance_id, child_id = (target_scope.split("/", 2) + [""])[:3]
+        page = next(
+            (item for item in self._document.spec.get("pages") or []
+             if isinstance(item, dict) and str(item.get("name") or "") == page_name),
+            None,
+        )
+        instance = next(
+            (item for item in (page or {}).get("widgets") or []
+             if isinstance(item, dict) and str(item.get("id") or "") == instance_id),
+            None,
+        )
+        component_name = str((instance or {}).get("component") or "")
+        component = next(
+            (item for item in self._document.spec.get("components") or []
+             if isinstance(item, dict) and str(item.get("name") or "") == component_name),
+            None,
+        )
+        original = next(
+            (item for item in (component or {}).get("widgets") or []
+             if isinstance(item, dict) and str(item.get("id") or "") == child_id),
+            None,
+        )
+        if not isinstance(original, dict):
+            return False
+        stored = dict(self._runtime_component_state.get(target_scope) or {})
+        for field in self._runtime_fields():
+            if field in {"style", "bg_color", "text_color"}:
+                continue
+            if self._runtime_binding_for_target(target_scope, field) is not None:
+                continue
+            if field in widget and widget.get(field) != original.get(field):
+                stored[field] = copy.deepcopy(widget.get(field))
+            elif field in stored and widget.get(field) == original.get(field):
+                stored.pop(field, None)
+        style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+        original_style = original.get("style") if isinstance(original.get("style"), dict) else {}
+        for field in ("bg_color", "text_color"):
+            if self._runtime_binding_for_target(target_scope, field) is not None:
+                continue
+            if field in style and style.get(field) != original_style.get(field):
+                stored[field] = copy.deepcopy(style.get(field))
+            elif field in stored and style.get(field) == original_style.get(field):
+                stored.pop(field, None)
+        if stored:
+            self._runtime_component_state[target_scope] = stored
+        else:
+            self._runtime_component_state.pop(target_scope, None)
+        self._bump_runtime_state_revision()
+        return True
 
     def _request_runtime_data_write(self, widget: dict[str, Any], property_name: str, value: Any) -> None:
         descriptor = self._runtime_binding(widget, property_name)
         if descriptor is None:
+            target = str(widget.get("_runtime_target") or "")
+            descriptor = self._runtime_binding_for_target(target, property_name)
+        if descriptor is None:
             return
-        point_id, mode = descriptor
+        point_id, mode, transform = descriptor
         if mode not in {"write", "two_way"}:
             return
         try:
-            result = self._runtime_data.request_write(point_id, value)
+            outbound = apply_transform(value, transform, direction="write")
+            result = self._runtime_data.request_write(point_id, outbound)
         except ValueError as exc:
             self.status.configure(text=str(exc))
             return
@@ -4713,19 +5135,30 @@ class EditorService:
         their value and will repaint it on the next projection instead of
         accidentally treating a DOM event as an authoritative device write.
         """
-        for property_name in ("checked", "value", "text", "visible", "options"):
+        for property_name in (
+            "checked", "value", "text", "options", "visible", "enabled",
+            "asset", "bg_color", "text_color",
+        ):
             descriptor = self._runtime_binding(widget, property_name)
+            if descriptor is None:
+                descriptor = self._runtime_binding_for_target(str(widget.get("_runtime_target") or ""), property_name)
             if descriptor is None or descriptor[1] not in {"write", "two_way"}:
                 continue
-            if property_name in widget:
-                self._request_runtime_data_write(widget, property_name, widget[property_name])
+            value = widget.get(property_name)
+            if property_name in {"bg_color", "text_color"}:
+                value = (widget.get("style") or {}).get(property_name)
+            if property_name in widget or value is not None:
+                self._request_runtime_data_write(widget, property_name, value)
 
     def _runtime_data_updated(self, message: str = "") -> None:
         self._runtime_data.tick()
+        expired_commands = self._runtime_commands.tick()
         self._arm_runtime_timeout()
         self._bump_runtime_state_revision()
         if message:
             self.status.configure(text=message)
+        elif expired_commands:
+            self.status.configure(text="runtime command timeout: " + str(len(expired_commands)))
         self.render_preview()
 
     def _inject_runtime_data(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -4736,6 +5169,8 @@ class EditorService:
             point_id,
             payload.get("value"),
             sequence=payload.get("sequence"),
+            timestamp_ms=payload.get("timestamp_ms"),
+            quality=str(payload.get("quality") or "good"),
             connected=bool(payload.get("connected", True)),
             write_request_id=str(payload.get("write_request_id") or "") or None,
             session_id=str(payload.get("session_id") or "") or None,
@@ -4743,7 +5178,9 @@ class EditorService:
         self._runtime_data_updated(f"已接收数据：{point_id}")
         self._record_scenario_action({
             "type": "data", "point": point_id, "value": copy.deepcopy(payload.get("value")),
-            "sequence": payload.get("sequence"), "write_request_id": payload.get("write_request_id"),
+            "sequence": payload.get("sequence"), "timestamp_ms": payload.get("timestamp_ms"),
+            "quality": payload.get("quality"), "connected": payload.get("connected", True),
+            "write_request_id": payload.get("write_request_id"), "session_id": payload.get("session_id"),
         })
         return result
 
@@ -4768,12 +5205,19 @@ class EditorService:
             "type": "write_confirmation", "point": point_id, "write_request_id": write_request_id,
             "accepted": bool(payload.get("accepted")), "value": copy.deepcopy(payload.get("value")),
             "sequence": payload.get("sequence"), "reason": str(payload.get("reason") or ""),
+            "session_id": payload.get("session_id"),
         })
         return result
 
     def _arm_runtime_timeout(self) -> None:
         """Wake on the earliest device acknowledgement deadline."""
-        delay = self._runtime_data.next_timeout_delay()
+        delays = [
+            delay for delay in (
+                self._runtime_data.next_timeout_delay(),
+                self._runtime_commands.next_timeout_delay(),
+            ) if delay is not None
+        ]
+        delay = min(delays) if delays else None
         with self._runtime_timeout_lock:
             previous = self._runtime_timeout_timer
             self._runtime_timeout_timer = None
@@ -4785,9 +5229,13 @@ class EditorService:
             def expire() -> None:
                 with self._command_lock:
                     expired = self._runtime_data.tick()
-                    if expired:
+                    expired_commands = self._runtime_commands.tick()
+                    if expired or expired_commands:
                         self._bump_runtime_state_revision()
-                        self.status.configure(text="设备写入确认超时：" + "、".join(expired))
+                        if expired_commands and not expired:
+                            self.status.configure(text="runtime command timeout: " + str(len(expired_commands)))
+                        elif expired:
+                            self.status.configure(text="设备写入确认超时：" + "、".join(expired))
                         self.render_preview()
                         self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                     self._arm_runtime_timeout()
@@ -4849,6 +5297,83 @@ class EditorService:
             "runtime_point": point,
         }
 
+    def _invoke_runtime_command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Invoke a one-shot device command without touching document state."""
+        command_id = str(payload.get("command") or payload.get("command_id") or "").strip()
+        if not command_id:
+            raise ValueError("缺少命令 ID")
+        result = self._runtime_commands.invoke(command_id, copy.deepcopy(payload.get("payload")))
+        if result.get("ok"):
+            self._record_scenario_action({
+                "type": "command", "command": command_id,
+                "payload": copy.deepcopy(payload.get("payload")),
+                "command_request_id": result.get("command_request_id"),
+                "session_id": result.get("session_id"),
+            })
+        self._bump_runtime_state_revision()
+        self._arm_runtime_timeout()
+        return result
+
+    def _inject_runtime_data_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Inject a telemetry burst and publish one lean runtime update."""
+        samples = payload.get("samples") if isinstance(payload, dict) else None
+        if not isinstance(samples, list):
+            raise ValueError("samples must be an array")
+        result = self._runtime_data.receive_batch(
+            samples,
+            session_id=str(payload.get("session_id") or "") or None,
+        )
+        # A burst is one scenario action and one UI-state emission.  The
+        # per-point log still records operation order for deterministic replay.
+        self._bump_runtime_state_revision()
+        self._arm_runtime_timeout()
+        for sample in samples:
+            if not isinstance(sample, dict):
+                continue
+            point_id = str(sample.get("point") or sample.get("id") or "").strip()
+            if not point_id:
+                continue
+            # Keep the scenario format stable (one semantic data action per
+            # point) while preserving the batch's single UI publication.
+            self._record_scenario_action({
+                "type": "data", "point": point_id,
+                "value": copy.deepcopy(sample.get("value")),
+                "sequence": sample.get("sequence"),
+                "timestamp_ms": sample.get("timestamp_ms"),
+                "quality": sample.get("quality"),
+                "connected": sample.get("connected", True),
+                "write_request_id": sample.get("write_request_id"),
+                "session_id": sample.get("session_id"),
+            })
+        return result
+
+    def _confirm_runtime_command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Finish exactly one command request; stale sessions are ignored."""
+        request_id = str(
+            payload.get("command_request_id") or payload.get("request_id") or ""
+        ).strip()
+        if not request_id:
+            raise ValueError("命令确认需要 command_request_id")
+        result = self._runtime_commands.confirm(
+            request_id,
+            accepted=bool(payload.get("accepted")),
+            result=copy.deepcopy(payload.get("result")),
+            reason=str(payload.get("reason") or ""),
+            session_id=str(payload.get("session_id") or "") or None,
+        )
+        if result.get("ok") and not result.get("stale"):
+            self._record_scenario_action({
+                "type": "command_confirmation",
+                "command_request_id": request_id,
+                "accepted": bool(payload.get("accepted")),
+                "result": copy.deepcopy(payload.get("result")),
+                "reason": str(payload.get("reason") or ""),
+                "session_id": payload.get("session_id"),
+            })
+        self._bump_runtime_state_revision()
+        self._arm_runtime_timeout()
+        return result
+
     def _runtime_state_projection(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Expose the state layers without leaking the mutable runtime map."""
         contract = contract_projection(spec)
@@ -4872,6 +5397,9 @@ class EditorService:
                 {"id": "data", "priority": 30, "label": "bound data"},
             ],
             "page_snapshots": page_snapshots,
+            "component_snapshots": {
+                target: len(fields or {}) for target, fields in self._runtime_component_state.items()
+            },
             "session": {
                 "focus_id": self._run_focus_id,
                 "history_depth": len(self._runtime_history),
@@ -4889,8 +5417,13 @@ class EditorService:
         if layer in {"page", "all"}:
             if layer == "page":
                 self._runtime_page_state.pop(str(self.current_page or ""), None)
+                prefix = str(self.current_page or "") + "/"
+                for target in list(self._runtime_component_state):
+                    if target.startswith(prefix):
+                        self._runtime_component_state.pop(target, None)
             else:
                 self._runtime_page_state.clear()
+                self._runtime_component_state.clear()
         if layer in {"session", "all"}:
             self._run_focus_id = None
             # A session reset intentionally retains the newest device values.
@@ -4909,8 +5442,9 @@ class EditorService:
         self._runtime_state_revision = int(self._runtime_state_revision) + 1
 
     def _clear_runtime_page_state(self) -> None:
-        if self._runtime_page_state:
+        if self._runtime_page_state or self._runtime_component_state:
             self._runtime_page_state.clear()
+            self._runtime_component_state.clear()
             self._bump_runtime_state_revision()
 
     def _prune_runtime_page_state_for_bindings(self, spec: dict[str, Any]) -> None:
@@ -4920,7 +5454,7 @@ class EditorService:
         newly bound, while leaving unrelated controls interactive during a
         design-time adjustment in a running session.
         """
-        if not self._runtime_page_state or not is_project_spec(spec):
+        if not is_project_spec(spec):
             return
         changed = False
         for page in spec.get("pages") or []:
@@ -4950,12 +5484,39 @@ class EditorService:
                     stored.pop(widget_id, None)
             if not stored:
                 self._runtime_page_state.pop(page_name, None)
+        components = {
+            str(item.get("name") or ""): item
+            for item in spec.get("components") or []
+            if isinstance(item, dict) and item.get("name")
+        }
+        for target in list(self._runtime_component_state):
+            parts = target.split("/", 2)
+            if len(parts) != 3:
+                self._runtime_component_state.pop(target, None)
+                changed = True
+                continue
+            page_name, instance_id, child_id = parts
+            page = next((item for item in spec.get("pages") or [] if isinstance(item, dict) and str(item.get("name") or "") == page_name), None)
+            instance = next((item for item in (page or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == instance_id), None)
+            component = components.get(str((instance or {}).get("component") or ""))
+            child = next((item for item in (component or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == child_id), None)
+            if not isinstance(child, dict):
+                self._runtime_component_state.pop(target, None)
+                changed = True
+                continue
+            fields = self._runtime_component_state[target]
+            for field in list(fields):
+                if self._runtime_binding_for_target(target, field) is not None:
+                    fields.pop(field, None)
+                    changed = True
+            if not fields:
+                self._runtime_component_state.pop(target, None)
         if changed:
             self._bump_runtime_state_revision()
 
     def _invalidate_runtime_page_state(self, before: dict[str, Any], after: dict[str, Any]) -> None:
         """Drop only runtime fields whose design source actually changed."""
-        if not self._runtime_page_state:
+        if not self._runtime_page_state and not self._runtime_component_state:
             return
         old_pages = {
             str(page.get("name") or ""): page for page in before.get("pages") or []
@@ -4995,6 +5556,37 @@ class EditorService:
                     stored.pop(widget_id, None)
             if not stored:
                 self._runtime_page_state.pop(page_name, None)
+        old_components = {
+            str(item.get("name") or ""): item for item in before.get("components") or []
+            if isinstance(item, dict)
+        }
+        new_components = {
+            str(item.get("name") or ""): item for item in after.get("components") or []
+            if isinstance(item, dict)
+        }
+        for target in list(self._runtime_component_state):
+            page_name, instance_id, child_id = (target.split("/", 2) + [""])[:3]
+            old_page = next((item for item in before.get("pages") or [] if isinstance(item, dict) and str(item.get("name") or "") == page_name), None)
+            new_page = next((item for item in after.get("pages") or [] if isinstance(item, dict) and str(item.get("name") or "") == page_name), None)
+            old_instance = next((item for item in (old_page or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == instance_id), None)
+            new_instance = next((item for item in (new_page or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == instance_id), None)
+            old_component = old_components.get(str((old_instance or {}).get("component") or ""))
+            new_component = new_components.get(str((new_instance or {}).get("component") or ""))
+            old_child = next((item for item in (old_component or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == child_id), None)
+            new_child = next((item for item in (new_component or {}).get("widgets") or [] if isinstance(item, dict) and str(item.get("id") or "") == child_id), None)
+            if not isinstance(new_child, dict):
+                self._runtime_component_state.pop(target, None)
+                changed = True
+                continue
+            fields = self._runtime_component_state[target]
+            for field in list(fields):
+                old_value = (old_child or {}).get(field)
+                new_value = new_child.get(field)
+                if old_value != new_value:
+                    fields.pop(field, None)
+                    changed = True
+            if not fields:
+                self._runtime_component_state.pop(target, None)
         if changed:
             self._bump_runtime_state_revision()
 
@@ -5143,7 +5735,10 @@ class EditorService:
         )
         self._apply_runtime_data_to_project(project)
         widgets = self._runtime_page_widgets(project)
-        widget = next((item for item in widgets if item.get("id") == widget_id), None)
+        widget, target_scope = self._runtime_target_widget(project, str(widget_id))
+        if widget is not None and target_scope:
+            widget["_runtime_target"] = target_scope
+        source_scope = target_scope
         if widget is None:
             self.status.configure(text=f"运行态未找到控件: {widget_id}")
             return
@@ -5190,6 +5785,15 @@ class EditorService:
         if event_name == "clicked" and not event and self._apply_run_toggle(widget):
             changed = True
         action = str(event.get("action") or "")
+        target_widget = None
+        if action == "command":
+            command_id = str(event.get("command") or "").strip()
+            command_result = self._runtime_commands.invoke(command_id, copy.deepcopy(event.get("payload")))
+            if command_result.get("ok"):
+                self._bump_runtime_state_revision()
+                self.status.configure(text=f"已发送命令：{command_id}")
+            else:
+                self.status.configure(text=f"命令发送失败：{command_result.get('error') or command_id}")
         if action == "navigate":
             target = str(event.get("page") or "").strip()
             page_names = [str(page.get("name")) for page in project.get("pages") or []]
@@ -5220,7 +5824,9 @@ class EditorService:
             return
         if action in {"toggle", "show", "hide", "set"}:
             target_id = str(event.get("target") or "").strip()
-            target_widget = next((item for item in widgets if item.get("id") == target_id), None)
+            target_widget, target_widget_scope = self._runtime_target_widget(project, target_id)
+            if target_widget is not None and target_widget_scope:
+                target_widget["_runtime_target"] = target_widget_scope
             if target_widget is None:
                 self.status.configure(text=f"事件目标不存在: {target_id or '(空)'}")
             elif action == "toggle":
@@ -5275,7 +5881,10 @@ class EditorService:
             self._request_runtime_bound_widget_values(widget)
             if action in {"toggle", "show", "hide", "set"} and target_widget is not None:
                 self._request_runtime_bound_widget_values(target_widget)
-            self._remember_runtime_page_state(project)
+            if source_scope:
+                self._remember_runtime_component_state(widget, source_scope)
+            else:
+                self._remember_runtime_page_state(project)
         if changed or self._run_focus_id == widget_id or event_name == "defocused":
             self.render_preview()
 
@@ -5283,7 +5892,12 @@ class EditorService:
         if not self.run_mode or not widget_id:
             return
         spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
-        widget = next(item for item in self._runtime_page_widgets(spec) if item.get("id") == widget_id)
+        self._apply_runtime_data_to_project(spec)
+        widget, target_scope = self._runtime_target_widget(spec, str(widget_id))
+        if widget is None:
+            return
+        if target_scope:
+            widget["_runtime_target"] = target_scope
         wtype = str(widget.get("type") or "")
         if wtype in {"slider", "arc"}:
             self._drag_state = {"id": widget_id, "mode": "run_value"}

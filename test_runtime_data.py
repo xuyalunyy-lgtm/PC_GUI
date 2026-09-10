@@ -115,6 +115,35 @@ class RuntimeDataSessionTests(unittest.TestCase):
         state.receive("device.value", 30, sequence=2)
         self.assertEqual(state.value_for("device.value", "write")[1], 20)
 
+    def test_disconnect_sample_keeps_last_valid_device_value(self) -> None:
+        state = self.session("external")
+        state.receive("device.value", 10, sequence=1)
+        result = state.receive("device.value", 99, sequence=2, connected=False)
+        self.assertTrue(result["offline"])
+        self.assertFalse(result["updated"])
+        self.assertEqual(state.value_for("device.value", "read")[1:], (10, "data"))
+        point = state.projection()["points"][0]
+        self.assertFalse(point["connected"])
+        self.assertEqual(point["quality"], "offline")
+
+    def test_disconnect_without_value_is_metadata_only(self) -> None:
+        state = self.session("external")
+        state.receive("device.value", 12, sequence=1)
+        result = state.receive("device.value", None, connected=False, quality="offline")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["offline"])
+        self.assertEqual(state.value_for("device.value", "read")[1:], (12, "data"))
+
+    def test_offline_only_batch_does_not_claim_a_value_update(self) -> None:
+        state = self.session("external")
+        state.receive("device.value", 12, sequence=1)
+        result = state.receive_batch([{
+            "point": "device.value", "value": None, "sequence": 2,
+            "connected": False, "quality": "offline",
+        }])
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["updated"])
+
     def test_offline_timeout_and_string_boundary_are_visible_without_touching_design(self) -> None:
         state = self.session("external")
         state.set_connected("device.value", False)

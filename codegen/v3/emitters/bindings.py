@@ -89,7 +89,71 @@ def emit_binding_setters(source: CWriter, page: PageIR) -> None:
         obj = widget_access(widget)
         w.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
 
+    def enabled_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        w.line(f"if ({obj}) {{ if (value) lv_obj_remove_state({obj}, LV_STATE_DISABLED); else lv_obj_add_state({obj}, LV_STATE_DISABLED); }}")
+
+    def asset_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        if widget.kind == WidgetKind.IMAGE:
+            w.line(f"if ({obj}) lv_image_set_src({obj}, value);")
+
+    def bg_color_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        w.line(f"if ({obj}) lv_obj_set_style_bg_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
+    def text_color_body(w: CWriter, widget: WidgetIR, _binding) -> None:
+        obj = widget_access(widget)
+        w.line(f"if ({obj}) lv_obj_set_style_text_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+
     emit_setter("text", "const char *", text_body)
     emit_setter("value", "int32_t", value_body)
     emit_setter("checked", "bool", checked_body)
     emit_setter("visible", "bool", visible_body)
+    emit_setter("enabled", "bool", enabled_body)
+    emit_setter("asset", "const void *", asset_body)
+    emit_setter("bg_color", "uint32_t", bg_color_body)
+    emit_setter("text_color", "uint32_t", text_color_body)
+
+
+def emit_external_control_declarations(header: CWriter, page: PageIR) -> None:
+    type_name = page_type_name(page)
+    value_types = {
+        BindingKind.TEXT: "const char *", BindingKind.OPTIONS: "const char *",
+        BindingKind.VALUE: "int32_t", BindingKind.CHECKED: "bool",
+        BindingKind.VISIBLE: "bool", BindingKind.ENABLED: "bool",
+        BindingKind.ASSET: "const void *", BindingKind.BG_COLOR: "uint32_t",
+        BindingKind.TEXT_COLOR: "uint32_t",
+    }
+    for widget in page.widgets:
+        for binding in widget.bindings:
+            if "/external_control/" not in binding.dsl_path:
+                continue
+            value_type = value_types.get(binding.kind)
+            if value_type:
+                header.line(f"bool ui_page_{page.name}_{widget.c_ident}_set_{binding.kind.value}({type_name} *page, {value_type} value);")
+
+
+def emit_external_control_wrappers(source: CWriter, page: PageIR) -> None:
+    type_name = page_type_name(page)
+    prefix = page_prefix(page)
+    value_types = {
+        BindingKind.TEXT: "const char *", BindingKind.OPTIONS: "const char *",
+        BindingKind.VALUE: "int32_t", BindingKind.CHECKED: "bool",
+        BindingKind.VISIBLE: "bool", BindingKind.ENABLED: "bool",
+        BindingKind.ASSET: "const void *", BindingKind.BG_COLOR: "uint32_t",
+        BindingKind.TEXT_COLOR: "uint32_t",
+    }
+    for widget in page.widgets:
+        for binding in widget.bindings:
+            if "/external_control/" not in binding.dsl_path:
+                continue
+            value_type = value_types.get(binding.kind)
+            if not value_type:
+                continue
+            setter_kind = "text" if binding.kind == BindingKind.OPTIONS else binding.kind.value
+            token = enum_token(f"{prefix}_{setter_kind.upper()}", binding.key)
+            source.blank()
+            source.begin_block(f"bool ui_page_{page.name}_{widget.c_ident}_set_{binding.kind.value}({type_name} *page, {value_type} value)")
+            source.line(f"return ui_page_{page.name}_set_{setter_kind}(page, {token}, value);")
+            source.end_block()

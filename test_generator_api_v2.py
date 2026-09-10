@@ -60,6 +60,58 @@ class GeneratorApiV2Tests(unittest.TestCase):
             generate(spec, out)
             self.assertIn("KEEP_ME", user.read_text(encoding="utf-8"))
 
+    def test_external_control_option_generates_ui_only_property_apis(self) -> None:
+        spec = {
+            "project": "external_api", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 120, "height": 80}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "title", "type": "label", "text": "Ready", "external_control": True},
+                {"id": "level", "type": "slider", "value": 10, "external_control": True},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            header = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
+            source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            router = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
+            manifest = json.loads((out / "ui_manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("UI_PAGE_MAIN_TEXT_TITLE", header)
+        self.assertIn("UI_PAGE_MAIN_VALUE_LEVEL", header)
+        self.assertIn("ui_page_main_set_visible", header)
+        self.assertIn("ui_page_main_title_set_text", header)
+        self.assertIn("ui_page_main_level_set_value", header)
+        self.assertIn("lv_label_set_text(page->title, value)", source)
+        self.assertIn("lv_slider_set_value(page->level, value, LV_ANIM_OFF)", source)
+        self.assertIn("ui_router_page_main", router)
+        self.assertNotIn("device.", header + source)
+        self.assertEqual(manifest["generator_api_version"], 2)
+
+    def test_external_control_inside_component_keeps_data_layer_out(self) -> None:
+        spec = {
+            "project": "component_api", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 120, "height": 80}, "initial_page": "main",
+            "components": [{
+                "name": "status_card", "width": 100, "height": 40,
+                "widgets": [
+                    {"id": "panel", "type": "container"},
+                    {"id": "caption", "type": "label", "parent": "panel", "text": "Ready", "external_control": True},
+                ],
+            }],
+            "pages": [{"name": "main", "widgets": [
+                {"id": "card", "type": "component", "component": "status_card"},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            header = (out / "components" / "ui_component_status_card.h").read_text(encoding="utf-8")
+            source = (out / "components" / "ui_component_status_card.c").read_text(encoding="utf-8")
+        self.assertIn("ui_component_status_card_caption_set_text", header)
+        self.assertIn("lv_obj_get_child(lv_obj_get_child(component, 0), 0)", source)
+        self.assertIn("lv_label_set_text(widget, value)", source)
+        self.assertNotIn("device.", header + source)
+
     def test_legacy_slots_exported_before_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)

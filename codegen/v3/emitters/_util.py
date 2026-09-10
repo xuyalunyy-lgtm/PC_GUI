@@ -98,6 +98,7 @@ def style_prop_payload(prop: StyleProp) -> dict[str, Any]:
 def collect_bindings(page: PageIR) -> dict[str, list[tuple[WidgetIR, Any]]]:
     groups: dict[str, list[tuple[WidgetIR, Any]]] = {
         "text": [], "value": [], "checked": [], "visible": [], "options": [],
+        "enabled": [], "asset": [], "bg_color": [], "text_color": [],
     }
     for widget in page.widgets:
         for binding in widget.bindings:
@@ -112,6 +113,14 @@ def collect_bindings(page: PageIR) -> dict[str, list[tuple[WidgetIR, Any]]]:
                 groups["checked"].append((widget, binding))
             elif binding.kind == BindingKind.VISIBLE:
                 groups["visible"].append((widget, binding))
+            elif binding.kind == BindingKind.ENABLED:
+                groups["enabled"].append((widget, binding))
+            elif binding.kind == BindingKind.ASSET:
+                groups["asset"].append((widget, binding))
+            elif binding.kind == BindingKind.BG_COLOR:
+                groups["bg_color"].append((widget, binding))
+            elif binding.kind == BindingKind.TEXT_COLOR:
+                groups["text_color"].append((widget, binding))
     return groups
 
 

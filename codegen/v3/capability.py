@@ -2,7 +2,7 @@
 """Widget capability registry — single source of truth for C + WASM preview."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable
 
 from codegen.v3.enums import BindingKind, EventKind, PreviewOpcode, StylePart, WidgetKind
@@ -149,7 +149,17 @@ def build_default_registry() -> dict[WidgetKind, WidgetCapability]:
              supported_bindings=frozenset({BindingKind.VISIBLE}),
              supported_parts=_MAIN, supported_events=frozenset()),
     ]
-    return {cap.kind: cap for cap in caps}
+    # These ports are deliberately orthogonal to layout/style bindings.  They
+    # are safe scalar state endpoints that every visual control can expose;
+    # image assets are the one type-specific exception.
+    scalar_ports = frozenset({BindingKind.ENABLED, BindingKind.BG_COLOR, BindingKind.TEXT_COLOR})
+    normalized: list[WidgetCapability] = []
+    for cap in caps:
+        supported = cap.supported_bindings | scalar_ports
+        if cap.kind == WidgetKind.IMAGE:
+            supported |= frozenset({BindingKind.ASSET})
+        normalized.append(replace(cap, supported_bindings=supported))
+    return {cap.kind: cap for cap in normalized}
 
 
 class WidgetCapabilityRegistry:

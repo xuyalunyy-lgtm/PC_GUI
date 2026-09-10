@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from codegen.v3.enums import (
     BindingKind,
@@ -80,6 +81,10 @@ class ComponentIR:
     height: int
     props: tuple[tuple[str, str], ...]
     widgets: tuple[WidgetIR, ...]
+    # Public component ports are metadata for the Binding Runtime.  Keeping
+    # them on the typed IR lets emitters expose a stable port vocabulary while
+    # device point IDs remain exclusively in the generated route table.
+    data_ports: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,3 +111,13 @@ class ProjectIR:
     data_points: tuple[DataPointIR, ...]
     generator_api_version: int = 3
     warnings: tuple[str, ...] = ()
+    # Stable, expanded data-to-UI routes.  Keeping this beside the typed IR
+    # lets the C emitter route component instances without inspecting Router
+    # slots or the original DSL at runtime.
+    binding_routes: tuple[dict[str, Any], ...] = ()
+    commands: tuple[dict[str, Any], ...] = ()
+    # Generated queues stay bounded and can be tuned by a device project
+    # without changing the portable runtime API.
+    string_capacity: int = 256
+    event_queue_capacity: int = 32
+    command_queue_capacity: int = 32

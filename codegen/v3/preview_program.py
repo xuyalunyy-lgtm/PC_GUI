@@ -15,6 +15,7 @@ from codegen.v3.types import (
     ContentSize,
     EventActionBack,
     EventActionCallback,
+    EventActionCommand,
     EventActionNavigate,
     EventActionSet,
     EventActionShowHide,
@@ -126,6 +127,8 @@ def _event_payload(event) -> dict[str, Any]:
         return {"action": "show" if payload.show else "hide", "target": payload.target}
     if isinstance(payload, EventActionCallback):
         return {"action": "callback", "name": payload.name}
+    if isinstance(payload, EventActionCommand):
+        return {"action": "command", "command": payload.command, "payload": payload.payload}
     raise ValueError(f"unsupported event payload at {event.dsl_path}")
 
 

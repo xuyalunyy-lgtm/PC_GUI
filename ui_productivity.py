@@ -122,6 +122,8 @@ def requires_data_port(project: dict[str, Any]) -> bool:
     contract = project.get("data_contract")
     if isinstance(contract, dict) and bool(contract.get("points")):
         return True
+    if isinstance(contract, dict) and bool(contract.get("commands")):
+        return True
     for collection_name in ("pages", "components"):
         for scope in project.get(collection_name) or []:
             if not isinstance(scope, dict):
@@ -130,6 +132,20 @@ def requires_data_port(project: dict[str, Any]) -> bool:
                 binding = widget.get("binding") if isinstance(widget, dict) else None
                 if isinstance(binding, dict) and any(isinstance(value, dict) for value in binding.values()):
                     return True
+    if any(isinstance(component, dict) and component.get("data_ports") for component in project.get("components") or []):
+        return True
+    return False
+
+
+def requires_data_port_v4(project: dict[str, Any]) -> bool:
+    """Whether data-contract v2 semantics require stable UI endpoint APIs."""
+    contract = project.get("data_contract")
+    if isinstance(contract, dict) and int(contract.get("version", 1) or 1) >= 2:
+        return True
+    # Public component ports are a v2 contract feature.  A legacy project
+    # that happens to carry a similarly named extension must keep the v3
+    # generator/output until its data contract is explicitly migrated; this
+    # preserves the promised no-diff behaviour for untouched v1 projects.
     return False
 
 
@@ -165,8 +181,13 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
 def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_names: set[str], targets: dict[str, dict[str, Any]]) -> None:
     if event_name not in EVENT_CODES:
         raise ValueError(f"{widget.get('id')}.events has unsupported event: {event_name}")
-    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back", "set", "toggle", "show", "hide", "callback"}:
+    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back", "set", "toggle", "show", "hide", "callback", "command"}:
         raise ValueError(f"{widget.get('id')}.events.{event_name} has an unsupported action")
+    if event.get("action") == "command":
+        command = event.get("command")
+        if not isinstance(command, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:/-]*", command):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.command requires a valid command ID")
+        return
     if event.get("action") == "navigate":
         target = event.get("page")
         if not isinstance(target, str) or target not in page_names:
@@ -382,6 +403,8 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             raise ValueError(f"{wid}.focus_order must be a non-negative integer")
         if "focusable" in widget and not isinstance(widget["focusable"], bool):
             raise ValueError(f"{wid}.focusable must be a boolean")
+        if "external_control" in widget and not isinstance(widget["external_control"], bool):
+            raise ValueError(f"{wid}.external_control must be a boolean")
         for key in ("x", "y", "width", "height"):
             value = widget.get(key, 0)
             if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
@@ -1847,10 +1870,13 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     if requires_data_port(project):
         if str(project.get("lvgl_version", "9")) != "9":
             raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
-        api = 3
+        api = 4 if requires_data_port_v4(project) else 3
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+    if project.get("framework") == "lvgl" and api >= 4:
+        from codegen.v4.generate_v4 import generate_v4
+        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
         return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
@@ -1910,10 +1936,13 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
     if requires_data_port(project):
         if str(project.get("lvgl_version", "9")) != "9":
             raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
-        api = 3
+        api = 4 if requires_data_port_v4(project) else 3
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+    if project.get("framework") == "lvgl" and api >= 4:
+        from codegen.v4.generate_v4 import generate_v4
+        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
         return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)

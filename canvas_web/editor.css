@@ -255,6 +255,21 @@ html, body.editor-shell {
 .data-center { display: flex; flex-direction: column; gap: 9px; min-height: 0; height: 100%; overflow: auto; }
 .data-center-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #dce6f2; }
 .data-center-head small { display: block; margin-top: 2px; color: #8795a8; font-size: 11px; }
+.data-center-categories { display: flex; gap: 4px; padding-bottom: 2px; border-bottom: 1px solid #2b3543; }
+.data-center-categories button { flex: 1 1 0; min-width: 0; padding: 5px 6px; border: 1px solid transparent; border-radius: 4px; color: #9eabbc; background: transparent; font-size: 10px; }
+.data-center-categories button:hover, .data-center-categories button.on { border-color: #3d78b7; color: #e7f1ff; background: #1b2b40; }
+.data-center-categories button span { display: inline-block; min-width: 1.2em; margin-left: 2px; color: #79b8ff; }
+.data-center-category { display: flex; flex-direction: column; gap: 5px; min-height: 0; max-height: 230px; overflow: auto; }
+.data-command-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px 8px; padding: 7px 8px; border: 1px solid #303b4b; border-radius: 5px; background: #12161d; }
+.data-command-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dce6f2; font-size: 11px; }
+.data-command-row small { color: #8795a8; font-size: 10px; }
+.data-command-row .data-point-actions { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.data-command-row .data-command-payload { min-width: 90px; }
+.data-component-port-group { border: 1px solid #303b4b; border-radius: 5px; padding: 5px 7px; background: #12161d; }
+.data-component-port-group summary { color: #dce6f2; font-size: 11px; cursor: pointer; }
+.data-component-port-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; align-items: center; padding: 6px 2px 2px 8px; color: #cbd7e7; font-size: 10px; }
+.data-component-port-row small { color: #8795a8; text-align: right; }
+.data-component-port-row .data-binding-location { grid-column: 1 / -1; }
 .runtime-state-panel { border: 1px solid #303b4b; border-radius: 6px; padding: 8px; background: linear-gradient(145deg, #151d28, #11161e); }
 .runtime-state-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #dce6f2; font-size: 12px; }
 .runtime-state-head span { color: #79b8ff; font-size: 10px; }

@@ -7,10 +7,12 @@ import json
 import time
 from typing import Any
 
+from data_contract import canonical_data_points, declared_commands
+
 SCENARIO_SCHEMA = "agent-gui-debug-scenario-v1"
 ALLOWED_ACTIONS = frozenset({
     "data", "connection", "write_confirmation", "widget_event", "key",
-    "navigate", "back", "wait", "checkpoint",
+    "navigate", "back", "wait", "checkpoint", "command", "command_confirmation",
 })
 
 
@@ -24,19 +26,34 @@ def project_fingerprints(project: dict[str, Any]) -> dict[str, str]:
     for page in project.get("pages") or []:
         if not isinstance(page, dict):
             continue
+        widget_rows = []
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            row = {"id": widget.get("id"), "type": widget.get("type"),
+                   "parent": widget.get("parent"), "component": widget.get("component")}
+            if widget.get("data_bindings") is not None:
+                row["data_bindings"] = widget.get("data_bindings")
+            widget_rows.append(row)
         structure.append({
             "page": page.get("name"),
-            "widgets": [{"id": w.get("id"), "type": w.get("type"), "parent": w.get("parent"), "component": w.get("component")}
-                        for w in page.get("widgets") or [] if isinstance(w, dict)],
+            "widgets": widget_rows,
         })
     for component in project.get("components") or []:
         if not isinstance(component, dict):
             continue
-        structure.append({
-            "component": component.get("name"),
-            "widgets": [{"id": w.get("id"), "type": w.get("type"), "parent": w.get("parent")}
-                        for w in component.get("widgets") or [] if isinstance(w, dict)],
-        })
+        widget_rows = []
+        for widget in component.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            row = {"id": widget.get("id"), "type": widget.get("type"), "parent": widget.get("parent")}
+            if widget.get("binding") is not None:
+                row["binding"] = widget.get("binding")
+            widget_rows.append(row)
+        row = {"component": component.get("name"), "widgets": widget_rows}
+        if component.get("data_ports") is not None:
+            row["data_ports"] = component.get("data_ports")
+        structure.append(row)
     contract = project.get("data_contract") if isinstance(project.get("data_contract"), dict) else {}
     return {"project": _digest(structure), "data_contract": _digest(contract)}
 
@@ -48,14 +65,24 @@ def validate_scenario(document: Any, project: dict[str, Any], *, strict: bool = 
     if not isinstance(actions, list):
         return {"ok": False, "errors": ["场景 actions 必须是数组"]}
     errors: list[str] = []
-    page_widgets = {
-        str(page.get("name") or ""): {str(widget.get("id") or "") for widget in page.get("widgets") or [] if isinstance(widget, dict)}
-        for page in project.get("pages") or [] if isinstance(page, dict)
-    }
-    point_ids = {
-        str(point.get("id") or "") for point in ((project.get("data_contract") or {}).get("points") or [])
-        if isinstance(point, dict)
-    }
+    page_widgets: dict[str, set[str]] = {}
+    for page in project.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        page_name = str(page.get("name") or "")
+        ids = {str(widget.get("id") or "") for widget in page.get("widgets") or [] if isinstance(widget, dict)}
+        components = {str(component.get("name") or ""): component for component in project.get("components") or []
+                      if isinstance(component, dict)}
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict) or str(widget.get("type") or "") != "component":
+                continue
+            component = components.get(str(widget.get("component") or ""))
+            for child in (component or {}).get("widgets") or []:
+                if isinstance(child, dict) and child.get("id"):
+                    ids.add(f"{widget.get('id')}/{child.get('id')}")
+        page_widgets[page_name] = ids
+    point_ids = {point.point_id for point in canonical_data_points(project)}
+    command_ids = {command.command_id for command in declared_commands(project)[0]}
     incompatibilities: list[dict[str, Any]] = []
     for index, action in enumerate(actions):
         if not isinstance(action, dict) or action.get("type") not in ALLOWED_ACTIONS:
@@ -64,13 +91,25 @@ def validate_scenario(document: Any, project: dict[str, Any], *, strict: bool = 
         target = action.get("target") if isinstance(action.get("target"), dict) else {}
         target_page = str(target.get("page") or action.get("page") or "")
         widget_id = str(target.get("widget_id") or "")
+        instance_path = str(target.get("instance_path") or "").strip("/")
+        # New recordings keep the instance path separate from the child ID;
+        # accept the legacy combined spelling during the compatibility
+        # window, too.
+        effective_widget_id = (
+            f"{instance_path}/{widget_id}"
+            if instance_path and widget_id and "/" not in widget_id
+            else widget_id
+        )
         if target_page and target_page not in page_widgets:
             incompatibilities.append({"index": index, "kind": "page", "id": target_page})
-        elif widget_id and widget_id not in page_widgets.get(target_page, set()):
-            incompatibilities.append({"index": index, "kind": "widget", "page": target_page, "id": widget_id})
+        elif effective_widget_id and effective_widget_id not in page_widgets.get(target_page, set()):
+            incompatibilities.append({"index": index, "kind": "widget", "page": target_page, "id": effective_widget_id})
         point_id = str(action.get("point") or "")
         if point_id and point_id not in point_ids:
             incompatibilities.append({"index": index, "kind": "data_point", "id": point_id})
+        command_id = str(action.get("command") or "")
+        if command_id and command_id not in command_ids:
+            incompatibilities.append({"index": index, "kind": "command", "id": command_id})
     expected = project_fingerprints(project)
     actual = document.get("fingerprints") if isinstance(document.get("fingerprints"), dict) else {}
     mismatches = [key for key in expected if actual.get(key) != expected[key]]

@@ -20,7 +20,11 @@ from codegen.v3.emitters._util import (
     widget_access,
     widgets_by_id,
 )
-from codegen.v3.emitters.bindings import emit_binding_setters
+from codegen.v3.emitters.bindings import (
+    emit_binding_setters,
+    emit_external_control_declarations,
+    emit_external_control_wrappers,
+)
 from codegen.v3.emitters.events import emit_event_callbacks, emit_event_registrations
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics
 from codegen.v3.emitters.widgets import emit_all_widgets
@@ -47,7 +51,7 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
 
-    for kind in ("text", "value", "checked", "visible"):
+    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
         entries = bindings.get(kind, [])
         keys = []
         seen: set[str] = set()
@@ -119,6 +123,11 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line(f"bool ui_page_{page.name}_set_value({type_name} *page, {prefix.lower()}_value_key_t key, int32_t value);")
     header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
     header.line(f"bool ui_page_{page.name}_set_visible({type_name} *page, {prefix.lower()}_visible_key_t key, bool visible);")
+    header.line(f"bool ui_page_{page.name}_set_enabled({type_name} *page, {prefix.lower()}_enabled_key_t key, bool enabled);")
+    header.line(f"bool ui_page_{page.name}_set_asset({type_name} *page, {prefix.lower()}_asset_key_t key, const void *asset);")
+    header.line(f"bool ui_page_{page.name}_set_bg_color({type_name} *page, {prefix.lower()}_bg_color_key_t key, uint32_t color);")
+    header.line(f"bool ui_page_{page.name}_set_text_color({type_name} *page, {prefix.lower()}_text_color_key_t key, uint32_t color);")
+    emit_external_control_declarations(header, page)
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
     emit_runtime_state_declarations(header, page, type_name)
     return header.text()
@@ -177,7 +186,7 @@ def emit_page_source(
         source.blank()
 
     emit_style_statics(source, pools)
-    emit_event_callbacks(source, page)
+    emit_event_callbacks(source, page, project)
 
     source.blank()
     source.begin_block(
@@ -268,6 +277,7 @@ def emit_page_source(
     )
 
     emit_binding_setters(source, page)
+    emit_external_control_wrappers(source, page)
 
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")

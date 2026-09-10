@@ -95,6 +95,17 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
 
+    def test_external_control_is_a_single_boolean_option(self) -> None:
+        self.service._select_ids(["a"])
+        enabled = self.service.apply_widget_patch({"external_control": True}, interaction_id="external-api")
+        self.assertTrue(enabled["ok"])
+        widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
+        self.assertIs(widget.get("external_control"), True)
+        disabled = self.service.apply_widget_patch({"external_control": False}, interaction_id="external-api-off")
+        self.assertTrue(disabled["ok"])
+        widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
+        self.assertNotIn("external_control", widget)
+
     def test_runtime_uses_the_actual_event_trigger(self) -> None:
         """A configured press action must not wait for a synthetic click event."""
         self.service._select_ids(["a"])
@@ -106,10 +117,12 @@ class LayoutPanelTests(unittest.TestCase):
         self.service._run_canvas_event("a", "clicked")
         self.assertNotIn("visible", widgets["b"])
         self.service._run_canvas_event("a", "pressed")
-        # Runtime writes through the immutable document transaction, so reacquire
-        # the authoritative widget rather than retaining the old version's dict.
-        widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        # Runtime interaction is session state and must not pollute the DSL.
+        runtime = self.service._runtime_project_view(self.service._document.spec, mutable_page="main")
+        widgets = {item["id"]: item for item in runtime["pages"][0]["widgets"]}
         self.assertIs(widgets["b"].get("visible"), False)
+        design_widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        self.assertNotIn("visible", design_widgets["b"])
 
     def test_runtime_applies_set_action_to_preview_state(self) -> None:
         self.service._select_ids(["a"])
@@ -118,8 +131,11 @@ class LayoutPanelTests(unittest.TestCase):
         }, interaction_id="runtime-set-test")
         self.assertTrue(result["ok"])
         self.service._run_canvas_event("a", "released")
-        widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        runtime = self.service._runtime_project_view(self.service._document.spec, mutable_page="main")
+        widgets = {item["id"]: item for item in runtime["pages"][0]["widgets"]}
         self.assertIs(widgets["b"].get("visible"), False)
+        design_widgets = {item["id"]: item for item in self.service._document.spec["pages"][0]["widgets"]}
+        self.assertNotIn("visible", design_widgets["b"])
 
     def test_lean_ui_state_omits_heavy_fields(self) -> None:
         lean = self.service.ui_state(include_scene=False, include_analysis=False, lean=True)

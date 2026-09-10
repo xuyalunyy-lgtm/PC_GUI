@@ -99,10 +99,29 @@ def _events(widget: dict[str, Any], dsl_path: str) -> tuple[EventIR, ...]:
 
 def _bindings(widget: dict[str, Any], dsl_path: str) -> tuple[BindingIR, ...]:
     binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
-    return tuple(
+    items = [
         BindingIR(prop=str(prop), key=str(key), dsl_path=f"{dsl_path}/binding/{prop}")
         for prop, key in binding.items()
-    )
+    ]
+    if widget.get("external_control") is True:
+        widget_type = str(widget.get("type") or "")
+        properties = ["visible", "enabled", "bg_color", "text_color"]
+        if widget_type in {"label", "button", "checkbox", "textarea"}:
+            properties.append("text")
+        if widget_type in {"dropdown", "roller"}:
+            properties.append("options")
+        if widget_type in {"slider", "bar", "arc"}:
+            properties.append("value")
+        if widget_type in {"switch", "checkbox"}:
+            properties.append("checked")
+        if widget_type == "image":
+            properties.append("asset")
+        existing = {item.prop for item in items}
+        items.extend(
+            BindingIR(prop=prop, key=str(widget.get("id") or ""), dsl_path=f"{dsl_path}/external_control/{prop}")
+            for prop in properties if prop not in existing
+        )
+    return tuple(items)
 
 
 def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CNameRegistry) -> tuple[WidgetIR, ...]:
@@ -141,7 +160,7 @@ def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CN
             bindings=_bindings(widget, dsl_path),
             props={key: value for key, value in widget.items() if key not in {
                 "id", "type", "parent", "x", "y", "width", "height", "style", "styles",
-                "layout", "grid", "events", "binding",
+                "layout", "grid", "events", "binding", "external_control",
             }},
             needs_visual_frame=needs_visual,
             needs_button_label=needs_button,

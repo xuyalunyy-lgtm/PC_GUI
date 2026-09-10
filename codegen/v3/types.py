@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Generic, Mapping, TypeVar
+from typing import Any, Generic, Mapping, TypeVar
 
 from codegen.v3.enums import (
     BindingKind,
@@ -177,9 +177,15 @@ class EventActionCallback:
     name: str
 
 
+@dataclass(frozen=True)
+class EventActionCommand:
+    command: str
+    payload: Any = None
+
+
 EventPayload = (
     EventActionNavigate | EventActionBack | EventActionSet | EventActionToggle
-    | EventActionShowHide | EventActionCallback
+    | EventActionShowHide | EventActionCallback | EventActionCommand
 )
 
 
@@ -189,8 +195,10 @@ class BindingRef:
     key: str
     dsl_path: str
     mode: str = "read"
-    transform: str = "identity"
+    transform: Any = "identity"
     legacy: bool = False
+    point: str = ""
+    port: str = ""
 
 
 @dataclass(frozen=True)
@@ -206,6 +214,8 @@ class DataPointIR:
     unit: str
     description: str
     declared: bool
+    subscription: str = "session"
+    interval_ms: int = 1000
 
 
 def frozen_map(data: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:

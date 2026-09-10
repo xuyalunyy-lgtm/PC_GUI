@@ -15,11 +15,13 @@ import uuid
 from typing import Any
 
 from data_contract import canonical_data_points
+from data_binding_graph import iter_binding_routes
 
 
 DATA_STRING_CAPACITY = 256
 DEFAULT_WRITE_TIMEOUT_SECONDS = 3.0
 LOG_CAPACITY = 1000
+DATA_QUALITIES = frozenset({"unknown", "good", "stale", "bad", "offline"})
 
 
 @dataclass
@@ -58,7 +60,11 @@ class RuntimeDataPoint:
     failed_value: Any = None
     failure_reason: str = ""
     connected: bool = True
+    quality: str = "good"
+    timestamp_ms: int | None = None
     last_effective_sequence: int = 0
+    subscription: str = "session"
+    interval_ms: int = 1000
 
 
 class RuntimeDataSession:
@@ -77,6 +83,9 @@ class RuntimeDataSession:
         self.revision = 0
         self._operation = 0
         self._points: dict[str, RuntimeDataPoint] = {}
+        self._active_page = ""
+        self._active_subscriptions: set[str] = set()
+        self._project: dict[str, Any] | None = None
         self._log: deque[dict[str, Any]] = deque(maxlen=max(1, int(log_capacity)))
 
     def reset(self) -> None:
@@ -84,6 +93,9 @@ class RuntimeDataSession:
         self.revision += 1
         self._operation = 0
         self._points.clear()
+        self._active_page = ""
+        self._active_subscriptions.clear()
+        self._project = None
         self._log.clear()
 
     def configure(self, project: dict[str, Any], *, preserve: bool = True) -> None:
@@ -99,30 +111,51 @@ class RuntimeDataSession:
                 access=point.access,
                 ownership=point.ownership,
                 default=copy.deepcopy(point.default),
+                subscription=getattr(point, "subscription", "session"),
+                interval_ms=int(getattr(point, "interval_ms", 1000) or 1000),
             )
             changed = changed or not compatible
             if compatible and (
                 state.access != point.access
                 or state.ownership != point.ownership
                 or state.default != point.default
+                or state.subscription != getattr(point, "subscription", "session")
+                or state.interval_ms != int(getattr(point, "interval_ms", 1000) or 1000)
             ):
                 changed = True
             state.value_type = point.value_type
             state.access = point.access
             state.ownership = point.ownership
             state.default = copy.deepcopy(point.default)
+            state.subscription = getattr(point, "subscription", "session")
+            state.interval_ms = int(getattr(point, "interval_ms", 1000) or 1000)
             next_points[point.point_id] = state
         if changed or set(next_points) != set(self._points):
             self.revision += 1
         self._points = next_points
+        self._project = copy.deepcopy(project)
+        self.set_active_page(project, self._active_page)
+
+    def set_active_page(self, project: dict[str, Any] | None, page_name: str | None) -> None:
+        """Reconcile active-page subscriptions without discarding cached data."""
+        self._active_page = str(page_name or "")
+        point_policies = {
+            point.point_id: point.subscription
+            for point in canonical_data_points(project or self._project or {})
+        }
+        self._active_subscriptions = {
+            str(route.point) for route in iter_binding_routes(project or self._project or {}, page_name=self._active_page)
+            if route.point and point_policies.get(str(route.point), "session") == "active_page"
+        }
 
     @staticmethod
     def _is_number(value: Any) -> bool:
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(float(value))
-        )
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return math.isfinite(float(value))
+        except (OverflowError, TypeError, ValueError):
+            return False
 
     def _coerce(self, state: RuntimeDataPoint, value: Any) -> Any:
         if state.value_type == "boolean":
@@ -135,6 +168,19 @@ class RuntimeDataSession:
             if not self._is_number(value):
                 raise ValueError(f"数据点 {state.point_id} 需要数值")
             return float(value) if isinstance(value, float) else int(value)
+        if state.value_type == "color":
+            if isinstance(value, int) and 0 <= value <= 0xFFFFFF:
+                return f"#{value:06X}"
+            if not isinstance(value, str):
+                raise ValueError(f"数据点 {state.point_id} 需要 RGB 颜色")
+            text = value.strip()
+            if len(text) == 7 and text.startswith("#"):
+                try:
+                    int(text[1:], 16)
+                except ValueError as exc:
+                    raise ValueError(f"数据点 {state.point_id} 颜色格式无效") from exc
+                return "#" + text[1:].upper()
+            raise ValueError(f"数据点 {state.point_id} 颜色格式必须为 #RRGGBB")
         if not isinstance(value, str):
             raise ValueError(f"数据点 {state.point_id} 需要文本")
         if len(value.encode("utf-8")) >= self.string_capacity:
@@ -193,19 +239,36 @@ class RuntimeDataSession:
         write_request_id: str | None = None,
         session_id: str | None = None,
         request_id: str | None = None,
+        timestamp_ms: Any = None,
+        quality: str = "good",
     ) -> dict[str, Any]:
         """Accept a device value, discarding stale callbacks deterministically."""
         if session_id and str(session_id) != self.session_id:
             self._record("data_old_session", str(point_id), session_id=str(session_id))
             return {"ok": True, "stale": True, "old_session": True, "point": str(point_id)}
         state = self._state(point_id)
-        value = self._coerce(state, value)
+        acknowledgement_id = write_request_id or request_id
+        # A disconnect is metadata, not a sample.  Adapters are allowed to
+        # omit ``value`` (or send a transport-specific placeholder), and that
+        # must never evict the last valid device value or fail type coercion.
+        if not connected and not acknowledgement_id:
+            operation = self._next_operation()
+            state.connected = False
+            state.timestamp_ms = int(timestamp_ms) if timestamp_ms is not None else None
+            normalized_quality = str(quality or "offline").lower()
+            state.quality = "offline" if normalized_quality in {"", "good", "offline"} else (
+                normalized_quality if normalized_quality in DATA_QUALITIES else "unknown"
+            )
+            self.revision += 1
+            self._record("data_offline", state.point_id)
+            return {"ok": True, "offline": True, "updated": False, "point": state.point_id,
+                    "sequence": self._device_sequence(sequence, state.data_sequence + 1),
+                    "operation": operation}
+        # An acknowledgement may omit the returned value; ``confirm`` then
+        # uses the value originally requested by the pending write.
+        value = self._coerce(state, value) if value is not None or not acknowledgement_id else value
         operation = self._next_operation()
         device_sequence = self._device_sequence(sequence, state.data_sequence + 1)
-        if state.data_value is not None and device_sequence <= state.data_sequence:
-            self._record("data_stale", state.point_id, write_request_id=write_request_id or request_id or "")
-            return {"ok": True, "stale": True, "point": state.point_id}
-        acknowledgement_id = write_request_id or request_id
         if acknowledgement_id and state.pending and acknowledgement_id == state.pending.write_request_id:
             # A push carrying this request id is an asynchronous acceptance.
             # Let confirm perform the ordering check before mutating the cache.
@@ -213,16 +276,91 @@ class RuntimeDataSession:
                 state.point_id, acknowledgement_id, accepted=True, value=value,
                 sequence=device_sequence, session_id=session_id,
             )
+        # A write-only point is an output port, not a telemetry channel.  A
+        # stray read/sample must not silently become the displayed value (or
+        # overwrite a pending UI write).  Explicit confirmations above remain
+        # valid because they are transport acknowledgements for that write.
+        if state.access == "write":
+            state.connected = bool(connected)
+            state.timestamp_ms = int(timestamp_ms) if timestamp_ms is not None else None
+            normalized_quality = str(quality or ("good" if connected else "offline")).lower()
+            state.quality = "offline" if not connected and normalized_quality == "good" else (normalized_quality if normalized_quality in DATA_QUALITIES else "unknown")
+            self._record("data_write_only_ignored", state.point_id, write_request_id=write_request_id or request_id or "")
+            return {"ok": True, "ignored": True, "point": state.point_id, "sequence": device_sequence, "operation": operation}
+        if not connected:
+            # A disconnect notification may carry a transport-side value, but
+            # it is not a new authoritative sample.  Keep the last valid
+            # device value and only update connection/quality metadata.
+            state.connected = False
+            state.timestamp_ms = int(timestamp_ms) if timestamp_ms is not None else None
+            normalized_quality = str(quality or "offline").lower()
+            state.quality = "offline" if normalized_quality in {"", "good", "offline"} else (
+                normalized_quality if normalized_quality in DATA_QUALITIES else "unknown"
+            )
+            self.revision += 1
+            self._record("data_offline", state.point_id)
+            return {"ok": True, "offline": True, "updated": False, "point": state.point_id, "sequence": device_sequence, "operation": operation}
+        if state.data_value is not None and device_sequence <= state.data_sequence:
+            self._record("data_stale", state.point_id, write_request_id=write_request_id or request_id or "")
+            return {"ok": True, "stale": True, "point": state.point_id}
         state.data_value = value
         state.data_sequence = device_sequence
         state.data_operation = operation
         state.connected = bool(connected)
+        state.timestamp_ms = int(timestamp_ms) if timestamp_ms is not None else None
+        normalized_quality = str(quality or ("good" if connected else "offline")).lower()
+        state.quality = "offline" if not connected and normalized_quality == "good" else (normalized_quality if normalized_quality in DATA_QUALITIES else "unknown")
         if state.ownership == "external" and state.pending is None:
             state.local_value = None
             state.failure_reason = ""
         self.revision += 1
         self._record("data", state.point_id, value=value, connected=state.connected)
         return {"ok": True, "point": state.point_id, "sequence": device_sequence, "operation": operation}
+
+    def receive_batch(self, samples: list[dict[str, Any]], *, session_id: str | None = None) -> dict[str, Any]:
+        """Apply a device burst with one externally visible runtime revision.
+
+        Individual samples still receive independent operation ordering and
+        stale-sequence checks.  Collapsing the revision at the batch boundary
+        lets the UI schedule one overlay paint for a telemetry burst instead
+        of repainting once per point.
+        """
+        if not isinstance(samples, list):
+            raise ValueError("data batch must be an array")
+        before = self.revision
+        results: list[dict[str, Any]] = []
+        for sample in samples:
+            if not isinstance(sample, dict):
+                results.append({"ok": False, "error": "invalid_sample"})
+                continue
+            point = str(sample.get("point") or sample.get("id") or "").strip()
+            if not point:
+                results.append({"ok": False, "error": "missing_point"})
+                continue
+            try:
+                result = self.receive(
+                    point,
+                    sample.get("value"),
+                    sequence=sample.get("sequence"),
+                    connected=bool(sample.get("connected", True)),
+                    write_request_id=str(sample.get("write_request_id") or "") or None,
+                    session_id=session_id or str(sample.get("session_id") or "") or None,
+                    request_id=str(sample.get("request_id") or "") or None,
+                    timestamp_ms=sample.get("timestamp_ms"),
+                    quality=str(sample.get("quality") or "good"),
+                )
+            except (TypeError, ValueError) as exc:
+                result = {"ok": False, "point": point, "error": str(exc)}
+            results.append(result)
+        if self.revision != before:
+            self.revision = before + 1
+        return {"ok": all(bool(item.get("ok")) for item in results) if results else True,
+                "results": results, "revision": self.revision,
+                "updated": any(
+                    bool(item.get("ok"))
+                    and bool(item.get("updated", not item.get("stale") and not item.get("offline") and not item.get("ignored")))
+                    for item in results
+                )}
 
     def request_write(self, point_id: str, value: Any, *, sequence: Any = None) -> dict[str, Any]:
         """Start or coalesce one UI-originated write for a data point."""
@@ -453,9 +591,35 @@ class RuntimeDataSession:
         value, source = self._effective(state)
         return value is not None, copy.deepcopy(value), source
 
-    def projection(self) -> dict[str, Any]:
+    def active_projection_point_ids(self) -> set[str]:
+        """Return points that need lean updates even without a selection."""
+        return {
+            state.point_id
+            for state in self._points.values()
+            if state.pending is not None
+            or state.local_value is not None
+            or state.failed_value is not None
+            or not state.connected
+        }
+
+    def projection(
+        self,
+        *,
+        point_ids: set[str] | None = None,
+        include_log: bool = True,
+    ) -> dict[str, Any]:
+        """Return a bounded public projection.
+
+        ``point_ids`` is used by the editor's lean UI deltas: a closed data
+        drawer receives only selected-control sources and aggregate counts,
+        while an explicitly opened drawer can request the complete list.
+        Runtime consumers that need a diagnostic snapshot keep the default
+        full projection.
+        """
         rows: list[dict[str, Any]] = []
         for state in self._points.values():
+            if point_ids is not None and state.point_id not in point_ids:
+                continue
             visible, source = self._effective(state)
             rows.append({
                 "id": state.point_id,
@@ -463,6 +627,8 @@ class RuntimeDataSession:
                 "access": state.access,
                 "ownership": state.ownership,
                 "connected": state.connected,
+                "quality": state.quality,
+                "timestamp_ms": state.timestamp_ms,
                 "default_value": copy.deepcopy(state.default),
                 "display_value": copy.deepcopy(visible),
                 "data_value": copy.deepcopy(state.data_value),
@@ -480,11 +646,17 @@ class RuntimeDataSession:
                 "failed_value": copy.deepcopy(state.failed_value),
                 "failure_reason": state.failure_reason,
                 "has_ui_override": state.local_value is not None and state.ownership == "ui",
+                    "subscription": state.subscription,
+                    "interval_ms": state.interval_ms,
+                    "subscribed": state.subscription == "session" or state.point_id in self._active_subscriptions,
             })
         return {
+            "port_version": 3,
             "session_id": self.session_id,
             "revision": self.revision,
+            "string_capacity": self.string_capacity,
             "write_timeout_ms": int(round(self.write_timeout_seconds * 1000)),
+            "point_count": len(self._points),
             "points": rows,
-            "log": list(self._log),
+            "log": list(self._log) if include_log else [],
         }
