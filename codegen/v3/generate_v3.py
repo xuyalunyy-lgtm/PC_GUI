@@ -10,7 +10,9 @@ from typing import Any
 
 from codegen.cwriter import CWriter
 from data_contract import binding_priority, ownership_priority
+from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
+from codegen.v3.emitters._util import image_symbol
 from codegen.v3.lower import lower_project
 from codegen.v3.emitters.pages import emit_page_files
 from codegen.v3.emitters.router import emit_router_files
@@ -245,6 +247,13 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
 def emit_cmake(project: ProjectIR) -> str:
     pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
     components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
+    asset_sources = sorted({
+        f"dependencies/lvgl_assets/{image_symbol(widget.asset)}.c"
+        for scope in (*project.pages, *project.components)
+        for widget in scope.widgets
+        if widget.kind == WidgetKind.IMAGE and widget.asset
+    })
+    assets = "\n    ".join(asset_sources)
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.project} C)
 
@@ -257,6 +266,7 @@ add_library(ui_generated STATIC
     user/ui_device_data_port.c
     user/ui_data_port_v2_compat.c
     {components}
+    {assets}
 )
 target_include_directories(ui_generated PUBLIC
     ${{CMAKE_CURRENT_SOURCE_DIR}}
@@ -301,10 +311,10 @@ def generate_v3(
     ir = lower_project(project_dict, generator_api_version=api_version)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    materialize_dependencies(project_dict, out)
+    dependency_paths = materialize_dependencies(project_dict, out)
 
-    paths: list[Path] = []
-    generated_rel: list[str] = []
+    paths: list[Path] = list(dependency_paths)
+    generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
 
     paths.append(_write(out / "ui_common.h", emit_common_header()))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))

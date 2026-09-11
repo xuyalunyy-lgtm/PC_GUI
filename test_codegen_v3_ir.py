@@ -186,7 +186,8 @@ class CodegenV3IrTests(unittest.TestCase):
             "project": "external_api", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 100, "height": 80}, "initial_page": "main",
             "pages": [{"name": "main", "widgets": [
-                {"id": "title", "type": "label", "text": "Hi", "external_control": True},
+                {"id": "title", "type": "label", "text": "Hi", "style": {"font_size": 18}, "external_control": True},
+                {"id": "hero", "type": "image", "asset": "placeholder.png"},
             ]}],
         }
         with tempfile.TemporaryDirectory() as folder:
@@ -194,8 +195,12 @@ class CodegenV3IrTests(unittest.TestCase):
             generate(spec, out, generator_api_version=3)
             header = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
             source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            cmake = (out / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("ui_page_main_title_set_text", header)
         self.assertIn("lv_label_set_text(page->widgets.title, value)", source)
+        self.assertIn("#if defined(LV_FONT_MONTSERRAT_18) && LV_FONT_MONTSERRAT_18", source)
+        self.assertNotIn("&ui_project_font_18", source)
+        self.assertIn("dependencies/lvgl_assets/ui_img_placeholder.c", cmake)
         self.assertNotIn("device.", header + source)
 
     def test_generate_v3_emits_nested_widgets_and_lifecycle(self) -> None:

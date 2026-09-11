@@ -274,6 +274,9 @@ def emit_page_source(
         button_label_access=lambda widget: (
             f"page->internal.{widget.button_label_ident}" if widget.button_label_ident else None
         ),
+        arc_label_access=lambda widget: (
+            f"page->internal.{widget.arc_label_ident}" if widget.arc_label_ident else None
+        ),
     )
 
     emit_binding_setters(source, page)

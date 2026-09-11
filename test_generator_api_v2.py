@@ -84,6 +84,10 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("lv_label_set_text(page->title, value)", source)
         self.assertIn("lv_slider_set_value(page->level, value, LV_ANIM_OFF)", source)
         self.assertIn("ui_router_page_main", router)
+        self.assertIn("UI_PAGE_MAIN_IDENTITY", header)
+        self.assertIn("uint32_t identity;", header)
+        self.assertIn("page->identity != UI_PAGE_MAIN_IDENTITY", source)
+        self.assertIn("page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY", source)
         self.assertNotIn("device.", header + source)
         self.assertEqual(manifest["generator_api_version"], 2)
 
@@ -110,7 +114,57 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("ui_component_status_card_caption_set_text", header)
         self.assertIn("lv_obj_get_child(lv_obj_get_child(component, 0), 0)", source)
         self.assertIn("lv_label_set_text(widget, value)", source)
+        self.assertIn("if (!root) return NULL;", source)
+        self.assertIn("lv_obj_delete(root); return NULL;", source)
         self.assertNotIn("device.", header + source)
+
+    def test_portable_output_includes_assets_and_safe_font_fallback(self) -> None:
+        spec = {
+            "project": "portable", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 120, "height": 80}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "title", "type": "label", "text": "Title", "style": {"font_size": 18}},
+                {"id": "hero", "type": "image", "asset": "placeholder.png"},
+                {"id": "dial", "type": "arc", "value": 7, "external_control": True},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            cmake = (out / "CMakeLists.txt").read_text(encoding="utf-8")
+            manifest = json.loads((out / "ui_manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("dependencies/lvgl_assets/ui_img_placeholder.c", cmake)
+        self.assertIn("dependencies/lvgl_assets/ui_img_placeholder.c", manifest["generated_files"])
+        self.assertIn("#if defined(LV_FONT_MONTSERRAT_18) && LV_FONT_MONTSERRAT_18", source)
+        self.assertNotIn("&ui_project_font_18", source)
+        self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)value)", source)
+        self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->dial_value)", source)
+
+    def test_router_rolls_back_when_destination_init_fails(self) -> None:
+        spec = {
+            "project": "router_rollback", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 80, "height": 80}, "initial_page": "home",
+            "pages": [
+                {"name": "home", "widgets": [{"id": "go", "type": "button"}]},
+                {"name": "details", "widgets": [{"id": "back", "type": "button"}]},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            router = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
+            router_header = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
+            page = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
+        self.assertIn("if (!ui_router_init_page(router, page))", router)
+        self.assertIn("had_page && ui_router_init_page(router, previous)", router)
+        self.assertIn("router->current = previous;", router)
+        self.assertIn("if (page->initialized)", page)
+        self.assertIn("ui_router_storage_size(void)", router_header)
+        self.assertIn("ui_router_init_in_place(void *storage", router_header)
+        self.assertIn("((uintptr_t)storage % ui_router_storage_alignment())", router)
+        self.assertNotIn("ui_page_home_set_text(", page)
+        self.assertNotIn("ui_page_home_set_value(", page)
 
     def test_legacy_slots_exported_before_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

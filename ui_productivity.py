@@ -1777,8 +1777,9 @@ def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple
     roots = tuple(Path(root) for root in image_roots) + (default_images,)
     copied: list[Path] = []
     seen: set[str] = set()
-    for page in project["pages"]:
-        for widget in page.get("widgets", []):
+    scopes = list(project["pages"]) + list(project.get("components") or [])
+    for scope in scopes:
+        for widget in scope.get("widgets", []):
             if widget.get("type") != "image":
                 continue
             asset = str(widget.get("asset", ""))

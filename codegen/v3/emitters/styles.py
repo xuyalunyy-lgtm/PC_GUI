@@ -129,6 +129,12 @@ def emit_widget_styles(
         if prop in pooled_set:
             continue
         target = obj if prop.part == StylePart.MAIN else control
+        if prop.name == "font_size" and not embed_font:
+            size = int(prop.value)
+            source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+            source.line(f"lv_obj_set_style_text_font({target}, &lv_font_montserrat_{size}, {_selector(prop)});")
+            source.line("#endif")
+            continue
         source.line(obj_set_call(target, prop))
 
     if embed_font and widget.kind.value != "keyboard" and not any(p.name == "font_size" for p in widget.style_props):

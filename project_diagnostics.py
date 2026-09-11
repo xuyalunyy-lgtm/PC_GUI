@@ -202,7 +202,11 @@ def _check_capability_fields(
     candidates = {key: widget.get(key) for key in widget.keys() if key not in {"events", "styles", "widgets", "layout", "grid"}}
     for key, value in list(candidates.items()) + [(f"style.{k}", v) for k, v in style.items()]:
         plain = key.split(".", 1)[-1]
-        if plain in {"id", "type", "parent", "x", "y", "width", "height", "style", "binding", "focusable", "focus_order"}:
+        if plain in {
+            "id", "type", "parent", "x", "y", "width", "height", "style", "binding",
+            "focusable", "focus_order", "external_control", "scrollable", "component",
+            "props", "data_bindings",
+        }:
             continue
         if plain in EDITOR_ONLY_FIELDS:
             continue

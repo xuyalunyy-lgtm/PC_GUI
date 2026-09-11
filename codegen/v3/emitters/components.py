@@ -415,4 +415,10 @@ def _emit_comp_styles(source: CWriter, widget: WidgetIR, pools: dict) -> None:
     for prop in widget.style_props:
         if prop in pooled:
             continue
+        if prop.name == "font_size":
+            size = int(prop.value)
+            source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+            source.line(f"lv_obj_set_style_text_font({obj}, &lv_font_montserrat_{size}, LV_PART_MAIN | LV_STATE_DEFAULT);")
+            source.line("#endif")
+            continue
         source.line(obj_set_call(obj, prop))

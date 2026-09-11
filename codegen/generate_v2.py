@@ -56,6 +56,11 @@ def _widget_by_id(page: PageIR) -> dict[str, WidgetIR]:
     return {widget.user_id: widget for widget in page.widgets}
 
 
+def _page_identity(page: PageIR) -> int:
+    value = int.from_bytes(hashlib.sha256(page.name.encode("utf-8")).digest()[:4], "little")
+    return value or 1
+
+
 def _collect_bindings(page: PageIR) -> dict[str, list[tuple[WidgetIR, BindingIR]]]:
     groups: dict[str, list[tuple[WidgetIR, BindingIR]]] = {
         "text": [], "value": [], "checked": [], "visible": [], "enabled": [],
@@ -150,8 +155,11 @@ def emit_page_files(
     header.line("typedef struct ui_router_t ui_router_t;")
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
+    header.line(f"#define {prefix}_IDENTITY 0x{_page_identity(page):08X}u")
     for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
         entries = bindings.get(kind, [])
+        if not entries:
+            continue
         keys = []
         seen = set()
         for _widget, binding in entries:
@@ -185,6 +193,8 @@ def emit_page_files(
     header.line("ui_router_t *router;")
     header.line(f"const {hooks_name} *hooks;")
     header.line("void *user_data;")
+    header.line("uint32_t identity;")
+    header.line("bool initialized;")
     header.line("bool restoring_runtime_state;")
     header.end_block(";")
     emit_runtime_state_header(header, page)
@@ -192,14 +202,14 @@ def emit_page_files(
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
     header.line(f"void ui_page_{page.name}_deinit({type_name} *page);")
     header.line(f"lv_obj_t *ui_page_{page.name}_root({type_name} *page);")
-    header.line(f"bool ui_page_{page.name}_set_text({type_name} *page, {prefix.lower()}_text_key_t key, const char *value);")
-    header.line(f"bool ui_page_{page.name}_set_value({type_name} *page, {prefix.lower()}_value_key_t key, int32_t value);")
-    header.line(f"bool ui_page_{page.name}_set_checked({type_name} *page, {prefix.lower()}_checked_key_t key, bool checked);")
-    header.line(f"bool ui_page_{page.name}_set_visible({type_name} *page, {prefix.lower()}_visible_key_t key, bool visible);")
-    header.line(f"bool ui_page_{page.name}_set_enabled({type_name} *page, {prefix.lower()}_enabled_key_t key, bool enabled);")
-    header.line(f"bool ui_page_{page.name}_set_asset({type_name} *page, {prefix.lower()}_asset_key_t key, const void *asset);")
-    header.line(f"bool ui_page_{page.name}_set_bg_color({type_name} *page, {prefix.lower()}_bg_color_key_t key, uint32_t color);")
-    header.line(f"bool ui_page_{page.name}_set_text_color({type_name} *page, {prefix.lower()}_text_color_key_t key, uint32_t color);")
+    setter_types = {
+        "text": "const char *value", "value": "int32_t value", "checked": "bool checked",
+        "visible": "bool visible", "enabled": "bool enabled", "asset": "const void *asset",
+        "bg_color": "uint32_t color", "text_color": "uint32_t color",
+    }
+    for kind, value_decl in setter_types.items():
+        if bindings.get(kind):
+            header.line(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {prefix.lower()}_{kind}_key_t key, {value_decl});")
     for widget, binding in _external_control_bindings(page):
         api_kind = binding.prop
         value_type = {
@@ -349,6 +359,7 @@ def emit_page_files(
     source.begin_block(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data)")
     source.line("if (!page || !parent) return false;")
     source.line(f"memset(page, 0, sizeof(*page));")
+    source.line(f"page->identity = {prefix}_IDENTITY;")
     source.line("page->router = router;")
     source.line("page->hooks = hooks;")
     source.line("page->user_data = user_data;")
@@ -370,6 +381,7 @@ def emit_page_files(
         skip_pos = parent_is_flex or widget.grid is not None or widget.type == "keyboard"
         if widget.needs_visual_frame and widget.visual_ident:
             source.line(f"page->{widget.visual_ident} = lv_obj_create({parent_c});")
+            source.line(f"if (!page->{widget.visual_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
             if not skip_pos:
                 source.line(f"lv_obj_set_pos(page->{widget.visual_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
             source.line(f"lv_obj_set_size(page->{widget.visual_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
@@ -410,6 +422,7 @@ def emit_page_files(
             source.line("{")
             source._indent += 1
             source.line(f"page->{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
+            source.line(f"if (!page->{widget.button_label_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
             source.line(f"lv_label_set_text(page->{widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
             source.line(f"lv_obj_center(page->{widget.button_label_ident});")
             source._indent -= 1
@@ -441,6 +454,7 @@ def emit_page_files(
                     source.line("{")
                     source._indent += 1
                     source.line(f"page->{widget.arc_label_ident} = lv_label_create(page->{widget.c_ident});")
+                    source.line(f"if (!page->{widget.arc_label_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
                     source.line(f"lv_label_set_text(page->{widget.arc_label_ident}, {c_utf8_string(label_text)});")
                     source.line(f"lv_obj_center(page->{widget.arc_label_ident});")
                     source._indent -= 1
@@ -521,9 +535,14 @@ def emit_page_files(
             props = {key: widget.style.props[key] for key in keys if key in widget.style.props}
             if props:
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, &ui_style_{_style_fingerprint(props)}, LV_PART_MAIN);")
-            if "font_size" in widget.style.props:
+            if "font_size" in widget.style.props and embed_font:
                 size = int(widget.style.props["font_size"])
                 source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font_{size}, LV_PART_MAIN);")
+            elif "font_size" in widget.style.props:
+                size = int(widget.style.props["font_size"])
+                source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &lv_font_montserrat_{size}, LV_PART_MAIN);")
+                source.line("#endif")
             elif embed_font and widget.type != "keyboard":
                 source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
         elif embed_font and widget.type != "keyboard":
@@ -547,6 +566,7 @@ def emit_page_files(
             source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{by_id[target].c_ident});")
         else:
             source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{textareas[0].c_ident});")
+    source.line("page->initialized = true;")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);")
     source.line("return true;")
@@ -554,16 +574,18 @@ def emit_page_files(
 
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_deinit({type_name} *page)")
-    source.line("if (!page) return;")
+    source.line(f"if (!page || page->identity != {prefix}_IDENTITY) return;")
+    source.begin_block("if (page->initialized)")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_HIDE, page->user_data);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_DESTROY, page->user_data);")
+    source.end_block()
     source.line("if (page->root) lv_obj_delete(page->root);")
     source.line("memset(page, 0, sizeof(*page));")
     source.end_block()
 
     source.blank()
     source.begin_block(f"lv_obj_t *ui_page_{page.name}_root({type_name} *page)")
-    source.line("return page ? page->root : NULL;")
+    source.line(f"return (page && page->initialized && page->identity == {prefix}_IDENTITY) ? page->root : NULL;")
     source.end_block()
 
     emit_runtime_state_functions(
@@ -574,12 +596,21 @@ def emit_page_files(
         button_label_access=lambda widget: (
             f"page->{widget.button_label_ident}" if widget.button_label_ident else None
         ),
+        arc_label_access=lambda widget: (
+            f"page->{widget.arc_label_ident}" if widget.arc_label_ident else None
+        ),
+        page_validity=f"page->initialized && page->identity == {prefix}_IDENTITY",
     )
 
     def emit_setter(kind: str, key_type: str, value_type: str, body_builder) -> None:
+        if not bindings.get(kind):
+            return
         source.blank()
         source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
-        source.line("if (!page) return false;")
+        invalid = f"!page || !page->initialized || page->identity != {prefix}_IDENTITY"
+        if kind == "text":
+            invalid += " || !value"
+        source.line(f"if ({invalid}) return false;")
         source.begin_block("switch (key)")
         seen = set()
         for widget, binding in bindings.get(kind, []):
@@ -616,6 +647,14 @@ def emit_page_files(
             w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value, LV_ANIM_OFF);")
         elif widget.type == "arc":
             w.line(f"if (page->{widget.c_ident}) lv_arc_set_value(page->{widget.c_ident}, value);")
+            if widget.arc_label_ident:
+                w.line("{")
+                w._indent += 1
+                w.line("char buf[16];")
+                w.line("lv_snprintf(buf, sizeof(buf), \"%d\", (int)value);")
+                w.line(f"if (page->{widget.arc_label_ident}) lv_label_set_text(page->{widget.arc_label_ident}, buf);")
+                w._indent -= 1
+                w.line("}")
 
     def checked_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED); else lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_CHECKED); }}")
@@ -663,7 +702,7 @@ def emit_page_files(
 
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
-    source.line("if (!page || !group) return;")
+    source.line(f"if (!page || !page->initialized || page->identity != {prefix}_IDENTITY || !group) return;")
     focusable = {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"}
     for widget in page.widgets:
         if widget.type in focusable:
@@ -679,6 +718,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_sys("stdbool.h")
+    header.include_sys("stddef.h")
+    header.include_sys("stdint.h")
     header.line("typedef struct ui_router_t ui_router_t;")
     header.line("typedef struct ui_project_hooks_t ui_project_hooks_t;")
     for page in project.pages:
@@ -690,6 +731,10 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.end_block(" ui_page_id_t;")
     header.blank()
     header.line("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data);")
+    header.line("size_t ui_router_storage_size(void);")
+    header.line("size_t ui_router_storage_alignment(void);")
+    header.line("ui_router_t *ui_router_init_in_place(void *storage, size_t storage_size, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data);")
+    header.line("void ui_router_deinit(ui_router_t *router);")
     header.line("bool ui_router_navigate(ui_router_t *router, ui_page_id_t page);")
     header.line("bool ui_router_back(ui_router_t *router);")
     header.line("bool ui_router_replace(ui_router_t *router, ui_page_id_t page);")
@@ -726,6 +771,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line(f"{runtime_state_type_name(page)} {page.name};")
     source.end_block(" runtime;")
     source.line("bool has_page;")
+    source.line("bool owns_storage;")
     source.end_block(";")
     source.blank()
     source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
@@ -752,6 +798,18 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block()
     source.end_block()
     source.blank()
+    source.begin_block("static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page)")
+    source.line("if (!router) return false;")
+    source.begin_block("switch (page)")
+    for page in project.pages:
+        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
+        source._indent += 1
+        source.line(f"return ui_page_{page.name}_init(&router->active.{page.name}, router->parent, router, router->hooks ? &router->hooks->{page.name} : NULL, router->user_data);")
+        source._indent -= 1
+    source.line("default: return false;")
+    source.end_block()
+    source.end_block()
+    source.blank()
     source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
     source.line("if (!router) return false;")
     source.line("ui_page_id_t previous = router->current;")
@@ -762,14 +820,13 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
     source.line("router->has_page = false;")
     source.end_block()
-    source.begin_block("switch (page)")
-    for page in project.pages:
-        source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
-        source._indent += 1
-        source.line(f"if (!ui_page_{page.name}_init(&router->active.{page.name}, router->parent, router, router->hooks ? &router->hooks->{page.name} : NULL, router->user_data)) return false;")
-        source.line("break;")
-        source._indent -= 1
-    source.line("default: return false;")
+    source.begin_block("if (!ui_router_init_page(router, page))")
+    source.begin_block("if (had_page && ui_router_init_page(router, previous))")
+    source.line("ui_router_restore_page(router, previous);")
+    source.line("router->current = previous;")
+    source.line("router->has_page = true;")
+    source.end_block()
+    source.line("return false;")
     source.end_block()
     source.line("ui_router_restore_page(router, page);")
     source.begin_block("if (push_history && had_page)")
@@ -781,13 +838,31 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("return true;")
     source.end_block()
     source.blank()
-    source.begin_block("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
-    source.line("ui_router_t *router = calloc(1, sizeof(*router));")
-    source.line("if (!router) return NULL;")
+    source.begin_block("size_t ui_router_storage_size(void)")
+    source.line("return sizeof(ui_router_t);")
+    source.end_block()
+    source.blank()
+    source.begin_block("size_t ui_router_storage_alignment(void)")
+    source.line("return sizeof(void *);")
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_router_t *ui_router_init_in_place(void *storage, size_t storage_size, lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
+    source.line("if (!storage || storage_size < sizeof(ui_router_t) || !parent) return NULL;")
+    source.line("if (((uintptr_t)storage % ui_router_storage_alignment()) != 0u) return NULL;")
+    source.line("ui_router_t *router = (ui_router_t *)storage;")
+    source.line("memset(router, 0, sizeof(*router));")
     source.line("router->parent = parent;")
     source.line("router->hooks = hooks;")
     source.line("router->user_data = user_data;")
-    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{ free(router); return NULL; }}")
+    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, false)) return NULL;")
+    source.line("return router;")
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
+    source.line("ui_router_t *router = calloc(1, sizeof(*router));")
+    source.line("if (!router) return NULL;")
+    source.line("if (!ui_router_init_in_place(router, sizeof(*router), parent, hooks, user_data)) { free(router); return NULL; }")
+    source.line("router->owns_storage = true;")
     source.line("return router;")
     source.end_block()
     source.blank()
@@ -822,14 +897,21 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line(f"return &router->active.{page.name};")
         source.end_block()
     source.blank()
-    source.begin_block("void ui_router_destroy(ui_router_t *router)")
+    source.begin_block("void ui_router_deinit(ui_router_t *router)")
     source.line("if (!router) return;")
     source.begin_block("if (router->has_page)")
     source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
     source.end_block()
-    source.line("free(router);")
+    source.line("router->has_page = false;")
+    source.end_block()
+    source.blank()
+    source.begin_block("void ui_router_destroy(ui_router_t *router)")
+    source.line("if (!router) return;")
+    source.line("bool owns_storage = router->owns_storage;")
+    source.line("ui_router_deinit(router);")
+    source.line("if (owns_storage) free(router);")
     source.end_block()
     return header.text(), source.text()
 
@@ -944,13 +1026,16 @@ def emit_component_files(component) -> tuple[str, str]:
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
     source.line("(void)props;")
+    source.line("if (!parent) return NULL;")
     source.line("lv_obj_t *root = lv_obj_create(parent);")
+    source.line("if (!root) return NULL;")
     source.line("lv_obj_set_size(root, w, h);")
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
     parents: dict[str | None, str] = {None: "root"}
     for widget in component.widgets:
         parent_c = parents.get(widget.parent_id, "root")
         source.line(f"lv_obj_t *{widget.c_ident} = {_creator(widget, '9')}({parent_c});")
+        source.line(f"if (!{widget.c_ident}) {{ lv_obj_delete(root); return NULL; }}")
         source.line(f"lv_obj_set_pos({widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = widget.c_ident
@@ -964,6 +1049,7 @@ def emit_component_files(component) -> tuple[str, str]:
         if widget.type == "button" and "text" in widget.props:
             label_ident = widget.button_label_ident or f"{widget.c_ident}_label"
             source.line(f"lv_obj_t *{label_ident} = lv_label_create({widget.c_ident});")
+            source.line(f"if (!{label_ident}) {{ lv_obj_delete(root); return NULL; }}")
             source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
             source.line(f"lv_obj_center({label_ident});")
         if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
@@ -1062,6 +1148,13 @@ def emit_manifest(project: ProjectIR) -> str:
 def emit_cmake(project: ProjectIR) -> str:
     pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
     components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
+    asset_sources = sorted({
+        f"dependencies/lvgl_assets/{_image_symbol(str(widget.props.get('asset')))}.c"
+        for scope in (*project.pages, *project.components)
+        for widget in scope.widgets
+        if widget.type == "image" and widget.props.get("asset")
+    })
+    assets = "\n    ".join(asset_sources)
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.project} C)
 
@@ -1071,6 +1164,7 @@ add_library(ui_generated STATIC
     router/ui_router.c
     user/ui_user_hooks.c
     {components}
+    {assets}
 )
 target_include_directories(ui_generated PUBLIC
     ${{CMAKE_CURRENT_SOURCE_DIR}}
@@ -1183,8 +1277,9 @@ def generate_v2(
     project = lower_project(spec, generator_api_version=2)
     out.mkdir(parents=True, exist_ok=True)
     export_legacy_slots(out)
-    paths: list[Path] = []
-    generated_rel: list[str] = []
+    dependency_paths = materialize_dependencies(normalize_project(spec), out)
+    paths: list[Path] = list(dependency_paths)
+    generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
 
     for page in project.pages:
         header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
@@ -1252,5 +1347,4 @@ def generate_v2(
     paths.append(_write(out / "CMakeLists.txt", emit_cmake(project)))
     if project.translations:
         paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
-    paths.extend(materialize_dependencies(normalize_project(spec), out))
     return paths

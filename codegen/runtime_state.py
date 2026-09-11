@@ -57,6 +57,7 @@ def emit_runtime_state_header(header: CWriter, page: Any) -> None:
             header.line(f"int32_t {ident}_value;")
         if _tracks_text(widget):
             header.line(f"char {ident}_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];")
+            header.line(f"bool {ident}_text_truncated;")
     header.end_block(f" {state_type};")
 
 
@@ -73,12 +74,14 @@ def emit_runtime_state_functions(
     *,
     widget_access: Callable[[Any], str],
     button_label_access: Callable[[Any], str | None],
+    arc_label_access: Callable[[Any], str | None] | None = None,
+    page_validity: str = "page->initialized",
 ) -> None:
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
-    source.line("if (!page || !state) return;")
+    source.line(f"if (!page || !({page_validity}) || !state) return;")
     for widget in page.widgets:
         ident = widget.c_ident
         obj = widget_access(widget)
@@ -97,8 +100,13 @@ def emit_runtime_state_functions(
             getter = "lv_textarea_get_text" if kind == "textarea" else "lv_label_get_text"
             source.line(f"if ({text_obj}) {{")
             source._indent += 1
-            source.line(f"strncpy(state->{ident}_text, {getter}({text_obj}), sizeof(state->{ident}_text) - 1u);")
-            source.line(f"state->{ident}_text[sizeof(state->{ident}_text) - 1u] = '\\0';")
+            source.line(f"const char *value = {getter}({text_obj});")
+            source.line("size_t value_len = value ? strlen(value) : 0u;")
+            source.line(f"size_t copy_len = value_len < sizeof(state->{ident}_text) ? value_len : sizeof(state->{ident}_text) - 1u;")
+            source.line("while (copy_len > 0u && value && (((unsigned char)value[copy_len] & 0xC0u) == 0x80u)) copy_len--;")
+            source.line(f"if (copy_len > 0u && value) memcpy(state->{ident}_text, value, copy_len);")
+            source.line(f"state->{ident}_text[copy_len] = '\\0';")
+            source.line(f"state->{ident}_text_truncated = value_len >= sizeof(state->{ident}_text);")
             source._indent -= 1
             source.line("}")
     source.line("state->captured = true;")
@@ -106,7 +114,7 @@ def emit_runtime_state_functions(
 
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_restore_runtime_state({page_type} *page, const {state_type} *state)")
-    source.line("if (!page || !state || !state->captured) return;")
+    source.line(f"if (!page || !({page_validity}) || !state || !state->captured) return;")
     source.line("page->restoring_runtime_state = true;")
     for widget in page.widgets:
         ident = widget.c_ident
@@ -119,6 +127,15 @@ def emit_runtime_state_functions(
             source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
         elif kind == "arc":
             source.line(f"if ({obj}) lv_arc_set_value({obj}, state->{ident}_value);")
+            label_obj = arc_label_access(widget) if arc_label_access else None
+            if label_obj:
+                source.line("{")
+                source._indent += 1
+                source.line("char buf[16];")
+                source.line(f"lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->{ident}_value);")
+                source.line(f"if ({label_obj}) lv_label_set_text({label_obj}, buf);")
+                source._indent -= 1
+                source.line("}")
         elif kind == "dropdown":
             source.line(f"if ({obj}) lv_dropdown_set_selected({obj}, (uint32_t)state->{ident}_value);")
         elif kind == "roller":
