@@ -2507,10 +2507,12 @@ class EditorService:
                 if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
                     widget.pop(key, None)
                 elif key == "external_control":
-                    if bool(value):
-                        widget[key] = True
-                    else:
+                    if isinstance(value, dict) and isinstance(value.get("properties"), list) and value["properties"]:
+                        widget[key] = {"properties": list(value["properties"])}
+                    elif value in (False, None, ""):
                         widget.pop(key, None)
+                    else:
+                        widget[key] = value
                 else:
                     widget[key] = value
         if "props" in patch and isinstance(patch["props"], dict) and widget.get("type") == "component":

@@ -116,16 +116,24 @@ def emit_controls_header(project: ProjectIR) -> str:
     header.include_sys("stdint.h")
     header.line("typedef struct ui_router_t ui_router_t;")
     header.blank()
+    header.line("#ifdef __cplusplus")
+    header.line('extern "C" {')
+    header.line("#endif")
+    header.blank()
     header.line("#ifndef UI_CONTROL_TEXT_CAPACITY")
     header.line("#define UI_CONTROL_TEXT_CAPACITY 256")
     header.line("#endif")
     header.blank()
     header.begin_block("typedef enum")
     header.line("UI_CONTROL_OK = 0,")
+    header.line("UI_CONTROL_QUEUED,")
     header.line("UI_CONTROL_DEFERRED,")
     header.line("UI_CONTROL_INVALID_ARGUMENT,")
     header.line("UI_CONTROL_APPLY_FAILED")
     header.end_block(" ui_control_result_t;")
+    header.line("const char *ui_control_result_name(ui_control_result_t result);")
+    header.line("ui_control_result_t ui_controls_begin_update(ui_router_t *router);")
+    header.line("ui_control_result_t ui_controls_end_update(ui_router_t *router);")
     for page, widget, binding in _project_external_controls(project):
         value_type = _control_value_type(binding.prop)
         if value_type:
@@ -133,6 +141,10 @@ def emit_controls_header(project: ProjectIR) -> str:
                 f"ui_control_result_t ui_control_{page.name}_{widget.c_ident}_set_{binding.prop}"
                 f"(ui_router_t *router, {value_type} value);"
             )
+    header.blank()
+    header.line("#ifdef __cplusplus")
+    header.line("}")
+    header.line("#endif")
     return header.text()
 
 
@@ -261,15 +273,6 @@ def emit_page_files(
     for kind, value_decl in setter_types.items():
         if bindings.get(kind):
             header.line(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {prefix.lower()}_{kind}_key_t key, {value_decl});")
-    for widget, binding in _external_control_bindings(page):
-        api_kind = binding.prop
-        value_type = {
-            "text": "const char *", "options": "const char *", "value": "int32_t",
-            "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
-            "bg_color": "uint32_t", "text_color": "uint32_t",
-        }.get(api_kind)
-        if value_type:
-            header.line(f"bool ui_page_{page.name}_{widget.c_ident}_set_{api_kind}({type_name} *page, {value_type} value);")
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
     emit_runtime_state_declarations(header, page, type_name)
 
@@ -736,22 +739,6 @@ def emit_page_files(
     emit_setter("bg_color", f"{prefix.lower()}_bg_color_key_t", "uint32_t", bg_color_body)
     emit_setter("text_color", f"{prefix.lower()}_text_color_key_t", "uint32_t", text_color_body)
 
-    for widget, binding in _external_control_bindings(page):
-        api_kind = binding.prop
-        setter_kind = "text" if api_kind in {"text", "options"} else api_kind
-        value_type = {
-            "text": "const char *", "options": "const char *", "value": "int32_t",
-            "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
-            "bg_color": "uint32_t", "text_color": "uint32_t",
-        }.get(api_kind)
-        if not value_type:
-            continue
-        token = _enum_token(f"{prefix}_{setter_kind.upper()}", binding.key)
-        source.blank()
-        source.begin_block(f"bool ui_page_{page.name}_{widget.c_ident}_set_{api_kind}({type_name} *page, {value_type} value)")
-        source.line(f"return ui_page_{page.name}_set_{setter_kind}(page, {token}, value);")
-        source.end_block()
-
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
     source.line(f"if (!page || !page->initialized || page->identity != {prefix}_IDENTITY || !group) return;")
@@ -769,6 +756,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
 
     def control_field(page: PageIR, widget: WidgetIR, binding: BindingIR) -> str:
         return f"{page.name}_{widget.c_ident}_{binding.prop}"
+
+    def control_apply_call(page: PageIR, binding: BindingIR, value: str) -> str:
+        setter = "text" if binding.prop in {"text", "options"} else binding.prop
+        token = _enum_token(f"UI_PAGE_{page.name.upper()}_{setter.upper()}", binding.key)
+        return f"ui_page_{page.name}_set_{setter}(&router->active.{page.name}, {token}, {value})"
 
     header = CWriter()
     header.comment(f"Generated router API v{project.generator_api_version}")
@@ -844,6 +836,9 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
             else:
                 source.line(f"uint32_t {field};")
         source.end_block(" controls;")
+    source.line("uint32_t control_update_depth;")
+    source.line("bool control_batch_dirty;")
+    source.line("bool control_batch_deferred;")
     source.line("bool has_page;")
     source.line("bool owns_storage;")
     source.end_block(";")
@@ -858,14 +853,41 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.begin_block(f"if (page == UI_PAGE_ID_{current_page.name.upper()})")
         for page, widget, binding in page_controls:
             field = control_field(page, widget, binding)
-            source.line(
-                f"if (router->controls.has_{field}) ok = "
-                f"ui_page_{page.name}_{widget.c_ident}_set_{binding.prop}"
-                f"(&router->active.{page.name}, router->controls.{field}) && ok;"
-            )
+            source.line(f"if (router->controls.has_{field}) ok = {control_apply_call(page, binding, f'router->controls.{field}')} && ok;")
         source.line("return ok;")
         source.end_block()
     source.line("return ok;")
+    source.end_block()
+    source.blank()
+    source.begin_block("const char *ui_control_result_name(ui_control_result_t result)")
+    source.begin_block("switch (result)")
+    source.line('case UI_CONTROL_OK: return "ok";')
+    source.line('case UI_CONTROL_QUEUED: return "queued";')
+    source.line('case UI_CONTROL_DEFERRED: return "deferred";')
+    source.line('case UI_CONTROL_INVALID_ARGUMENT: return "invalid_argument";')
+    source.line('case UI_CONTROL_APPLY_FAILED: return "apply_failed";')
+    source.line('default: return "unknown";')
+    source.end_block()
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_control_result_t ui_controls_begin_update(ui_router_t *router)")
+    source.line("if (!router || router->control_update_depth == UINT32_MAX) return UI_CONTROL_INVALID_ARGUMENT;")
+    source.line("router->control_update_depth++;")
+    source.line("return UI_CONTROL_QUEUED;")
+    source.end_block()
+    source.blank()
+    source.begin_block("ui_control_result_t ui_controls_end_update(ui_router_t *router)")
+    source.line("if (!router || router->control_update_depth == 0u) return UI_CONTROL_INVALID_ARGUMENT;")
+    source.line("router->control_update_depth--;")
+    source.line("if (router->control_update_depth > 0u) return UI_CONTROL_QUEUED;")
+    source.line("bool dirty = router->control_batch_dirty;")
+    source.line("bool deferred = router->control_batch_deferred;")
+    source.line("router->control_batch_dirty = false;")
+    source.line("router->control_batch_deferred = false;")
+    source.line("if (!dirty) return UI_CONTROL_OK;")
+    source.line("if (!router->has_page) return UI_CONTROL_DEFERRED;")
+    source.line("if (!ui_router_apply_controls(router, router->current)) return UI_CONTROL_APPLY_FAILED;")
+    source.line("return deferred ? UI_CONTROL_DEFERRED : UI_CONTROL_OK;")
     source.end_block()
     source.blank()
     source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
@@ -1013,15 +1035,19 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
             source.line("if (!router) return UI_CONTROL_INVALID_ARGUMENT;")
             source.line(f"router->controls.{field} = value;")
         source.line(f"router->controls.has_{field} = true;")
+        source.begin_block("if (router->control_update_depth > 0u)")
+        source.line("router->control_batch_dirty = true;")
+        source.line(
+            f"if (!router->has_page || router->current != UI_PAGE_ID_{page.name.upper()}) "
+            "router->control_batch_deferred = true;"
+        )
+        source.line("return UI_CONTROL_QUEUED;")
+        source.end_block()
         source.line(
             f"if (!router->has_page || router->current != UI_PAGE_ID_{page.name.upper()}) "
             "return UI_CONTROL_DEFERRED;"
         )
-        source.line(
-            f"return ui_page_{page.name}_{widget.c_ident}_set_{binding.prop}"
-            f"(&router->active.{page.name}, router->controls.{field}) "
-            "? UI_CONTROL_OK : UI_CONTROL_APPLY_FAILED;"
-        )
+        source.line(f"return {control_apply_call(page, binding, f'router->controls.{field}')} ? UI_CONTROL_OK : UI_CONTROL_APPLY_FAILED;")
         source.end_block()
     source.blank()
     source.begin_block("void ui_router_deinit(ui_router_t *router)")

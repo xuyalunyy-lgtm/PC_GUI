@@ -60,13 +60,13 @@ class GeneratorApiV2Tests(unittest.TestCase):
             generate(spec, out)
             self.assertIn("KEEP_ME", user.read_text(encoding="utf-8"))
 
-    def test_external_control_option_generates_ui_only_property_apis(self) -> None:
+    def test_external_control_selection_generates_ui_only_property_apis(self) -> None:
         spec = {
             "project": "external_api", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 120, "height": 80}, "initial_page": "main",
             "pages": [{"name": "main", "widgets": [
-                {"id": "title", "type": "label", "text": "Ready", "external_control": True},
-                {"id": "level", "type": "slider", "value": 10, "external_control": True},
+                {"id": "title", "type": "label", "text": "Ready", "external_control": {"properties": ["text", "visible", "enabled"]}},
+                {"id": "level", "type": "slider", "value": 10, "external_control": {"properties": ["value", "visible"]}},
             ]}],
         }
         with tempfile.TemporaryDirectory() as folder:
@@ -81,8 +81,8 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("UI_PAGE_MAIN_TEXT_TITLE", header)
         self.assertIn("UI_PAGE_MAIN_VALUE_LEVEL", header)
         self.assertIn("ui_page_main_set_visible", header)
-        self.assertIn("ui_page_main_title_set_text", header)
-        self.assertIn("ui_page_main_level_set_value", header)
+        self.assertNotIn("ui_page_main_title_set_text", header)
+        self.assertNotIn("ui_page_main_level_set_value", header)
         self.assertIn("lv_label_set_text(page->title, value)", source)
         self.assertIn("lv_slider_set_value(page->level, value, LV_ANIM_OFF)", source)
         self.assertIn("ui_router_page_main", router)
@@ -92,8 +92,17 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY", source)
         self.assertIn("ui_control_main_title_set_text(ui_router_t *router, const char * value)", controls)
         self.assertIn("ui_control_main_level_set_value(ui_router_t *router, int32_t value)", controls)
+        self.assertIn("UI_CONTROL_QUEUED", controls)
         self.assertIn("UI_CONTROL_DEFERRED", controls)
+        self.assertIn('extern "C"', controls)
+        self.assertIn("ui_controls_begin_update(ui_router_t *router)", controls)
+        self.assertIn("ui_controls_end_update(ui_router_t *router)", controls)
+        self.assertIn("ui_control_result_name(ui_control_result_t result)", controls)
         self.assertIn("char main_title_text[UI_CONTROL_TEXT_CAPACITY];", router_source)
+        self.assertIn("uint32_t control_update_depth;", router_source)
+        self.assertIn("router->control_batch_dirty = true;", router_source)
+        self.assertIn("return UI_CONTROL_QUEUED;", router_source)
+        self.assertIn('case UI_CONTROL_APPLY_FAILED: return "apply_failed";', router_source)
         self.assertIn("return UI_CONTROL_DEFERRED;", router_source)
         self.assertIn("ui_router_apply_controls(router, page);", router_source)
         self.assertIn("ui_controls.h", manifest["generated_files"])
@@ -109,7 +118,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
                 "name": "status_card", "width": 100, "height": 40,
                 "widgets": [
                     {"id": "panel", "type": "container"},
-                    {"id": "caption", "type": "label", "parent": "panel", "text": "Ready", "external_control": True},
+                    {"id": "caption", "type": "label", "parent": "panel", "text": "Ready", "external_control": {"properties": ["text"]}},
                 ],
             }],
             "pages": [{"name": "main", "widgets": [
@@ -128,6 +137,31 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("lv_obj_delete(root); return NULL;", source)
         self.assertNotIn("device.", header + source)
 
+    def test_external_control_can_generate_only_selected_properties(self) -> None:
+        spec = {
+            "project": "selected_api", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 100, "height": 80}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [{
+                "id": "title", "type": "label", "text": "Ready",
+                "external_control": {"properties": ["text", "visible"]},
+            }]}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            generate(spec, out)
+            controls = (out / "ui_controls.h").read_text(encoding="utf-8")
+            header = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
+        self.assertIn("ui_control_main_title_set_text", controls)
+        self.assertIn("ui_control_main_title_set_visible", controls)
+        self.assertNotIn("ui_control_main_title_set_enabled", controls)
+        self.assertNotIn("ui_control_main_title_set_bg_color", controls)
+        self.assertNotIn("ui_page_main_title_set_text", header)
+        self.assertNotIn("ui_page_main_title_set_enabled", header)
+
+        spec["pages"][0]["widgets"][0]["external_control"] = {"properties": ["value"]}
+        with self.assertRaisesRegex(ValueError, "not supported"):
+            validate_spec(spec)
+
     def test_portable_output_includes_assets_and_safe_font_fallback(self) -> None:
         spec = {
             "project": "portable", "framework": "lvgl", "lvgl_version": "9",
@@ -135,7 +169,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
             "pages": [{"name": "main", "widgets": [
                 {"id": "title", "type": "label", "text": "Title", "style": {"font_size": 18}},
                 {"id": "hero", "type": "image", "asset": "placeholder.png"},
-                {"id": "dial", "type": "arc", "value": 7, "external_control": True},
+                {"id": "dial", "type": "arc", "value": 7, "external_control": {"properties": ["value", "text_color"]}},
             ]}],
         }
         with tempfile.TemporaryDirectory() as folder:

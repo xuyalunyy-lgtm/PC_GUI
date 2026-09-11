@@ -302,17 +302,18 @@
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
             </details>
-            <details id="data-binding-group" class="prop-group" data-group="data-binding">
+            <details id="external-control-group" class="prop-group" data-group="external-control">
               <summary><span>外部控制</span><small>生成属性 API</small></summary>
               <div class="prop-grid">
-                <label class="span-2">生成属性 API
-                  <select name="external_control">
-                    <option value="false">不生成</option>
-                    <option value="true">生成</option>
-                  </select>
-                </label>
+                <div class="external-control-actions span-2">
+                  <span>选择需要生成 API 的属性</span>
+                  <button id="btn-external-control-all" type="button">全选</button>
+                  <button id="btn-external-control-none" type="button">清空</button>
+                </div>
+                <div id="external-control-properties" class="external-control-properties span-2"></div>
+                <div id="external-control-api-preview" class="external-control-api-preview span-2"></div>
               </div>
-              <p id="data-binding-hint" class="panel-hint"></p>
+              <p id="external-control-hint" class="panel-hint"></p>
             </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>

@@ -24,13 +24,10 @@
     "event_trigger", "event_action", "event_page", "event_target",
     "event_property", "event_value", "event_callback",
   ]);
-  const DATA_BINDING_FIELDS = new Set([
-    "data_binding_property", "data_binding_point", "data_binding_mode",
-  ]);
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
   // debounced, optimistic property commit as the rest of the Inspector.
-  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target", "external_control"]);
+  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target"]);
   // IDs are referential names.  Commit them on blur/Enter rather than for
   // every keystroke so partially typed IDs never rewrite references.
   const BLUR_COMMIT_FIELDS = new Set(["id"]);
@@ -1323,173 +1320,81 @@
     return entries;
   }
 
-  function currentDataBindings(form) {
-    try {
-      const raw = JSON.parse(form.dataset.dataBindings || "{}");
-      return raw && typeof raw === "object" ? raw : {};
-    } catch (_err) {
-      return {};
-    }
-  }
-
-  function dataBindingPatch(form) {
-    const property = String(form.elements.data_binding_property && form.elements.data_binding_property.value || "");
-    const point = String(form.elements.data_binding_point && form.elements.data_binding_point.value || "");
-    const mode = String(form.elements.data_binding_mode && form.elements.data_binding_mode.value || "read");
-    if (!property) return { ok: false, message: "当前控件没有可连接的数据属性" };
-    const bindings = currentDataBindings(form);
-    if (!point) delete bindings[property];
-    else bindings[property] = { point: point, mode: mode || "read", transform: "identity" };
-    return {
-      ok: true,
-      bindings: Object.keys(bindings).length ? bindings : null,
-      component: form.dataset.dataBindingComponent === "1",
-      componentDefinition: form.dataset.dataBindingComponentDefinition === "1",
+  function externalControlProperties(type) {
+    const labels = {
+      text: "文字", options: "选项", value: "数值", checked: "选中状态",
+      visible: "可见性", enabled: "可用状态", asset: "图片资源",
+      bg_color: "背景颜色", text_color: "文字颜色",
     };
+    const names = ["visible", "enabled", "bg_color", "text_color"];
+    if (["label", "button", "checkbox", "textarea"].includes(type)) names.push("text");
+    if (["dropdown", "roller"].includes(type)) names.push("options");
+    if (["slider", "bar", "arc"].includes(type)) names.push("value");
+    if (["switch", "checkbox"].includes(type)) names.push("checked");
+    if (type === "image") names.push("asset");
+    return names.map((name) => [name, labels[name] || name]);
   }
 
-  function queueDataBinding(form, immediate) {
-    if (!form || composingProperty) return;
-    const result = dataBindingPatch(form);
-    if (!result.ok) {
-      if ($("status")) $("status").textContent = result.message;
-      return;
-    }
-    const property = String(form.elements.data_binding_property.value || "");
-    const point = String(form.elements.data_binding_point.value || "");
-    const mode = String(form.elements.data_binding_mode.value || "read");
-    const target = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || "");
-    const request = {
-      operation: point ? "bind" : "unbind", base_revision: latestRevision,
-      target_page: target.target_page, target_scope: target.target_scope || "", target_ids: target.target_ids,
-      property: property, point: point, mode: mode,
-    };
-    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
-    propertyCommitTimer = window.setTimeout(async () => {
-      const checked = await commandAsync("preflight_data_binding", request);
-      if (!checked || checked.ok === false || !checked.can_apply) {
-        if ($("status")) $("status").textContent = (checked && (checked.error || ((checked.errors || [])[0] || {}).message)) || "绑定预检查未通过";
-        return;
-      }
-      const applied = await commandAsync("apply_data_binding_plan", { plan: checked.plan });
-      if (!applied || applied.ok === false) $("status").textContent = (applied && applied.error) || "绑定失败";
-    }, immediate ? 0 : 150);
-  }
-
-  function renderDataBinding(widget, next) {
+  function renderExternalControl(widget, next) {
     const form = $("props");
-    const group = $("data-binding-group");
+    const group = $("external-control-group");
     if (!form || !group) return;
-    const control = form.elements.external_control;
     const apiSelectedIds = ((next && next.selected_ids) || []);
     const apiMulti = apiSelectedIds.length > 1;
     group.hidden = !widget || apiMulti;
-    if (!widget || apiMulti || !control) return;
-    control.value = widget.external_control === true ? "true" : "false";
-    control.disabled = !!next.run_mode;
-    const properties = dataBindingProperties(widget.type || "").map((entry) => entry[1]);
-    const apiHint = $("data-binding-hint");
-    if (apiHint) apiHint.textContent = control.value === "true"
-      ? "生成：" + properties.join("、") + "属性 API。业务数据层只调用这些 API，UI 代码不保存数据点 ID。"
-      : "开启后生成稳定的控件属性 API；不会创建数据点、订阅或设备依赖。";
-    group.open = control.value === "true" || group.open;
+    if (!widget || apiMulti) return;
+    const entries = externalControlProperties(widget.type || "");
+    const selected = new Set(widget.external_control && typeof widget.external_control === "object"
+      && Array.isArray(widget.external_control.properties) ? widget.external_control.properties : []);
+    const propertyHost = $("external-control-properties");
+    const apiPreview = $("external-control-api-preview");
+    if (propertyHost) {
+      propertyHost.innerHTML = "";
+      entries.forEach(([name, label]) => {
+        const row = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.externalControlProperty = name;
+        checkbox.checked = selected.has(name);
+        checkbox.disabled = !!next.run_mode;
+        row.appendChild(checkbox);
+        row.appendChild(document.createTextNode(label));
+        propertyHost.appendChild(row);
+      });
+    }
+    if (apiPreview) {
+      const pageName = String((next && next.current_page) || "page");
+      const widgetName = String(widget.id || "widget");
+      const apis = entries.filter((entry) => selected.has(entry[0]))
+        .map((entry) => "ui_control_" + pageName + "_" + widgetName + "_set_" + entry[0] + "(...)");
+      apiPreview.textContent = apis.length ? apis.join("\n") : "尚未选择属性，不会生成外部控制 API";
+    }
+    if ($("btn-external-control-all")) $("btn-external-control-all").disabled = !!next.run_mode;
+    if ($("btn-external-control-none")) $("btn-external-control-none").disabled = !!next.run_mode;
+    const apiHint = $("external-control-hint");
+    if (apiHint) apiHint.textContent = selected.size
+      ? "已选择 " + selected.size + " / " + entries.length + " 项；仅生成上方列出的 API。"
+      : "勾选属性即可生成 API；不会创建数据点、订阅或设备依赖。";
+    group.open = selected.size > 0 || group.open;
   }
 
-  // Kept as an internal compatibility renderer for old documents and the
-  // standalone data center.  The Inspector intentionally does not call it.
-  function renderLegacyDataBinding(widget, next) {
-    const form = $("props");
-    const group = $("data-binding-group");
-    if (!form || !group) return;
-    const selectedIds = ((next && next.selected_ids) || []);
-    const multi = selectedIds.length > 1;
-    let entries = widget ? dataBindingProperties(widget.type || "") : [];
-    const componentPorts = widget && widget.type === "component"
-      ? ((((next && next.data_contract) || {}).component_ports || []).find((row) => row && row.component === widget.component) || {}).ports || []
-      : [];
-    if (componentPorts.length) entries = componentPorts.map((port) => [String(port.id || ""), String(port.name || port.id || "组件端口")]);
-    if (multi) {
-      const selectedTypes = selectedIds.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
-      const common = selectedTypes.map((type) => new Set(dataBindingProperties(type).map((item) => item[0])));
-      const names = common.length ? Array.from(common[0]).filter((name) => common.every((set) => set.has(name))) : [];
-      const labels = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
-      entries = names.map((name) => [name, BINDING_LABELS[name] || labels[name] || name]);
-    }
-    group.hidden = !entries.length;
-    if (!entries.length) return;
-    const propSelect = form.elements.data_binding_property;
-    const pointSelect = form.elements.data_binding_point;
-    const modeSelect = form.elements.data_binding_mode;
-    const hint = $("data-binding-hint");
-    const bindings = (!multi && widget && (widget.data_bindings || widget.binding)) || {};
-    const componentDefinition = !!(next && next.edit_scope && next.edit_scope.kind === "component") && !!widget && widget.type !== "component";
-    form.dataset.dataBindingComponent = widget && widget.type === "component" ? "1" : "0";
-    form.dataset.dataBindingComponentDefinition = componentDefinition ? "1" : "0";
-    const available = new Set(entries.map((item) => item[0]));
-    let selectedProperty = String(form.dataset.dataBindingProperty || "");
-    if (!available.has(selectedProperty)) {
-      selectedProperty = Object.keys(bindings).find((key) => available.has(key)) || entries[0][0];
-    }
-    form.dataset.dataBindingProperty = selectedProperty;
-    propSelect.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
-    propSelect.value = selectedProperty;
-    const raw = bindings[selectedProperty];
-    const existing = typeof raw === "string" ? { point: raw, mode: "read", legacy: true } : (raw || {});
-    const portMeta = componentPorts.find((port) => String(port.id || "") === selectedProperty);
-    const expected = (portMeta && portMeta.type) || BINDING_TYPES[selectedProperty];
-    const allPoints = (next && next.data_contract && Array.isArray(next.data_contract.points)) ? next.data_contract.points : [];
-    const compatible = allPoints.filter((point) => point && point.type === expected);
-    pointSelect.replaceChildren(new Option("未连接", ""));
-    compatible.forEach((point) => {
-      const priority = point.priority ? " · priority:" + point.priority : "";
-      const label = point.id + (point.unit ? " · " + point.unit : "") + priority + (point.declared === false ? " · legacy" : "");
-      pointSelect.appendChild(new Option(label, point.id));
+  function queueExternalControlSelection(form) {
+    if (!form || composingProperty) return;
+    const selected = Array.from(form.querySelectorAll("[data-external-control-property]:checked"))
+      .map((input) => input.dataset.externalControlProperty).filter(Boolean);
+    const id = form.elements.id ? form.elements.id.value : "";
+    propertyInteraction = "property-" + (++propertyInteractionCounter);
+    pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, {
+      external_control: selected.length ? { properties: selected } : false,
     });
-    if (existing.point && !compatible.some((point) => point.id === existing.point)) {
-      pointSelect.appendChild(new Option(existing.point + " · 类型不匹配/旧绑定", existing.point));
+    pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
+    if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+    propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
+    if (lastUiState && lastUiState.selected_widget) {
+      lastUiState.selected_widget.external_control = selected.length ? { properties: selected } : false;
+      renderExternalControl(lastUiState.selected_widget, lastUiState);
     }
-    pointSelect.value = existing.point || "";
-    const writable = !multi && (portMeta ? ["out", "inout"].includes(String(portMeta.direction || "inout")) : ((selectedProperty === "value" && ["slider", "bar", "arc"].includes(widget.type))
-      || (selectedProperty === "checked" && ["switch", "checkbox"].includes(widget.type))
-      || (selectedProperty === "text" && widget.type === "textarea")));
-    Array.from(modeSelect.options).forEach((option) => {
-      option.disabled = option.value !== "read" && !writable;
-    });
-    modeSelect.value = writable && ["write", "two_way"].includes(existing.mode) ? existing.mode : "read";
-    propSelect.disabled = !!next.run_mode;
-    // Batch binding is intentionally supported by the wizard: all selected
-    // controls can be wired to the same point after preflight lists any
-    // incompatible rows.
-    pointSelect.disabled = !!next.run_mode || componentDefinition || (!compatible.length && !existing.point);
-    modeSelect.disabled = !!next.run_mode || componentDefinition || !pointSelect.value;
-    $("btn-data-disconnect").disabled = !!next.run_mode || componentDefinition || multi || !existing.point;
-    $("btn-data-center").disabled = !!next.run_mode;
-    if ($("btn-binding-wizard")) $("btn-binding-wizard").disabled = !!next.run_mode || !entries.length;
-    const exposePort = $("btn-expose-port");
-    if (exposePort) {
-      const inComponentDefinition = !!(next.edit_scope && next.edit_scope.kind === "component");
-      exposePort.hidden = !inComponentDefinition || multi || !widget || widget.type === "component" || !!next.run_mode;
-      exposePort.disabled = exposePort.hidden || !selectedProperty;
-      exposePort.title = exposePort.hidden ? "在组件定义中选中内部控件后可公开端口" : "把当前属性公开为稳定组件端口";
-    }
-    if (hint) {
-      const selectedPoint = compatible.find((point) => point.id === existing.point);
-      const priority = (existing.priority || (selectedPoint && selectedPoint.priority) || "data");
-      hint.textContent = componentDefinition
-        ? "组件定义只负责公开稳定端口；请选择‘公开为组件端口’，再到每个组件实例接入工程数据点。"
-        : compatible.length
-        ? ((writable ? "选择数据点后自动保存；双向同步会在控件值变化时写入设备端口。" : "此属性仅支持设备 → 控件；需要交互写回请使用输入型控件。") + " 当前优先级：" + priority)
-        : "数据中心还没有与此属性类型匹配的数据点。先创建数据点，再连接。";
-    }
-    group.open = !!existing.point || group.open;
-    form.dataset.dataBindings = JSON.stringify(bindings || {});
   }
-
-  const BINDING_LABELS = { text: "文字", options: "选项", value: "数值", checked: "选中状态", visible: "可见性" };
-  const BINDING_TYPES = { text: "string", options: "string", value: "number", checked: "boolean", visible: "boolean" };
-
-  Object.assign(BINDING_LABELS, { enabled: "enabled", asset: "asset", bg_color: "bg_color", text_color: "text_color" });
-  Object.assign(BINDING_TYPES, { enabled: "boolean", asset: "string", bg_color: "color", text_color: "color" });
 
   function selectedBindingProperties(next) {
     const ids = (next && next.selected_ids) || [];
@@ -1706,8 +1611,7 @@
     const form = input.form;
     const id = form && form.elements.id ? form.elements.id.value : "";
     propertyInteraction = "property-" + (++propertyInteractionCounter);
-    const value = input.name === "id" ? String(input.value || "").trim()
-      : input.name === "external_control" ? input.value === "true" : input.value;
+    const value = input.name === "id" ? String(input.value || "").trim() : input.value;
     if (!value && input.name === "id") return;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, { [input.name]: value });
     pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
@@ -2442,7 +2346,7 @@
       "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
       "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked", "external_control",
+      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
     ];
     fields.forEach((name) => {
       const input = form.elements[name];
@@ -2456,7 +2360,7 @@
       } else {
         input.placeholder = input.getAttribute("data-placeholder") || input.placeholder || "";
         if (label) label.classList.remove("is-mixed");
-        if (["checked", "visible", "locked", "external_control"].includes(name)) {
+        if (["checked", "visible", "locked"].includes(name)) {
           const fallback = name === "visible" ? true : false;
           input.value = String(widget && widget[name] != null ? !!widget[name] : fallback);
         } else {
@@ -2591,7 +2495,7 @@
     if (pick) pick.disabled = !hasImage || multi;
     renderComponentProps(widget, next, sources);
     renderLayoutPanel(widget, next);
-    renderDataBinding(widget, next);
+    renderExternalControl(widget, next);
     form.dataset.selectionKey = JSON.stringify(next.selected_ids || []);
   }
 
@@ -3057,6 +2961,20 @@
     ev.preventDefault();
     pickImage(true);
   });
+  function setAllExternalControlProperties(checked) {
+    const form = $("props");
+    if (!form) return;
+    form.querySelectorAll("[data-external-control-property]").forEach((input) => {
+      if (!input.disabled) input.checked = checked;
+    });
+    queueExternalControlSelection(form);
+  }
+  if ($("btn-external-control-all")) $("btn-external-control-all").addEventListener("click", () => {
+    setAllExternalControlProperties(true);
+  });
+  if ($("btn-external-control-none")) $("btn-external-control-none").addEventListener("click", () => {
+    setAllExternalControlProperties(false);
+  });
   $("props").elements.event_action.addEventListener("change", () => {
     const form = $("props");
     const action = form.elements.event_action.value;
@@ -3312,11 +3230,14 @@
       if (!input || input.disabled) return;
       patch[name] = input.value;
     });
-    ["checked", "visible", "locked", "external_control"].forEach((name) => {
+    ["checked", "visible", "locked"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
       patch[name] = input.value === "true";
     });
+    const properties = Array.from(form.querySelectorAll("[data-external-control-property]:checked"))
+      .map((input) => input.dataset.externalControlProperty).filter(Boolean);
+    patch.external_control = properties.length ? { properties: properties } : false;
     if (form.elements.event_action && !form.elements.event_action.disabled) {
       const eventPatch = eventBindingPatch(form);
       if (!eventPatch.ok) {
@@ -3337,7 +3258,7 @@
 
   $("props").addEventListener("focusin", (ev) => {
     const input = ev.target;
-    if (!input || (!LIVE_PROPERTY_FIELDS.has(input.name) && !EVENT_BINDING_FIELDS.has(input.name) && !DATA_BINDING_FIELDS.has(input.name) && !DEFERRED_PROPERTY_FIELDS.has(input.name) && !BLUR_COMMIT_FIELDS.has(input.name))) return;
+    if (!input || (!LIVE_PROPERTY_FIELDS.has(input.name) && !EVENT_BINDING_FIELDS.has(input.name) && !DEFERRED_PROPERTY_FIELDS.has(input.name) && !BLUR_COMMIT_FIELDS.has(input.name))) return;
     propertyInteraction = "property-" + (++propertyInteractionCounter);
     const form = input.form;
     if (!pendingPropertyPatch) pendingPropertyTarget = capturePropertyTarget(form && form.elements.id ? form.elements.id.value : "");
@@ -3347,37 +3268,26 @@
     composingProperty = false;
     if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
-    else if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
-      if (ev.target.name !== "data_binding_property") queueDataBinding(ev.target.form);
-    }
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
   $("props").addEventListener("input", (ev) => {
     if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
-    else if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
-      if (ev.target.name !== "data_binding_property") queueDataBinding(ev.target.form);
-    }
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
   $("props").addEventListener("change", (ev) => {
+    if (ev.target && ev.target.dataset && ev.target.dataset.externalControlProperty) {
+      queueExternalControlSelection(ev.target.form);
+      return;
+    }
     if (ev.target && ev.target.name === "event_trigger") {
       selectEventTrigger(ev.target.form);
       return;
     }
     if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) {
       queueEventBinding(ev.target.form);
-      return;
-    }
-    if (DATA_BINDING_FIELDS.has(ev.target && ev.target.name)) {
-      if (ev.target.name === "data_binding_property") {
-        ev.target.form.dataset.dataBindingProperty = ev.target.value;
-        if (lastUiState) renderDataBinding(lastUiState.selected_widget, lastUiState);
-      } else {
-        queueDataBinding(ev.target.form, true);
-      }
       return;
     }
     if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) {
@@ -3396,9 +3306,6 @@
     } else if (ev.target && EVENT_BINDING_FIELDS.has(ev.target.name)) {
       queueEventBinding(ev.target.form);
       commitPendingProperty();
-    } else if (ev.target && DATA_BINDING_FIELDS.has(ev.target.name) && ev.target.name !== "data_binding_property") {
-      queueDataBinding(ev.target.form, true);
-      commitPendingProperty();
     } else if (ev.target && DEFERRED_PROPERTY_FIELDS.has(ev.target.name)) {
       queueDeferredProperty(ev.target);
       commitPendingProperty();
@@ -3412,31 +3319,6 @@
     $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
   }
   if ($("btn-binding-wizard")) $("btn-binding-wizard").addEventListener("click", openBindingWizard);
-  if ($("btn-expose-port")) $("btn-expose-port").addEventListener("click", async () => {
-    const state = lastUiState;
-    const widget = state && state.selected_widget;
-    const form = $("props");
-    const property = String(form && form.elements.data_binding_property && form.elements.data_binding_property.value || "");
-    const scope = state && state.edit_scope;
-    if (!state || !widget || !property || !scope || scope.kind !== "component") return;
-    const request = {
-      operation: "expose_port", base_revision: latestRevision,
-      target_page: state.current_page || "", target_scope: "component:" + String(scope.name || ""),
-      target_ids: [String(widget.id || "")], property,
-      mode: String(form.elements.data_binding_mode && form.elements.data_binding_mode.value || "read"),
-    };
-    const checked = await commandAsync("preflight_data_binding", request);
-    if (!checked || checked.ok === false || !checked.can_apply) {
-      if ($("status")) $("status").textContent = (checked && ((checked.errors || [])[0] || {}).message) || "公开端口预检查未通过";
-      return;
-    }
-    const applied = await commandAsync("apply_data_binding_plan", { plan: checked.plan });
-    if (!applied || applied.ok === false) {
-      if ($("status")) $("status").textContent = (applied && applied.error) || "公开端口失败";
-      return;
-    }
-    if ($("status")) $("status").textContent = "已公开组件端口；请在组件实例上接线";
-  });
   ["binding-wizard-close", "binding-wizard-cancel"].forEach((id) => { if ($(id)) $(id).addEventListener("click", closeBindingWizard); });
   if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => { if (!bindingWizardState) return; bindingWizardState.step = Math.max(1, bindingWizardState.step - 1); renderBindingWizard(); });
   if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
@@ -3454,19 +3336,6 @@
   if ($("binding-show-incompatible")) $("binding-show-incompatible").addEventListener("change", renderBindingWizard);
   if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => { if (!bindingWizardState) return; bindingWizardState.operation = ev.target.value; bindingWizardState.point = ""; renderBindingWizard(); });
   if ($("binding-ownership")) $("binding-ownership").addEventListener("change", (ev) => { if (bindingWizardState) bindingWizardState.ownership = ev.target.value; });
-  if ($("btn-data-disconnect")) {
-    $("btn-data-disconnect").addEventListener("click", () => {
-      const form = $("props");
-      const prop = form && form.elements.data_binding_property && form.elements.data_binding_property.value;
-      if (!form || !prop) return;
-      const bindings = currentDataBindings(form);
-      delete bindings[prop];
-      form.dataset.dataBindings = JSON.stringify(bindings);
-      form.elements.data_binding_point.value = "";
-      form.elements.data_binding_mode.value = "read";
-      queueDataBinding(form, true);
-    });
-  }
   if ($("btn-reset-page-state")) $("btn-reset-page-state").addEventListener("click", () => command("reset_runtime_state", { layer: "page" }));
   if ($("btn-reset-session-state")) $("btn-reset-session-state").addEventListener("click", () => command("reset_runtime_state", { layer: "session" }));
   if ($("btn-reset-all-state")) $("btn-reset-all-state").addEventListener("click", () => command("reset_runtime_state", { layer: "all" }));

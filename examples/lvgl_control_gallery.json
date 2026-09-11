@@ -23,7 +23,7 @@
       "widgets": [
         {"id": "title", "type": "label", "text": "基础交互控件", "x": 16, "y": 12, "width": 220, "height": 28, "style": {"font_size": 18}},
         {"id": "next", "type": "button", "text": "输入与选择 →", "x": 330, "y": 10, "width": 130, "height": 34, "events": {"clicked": {"action": "navigate", "page": "input"}}},
-        {"id": "save", "type": "button", "text": "按钮", "x": 16, "y": 58, "width": 100, "height": 36, "external_control": true},
+        {"id": "save", "type": "button", "text": "按钮", "x": 16, "y": 58, "width": 100, "height": 36, "external_control": {"properties": ["text", "visible", "enabled"]}},
         {"id": "enable", "type": "switch", "x": 140, "y": 60, "width": 58, "height": 32, "checked": true, "focus_order": 1},
         {"id": "accept", "type": "checkbox", "text": "复选框", "x": 230, "y": 62, "width": 110, "height": 30, "checked": true, "focus_order": 2},
         {"id": "volume", "type": "slider", "x": 16, "y": 116, "width": 230, "height": 24, "min_value": 0, "max_value": 100, "value": 65, "styles": [{"part": "indicator", "state": "default", "props": {"bg_color": "#3478C9"}}]},

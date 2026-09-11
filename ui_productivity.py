@@ -52,6 +52,32 @@ MIN_FONT_SIZE = 8
 MAX_FONT_SIZE = 48
 
 
+def external_control_properties(widget_type: str) -> tuple[str, ...]:
+    """Return the explicit, stable UI properties that can have generated APIs."""
+    properties = ["visible", "enabled", "bg_color", "text_color"]
+    if widget_type in {"label", "button", "checkbox", "textarea"}:
+        properties.append("text")
+    if widget_type in {"dropdown", "roller"}:
+        properties.append("options")
+    if widget_type in {"slider", "bar", "arc"}:
+        properties.append("value")
+    if widget_type in {"switch", "checkbox"}:
+        properties.append("checked")
+    if widget_type == "image":
+        properties.append("asset")
+    return tuple(properties)
+
+
+def selected_external_control_properties(widget: dict[str, Any]) -> tuple[str, ...]:
+    """Resolve the single supported explicit external-control selection."""
+    config = widget.get("external_control")
+    supported = external_control_properties(str(widget.get("type") or ""))
+    if isinstance(config, dict) and isinstance(config.get("properties"), list):
+        selected = set(config["properties"])
+        return tuple(prop for prop in supported if prop in selected)
+    return ()
+
+
 def _normalize_font_size(value: Any, label: str = "font_size") -> int:
     if isinstance(value, bool):
         raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
@@ -403,8 +429,22 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             raise ValueError(f"{wid}.focus_order must be a non-negative integer")
         if "focusable" in widget and not isinstance(widget["focusable"], bool):
             raise ValueError(f"{wid}.focusable must be a boolean")
-        if "external_control" in widget and not isinstance(widget["external_control"], bool):
-            raise ValueError(f"{wid}.external_control must be a boolean")
+        if "external_control" in widget:
+            external = widget["external_control"]
+            if not isinstance(external, dict):
+                raise ValueError(f"{wid}.external_control must be an explicit property selection")
+            unknown = set(external) - {"properties"}
+            if unknown:
+                raise ValueError(f"{wid}.external_control contains unknown fields: {', '.join(sorted(unknown))}")
+            properties = external.get("properties")
+            if not isinstance(properties, list) or not properties:
+                raise ValueError(f"{wid}.external_control.properties must be a non-empty list")
+            if any(not isinstance(item, str) for item in properties) or len(set(properties)) != len(properties):
+                raise ValueError(f"{wid}.external_control.properties must contain unique property names")
+            supported = set(external_control_properties(str(widget.get("type") or "")))
+            invalid = [item for item in properties if item not in supported]
+            if invalid:
+                raise ValueError(f"{wid}.external_control properties are not supported: {', '.join(invalid)}")
         for key in ("x", "y", "width", "height"):
             value = widget.get(key, 0)
             if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):

@@ -24,7 +24,7 @@ from codegen.ir import (
     WidgetIR,
 )
 from codegen.names import CNameRegistry
-from ui_productivity import normalize_project, ordered_widgets, widget_parent_id
+from ui_productivity import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
 
 
 def parse_size(value: Any) -> SizeExpr:
@@ -103,19 +103,8 @@ def _bindings(widget: dict[str, Any], dsl_path: str) -> tuple[BindingIR, ...]:
         BindingIR(prop=str(prop), key=str(key), dsl_path=f"{dsl_path}/binding/{prop}")
         for prop, key in binding.items()
     ]
-    if widget.get("external_control") is True:
-        widget_type = str(widget.get("type") or "")
-        properties = ["visible", "enabled", "bg_color", "text_color"]
-        if widget_type in {"label", "button", "checkbox", "textarea"}:
-            properties.append("text")
-        if widget_type in {"dropdown", "roller"}:
-            properties.append("options")
-        if widget_type in {"slider", "bar", "arc"}:
-            properties.append("value")
-        if widget_type in {"switch", "checkbox"}:
-            properties.append("checked")
-        if widget_type == "image":
-            properties.append("asset")
+    properties = selected_external_control_properties(widget)
+    if properties:
         existing = {item.prop for item in items}
         items.extend(
             BindingIR(prop=prop, key=str(widget.get("id") or ""), dsl_path=f"{dsl_path}/external_control/{prop}")

@@ -95,12 +95,16 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
 
-    def test_external_control_is_a_single_boolean_option(self) -> None:
+    def test_external_control_requires_explicit_properties(self) -> None:
         self.service._select_ids(["a"])
-        enabled = self.service.apply_widget_patch({"external_control": True}, interaction_id="external-api")
-        self.assertTrue(enabled["ok"])
+        with self.assertRaisesRegex(ValueError, "explicit property selection"):
+            self.service.apply_widget_patch({"external_control": True}, interaction_id="external-api-legacy")
+        selected = self.service.apply_widget_patch({
+            "external_control": {"properties": ["text", "visible"]},
+        }, interaction_id="external-api-properties")
+        self.assertTrue(selected["ok"])
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
-        self.assertIs(widget.get("external_control"), True)
+        self.assertEqual(widget.get("external_control"), {"properties": ["text", "visible"]})
         disabled = self.service.apply_widget_patch({"external_control": False}, interaction_id="external-api-off")
         self.assertTrue(disabled["ok"])
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")

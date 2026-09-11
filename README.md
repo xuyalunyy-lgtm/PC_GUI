@@ -174,14 +174,31 @@ git push -u origin main
 
 ## 数据契约与设备接入
 
-常规设备接入不需要在 UI 中配置数据点。选中控件，在 Inspector 的“外部控制”中把“生成属性 API”改为“生成”，生成器便会按照控件能力提供稳定的 setter，例如：
+常规设备接入不需要在 UI 中配置数据点。选中控件，在 Inspector 的“外部控制”中直接勾选需要开放的属性；未勾选的属性不会生成 API。工程配置只接受显式属性列表：
+
+```json
+"external_control": {"properties": ["value", "visible"]}
+```
+
+应用层优先使用不依赖活动页面对象的 `ui_controls.h`：
 
 ```c
-ui_page_main_t *page = ui_router_page_main(router);
-ui_page_main_temperature_set_text(page, "25.4 C");
-ui_page_main_level_set_value(page, 42);
-ui_page_main_alarm_set_visible(page, true);
+ui_control_main_level_set_value(router, 42);
+ui_control_main_alarm_set_visible(router, true);
 ```
+
+当目标页面未打开时，Setter 返回 `UI_CONTROL_DEFERRED` 并缓存值，进入页面后自动应用。设备协议和数据点名称不得写入页面或生成的 UI 控制层。
+
+同一批设备数据更新多个属性时，使用批量边界统一应用，避免每个 Setter 都立即触碰 LVGL 对象：
+
+```c
+ui_controls_begin_update(router);
+ui_control_main_level_set_value(router, 42);
+ui_control_main_alarm_set_visible(router, true);
+ui_control_result_t result = ui_controls_end_update(router);
+```
+
+批量期间 Setter 返回 `UI_CONTROL_QUEUED`；结束时返回整批结果。`UI_CONTROL_DEFERRED` 表示至少一个目标页面当前未打开，但值已经缓存，并非数据丢失。日志可使用 `ui_control_result_name(result)` 输出稳定的英文状态名。公开头文件带有 C++ 链接保护，可直接从 C++ 设备业务层调用。
 
 这些接口只使用页面、控件和属性名称；生成的页面/组件模块不保存数据点 ID，也不依赖串口、网络、Mock、WebView2 或具体业务模型。设备数据层负责把自己的数据转换后调用 setter，因此以后更换协议或重命名数据点无需重新设计页面。组件定义内部勾选后同样生成 `ui_component_<组件>_<控件>_set_<属性>()`。
 

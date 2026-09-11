@@ -47,7 +47,7 @@ from codegen.v3.types import (
     StyleProp,
     frozen_map,
 )
-from ui_productivity import normalize_project, ordered_widgets, widget_parent_id
+from ui_productivity import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
 
 _COLOR_STYLE_KEYS = frozenset({
     "bg_color", "text_color", "border_color", "outline_color", "shadow_color", "arc_color",
@@ -327,10 +327,11 @@ def _bindings(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability, *, s
             point=parsed.point_id,
             port=parsed.port_id,
         ))
-    if widget.get("external_control") is True:
+    external_properties = set(selected_external_control_properties(widget))
+    if external_properties:
         existing = {item.kind for item in items}
         for kind in sorted(cap.supported_bindings, key=lambda item: item.value):
-            if kind in existing:
+            if kind in existing or kind.value not in external_properties:
                 continue
             items.append(BindingRef(
                 kind=kind,
