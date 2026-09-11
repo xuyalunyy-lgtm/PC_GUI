@@ -75,6 +75,8 @@ class GeneratorApiV2Tests(unittest.TestCase):
             header = (out / "pages" / "ui_page_main.h").read_text(encoding="utf-8")
             source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
             router = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
+            router_source = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
+            controls = (out / "ui_controls.h").read_text(encoding="utf-8")
             manifest = json.loads((out / "ui_manifest.json").read_text(encoding="utf-8"))
         self.assertIn("UI_PAGE_MAIN_TEXT_TITLE", header)
         self.assertIn("UI_PAGE_MAIN_VALUE_LEVEL", header)
@@ -88,7 +90,15 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("uint32_t identity;", header)
         self.assertIn("page->identity != UI_PAGE_MAIN_IDENTITY", source)
         self.assertIn("page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY", source)
+        self.assertIn("ui_control_main_title_set_text(ui_router_t *router, const char * value)", controls)
+        self.assertIn("ui_control_main_level_set_value(ui_router_t *router, int32_t value)", controls)
+        self.assertIn("UI_CONTROL_DEFERRED", controls)
+        self.assertIn("char main_title_text[UI_CONTROL_TEXT_CAPACITY];", router_source)
+        self.assertIn("return UI_CONTROL_DEFERRED;", router_source)
+        self.assertIn("ui_router_apply_controls(router, page);", router_source)
+        self.assertIn("ui_controls.h", manifest["generated_files"])
         self.assertNotIn("device.", header + source)
+        self.assertNotIn("device.", controls + router_source)
         self.assertEqual(manifest["generator_api_version"], 2)
 
     def test_external_control_inside_component_keeps_data_layer_out(self) -> None:
@@ -140,6 +150,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertNotIn("&ui_project_font_18", source)
         self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)value)", source)
         self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->dial_value)", source)
+        self.assertIn("lv_obj_set_style_text_color(page->dial_label", source)
 
     def test_router_rolls_back_when_destination_init_fails(self) -> None:
         spec = {
