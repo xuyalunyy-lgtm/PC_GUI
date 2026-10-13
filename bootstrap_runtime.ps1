@@ -10,6 +10,7 @@
 
   Steps:
     - Require Python 3.10+ and git
+     - Install pinned Python dependencies from requirements.txt
     - python prepare_runtime.py  (LVGL, CMake, Ninja, LLVM-MinGW, fonts, SDL2)
     - Install/activate pinned emsdk under runtime\emsdk (preview_wasm\toolchain.lock.json)
     - python preview_wasm\build.py  (writes preview_wasm\dist\)
@@ -199,6 +200,12 @@ Write-Step "Check local tools"
 $Python = Get-PythonExe
 Assert-PythonVersion -PythonExe $Python
 $Git = Assert-Git
+
+Write-Step "Install Python dependencies"
+& $Python -m pip install -r (Join-Path $Root "requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+    throw ("Python dependency installation failed (exit {0})" -f $LASTEXITCODE)
+}
 
 $lock = Read-ToolchainLock
 $emsdkVersion = [string]$lock.emsdk_version

@@ -36,6 +36,24 @@ python ui_editor.py
 - **DOM 近似层**：仅首帧与 WASM 故障降级，正常时不维护第二套完整控件绘制。
 - **Native 模拟器**：仅「验证 LVGL / 运行模拟器」时启动，编辑路径**不会**触发 CMake / Native 编译。
 
+### 源码职责与依赖
+
+```text
+domain/                  DSL 规范化、校验、控件树、生成版本策略
+application/             场景录制回放会话、编辑宿主接口
+infrastructure/          资源路径和图片依赖落盘
+codegen/                 IR、lower、C 输出与版本适配
+editor_service.py        编辑命令、文档和运行会话的协调
+canvas_web/              Web 界面、EditSession、CommandClient、传输桥接
+preview_wasm/            LVGL 预览内核、运行时与发布物
+scripts/                 分层测试入口、只读发布检查
+```
+
+生成器和布局模块直接依赖 `domain`，不再通过 CLI 模块获取基础规则。
+`ui_productivity.py` 保留已有公共函数的兼容导出及命令行入口；旧脚本的导入方式继续可用。
+宿主通过公开接口连接编辑服务，场景会话通过明确回调读写运行态；见 [编辑会话与宿主边界](docs/editor_sessions.md)。
+前端 `EditSession` 统一选择、切页、撤销和作用域切换前的编辑提交，`CommandClient` 管理请求关联与超时，传输桥接不依赖界面对象。
+
 ## 编辑体验（性能快路径）
 
 - 拖动 / 缩放：`requestAnimationFrame` 合并；Overlay 与 WASM 临时几何同步跟手；`pointerup` 才提交一次 DSL。
@@ -90,6 +108,7 @@ python ui_productivity.py doctor
 
 - GUI 固定 **LVGL 9**，默认 **Generator API v2**。
 - `generator_api_version=3` 为 opt-in，额外产出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
+- 生成版本由统一策略解析：显式 Python 调用参数优先于工程中的 `generator_api_version`，再使用默认版本；支持数字 `1`–`4` 及 `"v3"` 形式。数据契约要求至少 v3，契约 v2 要求至少 v4，且不会降低显式选择的较高版本。GUI、CLI 和诊断使用同一策略；v4 复用 v3 控件能力。
 - `generate` / `tune` 与 GUI 共用诊断规则；存在错误时非零退出。
 - 示例：`examples/lvgl_control_gallery.json`、`examples/lvgl_dashboard.json`、`examples/multi_page.json`。
 
@@ -126,6 +145,19 @@ ui_router_navigate(router, UI_PAGE_ID_SETTINGS);
 
 ## 预览一致性与 CI
 
+日常开发可先运行快速测试，无需准备完整 Native/WASM 工具链：
+
+```powershell
+python -m pip install -r requirements.txt
+python scripts/check_dist.py
+python scripts/run_tests.py --suite fast
+# 完成 bootstrap 后运行工具链集成测试
+python scripts/run_tests.py --suite integration
+```
+
+CI 在任何重建前检查已提交发布物，再运行快速、集成与端到端验证。
+Python 依赖由 `requirements.txt` 固定，bootstrap 与 CI 共用；分组规则及完整命令见 [测试与发布验证](docs/testing.md)。
+
 ```powershell
 python preview_wasm/verify_fixture_pack.py          # Native+WASM（需 runtime）
 python preview_wasm/verify_fixture_pack.py --wasm-only
@@ -137,7 +169,7 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 - dist 白名单：`python -m unittest test_dist_whitelist`
 - 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
 - 交互基线：`python bench_editor_interactions.py`（4×500 fixture，属性编辑/撤销重做/切页，写入 `artifacts/perf/editor_interaction_report.json`）
-- GitHub Actions：`.github/workflows/release-gate.yml`（Windows）bootstrap → unittest → Node 冒烟 → SSIM → fixture → dist 哈希
+- GitHub Actions：`.github/workflows/release-gate.yml`（Windows）已提交 dist 检查 → 快速测试 → bootstrap → 集成/端到端测试 → WebView2 与基础 SSIM
 
 编辑器桥接协议使用 v2 revision/base_revision 与增量 `ui_delta`；普通属性编辑不会同步生成完整 C 代码，控件树和画布交互使用增量索引/虚拟行。规模基准同时覆盖 4 页共 2000 控件（活动页 500 控件）。WebView2 端可通过 `window.CanvasApp.getPerformanceSnapshot()` 查看覆盖层、WASM 和预览编译 P50/P95。
 
@@ -154,6 +186,8 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 | 路径 | 是否进 Git | 说明 |
 |------|------------|------|
 | `ui_editor.py` / `editor_service.py` | 是 | 编辑器入口与会话逻辑 |
+| `domain/` / `application/` / `infrastructure/` | 是 | 共享领域规则、应用会话与外部资源适配 |
+| `scripts/` / `requirements.txt` | 是 | 测试、发布检查与 Python 依赖 |
 | `document_lifecycle.py` | 是 | 保存、指纹、崩溃恢复 |
 | `canvas_web/` | 是 | 编辑器前端（HTML/CSS/JS） |
 | `codegen/` | 是 | C 代码生成（v2/v3） |

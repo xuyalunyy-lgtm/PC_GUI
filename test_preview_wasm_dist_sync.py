@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 
+TEST_SUITE = "dist"
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "preview_wasm" / "dist"
 RUNTIME_SRC = ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js"
@@ -25,8 +26,8 @@ def _sha256(path: Path) -> str:
 
 class PreviewWasmDistSyncTests(unittest.TestCase):
     def test_runtime_js_source_matches_dist(self) -> None:
-        if not RUNTIME_SRC.is_file() or not RUNTIME_DIST.is_file():
-            self.skipTest("runtime js missing")
+        self.assertTrue(RUNTIME_SRC.is_file(), msg="Missing source runtime js")
+        self.assertTrue(RUNTIME_DIST.is_file(), msg="Missing dist runtime js")
         self.assertEqual(
             _sha256(RUNTIME_SRC),
             _sha256(RUNTIME_DIST),
@@ -34,8 +35,8 @@ class PreviewWasmDistSyncTests(unittest.TestCase):
         )
 
     def test_build_info_records_runtime_sha256(self) -> None:
-        if not BUILD_INFO.is_file() or not RUNTIME_DIST.is_file():
-            self.skipTest("build-info or dist runtime missing")
+        self.assertTrue(BUILD_INFO.is_file(), msg="Missing dist/build-info.json")
+        self.assertTrue(RUNTIME_DIST.is_file(), msg="Missing dist runtime js")
         info = json.loads(BUILD_INFO.read_text(encoding="utf-8"))
         artifacts = info.get("artifacts") or {}
         entry = artifacts.get("lvgl_preview_runtime.js")

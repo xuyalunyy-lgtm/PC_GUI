@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 
+TEST_SUITE = "dist"
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "preview_wasm" / "dist"
 ALLOWED = {
@@ -29,8 +30,7 @@ def _sha256(path: Path) -> str:
 
 class DistWhitelistTests(unittest.TestCase):
     def test_only_allowed_publishables(self) -> None:
-        if not DIST.is_dir():
-            self.skipTest("dist missing")
+        self.assertTrue(DIST.is_dir(), msg=f"Missing dist: {DIST}")
         names = {path.name for path in DIST.iterdir() if path.is_file()}
         extra = names - ALLOWED
         self.assertFalse(extra, msg=f"dist 含非白名单文件: {sorted(extra)}")
@@ -39,8 +39,7 @@ class DistWhitelistTests(unittest.TestCase):
 
     def test_build_info_hashes(self) -> None:
         info_path = DIST / "build-info.json"
-        if not info_path.is_file():
-            self.skipTest("build-info missing")
+        self.assertTrue(info_path.is_file(), msg="Missing dist/build-info.json")
         info = json.loads(info_path.read_text(encoding="utf-8"))
         artifacts = info.get("artifacts") or {}
         for name in ("lvgl_preview.js", "lvgl_preview.wasm", "lvgl_preview_runtime.js"):

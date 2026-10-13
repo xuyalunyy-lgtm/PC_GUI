@@ -1,0 +1,3 @@
+# Publishable hashes describe exact bytes, including line endings.
+/preview_wasm/dist/* -text whitespace=cr-at-eol
+/preview_wasm/js/lvgl_preview_runtime.js text eol=lf

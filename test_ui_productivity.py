@@ -11,6 +11,7 @@ from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diag
 from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, lvgl_structure_key, rename_image_asset
 from lvgl_simulator import PORTABLE_TOOLCHAIN, SimulatorProject, _needs_cmake_configure, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_font_manifest, project_text, runtime_profile_at, simulator_memory_budget
 
+TEST_SUITE = "integration"
 ROOT = Path(__file__).parent
 CLI = ROOT / "ui_productivity.py"
 
@@ -69,7 +70,8 @@ class UiProductivityTests(unittest.TestCase):
         spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 100, "height": 80}, "widgets": []}
         findings = simulator_preflight(spec, {"backend": "windows"})
         self.assertTrue(any(item.level == "错误" for item in findings))
-        with tempfile.TemporaryDirectory() as folder:
+        # Relative paths cannot cross Windows drives (TEMP may live on C:).
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
             import os
             root = Path(folder)
             lvgl_root = root / "lvgl"

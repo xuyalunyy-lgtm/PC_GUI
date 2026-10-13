@@ -1,0 +1,2 @@
+# Runtime image import/conversion and screenshot consistency verification.
+Pillow==12.3.0

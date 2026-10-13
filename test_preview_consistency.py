@@ -99,6 +99,8 @@ class PreviewConsistencyScaffoldTests(unittest.TestCase):
 
 
 class AllWidgetsCoverageTests(unittest.TestCase):
+    TEST_SUITES = {"test_all_24_widgets_native_wasm_ssim": "e2e"}
+
     def test_all_24_widgets_lower_and_preview_program(self) -> None:
         spec = build_all_widgets_dsl()
         types = {widget["type"] for widget in spec["pages"][0]["widgets"]}

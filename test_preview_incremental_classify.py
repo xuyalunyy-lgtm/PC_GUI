@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 
+TEST_SUITE = "integration"
 ROOT = Path(__file__).resolve().parent
 RUNTIME_JS = ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js"
 
@@ -62,12 +63,12 @@ class PreviewIncrementalClassifyTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.node = _find_node()
         if cls.node is None:
-            raise unittest.SkipTest("未找到 Node，跳过增量分类测试")
+            raise RuntimeError("未找到 Node；请先运行 bootstrap_runtime.ps1")
         if not RUNTIME_JS.is_file():
-            raise unittest.SkipTest("缺少 lvgl_preview_runtime.js")
+            raise FileNotFoundError("缺少 lvgl_preview_runtime.js")
 
     def _classify_cases(self, cases: dict) -> dict:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             cases_path = Path(tmp) / "cases.json"
             smoke_path = Path(tmp) / "smoke.js"
             cases_path.write_text(json.dumps(cases), encoding="utf-8")

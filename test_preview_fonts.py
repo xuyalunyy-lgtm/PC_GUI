@@ -12,6 +12,8 @@ from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins, pr
 
 
 class PreviewFontPipelineTests(unittest.TestCase):
+    TEST_SUITE = "integration"
+
     def test_generate_preview_bins_cover_gallery_glyphs(self) -> None:
         profile = find_embedded_runtime() or {}
         if not profile.get("font_node") or not Path(str(profile["font_node"])).is_file():

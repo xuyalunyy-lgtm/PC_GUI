@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parent
 
 
 class SsimFixturePackTests(unittest.TestCase):
+    TEST_SUITES = {"test_optional_ssim_pack_smoke": "e2e"}
+
     def test_fixture_catalog_thresholds(self) -> None:
         from preview_wasm.fixtures.pack import all_fixtures, build_program
 

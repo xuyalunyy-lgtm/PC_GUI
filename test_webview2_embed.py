@@ -10,6 +10,11 @@ import webview2_embed as wv
 
 
 class WebView2DiscoveryTests(unittest.TestCase):
+    TEST_SUITES = {
+        "test_stop_stale_hosts_returns_list": "integration",
+        "test_repair_succeeds_when_host_exists": "integration",
+    }
+
     def test_find_evergreen_browser_folder_uses_versioned_location(self) -> None:
         with mock.patch.object(
             wv,

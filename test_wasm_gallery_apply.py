@@ -21,6 +21,7 @@ from codegen.v3.preview_program import emit_preview_program
 from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
 
 
+TEST_SUITE = "e2e"
 ROOT = Path(__file__).resolve().parent
 GALLERY = ROOT / "examples" / "lvgl_control_gallery.json"
 DIST = ROOT / "preview_wasm" / "dist"

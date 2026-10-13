@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 
+TEST_SUITE = "integration"
 ROOT = Path(__file__).resolve().parent
 RUNTIME_JS = ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js"
 
@@ -77,12 +78,12 @@ class PreviewAssetCacheTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.node = _find_node()
         if cls.node is None:
-            raise unittest.SkipTest("未找到 Node")
+            raise RuntimeError("未找到 Node；请先运行 bootstrap_runtime.ps1")
         if not RUNTIME_JS.is_file():
-            raise unittest.SkipTest("缺少 runtime js")
+            raise FileNotFoundError("缺少 runtime js")
 
     def test_cache_hit_skips_loader_and_records_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             smoke = Path(tmp) / "smoke.js"
             smoke.write_text(SMOKE_JS, encoding="utf-8")
             result = subprocess.run(

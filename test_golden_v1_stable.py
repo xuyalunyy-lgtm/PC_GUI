@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +99,8 @@ class GoldenV1StableTests(unittest.TestCase):
 class GalleryCompileBaselineTests(unittest.TestCase):
     """Record gallery simulator create/build facts; failures are reported, not hidden."""
 
+    TEST_SUITE = "e2e"
+
     def test_write_gallery_compile_baseline_note(self) -> None:
         from lvgl_simulator import create_project, find_embedded_runtime, configure_and_build
 
@@ -114,24 +115,20 @@ class GalleryCompileBaselineTests(unittest.TestCase):
             "build_returncode": None,
             "build_excerpt": "",
         }
-        out_dir = GOLDEN / "_compile_scratch"
-        if out_dir.exists():
-            shutil.rmtree(out_dir, ignore_errors=True)
-        try:
-            if not profile:
-                note["build_excerpt"] = "embedded runtime profile missing; create_project skipped"
-            else:
-                project = create_project(spec, out_dir, profile)
-                note["create_ok"] = True
-                code, output = configure_and_build(project, profile)
-                note["build_returncode"] = code
-                note["build_excerpt"] = (output or "")[-2000:]
-        except Exception as exc:  # noqa: BLE001
-            note["build_excerpt"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            if out_dir.exists():
-                shutil.rmtree(out_dir, ignore_errors=True)
-        report_path = GOLDEN / "gallery_compile_baseline.json"
+        with tempfile.TemporaryDirectory(prefix="lvgl-gallery-") as scratch:
+            try:
+                if not profile:
+                    note["build_excerpt"] = "embedded runtime profile missing; create_project skipped"
+                else:
+                    project = create_project(spec, Path(scratch), profile)
+                    note["create_ok"] = True
+                    code, output = configure_and_build(project, profile)
+                    note["build_returncode"] = code
+                    note["build_excerpt"] = (output or "")[-2000:]
+            except Exception as exc:  # noqa: BLE001
+                note["build_excerpt"] = f"{type(exc).__name__}: {exc}"
+        report_path = ROOT / "artifacts" / "golden" / "gallery_compile_report.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(note, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.assertTrue(report_path.is_file())
         self.assertIn("example", note)
