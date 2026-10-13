@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import urllib.request
 import zipfile
@@ -404,8 +405,6 @@ def _download_file(url: str, archive: Path, *, cancel_event: threading.Event | N
     for _attempt in range(1, 4):
         try:
             _check_cancel(cancel_event)
-            if archive.exists():
-                archive.unlink()
             _report(progress_callback, f"下载: {archive.name}")
             request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
             with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
@@ -415,8 +414,11 @@ def _download_file(url: str, archive: Path, *, cancel_event: threading.Event | N
             return
         except (OSError, ValueError) as exc:
             last_error = exc
-            if archive.exists():
-                archive.unlink()
+            try:
+                archive.unlink(missing_ok=True)
+            except OSError:
+                # A transient Windows file lock must not hide the download error.
+                pass
     raise OSError(f"下载失败（已重试 3 次）: {last_error}")
 
 
@@ -517,10 +519,8 @@ def _extract_zip(archive: Path, destination: Path, expected_file: str) -> None:
 
 
 def _extract_tarball(archive: Path, destination: Path, expected_file: str) -> None:
-    staging = destination.parent / f".{destination.name}.extracting"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.extracting-", dir=destination.parent))
     try:
         with tarfile.open(archive, "r:gz") as bundle:
             staging_root = staging.resolve()
@@ -540,31 +540,61 @@ def _extract_tarball(archive: Path, destination: Path, expected_file: str) -> No
             raise FileExistsError(f"目标目录非空，拒绝覆盖: {destination}")
         shutil.move(str(source), str(destination))
     finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def prepare_sdl2_runtime(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
     """Download and cache the pinned SDL2 x64 MinGW runtime used by PC preview."""
     destination = destination.resolve()
+    _check_cancel(cancel_event)
     existing = sdl2_paths_at(destination)
     if existing:
         return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
     package_root = destination / "sdl2"
     package_root.mkdir(parents=True, exist_ok=True)
     target = package_root / str(SDL2_RUNTIME["directory"])
-    if target.exists() and any(target.iterdir()):
+    if target.exists():
+        existing = sdl2_paths_at(destination)
+        if existing:
+            return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
         raise FileExistsError(f"SDL2 目录不完整，拒绝覆盖: {target}")
-    archive = package_root / f".{SDL2_RUNTIME['directory']}.tar.gz"
+    # Cancelled workers and separate application instances can overlap.  Each
+    # invocation owns its download and extraction paths, and only a complete
+    # package is published to the shared cache with a same-volume rename.
+    workspace = Path(tempfile.mkdtemp(prefix=f".{SDL2_RUNTIME['directory']}-", dir=package_root))
+    archive = workspace / "download.tar.gz"
+    extracted = workspace / "sdl2" / str(SDL2_RUNTIME["directory"])
     try:
         _download_file(str(SDL2_RUNTIME["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
+        _check_cancel(cancel_event)
         digest = _sha256_file(archive)
         if digest.lower() != str(SDL2_RUNTIME["sha256"]).lower():
             raise ValueError(f"SDL2 校验失败: 期望 {SDL2_RUNTIME['sha256']}，实际 {digest}")
-        _extract_tarball(archive, target, str(SDL2_RUNTIME["header"]))
+        _extract_tarball(archive, extracted, str(SDL2_RUNTIME["header"]))
+        if not sdl2_paths_at(workspace):
+            raise FileNotFoundError("SDL2 解压后缺少头文件、导入库或运行 DLL")
+        _check_cancel(cancel_event)
+        existing = sdl2_paths_at(destination)
+        if existing:
+            return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
+        if target.exists():
+            existing = sdl2_paths_at(destination)
+            if existing:
+                return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
+            raise FileExistsError(f"SDL2 目录不完整，拒绝覆盖: {target}")
+        try:
+            extracted.rename(target)
+        except OSError:
+            # Another worker may have published the same verified package
+            # after our existence check.  Never overwrite or delete its files.
+            existing = sdl2_paths_at(destination)
+            if existing:
+                return existing, [f"sdl2 {SDL2_RUNTIME['version']}: 已有缓存"]
+            raise
     finally:
-        if archive.exists():
-            archive.unlink()
+        # Antivirus/indexer locks can outlive our handles briefly on Windows.
+        # Cleanup is confined to this invocation and cannot mask its result.
+        shutil.rmtree(workspace, ignore_errors=True)
     paths = sdl2_paths_at(destination)
     if not paths:
         raise FileNotFoundError("SDL2 解压后缺少头文件、导入库或运行 DLL")

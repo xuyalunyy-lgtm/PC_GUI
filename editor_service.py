@@ -128,6 +128,7 @@ class EditorService:
         self._canvas_host: EditorHost | None = None
         self._on_ui: Outbound | None = None
         self._run_controller = RunController(PREVIEW_DIR)
+        self._simulator_build_lock = threading.Lock()
         self._simulator_process = None
         self._validation_armed = False
         self._simulator_structure_key = ""
@@ -4236,38 +4237,60 @@ class EditorService:
             "open_issues": warning_count > 0,
         }
 
-    def _prepare_simulator_profile(self, spec: dict) -> tuple[dict[str, str], list[str]]:
+    def _prepare_simulator_profile(
+        self,
+        spec: dict,
+        *,
+        cancel_event: threading.Event | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> tuple[dict[str, str], list[str]]:
         from lvgl_assets import convert_image_to_lvgl, image_symbol
         from lvgl_simulator import (
             DEFAULT_PREVIEW_BACKEND,
+            OperationCancelled,
             bundled_runtime_directory,
             find_embedded_runtime,
             prepare_embedded_runtime,
         )
 
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise OperationCancelled("操作已取消")
+
         def progress(message: str) -> None:
+            check_cancelled()
+            if progress_callback is not None:
+                progress_callback(message)
+                return
             self.status.configure(text=message)
             self._log(message)
             self._emit_ui()
 
+        check_cancelled()
         dest = bundled_runtime_directory()
         profile = find_embedded_runtime()
         status: list[str] = []
         if not profile:
-            profile, status = prepare_embedded_runtime(dest, progress_callback=progress)
+            profile, status = prepare_embedded_runtime(dest, cancel_event=cancel_event, progress_callback=progress)
         else:
             status = ["使用已有模拟器运行时"]
         profile = dict(profile)
         profile["backend"] = DEFAULT_PREVIEW_BACKEND
         from lvgl_simulator import prepare_sdl2_runtime, sdl2_paths_at
 
-        sdl = sdl2_paths_at(dest)
-        if not sdl.get("sdl_dll"):
-            sdl, sdl_status = prepare_sdl2_runtime(dest, progress_callback=progress)
-            status.extend(sdl_status)
+        # Discovery already validates the sidecar's headers, library and DLL.
+        # Keep those read-only paths instead of downloading into the user cache.
+        if all(profile.get(key) for key in ("sdl_include", "sdl_import", "sdl_dll")):
+            status.append("sdl2: 使用已有运行时")
         else:
-            status.append("sdl2: 已有缓存")
-        profile.update(sdl)
+            sdl = sdl2_paths_at(dest)
+            if not sdl:
+                sdl, sdl_status = prepare_sdl2_runtime(dest, cancel_event=cancel_event, progress_callback=progress)
+                status.extend(sdl_status)
+            else:
+                status.append("sdl2: 已有缓存")
+            profile.update(sdl)
+        check_cancelled()
         project = normalize_project(spec)
         assets = sorted({
             Path(str(widget.get("asset", ""))).name
@@ -4282,97 +4305,122 @@ class EditorService:
                 ensure_demo_gif()
             LVGL_ASSET_DIR.mkdir(parents=True, exist_ok=True)
             for asset in assets:
+                check_cancelled()
                 convert_image_to_lvgl(IMAGE_DIR / asset, LVGL_ASSET_DIR, image_symbol(asset), 320)
             profile["assets_dir"] = str(LVGL_ASSET_DIR)
+        check_cancelled()
         return profile, status
 
     def start_lvgl_validation(self) -> None:
         import subprocess
         import threading
 
-        from lvgl_simulator import configure_and_build, create_project
+        from lvgl_simulator import OperationCancelled, configure_and_build, create_project, find_executable
 
-        if self._simulator_running():
-            self.stop_lvgl_validation()
-            return
-
-        spec = self.read_spec()
-        self._validation_armed = True
-        request = self._run_controller.request(spec, run_after_build=True, reason="validate")
-        self._preview_session.begin_rebuild("验证 LVGL")
-        self.status.configure(text="正在准备 LVGL 模拟器…")
+        with self._command_lock:
+            if self._simulator_running():
+                self.stop_lvgl_validation()
+                return
+            if self._run_controller.busy:
+                return
+            spec = self.read_spec()
+            self._validation_armed = True
+            request = self._run_controller.request(spec, run_after_build=True, reason="validate")
+            # Capture this request's token before a later stop/retry replaces it.
+            cancel_event = self._run_controller.cancel_event_for(request)
+            self._preview_session.begin_rebuild("验证 LVGL")
+            self.status.configure(text="正在准备 LVGL 模拟器…")
+            self._emit_ui()
 
         def progress(message: str) -> None:
-            self.status.configure(text=message)
-            self._log(message)
-            self._emit_ui()
+            with self._command_lock:
+                if not self._run_controller.is_current(request):
+                    return
+                self.status.configure(text=message)
+                self._log(message)
+                self._emit_ui()
 
         def worker() -> None:
             try:
-                profile, status = self._prepare_simulator_profile(spec)
-                for line in status:
-                    self._log(line)
-                if self._run_controller.current is not request:
-                    return
-                self._run_controller.stage = RunStage.BUILDING
-                self.status.configure(text="正在构建 LVGL 模拟器…")
-                self._emit_ui()
-                output = self._run_controller.output_dir
-                output.mkdir(parents=True, exist_ok=True)
-                project = create_project(spec, output, profile)
-                code, log = configure_and_build(
-                    project,
-                    profile,
-                    cancel_event=self._run_controller._cancel_event,
-                    progress_callback=progress,
-                )
-                if log:
-                    self._log(log[-4000:])
-                if self._run_controller.current is not request:
-                    return
-                if code != 0:
-                    self._preview_session.fail_current("构建失败")
-                    self._run_controller.stage = RunStage.FAILED
-                    self.status.configure(text="LVGL 模拟器构建失败，见运行日志")
-                    self._emit_ui()
-                    return
-                from lvgl_simulator import find_executable
-                exe = find_executable(project)
-                if exe is None or not exe.is_file():
-                    self._preview_session.fail_current("未找到模拟器可执行文件")
-                    self._run_controller.stage = RunStage.FAILED
-                    self.status.configure(text="未找到 ui_lvgl_simulator.exe")
-                    self._emit_ui()
-                    return
-                self._simulator_process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
-                self._watch_simulator_process(self._simulator_process)
-                self._run_controller.stage = RunStage.RUNNING
-                self._preview_session.state = "live"
-                self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
-                self._log(f"已启动模拟器: {exe}")
+                # A cancelled worker may still be finishing project/font writes.
+                # Keep retries off the shared output until that worker unwinds.
+                with self._simulator_build_lock:
+                    if not self._run_controller.is_current(request):
+                        return
+                    profile, status = self._prepare_simulator_profile(
+                        spec, cancel_event=cancel_event, progress_callback=progress,
+                    )
+                    with self._command_lock:
+                        if not self._run_controller.advance(request, RunStage.BUILDING):
+                            return
+                        for line in status:
+                            self._log(line)
+                        self.status.configure(text="正在构建 LVGL 模拟器…")
+                        self._emit_ui()
+                    output = request.output_dir
+                    output.mkdir(parents=True, exist_ok=True)
+                    project = create_project(spec, output, profile)
+                    if not self._run_controller.is_current(request):
+                        return
+                    code, log = configure_and_build(
+                        project,
+                        profile,
+                        cancel_event=cancel_event,
+                        progress_callback=progress,
+                    )
+                    with self._command_lock:
+                        if not self._run_controller.is_current(request):
+                            return
+                        if log:
+                            self._log(log[-4000:])
+                        if code != 0:
+                            self._preview_session.fail_current("构建失败")
+                            self._run_controller.fail(request)
+                            self.status.configure(text="LVGL 模拟器构建失败，见运行日志")
+                            self._emit_ui()
+                            return
+                        exe = find_executable(project)
+                        if exe is None or not exe.is_file():
+                            self._preview_session.fail_current("未找到模拟器可执行文件")
+                            self._run_controller.fail(request)
+                            self.status.configure(text="未找到 ui_lvgl_simulator.exe")
+                            self._emit_ui()
+                            return
+                        self._simulator_process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+                        self._run_controller.complete(request, running=True)
+                        self._preview_session.state = "live"
+                        self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
+                        self._log(f"已启动模拟器: {exe}")
+                        self._watch_simulator_process(self._simulator_process)
+                        self._emit_ui()
+            except OperationCancelled:
+                # Stop already invalidated this request and published its state.
+                return
             except Exception as exc:  # noqa: BLE001
-                self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
-                self._preview_session.fail_current(str(exc))
-                self._run_controller.stage = RunStage.FAILED
-                self.status.configure(text=f"验证 LVGL 失败: {exc}")
-            self._emit_ui()
+                with self._command_lock:
+                    if not self._run_controller.fail(request):
+                        return
+                    self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
+                    self._preview_session.fail_current(str(exc))
+                    self.status.configure(text=f"验证 LVGL 失败: {exc}")
+                    self._emit_ui()
 
         threading.Thread(target=worker, daemon=True, name="lvgl-simulator").start()
 
     def stop_lvgl_validation(self) -> None:
-        proc = self._simulator_process
-        self._simulator_process = None
-        if proc is not None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-        self._run_controller.cancel()
-        self._validation_armed = False
-        self._run_controller.stage = RunStage.IDLE
-        self._preview_session.reset("stopped")
-        self.status.configure(text="已停止 LVGL 模拟器")
-        self._emit_ui()
+        with self._command_lock:
+            proc = self._simulator_process
+            self._simulator_process = None
+            self._run_controller.cancel()
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            self._validation_armed = False
+            self._preview_session.reset("stopped")
+            self.status.configure(text="已停止 LVGL 模拟器")
+            self._emit_ui()
 
     def _watch_simulator_process(self, process: Any) -> None:
         def loop() -> None:
@@ -4382,8 +4430,9 @@ class EditorService:
                     wait()
             except Exception:
                 return
-            if self._simulator_process is process:
-                self._reap_simulator_if_exited(emit=True)
+            with self._command_lock:
+                if self._simulator_process is process:
+                    self._reap_simulator_if_exited(emit=True)
 
         threading.Thread(target=loop, daemon=True, name="lvgl-simulator-watch").start()
 

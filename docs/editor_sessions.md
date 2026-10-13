@@ -64,3 +64,14 @@ without overwriting the saved preference.
 Run `python scripts/verify_editor_workflow.py` for real WebView2 interaction
 evidence. Each invocation uses an isolated data directory and retains its fixture,
 command checks, browser errors and screenshot, including reports from failures.
+
+Native validation reuses complete SDL2 paths from the discovered runtime before
+considering the writable cache. Each request retains its own cancellation token;
+cancelled workers must not publish progress, failures or a simulator process into
+a newer request. SDL2 downloads use private staging directories so overlapping
+requests cannot delete or overwrite another download.
+
+For packaged runtime regression coverage, run
+`python scripts/verify_editor_workflow.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-validation --locked-sdl-cache`.
+This holds a Windows file lock on an isolated legacy SDL2 download cache while
+the editor builds, starts and stops the native simulator using bundled tools.

@@ -314,6 +314,40 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertIn("backend", got)
         self.assertTrue(status)
 
+    def test_prepare_simulator_profile_keeps_complete_sdl_without_accessing_user_cache(self) -> None:
+        spec = {"screen": {"width": 80, "height": 60}, "pages": [{"name": "main", "widgets": []}]}
+        profile = {"lvgl_root": "bundle/lvgl", "cmake": "bundle/cmake", "sdl_include": "bundle/include",
+                   "sdl_import": "bundle/libSDL2.dll.a", "sdl_dll": "bundle/SDL2.dll"}
+        for discovered in (True, False):
+            with (
+                self.subTest(discovered=discovered),
+                mock.patch("lvgl_simulator.find_embedded_runtime", return_value=profile if discovered else {}),
+                mock.patch("lvgl_simulator.prepare_embedded_runtime", return_value=(profile, ["prepared"])) as prepare,
+                mock.patch("lvgl_simulator.sdl2_paths_at", side_effect=PermissionError("cache is locked")) as cache,
+                mock.patch("lvgl_simulator.prepare_sdl2_runtime", side_effect=AssertionError("unexpected download")) as download,
+            ):
+                got, _status = self.app._prepare_simulator_profile(spec)
+            cache.assert_not_called()
+            download.assert_not_called()
+            self.assertEqual(prepare.call_count, 0 if discovered else 1)
+            for key, value in profile.items():
+                self.assertEqual(got[key], value)
+            self.assertNotIn("backend", profile, "Do not mutate the discovered profile")
+
+    def test_prepare_simulator_profile_falls_back_to_complete_cached_sdl(self) -> None:
+        spec = {"screen": {"width": 80, "height": 60}, "pages": [{"name": "main", "widgets": []}]}
+        cached = {"sdl_include": "cache/include", "sdl_import": "cache/import", "sdl_dll": "cache/SDL2.dll"}
+        with (
+            mock.patch("lvgl_simulator.find_embedded_runtime", return_value={"lvgl_root": "L", "sdl_dll": "incomplete"}),
+            mock.patch("lvgl_simulator.prepare_embedded_runtime") as prepare,
+            mock.patch("lvgl_simulator.sdl2_paths_at", return_value=cached),
+            mock.patch("lvgl_simulator.prepare_sdl2_runtime") as download,
+        ):
+            got, _status = self.app._prepare_simulator_profile(spec)
+        prepare.assert_not_called()
+        download.assert_not_called()
+        self.assertEqual({key: got[key] for key in cached}, cached)
+
     def test_start_lvgl_validation_launches_named_exe(self) -> None:
         import tempfile
 
