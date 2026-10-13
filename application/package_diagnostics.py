@@ -1,0 +1,122 @@
+"""Exercise the installed application without starting a desktop window."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import traceback
+import urllib.request
+
+
+def run_self_test(report_path: Path) -> int:
+    from infrastructure.paths import APP_ROOT, DATA_ROOT, RESOURCE_ROOT, IMAGE_DIR, ensure_user_data
+
+    report: dict = {
+        "ok": False, "frozen": bool(getattr(sys, "frozen", False)),
+        "exe": sys.executable, "resource_root": str(RESOURCE_ROOT),
+        "app_root": str(APP_ROOT), "data_root": str(DATA_ROOT),
+        "checks": {}, "errors": [],
+    }
+
+    def check(name, action):
+        try:
+            report["checks"][name] = {"ok": True, "detail": action()}
+        except Exception:
+            detail = traceback.format_exc()
+            report["checks"][name] = {"ok": False, "error": detail}
+            report["errors"].append(name + ": " + detail)
+
+    ensure_user_data()
+    with tempfile.TemporaryDirectory(prefix="package-check-", dir=DATA_ROOT) as folder:
+        scratch = Path(folder)
+        spec = {
+            "project": "package_check", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240}, "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "title", "type": "label", "text": "你好 LVGL", "x": 8, "y": 8, "width": 160, "height": 32},
+            ]}],
+        }
+
+        def resources():
+            required = [
+                "canvas_web/index.html", "canvas_web/editor.js", "canvas_web/edit_session.js",
+                "canvas_web/command_client.js", "examples/lvgl_control_gallery.json",
+                "fonts/SourceHanSansSC-Regular.otf", "preview_wasm/dist/lvgl_preview.js",
+                "preview_wasm/dist/lvgl_preview.wasm", "preview_wasm/dist/lvgl_preview_runtime.js",
+            ]
+            missing = [name for name in required if not (RESOURCE_ROOT / name).is_file()]
+            if missing:
+                raise RuntimeError("Missing resources: " + ", ".join(missing))
+            return required
+
+        def host():
+            from webview2_embed import ensure_webview2_host, find_evergreen_browser_folder, find_fixed_runtime
+            path, status = ensure_webview2_host()
+            if path is None:
+                raise RuntimeError("; ".join(status))
+            browser = find_evergreen_browser_folder() or find_fixed_runtime()
+            if browser is None:
+                raise RuntimeError("Microsoft Edge WebView2 Runtime is not installed")
+            return {"host": str(path), "browser": str(browser)}
+
+        def runtime():
+            from lvgl_simulator import find_embedded_runtime
+            profile = find_embedded_runtime()
+            if not profile:
+                raise RuntimeError("Native toolchain profile is missing")
+            for key in ("cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_import", "sdl_dll"):
+                if not profile.get(key) or not Path(profile[key]).is_file():
+                    raise RuntimeError("Missing runtime tool: " + key)
+            for key in ("lvgl_root", "sdl_include"):
+                if not profile.get(key) or not Path(profile[key]).is_dir():
+                    raise RuntimeError("Missing runtime directory: " + key)
+            return profile
+
+        def generators():
+            from ui_productivity import generate
+            versions = []
+            for version in (2, 3, 4):
+                output = scratch / f"v{version}"
+                generate({**spec, "generator_api_version": version}, output)
+                manifest = json.loads((output / "ui_manifest.json").read_text(encoding="utf-8"))
+                if manifest["generator_api_version"] != version:
+                    raise RuntimeError(f"Wrong generator version: {manifest}")
+                versions.append(version)
+            return versions
+
+        def fonts():
+            from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
+            assets = generate_preview_font_bins(spec, scratch / "font-cache", find_embedded_runtime() or {})
+            if not assets:
+                raise RuntimeError("Chinese preview font conversion returned no assets")
+            return assets
+
+        def bridge():
+            from canvas_http import CanvasHttpBridge
+            server = CanvasHttpBridge(RESOURCE_ROOT / "canvas_web", extra_roots={"preview_wasm": RESOURCE_ROOT / "preview_wasm"})
+            server.set_asset_root("project", IMAGE_DIR)
+            base = server.start()
+            try:
+                checks = {}
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                for route in ("index.html", "edit_session.js", "command_client.js", "preview_wasm/dist/lvgl_preview.wasm"):
+                    with opener.open(base + route, timeout=10) as response:
+                        checks[route] = len(response.read())
+                    if not checks[route]:
+                        raise RuntimeError("Empty HTTP resource: " + route)
+                return checks
+            finally:
+                server.stop()
+
+        check("resources", resources)
+        check("webview2", host)
+        check("native_toolchain", runtime)
+        check("generators", generators)
+        check("chinese_fonts", fonts)
+        check("http_assets", bridge)
+    report["ok"] = not report["errors"]
+    report_path = Path(report_path).resolve()
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    return 0 if report["ok"] else 1

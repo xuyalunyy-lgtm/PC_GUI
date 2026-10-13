@@ -1,0 +1,305 @@
+"""Build the Windows x64 portable editor, then attach its native sidecar tools."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
+from scripts.check_dist import validate_dist
+
+
+APP_NAME = "LVGLGui"
+BUILD_ROOT = ROOT / "build" / "windows"
+DIST_ROOT = BUILD_ROOT / "dist"
+PACKAGE_ROOT = DIST_ROOT / APP_NAME
+ZIP_PATH = BUILD_ROOT / f"{APP_NAME}-windows-x64.zip"
+OWNER_FILE = BUILD_ROOT / "package-owner.json"
+CONFIG_FILE = ROOT / "desktop" / "windows-package.json"
+ENTRY_POINT = ROOT / "desktop" / "launcher.py"
+PYINSTALLER_VERSION = "6.22.0"
+IGNORED_NAMES = frozenset({".git", ".hg", ".svn", "__pycache__", ".cache", ".pytest_cache"})
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".nupkg", ".pyc", ".pyo")
+
+
+@dataclass(frozen=True)
+class RuntimeCopy:
+    source: Path
+    destination: Path
+    exclude_top: frozenset[str] = frozenset()
+
+
+def _workspace_path(relative: str) -> Path:
+    path = (ROOT / relative).resolve()
+    if not path.is_relative_to(ROOT):
+        raise ValueError(f"Resource escapes the checkout: {relative}")
+    return path
+
+
+def _managed_path(path: Path) -> Path:
+    resolved = path.resolve()
+    if not resolved.is_relative_to(ROOT / "build" / "windows"):
+        raise ValueError(f"Build output escapes build/windows: {path}")
+    return resolved
+
+
+def runtime_copies() -> list[RuntimeCopy]:
+    """Keep complete compiler/sysroot trees; omit only known non-runtime extras."""
+    entries: list[RuntimeCopy] = []
+
+    def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
+        entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
+
+    add(f"runtime/lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}",
+        ("docs", "tests", "demos", "examples", ".github", ".devcontainer"))
+    for name, tool in PORTABLE_TOOLCHAIN.items():
+        add(f"runtime/toolchain/{tool['directory']}", ("doc", "man") if name == "cmake" else ())
+        if name == "cmake":
+            # Keep upstream and bundled-library notices even when omitting manuals.
+            add(f"runtime/toolchain/{tool['directory']}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
+    add(f"runtime/sdl2/{SDL2_RUNTIME['directory']}", ("docs", "test", "i686-w64-mingw32"))
+    node = f"runtime/font_tools/{FONT_CONVERTER['node']['directory']}"
+    add(f"{node}/{FONT_CONVERTER['node']['executable']}")
+    add(f"{node}/LICENSE")
+    add(f"runtime/font_tools/{FONT_CONVERTER['lv_font_conv']['directory']}")
+    for name in ("CanvasWebViewHost.exe", "Microsoft.Web.WebView2.Core.dll",
+                 "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
+        add(f"runtime/webview2/sdk/{name}")
+    return entries
+
+
+def runtime_files(entry: RuntimeCopy):
+    if entry.source.is_file():
+        yield entry.source, entry.destination
+        return
+    if not entry.source.is_dir():
+        raise FileNotFoundError(f"Missing runtime input: {entry.source}")
+    for current, directories, filenames in os.walk(entry.source):
+        folder = Path(current)
+        rel = folder.relative_to(entry.source)
+        directories[:] = sorted(name for name in directories
+                                if name not in IGNORED_NAMES
+                                and not (rel == Path(".") and name in entry.exclude_top))
+        for name in sorted(filenames):
+            if (name in IGNORED_NAMES or name.lower().endswith(ARCHIVE_SUFFIXES)
+                    or (rel == Path(".") and name in entry.exclude_top)):
+                continue
+            source = folder / name
+            if source.is_symlink():
+                raise ValueError(f"Unexpected symlink in portable runtime: {source}")
+            yield source, entry.destination / rel / name
+
+
+def example_assets() -> list[Path]:
+    """Include only builtins and image files actually referenced by bundled examples."""
+    names = {"demo.gif", "placeholder.png"}
+
+    def collect(value) -> None:
+        if isinstance(value, dict):
+            asset = value.get("asset")
+            if isinstance(asset, str) and asset:
+                names.add(asset)
+            for child in value.values():
+                collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    for example in sorted((ROOT / "examples").glob("*.json")):
+        collect(json.loads(example.read_text(encoding="utf-8")))
+    result = []
+    image_root = (ROOT / "images").resolve()
+    for name in sorted(names):
+        path = (image_root / name).resolve()
+        if not path.is_relative_to(image_root):
+            raise ValueError(f"Example asset escapes images/: {name}")
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing example image: {path}")
+        result.append(path)
+    return result
+
+
+def build_plan() -> tuple[dict, list[tuple[Path, Path]], list[Path]]:
+    config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    for relative in config["readonly_data"]:
+        if not _workspace_path(relative).exists():
+            raise FileNotFoundError(f"Missing readonly resource: {relative}")
+    errors = validate_dist(ROOT / "preview_wasm" / "dist", ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js")
+    if errors:
+        raise RuntimeError("Invalid WASM publishables:\n" + "\n".join(errors))
+    files = [pair for entry in runtime_copies() for pair in runtime_files(entry)]
+    destinations = [destination for _source, destination in files]
+    if len(destinations) != len(set(destinations)):
+        raise ValueError("Duplicate runtime destinations in package plan")
+    assets = example_assets()
+    print(f"Runtime sidecar: {len(files)} files, {sum(source.stat().st_size for source, _ in files) / 1048576:.1f} MiB", flush=True)
+    print("Example images: " + ", ".join(path.name for path in assets), flush=True)
+    print(f"Portable directory: {PACKAGE_ROOT}", flush=True)
+    print(f"ZIP: {ZIP_PATH}", flush=True)
+    return config, files, assets
+
+
+def _claim_build_directory() -> None:
+    """Permit PyInstaller to replace only this script's previously owned output."""
+    for path in (BUILD_ROOT, DIST_ROOT, PACKAGE_ROOT, BUILD_ROOT / "pyinstaller", BUILD_ROOT / "spec",
+                 BUILD_ROOT / "cache", OWNER_FILE, ZIP_PATH, ZIP_PATH.with_suffix(".zip.sha256")):
+        _managed_path(path)
+    owner = {"schema": 1, "project_root": str(ROOT), "package_root": str(PACKAGE_ROOT)}
+    if OWNER_FILE.exists():
+        if json.loads(OWNER_FILE.read_text(encoding="utf-8")) != owner:
+            raise RuntimeError(f"Build directory belongs to another configuration: {OWNER_FILE}")
+    elif PACKAGE_ROOT.exists() or ZIP_PATH.exists():
+        raise RuntimeError("Existing unowned package output found; move it aside before building. Nothing was deleted.")
+    BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    OWNER_FILE.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
+
+
+def _verify_package() -> None:
+    profile = runtime_profile_at(PACKAGE_ROOT / "runtime")
+    required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
+    if required - profile.keys():
+        raise RuntimeError(f"Incomplete portable runtime: missing {sorted(required - profile.keys())}")
+    for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
+                     "_internal/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
+        if not (PACKAGE_ROOT / relative).is_file():
+            raise RuntimeError(f"Missing package output: {relative}")
+    errors = validate_dist(PACKAGE_ROOT / "_internal" / "preview_wasm" / "dist",
+                           PACKAGE_ROOT / "_internal" / "preview_wasm" / "js" / "lvgl_preview_runtime.js")
+    if errors:
+        raise RuntimeError("Packaged WASM validation failed:\n" + "\n".join(errors))
+
+
+def _write_user_documentation() -> None:
+    readme = """LVGLGui Windows x64 便携版
+
+使用方法
+1. 完整解压本目录，保留 LVGLGui.exe、_internal/ 和 runtime/ 的相对位置。
+2. 双击 LVGLGui.exe。目标电脑无需安装 Python。
+3. 需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
+   WebView2 SDK DLL 已包含；浏览器运行时使用系统 Evergreen。
+   若系统未安装，请使用微软官方入口：https://developer.microsoft.com/microsoft-edge/webview2/
+
+数据位置
+图片、生成代码、缓存、设置、日志和恢复草稿默认位于：
+%LOCALAPPDATA%\\LVGLGui
+应用目录不需要可写。设置环境变量 AGENT_GUI_DATA_DIR 可指定其他可写数据目录。
+关闭应用后可备份此数据目录；用户自行选择保存位置的工程文件也应分别备份。
+
+功能与故障排查
+包含 WASM 即时预览、中文字体工具、代码生成和 Native 模拟器编译工具链。
+不要只复制 EXE，也不要删除 runtime/ 或 _internal/。
+启动异常时检查数据目录中的 ui_productivity_gui.log。
+重新解压应用包不会删除以上独立用户数据。
+
+许可证
+项目许可证见 _internal/LICENSE。
+第三方许可索引见 licenses/INDEX.txt，完整通知保留在索引列出的目录中。
+构建清单见 package-manifest.json。
+"""
+    (PACKAGE_ROOT / "README.txt").write_text(readme, encoding="utf-8-sig")
+    notice_root = PACKAGE_ROOT / "licenses"
+    notice_root.mkdir(exist_ok=True)
+    for source in sorted((ROOT / "desktop" / "licenses").iterdir()):
+        if source.is_file():
+            shutil.copy2(source, notice_root / source.name)
+    python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if python_license.is_file():
+        shutil.copy2(python_license, notice_root / "Python-LICENSE.txt")
+    for package_name in ("Pillow", "PyInstaller"):
+        distribution = importlib.metadata.distribution(package_name)
+        for entry in distribution.files or ():
+            if not any(part.lower() == "licenses" for part in entry.parts) and not entry.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
+                continue
+            source = Path(distribution.locate_file(entry))
+            if source.is_file():
+                destination = notice_root / package_name / Path(*entry.parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    for source in (Path(sys.base_prefix) / "tcl").glob("*/license.terms"):
+        shutil.copy2(source, notice_root / f"{source.parent.name}-license.terms")
+    notices = []
+    for path in PACKAGE_ROOT.rglob("*"):
+        if path.is_file() and (path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE")) or path.parent == notice_root):
+            notices.append(path.relative_to(PACKAGE_ROOT).as_posix())
+    (notice_root / "INDEX.txt").write_text("Third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
+
+
+def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path]) -> None:
+    if sys.platform != "win32" or struct.calcsize("P") != 8:
+        raise RuntimeError("Build with 64-bit Python on Windows")
+    if not ENTRY_POINT.is_file():
+        raise FileNotFoundError(f"Missing packaging entry point: {ENTRY_POINT}")
+    installed = importlib.metadata.version("PyInstaller")
+    if installed != PYINSTALLER_VERSION:
+        raise RuntimeError(f"Need PyInstaller {PYINSTALLER_VERSION}, found {installed}; install requirements-build.txt")
+    _claim_build_directory()
+    command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--noupx",
+               "--name", APP_NAME, "--contents-directory", "_internal", "--paths", str(ROOT),
+               "--distpath", str(DIST_ROOT), "--workpath", str(BUILD_ROOT / "pyinstaller"),
+               "--specpath", str(BUILD_ROOT / "spec")]
+    for package in config.get("collect_submodules", []):
+        command.extend(["--collect-submodules", package])
+    for relative in config["readonly_data"]:
+        source = _workspace_path(relative)
+        destination = relative if source.is_dir() else str(Path(relative).parent)
+        command.extend(["--add-data", f"{source};{destination}"])
+    for asset in assets:
+        destination = Path("images") / asset.parent.relative_to(ROOT / "images")
+        command.extend(["--add-data", f"{asset};{destination}"])
+    command.append(str(ENTRY_POINT))
+    environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+                       PYINSTALLER_CONFIG_DIR=str(BUILD_ROOT / "cache" / "pyinstaller"))
+    subprocess.run(command, cwd=ROOT, env=environment, check=True)
+    for source, relative in runtime:
+        destination = _managed_path(PACKAGE_ROOT / relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    _verify_package()
+    _write_user_documentation()
+    manifest = {
+        "app": APP_NAME, "python": sys.version.split()[0], "pyinstaller": installed,
+        "readonly_data": config["readonly_data"],
+        "images": [str(path.relative_to(ROOT)).replace("\\", "/") for path in assets],
+        "runtime_files": [relative.as_posix() for _source, relative in runtime],
+        "license_index": "licenses/INDEX.txt",
+        "system_requirements": ["Windows x64", ".NET Framework 4.6.2+", "Microsoft Edge WebView2 Runtime (Evergreen)"],
+    }
+    (PACKAGE_ROOT / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(PACKAGE_ROOT.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(DIST_ROOT).as_posix())
+    digest = hashlib.sha256()
+    with ZIP_PATH.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    ZIP_PATH.with_suffix(".zip.sha256").write_text(f"{digest.hexdigest()}  {ZIP_PATH.name}\n", encoding="ascii")
+    print(f"Built {ZIP_PATH} ({ZIP_PATH.stat().st_size / 1048576:.1f} MiB)", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", action="store_true", help="Validate inputs and show the copy plan without writing output")
+    args = parser.parse_args(argv)
+    config, runtime, assets = build_plan()
+    if not args.plan:
+        build(config, runtime, assets)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

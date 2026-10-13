@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from canvas_http import CanvasHttpBridge
+from infrastructure.paths import RESOURCE_ROOT
 
 
 MessageHandler = Callable[[str], None]
@@ -55,11 +56,11 @@ def webview2_sdk_directory() -> Path:
 
 
 def canvas_web_directory() -> Path:
-    return Path(__file__).resolve().parent / "canvas_web"
+    return RESOURCE_ROOT / "canvas_web"
 
 
 def host_source_path() -> Path:
-    return Path(__file__).resolve().parent / "canvas_webview_host.cs"
+    return RESOURCE_ROOT / "canvas_webview_host.cs"
 
 
 def host_executable_path() -> Path:
@@ -174,11 +175,20 @@ def ensure_webview2_host(
     """Ensure CanvasWebViewHost.exe + WebView2Loader are available."""
     status: list[str] = []
     sdk = webview2_sdk_directory()
-    sdk.mkdir(parents=True, exist_ok=True)
     host = host_executable_path()
     loader = sdk / "WebView2Loader.dll"
     core = sdk / "Microsoft.Web.WebView2.Core.dll"
     forms = sdk / "Microsoft.Web.WebView2.WinForms.dll"
+
+    if getattr(sys, "frozen", False):
+        missing = [path.name for path in (host, loader, core, forms) if not path.is_file()]
+        if missing:
+            return None, ["应用文件不完整，请重新解压完整应用文件夹：" + ", ".join(missing)]
+        # Release packages ship a matching precompiled host. Do not rebuild it
+        # based on archive timestamps or write into a read-only installation.
+        return host, [f"WebView2 宿主已就绪: {host}"]
+
+    sdk.mkdir(parents=True, exist_ok=True)
 
     source = host_source_path()
     if (
@@ -341,7 +351,7 @@ class WebView2Host:
         self._edge_hwnd: int | None = None
         self._embedded = False
         self._http = CanvasHttpBridge(canvas_web_directory(), on_message=self._on_http_message)
-        preview_root = Path(__file__).resolve().parent / "preview_wasm"
+        preview_root = RESOURCE_ROOT / "preview_wasm"
         if preview_root.is_dir():
             self._http.set_extra_root("preview_wasm", preview_root)
         if asset_root is not None:
@@ -388,7 +398,7 @@ class WebView2Host:
             self._emit_state("unavailable", "即时预览内核仅支持 Windows")
             return False
 
-        if self.mode != LAUNCH_BROWSER_DEBUG:
+        if self.mode != LAUNCH_BROWSER_DEBUG and not getattr(sys, "frozen", False):
             stop_stale_webview_hosts()
         host: Path | None = None
         status: list[str] = []

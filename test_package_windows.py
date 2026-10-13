@@ -1,0 +1,77 @@
+"""Packaging safety and resource-selection tests; no PyInstaller build is run."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import package_windows as package
+
+
+class PortablePackagePlanTests(unittest.TestCase):
+    def test_images_include_example_references_without_unrelated_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "examples").mkdir()
+            (root / "images").mkdir()
+            (root / "examples" / "page.json").write_text(json.dumps({"pages": [{"widgets": [{"asset": "selected.gif"}]}]}), encoding="utf-8")
+            for name in ("demo.gif", "placeholder.png", "selected.gif", "private.png"):
+                (root / "images" / name).write_bytes(b"image")
+            with patch.object(package, "ROOT", root):
+                names = {path.name for path in package.example_assets()}
+            self.assertEqual(names, {"demo.gif", "placeholder.png", "selected.gif"})
+
+    def test_example_asset_cannot_escape_image_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "examples").mkdir()
+            (root / "images").mkdir()
+            (root / "examples" / "page.json").write_text('{"asset": "../private.png"}', encoding="utf-8")
+            (root / "private.png").write_bytes(b"image")
+            with patch.object(package, "ROOT", root), self.assertRaisesRegex(ValueError, "escapes images"):
+                package.example_assets()
+
+    def test_runtime_copy_keeps_binaries_and_skips_archives_and_generated_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for relative in ("bin/clang.exe", "lib/builtin.a", "manual/page.html", ".git/config", "download.zip", "__pycache__/module.pyc"):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"content")
+            entry = package.RuntimeCopy(root, Path("runtime/compiler"), frozenset({"manual"}))
+            copied = {str(destination).replace("\\", "/") for _source, destination in package.runtime_files(entry)}
+            self.assertEqual(copied, {"runtime/compiler/bin/clang.exe", "runtime/compiler/lib/builtin.a"})
+
+    def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.object(package, "ROOT", root):
+                self.assertEqual(package._managed_path(root / "build/windows/dist/app"), root / "build/windows/dist/app")
+                for target in (root / "source.py", root / "build/windows-other", root / "build/windows/../source.py"):
+                    with self.subTest(target=target), self.assertRaises(ValueError):
+                        package._managed_path(target)
+
+    def test_unknown_existing_package_is_preserved_and_owned_rebuild_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build = root / "build/windows"
+            dist = build / "dist"
+            output = dist / "LVGLGui"
+            output.mkdir(parents=True)
+            user_file = output / "keep.txt"
+            user_file.write_text("user content", encoding="utf-8")
+            values = {"ROOT": root, "BUILD_ROOT": build, "DIST_ROOT": dist, "PACKAGE_ROOT": output,
+                      "ZIP_PATH": build / "LVGLGui-windows-x64.zip", "OWNER_FILE": build / "package-owner.json"}
+            with patch.multiple(package, **values):
+                with self.assertRaisesRegex(RuntimeError, "unowned"):
+                    package._claim_build_directory()
+                self.assertEqual(user_file.read_text(encoding="utf-8"), "user content")
+                package.OWNER_FILE.write_text(json.dumps({"schema": 1, "project_root": str(root), "package_root": str(output)}), encoding="utf-8")
+                package._claim_build_directory()
+                self.assertTrue(user_file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

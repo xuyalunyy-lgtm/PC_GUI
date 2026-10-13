@@ -1,0 +1,59 @@
+# Windows 便携版打包
+
+入口是 `desktop/launcher.py`，打包配置是 `desktop/windows-package.json`。产物为带资源目录的 Windows x64 应用，运行者不需要安装 Python。请完整解压后启动 `LVGLGui.exe`；不要只复制 EXE。应用目录不需要可写，用户数据默认写入 `%LOCALAPPDATA%\LVGLGui`，可通过环境变量 `AGENT_GUI_DATA_DIR` 指定其他可写目录。
+
+## 重复构建
+
+在仓库根目录使用 Windows x64 Python 3.11：
+
+```powershell
+python -m venv build/package-venv
+.\build\package-venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build\package-venv\Scripts\python.exe scripts/package_windows.py --plan
+.\build\package-venv\Scripts\python.exe scripts/package_windows.py
+```
+
+首次构建之前，需要准备完整的 `runtime/`、有效的 `preview_wasm/dist/` 以及已编译的 `runtime/webview2/sdk/CanvasWebViewHost.exe`。`--plan` 只检查本地输入、显示体积和素材清单，不安装依赖或生成文件。打包脚本不会下载工具链。
+
+输出位置：
+
+- `build/windows/dist/LVGLGui/`：可直接运行的完整目录。
+- `build/windows/LVGLGui-windows-x64.zip`：便携分发包。
+- `build/windows/LVGLGui-windows-x64.zip.sha256`：压缩包 SHA-256。
+- `build/windows/dist/LVGLGui/package-manifest.json`：构建版本、图片和运行环境文件清单。
+- `build/windows/dist/LVGLGui/README.txt`：Windows 用户使用说明；`licenses/INDEX.txt` 索引随附许可证。
+
+脚本将 PyInstaller 中间文件、spec 和缓存都限制在 `build/windows/`。仅当所有者记录匹配本仓库时，才允许 PyInstaller 替换它之前产生的应用目录；遇到未知的已有应用目录或 ZIP 会停止，不递归清理未知目录。重复构建会覆盖此脚本管理的便携包，运行前应关闭其中的程序。
+
+## 包含内容
+
+只读网页、示例、字体、WASM 发布物与运行时 JS、C# 宿主源码及项目许可证放在 `_internal/`。图片通过递归扫描 `examples/*.json` 的 `asset` 引用选取，并包含 `demo.gif`、`placeholder.png` 两个内置素材；缺少被引用的素材会直接阻止构建，不携带无关的本地导入图片。
+
+`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM 的编译器、库与各目标 sysroot 保留完整，避免 Native 编译时丢失隐含依赖。
+
+精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试/示例/演示、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。LVGL 模拟器生成的 CMake 已明确关闭 examples 和 demos。代码生成、中文子集字体、WASM 即时预览及 Native 验证所需内容均保留。
+
+## 系统前置与验证
+
+目标机器仍需 .NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。包内的 SDK DLL 不是浏览器运行时；当前包使用系统 Evergreen，不复制开发机的已安装浏览器目录。
+
+构建脚本检查 Native 工具路径、主要资源存在性及打包后的 WASM 哈希/源 JS 一致性。它不自动启动 GUI，也不重新编译 LVGL/WASM；交付前应从产物目录验证启动、示例、中文预览、生成 C 代码和一次 Native 编译，并至少在未安装 Python 的 Windows 环境验证启动。
+
+构建完成后运行冻结程序自检和 WebView2 自动化验证。默认功能验收使用 4 页、每页 50 个控件，共 200 个控件：
+
+```powershell
+.\build\package-venv\Scripts\python.exe scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe
+# 只运行冻结程序自检：追加 --skip-ui
+```
+
+大规模压力验收单独运行，使用 4 页、每页 500 个控件，共 2,000 个控件，并将结果保存在独立目录：
+
+```powershell
+.\build\package-venv\Scripts\python.exe scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --large-project --output artifacts/package_verify_large
+```
+
+默认功能验收通过只能说明 200 控件场景通过，不能视为 2,000 控件压力验收通过。发布记录应分别注明两种场景的结果；超时、卡死或失败报告应保留。
+
+验证使用隔离的数据目录，默认功能验收报告位于 `artifacts/package_verify/`，上述压力命令报告位于 `artifacts/package_verify_large/`。随包的 README 说明完整解压、WebView2 前置和数据位置；`licenses/` 额外包含 Python、Pillow、PyInstaller 通知，以及来自官方源的 Ninja COPYING 和 WebView2 SDK NuGet LICENSE。
+
+应用资源位置与可写数据位置由冻结启动入口和路径适配器处理。`runtime/` 必须随 EXE 保留；字体和网页等只读内容位于 `_internal/`。分发包应保留所有随附许可证。

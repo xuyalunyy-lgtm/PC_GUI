@@ -1,0 +1,12 @@
+{
+  "readonly_data": [
+    "canvas_web",
+    "examples",
+    "fonts",
+    "preview_wasm/dist",
+    "preview_wasm/js",
+    "canvas_webview_host.cs",
+    "LICENSE"
+  ],
+  "collect_submodules": ["codegen"]
+}

@@ -1,0 +1,6 @@
+Ninja 1.13.2 COPYING:
+https://raw.githubusercontent.com/ninja-build/ninja/v1.13.2/COPYING
+
+Microsoft.Web.WebView2 1.0.2903.40 LICENSE.txt:
+Extracted without modification from the official NuGet package:
+https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg
