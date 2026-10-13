@@ -75,3 +75,8 @@ For packaged runtime regression coverage, run
 `python scripts/verify_editor_workflow.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-validation --locked-sdl-cache`.
 This holds a Windows file lock on an isolated legacy SDL2 download cache while
 the editor builds, starts and stops the native simulator using bundled tools.
+
+Windows native validation uses `CREATE_NO_WINDOW` for compiler/font helpers,
+process discovery/cleanup and simulator launch. This suppresses console windows
+while keeping the SDL/Win32 simulator window visible and build diagnostics in
+the editor log.

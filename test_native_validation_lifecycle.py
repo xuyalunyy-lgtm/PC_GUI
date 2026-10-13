@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import tempfile
 import threading
+import sys
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -150,6 +152,8 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.assertFalse(second_token.is_set())
         self.app._preview_session.fail_current.assert_not_called()
         launch.assert_called_once()
+        if sys.platform == "win32":
+            self.assertTrue(launch.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
         self.assertEqual(self.app._run_controller.stage, RunStage.RUNNING)
 
     def test_cancelled_preparation_keeps_stopped_state(self) -> None:

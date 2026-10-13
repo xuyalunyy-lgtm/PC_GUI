@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, requires_data_port, validate_spec
 from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
+from infrastructure.processes import consoleless_process_options
 from ui_productivity import generate
 
 
@@ -159,7 +160,8 @@ def _kill_process_tree(pid: int) -> None:
     if pid <= 0:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=15)
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=15,
+                       **consoleless_process_options())
         return
     try:
         subprocess.run(["kill", "-TERM", str(pid)], capture_output=True, timeout=5)
@@ -186,6 +188,7 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
         listing = subprocess.run(
             ["wmic", "process", "where", "\"Name='ninja.exe' or Name='cmake.exe'\"", "get", "ProcessId,CommandLine,ExecutablePath", "/FORMAT:LIST"],
             capture_output=True, text=True, errors="replace", timeout=15,
+            **consoleless_process_options(),
         )
         blob = listing.stdout
     except OSError as exc:
@@ -215,6 +218,7 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
             fallback = subprocess.run(
                 [str(powershell), "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name = 'ninja.exe' OR Name = 'cmake.exe'\" | Select-Object ProcessId,CommandLine,ExecutablePath | ConvertTo-Json -Compress"],
                 capture_output=True, text=True, errors="replace", timeout=15,
+                **consoleless_process_options(),
             )
             parsed = json.loads(fallback.stdout or "[]")
             if isinstance(parsed, dict):
@@ -285,6 +289,7 @@ def _run_cancellable(command: list[str], *, cancel_event: threading.Event | None
     process = subprocess.Popen(
         command, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, errors="replace",
+        **consoleless_process_options(),
     )
     while True:
         try:

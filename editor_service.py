@@ -4386,7 +4386,11 @@ class EditorService:
                             self.status.configure(text="未找到 ui_lvgl_simulator.exe")
                             self._emit_ui()
                             return
-                        self._simulator_process = subprocess.Popen([str(exe)], cwd=str(exe.parent))
+                        from infrastructure.processes import consoleless_process_options
+
+                        self._simulator_process = subprocess.Popen(
+                            [str(exe)], cwd=str(exe.parent), **consoleless_process_options(),
+                        )
                         self._run_controller.complete(request, running=True)
                         self._preview_session.state = "live"
                         self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
