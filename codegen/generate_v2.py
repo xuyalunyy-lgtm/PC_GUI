@@ -19,15 +19,9 @@ from codegen.runtime_state import (
     emit_runtime_state_header,
     runtime_state_type_name,
 )
-from ui_productivity import (
-    BEGIN,
-    END,
-    CONTAINER_TYPES,
-    c_utf8_string,
-    materialize_dependencies,
-    normalize_project,
-    validate_spec,
-)
+from codegen.c_support import BEGIN, END, c_utf8_string
+from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
+from infrastructure.assets import materialize_dependencies
 
 
 def _size_expr(size: SizeExpr) -> str:

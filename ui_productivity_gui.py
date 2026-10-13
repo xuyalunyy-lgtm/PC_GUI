@@ -20,11 +20,21 @@ from editor_core import (
     localized_text,
     rename_image_asset,
 )
-from editor_service import EditorService as UiProductivityApp
+from editor_service import EditorService
 from editor_service import Image, ImageDraw, ImageTk
 from lvgl_simulator import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
 from ui_editor import main as _editor_main
 from webview2_embed import WebView2Host, repair_webview2
+
+
+class UiProductivityApp(EditorService):
+    """Compatibility entry for callers using the former desktop app class."""
+
+    def mainloop(self) -> None:
+        from ui_editor import run_editor
+
+        run_editor(self)
+
 
 __all__ = [
     "CONTROL_GALLERY_EXAMPLE",

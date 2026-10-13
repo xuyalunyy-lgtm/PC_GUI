@@ -13,8 +13,61 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-BEGIN = "/* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */"
-END = "/* --- GUI GENERATED CODE END --- */"
+from domain.generation import resolve_generation_target
+from infrastructure.paths import IMAGE_DIR
+
+# Compatibility exports: shared rules live below the CLI/generator entry point.
+from domain.project import (
+    CONTAINER_TYPES,
+    DEFAULT_FONT_SIZE,
+    EVENT_CODES,
+    FLEX_ALIGNS,
+    FLEX_FLOWS,
+    GRID_ALIGNS,
+    MAX_FONT_SIZE,
+    MIN_FONT_SIZE,
+    STYLE_PARTS,
+    STYLE_PROPERTIES,
+    STYLE_STATES,
+    WIDGET_TYPES,
+    _collect_widget_font_sizes,
+    _normalize_font_size,
+    _validate_event,
+    _validate_widget_parents,
+    descendant_ids,
+    ensure_page_keyboard_links,
+    external_control_properties,
+    is_project_spec,
+    keyboard_for_textarea,
+    link_keyboard_and_textarea,
+    normalize_project,
+    ordered_widgets,
+    project_default_font_size,
+    project_font_sizes,
+    project_font_symbol,
+    requires_data_port,
+    requires_data_port_v4,
+    selected_external_control_properties,
+    textarea_for_keyboard,
+    validate_project,
+    validate_spec,
+    widget_abs_xy,
+    widget_parent_id,
+    widgets_by_id,
+)
+from domain.identifiers import (
+    C_RESERVED_IDENTIFIERS,
+    c_ident,
+)
+from codegen.c_support import (
+    BEGIN,
+    END,
+    c_utf8_string,
+)
+from infrastructure.assets import (
+    materialize_dependencies,
+)
+
 SLOT_BEGIN = "/* === USER SLOTS BEGIN === */"
 SLOT_END = "/* === USER SLOTS END === */"
 LIFECYCLE_BEGIN = "/* === USER PAGE LIFECYCLE BEGIN === */"
@@ -22,506 +75,11 @@ LIFECYCLE_END = "/* === USER PAGE LIFECYCLE END === */"
 CUSTOM_BEGIN = "/* === USER CUSTOM CODE VIA AGENT BEGIN === */"
 CUSTOM_END = "/* === USER CUSTOM CODE VIA AGENT END === */"
 
-# The generator deliberately keeps this registry platform-neutral: it models
-# LVGL widgets and never a display, touch or board driver.  The GUI imports it
-# too, so validation, canvas defaults and C emission share one vocabulary.
-WIDGET_TYPES = frozenset({
-    "label", "button", "slider", "image", "container", "custom_container", "component",
-    "switch", "checkbox", "bar", "arc", "dropdown", "roller", "textarea", "keyboard",
-    "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led",
-})
-EVENT_CODES = {
-    "clicked": "LV_EVENT_CLICKED", "pressed": "LV_EVENT_PRESSED", "released": "LV_EVENT_RELEASED",
-    "value_changed": "LV_EVENT_VALUE_CHANGED", "ready": "LV_EVENT_READY", "cancel": "LV_EVENT_CANCEL",
-    "focused": "LV_EVENT_FOCUSED", "defocused": "LV_EVENT_DEFOCUSED", "scroll": "LV_EVENT_SCROLL",
-    "gesture": "LV_EVENT_GESTURE",
-}
-STYLE_PARTS = {"main", "indicator", "knob", "items", "selected", "cursor", "scrollbar"}
-STYLE_STATES = {"default", "pressed", "focused", "checked", "disabled", "edited"}
-FLEX_FLOWS = {"row", "row_wrap", "row_reverse", "row_wrap_reverse", "column", "column_wrap", "column_reverse", "column_wrap_reverse"}
-FLEX_ALIGNS = {"start", "end", "center", "space_evenly", "space_around", "space_between"}
-GRID_ALIGNS = {"start", "end", "center", "stretch", "space_evenly", "space_around", "space_between"}
-STYLE_PROPERTIES = {
-    "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
-    "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
-    "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
-    "transform_rotation", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
-}
-DEFAULT_FONT_SIZE = 14
-MIN_FONT_SIZE = 8
-MAX_FONT_SIZE = 48
-
-
-def external_control_properties(widget_type: str) -> tuple[str, ...]:
-    """Return the explicit, stable UI properties that can have generated APIs."""
-    properties = ["visible", "enabled", "bg_color", "text_color"]
-    if widget_type in {"label", "button", "checkbox", "textarea"}:
-        properties.append("text")
-    if widget_type in {"dropdown", "roller"}:
-        properties.append("options")
-    if widget_type in {"slider", "bar", "arc"}:
-        properties.append("value")
-    if widget_type in {"switch", "checkbox"}:
-        properties.append("checked")
-    if widget_type == "image":
-        properties.append("asset")
-    return tuple(properties)
-
-
-def selected_external_control_properties(widget: dict[str, Any]) -> tuple[str, ...]:
-    """Resolve the single supported explicit external-control selection."""
-    config = widget.get("external_control")
-    supported = external_control_properties(str(widget.get("type") or ""))
-    if isinstance(config, dict) and isinstance(config.get("properties"), list):
-        selected = set(config["properties"])
-        return tuple(prop for prop in supported if prop in selected)
-    return ()
-
-
-def _normalize_font_size(value: Any, label: str = "font_size") -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
-    try:
-        numeric = float(value)
-        size = int(numeric)
-    except (TypeError, ValueError):
-        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
-    if numeric != size or not MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
-        raise ValueError(f"{label} must be an integer from {MIN_FONT_SIZE} to {MAX_FONT_SIZE}")
-    return size
-
-
-def project_font_symbol(size: int) -> str:
-    return f"ui_project_font_{int(size)}"
-
-
-def project_default_font_size(spec: dict[str, Any]) -> int:
-    screen = spec.get("screen", {}) if isinstance(spec.get("screen", {}), dict) else {}
-    if "font_size" in screen:
-        return _normalize_font_size(screen["font_size"], "screen.font_size")
-    return DEFAULT_FONT_SIZE
-
-
-def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
-    style = widget.get("style")
-    if isinstance(style, dict) and "font_size" in style:
-        sizes.add(_normalize_font_size(style["font_size"]))
-    for entry in widget.get("styles", []) if isinstance(widget.get("styles"), list) else []:
-        props = entry.get("props", {}) if isinstance(entry, dict) else {}
-        if isinstance(props, dict) and "font_size" in props:
-            sizes.add(_normalize_font_size(props["font_size"]))
-
-
-def project_font_sizes(spec: dict[str, Any]) -> list[int]:
-    """Return every bitmap size the generator must emit, always including 14px."""
-    sizes = {DEFAULT_FONT_SIZE, project_default_font_size(spec)}
-    project = normalize_project(spec)
-    for page in project.get("pages") or []:
-        for widget in page.get("widgets") or []:
-            if isinstance(widget, dict):
-                _collect_widget_font_sizes(widget, sizes)
-    for component in project.get("components") or []:
-        for widget in (component.get("widgets") or []) if isinstance(component, dict) else []:
-            if isinstance(widget, dict):
-                _collect_widget_font_sizes(widget, sizes)
-    return sorted(sizes)
-
 
 def load_spec(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     validate_spec(data)
     return data
-
-
-def is_project_spec(data: dict[str, Any]) -> bool:
-    return isinstance(data, dict) and isinstance(data.get("pages"), list)
-
-
-def requires_data_port(project: dict[str, Any]) -> bool:
-    """Whether a project needs the v3 portable device-data runtime.
-
-    Legacy string model bindings retain the established v2 output unless the
-    author opts into a declared contract.  Object bindings and declared points
-    are intentional device integration work, so generation must never silently
-    fall back to a backend that cannot emit ``ui_data_port_t``.
-    """
-    contract = project.get("data_contract")
-    if isinstance(contract, dict) and bool(contract.get("points")):
-        return True
-    if isinstance(contract, dict) and bool(contract.get("commands")):
-        return True
-    for collection_name in ("pages", "components"):
-        for scope in project.get(collection_name) or []:
-            if not isinstance(scope, dict):
-                continue
-            for widget in scope.get("widgets") or []:
-                binding = widget.get("binding") if isinstance(widget, dict) else None
-                if isinstance(binding, dict) and any(isinstance(value, dict) for value in binding.values()):
-                    return True
-    if any(isinstance(component, dict) and component.get("data_ports") for component in project.get("components") or []):
-        return True
-    return False
-
-
-def requires_data_port_v4(project: dict[str, Any]) -> bool:
-    """Whether data-contract v2 semantics require stable UI endpoint APIs."""
-    contract = project.get("data_contract")
-    if isinstance(contract, dict) and int(contract.get("version", 1) or 1) >= 2:
-        return True
-    # Public component ports are a v2 contract feature.  A legacy project
-    # that happens to carry a similarly named extension must keep the v3
-    # generator/output until its data contract is explicitly migrated; this
-    # preserves the promised no-diff behaviour for untouched v1 projects.
-    return False
-
-
-def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[str, Any]:
-    """Return the project form while keeping legacy page specs readable.
-
-    Published editor revisions are immutable.  Scene/layout readers may opt
-    into a shallow project view with ``copy_data=False`` to avoid cloning all
-    pages before every canvas delta; mutation-capable callers retain the safe
-    deep-copy default.
-    """
-    if is_project_spec(data):
-        project = copy.deepcopy(data) if copy_data else dict(data)
-        project.setdefault("schema_version", 2)
-        project.setdefault("model", {})
-        return project
-    return {
-        "schema_version": 2,
-        "project": str(data.get("page", "project")),
-        "framework": data.get("framework"),
-        "qt_version": str(data.get("qt_version", "6")),
-        "lvgl_version": str(data.get("lvgl_version", "8")),
-        "screen": copy.deepcopy(data.get("screen", {"width": 320, "height": 240})),
-        "initial_page": str(data.get("page", "main")),
-        "components": copy.deepcopy(data.get("components", [])),
-        "model": copy.deepcopy(data.get("model", {})),
-        **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
-        "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
-        "_legacy": True,
-    }
-
-
-def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_names: set[str], targets: dict[str, dict[str, Any]]) -> None:
-    if event_name not in EVENT_CODES:
-        raise ValueError(f"{widget.get('id')}.events has unsupported event: {event_name}")
-    if not isinstance(event, dict) or event.get("action") not in {"navigate", "back", "set", "toggle", "show", "hide", "callback", "command"}:
-        raise ValueError(f"{widget.get('id')}.events.{event_name} has an unsupported action")
-    if event.get("action") == "command":
-        command = event.get("command")
-        if not isinstance(command, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:/-]*", command):
-            raise ValueError(f"{widget.get('id')}.events.{event_name}.command requires a valid command ID")
-        return
-    if event.get("action") == "navigate":
-        target = event.get("page")
-        if not isinstance(target, str) or target not in page_names:
-            raise ValueError(f"{widget.get('id')} navigates to unknown page: {target}")
-    if event.get("action") in {"set", "toggle", "show", "hide"}:
-        target = event.get("target")
-        if not isinstance(target, str) or target not in targets:
-            raise ValueError(f"{widget.get('id')}.events.{event_name} references an unknown target: {target}")
-    if event.get("action") == "set" and "value" not in event:
-        raise ValueError(f"{widget.get('id')}.events.{event_name}.set requires a value")
-    if event.get("action") == "set" and event.get("property", "opa") not in {"opa", "visible", "checked", "value", "text"}:
-        raise ValueError(f"{widget.get('id')}.events.{event_name}.set has an unsupported property")
-    if event.get("action") == "set":
-        prop = str(event.get("property", "opa"))
-        value = event.get("value")
-        if prop in {"visible", "checked"} and not isinstance(value, bool):
-            raise ValueError(f"{widget.get('id')}.events.{event_name}.set {prop} requires a boolean value")
-        if prop in {"value", "opa"} and (isinstance(value, bool) or not isinstance(value, (int, float))):
-            raise ValueError(f"{widget.get('id')}.events.{event_name}.set {prop} requires a numeric value")
-        if prop == "opa" and not 0 <= int(value) <= 255:
-            raise ValueError(f"{widget.get('id')}.events.{event_name}.set opa must be between 0 and 255")
-        if prop == "text" and not isinstance(value, str):
-            raise ValueError(f"{widget.get('id')}.events.{event_name}.set text requires a string value")
-    if event.get("action") in {"set", "toggle"}:
-        target_type = targets[str(event["target"])].get("type")
-        prop = "checked" if event.get("action") == "toggle" else event.get("property", "opa")
-        allowed = {
-            "checked": {"switch", "checkbox"},
-            "value": {"slider", "bar", "arc"},
-            "text": {"label", "checkbox", "dropdown", "roller", "textarea"},
-        }
-        if prop in allowed and target_type not in allowed[prop]:
-            raise ValueError(f"{widget.get('id')}.events.{event_name} cannot set {prop} on {target_type}")
-    if event.get("action") == "callback" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(event.get("name", ""))):
-        raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
-
-
-def validate_project(data: dict[str, Any]) -> None:
-    if not isinstance(data, dict) or not is_project_spec(data):
-        raise ValueError("project spec must contain a pages array")
-    if data.get("framework") not in {"qt", "lvgl"}:
-        raise ValueError("framework must be 'qt' or 'lvgl'")
-    if str(data.get("qt_version", "6")) not in {"5", "6"}:
-        raise ValueError("qt_version must be '5' or '6'")
-    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
-        raise ValueError("lvgl_version must be '8' or '9'")
-    if "schema_version" in data and (not isinstance(data["schema_version"], int) or data["schema_version"] < 1):
-        raise ValueError("schema_version must be a positive integer")
-    if "model" in data and not isinstance(data["model"], dict):
-        raise ValueError("model must be an object")
-    if "translations" in data:
-        translations = data["translations"]
-        if not isinstance(translations, dict) or not all(isinstance(language, str) and isinstance(strings, dict) and all(isinstance(key, str) and isinstance(value, str) for key, value in strings.items()) for language, strings in translations.items()):
-            raise ValueError("translations must map language codes to string maps")
-    for key in ("width", "height"):
-        if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
-            raise ValueError(f"screen.{key} must be a positive number")
-    page_names = set()
-    for page in data["pages"]:
-        name = page.get("name") if isinstance(page, dict) else None
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            raise ValueError("each page name must be a valid identifier")
-        if name in page_names:
-            raise ValueError(f"duplicate page name: {name}")
-        page_names.add(name)
-    initial = data.get("initial_page")
-    if not isinstance(initial, str) or initial not in page_names:
-        raise ValueError(f"initial_page must reference an existing page: {initial}")
-    base = {"framework": data["framework"], "screen": data["screen"], "components": data.get("components", [])}
-    for page in data["pages"]:
-        page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
-        validate_spec(page_data, _skip_events=True)
-        targets = {str(widget["id"]): widget for widget in page_data["widgets"]}
-        for widget in page_data["widgets"]:
-            events = widget.get("events", {})
-            if events:
-                if not isinstance(events, dict):
-                    raise ValueError(f"{widget['id']}.events must be an object")
-                for event_name, event in events.items():
-                    _validate_event(widget, str(event_name), event, page_names, targets)
-    # Imported lazily so this low-level module remains usable by the data
-    # contract itself without a circular import.
-    from data_contract import validate_data_contract
-    validate_data_contract(data)
-
-
-def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
-    if not isinstance(data, dict):
-        raise ValueError("spec must be an object")
-    if is_project_spec(data):
-        validate_project(data)
-        return
-    if data.get("framework") not in {"qt", "lvgl"}:
-        raise ValueError("framework must be 'qt' or 'lvgl'")
-    if str(data.get("qt_version", "6")) not in {"5", "6"}:
-        raise ValueError("qt_version must be '5' or '6'")
-    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
-        raise ValueError("lvgl_version must be '8' or '9'")
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
-        raise ValueError("page must be a valid C/C++ identifier")
-    if not isinstance(data.get("widgets", []), list):
-        raise ValueError("widgets must be an array")
-    screen = data.get("screen", {"width": 320, "height": 240})
-    if not isinstance(screen, dict):
-        raise ValueError("screen must be an object")
-    for key in ("width", "height"):
-        if not isinstance(screen.get(key), (int, float)) or screen[key] <= 0:
-            raise ValueError(f"screen.{key} must be a positive number")
-    if "font_size" in screen:
-        _normalize_font_size(screen.get("font_size"), "screen.font_size")
-    allowed = WIDGET_TYPES
-    style_colors = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
-    style_numbers = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255), "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE)}
-    ids = set()
-    image_symbols = set()
-    for widget in data["widgets"]:
-        wid = widget.get("id")
-        if not isinstance(wid, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", wid):
-            raise ValueError("each widget id must be a valid identifier")
-        if wid in ids:
-            raise ValueError(f"duplicate widget id: {wid}")
-        ids.add(wid)
-        if widget.get("type") not in allowed:
-            raise ValueError(f"unsupported widget type: {widget.get('type')}")
-        if widget.get("type") == "component" and not widget.get("component"):
-            raise ValueError(f"{wid} of type component requires a component name")
-        if "component" in widget and not isinstance(widget["component"], str):
-            raise ValueError(f"{wid}.component must be a string")
-        if widget.get("type") == "image":
-            asset = widget.get("asset")
-            if not isinstance(asset, str) or not asset or Path(asset).is_absolute() or ".." in Path(asset).parts:
-                raise ValueError(f"{wid}.asset must be a relative asset path")
-            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
-            if symbol in image_symbols:
-                raise ValueError(f"duplicate LVGL image symbol: {symbol}")
-            image_symbols.add(symbol)
-            image_align = widget.get("image_align", "contain")
-            if image_align not in {"contain", "stretch", "cover", "center"}:
-                raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
-        if widget.get("type") in {"slider", "bar", "arc"}:
-            minimum = widget.get("min_value", 0)
-            maximum = widget.get("max_value", 100)
-            value = widget.get("value", minimum)
-            if not all(isinstance(item, (int, float)) for item in (minimum, maximum, value)) or minimum > maximum or not minimum <= value <= maximum:
-                raise ValueError(f"{wid} slider range/value is invalid")
-        style = widget.get("style", {})
-        if not isinstance(style, dict):
-            raise ValueError(f"{wid}.style must be an object")
-        unsupported_style = set(style) - STYLE_PROPERTIES - {"indicator_color", "knob_color"}
-        if unsupported_style:
-            raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported_style))}")
-        for key in style_colors:
-            if key in style and (not isinstance(style[key], str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", style[key])):
-                raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
-        for key, (minimum, maximum) in style_numbers.items():
-            if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
-                raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
-        if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
-            raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
-        styles = widget.get("styles", [])
-        if styles and not isinstance(styles, list):
-            raise ValueError(f"{wid}.styles must be an array")
-        for entry in styles:
-            if not isinstance(entry, dict) or entry.get("part", "main") not in STYLE_PARTS or entry.get("state", "default") not in STYLE_STATES:
-                raise ValueError(f"{wid}.styles entries require a supported part and state")
-            props = entry.get("props", {})
-            if not isinstance(props, dict) or set(props) - STYLE_PROPERTIES:
-                raise ValueError(f"{wid}.styles has unsupported properties")
-            for key, value in props.items():
-                if key.endswith("_color") and (not isinstance(value, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", value)):
-                    raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
-                if key == "text_align" and value not in {"left", "center", "right", "auto"}:
-                    raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")
-                if key == "font_family" and value not in {"cjk", "latin", "montserrat"}:
-                    raise ValueError(f"{wid}.styles.font_family must be cjk, latin, or montserrat")
-                if key == "font_size":
-                    _normalize_font_size(value, f"{wid}.styles.font_size")
-                    continue
-                if key == "font_family":
-                    continue
-                if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
-                    raise ValueError(f"{wid}.styles.{key} must be an integer")
-        layout = widget.get("layout")
-        if layout is not None:
-            if not isinstance(layout, dict) or layout.get("type") not in {"flex", "grid"}:
-                raise ValueError(f"{wid}.layout.type must be flex or grid")
-            if layout.get("type") == "flex":
-                if layout.get("flow", "row_wrap") not in FLEX_FLOWS:
-                    raise ValueError(f"{wid}.layout.flow is unsupported")
-                for key in ("main_place", "cross_place", "track_place"):
-                    if layout.get(key, "start") not in FLEX_ALIGNS:
-                        raise ValueError(f"{wid}.layout.{key} is unsupported")
-            if layout.get("type") == "grid":
-                for key in ("columns", "rows"):
-                    if key in layout and (not isinstance(layout[key], list) or not layout[key]):
-                        raise ValueError(f"{wid}.layout.{key} must be a non-empty array")
-        grid = widget.get("grid")
-        if grid is not None and (not isinstance(grid, dict) or not all(key in {"column", "row", "column_span", "row_span", "x_align", "y_align"} for key in grid)):
-            raise ValueError(f"{wid}.grid has unsupported properties")
-        if isinstance(grid, dict):
-            for key in ("x_align", "y_align"):
-                if grid.get(key, "stretch") not in GRID_ALIGNS:
-                    raise ValueError(f"{wid}.grid.{key} is unsupported")
-        binding = widget.get("binding")
-        if binding is not None and (
-            not isinstance(binding, dict)
-            or not all(isinstance(key, str) and isinstance(value, (str, dict)) for key, value in binding.items())
-        ):
-            raise ValueError(f"{wid}.binding must map properties to model keys or binding objects")
-        if "text_key" in widget and not isinstance(widget["text_key"], str):
-            raise ValueError(f"{wid}.text_key must be a string")
-        if "focus_order" in widget and (not isinstance(widget["focus_order"], int) or widget["focus_order"] < 0):
-            raise ValueError(f"{wid}.focus_order must be a non-negative integer")
-        if "focusable" in widget and not isinstance(widget["focusable"], bool):
-            raise ValueError(f"{wid}.focusable must be a boolean")
-        if "external_control" in widget:
-            external = widget["external_control"]
-            if not isinstance(external, dict):
-                raise ValueError(f"{wid}.external_control must be an explicit property selection")
-            unknown = set(external) - {"properties"}
-            if unknown:
-                raise ValueError(f"{wid}.external_control contains unknown fields: {', '.join(sorted(unknown))}")
-            properties = external.get("properties")
-            if not isinstance(properties, list) or not properties:
-                raise ValueError(f"{wid}.external_control.properties must be a non-empty list")
-            if any(not isinstance(item, str) for item in properties) or len(set(properties)) != len(properties):
-                raise ValueError(f"{wid}.external_control.properties must contain unique property names")
-            supported = set(external_control_properties(str(widget.get("type") or "")))
-            invalid = [item for item in properties if item not in supported]
-            if invalid:
-                raise ValueError(f"{wid}.external_control properties are not supported: {', '.join(invalid)}")
-        for key in ("x", "y", "width", "height"):
-            value = widget.get(key, 0)
-            if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
-                raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
-        if (isinstance(widget.get("width", 0), (int, float)) and widget.get("width", 0) < 0) or (isinstance(widget.get("height", 0), (int, float)) and widget.get("height", 0) < 0):
-            raise ValueError(f"{wid} dimensions cannot be negative")
-        if "scrollable" in widget:
-            if widget.get("type") not in {"container", "custom_container"}:
-                raise ValueError(f"{wid}.scrollable is only valid on containers")
-            if not isinstance(widget.get("scrollable"), bool):
-                raise ValueError(f"{wid}.scrollable must be a boolean")
-    # Code generation normalizes reserved names (for example, ``page`` becomes
-    # ``page_widget``) and gives containers an extra ``__visual`` object. Both
-    # transformations must remain one-to-one or a valid-looking DSL document
-    # emits duplicate C declarations.
-    generated_symbols: dict[str, str] = {}
-    for widget in data["widgets"]:
-        wid = str(widget["id"])
-        symbols = [c_ident(wid)]
-        if widget.get("type") == "container":
-            symbols.append(f"{c_ident(wid)}__visual")
-        for symbol in symbols:
-            other = generated_symbols.get(symbol)
-            if other is not None:
-                raise ValueError(f"widget ids {other} and {wid} generate the same C identifier: {symbol}")
-            generated_symbols[symbol] = wid
-    _validate_widget_parents(data["widgets"])
-    targets = {str(widget["id"]): widget for widget in data["widgets"]}
-    for index, widget in enumerate(data["widgets"]):
-        if widget.get("type") == "keyboard" and widget.get("target"):
-            target = widget["target"]
-            if not isinstance(target, str) or target not in targets or targets[target].get("type") != "textarea":
-                raise ValueError(f"{widget['id']}.target must reference a textarea")
-        if not _skip_events:
-            events = widget.get("events", {})
-            if events:
-                if not isinstance(events, dict):
-                    raise ValueError(f"{widget['id']}.events must be an object")
-                for event_name, event in events.items():
-                    _validate_event(widget, str(event_name), event, {str(data["page"])}, targets)
-    components = data.get("components", [])
-    if not isinstance(components, list):
-        raise ValueError("components must be an array")
-    component_names = set()
-    component_props: dict[str, set[str]] = {}
-    for component in components:
-        name = component.get("name")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            raise ValueError("each component name must be a valid identifier")
-        if name in component_names:
-            raise ValueError(f"duplicate component name: {name}")
-        component_names.add(name)
-        props = component.get("props", {})
-        if not isinstance(props, dict) or not all(isinstance(prop, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop) and isinstance(default, str) for prop, default in props.items()):
-            raise ValueError(f"{name}.props must map valid names to string defaults")
-        component_props[name] = set(props)
-        for key in ("width", "height"):
-            if not isinstance(component.get(key, 0), (int, float)) or component.get(key, 0) < 0:
-                raise ValueError(f"{name}.{key} must be a non-negative number")
-    for widget in data["widgets"]:
-        if "component" in widget and widget["component"] not in component_names:
-            raise ValueError(f"{widget['id']} references unknown component: {widget['component']}")
-        if "props" in widget:
-            if widget.get("type") != "component" or not isinstance(widget["props"], dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in widget["props"].items()):
-                raise ValueError(f"{widget['id']}.props is only valid for component string properties")
-            unknown_props = set(widget["props"]) - component_props.get(str(widget.get("component")), set())
-            if unknown_props:
-                raise ValueError(f"{widget['id']} uses unknown component properties: {', '.join(sorted(unknown_props))}")
-    # Components use the same node grammar as pages; validating their tree here
-    # prevents a library component from becoming a hidden codegen failure.
-    for component in components:
-        nested = component.get("widgets", [])
-        if nested:
-            if not isinstance(nested, list):
-                raise ValueError(f"{component['name']}.widgets must be an array")
-            component_refs = [{key: value for key, value in item.items() if key != "widgets"} for item in components]
-            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": data.get("lvgl_version", "9"), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
 
 
 def parse_value(raw: str) -> Any:
@@ -554,173 +112,8 @@ def set_property(spec: dict[str, Any], expression: str) -> None:
     raise ValueError(f"unknown widget: {widget_id}")
 
 
-CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "table", "tabview", "tileview"})
-
-
-def widget_parent_id(widget: dict[str, Any] | None) -> str:
-    if not widget:
-        return ""
-    parent = widget.get("parent")
-    if not isinstance(parent, str) or not parent.strip():
-        return ""
-    return parent
-
-
-def widgets_by_id(widgets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {str(widget.get("id")): widget for widget in widgets if widget.get("id")}
-
-
-def ordered_widgets(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Parents before children; sibling order follows the original list."""
-    children: dict[str, list[dict[str, Any]]] = {}
-    roots: list[dict[str, Any]] = []
-    for widget in widgets:
-        parent = widget_parent_id(widget)
-        if parent:
-            children.setdefault(parent, []).append(widget)
-        else:
-            roots.append(widget)
-    result: list[dict[str, Any]] = []
-
-    def walk(nodes: list[dict[str, Any]]) -> None:
-        for node in nodes:
-            result.append(node)
-            walk(children.get(str(node.get("id")), []))
-
-    walk(roots)
-    if len(result) != len(widgets):
-        seen = {id(item) for item in result}
-        result.extend(item for item in widgets if id(item) not in seen)
-    return result
-
-
-def widget_abs_xy(widget: dict[str, Any], widgets: list[dict[str, Any]]) -> tuple[int, int]:
-    by_id = widgets_by_id(widgets)
-    x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
-    seen: set[str] = set()
-    parent = widget_parent_id(widget)
-    while parent and parent not in seen:
-        seen.add(parent)
-        node = by_id.get(parent)
-        if node is None:
-            break
-        x += int(node.get("x", 0))
-        y += int(node.get("y", 0))
-        parent = widget_parent_id(node)
-    return x, y
-
-
-def descendant_ids(widget_id: str, widgets: list[dict[str, Any]]) -> set[str]:
-    ids = {widget_id}
-    changed = True
-    while changed:
-        changed = False
-        for widget in widgets:
-            wid = str(widget.get("id", ""))
-            if wid and widget_parent_id(widget) in ids and wid not in ids:
-                ids.add(wid)
-                changed = True
-    return ids
-
-
-def _validate_widget_parents(widgets: list[dict[str, Any]]) -> None:
-    by_id = widgets_by_id(widgets)
-    for widget in widgets:
-        wid = str(widget.get("id", ""))
-        parent = widget.get("parent")
-        if parent is None or parent == "":
-            continue
-        if not isinstance(parent, str):
-            raise ValueError(f"{wid}.parent must be a widget id")
-        if parent == wid:
-            raise ValueError(f"{wid} cannot parent itself")
-        if parent not in by_id:
-            raise ValueError(f"{wid} parent does not exist: {parent}")
-        if by_id[parent].get("type") not in CONTAINER_TYPES:
-            raise ValueError(f"{wid} parent must be a container")
-        seen: set[str] = set()
-        current = parent
-        while current:
-            if current == wid or current in seen:
-                raise ValueError(f"{wid} parent cycle")
-            seen.add(current)
-            current = widget_parent_id(by_id.get(current))
-
-
-# Widget DSL ids are user-facing; generated C cannot use keywords or the
-# page locals that lvgl_code already emits (page, view, router, ...).
-C_RESERVED_IDENTIFIERS = frozenset({
-    "auto", "break", "case", "char", "const", "continue", "default", "do",
-    "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
-    "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
-    "static", "struct", "switch", "typedef", "union", "unsigned", "void",
-    "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex",
-    "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
-    "bool", "true", "false", "nullptr",
-    "root", "page", "view", "router", "parent", "group", "event", "index",
-    "value", "key", "e",
-})
-
-
-def c_ident(name: str) -> str:
-    ident = str(name or "widget")
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
-        ident = "w_" + re.sub(r"[^A-Za-z0-9_]", "_", ident)
-        ident = re.sub(r"_+", "_", ident).strip("_") or "widget"
-        if ident[0].isdigit():
-            ident = "w_" + ident
-    if ident in C_RESERVED_IDENTIFIERS:
-        return ident + "_widget"
-    return ident
-
-
 def wname(widget: dict[str, Any]) -> str:
     return c_ident(str(widget.get("id", "widget")))
-
-
-def keyboard_for_textarea(widgets: list[dict[str, Any]], textarea_id: str | None) -> dict[str, Any] | None:
-    """Keyboard that should appear for this textarea: explicit target, else the page keyboard."""
-    if not textarea_id:
-        return None
-    tid = str(textarea_id)
-    keyboards = [item for item in widgets if item.get("type") == "keyboard"]
-    if not keyboards:
-        return None
-    claimed = next((item for item in keyboards if str(item.get("target") or "") == tid), None)
-    return claimed or keyboards[0]
-
-
-def textarea_for_keyboard(widgets: list[dict[str, Any]], keyboard: dict[str, Any], focus_id: str | None = None) -> dict[str, Any] | None:
-    if focus_id:
-        bound = keyboard_for_textarea(widgets, focus_id)
-        if bound is not None and str(bound.get("id")) == str(keyboard.get("id")):
-            focused = next((item for item in widgets if str(item.get("id")) == str(focus_id) and item.get("type") == "textarea"), None)
-            if focused:
-                return focused
-    target = str(keyboard.get("target") or "")
-    if target:
-        hit = next((item for item in widgets if str(item.get("id")) == target and item.get("type") == "textarea"), None)
-        if hit:
-            return hit
-    return next((item for item in widgets if item.get("type") == "textarea"), None)
-
-
-def link_keyboard_and_textarea(widgets: list[dict[str, Any]], widget: dict[str, Any]) -> None:
-    """Fill keyboard.target when a textarea and keyboard share a page and the link is still empty."""
-    wtype = widget.get("type")
-    if wtype == "keyboard" and not str(widget.get("target") or ""):
-        textarea = next((item for item in reversed(widgets) if item.get("type") == "textarea" and item is not widget), None)
-        if textarea:
-            widget["target"] = str(textarea.get("id"))
-    elif wtype == "textarea":
-        keyboard = next((item for item in widgets if item.get("type") == "keyboard" and not str(item.get("target") or "")), None)
-        if keyboard:
-            keyboard["target"] = str(widget.get("id"))
-
-
-def ensure_page_keyboard_links(widgets: list[dict[str, Any]]) -> None:
-    for widget in widgets:
-        link_keyboard_and_textarea(widgets, widget)
 
 
 def component_class(name: str) -> str:
@@ -819,44 +212,6 @@ private:
 }}
 '''
     return header, source
-
-
-def c_utf8_string(value: str) -> str:
-    """Return a C string literal with explicit UTF-8 bytes for LVGL.
-
-    Hex escapes must be terminated before a following hex digit, otherwise
-    ``"\\xA5" + "1234"`` becomes ``\\xA51234`` and fails to compile.
-    """
-    encoded = str(value).encode("utf-8")
-    parts: list[str] = []
-    after_hex = False
-    hex_digits = set("0123456789abcdefABCDEF")
-    for byte in encoded:
-        if 0x20 <= byte <= 0x7E and byte not in (0x22, 0x5C):
-            ch = chr(byte)
-            if after_hex and ch in hex_digits:
-                parts.append('""')
-            parts.append(ch)
-            after_hex = False
-        elif byte == 0x22:
-            parts.append('\\"')
-            after_hex = False
-        elif byte == 0x5C:
-            parts.append('\\\\')
-            after_hex = False
-        elif byte == 0x0A:
-            parts.append('\\n')
-            after_hex = False
-        elif byte == 0x0D:
-            parts.append('\\r')
-            after_hex = False
-        elif byte == 0x09:
-            parts.append('\\t')
-            after_hex = False
-        else:
-            parts.append(f"\\x{byte:02X}")
-            after_hex = True
-    return '"' + "".join(parts) + '"'
 
 
 def _main_style_items(style: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
@@ -1808,41 +1163,6 @@ def _remove_stale_generated(folder: Path, wanted_stems: set[str], suffixes: tupl
             path.unlink()
 
 
-def materialize_dependencies(spec: dict[str, Any], out: Path, image_roots: tuple[Path, ...] = ()) -> list[Path]:
-    """Copy image inputs and LVGL-ready resources into a portable delivery tree."""
-    project = normalize_project(spec)
-    images_dir = out / "dependencies" / "images"
-    lvgl_assets_dir = out / "dependencies" / "lvgl_assets"
-    default_images = Path(__file__).resolve().parent / "images"
-    roots = tuple(Path(root) for root in image_roots) + (default_images,)
-    copied: list[Path] = []
-    seen: set[str] = set()
-    scopes = list(project["pages"]) + list(project.get("components") or [])
-    for scope in scopes:
-        for widget in scope.get("widgets", []):
-            if widget.get("type") != "image":
-                continue
-            asset = str(widget.get("asset", ""))
-            if not asset or asset in seen:
-                continue
-            seen.add(asset)
-            source = Path(asset)
-            candidates = (source,) + tuple(root / asset for root in roots)
-            source = next((candidate for candidate in candidates if candidate.is_file()), None)
-            if source is None:
-                raise FileNotFoundError(f"找不到图片依赖: {asset}")
-            images_dir.mkdir(parents=True, exist_ok=True)
-            copied_image = images_dir / Path(asset).name
-            if not copied_image.exists() or copied_image.read_bytes() != source.read_bytes():
-                shutil.copy2(source, copied_image)
-            copied.append(copied_image)
-            if project["framework"] == "lvgl":
-                from lvgl_assets import convert_image_to_lvgl
-                converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir)
-                copied.extend((converted.output, converted.output.with_suffix(".meta.json")))
-    return copied
-
-
 def delivery_manifest(spec: dict[str, Any]) -> str:
     """A hardware-neutral contract for build systems and CI resource checks."""
     project = normalize_project(spec)
@@ -1873,7 +1193,7 @@ def resource_estimate(spec: dict[str, Any], image_root: Path | None = None) -> d
     project = normalize_project(spec)
     widgets = [widget for page in project["pages"] for widget in page.get("widgets", [])]
     assets = {str(widget.get("asset", "")) for widget in widgets if widget.get("type") == "image"}
-    root = image_root or (Path(__file__).resolve().parent / "images")
+    root = image_root or IMAGE_DIR
     asset_bytes = sum((root / Path(asset).name).stat().st_size for asset in assets if (root / Path(asset).name).is_file())
     # Object struct sizes are LVGL-config dependent; count is the reliable
     # portable input to a target-side RAM budget rather than a false byte value.
@@ -1902,16 +1222,10 @@ target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | None = None) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
-    api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
-        2 if generator_api_version is None else int(generator_api_version)
-    )
-    if requires_data_port(project):
-        if str(project.get("lvgl_version", "9")) != "9":
-            raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
-        api = 4 if requires_data_port_v4(project) else 3
+    api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
@@ -1967,17 +1281,11 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
     return paths + materialize_dependencies(project, out)
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | None = None) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None) -> list[Path]:
     if is_project_spec(spec):
         return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version)
     project = normalize_project(spec)
-    api = 1 if generator_api_version is None and str(project.get("lvgl_version", "9")) != "9" else (
-        2 if generator_api_version is None else int(generator_api_version)
-    )
-    if requires_data_port(project):
-        if str(project.get("lvgl_version", "9")) != "9":
-            raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
-        api = 4 if requires_data_port_v4(project) else 3
+    api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
         return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
@@ -2194,7 +1502,7 @@ def main() -> int:
                 set_property(spec, change)
             args.spec.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         from project_diagnostics import diagnose_project, has_errors
-        generator = "v3" if str(spec.get("generator_api_version", 2)) in {"3", "v3"} else "v2"
+        generator = f"v{resolve_generation_target(spec)}"
         image_dir = Path(args.spec).resolve().parent / "images"
         if not image_dir.is_dir():
             image_dir = Path("images")

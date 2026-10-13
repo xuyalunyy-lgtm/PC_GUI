@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ui_productivity import CONTAINER_TYPES, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
+from domain.project import CONTAINER_TYPES, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
 
 
 @dataclass(frozen=True)

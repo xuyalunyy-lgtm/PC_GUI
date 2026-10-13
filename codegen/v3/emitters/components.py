@@ -10,7 +10,7 @@ from codegen.v3.enums import BindingKind, LayoutKind, StylePart, StyleState, Wid
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, fingerprint, size_expr, style_prop_payload
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, obj_set_call
-from ui_productivity import BEGIN, END, c_utf8_string
+from codegen.c_support import BEGIN, END, c_utf8_string
 
 
 def _comp_widget_access(widget: WidgetIR) -> str:

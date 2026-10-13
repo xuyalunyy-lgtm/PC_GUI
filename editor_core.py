@@ -13,16 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from dsl_patch import apply_ops
-from ui_productivity import normalize_project, validate_spec
-
-
-ROOT = Path(__file__).resolve().parent
-EXAMPLE = ROOT / "examples" / "dashboard.json"
-CONTROL_GALLERY_EXAMPLE = ROOT / "examples" / "lvgl_control_gallery.json"
-IMAGE_DIR = ROOT / "images"
-LVGL_ASSET_DIR = ROOT / "lvgl_assets"
-LOG_PATH = ROOT / "ui_productivity_gui.log"
-SETTINGS_PATH = ROOT / "ui_productivity_settings.json"
+from domain.project import normalize_project, validate_spec
+from infrastructure.paths import (
+    ROOT, EXAMPLE, CONTROL_GALLERY_EXAMPLE, IMAGE_DIR, LVGL_ASSET_DIR,
+    LOG_PATH, SETTINGS_PATH,
+)
 
 
 def pick_directory(
@@ -280,6 +275,7 @@ def localized_text(value: str, language: str) -> str:
 
 
 def configure_runtime_log() -> logging.Logger:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("ui_productivity_gui")
     logger.setLevel(logging.DEBUG)
     logger.propagate = False

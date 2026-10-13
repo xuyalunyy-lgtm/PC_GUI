@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ui_productivity import CONTAINER_TYPES, keyboard_for_textarea, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
+from domain.project import CONTAINER_TYPES, keyboard_for_textarea, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
 
 
 def _as_int(value: Any, default: int = 0) -> int:

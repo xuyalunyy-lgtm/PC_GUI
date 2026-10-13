@@ -27,7 +27,8 @@ from codegen.v3.emitters.data import (
     emit_v2_compat_adapter,
 )
 from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
-from ui_productivity import materialize_dependencies, normalize_project, validate_project
+from infrastructure.assets import materialize_dependencies
+from domain.project import normalize_project, validate_project
 
 
 def _write(path: Path, content: str) -> Path:
@@ -392,7 +393,9 @@ def generate_v3(
     paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
     paths.append(preview_path)
-    image_dir = Path(__file__).resolve().parents[2] / "images"
+    from infrastructure.paths import IMAGE_DIR
+
+    image_dir = IMAGE_DIR
     quality_paths = write_quality_artifacts(out, ir, paths, image_dir=image_dir)
     paths.extend(quality_paths)
     generated_rel.extend([

@@ -16,7 +16,7 @@ from codegen.v3.emitters._util import (
 )
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
 from codegen.v3.emitters.styles import collect_style_pools, emit_widget_styles
-from ui_productivity import c_utf8_string
+from codegen.c_support import c_utf8_string
 
 
 def _creator(widget: WidgetIR, project: ProjectIR) -> str:

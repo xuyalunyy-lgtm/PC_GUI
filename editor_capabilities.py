@@ -2,12 +2,14 @@
 """编辑器统一能力查询：WASM / Generator v2 / v3 支持矩阵。"""
 from __future__ import annotations
 
+from domain.generation import capability_backend
+
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
-from ui_productivity import EVENT_CODES, STYLE_PROPERTIES, WIDGET_TYPES
+from domain.project import EVENT_CODES, STYLE_PROPERTIES, WIDGET_TYPES
 
 
 CAPABILITY_CATALOG_VERSION = 2
@@ -202,7 +204,7 @@ def widget_capability(type_name: str) -> dict[str, Any]:
 
 def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str]:
     """WASM 与当前生成器共同支持的可编辑属性（含编辑器元数据）。"""
-    backend: Backend = "v3" if str(generator) in {"3", "v3"} else "v2"
+    backend: Backend = capability_backend(generator)
     cap = widget_capability(type_name)
     names: set[str] = set()
     for prop in cap.get("properties") or []:
@@ -214,7 +216,7 @@ def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str
 
 
 def property_support(type_name: str, prop_name: str, *, generator: str = "v2") -> dict[str, Any]:
-    backend: Backend = "v3" if str(generator) in {"3", "v3"} else "v2"
+    backend: Backend = capability_backend(generator)
     for prop in widget_capability(type_name).get("properties") or []:
         if prop.get("name") == prop_name:
             editor_only = prop.get(backend) == "editor_only" or prop_name in EDITOR_ONLY_FIELDS

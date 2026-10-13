@@ -142,7 +142,7 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
 
 
 def _emit_set_text(source: CWriter, target: WidgetIR, obj: str, value: str, dsl_path: str, *, owner: str = "page") -> None:
-    from ui_productivity import c_utf8_string
+    from codegen.c_support import c_utf8_string
 
     lit = c_utf8_string(value)
     if target.kind == WidgetKind.LABEL:

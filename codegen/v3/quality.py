@@ -8,6 +8,7 @@ from typing import Any
 
 from codegen.v3.ir import ProjectIR
 from codegen.v3.resources import collect_resources, estimate_context_bytes
+from infrastructure.paths import IMAGE_DIR
 
 
 SEVERITY_BLOCKING = "blocking"
@@ -45,7 +46,7 @@ def build_warning_report(project: ProjectIR, *, image_dir: Path | None = None) -
             })
 
     resources = collect_resources(project)
-    image_root = image_dir or Path("images")
+    image_root = image_dir or IMAGE_DIR
     used_assets = {item.key for item in resources if item.kind == "image"}
     if image_root.is_dir():
         for path in sorted(image_root.iterdir()):

@@ -2,6 +2,8 @@
 """统一工程诊断：结构、能力、事件目标、资源、页面可达性。"""
 from __future__ import annotations
 
+from domain.generation import capability_backend, resolve_generation_target
+
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -10,8 +12,8 @@ from typing import Any, Iterable
 from codegen.issues import GenerationIssue
 from data_contract import collect_data_contract_issues
 from editor_capabilities import EDITOR_ONLY_FIELDS, property_support, widget_capability
-from editor_core import IMAGE_DIR
-from ui_productivity import STYLE_PROPERTIES, normalize_project, validate_spec
+from infrastructure.paths import IMAGE_DIR
+from domain.project import STYLE_PROPERTIES, normalize_project, validate_spec
 
 
 LEVEL_MAP = {"错误": "error", "警告": "warning", "提示": "info", "通过": "info"}
@@ -187,7 +189,7 @@ def _check_capability_fields(
     findings: list[GenerationIssue] = []
     type_name = str(widget.get("type") or "")
     cap = widget_capability(type_name)
-    backend = "v3" if str(generator) in {"3", "v3"} else "v2"
+    backend = capability_backend(generator)
     if cap.get(backend) == "unsupported" or cap.get("wasm") == "unsupported":
         findings.append(_issue(
             "error", "capability", "widget.unsupported",
@@ -335,7 +337,7 @@ def diagnose_project(
     spec: dict[str, Any],
     *,
     image_dir: Path = IMAGE_DIR,
-    generator: str = "v2",
+    generator: str | None = None,
     revision: int = 0,
     include_pass: bool = False,
     missing_asset_level: str = "error",
@@ -353,6 +355,12 @@ def diagnose_project(
         if structure_issue is not None:
             findings.append(structure_issue)
         return _unique(findings)
+
+    try:
+        generator = f"v{resolve_generation_target(project, generator)}"
+    except ValueError as exc:
+        structure_issue = _structure_issue_from_exc(exc, revision=revision)
+        generator = "v2"
 
     # validate_spec 的事件类错误改由页面/组件专项检查产出（带 page_id / 焦点字段）。
     data_findings = _check_data_contract(project, revision=revision)
@@ -403,7 +411,7 @@ def diagnose_project_incremental(
     previous_issues: list[GenerationIssue] | None = None,
     change_set: dict[str, Any] | None = None,
     image_dir: Path = IMAGE_DIR,
-    generator: str = "v2",
+    generator: str | None = None,
     revision: int = 0,
     include_pass: bool = False,
     missing_asset_level: str = "error",
@@ -438,6 +446,13 @@ def diagnose_project_incremental(
         )
 
     try:
+        target = resolve_generation_target(spec, generator)
+        if target != resolve_generation_target(previous_spec, generator):
+            return diagnose_project(
+                spec, image_dir=image_dir, generator=generator, revision=revision,
+                include_pass=include_pass, missing_asset_level=missing_asset_level,
+            )
+        generator = f"v{target}"
         project = normalize_project(spec)
     except Exception:
         return diagnose_project(

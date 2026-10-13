@@ -28,7 +28,7 @@ from codegen.v3.emitters.bindings import (
 from codegen.v3.emitters.events import emit_event_callbacks, emit_event_registrations
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics
 from codegen.v3.emitters.widgets import emit_all_widgets
-from ui_productivity import BEGIN, END
+from codegen.c_support import BEGIN, END
 
 
 def emit_page_header(project: ProjectIR, page: PageIR) -> str:

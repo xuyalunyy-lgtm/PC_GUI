@@ -16,12 +16,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from application.editor_host import EditorHost
+from application.scenario_session import ScenarioRuntime, ScenarioSession
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
 from data_binding_graph import apply_transform, iter_binding_routes
 from data_contract import bindable_properties, contract_projection, migrate_project_to_v2, parse_binding
 from data_binding_workflow import preflight_data_binding
-from debug_scenario import ScenarioRecorder, compare_results, validate_scenario
+from domain.generation import resolve_generation_target
+from infrastructure.paths import DEFAULT_GENERATED_DIR, PREVIEW_CACHE_DIR, PREVIEW_DIR
 from dummy_ui import (
     DummyBool,
     DummyCanvas,
@@ -80,25 +83,21 @@ from runtime_data import RuntimeDataSession
 from runtime_commands import RuntimeCommandSession
 from lvgl_simulator import lvgl_structure_key
 from run_pipeline import RunController, RunStage
-from ui_productivity import (
+from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
-    generate,
     is_project_spec,
     link_keyboard_and_textarea,
-    lvgl_code,
     normalize_project,
     ordered_widgets,
-    requires_data_port,
-    requires_data_port_v4,
     ensure_page_keyboard_links,
     textarea_for_keyboard,
     validate_spec,
-    verify_source,
     widget_abs_xy,
     widget_parent_id,
     widgets_by_id,
 )
+from ui_productivity import generate, lvgl_code, verify_source
 
 try:
     from PIL import Image, ImageDraw, ImageTk
@@ -126,9 +125,9 @@ class EditorService:
         self._canvas_bridge = CanvasBridge()
         self._canvas_bridge.on_intent = self._on_canvas_intent
         self._canvas_bridge.on_outbound = self._on_bridge_outbound
-        self._canvas_host = None
+        self._canvas_host: EditorHost | None = None
         self._on_ui: Outbound | None = None
-        self._run_controller = RunController(Path(__file__).resolve().parent / "runtime" / "preview")
+        self._run_controller = RunController(PREVIEW_DIR)
         self._simulator_process = None
         self._validation_armed = False
         self._simulator_structure_key = ""
@@ -204,10 +203,17 @@ class EditorService:
         self._runtime_commands.configure(self._document.spec, preserve=False)
         self._runtime_timeout_lock = threading.Lock()
         self._runtime_timeout_timer: threading.Timer | None = None
-        self._scenario_recorder = ScenarioRecorder()
-        self._scenario_document: dict[str, Any] | None = None
-        self._scenario_replay: dict[str, Any] | None = None
-        self._scenario_replaying = False
+        self._scenario_session = ScenarioSession(ScenarioRuntime(
+            project=lambda: self._document.spec,
+            current_page=lambda: str(self.current_page or ""),
+            is_running=lambda: self.run_mode,
+            enter_run_mode=lambda: self._set_run_mode(True),
+            checkpoint=self._scenario_checkpoint,
+            begin_replay=self._begin_scenario_replay,
+            restore_runtime=self._restore_scenario_runtime,
+            apply_action=self._apply_scenario_action,
+            refresh=self._refresh_scenario_runtime,
+        ))
         self._gif_items: dict = {}
         self._gif_jobs: dict = {}
         self._image_refs: dict = {}
@@ -309,6 +315,57 @@ class EditorService:
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
 
+    def attach_host(self, host: EditorHost) -> None:
+        """Connect transport output without exposing bridge/session internals."""
+        self._canvas_host = host
+        self._canvas_bridge.on_outbound = self._on_bridge_outbound
+        self.bind_ui(host.post_json)
+        self._ensure_preview_font_mount()
+
+    def publish_ui_state(self, *, force_full: bool = True) -> None:
+        if self._canvas_host is not None:
+            self._canvas_host.post_json(self.format_ui_message(self.ui_state(), force_full=force_full))
+
+    def handle_host_state(self, state: str, detail: str) -> None:
+        mapped = {
+            "ready": CanvasState.READY,
+            "loading": CanvasState.LOADING,
+            "unavailable": CanvasState.UNAVAILABLE,
+        }.get(state, CanvasState.LOADING)
+        self._canvas_bridge.set_state(mapped, detail)
+        self._on_canvas_state(mapped, detail)
+        self.publish_ui_state()
+
+    def handle_host_message(self, message: dict[str, Any]) -> None:
+        """Dispatch decoded host messages and preserve their wire responses."""
+        host = self._canvas_host
+        if host is None:
+            raise RuntimeError("Attach an editor host before dispatching messages")
+        kind = str(message.get("type") or "")
+        if kind == "command":
+            name = str(message.get("name") or "")
+            result = self.handle_command(message)
+            if name == "request_code":
+                host.post_json({"type": "command_result", "result": result.get("result") or {}})
+                return
+            state = result.get("state") or self.ui_state()
+            cmd_result = result.get("result") or {}
+            if isinstance(cmd_result, dict) and cmd_result.get("request_id") is not None:
+                host.post_json({"type": "command_result", "result": cmd_result})
+            host.post_json(self.format_ui_message(state))
+            if cmd_result.get("allow") and name in {"request_close", "confirm_close"}:
+                host.post_json({
+                    "type": "host_control", "name": "allow_close",
+                    "request_id": cmd_result.get("request_id"),
+                })
+            return
+        if kind == "request_ui_sync":
+            self.publish_ui_state()
+            return
+        self._canvas_bridge.handle_web_message(message)
+        if kind == "ready":
+            self.publish_ui_state()
+
     def configure_launch_mode(self, mode: str) -> None:
         """Apply host-specific file-I/O restrictions before the UI connects."""
         if mode not in {"desktop", "browser_debug", "automation"}:
@@ -395,12 +452,7 @@ class EditorService:
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
         data = spec or self._document.spec
-        if requires_data_port_v4(data):
-            return "v4"
-        if requires_data_port(data):
-            return "v3"
-        version = data.get("generator_api_version", 2)
-        return "v3" if str(version) in {"3", "v3"} else "v2"
+        return f"v{resolve_generation_target(data)}"
 
     def _compute_ui_analysis(
         self,
@@ -863,7 +915,7 @@ class EditorService:
                     self._ensure_preview_font_mount()
                 else:
                     try:
-                        cache_root = Path(__file__).resolve().parent / ".ui_preview_cache"
+                        cache_root = PREVIEW_CACHE_DIR
                         font_assets = generate_preview_font_bins(
                             preview_spec,
                             cache_root,
@@ -2261,68 +2313,35 @@ class EditorService:
         }
 
     def _record_scenario_action(self, action: dict[str, Any]) -> None:
-        if self._scenario_replaying or not self.run_mode or self._scenario_recorder.state != "recording":
-            return
-        self._scenario_recorder.record(action, checkpoint=self._scenario_checkpoint())
+        self._scenario_session.record(action)
 
     def _scenario_status(self) -> dict[str, Any]:
-        status = self._scenario_recorder.status()
-        if self._scenario_document is not None and status.get("state") not in {"recording", "paused"}:
-            status["action_count"] = len(self._scenario_document.get("actions") or [])
-            status["duration_ms"] = int(self._scenario_document.get("duration_ms") or status.get("duration_ms") or 0)
-        replay = self._scenario_replay
-        status.update({
-            "loaded": self._scenario_document is not None,
-            "replaying": replay is not None,
-            "replay_index": int((replay or {}).get("index", 0)),
-            "replay_total": len(((replay or {}).get("document") or {}).get("actions") or []),
-            "difference": copy.deepcopy((replay or {}).get("difference")),
-        })
-        return {"ok": True, **status}
+        return self._scenario_session.status()
 
     def _scenario_record_start(self) -> dict[str, Any]:
-        if not self.run_mode:
-            self._set_run_mode(True)
-        self._scenario_recorder.start(self._document.spec, initial_page=str(self.current_page or ""))
-        return self._scenario_status()
+        return self._scenario_session.start_recording()
 
     def _scenario_record_pause(self) -> dict[str, Any]:
-        self._scenario_recorder.pause()
-        return self._scenario_status()
+        return self._scenario_session.pause_recording()
 
     def _scenario_record_resume(self) -> dict[str, Any]:
-        self._scenario_recorder.resume()
-        return self._scenario_status()
+        return self._scenario_session.resume_recording()
 
     def _scenario_record_stop(self) -> dict[str, Any]:
-        self._scenario_document = self._scenario_recorder.stop()
-        return {**self._scenario_status(), "scenario": copy.deepcopy(self._scenario_document)}
+        return self._scenario_session.stop_recording()
 
     def _scenario_export(self) -> dict[str, Any]:
-        document = self._scenario_document or self._scenario_recorder.document()
-        return {
-            "ok": True, "filename": "debug-session.agscenario.json",
-            "text": json.dumps(document, ensure_ascii=False, indent=2) + "\n",
-        }
+        return self._scenario_session.export()
 
     def _scenario_import(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            document = json.loads(str(payload.get("text") or ""))
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            return {"ok": False, "error": f"场景 JSON 无效：{exc}"}
-        checked = validate_scenario(document, self._document.spec, strict=True)
-        if not checked.get("ok"):
-            return {"ok": False, "error": "；".join(checked.get("errors") or []), **checked}
-        self._scenario_document = copy.deepcopy(document)
-        return {"ok": True, **checked, "scenario": copy.deepcopy(document)}
+        return self._scenario_session.import_text(str(payload.get("text") or ""))
 
     def _scenario_replay_start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        document = payload.get("scenario") if isinstance(payload.get("scenario"), dict) else self._scenario_document
-        checked = validate_scenario(document, self._document.spec, strict=True)
-        if not checked.get("ok"):
-            return {"ok": False, "error": "；".join(checked.get("errors") or []), **checked}
-        if self._scenario_replay is not None:
-            self._scenario_replay_stop()
+        return self._scenario_session.start_replay(payload.get("scenario"))
+
+    def _begin_scenario_replay(self, initial_page: str) -> dict[str, Any]:
+        # This adapter owns runtime objects; ScenarioSession keeps the snapshot
+        # opaque and controls when it is restored.
         backup = {
             "runtime_data": copy.deepcopy(self._runtime_data), "page_state": copy.deepcopy(self._runtime_page_state),
             "component_state": copy.deepcopy(self._runtime_component_state),
@@ -2339,14 +2358,24 @@ class EditorService:
         self._runtime_history = []
         self._run_focus_id = None
         self.run_mode = True
-        self._select_page(str(document.get("initial_page") or self.current_page or ""))
-        self._scenario_replay = {
-            "document": copy.deepcopy(document), "index": 0, "results": [],
-            "backup": backup, "difference": None, "request_map": {},
-        }
-        return self._scenario_status()
+        self._select_page(initial_page)
+        return backup
 
-    def _apply_scenario_action(self, action: dict[str, Any]) -> None:
+    def _restore_scenario_runtime(self, backup: dict[str, Any]) -> None:
+        self._runtime_data = backup["runtime_data"]
+        self._runtime_commands = backup["runtime_commands"]
+        self._runtime_page_state = backup["page_state"]
+        self._runtime_component_state = backup["component_state"]
+        self.current_page = backup["page"]
+        self._runtime_history = backup["history"]
+        self._run_focus_id = backup["focus"]
+        self.run_mode = backup["run_mode"]
+
+    def _refresh_scenario_runtime(self) -> None:
+        self._bump_runtime_state_revision()
+        self.render_preview()
+
+    def _apply_scenario_action(self, action: dict[str, Any], request_map: dict[str, str]) -> None:
         kind = str(action.get("type") or "")
         if kind == "data":
             self._runtime_data.receive(
@@ -2381,9 +2410,7 @@ class EditorService:
                 str(action.get("command") or ""), copy.deepcopy(action.get("payload"))
             )
             if result.get("ok") and action.get("command_request_id"):
-                replay = self._scenario_replay
-                if isinstance(replay, dict):
-                    replay.setdefault("request_map", {})[str(action.get("command_request_id"))] = result.get("command_request_id")
+                request_map[str(action.get("command_request_id"))] = str(result.get("command_request_id") or "")
             if result.get("ok") and action.get("command_request_id") and action.get("accepted") is not None:
                 self._runtime_commands.confirm(
                     str(result.get("command_request_id") or ""),
@@ -2392,8 +2419,7 @@ class EditorService:
                     reason=str(action.get("reason") or ""),
                 )
         elif kind == "command_confirmation":
-            replay = self._scenario_replay or {}
-            request_id = (replay.get("request_map") or {}).get(
+            request_id = request_map.get(
                 str(action.get("command_request_id") or ""),
                 str(action.get("command_request_id") or ""),
             )
@@ -2433,61 +2459,13 @@ class EditorService:
             self._runtime_commands.tick()
 
     def _scenario_replay_step(self) -> dict[str, Any]:
-        replay = self._scenario_replay
-        if replay is None:
-            return {"ok": False, "error": "没有正在重放的场景"}
-        actions = replay["document"].get("actions") or []
-        index = int(replay.get("index", 0))
-        if index >= len(actions):
-            return {**self._scenario_status(), "complete": True, "results": copy.deepcopy(replay["results"])}
-        action = actions[index]
-        self._scenario_replaying = True
-        try:
-            self._apply_scenario_action(action)
-        finally:
-            self._scenario_replaying = False
-        checkpoint = self._scenario_checkpoint()
-        actual = {"index": index, "type": action.get("type"), "checkpoint": checkpoint}
-        replay["results"].append(actual)
-        replay["index"] = index + 1
-        expected = action.get("checkpoint")
-        if isinstance(expected, dict):
-            difference = compare_results({"actions": [{"checkpoint": expected}]}, {"actions": [actual]})
-            if not difference.get("ok"):
-                difference["index"] = index
-                replay["difference"] = difference
-                return {**self._scenario_status(), "ok": False, "difference": copy.deepcopy(difference), "stopped_on_difference": True}
-        self._bump_runtime_state_revision()
-        self.render_preview()
-        return {**self._scenario_status(), "complete": replay["index"] >= len(actions), "checkpoint": checkpoint}
+        return self._scenario_session.step()
 
     def _scenario_replay_continue(self, payload: dict[str, Any]) -> dict[str, Any]:
-        limit = max(1, min(int(payload.get("max_actions") or 10_000), 10_000))
-        result: dict[str, Any] = {"ok": True}
-        for _ in range(limit):
-            result = self._scenario_replay_step()
-            if not result.get("ok") or result.get("complete"):
-                break
-        return result
+        return self._scenario_session.continue_replay(int(payload.get("max_actions") or 10_000))
 
     def _scenario_replay_stop(self) -> dict[str, Any]:
-        replay = self._scenario_replay
-        if replay is None:
-            return self._scenario_status()
-        backup = replay["backup"]
-        report = {"schema": "agent-gui-debug-result-v1", "actions": copy.deepcopy(replay["results"]), "difference": copy.deepcopy(replay.get("difference"))}
-        self._runtime_data = backup["runtime_data"]
-        self._runtime_commands = backup["runtime_commands"]
-        self._runtime_page_state = backup["page_state"]
-        self._runtime_component_state = backup["component_state"]
-        self.current_page = backup["page"]
-        self._runtime_history = backup["history"]
-        self._run_focus_id = backup["focus"]
-        self.run_mode = backup["run_mode"]
-        self._scenario_replay = None
-        self._bump_runtime_state_revision()
-        self.render_preview()
-        return {"ok": True, "result": report, **self._scenario_status()}
+        return self._scenario_session.stop_replay()
 
     def _apply_patch_to_widget(
         self,
@@ -2856,6 +2834,9 @@ class EditorService:
         screen = project.get("screen", {"width": 320, "height": 240})
         project["screen"] = {"width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
         validate_spec(project)
+        # Validate target policy while this is still a private candidate. A
+        # rejected target must not replace the document and then break ui_state.
+        resolve_generation_target(project)
         return project
 
     def _apply_validated_project(self, project: dict[str, Any], *, keep_history: bool = False) -> None:
@@ -4159,7 +4140,7 @@ class EditorService:
         if folder:
             out = Path(folder)
         else:
-            initial = self.last_generated_dir or (ROOT / "build" / "generated")
+            initial = self.last_generated_dir or DEFAULT_GENERATED_DIR
             picked = pick_directory(title="选择生成目录", initialdir=initial)
             if picked is None:
                 self.status.configure(text="已取消生成")
@@ -6036,8 +6017,3 @@ class EditorService:
 
     def bind_all(self, *_args: object, **_kwargs: object) -> None:
         return None
-
-    def mainloop(self) -> None:
-        from ui_editor import run_editor
-
-        run_editor(self)

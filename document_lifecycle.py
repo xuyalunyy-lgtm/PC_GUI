@@ -74,8 +74,9 @@ def atomic_write_text(path: Path | str, text: str, *, encoding: str = "utf-8") -
 
 
 def default_recovery_root() -> Path:
-    local = os.environ.get("LOCALAPPDATA") or os.environ.get("HOME") or str(Path.home())
-    return Path(local) / "LVGLGui" / "recovery"
+    from infrastructure.paths import RECOVERY_ROOT
+
+    return RECOVERY_ROOT
 
 
 @dataclass

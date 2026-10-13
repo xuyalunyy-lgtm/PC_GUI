@@ -24,7 +24,7 @@ from codegen.ir import (
     WidgetIR,
 )
 from codegen.names import CNameRegistry
-from ui_productivity import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
+from domain.project import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
 
 
 def parse_size(value: Any) -> SizeExpr:

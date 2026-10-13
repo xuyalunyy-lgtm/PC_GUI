@@ -15,7 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ui_productivity import CONTAINER_TYPES, generate, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, requires_data_port, validate_spec
+from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, requires_data_port, validate_spec
+from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
+from ui_productivity import generate
 
 
 LVGL9_SIMULATOR_TAG = "v9.5.0"
@@ -178,7 +180,7 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
         ".ui_simulator\\build".lower(),
         ".ui_simulator/build".lower(),
     )
-    toolchain = str((application_directory() / "runtime" / "toolchain").resolve()).lower()
+    toolchains = tuple(str((root / "toolchain").resolve()).lower() for root in runtime_search_roots())
     try:
         listing = subprocess.run(
             ["wmic", "process", "where", "\"Name='ninja.exe' or Name='cmake.exe'\"", "get", "ProcessId,CommandLine,ExecutablePath", "/FORMAT:LIST"],
@@ -225,7 +227,7 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
     pids: list[int] = []
     for record in records:
         text = f"{record.get('CommandLine', '')} {record.get('ExecutablePath', '')}".lower()
-        if not (any(marker in text for marker in markers) or toolchain in text):
+        if not (any(marker in text for marker in markers) or any(toolchain in text for toolchain in toolchains)):
             continue
         try:
             pids.append(int(record["ProcessId"]))
@@ -311,14 +313,12 @@ def _write_text_if_changed(path: Path, content: str) -> bool:
 
 def application_directory() -> Path:
     """Return the install directory, including a frozen application build."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return APP_ROOT
 
 
 def bundled_runtime_directory() -> Path:
-    """Sidecar directory that a release package ships with the application."""
-    return application_directory() / "runtime"
+    """Writable runtime cache; source checkouts retain their runtime directory."""
+    return RUNTIME_DIR
 
 
 def sdl2_paths_at(root: Path) -> dict[str, str]:
@@ -354,19 +354,37 @@ def runtime_profile_at(root: Path) -> dict[str, str]:
     if not (paths["lvgl_root"] / "lvgl.h").is_file() or not all(path.is_file() for key, path in paths.items() if key != "lvgl_root"):
         return {}
     result = {key: str(path) for key, path in paths.items()}
+    result.update(font_converter_profile_at(root))
+    result.update(sdl2_paths_at(root))
+    return result
+
+
+def font_converter_profile_at(root: Path) -> dict[str, str]:
+    """Discover font tools independently of the optional native C toolchain."""
     optional = {
         "font_node": root / "font_tools" / str(FONT_CONVERTER["node"]["directory"]) / str(FONT_CONVERTER["node"]["executable"]),
         "font_converter": root / "font_tools" / str(FONT_CONVERTER["lv_font_conv"]["directory"]) / str(FONT_CONVERTER["lv_font_conv"]["executable"]),
     }
     if all(path.is_file() for path in optional.values()):
-        result.update({key: str(path) for key, path in optional.items()})
-    result.update(sdl2_paths_at(root))
-    return result
+        return {key: str(path) for key, path in optional.items()}
+    return {}
 
 
 def find_embedded_runtime() -> dict[str, str]:
     """Discover a complete sidecar runtime without changing files."""
-    return runtime_profile_at(bundled_runtime_directory())
+    for root in runtime_search_roots():
+        profile = runtime_profile_at(root)
+        if profile:
+            return profile
+    return {}
+
+
+def find_font_converter() -> dict[str, str]:
+    for root in runtime_search_roots():
+        profile = font_converter_profile_at(root)
+        if profile:
+            return profile
+    return {}
 
 
 def _tool_available(command: str) -> bool:
@@ -777,7 +795,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         raise ValueError(f"unsupported font formats: {unknown}")
 
     node, converter = profile.get("font_node"), profile.get("font_converter")
-    font = application_directory() / "fonts" / "SourceHanSansSC-Regular.otf"
+    font = FONT_DIR / "SourceHanSansSC-Regular.otf"
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
@@ -845,7 +863,9 @@ def generate_preview_font_bins(
     progress_callback: ProgressCallback | None = None,
 ) -> list[dict[str, Any]]:
     """Build WASM-loadable project subset fonts; returns ``[{size, asset, path}, ...]``."""
-    profile = profile or find_embedded_runtime() or {}
+    selected_profile = find_font_converter()
+    selected_profile.update(profile or find_embedded_runtime() or {})
+    profile = selected_profile
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # Reuse the simulator layout: out_dir/dependencies/fonts/ui_project_font_N.bin
