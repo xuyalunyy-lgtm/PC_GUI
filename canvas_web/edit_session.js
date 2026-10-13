@@ -4,6 +4,9 @@
 
   const LEAVE_EDIT_ACTIONS = new Set([
     "set_page", "select", "undo", "redo", "exit_scope", "enter_component",
+    // A blur can start a property request before a preview button is clicked.
+    // Wait for that request as well as edits still waiting for their debounce.
+    "set_run_mode", "start_simulator",
   ]);
 
   function failure(error) {

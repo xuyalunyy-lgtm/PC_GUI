@@ -92,7 +92,12 @@ python ui_productivity_gui.py
 - **问题面板**：错误/警告/信息筛选；点击定位页面、控件与属性；生成前预检有错误则阻止生成
 - 页面可达性：从 `initial_page` 静态遍历跳转（含组件内 navigate）；不可达页为警告
 - 运行模式测试 `navigate` / `back` 等事件
-- `Ctrl+Z` / `Ctrl+Y` 撤销重做，`Delete` 删除
+- `Ctrl+Z` 撤销；`Ctrl+Y` / `Ctrl+Shift+Z` 重做；输入框内保留文本自身的撤销重做，`Delete` 删除所选控件
+- `Ctrl+K` 打开命令面板，输入名称搜索、上下键选择、回车执行、Esc 关闭；“更多”菜单也可进入
+- `Ctrl+Shift+A` 添加控件；`Ctrl+O` 打开工程；`Ctrl+N` 新建；`Ctrl+Shift+G` 生成源文件
+- `F5` 进入**交互预览**，`Shift+F5` 返回编辑；切换前等待属性提交及 DSL 校验，无效输入会定位到对应字段。输入法组字期间不触发快捷操作
+- **原生验证**编译并打开独立 LVGL 模拟器；状态栏显示准备、编译、成功或失败，构建中可取消
+- 左侧页面区支持折叠与拖动分隔条调整高度；聚焦分隔条后用上下键微调、Shift 加速、Home/End 调整到边界。折叠后仍可切换当前页，布局设置跨启动保存
 
 图片导入到 `images/`，中文文件名会规范为 ASCII 安全名。GIF 在 WASM 预览中播放；Native 验证走 `lv_gif`。
 
@@ -165,6 +170,8 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 ```
 
 - 快路径 / 专业编辑：`python -m unittest test_preview_fast_path test_professional_edit`
+- 编辑器操作验收：`python scripts/verify_editor_workflow.py`（真实 WebView2；覆盖命令面板、快捷键、页面区和预览提交保护，报告与截图位于 `artifacts/editor_workflow/`）
+- 原生验证完整操作：上述命令追加 `--native-validation`；测试便携版可追加 `--exe build/windows/dist/LVGLGui/LVGLGui.exe`
 - 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout`
 - dist 白名单：`python -m unittest test_dist_whitelist`
 - 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）

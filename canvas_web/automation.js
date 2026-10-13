@@ -10,6 +10,7 @@
   const now = function () { return global.performance.now(); };
   const browserErrors = [];
   let lastProgress = null;
+  let workflowEvidence = null;
 
   if (typeof global.addEventListener === "function") {
     global.addEventListener("error", function (event) {
@@ -33,12 +34,17 @@
     const status = document.getElementById("status");
     return {
       last_progress: lastProgress,
+      workflow: workflowEvidence,
       revision: bridge && bridge.revision,
+      document_project: bridge && bridge.snapshot && bridge.snapshot.project,
+      frontend: global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
+        ? global.CanvasApp.getPerformanceSnapshot() : null,
+      preview_mode: (document.getElementById("preview-mode") || {}).textContent || null,
       options: bridge && bridge.options,
       projection: {
         revision: projection.revision, projection_sequence: projection.projection_sequence,
         selected_ids: projection.selected_ids,
-        selected_widget: { id: widget.id, binding: widget.binding, data_bindings: widget.data_bindings },
+        selected_widget: { id: widget.id, text: widget.text, width: widget.width, binding: widget.binding, data_bindings: widget.data_bindings },
         has_selected_value_sources: Object.prototype.hasOwnProperty.call(projection, "selected_value_sources"),
         selected_value_sources: projection.selected_value_sources == null ? null : projection.selected_value_sources,
       },
@@ -280,11 +286,349 @@
     postAutomationProgress("wasm_ready");
   }
 
+  function keyboard(target, key, options) {
+    target.dispatchEvent(new KeyboardEvent("keydown", Object.assign({
+      key: key, bubbles: true, cancelable: true,
+    }, options || {})));
+  }
+
+  function inputValue(input, value) {
+    if (!input) throw new Error("Expected editor input is missing");
+    input.focus();
+    input.value = value;
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+  }
+
+  function requireWorkflow(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+
+  function visibleFeedback() {
+    const element = document.getElementById("preview-operation-status");
+    if (!element || element.hidden) return false;
+    const style = global.getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
+      && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
+      && rect.left < global.innerWidth && rect.top < global.innerHeight;
+  }
+
+  async function runEditorWorkflow(scenario) {
+    const started = now();
+    const checks = {};
+    const commands = [];
+    const observed = [];
+    const programs = [];
+    workflowEvidence = { checks: checks, commands: commands, programs: programs };
+    const originalPush = bridge.push;
+    const originalResult = bridge.onCommandResult;
+    const originalPreview = bridge.onPreviewProgram;
+    // Observe the real transport without replacing any editor command. The
+    // chronology proves a mode change waited for the property acknowledgement.
+    bridge.push = function (message) {
+      if (message && message.type === "command") {
+        commands.push({ name: message.name, request_id: (message.payload || {}).request_id || "" });
+        observed.push({ type: "command", name: message.name, payload: message.payload || {} });
+      }
+      if (message && message.type === "client_error") {
+        browserErrors.push({ message: String(message.error || "Bridge client error"), message_type: String(message.message_type || "") });
+      }
+      return originalPush.apply(this, arguments);
+    };
+    bridge.onCommandResult = function (result) {
+      observed.push({ type: "result", request_id: result && result.request_id, ok: result && result.ok });
+      return originalResult.apply(this, arguments);
+    };
+    bridge.onPreviewProgram = function (message) {
+      const program = message && message.program;
+      if (program) {
+        const texts = {};
+        const handles = program.handles || {};
+        Object.keys(handles).forEach(function (id) {
+          const op = (program.ops || []).find(function (item) { return item.op === "set_text" && item.handle === handles[id]; });
+          if (op) texts[id] = op.text;
+        });
+        programs.push({
+          document_revision: message.document_revision, runtime_revision: message.runtime_revision,
+          generation: program.generation, page: message.page, texts: texts, error: message.error || "",
+        });
+        if (programs.length > 20) programs.shift();
+      }
+      return originalPreview.apply(this, arguments);
+    };
+    try {
+      bridge.ready();
+      bridge.requestFullSync();
+      await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
+      const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
+      const firstId = String(scenario.project.pages[0].widgets[0].id);
+      await command("open_text", { text: JSON.stringify(scenario.project), discard: true });
+      // Opening a document replaces the preview session and can reset its
+      // revision. Match the loaded document and rendered node, not the old
+      // session's revision or the independent UI projection revision.
+      await waitFor(function () {
+        return bridge.snapshot && bridge.snapshot.project === scenario.project.project
+          && currentPage() === firstPage && sceneNode(firstId);
+      }, "workflow fixture");
+      await setSelectedPage(firstPage, firstId);
+      await startWasmAcceptance();
+
+      postAutomationProgress("workflow_command_palette");
+      keyboard(document, "k", { ctrlKey: true });
+      await waitFor(function () {
+        const palette = document.getElementById("command-palette");
+        return palette && !palette.hidden && palette.contains(document.activeElement);
+      }, "Ctrl+K command palette");
+      const palette = document.getElementById("command-palette");
+      const search = palette.querySelector("input");
+      const registry = chrome.commands;
+      requireWorkflow(registry && typeof registry.list === "function", "Command registry is unavailable");
+      const coverage = ["open", "generate", "run", "design", "native", "undo", "redo"];
+      coverage.forEach(function (id) {
+        requireWorkflow(registry.get(id), "Missing editor command " + id);
+        requireWorkflow(palette.querySelector('[data-command-id="' + id + '"]'), "Missing palette command " + id);
+      });
+      // Opening/generating are covered by their actual registry/palette entries;
+      // unattended acceptance never invokes a native file picker or build.
+      checks.command_palette = { ok: true, shortcut: "Ctrl+K", command_ids: coverage };
+      const target = palette.querySelector('[data-command-id="log"]');
+      const rows = Array.from(palette.querySelectorAll("[data-command-id]"));
+      const targetIndex = rows.indexOf(target);
+      requireWorkflow(targetIndex > 0, "Log command must be reachable after the first palette row");
+      for (let index = 0; index < targetIndex; index += 1) keyboard(search, "ArrowDown");
+      requireWorkflow(target.classList.contains("active"), "ArrowDown did not select the log command");
+      keyboard(search, "ArrowUp");
+      requireWorkflow(rows[targetIndex - 1].classList.contains("active"), "ArrowUp did not select the previous command");
+      keyboard(search, "ArrowDown");
+      keyboard(search, "Enter");
+      await waitFor(function () {
+        const drawer = document.getElementById("bottom-drawer");
+        return palette.hidden && drawer && !drawer.hidden && drawer.querySelector('.side-panel[data-panel="log"].is-open');
+      }, "selected palette command execution");
+      checks.palette_keyboard = { ok: true, executed: "log", index: targetIndex };
+      document.getElementById("btn-close-drawer").click();
+
+      postAutomationProgress("workflow_page_panel");
+      const toggle = document.getElementById("page-panel-toggle");
+      const content = document.getElementById("page-panel-content");
+      const resizer = document.getElementById("page-panel-resizer");
+      const tree = document.getElementById("widget-tree");
+      requireWorkflow(toggle && content && resizer && tree, "Page panel controls are unavailable");
+      if (content.hidden) toggle.click();
+      await frame();
+      const expandedHeight = tree.getBoundingClientRect().height;
+      toggle.click();
+      await frame();
+      requireWorkflow(content.hidden && toggle.getAttribute("aria-expanded") === "false", "Page panel did not collapse accessibly");
+      const collapsedHeight = tree.getBoundingClientRect().height;
+      requireWorkflow(collapsedHeight > expandedHeight, "Collapsing pages did not give the widget tree more space");
+      requireWorkflow(JSON.parse(global.localStorage.getItem("uiproductivity.pagePanel.v1")).collapsed === true, "Collapsed page state was not saved");
+      toggle.click();
+      await frame();
+      requireWorkflow(!content.hidden && toggle.getAttribute("aria-expanded") === "true", "Page panel did not expand");
+      const beforeResize = document.getElementById("page-panel").getBoundingClientRect().height;
+      keyboard(resizer, "ArrowUp");
+      await frame();
+      const afterResize = document.getElementById("page-panel").getBoundingClientRect().height;
+      requireWorkflow(afterResize < beforeResize, "Page panel keyboard resize did not reduce its height");
+      keyboard(resizer, "ArrowDown");
+      await frame();
+      const handleRect = resizer.getBoundingClientRect();
+      const dragX = handleRect.left + handleRect.width / 2;
+      const dragY = handleRect.top + handleRect.height / 2;
+      const beforeDrag = document.getElementById("page-panel").getBoundingClientRect().height;
+      pointer(resizer, "pointerdown", dragX, dragY);
+      pointer(resizer, "pointermove", dragX, dragY + 24);
+      pointer(resizer, "pointerup", dragX, dragY + 24);
+      await frame();
+      const afterDrag = document.getElementById("page-panel").getBoundingClientRect().height;
+      requireWorkflow(afterDrag > beforeDrag, "Page panel pointer resize did not increase its height");
+      checks.page_panel = { ok: true, tree_expanded_height: expandedHeight, tree_collapsed_height: collapsedHeight, keyboard_resize_delta: afterResize - beforeResize, pointer_resize_delta: afterDrag - beforeDrag };
+
+      postAutomationProgress("workflow_mode_commit");
+      await selectWidgets([firstId]);
+      const oldText = String((bridge.uiProjection.selected_widget || {}).text || "");
+      const changedText = "预览提交成功";
+      const observationStart = observed.length;
+      inputValue(document.querySelector('#props [name="text"]'), changedText);
+      // Click immediately, before the debounce and without an artificial blur.
+      document.getElementById("btn-run").click();
+      await waitFor(function () { return bridge.options.run_mode === true; }, "interactive preview after property commit");
+      await waitFor(function () { return (bridge.uiProjection.selected_widget || {}).text === changedText; }, "committed selected text");
+      const modeEvents = observed.slice(observationStart);
+      const applyIndex = modeEvents.findIndex(function (event) { return event.type === "command" && event.name === "apply_properties"; });
+      const runIndex = modeEvents.findIndex(function (event) { return event.type === "command" && event.name === "set_run_mode" && event.payload.run === true; });
+      const applyRequest = applyIndex >= 0 && modeEvents[applyIndex].payload.request_id;
+      const resultIndex = modeEvents.findIndex(function (event) { return event.type === "result" && event.request_id === applyRequest && event.ok !== false; });
+      requireWorkflow(applyIndex >= 0 && resultIndex > applyIndex && runIndex > resultIndex, "Preview mode was sent before the property commit was acknowledged");
+      checks.mode_commit = { ok: true, command_order: modeEvents.filter(function (event) { return event.type === "command"; }).map(function (event) { return event.name; }) };
+      await waitFor(function () { return !registry.get("run").busy && registry.get("design").enabled; }, "preview action completion");
+      document.getElementById("btn-design").click();
+      await waitFor(function () { return bridge.options.run_mode === false; }, "return to design mode");
+      await waitFor(function () { return !registry.get("design").busy; }, "design action completion");
+      await selectWidgets([firstId]);
+
+      postAutomationProgress("workflow_shortcut_redo");
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      const commandStart = commands.length;
+      keyboard(document, "z", { ctrlKey: true });
+      await waitFor(function () { return (bridge.uiProjection.selected_widget || {}).text === oldText; }, "Ctrl+Z undo");
+      keyboard(document, "Z", { ctrlKey: true, shiftKey: true });
+      await waitFor(function () { return (bridge.uiProjection.selected_widget || {}).text === changedText; }, "Ctrl+Shift+Z redo");
+      const undoRedo = commands.slice(commandStart).filter(function (entry) { return entry.name === "undo" || entry.name === "redo"; }).map(function (entry) { return entry.name; });
+      requireWorkflow(JSON.stringify(undoRedo) === JSON.stringify(["undo", "redo"]), "Undo/redo shortcuts dispatched incorrect commands");
+      checks.shortcut_redo = { ok: true, dispatched: undoRedo };
+
+      postAutomationProgress("workflow_mode_validation");
+      await selectWidgets([firstId]);
+      const widthInput = document.querySelector('#props [name="width"]');
+      const previousWidth = widthInput.value;
+      inputValue(widthInput, "invalid-width");
+      requireWorkflow(widthInput.getAttribute("aria-invalid") === "true", "Invalid property was not marked");
+      const invalidCommandStart = commands.length;
+      document.getElementById("btn-run").click();
+      await waitFor(function () {
+        const status = document.getElementById("preview-operation-status");
+        return status && status.dataset.state === "error";
+      }, "mode validation error feedback");
+      requireWorkflow(bridge.options.run_mode === false, "Invalid properties allowed interactive preview");
+      requireWorkflow(!commands.slice(invalidCommandStart).some(function (entry) { return entry.name === "set_run_mode"; }), "Invalid mode switch reached the backend");
+      requireWorkflow(document.activeElement === widthInput, "Invalid property did not receive focus");
+      checks.mode_validation = { ok: true, error: document.getElementById("preview-operation-status").textContent, focused_field: widthInput.name };
+      requireWorkflow(visibleFeedback(), "Invalid property feedback is not visible");
+      inputValue(widthInput, previousWidth);
+      const flushed = await chrome.flushPendingEdits();
+      requireWorkflow(flushed && flushed.ok !== false, "Corrected property failed to commit");
+      document.getElementById("btn-run").click();
+      await waitFor(function () { return bridge.options.run_mode === true; }, "preview after corrected property");
+      await waitFor(function () { return !registry.get("run").busy && registry.get("design").enabled; }, "corrected preview action completion");
+      document.getElementById("btn-design").click();
+      await waitFor(function () { return bridge.options.run_mode === false; }, "final design mode");
+      await waitFor(function () { return !registry.get("design").busy; }, "corrected design action completion");
+
+      postAutomationProgress("workflow_dsl_validation");
+      async function choosePaletteCommand(id) {
+        keyboard(document, "k", { ctrlKey: true });
+        await waitFor(function () { return !palette.hidden; }, "command palette for " + id);
+        const row = palette.querySelector('[data-command-id="' + id + '"]');
+        requireWorkflow(row && !row.disabled, "Palette command is unavailable: " + id);
+        row.click();
+        await waitFor(function () { return !registry.get(id).busy; }, "palette command completion " + id);
+      }
+      await choosePaletteCommand("dsl");
+      const dsl = document.getElementById("dsl");
+      const validDsl = JSON.stringify(bridge.snapshot, null, 2);
+      const invalidDsl = "{ invalid workflow draft";
+      inputValue(dsl, invalidDsl);
+      const invalidDslStart = commands.length;
+      const invalidDslEvents = observed.length;
+      document.getElementById("btn-run").click();
+      await waitFor(function () {
+        return !registry.get("run").busy && document.getElementById("preview-operation-status").dataset.state === "error";
+      }, "invalid DSL preview rejection");
+      requireWorkflow(bridge.options.run_mode === false, "Invalid DSL entered preview mode");
+      requireWorkflow(!commands.slice(invalidDslStart).some(function (entry) { return entry.name === "set_run_mode"; }), "Invalid DSL reached the mode command");
+      requireWorkflow(document.activeElement === dsl && dsl.value === invalidDsl, "Invalid DSL draft was not retained and focused");
+      const validationStart = commands.length;
+      await choosePaletteCommand("validate");
+      requireWorkflow(!commands.slice(validationStart).some(function (entry) { return entry.name === "validate"; }), "Validation ran against the old document despite an invalid DSL draft");
+      requireWorkflow(document.activeElement === dsl && dsl.value === invalidDsl, "Validation did not retain and focus the invalid DSL draft");
+      const dslEvents = observed.slice(invalidDslEvents);
+      const failedFlushes = dslEvents.filter(function (event) { return event.type === "command" && event.name === "flush_edits"; }).filter(function (event) {
+        return dslEvents.some(function (response) { return response.type === "result" && response.request_id === event.payload.request_id && response.ok === false; });
+      });
+      requireWorkflow(failedFlushes.length === 2, "Both preview and validation must reject the invalid DSL through the backend");
+      inputValue(dsl, validDsl);
+      document.getElementById("btn-run").click();
+      await waitFor(function () { return bridge.options.run_mode === true && !registry.get("run").busy; }, "preview after corrected DSL");
+      checks.dsl_validation = { ok: true, rejected_draft_actions: ["run", "validate"], rejected_flushes: failedFlushes.length, corrected_draft_preview: true };
+      document.getElementById("btn-design").click();
+      await waitFor(function () { return bridge.options.run_mode === false && !registry.get("design").busy; }, "design after corrected DSL");
+      document.getElementById("btn-close-drawer").click();
+      await selectWidgets([firstId]);
+      let paintedProgram;
+      await waitFor(function () {
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        paintedProgram = programs.slice().reverse().find(function (program) {
+          return Number(program.document_revision) === Number(bridge.revision)
+            && Number(program.runtime_revision) === Number(state.scene_runtime_revision)
+            && program.page === firstPage && program.texts[firstId] === changedText;
+        });
+        return paintedProgram && Number.isFinite(Number(state.painted_generation))
+          && Number(state.painted_generation) === Number(paintedProgram.generation)
+          && Number(state.painted_generation) === Number(state.requested_generation)
+          && Number(state.scene_document_revision) === Number(bridge.revision);
+      }, "workflow final WASM frame", 30000);
+      const finalWidget = bridge.snapshot.pages.find(function (page) { return page.name === firstPage; }).widgets.find(function (widget) { return widget.id === firstId; });
+      requireWorkflow(finalWidget.text === changedText && sceneNode(firstId).text === changedText
+        && (bridge.uiProjection.selected_widget || {}).text === changedText, "Document, scene and inspector text diverged");
+      checks.preview_render = { ok: true, program: paintedProgram, widget_text: changedText };
+
+      postAutomationProgress("workflow_layout_feedback");
+      const props = document.getElementById("props");
+      const propsWidth = props.getBoundingClientRect().width;
+      const groups = Array.from(props.querySelectorAll(":scope > .prop-group")).filter(function (group) { return !group.hidden; });
+      requireWorkflow(propsWidth > 100 && groups.length > 0, "Inspector groups are unavailable");
+      const groupWidths = groups.map(function (group) { return group.getBoundingClientRect().width; });
+      requireWorkflow(groupWidths.every(function (width) { return width >= propsWidth * 0.95; }), "Inspector groups do not span the available panel width");
+      checks.inspector_layout = { ok: true, props_width: propsWidth, group_widths: groupWidths };
+      requireWorkflow(visibleFeedback(), "Successful preview feedback is not visible");
+      requireWorkflow(document.getElementById("preview-operation-status").dataset.state === "success", "Successful correction left preview feedback in an error state");
+      checks.preview_feedback = { ok: true, state: "success", message: document.getElementById("preview-operation-status").textContent };
+
+      if (scenario.native_validation) {
+        postAutomationProgress("workflow_native_validation");
+        const nativeStart = commands.length;
+        let nativeStarted = false;
+        try {
+          document.getElementById("btn-sim").click();
+          nativeStarted = true;
+          await waitFor(function () {
+            const feedback = document.getElementById("preview-operation-status");
+            if (!registry.get("native").busy && feedback.dataset.state === "error") throw new Error("Native validation was rejected: " + feedback.textContent);
+            return visibleFeedback() && feedback.dataset.state === "pending";
+          }, "visible native validation progress");
+          await waitFor(function () {
+            const stage = String(bridge.uiProjection.simulator_stage || "idle");
+            const log = document.getElementById("log");
+            if (stage === "failed") throw new Error("Native validation failed: " + String((log && (log.value || log.textContent)) || "").slice(-5000));
+            return stage === "running" && !registry.get("native").busy;
+          }, "native simulator running", Number(scenario.native_timeout_ms || 180000));
+          requireWorkflow(visibleFeedback() && document.getElementById("preview-operation-status").dataset.state === "success", "Native validation success feedback is not visible");
+          const startedMessage = document.getElementById("preview-operation-status").textContent;
+          document.getElementById("btn-sim").click();
+          await waitFor(function () { return bridge.uiProjection.simulator_stage === "idle" && !registry.get("native").busy; }, "native simulator stopped", 15000);
+          nativeStarted = false;
+          requireWorkflow(visibleFeedback() && document.getElementById("preview-operation-status").dataset.state === "success", "Native stop feedback is not visible");
+          const nativeCommands = commands.slice(nativeStart).map(function (entry) { return entry.name; });
+          requireWorkflow(nativeCommands.includes("start_simulator") && nativeCommands.includes("stop_simulator"), "Native validation did not use the editor command path");
+          checks.native_validation = { ok: true, started_stage: "running", final_stage: "idle", started_message: startedMessage, stopped_message: document.getElementById("preview-operation-status").textContent };
+        } finally {
+          if (nativeStarted) await command("stop_simulator", {});
+        }
+      }
+      requireWorkflow(document.getElementById("bottom-drawer").hidden, "Background updates reopened the closed drawer");
+      requireWorkflow(browserErrors.length === 0, "Uncaught browser errors: " + JSON.stringify(browserErrors));
+      return {
+        ok: true, kind: "editor-workflow", run_id: String(scenario.run_id || ""),
+        elapsed_ms: Number((now() - started).toFixed(3)), checks: checks,
+        commands: commands, revision: bridge.revision,
+        frontend: global.CanvasApp.getPerformanceSnapshot(),
+        final_state: failureDiagnostics(), browser_errors: browserErrors.slice(),
+      };
+    } finally {
+      bridge.push = originalPush;
+      bridge.onCommandResult = originalResult;
+      bridge.onPreviewProgram = originalPreview;
+    }
+  }
+
   async function run(scenario) {
     scenario = scenario || {};
     if (!scenario.project || !Array.isArray(scenario.project.pages)) {
       throw new Error("Automation scenario must contain a project with pages");
     }
+    if (scenario.kind === "editor-workflow") return runEditorWorkflow(scenario);
     const started = now();
     const frameDurations = [];
     let monitorFrames = true;

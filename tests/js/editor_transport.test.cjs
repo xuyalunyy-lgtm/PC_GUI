@@ -109,21 +109,58 @@ test("simultaneous command and intent share a flush and preserve dispatch order"
   assert.equal(h.sent[1].intent.interaction_id, "web-2");
 });
 
+test("preview actions wait for the property request already started by blur", async (t) => {
+  for (const [action, payload] of [["set_run_mode", { run: true }], ["set_run_mode", { run: false }], ["start_simulator", {}]]) {
+    await t.test(`${action}: ${JSON.stringify(payload)}`, async () => {
+      const edit = pendingEdit();
+      const h = harness(edit.adapter);
+      edit.adapter.commit();
+      assert.equal(edit.adapter.hasPending(), false, "blur already submitted the edit");
+      const requested = h.client.commandAsync(action, payload);
+      assert.equal(h.sent.length, 0, "preview must wait even after the pending patch was consumed");
+      edit.completion.resolve({ ok: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(h.sent.length, 1);
+      assert.equal(h.sent[0].name, action);
+      assert.equal(h.sent[0].payload.run, payload.run);
+      assert.equal(edit.commits, 1);
+      h.bridge.handleInbound({ type: "command_result", result: { request_id: h.sent[0].payload.request_id, ok: true } });
+      assert.equal((await requested).ok, true);
+      assert.equal(h.timers.size, 0);
+    });
+  }
+});
+
+test("simultaneous previews share one flush while property traffic remains independent", async () => {
+  const edit = pendingEdit();
+  const h = harness(edit.adapter);
+  const interaction = h.client.command("set_run_mode", { run: true });
+  const native = h.client.command("start_simulator", {});
+  assert.equal(edit.commits, 1);
+  await h.client.command("apply_properties", { patch: { text: "pending update" } });
+  assert.deepEqual(h.sent.map((message) => message.name), ["apply_properties"]);
+  edit.completion.resolve({ ok: true });
+  await Promise.all([interaction, native]);
+  assert.deepEqual(h.sent.map((message) => message.name), ["apply_properties", "set_run_mode", "start_simulator"]);
+});
+
 test("invalid or composing input rejects asynchronous navigation without waiting for timeout", async () => {
   for (const reason of ["invalid property", "IME composition active"]) {
-    const h = harness({
-      needsFlush: () => true,
-      validate: () => ({ ok: false, error: reason, property_error: true }),
-      commit: () => assert.fail("invalid input must not be submitted"),
-    });
-    const result = await h.client.commandAsync("select", { ids: ["next"] });
-    assert.equal(result.ok, false);
-    assert.equal(result.blocked, true);
-    assert.equal(result.error, reason);
-    assert.equal(result.request_id, "req-1-100");
-    assert.equal(h.timers.size, 0);
-    assert.equal(h.sent.length, 0);
-    assert.equal((await h.bridge.intent({ type: "exit_scope" })).blocked, true);
+    for (const action of ["select", "set_run_mode", "start_simulator"]) {
+      const h = harness({
+        needsFlush: () => true,
+        validate: () => ({ ok: false, error: reason, property_error: true }),
+        commit: () => assert.fail("invalid input must not be submitted"),
+      });
+      const result = await h.client.commandAsync(action, { ids: ["next"], run: true });
+      assert.equal(result.ok, false);
+      assert.equal(result.blocked, true);
+      assert.equal(result.error, reason);
+      assert.equal(result.request_id, "req-1-100");
+      assert.equal(h.timers.size, 0);
+      assert.equal(h.sent.length, 0);
+      assert.equal((await h.bridge.intent({ type: "exit_scope" })).blocked, true);
+    }
   }
 });
 
@@ -132,10 +169,27 @@ test("a failed property commit blocks every waiting departure", async () => {
   const h = harness(edit.adapter);
   const requested = h.client.commandAsync("undo", {});
   const intended = h.bridge.intent({ type: "select", ids: ["next"] });
+  const interaction = h.client.commandAsync("set_run_mode", { run: true });
+  const native = h.client.commandAsync("start_simulator", {});
   edit.completion.resolve({ ok: false, error: "server rejected property" });
-  const results = await Promise.all([requested, intended]);
+  const results = await Promise.all([requested, intended, interaction, native]);
   assert.equal(results.every((result) => result.blocked && !result.ok), true);
   assert.equal(edit.errors.length, 1);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test("input becoming invalid during a property request prevents a preview transition", async () => {
+  const edit = pendingEdit();
+  let invalid = false;
+  edit.adapter.validate = () => invalid ? { ok: false, error: "unfinished width", property_error: true } : null;
+  const h = harness(edit.adapter);
+  const requested = h.client.commandAsync("set_run_mode", { run: true });
+  invalid = true;
+  edit.completion.resolve({ ok: true });
+  const result = await requested;
+  assert.equal(result.blocked, true);
+  assert.equal(result.error, "unfinished width");
   assert.equal(h.sent.length, 0);
   assert.equal(h.timers.size, 0);
 });
@@ -189,19 +243,21 @@ test("command results correlate out of order and ignore duplicates and unknown r
   assert.equal(h.timers.size, 0);
 });
 
-test("a timed-out gated request cannot send a delayed navigation after the edit finishes", async () => {
-  const edit = pendingEdit();
-  const h = harness(edit.adapter);
-  const request = h.client.commandAsync("set_page", { page: "late" });
-  const timeout = [...h.timers.values()][0];
-  timeout();
-  const result = await request;
-  assert.equal(result.timeout, true);
-  edit.completion.resolve({ ok: true });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.sent.length, 0);
-  assert.equal(h.timers.size, 0);
-  assert.equal(h.client.resolveCommandResult({ request_id: result.request_id, ok: true }), false);
+test("a timed-out gated request cannot send a delayed navigation or preview after the edit finishes", async () => {
+  for (const action of ["set_page", "set_run_mode", "start_simulator"]) {
+    const edit = pendingEdit();
+    const h = harness(edit.adapter);
+    const request = h.client.commandAsync(action, { page: "late", run: true });
+    const timeout = [...h.timers.values()][0];
+    timeout();
+    const result = await request;
+    assert.equal(result.timeout, true);
+    edit.completion.resolve({ ok: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(h.sent.length, 0);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.client.resolveCommandResult({ request_id: result.request_id, ok: true }), false);
+  }
 });
 
 test("adapter and transport errors resolve requests without leaking waiters", async () => {

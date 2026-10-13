@@ -19,20 +19,21 @@
         <button type="button" data-cmd="open">打开</button>
         <button type="button" data-cmd="save">保存</button>
         <button type="button" data-cmd="undo" title="撤销 (Ctrl+Z)">撤销</button>
-        <button type="button" data-cmd="redo" title="重做 (Ctrl+Y)">重做</button>
+        <button type="button" data-cmd="redo" title="重做 (Ctrl+Y / Ctrl+Shift+Z)">重做</button>
         <span id="file-title" class="file-title">未命名工程</span>
       </div>
       <div class="cluster stage">
-        <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+K)">添加控件</button>
+        <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+Shift+A)">添加控件</button>
         <button type="button" id="btn-design" class="on">编辑</button>
-        <button type="button" id="btn-run">运行</button>
+        <button type="button" id="btn-run" title="在画布中操作控件，体验页面与事件">交互预览</button>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
         <button type="button" data-cmd="generate" class="accent">生成</button>
-        <button type="button" id="btn-sim" class="accent simulator-action" title="验证 LVGL / 运行模拟器">验证 LVGL</button>
+        <button type="button" id="btn-sim" class="accent simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
         <button type="button" id="btn-properties" title="显示属性面板">属性</button>
         <details class="toolbar-more">
           <summary>更多</summary>
           <div class="toolbar-menu" aria-label="工程与工作区操作">
+          <button type="button" id="btn-command-palette" title="命令面板 (Ctrl+K)">命令面板 <kbd>Ctrl+K</kbd></button>
           <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
           <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
           <button type="button" data-cmd="new">空白工程</button>
@@ -67,15 +68,17 @@
           <button type="button" data-panel="pages" class="on">页面</button>
           <button type="button" data-panel="widgets">控件</button>
         </nav>
-        <section class="side-panel is-open" data-panel="pages">
+        <section id="page-panel" class="side-panel is-open" data-panel="pages">
           <div class="nav-section-heading">
             <span class="nav-section-kicker">项目结构</span>
             <strong>页面</strong>
+            <button type="button" id="page-panel-toggle" aria-expanded="true" aria-controls="page-panel-content" title="折叠页面列表，保留当前页切换">折叠</button>
           </div>
           <div class="current-page-bar">
             <label>当前页 <select id="page-current-select"></select></label>
             <span id="page-current-badge"></span>
           </div>
+          <div id="page-panel-content">
           <input id="page-search" type="search" placeholder="搜索页面" spellcheck="false" />
           <details class="nav-actions">
             <summary>页面管理</summary>
@@ -88,7 +91,9 @@
           </details>
           <div class="nav-list-heading"><span>全部页面</span><span class="nav-list-hint">选择后编辑</span></div>
           <ul id="page-list"></ul>
+          </div>
         </section>
+        <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
         <section class="side-panel is-open" data-panel="widgets">
           <div class="nav-section-heading">
             <span class="nav-section-kicker">当前页面</span>
@@ -527,7 +532,7 @@
       <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
     </div>
-    <footer id="status-bar"><span id="status">就绪</span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
+    <footer id="status-bar"><span id="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
@@ -597,6 +602,8 @@
   <script src="bridge.js"></script>
   <script src="edit_session.js"></script>
   <script src="command_client.js"></script>
+  <script src="command_registry.js"></script>
+  <script src="page_panel.js"></script>
   <script src="interact.js"></script>
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>

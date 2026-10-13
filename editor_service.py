@@ -237,6 +237,8 @@ class EditorService:
             "drawer_open": False,
             "drawer_panel": "issues",
             "drawer_height": 240,
+            "page_panel_height": 260,
+            "page_panel_collapsed": False,
         }
         self._load_workspace_settings()
         self.last_generated_dir: Path | None = None
@@ -1660,6 +1662,15 @@ class EditorService:
     def _set_layout_assist(self, enabled: bool) -> None:
         self._layout_assist = bool(enabled)
 
+    @staticmethod
+    def _normalize_page_panel_height(value: Any, default: int = 260) -> int:
+        if isinstance(value, bool):
+            return default
+        try:
+            return max(180, min(1200, int(value)))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
     def _load_workspace_settings(self) -> None:
         try:
             if not SETTINGS_PATH.is_file():
@@ -1688,6 +1699,11 @@ class EditorService:
                     })
                     layout = migrated
                 self._workspace_layout.update({key: layout[key] for key in self._workspace_layout if key in layout})
+                self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
+                    self._workspace_layout.get("page_panel_height", 260)
+                )
+                if not isinstance(self._workspace_layout.get("page_panel_collapsed"), bool):
+                    self._workspace_layout["page_panel_collapsed"] = False
                 # Normalize values loaded from hand-edited/older settings so a
                 # malformed width cannot make the inspector disappear or starve
                 # the canvas.  Persist once so the next launch is deterministic.
@@ -1701,6 +1717,11 @@ class EditorService:
             pass
 
     def _save_workspace_settings(self) -> None:
+        self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
+            self._workspace_layout.get("page_panel_height", 260)
+        )
+        if not isinstance(self._workspace_layout.get("page_panel_collapsed"), bool):
+            self._workspace_layout["page_panel_collapsed"] = False
         payload = {"workspace_layout": dict(self._workspace_layout)}
         try:
             atomic_write_text(
@@ -1714,6 +1735,12 @@ class EditorService:
         layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload
         if not isinstance(layout, dict):
             return
+        if "page_panel_height" in layout:
+            self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
+                layout["page_panel_height"], self._workspace_layout["page_panel_height"]
+            )
+        if isinstance(layout.get("page_panel_collapsed"), bool):
+            self._workspace_layout["page_panel_collapsed"] = layout["page_panel_collapsed"]
         for key in ("left_width", "right_width", "zoom", "drawer_height", "layout_version"):
             if key in layout:
                 try:
@@ -3244,8 +3271,12 @@ class EditorService:
         self.mode_var.set(wanted)
         if already:
             self.run_mode = bool(run)
-            return
-        self._mode_changed()
+        else:
+            self._mode_changed()
+        self.status.configure(text=(
+            ("Interactive preview enabled" if run else "Edit mode enabled") if english else
+            ("交互预览已开启，可操作画布控件" if run else "已返回编辑，可选择和调整控件")
+        ))
 
     def _mode_changed(self) -> None:
         was_run_mode = bool(self.run_mode)

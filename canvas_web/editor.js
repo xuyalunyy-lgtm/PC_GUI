@@ -83,7 +83,7 @@
     commit: commitPendingProperty,
     hasPending: () => !!pendingPropertyPatch,
     getInflight: () => propertyInflight.slice(),
-    onFailure: (result) => { if ($("status")) $("status").textContent = result.error || "属性提交失败"; },
+    onFailure: reportEditFailure,
     getPayload: () => {
       // A lean projection may omit DSL; only send text the user actually edited.
       const payload = { dsl_user_edited: !!dslUserEdited, dsl_base_revision: dslSyncedRevision };
@@ -740,14 +740,14 @@
     const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
     if (!picked || picked.cancelled) {
       if ($("status")) $("status").textContent = "已取消生成";
-      return;
+      return { ok: false, cancelled: true };
     }
     if (picked.ok === false || !picked.folder) {
       if ($("status")) $("status").textContent = picked.error || "无法选择生成目录";
-      return;
+      return picked;
     }
     const flushed = await flushPendingEdits();
-    if (!flushed.ok) return;
+    if (!flushed.ok) return flushed;
     if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
     const result = await commandAsync("generate", Object.assign({}, flushed.payload, { folder: picked.folder }));
     if (result && result.ok) {
@@ -757,6 +757,7 @@
       $("status").textContent = "生成失败：" + result.error;
     }
     if (result && result.open_issues) openIssuesPanel();
+    return result;
   }
 
   function resolveCommandResult(result) {
@@ -1656,8 +1657,10 @@
       if ("simulator_running" in next) {
         $("btn-sim").classList.toggle("on", !!next.simulator_running);
         $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
-        $("btn-sim").textContent = next.simulator_running ? "停止模拟器" : "验证 LVGL";
+        $("btn-sim").textContent = next.simulator_running ? "停止原生验证" : "原生验证";
       }
+      updatePreviewOperation(next);
+      editorCommands.refresh();
       if (window.CanvasBridgeClient) {
         window.CanvasBridgeClient.options = Object.assign(window.CanvasBridgeClient.options || {}, next.options || {}, {
           run_mode: ("run_mode" in next) ? !!next.run_mode : !!(window.CanvasBridgeClient.options || {}).run_mode,
@@ -2867,7 +2870,160 @@
     menu.style.top = Math.max(pad, top) + "px";
   }
 
+  let previewActionPending = false;
+  let nativeValidationPending = false;
+  let simulatorStage = "idle";
+  let commandPaletteController = null;
+
+  function reportEditFailure(result) {
+    if ($("status")) $("status").textContent = result.error || "属性提交失败";
+    if (result.dsl_error) {
+      void openBottomDrawer("dsl");
+      $("dsl").focus();
+      return;
+    }
+    const invalid = $("props").querySelector('[aria-invalid="true"]');
+    if (invalid) {
+      showProperties();
+      for (let parent = invalid.parentElement; parent; parent = parent.parentElement) {
+        if (parent.tagName === "DETAILS") parent.open = true;
+      }
+      invalid.focus();
+      invalid.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function showPreviewFeedback(state, message) {
+    const label = $("preview-operation-status");
+    if (label) {
+      label.hidden = false;
+      label.dataset.state = state;
+      label.textContent = message;
+      label.title = message;
+    }
+  }
+
+  function updatePreviewOperation(next) {
+    if (!("simulator_stage" in next)) return;
+    simulatorStage = next.simulator_stage || "idle";
+    const active = !["idle", "failed"].includes(simulatorStage);
+    $("btn-sim").textContent = simulatorStage === "running" ? "停止原生验证" : active ? "取消原生验证" : "原生验证";
+    if (!nativeValidationPending) return;
+    if (simulatorStage === "failed") {
+      nativeValidationPending = false;
+      showPreviewFeedback("error", "原生验证失败，请查看日志");
+    } else if (simulatorStage === "running") {
+      nativeValidationPending = false;
+      showPreviewFeedback("success", "原生验证窗口已启动");
+    } else if (active) {
+      showPreviewFeedback("pending", simulatorStage === "building" ? "正在编译原生验证…" : "正在准备原生验证…");
+    }
+  }
+
+  async function preparePreviewEdits() {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    if (!flushed.payload.dsl_user_edited) return flushed;
+    const text = flushed.payload.dsl_text;
+    if (!String(text || "").trim()) return { ok: false, dsl_error: true, error: "DSL 不能为空" };
+    const result = await commandAsync("flush_edits", flushed.payload);
+    if (result.ok) {
+      if ($("dsl").value !== text) return { ok: false, dsl_error: true, error: "DSL 已继续修改，请重新预览" };
+      dslUserEdited = false;
+    }
+    return result;
+  }
+
+  async function performPreviewAction(kind) {
+    if (previewActionPending) return { ok: false, blocked: true };
+    previewActionPending = true;
+    editorCommands.refresh();
+    const stopping = kind === "native" && !["idle", "failed"].includes(simulatorStage);
+    showPreviewFeedback("pending", stopping ? "正在停止原生验证…" : "正在应用编辑…");
+    try {
+      // Stopping a build must remain possible even with an invalid edit.
+      const prepared = stopping ? { ok: true } : await preparePreviewEdits();
+      if (!prepared.ok) {
+        reportEditFailure(prepared);
+        showPreviewFeedback("error", prepared.error || "请先修正输入");
+        return prepared;
+      }
+      if (kind === "native" && !stopping) nativeValidationPending = true;
+      const result = await commandAsync(kind === "native" ? (stopping ? "stop_simulator" : "start_simulator") : "set_run_mode",
+        kind === "native" ? {} : { run: kind === "run" });
+      if (!result.ok) {
+        nativeValidationPending = false;
+        reportEditFailure(result);
+        showPreviewFeedback("error", result.error || "操作失败，请重试");
+      } else if (kind !== "native") {
+        showPreviewFeedback("success", kind === "run" ? "交互预览已开启，可操作画布控件" : "已返回编辑，可选择和调整控件");
+      } else if (stopping) {
+        nativeValidationPending = false;
+        showPreviewFeedback("success", "原生验证已停止");
+      }
+      return result;
+    } catch (error) {
+      nativeValidationPending = false;
+      const result = { ok: false, error: String(error && error.message || error) };
+      showPreviewFeedback("error", result.error);
+      return result;
+    } finally {
+      previewActionPending = false;
+      editorCommands.refresh();
+    }
+  }
+
+  function openAddWidget() {
+    $("add-widget-popover").hidden = false;
+    const input = $("widget-type-search");
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
+
+  async function validateProject() {
+    const prepared = await preparePreviewEdits();
+    if (!prepared.ok) { reportEditFailure(prepared); return prepared; }
+    const result = await commandAsync("validate", {});
+    if (!result.ok) reportEditFailure(result);
+    return result;
+  }
+
+  function createEditorCommands() {
+    const desktop = () => desktopFileIo;
+    const canPreview = () => !previewActionPending;
+    const definitions = [
+      { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
+      { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, enabled: desktop, run: () => saveProject(true) },
+      { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
+      { id: "new", label: "新建空白工程", shortcuts: ["Ctrl+N"], run: newProject },
+      { id: "example", label: "加载示例", run: loadExample },
+      { id: "undo", label: "撤销", shortcuts: ["Ctrl+Z"], run: () => commandAsync("undo") },
+      { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
+      { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"], run: openAddWidget },
+      { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("design") },
+      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("run") },
+      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证", enabled: () => desktop() && canPreview(), run: () => performPreviewAction("native") },
+      { id: "generate", label: "生成 LVGL 源文件", shortcuts: ["Ctrl+Shift+G"], allowInInput: true, enabled: desktop, run: generateProject },
+      { id: "validate", label: "校验工程", run: validateProject },
+      { id: "properties", label: "打开属性", run: showProperties },
+      { id: "fit", label: "适应页面", run: fitCanvas },
+      { id: "focus", label: "定位选中", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
+      ...[["issues", "问题"], ["code", "代码"], ["data", "数据"], ["dsl", "DSL"], ["log", "日志"]].map(([id, label]) =>
+        ({ id: id, label: "打开" + label, run: () => openBottomDrawer(id) })),
+      { id: "reset-page", label: "重置当前页运行态", run: () => commandAsync("reset_runtime_state", { layer: "page" }) },
+      { id: "reset-all", label: "重置全部运行态", run: () => commandAsync("reset_runtime_state", { layer: "all" }) },
+      { id: "repair", label: "修复 WebView2", enabled: desktop, run: () => command("repair_webview2") },
+      { id: "palette", label: "命令面板", shortcuts: ["Ctrl+K"], allowInInput: true, palette: false, run: openCommandPalette },
+    ];
+    return window.CommandRegistry.create(definitions, { onResult: (result) => {
+      if (result && result.ok === false && result.error && !result.cancelled) reportEditFailure(result);
+    } });
+  }
+
+  const editorCommands = createEditorCommands();
   window.EditorChrome = {
+    commands: editorCommands,
     flushPendingEdits: flushPendingEdits,
     commandAsync: commandAsync,
     showContextMenu: showContextMenu,
@@ -2914,6 +3070,11 @@
   window.addEventListener("resize", hideContextMenu);
 
   relocateWorkspacePanels();
+  const pagePanel = window.PagePanel && window.PagePanel.initialize(document, { onChange: (state) => {
+    workspaceLayout.page_panel_collapsed = state.collapsed;
+    workspaceLayout.page_panel_height = state.height;
+    persistWorkspaceLayout();
+  } });
   bindComponentSummary();
   bindLayerTabs($("left"));
   bindLayerTabs($("bottom-drawer"));
@@ -2965,12 +3126,28 @@
     setFieldEnabled(form, "event_target", hasWidget && ["toggle", "show", "hide"].includes(action));
   });
 
-  $("btn-design").addEventListener("click", () => command("set_run_mode", { run: false }));
-  $("btn-run").addEventListener("click", () => command("set_run_mode", { run: true }));
-  $("btn-sim").addEventListener("click", () => {
-    command($("btn-sim").dataset.running === "1" ? "stop_simulator" : "start_simulator");
-  });
-  $("btn-repair").addEventListener("click", () => command("repair_webview2"));
+  const actionButtons = {
+    "btn-design": "design", "btn-run": "run", "btn-sim": "native", "btn-repair": "repair",
+    "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
+    "btn-fit-canvas": "fit", "btn-focus-selection": "focus",
+  };
+  function refreshActionButtons() {
+    document.querySelectorAll("[data-editor-command]").forEach((button) => {
+      const entry = editorCommands.get(button.dataset.editorCommand);
+      if (!entry) return;
+      button.disabled = !entry.enabled;
+      button.setAttribute("aria-busy", String(entry.busy));
+      if (entry.shortcut) button.title = entry.label + " (" + entry.shortcut + ")";
+    });
+  }
+  function bindActionButton(button, id) {
+    if (!button) return;
+    button.dataset.editorCommand = id;
+    button.addEventListener("click", () => { void editorCommands.execute(id); });
+  }
+  Object.entries(actionButtons).forEach(([id, action]) => bindActionButton($(id), action));
+  editorCommands.subscribe(refreshActionButtons);
+  refreshActionButtons();
   $("language").addEventListener("change", (ev) => command("set_language", { language: ev.target.value }));
   $("layout-assist").addEventListener("change", (ev) => command("set_layout_assist", { enabled: ev.target.checked }));
   $("grid-enabled").addEventListener("change", (ev) => command("set_grid", { enabled: ev.target.checked }));
@@ -2998,15 +3175,6 @@
   });
   $("btn-open-drawer").addEventListener("click", () => openBottomDrawer($("btn-open-drawer").dataset.drawerPanel || "issues"));
   $("btn-close-drawer").addEventListener("click", closeBottomDrawer);
-  $("btn-add-widget").addEventListener("click", () => {
-    const popover = $("add-widget-popover");
-    if (!popover) return;
-    popover.hidden = !popover.hidden;
-    if (!popover.hidden) {
-      const input = $("widget-type-search");
-      if (input) { input.value = ""; input.focus(); }
-    }
-  });
   $("btn-close-add").addEventListener("click", () => { $("add-widget-popover").hidden = true; });
   $("status-diagnostics").addEventListener("click", () => {
     let panel = $("status-diagnostics-popover");
@@ -3039,25 +3207,14 @@
   });
 
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    const action = btn.getAttribute("data-cmd");
+    if (editorCommands.get(action)) {
+      bindActionButton(btn, action);
+      return;
+    }
     btn.addEventListener("click", () => {
       const cmd = btn.getAttribute("data-cmd");
-      if (cmd === "open") openProject();
-      else if (cmd === "save") saveProject(false);
-      else if (cmd === "save-as") saveProject(true);
-      else if (cmd === "new") newProject();
-      else if (cmd === "example") loadExample();
-      else if (cmd === "undo" || cmd === "redo") command(cmd);
-      else if (cmd === "validate") {
-        flushPendingEdits().then((flushed) => {
-          if (!flushed.ok) return;
-          commandAsync("validate", flushed.payload).then((result) => {
-            if (result && result.ok !== false && flushed.payload.dsl_text != null) dslUserEdited = false;
-          });
-        });
-      }
-      else if (cmd === "generate") {
-        void generateProject();
-      }      else if (cmd === "new-page") command("new_page");
+      if (cmd === "new-page") command("new_page");
       else if (cmd === "rename-page") renamePage();
       else if (cmd === "delete-page") command("delete_page", {});
       else if (cmd === "set-initial") command("set_initial_page");
@@ -3065,9 +3222,9 @@
         dslUserEdited = true;
         command("dsl_replace", { text: $("dsl").value });
       }
-      else if (cmd === "repair") command("repair_webview2");
     });
   });
+  refreshActionButtons();
 
   if ($("dsl")) {
     $("dsl").addEventListener("input", () => {
@@ -3477,15 +3634,12 @@
       resetDataPointForm();
     });
   }
-  $("btn-fit-canvas").addEventListener("click", () => {
+  function fitCanvas() {
     workspaceLayout.zoom_mode = "fit";
     applyWorkspaceLayout(workspaceLayout);
     persistWorkspaceLayout();
     if (window.CanvasApp && window.CanvasApp.fitCanvas) window.CanvasApp.fitCanvas();
-  });
-  $("btn-focus-selection").addEventListener("click", () => {
-    if (window.CanvasApp && window.CanvasApp.focusSelection) window.CanvasApp.focusSelection();
-  });
+  }
   let spaceHeld = false;
   let canvasPan = null;
   window.addEventListener("keydown", (ev) => { if (ev.code === "Space" && !ev.repeat) spaceHeld = true; });
@@ -3562,9 +3716,15 @@
   });
 
   window.addEventListener("keydown", (ev) => {
+    if (ev.defaultPrevented) return;
+    if (ev.isComposing || ev.keyCode === 229) {
+      if (ev.key === "F5") ev.preventDefault();
+      return;
+    }
     const modal = $("app-modal");
     const confirmModal = $("confirm-modal");
     if ((modal && !modal.hidden) || (confirmModal && !confirmModal.hidden)) {
+      if (ev.key === "F5") ev.preventDefault();
       if (ev.key === "Escape") {
         ev.preventDefault();
         if (confirmModal && !confirmModal.hidden) {
@@ -3578,14 +3738,10 @@
       }
       return;
     }
-    if (ev.ctrlKey && ev.key.toLowerCase() === "s") {
+    const shortcut = editorCommands.matchKey(ev);
+    if (shortcut) {
       ev.preventDefault();
-      saveProject(!!ev.shiftKey);
-      return;
-    }
-    if (ev.ctrlKey && ev.key.toLowerCase() === "k") {
-      ev.preventDefault();
-      openCommandPalette();
+      void editorCommands.execute(shortcut.id);
       return;
     }
     if (ev.key === "Escape") {
@@ -3595,18 +3751,16 @@
       const overlays = ["binding-wizard", "value-source-popover", "command-palette", "status-diagnostics-popover", "add-widget-popover", "bottom-drawer"];
       for (const id of overlays) {
         const overlay = $(id);
-        if (overlay && !overlay.hidden) { if (id === "bottom-drawer") closeBottomDrawer(); else overlay.hidden = true; ev.preventDefault(); return; }
+        if (overlay && !overlay.hidden) {
+          if (id === "bottom-drawer") closeBottomDrawer();
+          else if (id === "binding-wizard") closeBindingWizard();
+          else if (id === "command-palette" && commandPaletteController) commandPaletteController.close();
+          else overlay.hidden = true;
+          ev.preventDefault(); return;
+        }
       }
     }
-    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
-    if (ev.ctrlKey && ev.key.toLowerCase() === "z") {
-      ev.preventDefault();
-      command("undo");
-    }
-    if (ev.ctrlKey && ev.key.toLowerCase() === "y") {
-      ev.preventDefault();
-      command("redo");
-    }
+    if (ev.target && (ev.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName))) return;
     if (ev.key === "F2" && !(ev.target.closest && ev.target.closest('.widget-tree-row'))) {
       ev.preventDefault();
       const form = $("props");
@@ -3666,12 +3820,20 @@
     drawer_open: false,
     drawer_panel: "issues",
     drawer_height: 240,
+    page_panel_collapsed: false,
+    page_panel_height: 260,
   };
   window.__workspaceLayout = workspaceLayout;
   let layoutSaveTimer = null;
+  let layoutSavePending = false;
+  let layoutSaveSequence = 0;
+  let pagePanelApplied = false;
 
   function applyWorkspaceLayout(layout) {
     if (!layout || !workspace) return;
+    // Background preview/build updates may still contain the previous layout.
+    // Keep the user's local gesture until its settings write is acknowledged.
+    if (layout !== workspaceLayout && layoutSavePending) return;
     let incomingVersion = Number(layout.layout_version || 1);
     if (!Number.isFinite(incomingVersion)) incomingVersion = 1;
     if (incomingVersion < 2) {
@@ -3689,10 +3851,16 @@
         drawer_height: 240,
       });
     }
+    const pagePanelChanged = !pagePanelApplied || workspaceLayout.page_panel_height !== layout.page_panel_height ||
+      workspaceLayout.page_panel_collapsed !== layout.page_panel_collapsed;
     workspaceLayout = Object.assign(workspaceLayout, layout);
     workspaceLayout.layout_version = 2;
     workspaceLayout.left_width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240));
     workspaceLayout.right_width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300));
+    if (pagePanel && pagePanelChanged) {
+      pagePanel.applyState({ collapsed: !!workspaceLayout.page_panel_collapsed, height: Number(workspaceLayout.page_panel_height) || 260 });
+      pagePanelApplied = true;
+    }
     const left = $("left");
     const right = $("right");
     if (left) left.style.width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240)) + "px";
@@ -3729,8 +3897,14 @@
 
   function persistWorkspaceLayout() {
     clearTimeout(layoutSaveTimer);
-    layoutSaveTimer = setTimeout(() => {
-      command("set_workspace_layout", { workspace_layout: workspaceLayout });
+    const sequence = ++layoutSaveSequence;
+    layoutSavePending = true;
+    layoutSaveTimer = setTimeout(async () => {
+      layoutSaveTimer = null;
+      const result = await commandAsync("set_workspace_layout", { workspace_layout: Object.assign({}, workspaceLayout) });
+      if (sequence !== layoutSaveSequence) return;
+      layoutSavePending = false;
+      if (!result.ok) $("status").textContent = "布局设置保存失败：" + (result.error || "请重试");
     }, 150);
   }
   window.__persistWorkspaceLayout = persistWorkspaceLayout;
@@ -3815,8 +3989,7 @@
       persistWorkspaceLayout();
     });
   }
-  if ($("btn-properties")) {
-    $("btn-properties").addEventListener("click", () => {
+  function showProperties() {
       workspaceLayout.right_collapsed = false;
       applyWorkspaceLayout(workspaceLayout);
       // On narrow screens the inspector is a mutually-exclusive drawer.
@@ -3827,7 +4000,6 @@
       persistWorkspaceLayout();
       const props = $("props-pane");
       if (props && !props.hidden) props.querySelector("input, select, textarea, button")?.focus();
-    });
   }
   if ($("drawer-left")) {
     $("drawer-left").addEventListener("click", () => {
@@ -3866,50 +4038,14 @@
     if (!palette) {
       palette = document.createElement("div");
       palette.id = "command-palette";
+      palette.hidden = true;
+      palette.setAttribute("role", "dialog");
+      palette.setAttribute("aria-label", "命令面板");
       palette.innerHTML = '<input type="search" placeholder="输入命令…" aria-label="命令搜索"><div class="command-items"></div>';
       document.body.appendChild(palette);
     }
-    const input = palette.querySelector("input");
-    const host = palette.querySelector(".command-items");
-    const commands = [
-      ["保存工程", "Ctrl+S", () => saveProject(false)],
-      ["撤销", "Ctrl+Z", () => command("undo")],
-      ["重做", "Ctrl+Y", () => command("redo")],
-      ["添加控件", "", () => { $("add-widget-popover").hidden = false; $("widget-type-search").focus(); }],
-      ["打开属性", "", () => $("btn-properties") && $("btn-properties").click()],
-      ["适应页面", "", () => window.CanvasApp && window.CanvasApp.fitCanvas()],
-      ["定位选中", "", () => window.CanvasApp && window.CanvasApp.focusSelection()],
-      ["打开问题", "", () => openBottomDrawer("issues")],
-      ["打开代码", "", () => openBottomDrawer("code")],
-      ["打开 DSL", "", () => openBottomDrawer("dsl")],
-      ["打开日志", "", () => openBottomDrawer("log")],
-      ["重置当前页运行态", "", () => command("reset_runtime_state", { layer: "page" })],
-      ["重置全部运行态", "", () => command("reset_runtime_state", { layer: "all" })],
-    ];
-    function render() {
-      const q = String(input.value || "").toLowerCase();
-      host.innerHTML = "";
-      commands.filter((item) => !q || item[0].toLowerCase().indexOf(q) >= 0).forEach((item, index) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.innerHTML = "<span>" + item[0] + "</span><kbd>" + item[1] + "</kbd>";
-        button.addEventListener("click", () => { palette.hidden = true; item[2](); });
-        if (index === 0) button.classList.add("active");
-        host.appendChild(button);
-      });
-    }
-    input.value = "";
-    palette.hidden = false;
-    input.oninput = render;
-    input.onkeydown = (ev) => {
-      if (ev.key === "Escape") { palette.hidden = true; ev.preventDefault(); return; }
-      if (ev.key === "Enter") {
-        const first = host.querySelector("button");
-        if (first) { first.click(); ev.preventDefault(); }
-      }
-    };
-    render();
-    input.focus();
+    if (!commandPaletteController) commandPaletteController = window.CommandRegistry.bindPalette(palette, editorCommands);
+    commandPaletteController.open();
   }
 
   window.CanvasBridgeClient.onUiState = function (next) {

@@ -44,3 +44,23 @@ does not introduce another scheduler or synchronization boundary.
 restoration, recording suppression, differences, document isolation and request
 mapping isolation. `test_editor_host.py` checks transport response ordering and a
 desktop adapter that has access only to the public service methods.
+
+## Editor operations
+
+`canvas_web/command_registry.js` supplies shared action definitions, availability,
+shortcuts and busy state to the toolbar and searchable command palette. Text
+inputs retain their own undo/redo; save and preview shortcuts remain available
+while editing, except during IME composition.
+
+`EditSession` waits for property acknowledgements before changing mode or starting
+native validation. The preview entry also sends an explicitly edited DSL draft
+through `flush_edits`; invalid or concurrently changed drafts remain visible and
+block the operation. Stopping native validation does not require valid input.
+
+The page panel stores its preferred height and collapsed state in the desktop
+workspace settings. Its rendered height may shrink temporarily in small windows
+without overwriting the saved preference.
+
+Run `python scripts/verify_editor_workflow.py` for real WebView2 interaction
+evidence. Each invocation uses an isolated data directory and retains its fixture,
+command checks, browser errors and screenshot, including reports from failures.
