@@ -8,6 +8,50 @@
   const bridge = global.CanvasBridgeClient;
   const chrome = global.EditorChrome;
   const now = function () { return global.performance.now(); };
+  const browserErrors = [];
+  let lastProgress = null;
+
+  if (typeof global.addEventListener === "function") {
+    global.addEventListener("error", function (event) {
+      browserErrors.push({
+        message: String(event.message || ""), source: String(event.filename || ""),
+        line: event.lineno || 0, stack: String((event.error && event.error.stack) || ""),
+      });
+      if (browserErrors.length > 20) browserErrors.shift();
+    });
+    global.addEventListener("unhandledrejection", function (event) {
+      browserErrors.push({ message: String((event.reason && event.reason.stack) || event.reason || "Unhandled rejection") });
+      if (browserErrors.length > 20) browserErrors.shift();
+    });
+  }
+
+  function failureDiagnostics() {
+    const projection = (bridge && bridge.uiProjection) || {};
+    const widget = projection.selected_widget || {};
+    const props = document.getElementById("props");
+    const host = document.getElementById("selected-value-sources");
+    const status = document.getElementById("status");
+    return {
+      last_progress: lastProgress,
+      revision: bridge && bridge.revision,
+      options: bridge && bridge.options,
+      projection: {
+        revision: projection.revision, projection_sequence: projection.projection_sequence,
+        selected_ids: projection.selected_ids,
+        selected_widget: { id: widget.id, binding: widget.binding, data_bindings: widget.data_bindings },
+        has_selected_value_sources: Object.prototype.hasOwnProperty.call(projection, "selected_value_sources"),
+        selected_value_sources: projection.selected_value_sources == null ? null : projection.selected_value_sources,
+      },
+      inspector_selection_key: props ? props.dataset.selectionKey : null,
+      value_source_host: host ? {
+        selection_key: host.dataset.selectionKey,
+        html: String(host.innerHTML || "").slice(0, 8000),
+        child_count: host.childElementCount,
+      } : null,
+      status: status ? status.textContent : null,
+      browser_errors: browserErrors.slice(),
+    };
+  }
 
   function sleep(ms) {
     return new Promise(function (resolve) { global.setTimeout(resolve, ms); });
@@ -87,6 +131,19 @@
     return String((bridge.options && bridge.options.page) || "");
   }
 
+  async function selectWidgets(ids) {
+    await command("select", { ids: ids });
+    const selectionKey = JSON.stringify(ids);
+    // A command result acknowledges the backend. The UI projection and its
+    // inspector may arrive in a later WebView message or animation frame.
+    await waitFor(function () {
+      const props = document.getElementById("props");
+      return JSON.stringify(bridge.options.selected_ids || []) === selectionKey
+        && JSON.stringify((bridge.uiProjection || {}).selected_ids || []) === selectionKey
+        && props && props.dataset.selectionKey === selectionKey;
+    }, "rendered selection " + ids.join(", "));
+  }
+
   function pointer(target, type, x, y, options) {
     const init = Object.assign({
       bubbles: true, cancelable: true, clientX: x, clientY: y,
@@ -121,8 +178,7 @@
     await waitFor(function () { return currentPage() === page; }, "page " + page);
     if (id) {
       postAutomationProgress("select_begin", id);
-      await command("select", { ids: [id] });
-      await waitFor(function () { return (bridge.options.selected_ids || [])[0] === id; }, "selection " + id);
+      await selectWidgets([id]);
     }
     postAutomationProgress("set_page_complete", page);
     await frame();
@@ -273,7 +329,7 @@
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
       let began = now();
-      await command("select", { ids: [firstId] });
+      await selectWidgets([firstId]);
       await frame();
       timings.select.push(now() - began);
 
@@ -283,13 +339,16 @@
         target_ids: [firstId], property: "text", point: "automation.text", mode: "read",
       });
       timings.binding_preflight.push(now() - began);
-      await command("select", { ids: ["p0_btn_0"] });
-      await frame();
-      const sourceButton = document.querySelector("#selected-value-sources button");
-      if (!sourceButton) throw new Error("Selected value-source explanation is unavailable");
+      await selectWidgets(["p0_btn_0"]);
+      let sourceButton;
+      await waitFor(function () {
+        const host = document.getElementById("selected-value-sources");
+        sourceButton = document.querySelector("#selected-value-sources button");
+        return host && host.dataset.selectionKey === JSON.stringify(["p0_btn_0"]) && sourceButton;
+      }, "selected value-source explanation");
       began = now(); sourceButton.click(); await frame(); timings.source_explain.push(now() - began);
       const sourcePanel = document.getElementById("value-source-popover"); if (sourcePanel) sourcePanel.hidden = true;
-      await command("select", { ids: [firstId] });
+      await selectWidgets([firstId]);
       await frame();
 
       began = now();
@@ -331,17 +390,17 @@
       timings.search.push(now() - began);
 
       const multi = Array.from({ length: 20 }, function (_unused, index) { return "p0_btn_" + index; });
-      await command("select", { ids: multi });
+      await selectWidgets(multi);
       await frame();
       await setSelectedPage(firstPage, firstId);
 
       const nextIndex = (round + 1) % pageCount;
       const page = String(scenario.project.pages[nextIndex].name);
       began = now();
+      const wasmStarted = began;
+      const priorPaint = Number((global.CanvasApp.getPerformanceSnapshot() || {}).painted_generation);
       await setSelectedPage(page, "p" + nextIndex + "_btn_42");
       timings.page_overlay.push(now() - began);
-      const wasmStarted = now();
-      const priorPaint = Number((global.CanvasApp.getPerformanceSnapshot() || {}).painted_generation);
       await waitFor(function () {
         const state = global.CanvasApp.getPerformanceSnapshot();
         return Number.isFinite(Number(state.painted_generation))
@@ -379,10 +438,16 @@
       else await command("redo", {});
     }
     await frame();
+    let snapshot;
+    await waitFor(function () {
+      snapshot = global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
+        ? global.CanvasApp.getPerformanceSnapshot() : {};
+      return Number.isFinite(Number(snapshot.painted_generation))
+        && Number(snapshot.painted_generation) === Number(snapshot.requested_generation)
+        && Number(snapshot.scene_document_revision) === Number(bridge.revision);
+    }, "final WASM frame", 30000);
     monitorFrames = false;
 
-    const snapshot = global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
-      ? global.CanvasApp.getPerformanceSnapshot() : {};
     const bridgeTelemetry = bridge.getTelemetry ? bridge.getTelemetry() : {};
     const longFrames = frameDurations.filter(function (duration) { return duration > 33; }).length;
     return {
@@ -398,6 +463,7 @@
       revision_continuous: Number(bridgeTelemetry.revision_discontinuities || 0) === 0,
       stale_guard_ok: staleGuardOk,
       data_arbitration_ok: dataArbitrationOk,
+      browser_errors: browserErrors.slice(),
       stress_cycles: stressCycles,
       frame_count: frameDurations.length,
       frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),
@@ -412,6 +478,7 @@
   }
 
   function postAutomationProgress(stage, detail) {
+    lastProgress = { stage: String(stage || "unknown"), detail: detail == null ? "" : String(detail) };
     if (global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessage === "function") {
       global.chrome.webview.postMessage({
         type: "automation_progress",
@@ -445,8 +512,11 @@
         postAutomationResult(result);
       }, function (error) {
         const text = String((error && error.stack) || error);
+        let diagnostics;
+        try { diagnostics = failureDiagnostics(); }
+        catch (diagnosticError) { diagnostics = { error: String(diagnosticError) }; }
         postAutomationProgress("failed", text);
-        postAutomationResult({ ok: false, error: text });
+        postAutomationResult({ ok: false, error: text, diagnostics: diagnostics });
       });
     });
   }

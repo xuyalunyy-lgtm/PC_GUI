@@ -421,12 +421,13 @@ void preview_host_destroy(preview_host_t *host)
 {
     if(!host) return;
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
-    release_loaded_fonts(host);
     if(host->pointer_indev) lv_indev_delete(host->pointer_indev);
     if(host->keypad_indev) lv_indev_delete(host->keypad_indev);
     if(host->encoder_indev) lv_indev_delete(host->encoder_indev);
     if(host->input_group) lv_group_delete(host->input_group);
     if(host->display) lv_display_delete(host->display);
+    /* Defocus/style and object deletion callbacks can still measure text. */
+    release_loaded_fonts(host);
     free(host->draw_buffer);
     free(host->rgba);
     free(host);
@@ -437,7 +438,6 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(!host) return -1;
     host->generation = generation;
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
-    release_loaded_fonts(host);
     if(host->screen) lv_obj_clean(host->screen);
     memset(host->objects, 0, sizeof(host->objects));
     host->object_count = 0;
@@ -453,6 +453,8 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(host->screen) {
         lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
     }
+    /* The surviving screen must release its inherited font reference too. */
+    release_loaded_fonts(host);
     mark_dirty(host, 0, 0, (int32_t)host->width - 1, (int32_t)host->height - 1);
     return 0;
 }
@@ -824,7 +826,6 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
 {
     if(!current_generation(host, generation)) return -2;
     if(!bytes || byte_count == 0 || size < 8 || size > 48) return -5;
-    if(host->font_count >= PREVIEW_MAX_FONTS) return -3;
 #if LV_USE_FS_MEMFS
     /* 替换同 size/family 的旧槽位，避免重复加载。 */
     for(uint32_t i = 0; i < host->font_count; i++) {
@@ -835,14 +836,18 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
             font->fallback = (family == 1)
                 ? &lv_font_source_han_sans_sc_14_cjk
                 : &lv_font_montserrat_14;
-            if(slot->font) lv_binfont_destroy(slot->font);
-            slot->font = font;
-            if(host->screen && size == 14 && family == 1) {
-                lv_obj_set_style_text_font(host->screen, font, LV_PART_MAIN);
-            }
+            /* Styles (including widget helpers and non-default states) retain
+             * the font pointer. Replace its data in place before disposing of
+             * the old allocation, so none of those references become stale. */
+            lv_font_t previous = *slot->font;
+            *slot->font = *font;
+            *font = previous;
+            lv_binfont_destroy(font);
+            lv_obj_report_style_change(NULL);
             return 0;
         }
     }
+    if(host->font_count >= PREVIEW_MAX_FONTS) return -3;
     lv_font_t *font = lv_binfont_create_from_buffer((void *)bytes, byte_count);
     if(!font) return -4;
     font->fallback = (family == 1)

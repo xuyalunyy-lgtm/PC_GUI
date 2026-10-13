@@ -1377,10 +1377,13 @@
     if (!ptr) return events;
     try {
       while (this.module._js_preview_host_poll_event(this.host, ptr, ptr + 4, ptr + 8, ptr + 12)) {
-        const generation = this.module.HEAPU32[ptr >> 2];
-        const handle = this.module.HEAPU32[(ptr + 4) >> 2];
-        const code = this.module.HEAP32[(ptr + 8) >> 2];
-        const value = this.module.HEAP32[(ptr + 12) >> 2];
+        // The packaged Emscripten module exports HEAP32, not HEAPU32.
+        // Refresh the view after the native call in case linear memory grew.
+        const heap = this.module.HEAP32;
+        const generation = heap[ptr >> 2] >>> 0;
+        const handle = heap[(ptr + 4) >> 2] >>> 0;
+        const code = heap[(ptr + 8) >> 2];
+        const value = heap[(ptr + 12) >> 2];
         if (generation !== this.generation) continue;
         events.push({
           generation: generation,

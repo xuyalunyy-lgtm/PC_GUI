@@ -26,7 +26,8 @@ class EditorTransportTests(unittest.TestCase):
         node = _find_node()
         self.assertIsNotNone(node, "Node.js is required; run bootstrap_runtime.ps1 before integration tests")
         completed = subprocess.run(
-            [str(node), "--test", str(ROOT / "tests" / "js" / "editor_transport.test.cjs")],
+            [str(node), "--test", str(ROOT / "tests" / "js" / "editor_transport.test.cjs"),
+             str(ROOT / "tests" / "js" / "editor_value_sources.test.cjs")],
             cwd=ROOT,
             capture_output=True,
             text=True,

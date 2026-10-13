@@ -1272,22 +1272,31 @@
     setEventDependentFields(form);
   }
 
+  const BINDING_LABELS = Object.freeze({
+    text: "文字", options: "选项", value: "数值", checked: "选中状态",
+    visible: "可见性", enabled: "可用状态", asset: "图片资源",
+    bg_color: "背景色", text_color: "文字颜色",
+  });
+  const BINDING_TYPES = Object.freeze({
+    text: "string", options: "string", value: "number", checked: "boolean",
+    visible: "boolean", enabled: "boolean", asset: "string",
+    bg_color: "color", text_color: "color",
+  });
+
   function dataBindingProperties(type) {
     const newType = $("binding-new-type");
     if (newType && !newType.querySelector('option[value="color"]')) {
       const option = document.createElement("option"); option.value = "color"; option.textContent = "color"; newType.appendChild(option);
     }
     const entries = [];
-    if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push(["text", "文字"]);
-    if (["dropdown", "roller"].includes(type)) entries.push(["options", "选项"]);
-    if (["slider", "bar", "arc"].includes(type)) entries.push(["value", "数值"]);
-    if (["switch", "checkbox"].includes(type)) entries.push(["checked", "选中状态"]);
-    entries.push(["visible", "可见性"]);
-    entries.push(["enabled", "可用状态"]);
-    if (type === "image") entries.push(["asset", "图片资源"]);
-    entries.push(["bg_color", "背景色"]);
-    entries.push(["text_color", "文字颜色"]);
-    return entries;
+    if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push("text");
+    if (["dropdown", "roller"].includes(type)) entries.push("options");
+    if (["slider", "bar", "arc"].includes(type)) entries.push("value");
+    if (["switch", "checkbox"].includes(type)) entries.push("checked");
+    entries.push("visible", "enabled");
+    if (type === "image") entries.push("asset");
+    entries.push("bg_color", "text_color");
+    return entries.map((property) => [property, BINDING_LABELS[property]]);
   }
 
   function externalControlProperties(type) {
@@ -1547,7 +1556,10 @@
   function renderSelectedValueSources(next) {
     const rows = (next && next.selected_value_sources) || [];
     const host = $("selected-value-sources"); if (host) host.replaceChildren();
-    rows.forEach((row) => { const line = document.createElement("div"); line.className = "value-source-row"; const label = document.createElement("span"); label.textContent = (BINDING_LABELS[row.property] || row.property) + " · " + row.final_value; const button = document.createElement("button"); button.type = "button"; button.textContent = row.source_label + " · 为什么？"; button.addEventListener("click", () => showValueSourceDetail(row, button)); line.append(label, button); host.appendChild(line); });
+    if (host) {
+      rows.forEach((row) => { const line = document.createElement("div"); line.className = "value-source-row"; const label = document.createElement("span"); label.textContent = (BINDING_LABELS[row.property] || row.property) + " · " + row.final_value; const button = document.createElement("button"); button.type = "button"; button.textContent = row.source_label + " · 为什么？"; button.addEventListener("click", () => showValueSourceDetail(row, button)); line.append(label, button); host.appendChild(line); });
+      host.dataset.selectionKey = JSON.stringify((next && next.selected_ids) || []);
+    }
     document.querySelectorAll(".canvas-value-source-badge").forEach((item) => item.remove());
     if (rows.length && (next.selected_ids || []).length === 1) {
       const box = Array.from(document.querySelectorAll("#selection .sel-box")).find((item) => item.dataset.id === next.selected_ids[0]);
@@ -3482,8 +3494,10 @@
   if (stageWrap) {
     stageWrap.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 1 && !(ev.button === 0 && spaceHeld)) return;
+      // Synthetic events have no active browser pointer to capture. Real
+      // input still uses capture, and capture failures remain observable.
+      if (ev.isTrusted) stageWrap.setPointerCapture(ev.pointerId);
       canvasPan = { x: ev.clientX, y: ev.clientY, left: stageWrap.scrollLeft, top: stageWrap.scrollTop };
-      stageWrap.setPointerCapture(ev.pointerId);
       stageWrap.classList.add("is-panning");
       ev.preventDefault();
       ev.stopPropagation();

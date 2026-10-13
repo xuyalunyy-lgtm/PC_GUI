@@ -395,6 +395,10 @@
   }
 
   function dispatchWasmEvents(events) {
+    const bridge = window.CanvasBridgeClient;
+    // LVGL also emits focus/value events while constructing or updating its
+    // preview objects. Design-mode rendering must not become a run intent.
+    if (!bridge || !bridge.options || !bridge.options.run_mode) return;
     const LV = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_EVENT;
     if (!LV || !events || !events.length) return;
     const eventNames = {
@@ -419,7 +423,7 @@
         const text = previewRuntime.getText(id);
         if (text != null) value = text;
       }
-      window.CanvasBridgeClient.intent({
+      bridge.intent({
         type: "event",
         id: id,
         event: eventName,
