@@ -68,6 +68,7 @@
     onPreviewProgram: null,
     onUiState: null,
     onUiDelta: null,
+    intentDispatcher: null,
     uiProjection: null,
     uiSyncPending: false,
     sequence: 0,
@@ -233,12 +234,12 @@
 
     intent(intent) {
       const payload = Object.assign({}, intent || {});
-      if (["select", "exit_scope", "enter_component"].includes(payload.type) && global.EditorChrome && global.EditorChrome.flushPendingEdits) {
-        global.EditorChrome.flushPendingEdits().then((result) => {
-          if (result.ok) this.push({ type: "intent", intent: payload });
-        });
-        return;
-      }
+      if (this.intentDispatcher) return this.intentDispatcher(payload);
+      return this.sendIntent(payload);
+    },
+
+    sendIntent(intent) {
+      const payload = Object.assign({}, intent || {});
       if (!payload.interaction_id) payload.interaction_id = "web-" + (this.sequence + 1);
       this.push({ type: "intent", intent: payload });
     },

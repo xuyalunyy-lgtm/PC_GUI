@@ -1,0 +1,250 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+
+const web = path.resolve(__dirname, "../../canvas_web");
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function harness(adapter = {}) {
+  const timers = new Map();
+  let timerId = 0;
+  const sent = [];
+  const sandbox = { Blob };
+  sandbox.window = sandbox;
+  sandbox.setTimeout = (callback) => { timers.set(++timerId, callback); return timerId; };
+  sandbox.clearTimeout = (id) => timers.delete(id);
+  vm.createContext(sandbox);
+  for (const file of ["bridge.js", "edit_session.js", "command_client.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(web, file), "utf8"), sandbox, { filename: file });
+  }
+  const bridge = sandbox.CanvasBridgeClient;
+  bridge._transport = { send: (message) => sent.push(message) };
+  const session = sandbox.EditSession.create(adapter);
+  const client = sandbox.CommandClient.create({
+    editSession: session,
+    send: (message) => bridge.push(message),
+    sendIntent: (intent) => bridge.sendIntent(intent),
+    now: () => 100,
+  });
+  bridge.intentDispatcher = (intent) => client.intent(intent);
+  bridge.onCommandResult = (result) => client.resolveCommandResult(result);
+  return { bridge, client, session, sent, timers };
+}
+
+function pendingEdit() {
+  const completion = deferred();
+  let pending = true;
+  let inflight = [];
+  let commits = 0;
+  const errors = [];
+  return {
+    completion, errors,
+    get commits() { return commits; },
+    adapter: {
+      needsFlush: () => pending || inflight.length,
+      hasPending: () => pending,
+      getInflight: () => inflight.slice(),
+      commit: () => {
+        if (!pending || inflight.length) return;
+        commits += 1;
+        pending = false;
+        const tracked = completion.promise.finally(() => { inflight = []; });
+        inflight.push(tracked);
+      },
+      onFailure: (result) => errors.push(result),
+      getPayload: () => ({ dsl_user_edited: false, dsl_base_revision: 7 }),
+    },
+  };
+}
+
+test("commands and canvas intents use the same leave-edit policy", async (t) => {
+  for (const action of ["set_page", "select", "undo", "redo", "exit_scope", "enter_component"]) {
+    for (const channel of ["command", "intent"]) {
+      await t.test(`${channel}: ${action}`, async () => {
+        const edit = pendingEdit();
+        const h = harness(edit.adapter);
+        const dispatched = channel === "command"
+          ? h.client.command(action, { ids: ["next"] })
+          : h.bridge.intent({ type: action, ids: ["next"] });
+        assert.equal(h.sent.length, 0, "must retain the old edit target until commit completes");
+        edit.completion.resolve({ ok: true });
+        assert.equal((await dispatched).ok, true);
+        assert.equal(h.sent.length, 1);
+        assert.equal(h.sent[0].type, channel);
+        assert.equal(channel === "command" ? h.sent[0].name : h.sent[0].intent.type, action);
+      });
+    }
+  }
+});
+
+test("clean selection and property commits transmit immediately", async () => {
+  let checks = 0;
+  const h = harness({ needsFlush: () => { checks += 1; return false; } });
+  const selected = h.client.command("select", { ids: ["button"] });
+  assert.equal(h.sent.length, 1);
+  const patched = h.client.command("apply_properties", { patch: { text: "new" } });
+  assert.equal(h.sent.length, 2);
+  assert.equal(checks, 1, "property traffic must not query leave-edit state");
+  await Promise.all([selected, patched]);
+});
+
+test("simultaneous command and intent share a flush and preserve dispatch order", async () => {
+  const edit = pendingEdit();
+  const h = harness(edit.adapter);
+  const first = h.client.command("select", { ids: ["button"] });
+  const second = h.bridge.intent({ type: "enter_component", id: "button" });
+  assert.equal(edit.commits, 1);
+  edit.completion.resolve({ ok: true });
+  await Promise.all([first, second]);
+  assert.deepEqual(h.sent.map((message) => message.type), ["command", "intent"]);
+  assert.equal(h.sent[1].intent.interaction_id, "web-2");
+});
+
+test("invalid or composing input rejects asynchronous navigation without waiting for timeout", async () => {
+  for (const reason of ["invalid property", "IME composition active"]) {
+    const h = harness({
+      needsFlush: () => true,
+      validate: () => ({ ok: false, error: reason, property_error: true }),
+      commit: () => assert.fail("invalid input must not be submitted"),
+    });
+    const result = await h.client.commandAsync("select", { ids: ["next"] });
+    assert.equal(result.ok, false);
+    assert.equal(result.blocked, true);
+    assert.equal(result.error, reason);
+    assert.equal(result.request_id, "req-1-100");
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.sent.length, 0);
+    assert.equal((await h.bridge.intent({ type: "exit_scope" })).blocked, true);
+  }
+});
+
+test("a failed property commit blocks every waiting departure", async () => {
+  const edit = pendingEdit();
+  const h = harness(edit.adapter);
+  const requested = h.client.commandAsync("undo", {});
+  const intended = h.bridge.intent({ type: "select", ids: ["next"] });
+  edit.completion.resolve({ ok: false, error: "server rejected property" });
+  const results = await Promise.all([requested, intended]);
+  assert.equal(results.every((result) => result.blocked && !result.ok), true);
+  assert.equal(edit.errors.length, 1);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test("flush permits property requests and drains edits queued during an in-flight commit", async () => {
+  let h;
+  let pending = { text: "first" };
+  let inflight = [];
+  h = harness({
+    needsFlush: () => pending || inflight.length,
+    hasPending: () => !!pending,
+    getInflight: () => inflight.slice(),
+    commit: () => {
+      if (!pending || inflight.length) return;
+      const patch = pending;
+      pending = null;
+      const tracked = h.client.commandAsync("apply_properties", { patch }).finally(() => { inflight = []; });
+      inflight.push(tracked);
+    },
+  });
+  const departure = h.client.command("set_page", { page: "other" });
+  assert.equal(h.sent[0].name, "apply_properties");
+  pending = { text: "second" };
+  const firstRequest = h.sent[0].payload.request_id;
+  h.bridge.handleInbound({ type: "command_result", result: { request_id: firstRequest, ok: true } });
+  // Yield a turn so the next property transaction is dispatched.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.sent.length, 2);
+  assert.equal(h.sent[1].payload.patch.text, "second");
+  h.bridge.handleInbound({ type: "command_result", result: { request_id: h.sent[1].payload.request_id, ok: true } });
+  await departure;
+  assert.deepEqual(h.sent.map((message) => message.name), ["apply_properties", "apply_properties", "set_page"]);
+  assert.equal(h.timers.size, 0);
+});
+
+test("command results correlate out of order and ignore duplicates and unknown replies", async () => {
+  const h = harness();
+  const sourcePayload = { text: "read-only caller object" };
+  const first = h.client.commandAsync("request_code", sourcePayload);
+  const second = h.client.commandAsync("validate", {});
+  const [firstId, secondId] = h.sent.map((message) => message.payload.request_id);
+  assert.equal(sourcePayload.request_id, undefined);
+  assert.notEqual(firstId, secondId);
+  h.bridge.handleInbound({ type: "command_result", result: { request_id: secondId, ok: true, value: 2 } });
+  assert.equal((await second).value, 2);
+  assert.equal(h.client.resolveCommandResult({ request_id: "unknown", ok: true }), false);
+  assert.equal(h.client.resolveCommandResult({ request_id: secondId, ok: true }), false);
+  // Legacy ui_state.command_result uses this same public resolution entry point.
+  h.client.resolveCommandResult({ request_id: firstId, ok: true, value: 1 });
+  assert.equal((await first).value, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test("a timed-out gated request cannot send a delayed navigation after the edit finishes", async () => {
+  const edit = pendingEdit();
+  const h = harness(edit.adapter);
+  const request = h.client.commandAsync("set_page", { page: "late" });
+  const timeout = [...h.timers.values()][0];
+  timeout();
+  const result = await request;
+  assert.equal(result.timeout, true);
+  edit.completion.resolve({ ok: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.client.resolveCommandResult({ request_id: result.request_id, ok: true }), false);
+});
+
+test("adapter and transport errors resolve requests without leaking waiters", async () => {
+  const brokenEdit = harness({ needsFlush: () => true, validate: () => { throw new Error("validation failed"); } });
+  const failure = await brokenEdit.client.commandAsync("undo", {});
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error, "validation failed");
+  assert.equal(brokenEdit.timers.size, 0);
+
+  const brokenTransport = harness();
+  brokenTransport.bridge._transport.send = () => { throw new Error("disconnected"); };
+  const result = await brokenTransport.client.commandAsync("validate", {});
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "disconnected");
+  assert.equal(brokenTransport.timers.size, 0);
+});
+
+test("explicit flush returns the latest DSL payload and detects a blocked commit", async () => {
+  let dsl = "edited DSL";
+  const h = harness({ getPayload: () => ({ dsl_text: dsl, dsl_user_edited: true, dsl_base_revision: 7 }) });
+  assert.equal((await h.session.flushPendingEdits()).payload.dsl_text, "edited DSL");
+  dsl = "newer DSL";
+  assert.equal((await h.session.flushPendingEdits()).payload.dsl_text, "newer DSL");
+
+  const blocked = harness({ hasPending: () => true, commit: () => {} });
+  assert.equal((await blocked.session.flushPendingEdits()).property_error, true);
+});
+
+test("bridge intent remains usable without the editor and keeps caller data immutable", () => {
+  const h = harness();
+  h.bridge.intentDispatcher = null;
+  const intent = { type: "move", id: "widget", x: 12 };
+  h.bridge.intent(intent);
+  assert.equal(h.sent[0].intent.interaction_id, "web-1");
+  assert.equal(intent.interaction_id, undefined);
+  assert.equal(h.sent[0].document_revision, 0);
+});
+
+test("the page loads transaction modules before editor composition", () => {
+  const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+  const scripts = Array.from(html.matchAll(/<script src="([^"]+)"/g), (match) => match[1]);
+  for (const module of ["bridge.js", "edit_session.js", "command_client.js"]) {
+    assert.ok(scripts.indexOf(module) >= 0);
+    assert.ok(scripts.indexOf(module) < scripts.indexOf("editor.js"));
+  }
+});

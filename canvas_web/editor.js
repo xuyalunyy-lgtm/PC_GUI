@@ -5,14 +5,7 @@
   const $ = (id) => document.getElementById(id);
 
   function command(name, payload) {
-    if (["set_page", "select", "undo", "redo", "exit_scope", "enter_component"].includes(name) &&
-        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || $("props").querySelector('[aria-invalid="true"]'))) {
-      flushPendingEdits().then((result) => {
-        if (result.ok) window.CanvasBridgeClient.push({ type: "command", name, payload: payload || {} });
-      });
-      return;
-    }
-    window.CanvasBridgeClient.push({ type: "command", name: name, payload: payload || {} });
+    return commandClient.command(name, payload);
   }
 
   const LIVE_PROPERTY_FIELDS = new Set([
@@ -50,9 +43,7 @@
   let documentTitle = "未命名工程";
   let pendingCloseRequestId = null;
   let recoveryShown = false;
-  let commandWaiters = [];
   let confirmResolver = null;
-  let requestSeq = 0;
   let capabilityCatalog = null;
   let issueFilter = { error: true, warning: true, info: true };
   let latestIssues = [];
@@ -85,6 +76,28 @@
   let scenarioReplayTimer = 0;
   let scenarioReplayPaused = false;
   let scenarioReplayStartedAt = 0;
+  const editSession = window.EditSession.create({
+    needsFlush: () => !!(pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || $("props").querySelector('[aria-invalid="true"]')),
+    validate: () => composingProperty || $("props").querySelector('[aria-invalid="true"]')
+      ? { ok: false, error: "请先完成输入并修正无效属性", property_error: true } : null,
+    commit: commitPendingProperty,
+    hasPending: () => !!pendingPropertyPatch,
+    getInflight: () => propertyInflight.slice(),
+    onFailure: (result) => { if ($("status")) $("status").textContent = result.error || "属性提交失败"; },
+    getPayload: () => {
+      // A lean projection may omit DSL; only send text the user actually edited.
+      const payload = { dsl_user_edited: !!dslUserEdited, dsl_base_revision: dslSyncedRevision };
+      if (dslUserEdited && $("dsl")) payload.dsl_text = $("dsl").value;
+      return payload;
+    },
+  });
+  const commandClient = window.CommandClient.create({
+    editSession: editSession,
+    send: (message) => window.CanvasBridgeClient.push(message),
+    sendIntent: (intent) => window.CanvasBridgeClient.sendIntent(intent),
+  });
+  window.CanvasBridgeClient.intentDispatcher = (intent) => commandClient.intent(intent);
+
   function refreshCode() {
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
@@ -715,20 +728,11 @@
   }
 
   function nextRequestId() {
-    return "req-" + (++requestSeq) + "-" + Date.now();
+    return commandClient.nextRequestId();
   }
 
   function commandAsync(name, payload) {
-    const request_id = nextRequestId();
-    const body = Object.assign({}, payload || {}, { request_id: request_id });
-    return new Promise((resolve) => {
-      const timer = window.setTimeout(() => {
-        commandWaiters = commandWaiters.filter((item) => item.request_id !== request_id);
-        resolve({ ok: false, error: "操作超时", request_id: request_id, timeout: true });
-      }, 120000);
-      commandWaiters.push({ request_id: request_id, resolve: resolve, timer: timer });
-      command(name, body);
-    });
+    return commandClient.commandAsync(name, payload);
   }
 
   async function generateProject() {
@@ -756,13 +760,7 @@
   }
 
   function resolveCommandResult(result) {
-    if (!result || result.request_id == null) return;
-    const idx = commandWaiters.findIndex((item) => item.request_id === result.request_id);
-    if (idx < 0) return;
-    const waiter = commandWaiters[idx];
-    commandWaiters.splice(idx, 1);
-    window.clearTimeout(waiter.timer);
-    waiter.resolve(result);
+    return commandClient.resolveCommandResult(result);
   }
 
   function askConfirm(title, hint, buttons) {
@@ -1115,36 +1113,8 @@
     return tracked;
   }
 
-  async function flushPendingEdits() {
-    if (composingProperty || $("props").querySelector('[aria-invalid="true"]')) {
-      $("status").textContent = "请先完成输入并修正无效属性";
-      return { ok: false, property_error: true };
-    }
-    commitPendingProperty();
-    // 等待定时器/失焦已发出、以及本轮新发出的全部在途属性提交。
-    while (propertyInflight.length || pendingPropertyPatch) {
-      if (!propertyInflight.length && pendingPropertyPatch) commitPendingProperty();
-      if (!propertyInflight.length) continue;
-      const batch = propertyInflight.slice();
-      const results = await Promise.all(batch);
-      for (let i = 0; i < results.length; i += 1) {
-        const result = results[i];
-        if (!result || result.ok === false || result.error) {
-          const message = (result && (result.error || result.message)) || "属性提交失败";
-          if ($("status")) $("status").textContent = message;
-          return { ok: false, error: message, property_error: true };
-        }
-      }
-    }
-    // lean 推送可能不带 dsl：未改 DSL 面板时不要回传过期文本，否则会覆盖属性/拖动结果。
-    const payload = {
-      dsl_user_edited: !!dslUserEdited,
-      dsl_base_revision: dslSyncedRevision,
-    };
-    if (dslUserEdited && $("dsl")) {
-      payload.dsl_text = $("dsl").value;
-    }
-    return { ok: true, payload: payload };
+  function flushPendingEdits() {
+    return editSession.flushPendingEdits();
   }
 
   function previewAndQueueProperty(input) {
