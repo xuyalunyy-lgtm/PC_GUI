@@ -130,13 +130,13 @@ def _configure_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
             source.line(f"lv_gif_set_src({obj}, &{symbol});")
         else:
             source.line(f"lv_image_set_src({obj}, &{symbol});")
-            align = {
-                "contain": "LV_IMAGE_ALIGN_CONTAIN",
-                "stretch": "LV_IMAGE_ALIGN_STRETCH",
-                "cover": "LV_IMAGE_ALIGN_COVER",
-                "center": "LV_IMAGE_ALIGN_CENTER",
-            }.get(str(widget.image_align or "contain"), "LV_IMAGE_ALIGN_CONTAIN")
-            source.line(f"lv_image_set_inner_align({obj}, {align});")
+        align = {
+            "contain": "LV_IMAGE_ALIGN_CONTAIN",
+            "stretch": "LV_IMAGE_ALIGN_STRETCH",
+            "cover": "LV_IMAGE_ALIGN_COVER",
+            "center": "LV_IMAGE_ALIGN_CENTER",
+        }.get(str(widget.image_align or "contain"), "LV_IMAGE_ALIGN_CONTAIN")
+        source.line(f"lv_image_set_inner_align({obj}, {align});")
     if widget.kind in {WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC}:
         mn = widget.min_value if widget.min_value is not None else 0
         mx = widget.max_value if widget.max_value is not None else 100

@@ -11,6 +11,7 @@ import json
 import hashlib
 from io import BytesIO
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -44,6 +45,41 @@ def image_symbol(asset: str | Path) -> str:
 def _write_if_changed(path: Path, content: str) -> None:
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
+
+
+@lru_cache(maxsize=8)
+def prepare_gif_for_lvgl(data: bytes, gif_max_width: int = LVGL_GIF_MAX_WIDTH) -> bytes:
+    """Encode complete animations within LVGL's GIF decoder width limit.
+
+    Both the HTTP preview and generated C resources must use these bytes.
+    Cache by content so repeated loads are cheap and edited files cannot go stale.
+    """
+    if gif_max_width < 1:
+        raise ValueError("GIF 最大宽度必须为正数")
+    if len(data) < 10 or data[:6] not in (b"GIF87a", b"GIF89a"):
+        raise ValueError("无效的 GIF 图片")
+    if Image is None:
+        raise RuntimeError("缺少 Pillow，无法转换 GIF 图片资源")
+    with Image.open(BytesIO(data)) as opened:
+        scale = min(1.0, gif_max_width / opened.width)
+        size = (max(1, round(opened.width * scale)), max(1, round(opened.height * scale)))
+        frames, durations = [], []
+        try:
+            for frame in ImageSequence.Iterator(opened):
+                rgba = frame.convert("RGBA")
+                if scale < 1.0:
+                    with rgba:
+                        rgba = rgba.resize(size, Image.Resampling.LANCZOS)
+                frames.append(rgba)
+                durations.append(max(20, int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)))
+            encoded = BytesIO()
+            frames[0].save(encoded, format="GIF", save_all=True, append_images=frames[1:],
+                           duration=durations, loop=int(opened.info.get("loop", 0)),
+                           disposal=2, optimize=False)
+            return encoded.getvalue()
+        finally:
+            for frame in frames:
+                frame.close()
 
 
 def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | None = None,
@@ -84,22 +120,10 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         animated_gif = source.suffix.lower() == ".gif" and frame_count > 1
         if animated_gif:
             source_width, source_height = width, height
-            scale = min(1.0, gif_max_width / max(1, source_width))
-            width, height = max(1, round(source_width * scale)), max(1, round(source_height * scale))
-            frames, durations = [], []
-            for frame in ImageSequence.Iterator(opened):
-                rgba = frame.convert("RGBA")
-                if scale < 1.0:
-                    rgba = rgba.resize((width, height), Image.Resampling.LANCZOS)
-                frames.append(rgba)
-                durations.append(max(20, int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)))
-            encoded = BytesIO()
-            frames[0].save(encoded, format="GIF", save_all=True, append_images=frames[1:], duration=durations,
-                           loop=int(opened.info.get("loop", 0)), disposal=2, optimize=False)
-            raw_gif = encoded.getvalue()
+            raw_gif = prepare_gif_for_lvgl(source.read_bytes(), gif_max_width)
+            width = int.from_bytes(raw_gif[6:8], "little")
+            height = int.from_bytes(raw_gif[8:10], "little")
             gif_scaled = (width, height) != (source_width, source_height)
-            for frame in frames:
-                frame.close()
         else:
             raw_gif = b""
             gif_scaled = False

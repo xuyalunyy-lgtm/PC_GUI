@@ -483,13 +483,13 @@ def emit_page_files(
                 source.line(f"lv_gif_set_src(page->{widget.c_ident}, &{symbol});")
             else:
                 source.line(f"lv_image_set_src(page->{widget.c_ident}, &{symbol});")
-                align = {
-                    "contain": "LV_IMAGE_ALIGN_CONTAIN",
-                    "stretch": "LV_IMAGE_ALIGN_STRETCH",
-                    "cover": "LV_IMAGE_ALIGN_COVER",
-                    "center": "LV_IMAGE_ALIGN_CENTER",
-                }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
-                source.line(f"lv_image_set_inner_align(page->{widget.c_ident}, {align});")
+            align = {
+                "contain": "LV_IMAGE_ALIGN_CONTAIN",
+                "stretch": "LV_IMAGE_ALIGN_STRETCH",
+                "cover": "LV_IMAGE_ALIGN_COVER",
+                "center": "LV_IMAGE_ALIGN_CENTER",
+            }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
+            source.line(f"lv_image_set_inner_align(page->{widget.c_ident}, {align});")
         if widget.type in {"slider", "bar", "arc"}:
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))

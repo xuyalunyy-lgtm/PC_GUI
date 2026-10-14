@@ -168,6 +168,13 @@ class CanvasHttpBridge:
                         root = bridge.asset_roots[parts[0]]
                         if _is_within(root, file_path) and file_path.is_file():
                             data = file_path.read_bytes()
+                            if file_path.suffix.lower() == ".gif":
+                                from lvgl_assets import prepare_gif_for_lvgl
+                                try:
+                                    data = prepare_gif_for_lvgl(data)
+                                except (OSError, ValueError, RuntimeError):
+                                    self._send(422, b"GIF conversion failed", "text/plain")
+                                    return
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                             if file_path.suffix == ".wasm":
                                 mime = "application/wasm"

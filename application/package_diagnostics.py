@@ -109,12 +109,47 @@ def run_self_test(report_path: Path) -> int:
             finally:
                 server.stop()
 
+        def gif_images():
+            from io import BytesIO
+            from PIL import Image
+            from canvas_http import CanvasHttpBridge
+            from ui_productivity import generate
+
+            source = scratch / "wide.gif"
+            with Image.new("RGB", (800, 200), "red") as first, Image.new("RGB", (800, 200), "blue") as second:
+                first.save(source, save_all=True, append_images=[second], duration=[80, 120], loop=0)
+            server = CanvasHttpBridge(RESOURCE_ROOT / "canvas_web")
+            server.set_asset_root("gif-check", scratch)
+            base = server.start()
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(base + "assets/gif-check/wide.gif", timeout=10) as response:
+                    encoded = response.read()
+                with Image.open(BytesIO(encoded)) as decoded:
+                    if decoded.size != (480, 120) or decoded.n_frames != 2:
+                        raise RuntimeError(f"Invalid preview GIF: {decoded.size}, {decoded.n_frames} frames")
+            finally:
+                server.stop()
+            gif_spec = {**spec, "pages": [{"name": "main", "widgets": [
+                {"id": "picture", "type": "image", "asset": "demo.gif", "width": 100, "height": 100},
+            ]}]}
+            for version in (2, 3, 4):
+                output = scratch / f"gif-v{version}"
+                generate(gif_spec, output, generator_api_version=version)
+                code = (output / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+                obj = "page->picture" if version == 2 else "page->widgets.picture"
+                if f"lv_image_set_inner_align({obj}, LV_IMAGE_ALIGN_CONTAIN);" not in code:
+                    raise RuntimeError(f"GIF fitting is missing from generator v{version}")
+            return {"source_size": [800, 200], "preview_size": [480, 120], "frames": 2,
+                    "native_fit_versions": [2, 3, 4]}
+
         check("resources", resources)
         check("webview2", host)
         check("native_toolchain", runtime)
         check("generators", generators)
         check("chinese_fonts", fonts)
         check("http_assets", bridge)
+        check("gif_images", gif_images)
     report["ok"] = not report["errors"]
     report_path = Path(report_path).resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
