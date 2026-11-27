@@ -29,6 +29,12 @@ class DslPatchTests(unittest.TestCase):
         self.assertEqual(restored, after)
         self.assertTrue(any(op["path"] == make_pointer(["screen", "width"]) for op in ops))
 
+    def test_nested_numeric_to_boolean_change_survives_roundtrip(self) -> None:
+        before = {"points": [{"default": 1}]}
+        edited = apply_ops(before, diff_docs(before, {"points": [{"default": True}]}))
+        self.assertIs(edited["points"][0]["default"], True)
+        self.assertIs(type(before["points"][0]["default"]), int)
+
     def test_apply_ops_copy_on_write_shares_untouched_branches(self) -> None:
         left = {"name": "left", "value": 1}
         right = {"name": "right", "value": 2}

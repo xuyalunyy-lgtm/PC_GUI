@@ -19,7 +19,6 @@ class PreviewProgramCacheTests(unittest.TestCase):
         host.available = True
         host.last_error = ""
         host.post_json = mock.Mock()
-        host.set_asset_root = mock.Mock()
         host.set_preview_font_root = mock.Mock()
         host.destroy = mock.Mock()
         self.app._canvas_host = host

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from codegen.v3.enums import BindingKind, EventKind, LayoutKind
@@ -19,6 +18,7 @@ from codegen.v3.types import (
     SizeExpr,
     StyleProp,
 )
+from domain.identifiers import image_symbol
 
 
 def size_expr(size: SizeExpr) -> str:
@@ -80,10 +80,6 @@ def event_code(kind: EventKind, *, dsl_path: str = "") -> str:
     if kind not in EVENT_CODES:
         raise ValueError(f"unsupported event kind '{kind.value}' at {dsl_path or kind.value}")
     return EVENT_CODES[kind]
-
-
-def image_symbol(asset: str) -> str:
-    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(str(asset)).stem)
 
 
 def style_prop_payload(prop: StyleProp) -> dict[str, Any]:

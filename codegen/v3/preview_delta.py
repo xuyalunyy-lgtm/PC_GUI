@@ -150,6 +150,7 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
         return {
             "kind": "hot",
             "generation": generation,
+            "base_generation": previous.get("generation"),
             "screen": screen,
             "ops": [],
             "reasons": ["noop"],
@@ -165,6 +166,7 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
     return {
         "kind": kind,
         "generation": generation,
+        "base_generation": previous.get("generation"),
         "screen": screen,
         "ops": changed,
         "reasons": [str(op.get("op") or "") for op in changed[:12]],

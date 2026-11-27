@@ -12,7 +12,8 @@ from typing import Any, Iterable
 from codegen.issues import GenerationIssue
 from data_contract import collect_data_contract_issues
 from editor_capabilities import EDITOR_ONLY_FIELDS, property_support, widget_capability
-from infrastructure.paths import IMAGE_DIR
+from infrastructure.assets import image_output_conflicts, missing_image_message
+from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 from domain.project import STYLE_PROPERTIES, normalize_project, validate_spec
 
 
@@ -247,7 +248,7 @@ def _check_assets(
     page_id: str,
     widget: dict[str, Any],
     dsl_path: str,
-    image_dir: Path,
+    resources: ProjectAssets,
     *,
     revision: int,
     missing_file_level: str = "error",
@@ -262,16 +263,41 @@ def _check_assets(
             dsl_path=f"{dsl_path}/asset", page_id=page_id,
             widget_id=str(widget.get("id") or ""), property="asset", revision=revision,
         )]
-    name = Path(asset).name
-    if not (image_dir / name).is_file():
+    try:
+        name = normalize_asset_name(asset)
+        if resources.resolve(name) is not None:
+            return []
+        message = missing_image_message(resources, page_id, str(widget.get("id") or ""), name)
         level = missing_file_level if missing_file_level in {"error", "warning", "info"} else "error"
-        return [_issue(
-            level, "resource", "image.missing_file",
-            f"{page_id}.{widget.get('id')}: 图片未找到 images/{name}",
-            dsl_path=f"{dsl_path}/asset", page_id=page_id,
-            widget_id=str(widget.get("id") or ""), property="asset", revision=revision,
-        )]
-    return []
+        code = "image.missing_file"
+    except (OSError, ValueError) as exc:
+        message = f"{page_id}.{widget.get('id')}.asset: {exc}"
+        level, code = "error", "image.invalid_path"
+    return [_issue(
+        level, "resource", code, message,
+        dsl_path=f"{dsl_path}/asset", page_id=page_id,
+        widget_id=str(widget.get("id") or ""), property="asset", revision=revision,
+    )]
+
+
+def _check_image_outputs(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
+    conflicts = image_output_conflicts(project)
+    if not conflicts:
+        return []
+    paths = {(scope, str(widget.get("id") or "")): path for scope, widget, path in _iter_page_widgets(project)}
+    paths.update({(f"component:{scope}", str(widget.get("id") or "")): path
+                  for scope, widget, path in _iter_component_widgets(project)})
+    return [_issue(
+        "error", "resource", "image.output_conflict", message,
+        dsl_path=f"{paths[(scope, wid)]}/asset", page_id=scope, widget_id=wid,
+        property="asset", revision=revision,
+    ) for scope, wid, message in conflicts]
+
+
+def _resource_context(resources: ProjectAssets | None, image_dir: Path | None) -> ProjectAssets:
+    if resources is not None and image_dir is not None:
+        raise TypeError("pass either resources or image_dir, not both")
+    return resources or ProjectAssets(image_dir.absolute() if image_dir is not None else None)
 
 
 def _structure_issue_from_exc(exc: Exception, *, revision: int) -> GenerationIssue:
@@ -336,12 +362,14 @@ def _check_data_contract(project: dict[str, Any], *, revision: int) -> list[Gene
 def diagnose_project(
     spec: dict[str, Any],
     *,
-    image_dir: Path = IMAGE_DIR,
+    resources: ProjectAssets | None = None,
+    image_dir: Path | None = None,
     generator: str | None = None,
     revision: int = 0,
     include_pass: bool = False,
     missing_asset_level: str = "error",
 ) -> list[GenerationIssue]:
+    resources = _resource_context(resources, image_dir)
     findings: list[GenerationIssue] = []
     structure_issue: GenerationIssue | None = None
     try:
@@ -376,7 +404,7 @@ def diagnose_project(
         findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
-            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+            page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
 
     # 组件定义：完整事件/能力/资源检查，page_id 使用 component:<name> 以便定位。
@@ -385,8 +413,9 @@ def diagnose_project(
         findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
-            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+            page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
+    findings.extend(_check_image_outputs(project, revision=revision))
 
     reachable = compute_reachable_pages(project)
     for page in project.get("pages") or []:
@@ -410,7 +439,8 @@ def diagnose_project_incremental(
     previous_spec: dict[str, Any] | None = None,
     previous_issues: list[GenerationIssue] | None = None,
     change_set: dict[str, Any] | None = None,
-    image_dir: Path = IMAGE_DIR,
+    resources: ProjectAssets | None = None,
+    image_dir: Path | None = None,
     generator: str | None = None,
     revision: int = 0,
     include_pass: bool = False,
@@ -425,10 +455,11 @@ def diagnose_project_incremental(
     one page instead of the complete project while preserving the existing
     diagnostic output and revision metadata.
     """
+    resources = _resource_context(resources, image_dir)
     if not previous_spec or previous_issues is None or not change_set:
         return diagnose_project(
             spec,
-            image_dir=image_dir,
+            resources=resources,
             generator=generator,
             revision=revision,
             include_pass=include_pass,
@@ -438,7 +469,7 @@ def diagnose_project_incremental(
     if change_set.get("full") or change_set.get("structural") or "structure" in kinds:
         return diagnose_project(
             spec,
-            image_dir=image_dir,
+            resources=resources,
             generator=generator,
             revision=revision,
             include_pass=include_pass,
@@ -449,7 +480,7 @@ def diagnose_project_incremental(
         target = resolve_generation_target(spec, generator)
         if target != resolve_generation_target(previous_spec, generator):
             return diagnose_project(
-                spec, image_dir=image_dir, generator=generator, revision=revision,
+                spec, resources=resources, generator=generator, revision=revision,
                 include_pass=include_pass, missing_asset_level=missing_asset_level,
             )
         generator = f"v{target}"
@@ -457,7 +488,7 @@ def diagnose_project_incremental(
     except Exception:
         return diagnose_project(
             spec,
-            image_dir=image_dir,
+            resources=resources,
             generator=generator,
             revision=revision,
             include_pass=include_pass,
@@ -467,7 +498,7 @@ def diagnose_project_incremental(
     if "data" in kinds or "data_contract" in kinds or "binding" in kinds:
         return diagnose_project(
             spec,
-            image_dir=image_dir,
+            resources=resources,
             generator=generator,
             revision=revision,
             include_pass=include_pass,
@@ -481,7 +512,7 @@ def diagnose_project_incremental(
         # one widget, and is cheap/safe to handle through the regular path.
         return diagnose_project(
             spec,
-            image_dir=image_dir,
+            resources=resources,
             generator=generator,
             revision=revision,
             include_pass=include_pass,
@@ -511,7 +542,7 @@ def diagnose_project_incremental(
     # are immutable values; only the revision is refreshed for the new model.
     for issue in previous_issues:
         scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids:
+        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict":
             continue
         findings.append(replace(issue, revision=revision))
 
@@ -521,7 +552,7 @@ def diagnose_project_incremental(
         findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
-            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+            page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     for comp_name, widget, dsl_path in _iter_component_widgets(project):
         page_id = f"component:{comp_name}"
@@ -530,8 +561,9 @@ def diagnose_project_incremental(
         findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
-            page_id, widget, dsl_path, image_dir, revision=revision, missing_file_level=missing_asset_level,
+            page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
+    findings.extend(_check_image_outputs(project, revision=revision))
 
     unique = _unique(findings)
     if include_pass and not unique:

@@ -29,6 +29,7 @@ from codegen.v3.emitters.data import (
 from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
 from infrastructure.assets import materialize_dependencies
 from domain.project import normalize_project, validate_project
+from infrastructure.project_assets import ProjectAssets
 
 
 def _write(path: Path, content: str) -> Path:
@@ -304,15 +305,18 @@ def generate_v3(
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
     api_version: int = 3,
+    resources: ProjectAssets | None = None,
 ) -> list[Path]:
     project_dict = normalize_project(spec)
     validate_project(project_dict)
     if api_version not in {3, 4}:
         raise ValueError("Generator API must be v3 or v4")
     ir = lower_project(project_dict, generator_api_version=api_version)
+    project_dict["lvgl_version"] = ir.lvgl_version
     out = Path(out)
+    resources = resources or ProjectAssets()
+    dependency_paths = materialize_dependencies(project_dict, out, resources=resources)
     out.mkdir(parents=True, exist_ok=True)
-    dependency_paths = materialize_dependencies(project_dict, out)
 
     paths: list[Path] = list(dependency_paths)
     generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
@@ -393,10 +397,7 @@ def generate_v3(
     paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
     paths.append(preview_path)
-    from infrastructure.paths import IMAGE_DIR
-
-    image_dir = IMAGE_DIR
-    quality_paths = write_quality_artifacts(out, ir, paths, image_dir=image_dir)
+    quality_paths = write_quality_artifacts(out, ir, paths, resources=resources)
     paths.extend(quality_paths)
     generated_rel.extend([
         "CMakeLists.txt",

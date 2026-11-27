@@ -12,7 +12,7 @@ class Element {
     this.tagName = tag; this.children = []; this.dataset = {}; this.style = {};
     this.listeners = {}; this.hidden = true;
   }
-  replaceChildren() { this.children = []; }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
   append(...children) { children.forEach((child) => this.appendChild(child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   addEventListener(name, handler) { this.listeners[name] = handler; }
@@ -141,7 +141,13 @@ test("automation waits for selection projection and the matching deferred source
     CanvasBridgeClient: bridge,
     CanvasApp: {
       startWasmPreview: async () => {},
-      getPerformanceSnapshot: () => ({ painted_generation: 1, requested_generation: 1, scene_document_revision: bridge.revision }),
+      getPerformanceSnapshot: () => ({
+        frame_current: true, painted_generation: 1, requested_generation: 1,
+        painted_document_revision: bridge.revision, scene_document_revision: bridge.revision,
+        painted_runtime_revision: 0, scene_runtime_revision: 0,
+        painted_page: bridge.options.page, scene_page: bridge.options.page,
+        painted_resource_scope: "fixture", scene_resource_scope: "fixture",
+      }),
     },
     document: {
       getElementById: (id) => id === "props" ? props : id === "selected-value-sources" ? sourceHost : null,
@@ -183,7 +189,7 @@ test("automation waits for selection projection and the matching deferred source
   vm.runInContext(fs.readFileSync(path.join(web, "automation.js"), "utf8"), sandbox);
   try {
     await assert.rejects(sandbox.AgentGuiAutomation.run({
-      project: { initial_page: "page_0", pages: [{ name: "page_0" }] }, rounds: 1,
+      project: { initial_page: "page_0", pages: [{ name: "page_0" }, { name: "page_1" }] }, rounds: 1,
     }), /explanation reached/);
     assert.deepEqual(phases, ["command-result", "projection", "inspector", "source-render", "click"]);
   } finally {
@@ -235,63 +241,107 @@ test("automation failure reports distinguish absent source data from an empty re
   assert.equal(result.diagnostics.projection.selected_value_sources.length, 0);
 });
 
-test("page acceptance uses the frame from before switching even when WASM finishes before selection", async () => {
-  const source = fs.readFileSync(path.join(web, "automation.js"), "utf8");
-  const start = source.indexOf("      const nextIndex = (round + 1) % pageCount;");
-  const end = source.indexOf("      await setSelectedPage(firstPage, firstId);", start);
-  assert.ok(start >= 0 && end > start);
-  for (const completesDuringSelection of [true, false]) {
-    let generation = 1;
-    let timestamp = 100;
-    const sandbox = {
-      round: 0, pageCount: 4, scenario: { project: { pages: [{ name: "page_0" }, { name: "page_1" }] } },
-      began: 0, now: () => timestamp, bridge: { revision: 14 },
-      timings: { page_overlay: [], page_wasm: [] },
-      CanvasApp: { getPerformanceSnapshot: () => ({
-        painted_generation: generation, requested_generation: generation, scene_document_revision: 14,
-      }) },
-      async setSelectedPage(page, id) {
-        assert.equal(page, "page_1"); assert.equal(id, "p1_btn_42");
-        timestamp = 120;
-        if (completesDuringSelection) generation = 2;
-      },
-      async waitFor(predicate) {
-        if (!completesDuringSelection) {
-          assert.equal(predicate(), false, "the previous page's frame must not pass");
-          generation = 2; timestamp = 130;
-        }
-        assert.equal(predicate(), true, "the first completed new-page frame must pass");
-      },
-    };
-    sandbox.global = sandbox;
-    vm.createContext(sandbox);
-    await vm.runInContext("(async function () {\n" + source.slice(start, end) + "\n})()", sandbox);
-    assert.equal(sandbox.timings.page_wasm[0], completesDuringSelection ? 20 : 30);
-  }
-});
-
-test("the final report retains only a WASM snapshot matching the final document revision", async () => {
-  const source = fs.readFileSync(path.join(web, "automation.js"), "utf8");
-  const end = source.indexOf("    const bridgeTelemetry = bridge.getTelemetry");
-  const start = source.lastIndexOf("    await frame();", end);
-  assert.ok(start >= 0 && end > start);
-  let current = { painted_generation: 8, requested_generation: 8, scene_document_revision: 13 };
+function resourceDrawerHarness() {
+  const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+  const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), (match) => [match[1], new Element()]));
+  const actions = elements.get("confirm-modal-actions");
+  Object.defineProperty(actions, "innerHTML", { set: () => actions.replaceChildren() });
+  const commands = [];
   const sandbox = {
-    bridge: { revision: 14 }, monitorFrames: true,
-    frame: async () => {},
-    CanvasApp: { getPerformanceSnapshot: () => current },
-    async waitFor(predicate, label) {
-      assert.equal(label, "final WASM frame");
-      assert.equal(predicate(), false, "an old document's completed frame must not pass");
-      current = { painted_generation: 8, requested_generation: 9, scene_document_revision: 14 };
-      assert.equal(predicate(), false, "a requested but unpainted frame must not pass");
-      current = { painted_generation: 9, requested_generation: 9, scene_document_revision: 14 };
-      assert.equal(predicate(), true);
+    $: (id) => elements.get(id),
+    document: { createElement: (tag) => new Element(tag) },
+    legacyAssetMigrationPending: false,
+    confirmResolver: null,
+    lastUiState: null,
+    desktopFileIo: true,
+    flushPendingEdits: async () => ({ ok: true, payload: {} }),
+    commandResult: { ok: true },
+    commandAsync: async (name, payload) => {
+      commands.push({ name, payload: JSON.parse(JSON.stringify(payload)) });
+      return sandbox.commandResult;
     },
   };
-  sandbox.global = sandbox;
+  const editor = fs.readFileSync(path.join(web, "editor.js"), "utf8");
   vm.createContext(sandbox);
-  const snapshot = await vm.runInContext("(async function () {\n" + source.slice(start, end) + "\nreturn snapshot;\n})()", sandbox);
-  assert.equal(snapshot, current);
-  assert.equal(sandbox.monitorFrames, false);
+  for (const [start, end] of [
+    ["  function renderLegacyAssets(", "  function renderIssues("],
+    ["  function askConfirm(", "  function updateFileTitle("],
+    ["  async function handleExternalConflict(", "  async function openProject("],
+  ]) {
+    const offset = editor.indexOf(start);
+    const stop = editor.indexOf(end, offset);
+    assert.ok(offset >= 0 && stop > offset);
+    vm.runInContext(editor.slice(offset, stop), sandbox);
+  }
+  return { sandbox, elements, commands, actions };
+}
+
+test("the issue drawer shows legacy sources and migrates only the explicitly confirmed rows", async () => {
+  const h = resourceDrawerHarness();
+  const asset = { asset: "wide.gif", source: "C:\\共享\\wide.gif", digest: "gif-digest", locations: [{ scope: "component:hero", widget_id: "image" }] };
+  const second = { asset: "cover.png", source: "C:\\共享\\cover.png", digest: "cover-digest" };
+  const state = { revision: 9, asset_context_token: "first", desktop_file_io: false, legacy_assets: [asset, second] };
+  h.sandbox.lastUiState = state;
+  const panel = h.elements.get("legacy-assets");
+  const button = h.elements.get("btn-migrate-legacy-assets");
+  const modal = h.elements.get("confirm-modal");
+  h.sandbox.renderLegacyAssets(state);
+  assert.equal(panel.hidden, false);
+  assert.equal(button.hidden, true);
+  await h.sandbox.migrateLegacyAssets();
+  assert.equal(modal.hidden, true);
+  const [row] = h.elements.get("legacy-assets-list").children;
+  assert.equal(row.children[0].textContent, asset.asset);
+  assert.match(row.children[1].textContent, /component:hero \/ image/);
+  assert.ok(row.children[1].textContent.includes(asset.source));
+
+  state.desktop_file_io = true;
+  h.sandbox.renderLegacyAssets(state);
+  assert.equal(button.hidden, false);
+  const cancelled = h.sandbox.migrateLegacyAssets();
+  assert.equal(modal.hidden, false);
+  assert.equal(button.disabled, true);
+  const confirmation = h.elements.get("confirm-modal-hint").textContent;
+  assert.ok(confirmation.includes(asset.source) && confirmation.includes(second.source));
+  h.actions.children[0].click();
+  await cancelled;
+  assert.deepEqual(h.commands, []);
+  assert.equal(button.disabled, false);
+
+  const confirmed = h.sandbox.migrateLegacyAssets();
+  h.sandbox.lastUiState = { ...state, revision: 10, asset_context_token: "switched", legacy_assets: [second] };
+  h.actions.children[1].click();
+  await confirmed;
+  assert.deepEqual(h.commands, [{ name: "migrate_legacy_assets", payload: {
+    base_revision: 9, token: "first", confirmed: [{ asset: asset.asset, source: asset.source, digest: asset.digest }, second],
+  } }]);
+  assert.equal(modal.hidden, true);
+  h.sandbox.renderLegacyAssets({ ...state, legacy_assets: [] });
+  assert.equal(panel.hidden, true);
 });
+
+test("Save and Save As show resource errors with no overwrite choice", async () => {
+  const h = resourceDrawerHarness();
+  const status = h.elements.get("status");
+  const modal = h.elements.get("confirm-modal");
+  h.sandbox.commandResult = { ok: false, asset_conflict: true, conflict: true, error: "images/cover.png 内容不同" };
+  const conflictingSave = h.sandbox.saveProject(true);
+  await new Promise(setImmediate);
+  assert.equal(modal.hidden, true);
+  await conflictingSave;
+  assert.equal(status.textContent, h.sandbox.commandResult.error);
+  h.sandbox.commandResult = { ok: false, asset_conflict: true, error: "main.picture.asset: 缺少图片 cover.png" };
+  await h.sandbox.saveProject(false);
+  assert.equal(status.textContent, h.sandbox.commandResult.error);
+  assert.deepEqual(h.commands, [{ name: "save_as", payload: {} }, { name: "save", payload: {} }]);
+  assert.deepEqual(h.actions.children, []);
+
+  h.sandbox.commandResult = { ok: false, conflict: true, message: "外部文件已变化" };
+  const externalConflict = h.sandbox.saveProject(false);
+  await new Promise(setImmediate);
+  assert.equal(modal.hidden, false);
+  assert.deepEqual(h.actions.children.map((button) => button.textContent), ["取消", "另存为", "覆盖"]);
+  h.actions.children[0].click();
+  assert.equal((await externalConflict).cancelled, true);
+});
+

@@ -9,11 +9,12 @@
 ```powershell
 python -m venv build/package-venv
 .\build\package-venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build\package-venv\Scripts\python.exe -c "from webview2_embed import ensure_webview2_host; host, status = ensure_webview2_host(); print(*status, sep='\n'); raise SystemExit(host is None)"
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py --plan
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py
 ```
 
-首次构建之前，需要准备完整的 `runtime/`、有效的 `preview_wasm/dist/` 以及已编译的 `runtime/webview2/sdk/CanvasWebViewHost.exe`。`--plan` 只检查本地输入、显示体积和素材清单，不安装依赖或生成文件。打包脚本不会下载工具链。
+打包需要完整的 `runtime/` 和通过校验的 `preview_wasm/dist/`。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
 
 输出位置：
 
@@ -27,7 +28,9 @@ python -m venv build/package-venv
 
 ## 包含内容
 
-只读网页、示例、字体、WASM 发布物与运行时 JS、C# 宿主源码及项目许可证放在 `_internal/`。图片通过递归扫描 `examples/*.json` 的 `asset` 引用选取，并包含 `demo.gif`、`placeholder.png` 两个内置素材；缺少被引用的素材会直接阻止构建，不携带无关的本地导入图片。
+只读网页、示例、字体、WASM 发布物与运行时 JS、C# 宿主源码及项目许可证放在 `_internal/`。打包与编辑器使用同一内置图片清单：`examples/*.json` 中的工程图片引用，加上 `demo.gif` 和 `placeholder.png`。缺少内置素材阻止构建，不携带无关的本地导入图片。
+
+启动编辑器不再把内置图片复制到旧共享目录；工程图片不放在程序安装位置。冻结包的自检分别验证随包原图、工程图片和字体转换。跨工程切换与共享图片确认迁入可用 `python scripts/verify_project_resources.py --exe build/windows/dist/LVGLGui/LVGLGui.exe` 实测。
 
 `runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM 的编译器、库与各目标 sysroot 保留完整，避免 Native 编译时丢失隐含依赖。
 

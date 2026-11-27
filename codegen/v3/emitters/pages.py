@@ -156,11 +156,11 @@ def emit_page_source(
         if widget.kind == WidgetKind.COMPONENT and widget.component_name:
             source.include_local(f"ui_component_{widget.component_name}.h")
     image_assets = sorted({
-        widget.asset for widget in page.widgets
+        image_symbol(widget.asset) for widget in page.widgets
         if widget.kind == WidgetKind.IMAGE and widget.asset
     })
-    for asset in image_assets:
-        source.line(f"LV_IMAGE_DECLARE({image_symbol(asset)});")
+    for symbol in image_assets:
+        source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
         source.line("void ui_live_register(const char *id, lv_obj_t *obj);")
     source.blank()

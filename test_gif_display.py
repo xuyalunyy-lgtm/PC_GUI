@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
-from unittest.mock import patch
 
 from canvas_http import CanvasHttpBridge
+from infrastructure.project_assets import ProjectAssets
 from lvgl_assets import Image, convert_image_to_lvgl, prepare_gif_for_lvgl
 from ui_productivity import generate
 
@@ -43,10 +43,11 @@ class GifDisplayTests(unittest.TestCase):
             self.make_gif(source)
             original = source.read_bytes()
             bridge = CanvasHttpBridge(root)
-            bridge.set_asset_root("project", root)
+            resources = ProjectAssets(root, bundled_dir=None, legacy_dir=None)
+            bridge.set_project_assets(resources)
             bridge.start()
             self.addCleanup(bridge.stop)
-            with urlopen(bridge.base_url + "assets/project/wide.GIF") as response:
+            with urlopen(bridge.base_url.rstrip("/") + resources.url(source.name)) as response:
                 self.assertEqual(response.headers.get_content_type(), "image/gif")
                 served = response.read()
             result = convert_image_to_lvgl(source, root / "converted")
@@ -69,11 +70,12 @@ class GifDisplayTests(unittest.TestCase):
             root = Path(folder)
             (root / "broken.gif").write_bytes(b"invalid")
             bridge = CanvasHttpBridge(root)
-            bridge.set_asset_root("project", root)
+            resources = ProjectAssets(root, bundled_dir=None, legacy_dir=None)
+            bridge.set_project_assets(resources)
             bridge.start()
             self.addCleanup(bridge.stop)
             with self.assertRaises(HTTPError) as error:
-                urlopen(bridge.base_url + "assets/project/broken.gif")
+                urlopen(bridge.base_url.rstrip("/") + resources.url("broken.gif"))
             self.assertEqual(error.exception.code, 422)
 
     def test_gif_fit_modes_are_emitted_for_all_generator_versions(self):
@@ -81,6 +83,7 @@ class GifDisplayTests(unittest.TestCase):
             root = Path(folder)
             source = root / "fit.gif"
             self.make_gif(source, (80, 20))
+            resources = ProjectAssets(root, bundled_dir=None, legacy_dir=None)
             for align in ("contain", "stretch", "cover", "center"):
                 widget = {"id": "picture", "type": "image", "asset": source.name,
                           "width": 100, "height": 100, "image_align": align}
@@ -90,14 +93,36 @@ class GifDisplayTests(unittest.TestCase):
                 for version in (2, 3, 4):
                     with self.subTest(version=version, align=align):
                         out = root / str(version)
-                        with patch("infrastructure.assets.IMAGE_DIR", root):
-                            generate(spec, out, generator_api_version=version)
+                        generate(spec, out, generator_api_version=version, resources=resources)
                         c = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
                         obj = "page->picture" if version == 2 else "page->widgets.picture"
                         self.assertIn(f"lv_gif_set_src({obj},", c)
                         self.assertIn(f"lv_image_set_inner_align({obj}, LV_IMAGE_ALIGN_{align.upper()});", c)
 
-    TEST_SUITES = {"test_wide_gif_loads_fits_and_animates_in_real_wasm": "integration"}
+    TEST_SUITES = {"test_wide_gif_loads_fits_and_animates_in_real_wasm": "integration",
+                   "test_scoped_png_replacement_and_repeated_apply_in_real_wasm": "integration"}
+
+    def test_scoped_png_replacement_and_repeated_apply_in_real_wasm(self):
+        from codegen.v3.lower import lower_project
+        from codegen.v3.preview_program import emit_preview_program
+        from test_editor_transport import _find_node
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for scope, color in (("a", "red"), ("b", "blue")):
+                (root / scope).mkdir()
+                with Image.new("RGB", (20, 20), color) as image:
+                    image.putpixel((0, 0), (0, 255, 0))
+                    image.save(root / scope / "tile.png")
+            spec = {"project": "reused_png", "framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+                    "screen": {"width": 40, "height": 32}, "pages": [{"name": "main", "widgets": [
+                        {"id": "picture", "type": "image", "asset": "tile.png", "x": 4, "y": 4, "width": 20, "height": 20}]}]}
+            (root / "program.json").write_text(emit_preview_program(lower_project(spec)).to_json(), encoding="utf-8")
+            node = _find_node()
+            self.assertIsNotNone(node, "Node.js is required to verify the real LVGL frame")
+            result = subprocess.run([node, ROOT / "preview_wasm/tests/project_image_lifecycle.mjs", root],
+                                    cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_wide_gif_loads_fits_and_animates_in_real_wasm(self):
         from codegen.v3.lower import lower_project
@@ -113,7 +138,8 @@ class GifDisplayTests(unittest.TestCase):
             root = Path(folder)
             self.make_gif(root / "wide.gif")
             bridge = CanvasHttpBridge(root)
-            bridge.set_asset_root("project", root)
+            resources = ProjectAssets(root, bundled_dir=None, legacy_dir=None)
+            bridge.set_project_assets(resources)
             bridge.start()
             self.addCleanup(bridge.stop)
             spec = {"project": "gif_wasm", "framework": "lvgl", "lvgl_version": "9",
@@ -147,7 +173,7 @@ require(path.join(dist, 'lvgl_preview_runtime.js'));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 ''', encoding="utf-8")
             completed = subprocess.run([str(node), str(script), str(ROOT / "preview_wasm/dist"),
-                                        str(program_file), bridge.base_url + "assets/project/", str(root)],
+                                        str(program_file), f"{bridge.base_url}assets/project/{resources.token}/", str(root)],
                                        capture_output=True, text=True, timeout=30)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             frames = [Image.frombytes("RGBA", (120, 120), (root / name).read_bytes())

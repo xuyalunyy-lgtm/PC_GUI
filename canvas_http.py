@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
+from infrastructure.project_assets import ProjectAssets
+
 
 MessageHandler = Callable[[dict[str, Any]], None]
 MAX_POST_BYTES = 8 * 1024 * 1024
@@ -47,7 +49,7 @@ def _is_within(root: Path, candidate: Path) -> bool:
 
 
 class CanvasHttpBridge:
-    """Serves canvas_web + images and relays JSON messages both ways."""
+    """Serve the canvas and its active project assets and relay JSON messages."""
 
     def __init__(
         self,
@@ -58,7 +60,8 @@ class CanvasHttpBridge:
     ) -> None:
         self.web_root = Path(web_root).resolve()
         self.on_message = on_message
-        self.asset_roots: dict[str, Path] = {}
+        self._project_assets: ProjectAssets | None = None
+        self._preview_font_root: Path | None = None
         self.extra_roots: dict[str, Path] = {
             key: Path(value).resolve() for key, value in (extra_roots or {}).items()
         }
@@ -106,8 +109,12 @@ class CanvasHttpBridge:
                 "outbound_by_type": dict(self._telemetry["outbound_by_type"]),
             }
 
-    def set_asset_root(self, name: str, folder: Path) -> None:
-        self.asset_roots[name] = Path(folder).resolve()
+    def set_project_assets(self, resources: ProjectAssets) -> None:
+        with self._lock:
+            self._project_assets = resources
+
+    def set_preview_font_root(self, folder: Path) -> None:
+        self._preview_font_root = Path(folder).resolve()
 
     def set_extra_root(self, mount: str, folder: Path) -> None:
         self.extra_roots[mount.strip("/")] = Path(folder).resolve()
@@ -143,8 +150,48 @@ class CanvasHttpBridge:
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.end_headers()
 
+            def _send_project_asset(self, ref: str) -> None:
+                token, _, name = ref.partition("/")
+                with bridge._lock:
+                    resources = bridge._project_assets
+                if resources is None or token != resources.token or not name:
+                    self._send(404, b"not found", "text/plain")
+                    return
+                try:
+                    file_path = resources.resolve(unquote(name, errors="strict"))
+                    data = file_path.read_bytes() if file_path is not None else None
+                except (OSError, ValueError):
+                    file_path, data = None, None
+                if data is None or file_path is None:
+                    self._send(404, b"not found", "text/plain")
+                    return
+
+                code = 200
+                mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+                if file_path.suffix.lower() == ".gif":
+                    from lvgl_assets import prepare_gif_for_lvgl
+                    try:
+                        data = prepare_gif_for_lvgl(data)
+                    except (OSError, ValueError, RuntimeError):
+                        code, data, mime = 422, b"GIF conversion failed", "text/plain"
+                elif file_path.suffix == ".wasm":
+                    mime = "application/wasm"
+
+                # File I/O and conversion run without the context lock, so a slow
+                # image cannot block an activation or another image request.
+                with bridge._lock:
+                    active = bridge._project_assets is resources
+                if active:
+                    self._send(code, data, mime)
+                else:
+                    self._send(404, b"not found", "text/plain")
+
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
+                project_prefix = "/assets/project/"
+                if parsed.path.startswith(project_prefix):
+                    self._send_project_asset(parsed.path[len(project_prefix):])
+                    return
                 path = unquote(parsed.path)
                 if path == "/api/pull":
                     messages: list[dict[str, Any]] = []
@@ -160,25 +207,12 @@ class CanvasHttpBridge:
                     self._send(200, payload, "application/json; charset=utf-8")
                     return
                 if path.startswith("/assets/"):
-                    rel = path[len("/assets/") :]
-                    # /assets/<root>/<file...>
-                    parts = rel.split("/", 1)
-                    if len(parts) == 2 and parts[0] in bridge.asset_roots:
-                        file_path = (bridge.asset_roots[parts[0]] / parts[1]).resolve()
-                        root = bridge.asset_roots[parts[0]]
+                    root = bridge._preview_font_root
+                    if root is not None and path.startswith("/assets/preview_fonts/"):
+                        file_path = (root / path[len("/assets/preview_fonts/"):]).resolve()
                         if _is_within(root, file_path) and file_path.is_file():
-                            data = file_path.read_bytes()
-                            if file_path.suffix.lower() == ".gif":
-                                from lvgl_assets import prepare_gif_for_lvgl
-                                try:
-                                    data = prepare_gif_for_lvgl(data)
-                                except (OSError, ValueError, RuntimeError):
-                                    self._send(422, b"GIF conversion failed", "text/plain")
-                                    return
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-                            if file_path.suffix == ".wasm":
-                                mime = "application/wasm"
-                            self._send(200, data, mime)
+                            self._send(200, file_path.read_bytes(), mime)
                             return
                     self._send(404, b"not found", "text/plain")
                     return

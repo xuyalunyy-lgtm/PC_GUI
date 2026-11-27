@@ -11,6 +11,8 @@ from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, fingerprint, size_expr, style_prop_payload
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, obj_set_call
 from codegen.c_support import BEGIN, END, c_utf8_string
+from codegen.v3.emitters.widgets import emit_image_source
+from domain.identifiers import image_symbol
 
 
 def _comp_widget_access(widget: WidgetIR) -> str:
@@ -24,6 +26,8 @@ def _comp_internal_access(ident: str) -> str:
 def _creator(widget: WidgetIR) -> str:
     if widget.kind == WidgetKind.COMPONENT:
         raise ValueError(f"nested components not supported yet at {widget.dsl_path}")
+    if widget.kind == WidgetKind.IMAGE and widget.asset and widget.asset.lower().endswith(".gif"):
+        return "lv_gif_create"
     return DEFAULT_REGISTRY.get(widget.kind).creator
 
 
@@ -261,6 +265,9 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     if project.generator_api_version >= 4:
         source.include_local("ui_router.h")
     source.include_sys("string.h")
+    for symbol in sorted({image_symbol(widget.asset) for widget in component.widgets
+                          if widget.kind == WidgetKind.IMAGE and widget.asset}):
+        source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.line(BEGIN)
     emit_style_statics(source, pools)
@@ -373,6 +380,8 @@ def _configure_component_widget(source: CWriter, widget: WidgetIR, obj: str) -> 
         source.line(f"{label} = lv_label_create({obj});")
         source.line(f"lv_label_set_text({label}, {c_utf8_string(widget.text or '')});")
         source.line(f"lv_obj_center({label});")
+    if widget.kind == WidgetKind.IMAGE and widget.asset:
+        emit_image_source(source, widget, obj)
     if widget.kind in {WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC}:
         mn = widget.min_value if widget.min_value is not None else 0
         mx = widget.max_value if widget.max_value is not None else 100

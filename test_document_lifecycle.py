@@ -7,6 +7,7 @@ import tempfile
 import time
 import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -15,8 +16,8 @@ from document_lifecycle import (
     atomic_write_text,
     canonical_dsl_text,
     content_fingerprint,
-    file_fingerprint,
 )
+from application.project_export import prepare_export
 from editor_core import empty_project
 from editor_service import EditorService
 
@@ -37,12 +38,6 @@ class AtomicWriteTests(unittest.TestCase):
                     atomic_write_text(path, '{"a":2}\n')
             self.assertEqual(path.read_text(encoding="utf-8"), original)
             self.assertTrue(path.is_file())
-
-    def test_binary_external_file_is_treated_as_unreadable(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "external.json"
-            path.write_bytes(b"\xff\xfe\x00")
-            self.assertIsNone(file_fingerprint(path))
 
 
 class EditorLifecycleTests(unittest.TestCase):
@@ -115,24 +110,94 @@ class EditorLifecycleTests(unittest.TestCase):
         self.assertTrue(forced.get("ok"))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")).get("project"), "local-edit")
 
-    def test_save_during_edit_keeps_newer_dirty(self) -> None:
-        path = self.root / "race.json"
-        self.service._document_path = path
-        self.service._capture_save_baseline(path=path)
-        self.service._document.spec["project"] = "v1"
-        self.service._write_spec_to_editor(self.service._document.spec)
-        # 模拟写盘前内容
-        text = canonical_dsl_text(self.service._document.spec)
-        fp = content_fingerprint(text)
-        atomic_write_text(path, text)
-        # 保存逻辑后半段：写盘后文档又变了
-        self.service._document.spec["project"] = "v2"
-        self.service._document.replace(self.service._document.spec)
-        self.service._document_path = path
-        self.service._disk_fingerprint = file_fingerprint(path)
-        self.service._saved_fingerprint = fp
-        self.service._refresh_dirty_from_baseline()
+    def test_external_binary_replacement_is_not_treated_as_an_absent_document(self) -> None:
+        path = self.root / "external.json"
+        path.write_bytes(canonical_dsl_text(empty_project()).encode())
+        self.assertTrue(self.service._command_open_file({"path": str(path)})["ok"])
+        replacement = b"\xff\xfe\x00"
+        path.write_bytes(replacement)
+        result = self.service._command_save({}, save_as=False)
+        self.assertTrue(result["conflict"])
+        self.assertEqual(path.read_bytes(), replacement)
+
+    def test_edit_during_export_does_not_publish_a_stale_revision(self) -> None:
+        folder = self.root / "delivery"
+        self.assertTrue(self.service.generate_files(str(folder))["ok"])
+        before = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        staged, release = threading.Event(), threading.Event()
+
+        @contextmanager
+        def pause_after_generation(*args, **kwargs):
+            with prepare_export(*args, **kwargs) as delivery:
+                staged.set()
+                if not release.wait(10):
+                    raise RuntimeError("test edit did not complete during staging")
+                yield delivery
+
+        results = []
+        self.service.bind_ui(lambda message: results.append(message["result"]) if message["type"] == "command_result" else None)
+        with mock.patch("editor_service.prepare_export", pause_after_generation):
+            self.service.handle_command({"name": "generate", "payload": {"request_id": "export", "folder": str(folder)}})
+            worker = self.service._generate_thread
+            try:
+                self.assertTrue(staged.wait(5))
+                self.service.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+            finally:
+                release.set()
+                worker.join(10)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["request_id"], "export")
+        self.assertTrue(results[0]["conflict"])
+        self.assertFalse(results[0]["ok"])
+        self.assertEqual(before, {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()})
+
+    def test_recovered_draft_does_not_overwrite_an_external_edit_on_close(self) -> None:
+        path = self.root / "work.json"
+        saved = canonical_dsl_text(empty_project())
+        path.write_bytes(saved.encode("utf-8"))
+        draft = RecoveryStore(session_id="old", root=self.recovery_root)
+        draft.schedule(document={**empty_project(), "project": "draft"}, dsl_draft=None,
+                       document_path=path, current_page="main", dirty=True,
+                       saved_fingerprint=content_fingerprint(saved), disk_fingerprint=content_fingerprint(saved))
+        self.assertTrue(draft.flush_now())
+        external = canonical_dsl_text({**empty_project(), "project": "external"}).encode()
+        path.write_bytes(external)
+        self.assertTrue(self.service._command_restore_recovery({"session_id": "old"})["ok"])
+        self.assertEqual(self.service._command_request_close({"close_request_id": "1"})["needs_confirm"], "dirty")
+        close = self.service._command_confirm_close({"action": "save", "close_request_id": "1"})
+        self.assertTrue(close["conflict"])
+        self.assertFalse(close["allow"])
         self.assertTrue(self.service._dirty)
+        self.assertEqual(path.read_bytes(), external)
+
+    def test_stale_dsl_draft_is_preserved_without_saving_it(self) -> None:
+        path = self.root / "project.json"
+        original = canonical_dsl_text(empty_project()).encode()
+        path.write_bytes(original)
+        self.assertTrue(self.service._command_open_file({"path": str(path)})["ok"])
+        revision = self.service._document.revision
+        self.service.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+        draft = canonical_dsl_text({**empty_project(), "project": "older selection"})
+        self.assertEqual(self.service._command_request_close({"close_request_id": "2"})["needs_confirm"], "dirty")
+        close = self.service._command_confirm_close({"action": "save", "close_request_id": "2", "dsl_text": draft,
+                                                    "dsl_base_revision": revision, "dsl_user_edited": True})
+        self.assertFalse(close["allow"])
+        self.assertEqual(self.service._dsl_draft, draft)
+        self.assertFalse(self.service._command_save({}, save_as=False)["ok"])
+        self.assertEqual(self.service._document.spec["screen"]["width"], 400)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_late_or_changed_close_cannot_discard_the_current_draft(self) -> None:
+        self.service.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+        for close_id in ("1", "2"):
+            self.assertEqual(self.service._command_request_close({"close_request_id": close_id})["needs_confirm"], "dirty")
+        self.assertFalse(self.service._command_confirm_close({"close_request_id": "1", "action": "discard"})["allow"])
+        self.service.handle_command({"name": "set_screen", "payload": {"width": 500, "height": 240}})
+        self.assertFalse(self.service._command_confirm_close({"close_request_id": "2", "action": "discard"})["allow"])
+        self.assertTrue(self.service._recovery.flush_now())
+        draft = self.service._recovery.load_draft(self.service._recovery.session_id)
+        self.assertEqual(draft.document["screen"]["width"], 500)
+        self.assertFalse((self.service._recovery.session_dir / "clean_shutdown").exists())
 
     def test_recovery_serial_write_and_restore(self) -> None:
         store = RecoveryStore(root=self.recovery_root)

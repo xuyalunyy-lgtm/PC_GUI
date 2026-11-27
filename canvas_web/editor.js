@@ -41,12 +41,12 @@
   let editorDirty = false;
   let desktopFileIo = true;
   let documentTitle = "未命名工程";
-  let pendingCloseRequestId = null;
   let recoveryShown = false;
   let confirmResolver = null;
   let capabilityCatalog = null;
   let issueFilter = { error: true, warning: true, info: true };
   let latestIssues = [];
+  let legacyAssetMigrationPending = false;
   let knownPages = [];
   let treeExpanded = {};
   let treeExpandedBackup = null;
@@ -662,6 +662,51 @@
     openBottomDrawer("issues");
   }
 
+  function renderLegacyAssets(state) {
+    const panel = $("legacy-assets");
+    const list = $("legacy-assets-list");
+    const button = $("btn-migrate-legacy-assets");
+    const assets = (state && state.legacy_assets) || [];
+    panel.hidden = !assets.length;
+    button.hidden = !state || state.desktop_file_io !== true || !state.asset_context_token;
+    button.disabled = legacyAssetMigrationPending;
+    list.replaceChildren(...assets.map(({ asset, source, locations }) => {
+      const row = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = asset;
+      const detail = document.createElement("div");
+      detail.className = "issue-meta";
+      const refs = (locations || []).map(({ scope, widget_id }) => `${scope} / ${widget_id}`);
+      detail.textContent = source + (refs.length ? " · " + refs.join("、") : "");
+      row.append(name, detail);
+      return row;
+    }));
+  }
+
+  async function migrateLegacyAssets() {
+    const state = lastUiState;
+    if (legacyAssetMigrationPending || confirmResolver || !state || state.desktop_file_io !== true
+        || !state.asset_context_token || !state.legacy_assets?.length) return;
+    const token = state.asset_context_token;
+    const base_revision = state.revision;
+    const confirmed = state.legacy_assets.map(({ asset, source, digest }) => ({ asset, source, digest }));
+    legacyAssetMigrationPending = true;
+    $("btn-migrate-legacy-assets").disabled = true;
+    try {
+      const choice = await askConfirm(
+        "迁入共享资源",
+        "将以下资源复制到当前工程，不会修改共享目录中的原文件：\n" + confirmed.map(({ asset, source }) => `${asset} ← ${source}`).join("\n"),
+        [{ label: "取消", value: "cancel" }, { label: "确认迁入", value: "migrate", primary: true }]
+      );
+      if (choice !== "migrate") return;
+      const result = await commandAsync("migrate_legacy_assets", { base_revision, token, confirmed });
+      if (!result.ok) $("status").textContent = "资源迁入失败：" + (result.error || result.message || "请检查当前工程后重试");
+    } finally {
+      legacyAssetMigrationPending = false;
+      $("btn-migrate-legacy-assets").disabled = false;
+    }
+  }
+
   function renderIssues(list) {
     latestIssues = Array.isArray(list) ? list : [];
     const host = $("issues");
@@ -725,10 +770,6 @@
       li.textContent = "问题列表渲染失败: " + (err && err.message ? err.message : err);
       host.appendChild(li);
     }
-  }
-
-  function nextRequestId() {
-    return commandClient.nextRequestId();
   }
 
   function commandAsync(name, payload) {
@@ -897,8 +938,11 @@
       return result;
     }
     const result = await commandAsync(saveAs ? "save_as" : "save", payload);
-    if (result && result.conflict) {
+    if (result && result.conflict && !result.asset_conflict) {
       return handleExternalConflict();
+    }
+    if (result && result.ok === false && !result.cancelled) {
+      $("status").textContent = result.error || result.message || (saveAs ? "另存为失败" : "保存失败");
     }
     if (result && result.ok && payload.dsl_text != null) dslUserEdited = false;
     return result;
@@ -942,19 +986,22 @@
       restore.type = "button";
       restore.className = "primary";
       restore.textContent = "恢复";
-      restore.addEventListener("click", async () => {
-        await commandAsync("restore_recovery", { session_id: item.session_id });
-        li.remove();
-        if (!list.children.length) modal.hidden = true;
-      });
+      restore.addEventListener("click", () => act("restore_recovery"));
       const discard = document.createElement("button");
       discard.type = "button";
       discard.textContent = "删除";
-      discard.addEventListener("click", async () => {
-        await commandAsync("discard_recovery", { session_id: item.session_id });
-        li.remove();
-        if (!list.children.length) modal.hidden = true;
-      });
+      discard.addEventListener("click", () => act("discard_recovery"));
+      async function act(commandName) {
+        restore.disabled = discard.disabled = true;
+        const result = await commandAsync(commandName, { session_id: item.session_id });
+        if (result.ok && result.recovery_persisted !== false) {
+          li.remove();
+          if (!list.children.length) modal.hidden = true;
+        } else {
+          meta.textContent = result.error || "新草稿未能写入，原恢复副本已保留。";
+          restore.disabled = discard.disabled = false;
+        }
+      }
       actions.appendChild(restore);
       actions.appendChild(discard);
       li.appendChild(meta);
@@ -965,55 +1012,32 @@
   }
 
   async function handleCloseRequest(requestId) {
-    pendingCloseRequestId = requestId || nextRequestId();
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) {
-      pendingCloseRequestId = null;
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
-      }
-      return;
-    }
-    const payload = Object.assign({ request_id: pendingCloseRequestId }, flushed.payload);
-    let result = await commandAsync("request_close", payload);
-    if (result && result.needs_confirm === "dirty") {
-      const choice = await askConfirm(
-        "退出前有未保存修改",
-        "保存失败或取消将保持窗口打开。",
-        [
+    if (!requestId) return;
+    let allowed = false;
+    try {
+      const flushed = await flushPendingEdits();
+      if (!flushed.ok) return;
+      const close = { close_request_id: requestId };
+      let result = await commandAsync("request_close", Object.assign({}, flushed.payload, close));
+      if (result.needs_confirm === "dirty") {
+        const choice = await askConfirm("退出前有未保存修改", "保存失败或取消将保持窗口打开。", [
           { label: "取消", value: "cancel" },
           { label: "放弃并退出", value: "discard" },
           { label: "保存并退出", value: "save", primary: true },
-        ]
-      );
-      if (choice == null || choice === "cancel") {
-        pendingCloseRequestId = null;
-        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-          window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
-        }
-        return;
+        ]);
+        const action = choice || "cancel";
+        const edits = action === "save" ? await flushPendingEdits() : { ok: true, payload: {} };
+        if (!edits.ok) return;
+        result = await commandAsync("confirm_close", Object.assign({}, edits.payload, close, { action }));
       }
-      const flushedAgain = await flushPendingEdits();
-      if (!flushedAgain.ok) {
-        pendingCloseRequestId = null;
-        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-          window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
-        }
-        return;
+      // Only the Python acknowledgement can authorize the native window to exit.
+      allowed = result.allow === true && result.close_request_id === requestId;
+      if (!allowed && result.error && $("status")) $("status").textContent = result.error;
+    } finally {
+      if (!allowed && window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled", request_id: requestId });
       }
-      result = await commandAsync("confirm_close", Object.assign({}, flushedAgain.payload, {
-        request_id: pendingCloseRequestId,
-        action: choice,
-      }));
     }
-    if (result && result.allow) {
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage({ type: "host_control", name: "allow_close", request_id: pendingCloseRequestId });
-      }
-    } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-      window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled" });
-    }
-    pendingCloseRequestId = null;
   }
 
   function flushPropertyPreview() {
@@ -1605,6 +1629,7 @@
 
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
+    const previous = lastUiState;
     lastUiState = next;
     try {
       if (typeof next.revision === "number") latestRevision = next.revision;
@@ -1619,6 +1644,10 @@
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       updateFileTitle(next);
+      if (!previous || next.legacy_assets !== previous.legacy_assets
+          || next.desktop_file_io !== previous.desktop_file_io || next.asset_context_token !== previous.asset_context_token) {
+        renderLegacyAssets(next);
+      }
       if (Array.isArray(next.recovery_sessions) && next.recovery_sessions.length) {
         showRecoverySessions(next.recovery_sessions);
       }
@@ -1692,9 +1721,11 @@
           $("kernel-error").hidden = true;
         }
       }
-      if (next.scene && window.CanvasRenderer && window.CanvasInteract) {
+      // Merged lean projections can retain a scene belonging to an older
+      // document. A projection revision alone does not version that scene.
+      if (next.scene && next.scene.document_revision === next.revision && window.CanvasRenderer && window.CanvasInteract) {
         if (typeof window.__previewIngestScene === "function") {
-          window.__previewIngestScene(next.scene);
+          window.__previewIngestScene(next.scene, { documentRevision: next.scene.document_revision });
         } else {
           window.CanvasInteract.setScene(next.scene);
           window.CanvasRenderer.paintScene(next.scene, {
@@ -3259,6 +3290,8 @@
       $("recovery-modal").hidden = true;
     });
   }
+
+  $("btn-migrate-legacy-assets").addEventListener("click", migrateLegacyAssets);
 
   ["error", "warning", "info"].forEach((level) => {
     const el = $("issue-filter-" + level);

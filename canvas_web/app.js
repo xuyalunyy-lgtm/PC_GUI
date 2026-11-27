@@ -62,10 +62,17 @@
       compile_ms: { last: perfStats.compile_ms, p50: percentile(perfSamples.compile_ms, 0.5), p95: percentile(perfSamples.compile_ms, 0.95) },
       long_frames: perfStats.long_frames,
       delta_count: perfStats.delta_count,
-      requested_generation: lastProgramGeneration,
-      painted_generation: lastPaintedGeneration,
-      scene_document_revision: sceneDocumentRevision,
-      scene_runtime_revision: sceneRuntimeRevision,
+      requested_generation: requestedFrame ? requestedFrame.generation : NaN,
+      painted_generation: paintedFrame ? paintedFrame.generation : NaN,
+      painted_document_revision: paintedFrame ? paintedFrame.target.documentRevision : NaN,
+      painted_runtime_revision: paintedFrame ? paintedFrame.target.runtimeRevision : -1,
+      painted_page: paintedFrame ? paintedFrame.target.page : null,
+      painted_resource_scope: paintedFrame ? paintedFrame.target.resourceScope : null,
+      scene_document_revision: previewTarget.documentRevision,
+      scene_runtime_revision: previewTarget.runtimeRevision,
+      scene_page: previewTarget.page,
+      scene_resource_scope: previewTarget.resourceScope,
+      frame_current: hasCurrentWasmFrame(),
     };
   }
 
@@ -137,25 +144,76 @@
   }
 
   let scene = null;
+  let sceneResourceScope = "";
   let previewRuntime = null;
   let previewBackend = "dom";
-  let pendingProgram = null;
-  let lastProgramGeneration = NaN;
-  let lastPaintedGeneration = NaN;
+  let wasmStartPromise = null;
+  let wasmReady = false;
+  let previewTarget = { documentRevision: NaN, runtimeRevision: -1, page: "", resourceScope: "" };
+  let requestedFrame = null;
+  let paintedFrame = null;
   let fontRetryTimer = 0;
-  let fontRetryGeneration = NaN;
-  // A Run-mode interaction does not alter the DSL revision. Keep a second
-  // ordering token so a late compiler result cannot restore the old frame.
-  let sceneDocumentRevision = NaN;
-  let sceneRuntimeRevision = -1;
 
-  function hasWasmHost() {
-    return !!(previewRuntime && previewRuntime.host);
+  function targetMatchesBridge(target) {
+    const bridge = window.CanvasBridgeClient;
+    const options = bridge.options || {};
+    return target.documentRevision === bridge.revision
+      && target.document === bridge.snapshot
+      && (!options.page || target.page === String(options.page))
+      && target.resourceScope === String(options.asset_context_token || "");
   }
 
-  /** 已成功 paint 过的帧；SYNCING 时 candidate host 已存在但仍是空缓冲，不能当「有画面」。 */
+  function isCurrentRequest(frame) {
+    return frame === requestedFrame && frame.target === previewTarget && targetMatchesBridge(frame.target);
+  }
+
+  function hasCurrentWasmFrame() {
+    return !!(paintedFrame && isCurrentRequest(paintedFrame) && paintedFrame.settled && !roots.canvas.hidden);
+  }
+
   function hasPaintedWasmFrame() {
-    return Number.isFinite(lastPaintedGeneration);
+    // Keep actual pixels during edits/migration, but never overlay a frame
+    // from another document or page onto the active canvas.
+    const bridge = window.CanvasBridgeClient;
+    // Replacements sent as patches change both revision and scope; a
+    // same-document migration changes only scope until its frame arrives.
+    return !!(paintedFrame && bridge.snapshot === paintedFrame.target.document
+      && paintedFrame.target.page === String(bridge.options.page || previewTarget.page)
+      && (paintedFrame.target.resourceScope === String(bridge.options.asset_context_token || "")
+        || paintedFrame.target.documentRevision === bridge.revision));
+  }
+
+  function canEditWasmFrame() {
+    return hasPaintedWasmFrame() && paintedFrame.target.resourceScope
+      === String(window.CanvasBridgeClient.options.asset_context_token || "");
+  }
+
+  function updatePreviewTarget(documentRevision, nextScene) {
+    const bridge = window.CanvasBridgeClient;
+    const options = bridge.options || {};
+    const page = String(options.page || (nextScene && nextScene.page) || previewTarget.page);
+    const resourceScope = String(options.asset_context_token || "");
+    const sameContext = previewTarget.documentRevision === documentRevision
+      && previewTarget.document === bridge.snapshot
+      && previewTarget.page === page && previewTarget.resourceScope === resourceScope;
+    const previousRuntime = sameContext ? previewTarget.runtimeRevision : -1;
+    const revision = nextScene && String(nextScene.page) === page ? nextScene.runtime_revision : undefined;
+    if (Number.isFinite(revision) && revision < previousRuntime) return false;
+    const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
+    if (sameContext && runtimeRevision === previousRuntime) return true;
+    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, resourceScope };
+    requestedFrame = null;
+    if (fontRetryTimer) {
+      clearTimeout(fontRetryTimer);
+      fontRetryTimer = 0;
+    }
+    if (wasmReady) {
+      previewRuntime.cancelPendingApply();
+      setPreviewMode("正在同步预览…", "syncing");
+    } else {
+      syncPreviewChrome();
+    }
+    return true;
   }
 
   function hasFontWarnings(warnings) {
@@ -164,16 +222,11 @@
     });
   }
 
-  function scheduleFontRetry(program) {
-    const generation = Number(program && program.generation);
-    if (!Number.isFinite(generation)) return;
-    if (fontRetryTimer) clearTimeout(fontRetryTimer);
+  function scheduleFontRetry(frame) {
+    clearTimeout(fontRetryTimer);
     fontRetryTimer = setTimeout(function () {
       fontRetryTimer = 0;
-      // 标记为重试请求，避免与并发首帧 apply 抢「已重试」锁。
-      const retryProgram = Object.assign({}, program, { __fontRetry: true });
-      lastPaintedGeneration = NaN;
-      applyWasmProgram(retryProgram);
+      if (isCurrentRequest(frame)) applyWasmProgram(frame, true);
     }, 250);
   }
 
@@ -210,6 +263,7 @@
   function paintSceneKeepingWasm(nextScene) {
     const started = performance.now();
     scene = nextScene;
+    sceneResourceScope = previewTarget.resourceScope;
     window.CanvasInteract.setScene(scene);
     window.CanvasRenderer.paintScene(scene, roots);
     // paintScene 会写入不透明 inline background；若已在 WASM 模式需立刻清掉。
@@ -220,26 +274,17 @@
   /** ui_state / load / patch：有 PreviewProgram 才套 WASM；纯选中刷新只重画 DOM 辅助层。 */
   function ingestScene(nextScene, options) {
     const opts = options || {};
-    if (!nextScene) {
+    const bridge = window.CanvasBridgeClient;
+    const revision = opts.documentRevision == null ? bridge.revision : Number(opts.documentRevision);
+    if (revision !== bridge.revision || !updatePreviewTarget(revision, nextScene)) return;
+    if (!nextScene || previewTarget.page !== String(nextScene.page)) {
       refreshFromSnapshot();
       return;
     }
-    const documentRevision = Number(opts.documentRevision);
-    if (Number.isFinite(documentRevision)) {
-      if (Number.isFinite(sceneDocumentRevision) && documentRevision < sceneDocumentRevision) return;
-      if (documentRevision > sceneDocumentRevision || !Number.isFinite(sceneDocumentRevision)) {
-        sceneDocumentRevision = documentRevision;
-        sceneRuntimeRevision = -1;
-      }
-    }
-    const runtimeRevision = Number(nextScene.runtime_revision);
-    if (Number.isFinite(runtimeRevision)) {
-      if (runtimeRevision < sceneRuntimeRevision) return;
-      sceneRuntimeRevision = runtimeRevision;
-    }
     paintSceneKeepingWasm(nextScene);
-    if (opts.skipWasm) return;
-    applyWasmProgram(nextScene.preview_program, nextScene.preview_delta);
+    if (!opts.skipWasm && nextScene.preview_program) {
+      requestWasmProgram(nextScene.preview_program, nextScene.preview_delta, nextScene.runtime_revision ?? -1);
+    }
   }
   window.__previewIngestScene = ingestScene;
 
@@ -254,109 +299,91 @@
     }
   }
 
-  async function tryStartWasmPreview() {
+  function tryStartWasmPreview() {
+    if (wasmStartPromise) return wasmStartPromise;
     if (!window.LvglPreviewRuntime || !roots.canvas) {
       setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
-      return;
+      return Promise.resolve();
     }
     previewRuntime = new window.LvglPreviewRuntime({
       canvas: roots.canvas,
       scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
       onEvents: function (events) {
-        dispatchWasmEvents(events);
+        if (hasCurrentWasmFrame()) dispatchWasmEvents(events);
       },
-      onAssets: function (diag) {
-        updateAssetTelemetry(diag);
-      },
+      onAssets: updateAssetTelemetry,
       onStatus: function (status) {
-        if (status === window.LvglPreviewRuntime.STATUS.READY) {
-          // load() 完成时尚无 paint；切 overlay 会只剩布局虚线。有帧后再标「实时预览」。
-          if (hasPaintedWasmFrame()) {
-            setPreviewMode("LVGL WASM 实时预览", "wasm");
-          } else {
-            setPreviewMode("LVGL WASM 就绪", "loading");
-          }
-        } else if (status === window.LvglPreviewRuntime.STATUS.LOADING) {
+        if (status === window.LvglPreviewRuntime.STATUS.LOADING) {
           setPreviewMode("正在加载预览内核…", "loading");
-        } else if (status === window.LvglPreviewRuntime.STATUS.MISSING) {
-          setPreviewMode("DOM 近似预览（WASM 未构建）", "dom");
-        } else if (status === window.LvglPreviewRuntime.STATUS.FAILED) {
-          setPreviewMode("LVGL 预览失败 · DOM 降级", "dom");
-        } else if (status === window.LvglPreviewRuntime.STATUS.SYNCING) {
-          // 已 paint 过：保留 WASM 叠层。首帧（含等字库）继续显示 DOM，避免空壳虚线。
-          if (hasPaintedWasmFrame()) {
-            setPreviewMode("正在同步预览…", "syncing");
-          } else {
-            setPreviewMode("正在同步预览…", "loading");
-          }
-        } else if (status === window.LvglPreviewRuntime.STATUS.DEGRADED) {
-          if (hasPaintedWasmFrame()) {
-            setPreviewMode("LVGL 预览降级 · 保留帧", "wasm");
-          } else {
-            setPreviewMode("LVGL 同步失败 · DOM 降级", "dom");
-          }
         }
       },
     });
-    const ok = await previewRuntime.load();
-    if (!ok) {
-      setPreviewMode("DOM 近似预览（WASM 未构建）", "dom");
-    } else if (pendingProgram) {
-      applyWasmProgram(pendingProgram);
-    } else if (scene && scene.preview_program) {
-      applyWasmProgram(scene.preview_program);
-    }
+    wasmStartPromise = previewRuntime.load().then(function (ok) {
+      if (!ok) {
+        wasmStartPromise = null;
+        setPreviewMode("DOM 近似预览（WASM 未构建）", "dom");
+      } else {
+        wasmReady = true;
+        if (requestedFrame && isCurrentRequest(requestedFrame)) applyWasmProgram(requestedFrame, false);
+        else setPreviewMode("LVGL WASM 就绪 · 等待预览帧", "loading");
+      }
+    });
+    return wasmStartPromise;
   }
 
-  async function applyWasmProgram(program, delta) {
-    if (!program && !(delta && delta.ops)) return;
-    pendingProgram = program || pendingProgram;
-    if (!previewRuntime || !previewRuntime.module) return;
-    const generation = Number((program && program.generation) || (delta && delta.generation));
-    if (
-      hasPaintedWasmFrame()
-      && Number.isFinite(generation)
-      && generation === lastProgramGeneration
-      && generation === lastPaintedGeneration
-      && !(delta && delta.ops && delta.ops.length)
-    ) {
-      if (typeof previewRuntime._paint === "function") previewRuntime._paint();
-      syncPreviewChrome();
+  function requestWasmProgram(program, delta, runtimeRevision) {
+    if (!program || String(program.resource_scope || "") !== previewTarget.resourceScope
+        || (program.initial_page && String(program.initial_page) !== previewTarget.page)
+        || !targetMatchesBridge(previewTarget)) return;
+    if (Number.isFinite(runtimeRevision) && runtimeRevision > previewTarget.runtimeRevision) {
+      updatePreviewTarget(previewTarget.documentRevision, { page: previewTarget.page, runtime_revision: runtimeRevision });
+    } else if (runtimeRevision !== previewTarget.runtimeRevision) {
       return;
     }
+    const generation = Number(program.generation);
+    if (!Number.isFinite(generation) || (requestedFrame && (generation < requestedFrame.generation
+        || (generation === requestedFrame.generation && !requestedFrame.failed)))) return;
+    if (fontRetryTimer) {
+      clearTimeout(fontRetryTimer);
+      fontRetryTimer = 0;
+    }
+    requestedFrame = { target: previewTarget, generation, program, delta, settled: false, failed: false };
+    if (wasmReady) applyWasmProgram(requestedFrame, false);
+  }
+
+  async function applyWasmProgram(frame, fontRetry) {
+    if (!isCurrentRequest(frame)) return;
+    const delta = frame.delta;
     const applyStarted = performance.now();
+    setPreviewMode("正在同步预览…", "syncing");
     try {
+      const options = {
+        isCurrent: () => isCurrentRequest(frame),
+        onPaint: () => { paintedFrame = frame; },
+        retryFonts: fontRetry,
+      };
       let result;
-      if (delta && previewRuntime.applyDelta && (delta.kind === "hot" || delta.kind === "resource")) {
-        result = await previewRuntime.applyDelta(delta, program);
-        if (result && result.delta) perfStats.delta_count += 1;
+      if (!fontRetry && delta && delta.generation === frame.generation
+          && (delta.kind === "hot" || delta.kind === "resource")
+          && paintedFrame && paintedFrame.target.page === frame.target.page
+          && paintedFrame.target.resourceScope === frame.target.resourceScope
+          && paintedFrame.target.document === frame.target.document
+          && delta.base_generation === paintedFrame.generation && previewRuntime.generation === delta.base_generation) {
+        result = await previewRuntime.applyDelta(delta, frame.program, options);
       } else {
-        result = await previewRuntime.applyProgram(program);
+        result = await previewRuntime.applyProgram(frame.program, options);
       }
+      if (!isCurrentRequest(frame)) return;
       recordPerformance("wasm_ms", performance.now() - applyStarted);
-      if (!result || result.mode === "stale" || result.mode === "none") {
-        // 被更新的请求覆盖：无已 paint 帧时回 DOM，有帧则保留叠层状态。
-        if (!hasPaintedWasmFrame()) {
-          setPreviewMode("DOM 近似预览（等待 LVGL 帧）", "dom");
-        } else {
-          syncPreviewChrome();
-        }
+      if (!result || result.mode !== "wasm" || !result.painted) {
+        frame.failed = true;
+        if (!hasPaintedWasmFrame()) setPreviewMode("DOM 近似预览（等待 LVGL 帧）", "dom");
         return;
       }
-      lastProgramGeneration = generation;
+      if (result.delta) perfStats.delta_count += 1;
       const warnings = result.warnings || [];
-      const fontMissing = hasFontWarnings(warnings);
-      if (!fontMissing) {
-        lastPaintedGeneration = generation;
-        fontRetryGeneration = NaN;
-      } else if (program && program.__fontRetry) {
-        // 重试完成后仍缺字：锁住，避免 ui_state 风暴。
-        lastPaintedGeneration = generation;
-        fontRetryGeneration = generation;
-      } else {
-        lastPaintedGeneration = NaN;
-        scheduleFontRetry(program);
-      }
+      if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
+      else frame.settled = true;
       if (warnings.length) {
         setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm");
         if (roots.previewMode) {
@@ -374,22 +401,16 @@
           updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
         }
       }
-      // 叠层/显示切换后再刷一次，避免首帧画在 hidden canvas 上。
-      if (typeof previewRuntime._paint === "function") previewRuntime._paint();
     } catch (err) {
+      if (!isCurrentRequest(frame)) return;
+      frame.failed = true;
       recordPerformance("wasm_ms", performance.now() - applyStarted);
-      const message = String(err && err.message || err);
-      if (/stale PreviewProgram/i.test(message)) {
-        syncPreviewChrome();
-        return;
-      }
-      if (hasPaintedWasmFrame() || hasWasmHost()) {
+      if (hasPaintedWasmFrame()) {
         setPreviewMode("LVGL 同步失败 · 保留上一帧", "wasm");
-        if (roots.previewMode) roots.previewMode.title = message;
       } else {
         setPreviewMode("LVGL 同步失败 · DOM 降级", "dom");
-        if (roots.previewMode) roots.previewMode.title = message;
       }
+      if (roots.previewMode) roots.previewMode.title = String(err && err.message || err);
       if (window.console) console.error("LVGL preview", err);
     }
   }
@@ -472,27 +493,32 @@
         && previewRuntime.host
         && typeof previewRuntime.setPointer === "function"
         && typeof previewRuntime.module._js_preview_host_set_pointer === "function"
-        && (previewBackend === "wasm" || previewBackend === "syncing")
+        && hasCurrentWasmFrame()
       );
     },
     forwardRunPointer: function (_ev, phase, pt) {
+      // A press can trigger a new runtime revision before its release.
+      if (phase === "up" && canEditWasmFrame() && previewRuntime?.host) {
+        previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), false);
+        if (window.CanvasApp.useWasmInput()) flushWasmPointer(phase);
+        return;
+      }
       if (!window.CanvasApp.useWasmInput()) return;
       const x = Math.round(pt.x);
       const y = Math.round(pt.y);
-      const pressed = phase !== "up";
-      previewRuntime.setPointer(x, y, pressed);
+      previewRuntime.setPointer(x, y, true);
       flushWasmPointer(phase);
     },
     beginTransientEdit: function (id) {
-      if (!previewRuntime || !hasPaintedWasmFrame() || !previewRuntime.beginTransientEdit) return false;
+      if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.beginTransientEdit) return false;
       return previewRuntime.beginTransientEdit(id);
     },
     updateTransientGeometry: function (id, patch) {
-      if (!previewRuntime || !previewRuntime.setTransientGeometry) return false;
+      if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.setTransientGeometry) return false;
       return previewRuntime.setTransientGeometry(id, patch || {});
     },
     updateTransientGeometryBatch: function (updates) {
-      if (!previewRuntime || !updates || !updates.length) return false;
+      if (!previewRuntime || !canEditWasmFrame() || !updates || !updates.length) return false;
       if (typeof previewRuntime.setTransientGeometryBatch === "function") {
         return !!previewRuntime.setTransientGeometryBatch(updates);
       }
@@ -503,13 +529,13 @@
       return changed;
     },
     commitTransientEdit: function (id) {
-      return !!(previewRuntime && previewRuntime.commitTransientEdit && previewRuntime.commitTransientEdit(id));
+      return !!(previewRuntime && canEditWasmFrame() && previewRuntime.commitTransientEdit && previewRuntime.commitTransientEdit(id));
     },
     rollbackTransientEdit: function (id) {
-      return !!(previewRuntime && previewRuntime.rollbackTransientEdit && previewRuntime.rollbackTransientEdit(id));
+      return !!(previewRuntime && canEditWasmFrame() && previewRuntime.rollbackTransientEdit && previewRuntime.rollbackTransientEdit(id));
     },
     previewTransientProperty: function (id, name, value, meta) {
-      if (!previewRuntime || !previewRuntime.setTransientProperty) return false;
+      if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.setTransientProperty) return false;
       return previewRuntime.setTransientProperty(id, name, value, meta || {});
     },
     recordPerformance: recordPerformance,
@@ -517,8 +543,8 @@
     getSceneSnapshot: function () {
       return scene ? {
         page: scene.page,
-        document_revision: sceneDocumentRevision,
-        runtime_revision: sceneRuntimeRevision,
+        document_revision: previewTarget.documentRevision,
+        runtime_revision: previewTarget.runtimeRevision,
         selected_ids: (scene.selected_ids || []).slice(),
         nodes: (scene.nodes || []).map(function (node) {
           return { id: node.id, x: node.x, y: node.y, w: node.w, h: node.h, text: node.text };
@@ -533,21 +559,22 @@
       if (!node) return false;
       const previousGeometry = { x: node.x, y: node.y, w: node.w, h: node.h };
       let refreshSpatialIndex = false;
+      const runtime = canEditWasmFrame() ? previewRuntime : null;
       let changed = false;
       Object.keys(patch).forEach(function (name) {
         const value = patch[name];
         if (["x", "y", "width", "height"].includes(name)) {
           const numeric = Number(value);
           if (Number.isFinite(numeric)) {
-            if (previewRuntime && (!previewRuntime._transientEdits || !previewRuntime._transientEdits[id])) {
-              previewRuntime.beginTransientEdit(id);
+            if (runtime && (!runtime._transientEdits || !runtime._transientEdits[id])) {
+              runtime.beginTransientEdit(id);
             }
             const geometry = {};
             if (name === "x") geometry.dx = numeric - node.x;
             else if (name === "y") geometry.dy = numeric - node.y;
             else if (name === "width") geometry.width = numeric;
             else geometry.height = numeric;
-            changed = !!(previewRuntime && previewRuntime.setTransientGeometry(id, geometry)) || changed;
+            changed = !!(runtime && runtime.setTransientGeometry(id, geometry)) || changed;
             if (name === "width") node.w = numeric;
             else if (name === "height") node.h = numeric;
             else node[name] = numeric;
@@ -563,8 +590,9 @@
             refreshSpatialIndex = true;
           }
         }
-        const applied = !["x", "y", "width", "height", "locked"].includes(name) && previewRuntime && previewRuntime.setTransientProperty
-          ? previewRuntime.setTransientProperty(id, name, value, node)
+        const applied = !["x", "y", "width", "height", "locked"].includes(name)
+          && runtime && runtime.setTransientProperty
+          ? runtime.setTransientProperty(id, name, value, node)
           : false;
         changed = applied || changed;
       });
@@ -600,6 +628,19 @@
     },
   };
 
+  if (new URLSearchParams(window.location.search).get("automation") === "1") {
+    window.CanvasApp.inspectPreview = function (x, y) {
+      if (!previewRuntime || !roots.canvas) return null;
+      const context = roots.canvas.getContext("2d");
+      return {
+        runtime: previewRuntime.getDiagnostics(),
+        framebuffer: paintedFrame && context ? Array.from(context.getImageData(x, y, 1, 1).data) : null,
+        scope: paintedFrame && paintedFrame.target.resourceScope,
+        images: paintedFrame && paintedFrame.program.ops.filter(op => op.op === "load_image").map(op => op.asset),
+      };
+    };
+  }
+
   window.addEventListener("keydown", function (ev) {
     const runMode = !!(window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
     if (!runMode || !window.CanvasApp.useWasmInput()) return;
@@ -610,7 +651,7 @@
   });
   window.addEventListener("keyup", function (ev) {
     const runMode = !!(window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
-    if (!runMode || !window.CanvasApp.useWasmInput()) return;
+    if (!runMode || !canEditWasmFrame() || !previewRuntime?.host) return;
     const key = mapDomKeyToLvgl(ev);
     if (!key) return;
     previewRuntime.setKey(key, false);
@@ -634,33 +675,39 @@
       ingestScene(maybeScene, { documentRevision: revision });
       return;
     }
-    if (!scene || !sceneDelta || sceneDelta.kind !== "incremental") return;
+    if (!scene || !sceneDelta || sceneDelta.kind !== "incremental"
+        || sceneResourceScope !== String(window.CanvasBridgeClient.options.asset_context_token || "")
+        || (window.CanvasBridgeClient.options.page && scene.page !== window.CanvasBridgeClient.options.page)) {
+      ingestScene(null, { documentRevision: revision });
+      return;
+    }
     const nodes = new Map((scene.nodes || []).map(function (node) { return [node.id, node]; }));
     (sceneDelta.remove_ids || []).forEach(function (id) { nodes.delete(id); });
     (sceneDelta.upsert_nodes || []).forEach(function (node) { nodes.set(node.id, node); });
     scene.nodes = Array.from(nodes.values());
     scene.__nodeById = nodes;
     if (sceneDelta.screen) scene.screen = sceneDelta.screen;
+    if (Number.isFinite(sceneDelta.runtime_revision)) scene.runtime_revision = sceneDelta.runtime_revision;
     if (sceneDelta.selected_ids) scene.selected_ids = sceneDelta.selected_ids.slice();
-    ingestScene(scene, { skipWasm: true });
+    ingestScene(scene, { documentRevision: revision, skipWasm: true });
   };
   window.CanvasBridgeClient.onPreviewProgram = function (message) {
-    if (!message) return;
-    if (message.page && scene && String(message.page) !== String(scene.page)) return;
-    const runtimeRevision = Number(message.runtime_revision);
-    if (Number.isFinite(runtimeRevision) && runtimeRevision < sceneRuntimeRevision) return;
+    if (!message || Number(message.document_revision) !== previewTarget.documentRevision
+        || String(message.page || "") !== previewTarget.page || !targetMatchesBridge(previewTarget)) return;
+    const runtimeRevision = message.runtime_revision == null ? -1 : Number(message.runtime_revision);
+    if (runtimeRevision < previewTarget.runtimeRevision
+        || (message.program && String(message.program.resource_scope || "") !== previewTarget.resourceScope)) return;
     if (message.metrics && Number.isFinite(Number(message.metrics.preview_compile_ms))) {
       recordPerformance("compile_ms", Number(message.metrics.preview_compile_ms));
     }
     if (message.error && roots.previewMode) roots.previewMode.title = String(message.error);
-    if (!message.program && !(message.preview_delta && message.preview_delta.ops)) return;
-    if (scene && message.program) scene.preview_program = message.program;
-    if (scene && message.preview_delta) scene.preview_delta = message.preview_delta;
-    applyWasmProgram(message.program, message.preview_delta);
+    requestWasmProgram(message.program, message.preview_delta, runtimeRevision);
   };
   window.CanvasBridgeClient.onOptions = function () {
     const options = window.CanvasBridgeClient.options || {};
-    if (!scene) {
+    const previousTarget = previewTarget;
+    updatePreviewTarget(window.CanvasBridgeClient.revision, null);
+    if (!scene || previousTarget.page !== previewTarget.page || previousTarget.resourceScope !== previewTarget.resourceScope) {
       refreshFromSnapshot();
       return;
     }

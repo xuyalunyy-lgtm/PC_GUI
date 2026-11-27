@@ -46,7 +46,6 @@
     }
 
     return {
-      nextRequestId: nextRequestId,
       command: command,
       commandAsync: function (name, payload) {
         const request_id = nextRequestId();

@@ -112,7 +112,12 @@
       const [w, h] = sizeOf(widget.id);
       const style = styleOf(widget);
       let assetUrl = null;
-      if (widget.asset) assetUrl = "/assets/project/" + String(widget.asset).replace(/^\/+/, "");
+      if (widget.asset && options.asset_context_token) {
+        const parts = String(widget.asset).replace(/\\/g, "/").split("/");
+        if (parts.every(part => part && part !== "." && part !== "..")) {
+          assetUrl = "/assets/project/" + encodeURIComponent(options.asset_context_token) + "/" + parts.map(encodeURIComponent).join("/");
+        }
+      }
       nodes.push({
         id: String(widget.id),
         type: String(widget.type || "label"),

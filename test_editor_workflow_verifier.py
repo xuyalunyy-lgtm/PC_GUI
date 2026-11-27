@@ -17,7 +17,7 @@ def passing_report(run_id="this-run"):
         "ok": True, "kind": "editor-workflow", "run_id": run_id, "browser_errors": [],
         "checks": {name: {"ok": True} for name in verifier.REQUIRED_CHECKS},
         "revision": 12,
-        "frontend": {"requested_generation": 7, "painted_generation": 7, "scene_document_revision": 12},
+        "frontend": {"requested_generation": 7, "painted_generation": 7, "scene_document_revision": 12, "painted_document_revision": 12},
     }}
     report["browser"]["checks"]["preview_render"]["program"] = {"document_revision": 12, "generation": 7}
     return report
@@ -44,7 +44,7 @@ class EditorWorkflowVerifierTests(unittest.TestCase):
                 report = passing_report()
                 del report["browser"]["checks"][missing]
                 self.assertIn("Missing or failed workflow check: " + missing, verifier.validate_workflow(report, "this-run"))
-        for field, value in (("painted_generation", 6), ("scene_document_revision", 11), ("requested_generation", None)):
+        for field, value in (("painted_generation", 6), ("scene_document_revision", 11), ("painted_document_revision", 11), ("requested_generation", None)):
             with self.subTest(field=field):
                 report = passing_report()
                 report["browser"]["frontend"][field] = value

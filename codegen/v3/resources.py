@@ -10,6 +10,8 @@ from typing import Any
 
 from codegen.v3.ir import ProjectIR, WidgetIR
 from codegen.v3.enums import WidgetKind
+from domain.identifiers import image_symbol
+from infrastructure.project_assets import normalize_asset_name
 
 
 @dataclass(frozen=True)
@@ -58,9 +60,8 @@ def collect_resources(project: ProjectIR) -> tuple[ResourceRecord, ...]:
 
 def _collect_widget_resources(owner: str, widget: WidgetIR, add) -> None:
     if widget.kind == WidgetKind.IMAGE and widget.asset:
-        stem = Path(str(widget.asset)).stem
-        symbol = "ui_img_" + "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in stem)
-        add("image", str(widget.asset), str(widget.asset), symbol, f"{owner}/{widget.object_id}")
+        name = normalize_asset_name(widget.asset)
+        add("image", name, name, image_symbol(name), f"{owner}/{widget.object_id}")
 
 
 def estimate_context_bytes(project: ProjectIR) -> dict[str, Any]:

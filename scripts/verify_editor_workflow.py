@@ -25,13 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from codegen.c_support import c_utf8_string
 from scripts.verify_windows_package import _read_report, _run_process
 from webview2_automation import _browser_report
 
 
 REQUIRED_CHECKS = (
     "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
-    "mode_commit", "mode_validation", "dsl_validation", "preview_render", "inspector_layout", "preview_feedback",
+    "mode_commit", "mode_validation", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
 
 
@@ -151,7 +152,8 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
     revision = browser.get("revision")
     if not isinstance(requested, (int, float)) or not math.isfinite(requested) or painted != requested:
         failures.append("Final preview did not paint the requested generation")
-    if not isinstance(revision, (int, float)) or revision <= 0 or frontend.get("scene_document_revision") != revision:
+    if (not isinstance(revision, (int, float)) or revision <= 0
+            or frontend.get("scene_document_revision") != revision or frontend.get("painted_document_revision") != revision):
         failures.append("Final preview does not represent the current document revision")
     preview_check = checks.get("preview_render") or {}
     program = preview_check.get("program") if isinstance(preview_check, dict) else None
@@ -160,8 +162,35 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
     return failures
 
 
+def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str]:
+    browser = _browser_report(report)
+    proof = (browser.get("checks") or {}).get("publication") or {}
+    revision = browser.get("revision")
+    if not (proof.get("ok") and isinstance(revision, int) and revision > 0
+            and proof.get("saved_revision") == proof.get("exported_revision") == revision):
+        return ["Save and export did not acknowledge the same project revision"]
+    initial = scenario["project"]["pages"][0]
+    page, widget = initial["name"], initial["widgets"][0]["id"]
+    target = proof.get("widget_text")
+    if not isinstance(target, str) or not target or target == initial["widgets"][0]["text"]:
+        return ["Publication check did not edit the fixture's button text"]
+    saved = _read_report(run_dir / "project.json")
+    widgets = [w for p in saved.get("pages", []) if p.get("name") == page for w in p.get("widgets", [])]
+    if not any(w.get("id") == widget and w.get("text") == target for w in widgets):
+        return ["Saved project does not contain the edit acknowledged by WebView2"]
+    delivery = run_dir / "delivery"
+    generated = (delivery / "pages" / f"ui_page_{page}.c").read_text(encoding="utf-8")
+    # LVGL code can express Unicode as a literal or as explicit UTF-8 bytes.
+    if target not in generated and c_utf8_string(target) not in generated:
+        return ["Published C page does not contain the saved button text"]
+    if (delivery / "user" / "ui_user_hooks.c").read_bytes() != (run_dir / "original-hook.c").read_bytes():
+        return ["Regeneration changed the application's hand-written hook"]
+    return []
+
+
 def verify_workflow(*, output: Path, exe: Path | None = None, timeout: float = 120,
-                    native_validation: bool = False, locked_sdl_cache: bool = False) -> dict:
+                    native_validation: bool = False, locked_sdl_cache: bool = False,
+                    publication: bool = False) -> dict:
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a positive finite number")
     if locked_sdl_cache and not native_validation:
@@ -184,6 +213,17 @@ def verify_workflow(*, output: Path, exe: Path | None = None, timeout: float = 1
             launch = [sys.executable, str(ROOT / "ui_editor.py")]
             cwd = ROOT
         scenario = build_scenario(native_validation=native_validation)
+        if publication:
+            project = run_dir / "project.json"
+            project.write_text(json.dumps(scenario["project"], ensure_ascii=False, indent=2), encoding="utf-8")
+            delivery = run_dir / "delivery"
+            hook = delivery / "user" / "ui_user_hooks.c"
+            hook.parent.mkdir(parents=True)
+            original = (b'#include "ui_user_hooks.h"\r\n/* Firmware-owned callback registration */\r\n'
+                        b'void ui_user_hooks_configure(ui_project_hooks_t *hooks) { (void)hooks; }\r\n')
+            hook.write_bytes(original)
+            (run_dir / "original-hook.c").write_bytes(original)
+            scenario["publication"] = {"document": str(project), "output": str(delivery)}
         scenario["native_timeout_ms"] = max(1000, (timeout - 10) * 1000)
         scenario_path = run_dir / "scenario.json"
         scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -215,6 +255,8 @@ def verify_workflow(*, output: Path, exe: Path | None = None, timeout: float = 1
         report = _read_report(report_path)
         summary["report"] = report
         summary["errors"].extend(validate_workflow(report, scenario["run_id"], native_validation=native_validation))
+        if publication:
+            summary["errors"].extend(_publication_errors(run_dir, scenario, report))
         screenshot = screenshots / "webview2-final.png"
         if not screenshot.is_file() or screenshot.stat().st_size == 0:
             summary["errors"].append("Final WebView2 screenshot is missing")
@@ -234,12 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts" / "editor_workflow")
     parser.add_argument("--timeout", type=float, help="Timeout in seconds (default: 120, or 240 with native validation)")
     parser.add_argument("--native-validation", action="store_true", help="Also build, start and stop the real native simulator through the editor")
+    parser.add_argument("--publication", action="store_true", help="Save and export a real isolated project, then compare disk outputs")
     parser.add_argument("--locked-sdl-cache", action="store_true", help="Hold a real Windows sharing lock on an isolated stale SDL2 archive and verify native validation uses the bundled runtime (requires --native-validation)")
     args = parser.parse_args(argv)
     try:
         timeout = args.timeout if args.timeout is not None else (240 if args.native_validation else 120)
         result = verify_workflow(output=args.output, exe=args.exe, timeout=timeout,
-                                 native_validation=args.native_validation, locked_sdl_cache=args.locked_sdl_cache)
+                                 native_validation=args.native_validation, locked_sdl_cache=args.locked_sdl_cache,
+                                 publication=args.publication)
     except (OSError, ValueError) as exc:
         print(f"Editor workflow verification failed: {exc}", file=sys.stderr)
         return 1

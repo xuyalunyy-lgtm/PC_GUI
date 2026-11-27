@@ -11,6 +11,34 @@
   const browserErrors = [];
   let lastProgress = null;
   let workflowEvidence = null;
+  let trace = null;
+
+  function startTrace() {
+    const previous = bridge._recordMessage;
+    const messages = [];
+    const propertyEdits = [];
+    const environment = {
+      device_pixel_ratio: global.devicePixelRatio,
+      viewport_css_px: [global.innerWidth, global.innerHeight],
+      screen_css_px: [global.screen.width, global.screen.height],
+      user_agent: global.navigator.userAgent,
+    };
+    bridge._recordMessage = function (direction, message) {
+      const key = (direction === "in" ? "inbound" : "outbound") + "_bytes";
+      const before = this.telemetry[key];
+      previous.call(this, direction, message);
+      const payload = message.payload || message.result || message.intent;
+      messages.push({
+        direction: direction, type: message.type, sequence: message.sequence,
+        bytes: this.telemetry[key] - before, at_ms: now(),
+        name: message.name || (payload && (payload.command || payload.type)),
+        request_id: payload && payload.request_id,
+        interaction_id: payload && payload.interaction_id,
+        ok: message.type === "command_result" && payload ? payload.ok : undefined,
+      });
+    };
+    return { environment: environment, messages: messages, property_edits: propertyEdits };
+  }
 
   if (typeof global.addEventListener === "function") {
     global.addEventListener("error", function (event) {
@@ -23,6 +51,20 @@
     global.addEventListener("unhandledrejection", function (event) {
       browserErrors.push({ message: String((event.reason && event.reason.stack) || event.reason || "Unhandled rejection") });
       if (browserErrors.length > 20) browserErrors.shift();
+    });
+  }
+
+  async function traceReport() {
+    if (!trace) return undefined;
+    const ua = global.navigator.userAgentData;
+    if (ua && ua.getHighEntropyValues) {
+      try { trace.environment.user_agent_data = await ua.getHighEntropyValues(["fullVersionList"]); }
+      catch (_err) { /* The user agent is still available on older runtimes. */ }
+    }
+    const columns = ["direction", "type", "sequence", "bytes", "at_ms", "name", "request_id", "interaction_id", "ok"];
+    return Object.assign({}, trace, {
+      message_columns: columns,
+      messages: trace.messages.map(function (row) { return columns.map(function (key) { return row[key]; }); }),
     });
   }
 
@@ -40,6 +82,7 @@
       frontend: global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
         ? global.CanvasApp.getPerformanceSnapshot() : null,
       preview_mode: (document.getElementById("preview-mode") || {}).textContent || null,
+      decoded_preview: global.CanvasApp?.inspectPreview?.(32, 32) || null,
       options: bridge && bridge.options,
       projection: {
         revision: projection.revision, projection_sequence: projection.projection_sequence,
@@ -196,16 +239,30 @@
     input.focus();
     const feedbackStarted = now();
     input.value = value;
+    const traceStart = trace ? trace.messages.length : 0;
     input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
     await waitFor(function () {
       const node = sceneNode(id);
       return node && node.text === value;
     }, "local property preview", 1000);
+    // The local overlay must get a paint opportunity before measuring feedback.
+    await frame();
+    await frame();
     const feedback = now() - feedbackStarted;
     const beforeRevision = bridge.revision;
     const flushed = await chrome.flushPendingEdits();
     if (!flushed || flushed.ok === false) throw new Error((flushed && flushed.error) || "property flush failed");
     await waitFor(function () { return bridge.revision > beforeRevision && sceneNode(id) && sceneNode(id).text === value; }, "authoritative property commit", 5000);
+    if (trace) {
+      const requests = trace.messages.slice(traceStart).filter(function (row) {
+        return row.direction === "out" && row.name === "apply_properties" && row.request_id;
+      });
+      trace.property_edits.push({
+        input_at_ms: feedbackStarted, feedback_ms: feedback,
+        authoritative_ms: now() - feedbackStarted,
+        request_ids: requests.map(function (row) { return row.request_id; }),
+      });
+    }
     return { feedback_ms: feedback, sequence: sequence };
   }
 
@@ -270,6 +327,17 @@
     return true;
   }
 
+  function hasCurrentPreviewFrame(state) {
+    return state.frame_current === true
+      && Number.isFinite(state.requested_generation)
+      && state.painted_generation === state.requested_generation
+      && state.painted_document_revision === bridge.revision
+      && state.scene_document_revision === bridge.revision
+      && state.painted_runtime_revision === state.scene_runtime_revision
+      && state.painted_page === state.scene_page
+      && state.painted_resource_scope === state.scene_resource_scope;
+  }
+
   async function startWasmAcceptance() {
     const app = global.CanvasApp;
     if (!app || typeof app.startWasmPreview !== "function") {
@@ -277,12 +345,7 @@
     }
     postAutomationProgress("wasm_start_requested");
     await app.startWasmPreview();
-    await waitFor(function () {
-      const state = app.getPerformanceSnapshot();
-      return Number.isFinite(Number(state.painted_generation))
-        && Number(state.painted_generation) === Number(state.requested_generation)
-        && Number(state.scene_document_revision) === Number(bridge.revision);
-    }, "initial WASM frame", 30000);
+    await waitFor(() => hasCurrentPreviewFrame(app.getPerformanceSnapshot()), "initial WASM frame", 30000);
     postAutomationProgress("wasm_ready");
   }
 
@@ -362,7 +425,11 @@
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
-      await command("open_text", { text: JSON.stringify(scenario.project), discard: true });
+      if (scenario.publication) {
+        await command("open_file", { path: scenario.publication.document, discard: true });
+      } else {
+        await command("open_text", { text: JSON.stringify(scenario.project), discard: true });
+      }
       // Opening a document replaces the preview session and can reset its
       // revision. Match the loaded document and rendered node, not the old
       // session's revision or the independent UI projection revision.
@@ -372,6 +439,31 @@
       }, "workflow fixture");
       await setSelectedPage(firstPage, firstId);
       await startWasmAcceptance();
+      // Last five commands of the R0 trace. Observe the actual LVGL pixels
+      // and the program that painted them, not an optimistic Inspector value.
+      const canvas = document.getElementById("lvgl-canvas");
+      const node = sceneNode(firstId);
+      const sample = () => Array.from(canvas.getContext("2d").getImageData(node.x + 12, node.y + 10, 1, 1).data);
+      const originalPixel = sample();
+      const base = bridge.revision;
+      await command("apply_properties", { target_page: firstPage, target_ids: [firstId], patch: { bg_color: "#cc2244" } });
+      await command("undo", {});
+      await command("redo", {});
+      requireWorkflow(bridge.revision === base + 3, "Edit/undo/redo did not commit three revisions");
+      const editRevision = bridge.revision;
+      await waitFor(function () {
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        return hasCurrentPreviewFrame(state)
+          && programs.some(p => p.document_revision === editRevision && p.generation === state.painted_generation)
+          && sample().slice(0, 3).join() === "204,34,68";
+      }, "redone LVGL framebuffer", 10000);
+      const settled = global.CanvasApp.getPerformanceSnapshot();
+      checks.preview_edit_history = { ok: settled.scene_document_revision === editRevision && settled.painted_document_revision === editRevision, before: base,
+        revision: editRevision, scene_revision: settled.scene_document_revision,
+        painted_generation: settled.painted_generation, original_rgba: originalPixel, final_rgba: sample() };
+      checks.preview_edit_history.painted_revision = settled.painted_document_revision;
+      requireWorkflow(checks.preview_edit_history.ok, "Incremental scene revision " + settled.scene_document_revision
+        + " differs from committed/painted revision " + editRevision);
 
       postAutomationProgress("workflow_command_palette");
       keyboard(document, "k", { ctrlKey: true });
@@ -554,10 +646,8 @@
             && Number(program.runtime_revision) === Number(state.scene_runtime_revision)
             && program.page === firstPage && program.texts[firstId] === changedText;
         });
-        return paintedProgram && Number.isFinite(Number(state.painted_generation))
-          && Number(state.painted_generation) === Number(paintedProgram.generation)
-          && Number(state.painted_generation) === Number(state.requested_generation)
-          && Number(state.scene_document_revision) === Number(bridge.revision);
+        return paintedProgram && hasCurrentPreviewFrame(state)
+          && state.painted_generation === Number(paintedProgram.generation);
       }, "workflow final WASM frame", 30000);
       const finalWidget = bridge.snapshot.pages.find(function (page) { return page.name === firstPage; }).widgets.find(function (widget) { return widget.id === firstId; });
       requireWorkflow(finalWidget.text === changedText && sceneNode(firstId).text === changedText
@@ -575,6 +665,7 @@
       requireWorkflow(visibleFeedback(), "Successful preview feedback is not visible");
       requireWorkflow(document.getElementById("preview-operation-status").dataset.state === "success", "Successful correction left preview feedback in an error state");
       checks.preview_feedback = { ok: true, state: "success", message: document.getElementById("preview-operation-status").textContent };
+
 
       if (scenario.native_validation) {
         postAutomationProgress("workflow_native_validation");
@@ -608,6 +699,15 @@
         }
       }
       requireWorkflow(document.getElementById("bottom-drawer").hidden, "Background updates reopened the closed drawer");
+      if (scenario.publication) {
+        postAutomationProgress("workflow_publication");
+        const saved = await command("save", {});
+        const exported = await command("generate", { folder: scenario.publication.output });
+        requireWorkflow(saved.ok && saved.dirty === false && exported.ok, "Save or native C export failed");
+        requireWorkflow(saved.revision === bridge.revision && exported.revision === saved.revision,
+          "Export does not describe the saved revision");
+        checks.publication = { ok: true, saved_revision: saved.revision, exported_revision: exported.revision, widget_text: changedText };
+      }
       requireWorkflow(browserErrors.length === 0, "Uncaught browser errors: " + JSON.stringify(browserErrors));
       return {
         ok: true, kind: "editor-workflow", run_id: String(scenario.run_id || ""),
@@ -623,12 +723,153 @@
     }
   }
 
+  async function runProjectResources(scenario) {
+    const fixture = scenario.resources;
+    const checks = {};
+    workflowEvidence = { checks: checks };
+    const programs = [];
+    const previousPreview = bridge.onPreviewProgram;
+    workflowEvidence.programs = programs;
+    bridge.onPreviewProgram = function (msg) {
+      programs.push({ revision: msg.document_revision, generation: msg.preview_generation, delta: msg.preview_delta?.kind,
+        images: (msg.program?.ops || []).filter(op => op.op === "load_image").map(op => op.asset) });
+      return previousPreview.apply(this, arguments);
+    };
+    const canvas = document.getElementById("lvgl-canvas");
+    const projection = () => bridge.uiProjection || {};
+    const assetUrl = (widget) => ((projection().scene || {}).nodes || []).find(node => node.id === widget)?.asset_url;
+    const visible = (element) => !!(element && !element.hidden && element.getClientRects().length);
+    const fetchAsset = (url) => global.fetch(url, { cache: "no-store" });
+    const pixel = ([x, y]) => Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
+    const matched = (actual, expected) => actual.every((channel, index) => channel === expected[index]);
+    const originalPush = bridge.push;
+    const migrations = [];
+    bridge.push = function (message) {
+      if (message && message.type === "command" && message.name === "migrate_legacy_assets") migrations.push(message.payload);
+      return originalPush.apply(this, arguments);
+    };
+
+    async function openProjectFile(entry, widget, staleUrl) {
+      const previousToken = projection().asset_context_token;
+      await command("open_file", { path: entry.document, discard: true });
+      if (staleUrl) {
+        checks.stale_status = (await fetchAsset(staleUrl)).status;
+        requireWorkflow(checks.stale_status === 404, "Old project asset URL was not revoked when switching to B");
+      }
+      await waitFor(() => projection().document_path === entry.document && projection().asset_context_token
+        && projection().asset_context_token !== previousToken && assetUrl(widget)?.startsWith(
+          "/assets/project/" + projection().asset_context_token + "/"), "resource context for " + entry.document);
+      return { url: assetUrl(widget), token: projection().asset_context_token };
+    }
+
+    async function waitForPixel(point, expected, label, previousGeneration) {
+      let rgba;
+      let painted;
+      await waitFor(() => {
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        painted = state.painted_generation;
+        if (canvas.hidden || painted === previousGeneration || !hasCurrentPreviewFrame(state)) return false;
+        rgba = pixel(point);
+        checks.last_sample = { label, rgba, generation: painted, previous_generation: previousGeneration };
+        return matched(rgba, expected);
+      }, label + " (expected RGBA " + expected.join(", ") + ")", 15000);
+      return { rgba: rgba, generation: painted };
+    }
+
+    try {
+      bridge.ready();
+      bridge.requestFullSync();
+      await waitFor(() => bridge.snapshot && projection().asset_context_token, "resource workflow initial sync", 30000);
+      postAutomationProgress("resources_open_a");
+      const first = await openProjectFile(fixture.first, "picture");
+      await startWasmAcceptance();
+      checks.first = await waitForPixel(fixture.png_point, fixture.first.rgba, "project A framebuffer");
+      const gifFrames = new Map();
+      await waitFor(() => {
+        const rgba = pixel(fixture.gif_point);
+        if (fixture.gif_rgba.some(expected => matched(rgba, expected))) gifFrames.set(rgba.join(","), rgba);
+        return gifFrames.size === fixture.gif_rgba.length;
+      }, "both wide-GIF frames in a component", 10000);
+      checks.gif_frames = Array.from(gifFrames.values());
+      await command("generate", { folder: fixture.first.output });
+
+      postAutomationProgress("resources_open_b");
+      // Probe the old URL as soon as B's open command is acknowledged, before
+      // waiting for B's WASM frame. A must not become an alias of B's image.
+      const second = await openProjectFile(fixture.second, "picture", first.url);
+      requireWorkflow(first.url !== second.url, "Projects A and B share an image URL");
+      checks.second = await waitForPixel(fixture.png_point, fixture.second.rgba, "project B framebuffer", checks.first.generation);
+      await command("generate", { folder: fixture.second.output });
+
+      postAutomationProgress("resources_legacy_migration");
+      const legacy = await openProjectFile(fixture.legacy, "legacy_picture");
+      const listed = (projection().legacy_assets || []).find(row => row.asset === fixture.legacy.asset);
+      requireWorkflow(listed && listed.source === fixture.legacy.source, "Wrong or missing legacy resource source");
+      const missing = (projection().issues || []).find(issue => issue.code === "image.missing_file" && issue.widget_id === "legacy_picture");
+      requireWorkflow(missing && missing.property === "asset", "Missing asset was not located at its image widget");
+      const notMigrated = await fetchAsset(legacy.url);
+      requireWorkflow(notMigrated.status === 404, "Legacy resource was served without migration");
+      // Even before migration the new host must not display B's last image.
+      await waitFor(() => {
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        return !canvas.hidden && hasCurrentPreviewFrame(state) && state.painted_generation !== checks.second.generation;
+      }, "missing-resource frame before migration");
+      checks.unresolved_rgba = pixel(fixture.png_point);
+      requireWorkflow(!matched(checks.unresolved_rgba, fixture.second.rgba), "Unresolved image reused the previous project's pixels");
+      document.getElementById("btn-open-drawer").click();
+      const panel = document.getElementById("legacy-assets");
+      const button = document.getElementById("btn-migrate-legacy-assets");
+      const modal = document.getElementById("confirm-modal");
+      const actions = document.getElementById("confirm-modal-actions");
+      requireWorkflow(visible(panel) && visible(button) && panel.textContent.includes(listed.source), "Migration source/action is not visible in the issue drawer");
+
+      const failedSave = await chrome.commands.execute("save");
+      requireWorkflow(failedSave.asset_conflict === true && failedSave.error && modal.hidden
+        && document.getElementById("status").textContent.includes(failedSave.error), "Saving unresolved resources did not show a readable error without overwrite");
+      checks.missing_save = failedSave.error;
+
+      button.click();
+      requireWorkflow(visible(modal) && document.getElementById("confirm-modal-hint").textContent.includes(listed.source), "Confirmation did not show the source being copied");
+      Array.from(actions.children).find(action => action.textContent === "取消").click();
+      const afterCancel = await fetchAsset(legacy.url);
+      requireWorkflow(modal.hidden && migrations.length === 0 && afterCancel.status === 404, "Cancel dispatched migration or exposed the legacy resource");
+      checks.cancel_status = afterCancel.status;
+
+      const beforeMigration = global.CanvasApp.getPerformanceSnapshot().painted_generation;
+      const revision = projection().revision;
+      button.click();
+      requireWorkflow(visible(modal), "Could not reopen migration confirmation");
+      Array.from(actions.children).find(action => action.textContent === "确认迁入").click();
+      await waitFor(() => projection().document_path === fixture.legacy.document && projection().asset_context_token !== legacy.token
+        && panel.hidden && Array.isArray(projection().legacy_assets) && !projection().legacy_assets.length,
+        "resource context and issue list to update after migration");
+      const sent = migrations[0];
+      requireWorkflow(migrations.length === 1 && sent.base_revision === revision && sent.token === legacy.token
+        && sent.confirmed.length === 1 && sent.confirmed[0].asset === listed.asset
+        && sent.confirmed[0].source === listed.source && sent.confirmed[0].digest === listed.digest,
+        "Migration did not confirm the current document revision, source and digest");
+      const migratedURL = assetUrl("legacy_picture");
+      const migratedResponse = await fetchAsset(migratedURL);
+      checks.migrated_http = { url: migratedURL, status: migratedResponse.status };
+      requireWorkflow(migratedResponse.ok, "Approved image was not available at the active project URL");
+      checks.migrated = await waitForPixel(fixture.png_point, fixture.legacy.rgba, "migrated resource framebuffer", beforeMigration);
+      document.getElementById("btn-close-drawer").click();
+      requireWorkflow(browserErrors.length === 0, "Uncaught browser errors: " + JSON.stringify(browserErrors));
+      return { ok: true, kind: "project-resources", run_id: String(scenario.run_id || ""), checks: checks };
+    } finally {
+      bridge.push = originalPush;
+      bridge.onPreviewProgram = previousPreview;
+    }
+  }
+
   async function run(scenario) {
     scenario = scenario || {};
+    if (scenario.kind === "project-resources") return runProjectResources(scenario);
     if (!scenario.project || !Array.isArray(scenario.project.pages)) {
       throw new Error("Automation scenario must contain a project with pages");
     }
     if (scenario.kind === "editor-workflow") return runEditorWorkflow(scenario);
+    if (scenario.capture_trace === true) trace = startTrace();
     const started = now();
     const frameDurations = [];
     let monitorFrames = true;
@@ -662,6 +903,8 @@
     const coldStart = now() - started;
     const pageCount = scenario.project.pages.length;
     const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
+    const firstIndex = scenario.project.pages.findIndex(function (entry) { return entry.name === firstPage; });
+    if (pageCount < 2 || firstIndex < 0) throw new Error("Page paint benchmark requires at least two pages and a valid initial page");
     const firstId = "p0_btn_42";
     await setSelectedPage(firstPage, firstId);
     const dataArbitrationOk = await runDataArbitration();
@@ -738,7 +981,9 @@
       await frame();
       await setSelectedPage(firstPage, firstId);
 
-      const nextIndex = (round + 1) % pageCount;
+      // The canvas is already back on firstPage. A no-op set_page correctly
+      // keeps its current WASM generation, so it is not a page-paint sample.
+      const nextIndex = (firstIndex + 1 + round % (pageCount - 1)) % pageCount;
       const page = String(scenario.project.pages[nextIndex].name);
       began = now();
       const wasmStarted = began;
@@ -747,10 +992,7 @@
       timings.page_overlay.push(now() - began);
       await waitFor(function () {
         const state = global.CanvasApp.getPerformanceSnapshot();
-        return Number.isFinite(Number(state.painted_generation))
-          && Number(state.painted_generation) !== priorPaint
-          && Number(state.painted_generation) === Number(state.requested_generation)
-          && Number(state.scene_document_revision) === Number(bridge.revision);
+        return hasCurrentPreviewFrame(state) && state.painted_generation !== priorPaint;
       }, "preview sync", 10000);
       timings.page_wasm.push(now() - wasmStarted);
       await setSelectedPage(firstPage, firstId);
@@ -768,9 +1010,11 @@
 
     const stressCycles = Math.max(0, Number(scenario.stress_cycles || 0));
     for (let index = 0; index < stressCycles; index += 1) {
-      const pageIndex = index % pageCount;
+      // One five-operation block edits the page the block actually selected.
+      const step = Math.floor(index / 5);
+      const pageIndex = step % pageCount;
       const page = String(scenario.project.pages[pageIndex].name);
-      const id = "p" + pageIndex + "_btn_" + (index % 100);
+      const id = "p" + pageIndex + "_btn_" + (1 + step % 99);
       if (index % 5 === 0) await command("set_page", { page: page });
       else if (index % 5 === 1) await command("select", { ids: [id] });
       else if (index % 5 === 2) await command("apply_properties", {
@@ -786,9 +1030,7 @@
     await waitFor(function () {
       snapshot = global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
         ? global.CanvasApp.getPerformanceSnapshot() : {};
-      return Number.isFinite(Number(snapshot.painted_generation))
-        && Number(snapshot.painted_generation) === Number(snapshot.requested_generation)
-        && Number(snapshot.scene_document_revision) === Number(bridge.revision);
+      return hasCurrentPreviewFrame(snapshot);
     }, "final WASM frame", 30000);
     monitorFrames = false;
 
@@ -803,6 +1045,7 @@
       frontend: snapshot,
       bridge: bridgeTelemetry,
       backend: (bridge.uiProjection && bridge.uiProjection.runtime_metrics) || {},
+      trace: await traceReport(),
       revision: bridge.revision,
       revision_continuous: Number(bridgeTelemetry.revision_discontinuities || 0) === 0,
       stale_guard_ok: staleGuardOk,
@@ -854,13 +1097,14 @@
       run(message.scenario).then(function (result) {
         postAutomationProgress("completed");
         postAutomationResult(result);
-      }, function (error) {
+      }, async function (error) {
         const text = String((error && error.stack) || error);
         let diagnostics;
         try { diagnostics = failureDiagnostics(); }
         catch (diagnosticError) { diagnostics = { error: String(diagnosticError) }; }
         postAutomationProgress("failed", text);
-        postAutomationResult({ ok: false, error: text, diagnostics: diagnostics });
+        if (trace && diagnostics) diagnostics.trace = await traceReport();
+        postAutomationResult({ ok: false, run_id: String(message.scenario.run_id || ""), error: text, diagnostics: diagnostics });
       });
     });
   }

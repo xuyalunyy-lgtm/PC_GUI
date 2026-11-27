@@ -1,5 +1,8 @@
 # User-imported image assets are local workspace files and should not be committed.
 /images/*
+!/images/gif.gif
+!/images/demo.gif
+!/images/placeholder.png
 /lvgl_assets/
 /tmp_asset_verify/
 /__pycache__/

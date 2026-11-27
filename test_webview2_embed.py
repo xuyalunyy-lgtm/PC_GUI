@@ -11,7 +11,6 @@ import webview2_embed as wv
 
 class WebView2DiscoveryTests(unittest.TestCase):
     TEST_SUITES = {
-        "test_stop_stale_hosts_returns_list": "integration",
         "test_repair_succeeds_when_host_exists": "integration",
     }
 
@@ -33,21 +32,15 @@ class WebView2DiscoveryTests(unittest.TestCase):
                 folder = wv.find_evergreen_browser_folder()
         self.assertEqual(folder, versioned)
 
-    def test_stop_stale_hosts_returns_list(self) -> None:
-        status = wv.stop_stale_webview_hosts()
-        self.assertIsInstance(status, list)
-
     def test_frozen_host_works_without_writable_installation(self) -> None:
         with (
             mock.patch.object(wv.sys, "frozen", True, create=True),
             mock.patch.object(Path, "is_file", return_value=True),
             mock.patch.object(Path, "mkdir", side_effect=PermissionError("read-only installation")),
-            mock.patch.object(wv, "stop_stale_webview_hosts") as stop_hosts,
             mock.patch.object(wv.urllib.request, "urlopen") as download,
         ):
             host, _status = wv.ensure_webview2_host()
             self.assertEqual(host, wv.host_executable_path())
-        stop_hosts.assert_not_called()
         download.assert_not_called()
 
     def test_incomplete_frozen_host_reports_missing_file_without_repair(self) -> None:

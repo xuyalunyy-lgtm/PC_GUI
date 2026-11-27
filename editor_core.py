@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
-import re
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from dsl_patch import apply_ops
 from domain.project import normalize_project, validate_spec
+from infrastructure.project_assets import AssetConflict, ProjectAssets, english_asset_name, iter_asset_refs, normalize_asset_name
 from infrastructure.paths import (
     ROOT, EXAMPLE, CONTROL_GALLERY_EXAMPLE, IMAGE_DIR, LVGL_ASSET_DIR,
     LOG_PATH, SETTINGS_PATH,
@@ -346,41 +344,6 @@ def ensure_demo_gif(image_dir: Path = IMAGE_DIR) -> str:
     return DEMO_GIF_NAME
 
 
-def english_asset_name(asset_name: str) -> str:
-    original = Path(asset_name).name
-    suffix = Path(original).suffix.lower()
-    stem = Path(original).stem
-    ascii_stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
-    ascii_stem = re.sub(r"[^A-Za-z0-9]+", "_", ascii_stem).strip("_").lower()
-    if not ascii_stem:
-        digest = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8]
-        ascii_stem = f"image_{digest}"
-    return ascii_stem + suffix
-
-
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
-
-
-def import_image_bytes(filename: str, data: bytes, image_dir: Path = IMAGE_DIR) -> str:
-    if not data:
-        raise ValueError("图片数据为空")
-    original = Path(str(filename or "image.png")).name
-    suffix = Path(original).suffix.lower()
-    if suffix not in IMAGE_SUFFIXES:
-        raise ValueError("仅支持 png / jpg / gif / bmp / webp 图片")
-    image_dir.mkdir(parents=True, exist_ok=True)
-    name = english_asset_name(original)
-    dest = image_dir / name
-    stem = dest.stem
-    index = 2
-    while dest.exists() and dest.read_bytes() != data:
-        dest = image_dir / f"{stem}_{index}{suffix}"
-        index += 1
-    if not dest.exists():
-        dest.write_bytes(data)
-    return dest.name
-
-
 def add_image_widget(spec: dict, asset_name: str) -> dict:
     stem = Path(asset_name).stem or "image"
     base_id = "image_" + "".join(char if char.isalnum() or char == "_" else "_" for char in stem)
@@ -400,35 +363,45 @@ def add_image_widget(spec: dict, asset_name: str) -> dict:
 
 
 def rename_image_asset(spec: dict, old_asset: str, requested_name: str, image_dir: Path) -> str:
-    old_name = Path(old_asset).name
+    resources = ProjectAssets(image_dir.absolute())
+    old_name = normalize_asset_name(old_asset)
     requested = Path(requested_name).name
     if not requested:
         raise ValueError("新图片名称不能为空")
     if not Path(requested).suffix:
         requested += Path(old_name).suffix
-    new_name = english_asset_name(requested)
-    source = image_dir / old_name
-    target = image_dir / new_name
+    new_name = (Path(old_name).parent / english_asset_name(requested)).as_posix()
+    source = resources.target(old_name)
+    target = resources.target(new_name)
     if not source.exists():
         raise FileNotFoundError(f"图片不存在: {source}")
     if source != target:
         if target.exists():
             raise FileExistsError(f"目标图片已存在: {target.name}")
         source.rename(target)
-    for widget in spec.get("widgets", []):
-        if widget.get("type") == "image" and Path(str(widget.get("asset", ""))).name == old_name:
-            widget["asset"] = new_name
+    for scope in (spec.get("pages") or [spec]) + (spec.get("components") or []):
+        for widget in scope.get("widgets", []):
+            if widget.get("type") == "image" and str(widget.get("asset", "")).replace("\\", "/") == old_name:
+                widget["asset"] = new_name
     return new_name
 
 
-def analyze_project_issues(spec: dict, image_dir: Path = IMAGE_DIR) -> list[tuple[str, str]]:
+def analyze_project_issues(spec: dict, image_dir: Path | None = None) -> list[tuple[str, str]]:
     findings: list[tuple[str, str]] = []
     try:
         validate_spec(spec)
     except ValueError as exc:
         return [("错误", str(exc))]
     project = normalize_project(spec)
+    resources = ProjectAssets(image_dir.absolute() if image_dir is not None else None)
     referenced_assets = set()
+    for scope, widget_id, asset in iter_asset_refs(spec):
+        referenced_assets.add(asset)
+        try:
+            if resources.resolve(asset) is None:
+                findings.append(("警告", f"{scope}.{widget_id}: 图片未在 images/ 中找到: {asset}"))
+        except AssetConflict as exc:
+            findings.append(("错误", f"{scope}.{widget_id}: {exc}"))
     connected_pages = {project["initial_page"]}
 
     def dimension(value: object, available: float) -> float | None:
@@ -446,11 +419,6 @@ def analyze_project_issues(spec: dict, image_dir: Path = IMAGE_DIR) -> list[tupl
             event = widget.get("events", {}).get("clicked", {})
             if isinstance(event, dict) and event.get("action") == "navigate":
                 connected_pages.update({page["name"], event.get("page")})
-            if widget.get("type") == "image":
-                asset = str(widget.get("asset", ""))
-                referenced_assets.add(Path(asset).name)
-                if not (image_dir / Path(asset).name).exists():
-                    findings.append(("警告", f"{page['name']}.{widget.get('id')}: 图片未在 images/ 中找到: {asset}"))
             screen_w, screen_h = float(project["screen"]["width"]), float(project["screen"]["height"])
             x, y = dimension(widget.get("x", 0), screen_w), dimension(widget.get("y", 0), screen_h)
             width, height = dimension(widget.get("width", 0), screen_w), dimension(widget.get("height", 0), screen_h)
@@ -461,8 +429,8 @@ def analyze_project_issues(spec: dict, image_dir: Path = IMAGE_DIR) -> list[tupl
     for page in project["pages"]:
         if page["name"] not in connected_pages:
             findings.append(("提示", f"孤立页面: {page['name']}"))
-    if image_dir.exists():
-        for asset in sorted(path.name for path in image_dir.iterdir() if path.is_file()):
+    if image_dir is not None and image_dir.is_dir():
+        for asset in sorted(p.relative_to(image_dir).as_posix() for p in image_dir.rglob("*") if p.is_file()):
             if asset not in referenced_assets:
                 findings.append(("提示", f"未使用资源: images/{asset}"))
     if not findings:

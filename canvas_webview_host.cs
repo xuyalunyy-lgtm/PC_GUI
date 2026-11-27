@@ -31,19 +31,19 @@ internal static class Program
         catch { return null; }
     }
 
-    private static bool EnvelopeContains(string json, string type, string name)
+    private static System.Collections.Generic.IDictionary<string, object> EnvelopeMessage(string json, string type, string name)
     {
         var envelope = ParseMessage(json);
         object raw;
-        if (envelope == null || !envelope.TryGetValue("messages", out raw)) return false;
+        if (envelope == null || !envelope.TryGetValue("messages", out raw)) return null;
         var messages = raw as object[];
-        if (messages == null) return false;
+        if (messages == null) return null;
         foreach (var item in messages)
         {
             var message = item as System.Collections.Generic.IDictionary<string, object>;
-            if (MessageString(message, "type") == type && (String.IsNullOrEmpty(name) || MessageString(message, "name") == name)) return true;
+            if (MessageString(message, "type") == type && (String.IsNullOrEmpty(name) || MessageString(message, "name") == name)) return message;
         }
-        return false;
+        return null;
     }
     [DllImport("user32.dll")]
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
@@ -231,14 +231,8 @@ internal static class Program
                             AutomationTrace(automationResult, "browser bridge ready");
                         if (automation && messageType == "command")
                             AutomationTrace(automationResult, "browser command: " + json);
-                        if (messageType == "host_control" && messageName == "allow_close")
-                        {
-                            allowClose = true;
-                            closePromptPending = false;
-                            form.BeginInvoke(new Action(() => form.Close()));
-                            return;
-                        }
-                        if (messageType == "host_control" && messageName == "close_cancelled")
+                        if (messageType == "host_control" && messageName == "close_cancelled" && closePromptPending
+                            && MessageString(parsed, "request_id") == closeRequestSeq.ToString())
                         {
                             closePromptPending = false;
                             return;
@@ -336,8 +330,9 @@ internal static class Program
                         startAutomation();
                         return;
                     }
-                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, () =>
+                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, requestId =>
                     {
+                        if (!closePromptPending || requestId != closeRequestSeq.ToString()) return;
                         allowClose = true;
                         closePromptPending = false;
                         form.BeginInvoke(new Action(() =>
@@ -390,7 +385,7 @@ internal static class Program
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
-        Action onAllowClose,
+        Action<string> onAllowClose,
         Action<string> trace)
     {
         while (!cancel.IsCancellationRequested)
@@ -400,13 +395,10 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
-                if (EnvelopeContains(json, "command_result", ""))
+                if (EnvelopeMessage(json, "command_result", "") != null)
                     trace("relay command result: " + json);
-                if (EnvelopeContains(json, "host_control", "allow_close"))
-                {
-                    onAllowClose();
-                    // 仍转发给页面，便于清理 UI 状态。
-                }
+                var close = EnvelopeMessage(json, "host_control", "allow_close");
+                if (close != null) onAllowClose(MessageString(close, "request_id"));
                 web.BeginInvoke(new Action(() =>
                 {
                     if (!web.IsDisposed && core != null)

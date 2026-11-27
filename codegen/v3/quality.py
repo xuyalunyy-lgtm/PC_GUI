@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
 from codegen.v3.resources import collect_resources, estimate_context_bytes
-from infrastructure.paths import IMAGE_DIR
+from infrastructure.assets import missing_image_message
+from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 
 
 SEVERITY_BLOCKING = "blocking"
@@ -16,7 +18,7 @@ SEVERITY_DEGRADED = "degraded"
 SEVERITY_ADVICE = "advice"
 
 
-def build_warning_report(project: ProjectIR, *, image_dir: Path | None = None) -> dict[str, Any]:
+def build_warning_report(project: ProjectIR, *, resources: ProjectAssets | None = None, image_dir: Path | None = None) -> dict[str, Any]:
     """结构化警告：阻断 / 降级 / 建议。"""
     items: list[dict[str, str]] = []
     for warning in project.warnings:
@@ -45,26 +47,37 @@ def build_warning_report(project: ProjectIR, *, image_dir: Path | None = None) -
                 "dsl_path": f"/pages/{page.name}",
             })
 
-    resources = collect_resources(project)
-    image_root = image_dir or IMAGE_DIR
-    used_assets = {item.key for item in resources if item.kind == "image"}
-    if image_root.is_dir():
-        for path in sorted(image_root.iterdir()):
-            if path.is_file() and path.name not in used_assets:
+    if resources is not None and image_dir is not None:
+        raise TypeError("pass either resources or image_dir, not both")
+    resources = resources or ProjectAssets(image_dir.absolute() if image_dir is not None else None)
+    image_root = resources.image_dir
+    used_assets = {item.key for item in collect_resources(project) if item.kind == "image"}
+    if image_root is not None and image_root.is_dir():
+        for path in sorted(image_root.rglob("*")):
+            name = path.relative_to(image_root).as_posix()
+            if path.is_file() and name not in used_assets:
                 items.append({
                     "severity": SEVERITY_ADVICE,
                     "code": "unused_asset",
-                    "message": f"未使用资源: images/{path.name}",
-                    "dsl_path": f"/images/{path.name}",
+                    "message": f"未使用资源: images/{name}",
+                    "dsl_path": f"/images/{name}",
                 })
-        for asset in sorted(used_assets):
-            if not (image_root / Path(asset).name).is_file():
-                items.append({
-                    "severity": SEVERITY_DEGRADED,
-                    "code": "missing_asset",
-                    "message": f"引用图片不存在: {asset}",
-                    "dsl_path": f"/images/{asset}",
-                })
+    missing = {name for name in used_assets if resources.resolve(name) is None}
+    if missing:
+        scopes = [(page.name, page.widgets) for page in project.pages]
+        scopes.extend((f"component:{comp.name}", comp.widgets) for comp in project.components)
+        for scope_name, widgets in scopes:
+            for widget in widgets:
+                if widget.kind != WidgetKind.IMAGE or not widget.asset:
+                    continue
+                name = normalize_asset_name(widget.asset)
+                if name in missing:
+                    items.append({
+                        "severity": SEVERITY_DEGRADED,
+                        "code": "missing_asset",
+                        "message": missing_image_message(resources, scope_name, widget.object_id, name),
+                        "dsl_path": f"{widget.dsl_path}/asset",
+                    })
 
     font_sizes: dict[int, list[str]] = {}
     for page in project.pages:
@@ -231,10 +244,10 @@ def build_source_map(out_dir: Path, project: ProjectIR) -> dict[str, Any]:
     }
 
 
-def write_quality_artifacts(out_dir: Path, project: ProjectIR, generated: list[Path], *, image_dir: Path | None = None) -> list[Path]:
+def write_quality_artifacts(out_dir: Path, project: ProjectIR, generated: list[Path], *, resources: ProjectAssets | None = None, image_dir: Path | None = None) -> list[Path]:
     out_dir = Path(out_dir)
     paths: list[Path] = []
-    warnings = build_warning_report(project, image_dir=image_dir)
+    warnings = build_warning_report(project, resources=resources, image_dir=image_dir)
     budget = build_budget_report(project, generated_files=generated)
     source_map = build_source_map(out_dir, project)
 

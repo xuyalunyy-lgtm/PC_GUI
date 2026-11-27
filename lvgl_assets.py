@@ -1,8 +1,8 @@
 """Convert project image files into self-contained LVGL 9 C assets.
 
-Static images become ARGB8888 descriptors. Animated GIFs retain their original
-GIF byte stream as an LV_COLOR_FORMAT_RAW descriptor so LVGL's ``lv_gif`` widget
-can decode and play every frame without a filesystem dependency.
+LVGL 9 GIF widgets consume encoded GIF streams via LV_COLOR_FORMAT_RAW, even
+when the file contains only one frame. Other images become ARGB8888 descriptors
+in LVGL 9; LVGL 8 always receives a static image.
 """
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from io import BytesIO
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from struct import error as StructError
+
+from domain.identifiers import image_symbol
 
 try:
     from PIL import Image, ImageSequence
@@ -22,7 +25,8 @@ except ImportError:  # pragma: no cover - reported to the GUI as a useful error
 
 
 LVGL_GIF_MAX_WIDTH = 480
-ASSET_CONVERTER_VERSION = 2
+ASSET_CONVERTER_VERSION = 3
+_LEGACY_ASSET_CONVERTER_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -37,31 +41,48 @@ class LvglAsset:
     gif_scaled: bool
 
 
-def image_symbol(asset: str | Path) -> str:
-    """Return the symbol convention used by the LVGL generator."""
-    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
-
-
 def _write_if_changed(path: Path, content: str) -> None:
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
 
 
+def _converter_version(native_gif: bool, frame_count: int) -> int:
+    # Only single-frame LVGL 9 GIF descriptors changed. Keep the exact metadata
+    # serialization of all other assets, including published v2 descriptors.
+    return ASSET_CONVERTER_VERSION if native_gif and frame_count == 1 else _LEGACY_ASSET_CONVERTER_VERSION
+
+
+def _check_gif_stream(data: bytes) -> None:
+    # Pillow may decode a last frame without the sub-block terminator or trailer.
+    if len(data) < 15 or data[:6] not in (b"GIF87a", b"GIF89a") or not data.endswith(b"\x00;"):
+        raise ValueError("无效或不完整的 GIF 图片")
+
+
 @lru_cache(maxsize=8)
 def prepare_gif_for_lvgl(data: bytes, gif_max_width: int = LVGL_GIF_MAX_WIDTH) -> bytes:
-    """Encode complete animations within LVGL's GIF decoder width limit.
+    """Prepare complete GIFs within LVGL's GIF decoder width limit.
 
     Both the HTTP preview and generated C resources must use these bytes.
     Cache by content so repeated loads are cheap and edited files cannot go stale.
     """
     if gif_max_width < 1:
         raise ValueError("GIF 最大宽度必须为正数")
-    if len(data) < 10 or data[:6] not in (b"GIF87a", b"GIF89a"):
-        raise ValueError("无效的 GIF 图片")
+    _check_gif_stream(data)
     if Image is None:
         raise RuntimeError("缺少 Pillow，无法转换 GIF 图片资源")
+    try:
+        return _prepare_gif(data, gif_max_width)
+    except (EOFError, IndexError, StructError, OSError) as exc:
+        raise ValueError("无法解码 GIF 图片") from exc
+
+
+def _prepare_gif(data: bytes, gif_max_width: int) -> bytes:
     with Image.open(BytesIO(data)) as opened:
         scale = min(1.0, gif_max_width / opened.width)
+        if scale == 1.0 and not opened.is_animated:
+            # Decode before passing through the original stream to the native widget.
+            opened.load()
+            return data
         size = (max(1, round(opened.width * scale)), max(1, round(opened.height * scale)))
         frames, durations = [], []
         try:
@@ -73,8 +94,9 @@ def prepare_gif_for_lvgl(data: bytes, gif_max_width: int = LVGL_GIF_MAX_WIDTH) -
                 frames.append(rgba)
                 durations.append(max(20, int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)))
             encoded = BytesIO()
+            duration = durations if len(frames) > 1 else durations[0]
             frames[0].save(encoded, format="GIF", save_all=True, append_images=frames[1:],
-                           duration=durations, loop=int(opened.info.get("loop", 0)),
+                           duration=duration, loop=int(opened.info.get("loop", 0)),
                            disposal=2, optimize=False)
             return encoded.getvalue()
         finally:
@@ -83,8 +105,8 @@ def prepare_gif_for_lvgl(data: bytes, gif_max_width: int = LVGL_GIF_MAX_WIDTH) -
 
 
 def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | None = None,
-                          gif_max_width: int = LVGL_GIF_MAX_WIDTH) -> LvglAsset:
-    """Write a LVGL 9 ARGB8888 image C file and return its metadata.
+                          gif_max_width: int = LVGL_GIF_MAX_WIDTH, *, lvgl_version: str = "9") -> LvglAsset:
+    """Write an LVGL image C file and return its metadata.
 
     Windows is little-endian, so ARGB8888 pixels are stored as B, G, R, A bytes.
     This is the format expected by LVGL's software renderer for
@@ -100,45 +122,71 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         raise ValueError(f"非法 LVGL 图片符号: {symbol}")
     if gif_max_width < 1:
         raise ValueError("GIF 最大宽度必须为正数")
+    if lvgl_version not in {"8", "9"}:
+        raise ValueError(f"不支持的 LVGL 图片版本: {lvgl_version}")
     destination_dir = Path(destination_dir)
-    destination_dir.mkdir(parents=True, exist_ok=True)
     output = destination_dir / f"{symbol}.c"
     metadata_path = destination_dir / f"{symbol}.meta.json"
-    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    data = source.read_bytes()
+    source_hash = hashlib.sha256(data).hexdigest()
+    suffix = source.suffix.lower()
+    native_gif = lvgl_version == "9" and suffix == ".gif"
     try:
         cached = json.loads(metadata_path.read_text(encoding="utf-8"))
-        if (cached.get("version") == ASSET_CONVERTER_VERSION and cached.get("source_hash") == source_hash
-                and cached.get("gif_max_width") == gif_max_width and output.is_file()):
-            return LvglAsset(source, output, symbol, int(cached["width"]), int(cached["height"]),
-                             int(cached["frame_count"]), bool(cached["animated_gif"]), bool(cached["gif_scaled"]))
-    except (OSError, ValueError, KeyError, json.JSONDecodeError):
-        pass
+    except (OSError, ValueError):
+        cached = None
 
-    with Image.open(source) as opened:
-        frame_count = int(getattr(opened, "n_frames", 1))
-        width, height = opened.size
-        animated_gif = source.suffix.lower() == ".gif" and frame_count > 1
-        if animated_gif:
-            source_width, source_height = width, height
-            raw_gif = prepare_gif_for_lvgl(source.read_bytes(), gif_max_width)
-            width = int.from_bytes(raw_gif[6:8], "little")
-            height = int.from_bytes(raw_gif[8:10], "little")
-            gif_scaled = (width, height) != (source_width, source_height)
-        else:
-            raw_gif = b""
-            gif_scaled = False
-        if not animated_gif:
-            opened.seek(0)
-            rgba = opened.convert("RGBA")
-            raw_rgba = rgba.tobytes()
+    try:
+        with Image.open(BytesIO(data)) as opened:
+            expected_format = Image.registered_extensions().get(suffix)
+            if opened.format != expected_format:
+                raise ValueError(f"图片格式与文件扩展名不匹配: {source} ({opened.format})")
+            if opened.format == "GIF":
+                _check_gif_stream(data)
+            if (isinstance(cached, dict) and cached.get("source_hash") == source_hash
+                    and cached.get("lvgl_version", "9") == lvgl_version
+                    and cached.get("gif_max_width") == gif_max_width and output.is_file()):
+                try:
+                    cached_frames = int(cached["frame_count"])
+                    if cached.get("version") == _converter_version(native_gif, cached_frames):
+                        return LvglAsset(source, output, symbol, int(cached["width"]), int(cached["height"]),
+                                         cached_frames, bool(cached["animated_gif"]), bool(cached["gif_scaled"]))
+                except (TypeError, ValueError, KeyError):
+                    pass
 
-    if animated_gif:
+            frame_count = int(getattr(opened, "n_frames", 1))
+            width, height = opened.size
+            if not native_gif:
+                opened.seek(0)
+                with opened.convert("RGBA") as rgba:
+                    raw_rgba = rgba.tobytes()
+        if native_gif:
+            raw_gif = prepare_gif_for_lvgl(data, gif_max_width)
+    except (EOFError, IndexError, StructError, OSError, ValueError) as exc:
+        raise ValueError(f"无法解码图片: {source}: {exc}") from exc
+
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    converter_version = _converter_version(native_gif, frame_count)
+
+    if lvgl_version == "8":
+        _write_lvgl8(output, source.name, symbol, width, height, raw_rgba)
+        _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
+            "lvgl_version": lvgl_version, "gif_max_width": gif_max_width, "width": width, "height": height,
+            "frame_count": frame_count, "animated_gif": False, "gif_scaled": False}, sort_keys=True) + "\n")
+        return LvglAsset(source, output, symbol, width, height, frame_count, False, False)
+
+    if native_gif:
+        gif_size = (int.from_bytes(raw_gif[6:8], "little"), int.from_bytes(raw_gif[8:10], "little"))
+        gif_scaled = gif_size != (width, height)
+        width, height = gif_size
+        animated_gif = frame_count > 1
+        description = f"animated {source.name}" if animated_gif else source.name
         rows = []
         for offset in range(0, len(raw_gif), 16):
             rows.append("    " + ", ".join(f"0x{value:02X}" for value in raw_gif[offset : offset + 16]) + ",")
         byte_lines = "\n".join(rows)
         _write_if_changed(output,
-            f'''/* Generated from animated {source.name}; do not edit manually. */
+            f'''/* Generated from {description}; do not edit manually. */
 #include "lvgl.h"
 
 const uint8_t {symbol}_map[] = {{
@@ -155,10 +203,10 @@ const lv_image_dsc_t {symbol} = {{
     .data = {symbol}_map,
 }};
 ''')
-        result = LvglAsset(source, output, symbol, width, height, frame_count, True, gif_scaled)
-        _write_if_changed(metadata_path, json.dumps({"version": ASSET_CONVERTER_VERSION, "source_hash": source_hash,
+        result = LvglAsset(source, output, symbol, width, height, frame_count, animated_gif, gif_scaled)
+        _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
             "gif_max_width": gif_max_width, "width": width, "height": height, "frame_count": frame_count,
-            "animated_gif": True, "gif_scaled": gif_scaled}, sort_keys=True) + "\n")
+            "animated_gif": animated_gif, "gif_scaled": gif_scaled}, sort_keys=True) + "\n")
         return result
 
     # LV_COLOR_FORMAT_ARGB8888 is represented in native little-endian memory as
@@ -194,7 +242,48 @@ const lv_image_dsc_t {symbol} = {{
 }};
 ''')
     result = LvglAsset(source, output, symbol, width, height, frame_count, False, False)
-    _write_if_changed(metadata_path, json.dumps({"version": ASSET_CONVERTER_VERSION, "source_hash": source_hash,
+    _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
         "gif_max_width": gif_max_width, "width": width, "height": height, "frame_count": frame_count,
         "animated_gif": False, "gif_scaled": False}, sort_keys=True) + "\n")
     return result
+
+
+def _write_lvgl8(output: Path, name: str, symbol: str, width: int, height: int, rgba: bytes) -> None:
+    # LV_IMG_CF_TRUE_COLOR_ALPHA follows the user's LV_COLOR_DEPTH and 565 swap.
+    if width > 2047 or height > 2047:
+        raise ValueError(f"LVGL 8 图片尺寸超过 2047: {name}")
+    rows = "\n".join(
+        "    " + " ".join(f"UI_RGBA({r}, {g}, {b}, {a})" for r, g, b, a in
+                            zip(row[0::4], row[1::4], row[2::4], row[3::4]))
+        for row in (rgba[i:i + 32] for i in range(0, len(rgba), 32))
+    )
+    _write_if_changed(output, f'''/* Generated from {name}; do not edit manually. */
+#include "lvgl.h"
+
+#if LV_COLOR_DEPTH == 1
+#define UI_RGBA(r, g, b, a) (((r) | (g) | (b)) >> 7), a,
+#elif LV_COLOR_DEPTH == 8
+#define UI_RGBA(r, g, b, a) (((r) & 224) | (((g) >> 3) & 28) | ((b) >> 6)), a,
+#elif LV_COLOR_DEPTH == 16
+#define UI_RGB565_LOW(g, b) ((((g) & 28) << 3) | ((b) >> 3))
+#define UI_RGB565_HIGH(r, g) (((r) & 248) | ((g) >> 5))
+#if LV_COLOR_16_SWAP
+#define UI_RGBA(r, g, b, a) UI_RGB565_HIGH(r, g), UI_RGB565_LOW(g, b), a,
+#else
+#define UI_RGBA(r, g, b, a) UI_RGB565_LOW(g, b), UI_RGB565_HIGH(r, g), a,
+#endif
+#elif LV_COLOR_DEPTH == 32
+#define UI_RGBA(r, g, b, a) b, g, r, a,
+#endif
+
+const uint8_t {symbol}_map[] = {{
+{rows}
+}};
+#undef UI_RGBA
+
+const lv_img_dsc_t {symbol} = {{
+    .header = {{ .cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = {width}, .h = {height} }},
+    .data_size = sizeof({symbol}_map),
+    .data = {symbol}_map,
+}};
+''')

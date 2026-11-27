@@ -8,6 +8,7 @@
 #include "preview_host.h"
 
 #include "lvgl.h"
+#include "misc/cache/instance/lv_image_cache.h"
 #if LV_USE_LODEPNG
 #include "libs/lodepng/lodepng.h"
 #endif
@@ -29,6 +30,7 @@ typedef struct {
     lv_obj_t *visual;
     lv_obj_t *helper;
     uint8_t *image_data;
+    lv_draw_buf_t *png_buf;
     lv_image_dsc_t image_dsc;
     int32_t columns[PREVIEW_MAX_GRID_TRACKS + 1];
     int32_t rows[PREVIEW_MAX_GRID_TRACKS + 1];
@@ -306,9 +308,20 @@ static void release_object_resource(preview_object_t *item)
     if(!item) return;
     /* GIF helper 会持续读取原始字节，必须先删对象再释放其数据。 */
     if(item->kind == PREVIEW_WIDGET_IMAGE && item->helper) {
-        lv_obj_delete(item->helper);
+        if(lv_obj_is_valid(item->helper)) lv_obj_delete(item->helper);
         item->helper = NULL;
     }
+    if((item->png_buf || item->image_data) && item->obj && lv_obj_is_valid(item->obj)) {
+        lv_image_set_src(item->obj, NULL);
+    }
+    /* LVGL indexes decoded images and headers by descriptor address. A new
+     * host/object may reuse this allocation for a different project's image. */
+    if(item->png_buf) {
+        lv_image_cache_drop(item->png_buf);
+        lv_draw_buf_destroy(item->png_buf);
+        item->png_buf = NULL;
+    }
+    if(item->image_data) lv_image_cache_drop(&item->image_dsc);
     free(item->image_data);
     item->image_data = NULL;
     memset(&item->image_dsc, 0, sizeof(item->image_dsc));
@@ -654,38 +667,49 @@ int preview_host_set_scrollable(preview_host_t *host, uint32_t generation, uint3
     return 0;
 }
 
+static void set_image_align(lv_obj_t *obj, int align)
+{
+    static const lv_image_align_t aligns[] = {
+        LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
+    };
+    lv_image_set_inner_align(obj, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
+}
+
+static int adopt_argb_image(preview_object_t *item, uint32_t width, uint32_t height,
+                            uint8_t *data, int align)
+{
+    release_object_resource(item);
+    item->image_data = data;
+    item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    item->image_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    item->image_dsc.header.w = width;
+    item->image_dsc.header.h = height;
+    item->image_dsc.header.stride = width * 4u;
+    item->image_dsc.data_size = width * height * 4u;
+    item->image_dsc.data = data;
+    lv_image_set_src(item->obj, &item->image_dsc);
+    set_image_align(item->obj, align);
+    return 0;
+}
+
 int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint32_t handle,
                                 uint32_t width, uint32_t height, const uint8_t *rgba,
                                 uint32_t rgba_bytes, int align)
 {
     if(!current_generation(host, generation)) return -2;
     preview_object_t *item = find_object(host, handle);
-    size_t required = (size_t)width * (size_t)height * 4u;
-    if(!item || item->kind != PREVIEW_WIDGET_IMAGE || !rgba || rgba_bytes < required || required == 0) return -5;
-    uint8_t *data = (uint8_t *)malloc(required);
+    if(!item || item->kind != PREVIEW_WIDGET_IMAGE || !rgba || !width || !height
+       || width > rgba_bytes / 4u / height) return -5;
+    size_t required = (size_t)width * height * 4u;
+    uint8_t *data = malloc(required);
     if(!data) return -8;
     for(size_t i = 0; i < required; i += 4u) {
-        data[i + 0] = rgba[i + 2];
+        data[i] = rgba[i + 2];
         data[i + 1] = rgba[i + 1];
-        data[i + 2] = rgba[i + 0];
+        data[i + 2] = rgba[i];
         data[i + 3] = rgba[i + 3];
     }
-    release_object_resource(item);
-    item->image_data = data;
-    item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    item->image_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
-    item->image_dsc.header.flags = 0;
-    item->image_dsc.header.w = width;
-    item->image_dsc.header.h = height;
-    item->image_dsc.header.stride = width * 4u;
-    item->image_dsc.data_size = (uint32_t)required;
-    item->image_dsc.data = data;
-    lv_image_set_src(item->obj, &item->image_dsc);
-    static const lv_image_align_t aligns[] = {
-        LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
-    };
-    lv_image_set_inner_align(item->obj, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
-    return 0;
+    return adopt_argb_image(item, width, height, data, align);
 }
 
 int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32_t handle,
@@ -694,18 +718,30 @@ int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32
     if(!current_generation(host, generation)) return -2;
     if(!bytes || byte_count == 0) return -5;
 #if LV_USE_LODEPNG
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_IMAGE) return -5;
+    /* LVGL 9.5's bundled lodepng returns an lv_draw_buf_t, NOT a byte
+     * array. Only its data is RGBA; its header and allocator must survive. */
     unsigned char *decoded = NULL;
-    unsigned width = 0;
-    unsigned height = 0;
+    unsigned width = 0, height = 0;
     unsigned err = lodepng_decode32(&decoded, &width, &height, bytes, byte_count);
-    if(err || !decoded || width == 0 || height == 0) {
-        free(decoded);
+    lv_draw_buf_t *buf = (lv_draw_buf_t *)decoded;
+    if(err || !buf || !buf->data || !width || !height || width > buf->data_size / 4u / height) {
+        if(buf) lv_draw_buf_destroy(buf);
         return -9;
     }
-    int rc = preview_host_set_image_rgba(
-        host, generation, handle, width, height, decoded, width * height * 4u, align);
-    free(decoded);
-    return rc;
+    uint8_t *pixels = buf->data;
+    const size_t size = (size_t)width * height * 4u;
+    for(size_t i = 0; i < size; i += 4u) {
+        uint8_t red = pixels[i];
+        pixels[i] = pixels[i + 2];
+        pixels[i + 2] = red;
+    }
+    release_object_resource(item);
+    item->png_buf = buf;
+    lv_image_set_src(item->obj, buf);
+    set_image_align(item->obj, align);
+    return 0;
 #else
     (void)handle;
     (void)align;
@@ -740,10 +776,7 @@ int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32
     }
     lv_obj_set_size(item->helper, lv_pct(100), lv_pct(100));
     lv_obj_center(item->helper);
-    static const lv_image_align_t aligns[] = {
-        LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
-    };
-    lv_image_set_inner_align(item->helper, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
+    set_image_align(item->helper, align);
     return 0;
 }
 
@@ -1017,9 +1050,10 @@ int preview_host_delete_object(preview_host_t *host, uint32_t generation, uint32
     if(!current_generation(host, generation)) return -2;
     preview_object_t *item = find_object(host, handle);
     if(!item) return -5;
+    /* An animated image's helper is a child of obj. Detach it first. */
+    release_object_resource(item);
     if(item->obj && lv_obj_is_valid(item->obj)) lv_obj_delete(item->obj);
     if(item->visual && lv_obj_is_valid(item->visual)) lv_obj_delete(item->visual);
-    release_object_resource(item);
     item->alive = false;
     item->obj = NULL;
     item->visual = NULL;

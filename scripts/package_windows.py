@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from infrastructure.project_assets import ProjectAssets, builtin_asset_names
 from lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
 from scripts.check_dist import validate_dist
 
@@ -106,29 +107,14 @@ def runtime_files(entry: RuntimeCopy):
 
 def example_assets() -> list[Path]:
     """Include only builtins and image files actually referenced by bundled examples."""
-    names = {"demo.gif", "placeholder.png"}
-
-    def collect(value) -> None:
-        if isinstance(value, dict):
-            asset = value.get("asset")
-            if isinstance(asset, str) and asset:
-                names.add(asset)
-            for child in value.values():
-                collect(child)
-        elif isinstance(value, list):
-            for child in value:
-                collect(child)
-
-    for example in sorted((ROOT / "examples").glob("*.json")):
-        collect(json.loads(example.read_text(encoding="utf-8")))
+    names = builtin_asset_names(ROOT / "examples")
+    image_root = ROOT / "images"
+    resources = ProjectAssets(bundled_dir=image_root, legacy_dir=None, builtin_names=names)
     result = []
-    image_root = (ROOT / "images").resolve()
     for name in sorted(names):
-        path = (image_root / name).resolve()
-        if not path.is_relative_to(image_root):
-            raise ValueError(f"Example asset escapes images/: {name}")
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing example image: {path}")
+        path = resources.resolve(name)
+        if path is None:
+            raise FileNotFoundError(f"Missing example image: {image_root / name}")
         result.append(path)
     return result
 

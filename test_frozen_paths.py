@@ -55,7 +55,7 @@ class FrozenPathTests(unittest.TestCase):
                 root / "install" / "runtime", root / "bundle" / "runtime", paths.DATA_ROOT / "runtime",
             ))
 
-    def test_data_override_and_image_seeds_preserve_user_changes(self) -> None:
+    def test_data_override_preserves_but_does_not_seed_shared_images(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "isolated-data"
@@ -70,7 +70,7 @@ class FrozenPathTests(unittest.TestCase):
             self.assertEqual(paths.DATA_ROOT, data)
             self.assertEqual(paths.RECOVERY_ROOT, data / "recovery")
             self.assertEqual((paths.IMAGE_DIR / "demo.gif").read_bytes(), b"user-edited-demo")
-            self.assertEqual((paths.IMAGE_DIR / "placeholder.png").read_bytes(), b"bundled-placeholder")
+            self.assertFalse((paths.IMAGE_DIR / "placeholder.png").exists())
             self.assertEqual((paths.BUNDLED_IMAGE_DIR / "demo.gif").read_bytes(), b"bundled-demo")
             self.assertFalse((paths.RESOURCE_ROOT / ".ui_preview_cache").exists())
 

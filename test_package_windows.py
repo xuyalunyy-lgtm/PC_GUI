@@ -33,6 +33,17 @@ class PortablePackagePlanTests(unittest.TestCase):
             with patch.object(package, "ROOT", root), self.assertRaisesRegex(ValueError, "escapes images"):
                 package.example_assets()
 
+    def test_shipped_example_images_are_real_packaging_inputs(self) -> None:
+        from PIL import Image
+
+        # Exercise the production inventory with the checkout's actual files;
+        # synthetic packaging plans cannot catch a missing or truncated asset.
+        for path in package.example_assets():
+            with self.subTest(asset=path.name), Image.open(path) as original:
+                original.verify()
+        with Image.open(package.ROOT / "images" / "demo.gif") as animation:
+            self.assertGreater(animation.n_frames, 1)
+
     def test_runtime_copy_keeps_binaries_and_skips_archives_and_generated_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

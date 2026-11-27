@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from canvas_http import CanvasHttpBridge
 from infrastructure.paths import RESOURCE_ROOT
+from infrastructure.project_assets import ProjectAssets
 
 
 MessageHandler = Callable[[str], None]
@@ -65,21 +66,6 @@ def host_source_path() -> Path:
 
 def host_executable_path() -> Path:
     return webview2_sdk_directory() / "CanvasWebViewHost.exe"
-
-
-def stop_stale_webview_hosts() -> list[str]:
-    """Release CanvasWebViewHost.exe so it can be rebuilt or relaunched."""
-    if sys.platform != "win32":
-        return []
-    completed = subprocess.run(
-        ["taskkill", "/F", "/IM", "CanvasWebViewHost.exe", "/T"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode == 0:
-        return ["已结束占用中的即时预览宿主进程"]
-    return []
 
 
 def detect_evergreen_webview2() -> str | None:
@@ -202,8 +188,6 @@ def ensure_webview2_host(
         status.append(f"WebView2 宿主已就绪: {host}")
         return host, status
 
-    status.extend(stop_stale_webview_hosts())
-
     if not (loader.is_file() and core.is_file() and forms.is_file()):
         if progress_callback:
             progress_callback("正在准备 WebView2 宿主组件…")
@@ -226,14 +210,10 @@ def ensure_webview2_host(
         except Exception as exc:  # noqa: BLE001
             status.append(f"解压 WebView2 SDK 失败: {exc}")
             return None, status
-    elif progress_callback:
-        progress_callback("正在编译即时预览宿主…")
 
     if not source.is_file():
         status.append(f"缺少宿主源码: {source}")
         return None, status
-    # Keep a copy beside the SDK for rebuilds.
-    shutil.copy2(source, sdk / "CanvasWebViewHost.cs")
 
     csc = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
     if not csc.is_file():
@@ -244,40 +224,26 @@ def ensure_webview2_host(
 
     if progress_callback:
         progress_callback("正在编译即时预览宿主…")
-    staged = sdk / "CanvasWebViewHost.build.exe"
-    completed = subprocess.run(
-        [
-            str(csc),
-            "/nologo",
-            "/optimize",
-            "/target:winexe",
-            "/platform:x64",
-            f"/reference:{core.name}",
-            f"/reference:{forms.name}",
-            "/reference:System.Windows.Forms.dll",
-            "/reference:System.Drawing.dll",
-            "/reference:System.Net.Http.dll",
-            "/reference:System.Web.Extensions.dll",
-            f"/out:{staged.name}",
-            "CanvasWebViewHost.cs",
-        ],
-        cwd=str(sdk),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode != 0 or not staged.is_file():
-        detail = (completed.stderr or completed.stdout or "").strip()
-        if host.is_file():
-            status.append(f"宿主正在使用中，沿用已有文件: {detail}")
-            return host, status
-        status.append(f"编译宿主失败: {detail}")
-        return None, status
-    try:
-        os.replace(staged, host)
-    except OSError as exc:
-        status.append(f"无法覆盖运行中的宿主，改用新编译文件: {exc}")
-        return staged, status
+    # Concurrent launches must neither overwrite another build's staging file
+    # nor stop a running editor to replace its executable.
+    with tempfile.TemporaryDirectory(prefix="host-build-", dir=sdk) as scratch:
+        staged = Path(scratch) / host.name
+        completed = subprocess.run(
+            [str(csc), "/nologo", "/optimize", "/target:winexe", "/platform:x64",
+             f"/reference:{core.name}", f"/reference:{forms.name}",
+             "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+             "/reference:System.Net.Http.dll", "/reference:System.Web.Extensions.dll",
+             f"/out:{staged}", str(source)],
+            cwd=str(sdk), capture_output=True, text=True, check=False,
+        )
+        if completed.returncode != 0 or not staged.is_file():
+            status.append(f"编译宿主失败: {(completed.stderr or completed.stdout or '').strip()}")
+            return None, status
+        try:
+            os.replace(staged, host)
+        except OSError as exc:
+            status.append(f"无法更新宿主，请在现有编辑器中保存并关闭窗口后重试: {exc}")
+            return None, status
     status.append(f"WebView2 宿主已编译: {host}")
     return host, status
 
@@ -318,7 +284,6 @@ class WebView2Host:
         *,
         on_message: MessageHandler | None = None,
         on_state: StateHandler | None = None,
-        asset_root: Path | None = None,
         start_page: str = "index.html",
         mode: str = LAUNCH_DESKTOP,
         automation_scenario: Path | None = None,
@@ -354,8 +319,6 @@ class WebView2Host:
         preview_root = RESOURCE_ROOT / "preview_wasm"
         if preview_root.is_dir():
             self._http.set_extra_root("preview_wasm", preview_root)
-        if asset_root is not None:
-            self._http.set_asset_root("project", Path(asset_root))
         self._base_url = ""
         self._pending_attach_tries = 0
         self._use_sdk_host = mode != LAUNCH_BROWSER_DEBUG
@@ -386,11 +349,11 @@ class WebView2Host:
         if self.on_message is not None:
             self.on_message(json.dumps(message, ensure_ascii=False))
 
-    def set_asset_root(self, folder: Path) -> None:
-        self._http.set_asset_root("project", Path(folder))
+    def set_project_assets(self, resources: ProjectAssets) -> None:
+        self._http.set_project_assets(resources)
 
     def set_preview_font_root(self, folder: Path) -> None:
-        self._http.set_asset_root("preview_fonts", Path(folder))
+        self._http.set_preview_font_root(folder)
 
     def initialize(self) -> bool:
         self._emit_state("loading", "正在初始化即时预览内核")
@@ -398,8 +361,6 @@ class WebView2Host:
             self._emit_state("unavailable", "即时预览内核仅支持 Windows")
             return False
 
-        if self.mode != LAUNCH_BROWSER_DEBUG and not getattr(sys, "frozen", False):
-            stop_stale_webview_hosts()
         host: Path | None = None
         status: list[str] = []
         if self.mode != LAUNCH_BROWSER_DEBUG:

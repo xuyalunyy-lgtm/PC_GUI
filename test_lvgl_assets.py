@@ -1,8 +1,14 @@
+import hashlib
+from io import BytesIO
+import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
 
-from lvgl_assets import Image, convert_image_to_lvgl, image_symbol
+from infrastructure.project_assets import ProjectAssets
+from lvgl_assets import Image, convert_image_to_lvgl, image_symbol, prepare_gif_for_lvgl
+from ui_productivity import generate
 
 
 @unittest.skipIf(Image is None, "Pillow is optional")
@@ -49,3 +55,146 @@ class LvglAssetTests(unittest.TestCase):
         self.assertTrue(result.animated_gif)
         self.assertTrue(result.gif_scaled)
         self.assertEqual((result.width, result.height), (480, 5))
+
+    def assert_gif_descriptor(self, descriptor, symbol, size, color):
+        generated = descriptor.read_text(encoding="utf-8")
+        data = generated.split(f"{symbol}_map[] = {{", 1)[1].split("};", 1)[0]
+        raw = bytes(int(value, 16) for value in re.findall(r"0x([0-9A-F]{2})", data))
+        self.assertIn(f"const lv_image_dsc_t {symbol} = {{", generated)
+        self.assertIn(".cf = LV_COLOR_FORMAT_RAW", generated)
+        self.assertIn(f".data_size = sizeof({symbol}_map)", generated)
+        self.assertIn(f".data = {symbol}_map", generated)
+        with Image.open(BytesIO(raw)) as decoded:
+            self.assertEqual(decoded.format, "GIF")
+            self.assertEqual(decoded.size, size)
+            self.assertEqual(decoded.n_frames, 1)
+            self.assertEqual(decoded.convert("RGB").getpixel((size[0] // 2, size[1] // 2)), color)
+        return raw
+
+    def test_generators_bind_decodable_single_frame_gif_for_page_and_component(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            images = root / "images"
+            images.mkdir()
+            source = images / "badge.GIF"
+            color = (12, 34, 56)
+            with Image.new("RGB", (12, 8), color) as image:
+                image.save(source, duration=80)
+            original = source.read_bytes()
+            resources = ProjectAssets(images, bundled_dir=None, legacy_dir=None)
+            widget = {"type": "image", "asset": source.name, "width": 12, "height": 8}
+            project = {
+                "project": "single_gif", "framework": "lvgl", "lvgl_version": "9",
+                "screen": {"width": 80, "height": 60}, "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {**widget, "id": "hero"},
+                    {"id": "panel", "type": "component", "component": "card", "width": 20, "height": 20},
+                ]}],
+                "components": [{"name": "card", "width": 20, "height": 20,
+                                "widgets": [{**widget, "id": "indicator"}]}],
+            }
+            for version in (1, 2, 3, 4):
+                with self.subTest(version=version):
+                    out = root / str(version)
+                    generate(project, out, resources=resources, generator_api_version=version)
+                    page = "page_home.c" if version == 1 else "ui_page_home.c"
+                    component = "comp_card.c" if version == 1 else "ui_component_card.c"
+                    assets = out / "dependencies" / "lvgl_assets"
+                    raw = self.assert_gif_descriptor(assets / "ui_img_badge.c", "ui_img_badge", (12, 8), color)
+                    self.assertEqual(raw, original)
+                    self.assertEqual(raw, prepare_gif_for_lvgl(original))
+                    self.assertEqual((out / "dependencies" / "images" / source.name).read_bytes(), original)
+                    meta = json.loads((assets / "ui_img_badge.meta.json").read_text(encoding="utf-8"))
+                    self.assertEqual(meta["frame_count"], 1)
+                    self.assertFalse(meta["animated_gif"])
+                    self.assertFalse(meta["gif_scaled"])
+                    for c_file in (out / "pages" / page, out / "components" / component):
+                        generated = c_file.read_text(encoding="utf-8")
+                        self.assertIn(" = lv_gif_create(", generated)
+                        self.assertRegex(generated, r"lv_gif_set_src\([^,]+, &ui_img_badge\);")
+
+    def test_wide_single_frame_gif_is_scaled_only_for_lvgl9(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "wide.gif"
+            color = (12, 34, 56)
+            with Image.new("RGB", (960, 10), color) as image:
+                image.save(source, duration=90)
+            result = convert_image_to_lvgl(source, root / "lvgl9")
+            self.assertEqual((result.width, result.height), (480, 5))
+            self.assertEqual(result.frame_count, 1)
+            self.assertFalse(result.animated_gif)
+            self.assertTrue(result.gif_scaled)
+            raw = self.assert_gif_descriptor(result.output, result.symbol, (480, 5), color)
+            with Image.open(BytesIO(raw)) as decoded:
+                self.assertEqual(decoded.info["duration"], 90)
+
+            static = convert_image_to_lvgl(source, root / "lvgl8", lvgl_version="8")
+            self.assertEqual((static.width, static.height, static.frame_count), (960, 10, 1))
+            self.assertFalse(static.animated_gif)
+            self.assertFalse(static.gif_scaled)
+            generated = static.output.read_text(encoding="utf-8")
+            self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", generated)
+            data = generated.split(f"{static.symbol}_map[] = {{", 1)[1].split("};", 1)[0]
+            self.assertEqual(re.findall(r"UI_RGBA\(([^)]+)\)", data), ["12, 34, 56, 255"] * 9600)
+
+    def test_replaces_legacy_single_frame_argb_cache_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "badge.gif"
+            png = source.with_suffix(".png")
+            with Image.new("RGB", (2, 1), (12, 34, 56)) as image:
+                image.save(png)
+                image.save(source)
+            old = convert_image_to_lvgl(png, root / "assets")
+            meta_path = old.output.with_suffix(".meta.json")
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta.update(version=2, source_hash=hashlib.sha256(source.read_bytes()).hexdigest())
+            meta_path.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
+            legacy_c = old.output.read_text(encoding="utf-8").replace(png.name, source.name, 1)
+            self.assertIn("LV_COLOR_FORMAT_ARGB8888", legacy_c)
+            old.output.write_text(legacy_c, encoding="utf-8")
+
+            rebuilt = convert_image_to_lvgl(source, old.output.parent)
+            self.assertEqual(rebuilt.output, old.output)
+            self.assert_gif_descriptor(rebuilt.output, rebuilt.symbol, (2, 1), (12, 34, 56))
+            upgraded = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertGreater(upgraded["version"], meta["version"])
+            self.assertEqual(upgraded["frame_count"], 1)
+            self.assertFalse(upgraded["animated_gif"])
+            self.assertEqual(convert_image_to_lvgl(source, old.output.parent), rebuilt)
+
+    def test_rejects_renamed_images_even_with_legacy_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with Image.new("RGB", (2, 1), "red") as image:
+                for original_suffix, wrong_suffix in ((".png", ".gif"), (".gif", ".png"), (".png", ".jpeg")):
+                    with self.subTest(original=original_suffix, renamed=wrong_suffix):
+                        original = root / f"badge{original_suffix}"
+                        image.save(original)
+                        wrong = original.with_suffix(wrong_suffix)
+                        wrong.write_bytes(original.read_bytes())
+                        for lvgl_version in ("8", "9"):
+                            assets = root / lvgl_version
+                            convert_image_to_lvgl(original, assets, lvgl_version=lvgl_version)
+                            with self.assertRaisesRegex(ValueError, "图片格式与文件扩展名不匹配"):
+                                convert_image_to_lvgl(wrong, assets, lvgl_version=lvgl_version)
+
+    def test_rejects_missing_empty_and_truncated_gifs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "badge.gif"
+            assets = root / "assets"
+            with self.assertRaises(FileNotFoundError):
+                convert_image_to_lvgl(source, assets)
+            with Image.new("RGB", (2, 1), "red") as image:
+                image.save(source)
+            complete = source.read_bytes()
+            for broken in (b"", complete[:10], complete[:-1], complete[:-2] + b"\x01;", complete[:13] + b";"):
+                with self.subTest(broken=broken):
+                    source.write_bytes(broken)
+                    with self.assertRaises(ValueError):
+                        convert_image_to_lvgl(source, assets)
+                    with self.assertRaises(ValueError):
+                        prepare_gif_for_lvgl(broken)
+                    self.assertFalse(assets.exists())

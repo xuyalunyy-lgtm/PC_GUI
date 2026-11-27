@@ -6,7 +6,6 @@ Importing this module never creates directories. Entry points explicitly call
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -43,19 +42,6 @@ def runtime_search_roots() -> tuple[Path, ...]:
 
 
 def ensure_user_data() -> None:
-    """Create writable folders and copy missing bundled images without overwrite."""
+    """Create writable folders without populating the legacy shared images."""
     for path in (DATA_ROOT, IMAGE_DIR, LVGL_ASSET_DIR, PREVIEW_CACHE_DIR):
         path.mkdir(parents=True, exist_ok=True)
-    if BUNDLED_IMAGE_DIR == IMAGE_DIR or not BUNDLED_IMAGE_DIR.is_dir():
-        return
-    for source in BUNDLED_IMAGE_DIR.rglob("*"):
-        if not source.is_file():
-            continue
-        target = IMAGE_DIR / source.relative_to(BUNDLED_IMAGE_DIR)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            # Another running instance, or a user edit, always wins over seeds.
-            with target.open("xb") as output, source.open("rb") as input_file:
-                shutil.copyfileobj(input_file, output)
-        except FileExistsError:
-            continue

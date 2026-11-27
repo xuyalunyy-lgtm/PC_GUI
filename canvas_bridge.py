@@ -114,11 +114,9 @@ class CanvasBridge:
                 ops = diff_docs(self.snapshot, snapshot)
             else:
                 ops = list(operations)
-            if ops:
-                return self.patch(ops, revision, change_set=change_set, scene_delta=scene_delta)
-            self.snapshot = copy.deepcopy(snapshot)
-            self.revision = revision
-            return {"type": "noop", "revision": revision}
+            # Opening another file can advance identity without changing a
+            # single field. The WebView still needs the new base revision.
+            return self.patch(ops, revision, change_set=change_set, scene_delta=scene_delta)
         return self.load(snapshot, revision)
 
     def request_full_sync(self) -> dict[str, Any]:

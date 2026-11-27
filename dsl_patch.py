@@ -139,7 +139,9 @@ def apply_ops(doc: JsonValue, operations: list[PatchOp]) -> JsonValue:
 
 
 def _diff_values(before: JsonValue, after: JsonValue, parts: list[str | int]) -> list[PatchOp]:
-    if before == after:
+    # Python container equality treats True, 1 and 1.0 as interchangeable;
+    # the serialized DSL and its type checks do not.
+    if before is after or (type(before) is type(after) and not isinstance(before, (dict, list)) and before == after):
         return []
     if type(before) is not type(after) or not isinstance(before, (dict, list)):
         return [{"op": "replace", "path": make_pointer(parts), "value": copy.deepcopy(after)}]

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from dummy_ui import DummyStatus
+from infrastructure.project_assets import ProjectAssets
 from editor_service import EditorService
 from lvgl_simulator import OperationCancelled
 from run_pipeline import RunController, RunStage
@@ -22,6 +23,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.app = EditorService.__new__(EditorService)
         self.app._command_lock = threading.RLock()
+        self.app._resources = ProjectAssets(self.root / "images")
         self.app._simulator_build_lock = threading.Lock()
         self.app._run_controller = RunController(self.root)
         self.app._simulator_process = None
@@ -98,7 +100,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         create.assert_not_called()
 
     def test_cancel_during_project_generation_does_not_build_or_launch(self) -> None:
-        def create(*_args):
+        def create(*_args, **_kwargs):
             self.app.stop_lvgl_validation()
             return mock.Mock()
 

@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from infrastructure.paths import IMAGE_DIR, ensure_user_data
+from infrastructure.paths import ensure_user_data
 from editor_service import EditorService
 from webview2_embed import (
     LAUNCH_AUTOMATION,
@@ -30,9 +30,7 @@ def run_editor(
 ) -> int:
     ensure_user_data()
     service = service or EditorService()
-    service.configure_launch_mode(mode)
     host = WebView2Host(
-        asset_root=IMAGE_DIR,
         mode=mode,
         automation_scenario=automation_scenario,
         automation_result=automation_result,
@@ -60,13 +58,13 @@ def run_editor(
 
     host.on_message = on_message
     host.on_state = on_state
-    service.attach_host(host)
-
-    if not host.initialize():
-        logging.getLogger("ui_productivity_gui").error(host.last_error or "WebView2 unavailable")
-        print(host.last_error or "即时预览内核不可用", file=sys.stderr)
-        return 1
     try:
+        service.configure_launch_mode(mode)
+        service.attach_host(host)
+        if not host.initialize():
+            logging.getLogger("ui_productivity_gui").error(host.last_error or "WebView2 unavailable")
+            print(host.last_error or "即时预览内核不可用", file=sys.stderr)
+            return 1
         return host.wait()
     finally:
         service.shutdown_lifecycle()

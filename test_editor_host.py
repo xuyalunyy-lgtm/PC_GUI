@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ from document_lifecycle import RecoveryStore
 from domain.generation import resolve_generation_target
 from editor_core import empty_project
 from editor_service import EditorService
+from infrastructure.project_assets import ProjectAssets
 
 
 class EditorHostPortTests(unittest.TestCase):
@@ -19,7 +21,9 @@ class EditorHostPortTests(unittest.TestCase):
         # No document, filesystem, preview compiler or desktop process is
         # needed to exercise transport ordering and ownership of callbacks.
         self.service = object.__new__(EditorService)
+        self.service._command_lock = threading.RLock()
         self.service._canvas_bridge = Mock(spec=CanvasBridge)
+        self.service._resources = ProjectAssets(bundled_dir=None, legacy_dir=None)
         self.service._ensure_preview_font_mount = Mock()
         self.service._on_canvas_state = Mock()
         self.service.ui_state = Mock(return_value={"revision": 3})
@@ -30,6 +34,7 @@ class EditorHostPortTests(unittest.TestCase):
 
     def test_attach_and_ready_preserve_bridge_preparation(self) -> None:
         self.assertEqual(self.service._canvas_bridge.on_outbound, self.service._on_bridge_outbound)
+        self.host.set_project_assets.assert_called_once_with(self.service._resources)
         self.service._ensure_preview_font_mount.assert_called_once_with()
         self.service.handle_host_state("ready", "loaded")
         self.service._canvas_bridge.set_state.assert_called_once_with(CanvasState.READY, "loaded")
@@ -38,7 +43,7 @@ class EditorHostPortTests(unittest.TestCase):
         self.host.post_json.assert_called_once_with({"type": "ui", "revision": 3})
 
     def test_close_result_precedes_state_and_host_control(self) -> None:
-        result = {"allow": True, "request_id": "close-1"}
+        result = {"allow": True, "request_id": "ipc-2", "close_request_id": "close-1"}
         self.service.handle_command.return_value = {"result": result, "state": {"revision": 4}}
         self.service.handle_host_message({"type": "command", "name": "confirm_close"})
         self.assertEqual([call.args[0] for call in self.host.post_json.call_args_list], [
@@ -60,7 +65,7 @@ class EditorHostPortTests(unittest.TestCase):
         self.service.format_ui_message.assert_called_once_with({"revision": 3}, force_full=True)
 
     def test_desktop_adapter_needs_only_public_service_port(self) -> None:
-        from ui_editor import run_editor
+        from ui_editor import LAUNCH_DESKTOP, run_editor
 
         service = Mock(spec=[
             "configure_launch_mode", "attach_host", "handle_host_state", "handle_host_message",
@@ -76,8 +81,15 @@ class EditorHostPortTests(unittest.TestCase):
             return 0
 
         host.wait.side_effect = run_callbacks
-        with patch("ui_editor.WebView2Host", return_value=host):
+        with patch("ui_editor.WebView2Host", autospec=True, return_value=host) as constructor:
             self.assertEqual(run_editor(service), 0)
+        constructor.assert_called_once_with(
+            mode=LAUNCH_DESKTOP,
+            automation_scenario=None,
+            automation_result=None,
+            automation_screenshots=None,
+            automation_timeout_sec=180.0,
+        )
         service.attach_host.assert_called_once_with(host)
         service.handle_host_state.assert_called_once_with("ready", "loaded")
         service.handle_host_message.assert_called_once_with({"type": "request_ui_sync"})

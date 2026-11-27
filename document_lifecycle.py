@@ -6,12 +6,19 @@ import copy
 import hashlib
 import json
 import os
+import re
+import shutil
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 RECOVERY_FORMAT_VERSION = 1
@@ -30,30 +37,6 @@ def canonical_dsl_text(spec: dict[str, Any]) -> str:
 
 def spec_fingerprint(spec: dict[str, Any]) -> str:
     return content_fingerprint(canonical_dsl_text(spec))
-
-
-def file_fingerprint(path: Path | str | None) -> str | None:
-    if path is None:
-        return None
-    target = Path(path)
-    if not target.is_file():
-        return None
-    try:
-        return content_fingerprint(target.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError):
-        return None
-
-
-def read_text_if_exists(path: Path | str | None) -> str | None:
-    if path is None:
-        return None
-    target = Path(path)
-    if not target.is_file():
-        return None
-    try:
-        return target.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
 
 
 def atomic_write_text(path: Path | str, text: str, *, encoding: str = "utf-8") -> None:
@@ -91,6 +74,8 @@ class RecoveryDraft:
     timestamp: float
     dirty: bool
     saved_fingerprint: str | None = None
+    disk_fingerprint: str | None = None
+    asset_workspace: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +89,8 @@ class RecoveryDraft:
             "timestamp": self.timestamp,
             "dirty": self.dirty,
             "saved_fingerprint": self.saved_fingerprint,
+            "disk_fingerprint": self.disk_fingerprint,
+            "asset_workspace": self.asset_workspace,
         }
 
     @classmethod
@@ -119,6 +106,8 @@ class RecoveryDraft:
             timestamp=float(data.get("timestamp") or 0.0),
             dirty=bool(data.get("dirty")),
             saved_fingerprint=data.get("saved_fingerprint"),
+            disk_fingerprint=data.get("disk_fingerprint"),
+            asset_workspace=data.get("asset_workspace"),
         )
 
 
@@ -131,39 +120,111 @@ class RecoveryStore:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _write_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _version: int = 0
-    _written_version: int = 0
     _idle_timer: threading.Timer | None = field(default=None, repr=False)
     _deadline_timer: threading.Timer | None = field(default=None, repr=False)
     _pending: dict[str, Any] | None = field(default=None, repr=False)
-    _last_write_at: float = 0.0
-    _first_pending_at: float = 0.0
-    _write_active: bool = False
-    _clean_shutdown: bool = False
+    _lease: int | None = field(default=None, init=False, repr=False)
 
     @property
     def session_dir(self) -> Path:
         return self.root / self.session_id
 
     def _session_folder(self, session_id: str) -> Path:
-        """Resolve a recovery session without allowing root escape."""
-        root = self.root.resolve()
-        candidate = (root / str(session_id)).resolve()
+        """Recovery operations accept one real session directory, never a subpath."""
+        if (not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session_id)
+                or Path(session_id).is_reserved()):
+            raise ValueError("非法恢复会话 ID")
+        folder = self.root.resolve() / session_id
+        if folder.resolve() != folder:
+            raise ValueError("恢复会话目录不可为链接")
+        return folder
+
+    @staticmethod
+    def _lock_session(fd: int) -> None:
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def start_session(self) -> None:
+        """Hold the OS lease for the actual window lifetime, including abnormal exit."""
+        if self._lease is not None:
+            return
+        folder = self._session_folder(self.session_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder / "owner.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("非法恢复会话 ID") from exc
-        if candidate == root:
-            raise ValueError("恢复会话 ID 不能为空")
-        return candidate
+            self._lock_session(fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        self._lease = fd
+
+    def end_session(self) -> None:
+        if self._lease is not None:
+            os.close(self._lease)
+            self._lease = None
+
+    @classmethod
+    def _in_use(cls, folder: Path) -> bool:
+        try:
+            fd = os.open(folder / "owner.lock", os.O_RDWR)
+        except FileNotFoundError:
+            return False  # Older recovery drafts have no lease file.
+        except OSError:
+            return True
+        try:
+            cls._lock_session(fd)
+            return False
+        except OSError:
+            return True  # Fail closed for a live owner or inaccessible filesystem.
+        finally:
+            os.close(fd)
+
+    def _inactive_folder(self, session_id: str) -> Path:
+        folder = self._session_folder(session_id)
+        if folder == self.session_dir.resolve() or self._in_use(folder):
+            raise ValueError("恢复会话仍在使用中")
+        return folder
+
+    def asset_workspace(self, workspace: str, *, session_id: str | None = None) -> Path:
+        if not isinstance(workspace, str) or not re.fullmatch(r"[0-9a-f]{32}", workspace):
+            raise ValueError("非法恢复资源标识")
+        return self._session_folder(session_id or self.session_id) / "assets" / workspace / "images"
+
+    def restore_asset_workspace(self, session_id: str, workspace: str, destination: Path) -> None:
+        from infrastructure.project_assets import ProjectAssets
+        from infrastructure.publication import file_digest, publish_files, recover_publication
+
+        source = ProjectAssets(self.asset_workspace(workspace, session_id=session_id))
+        target = ProjectAssets(destination)
+        recover_publication(output=source.image_dir)
+        intents = {}
+        digests = {}
+        for path in source.image_dir.rglob("*"):
+            if path.is_file():
+                relative = path.relative_to(source.image_dir).as_posix()
+                origin, dest = source.target(relative), target.target(relative)
+                digests[dest] = file_digest(origin)
+                intents[dest] = (None, origin)
+        if intents:
+            publish_files(intents, output=destination, source_digests=digests)
 
     def mark_clean_shutdown(self) -> None:
-        self._clean_shutdown = True
         marker = self.session_dir / "clean_shutdown"
         try:
             self.session_dir.mkdir(parents=True, exist_ok=True)
             marker.write_text("1", encoding="utf-8")
         except OSError:
             pass
+        else:
+            self._remove_asset_workspaces(self.session_dir)
+
+    @staticmethod
+    def _remove_asset_workspaces(folder: Path) -> None:
+        assets = folder / "assets"
+        if assets.is_dir():
+            shutil.rmtree(assets, ignore_errors=True)
 
     def _cancel_idle_timer_locked(self) -> None:
         if self._idle_timer is not None:
@@ -202,6 +263,8 @@ class RecoveryStore:
         current_page: str | None,
         dirty: bool,
         saved_fingerprint: str | None,
+        disk_fingerprint: str | None = None,
+        asset_workspace: str | None = None,
         idle_sec: float = RECOVERY_IDLE_SEC,
         max_interval_sec: float = RECOVERY_MAX_INTERVAL_SEC,
     ) -> None:
@@ -215,13 +278,11 @@ class RecoveryStore:
             "current_page": current_page,
             "dirty": dirty,
             "saved_fingerprint": saved_fingerprint,
+            "disk_fingerprint": disk_fingerprint,
+            "asset_workspace": asset_workspace,
         }
         with self._lock:
-            now = time.monotonic()
-            starting_burst = self._pending is None
-            if starting_burst:
-                self._first_pending_at = now
-                self._arm_deadline_locked(max_interval_sec)
+            self._arm_deadline_locked(max_interval_sec)
             self._version += 1
             version = self._version
             self._pending = payload
@@ -232,57 +293,43 @@ class RecoveryStore:
             idle_timer.start()
 
     def flush_now(self, *, timeout_sec: float = 30.0) -> bool:
-        """同步落盘并报告结果；超时不得被误认为已经持久化。"""
-        deadline = time.monotonic() + max(0.0, float(timeout_sec))
-        while time.monotonic() < deadline:
-            with self._lock:
-                self._cancel_idle_timer_locked()
-                version = self._version
-                has_pending = self._pending is not None
-                writing = self._write_active
-            if has_pending:
-                self._flush_version(version)
-                continue
-            if writing:
-                with self._write_lock:
-                    pass
-                continue
-            return True
-        return False
+        """Drain pending writes; never acknowledge a failed or still-in-flight draft."""
+        timeout = max(0.0, float(timeout_sec))
+        deadline = time.monotonic() + timeout
+        if not self._write_lock.acquire(timeout=timeout):
+            return False
+        try:
+            while self._write_pending():
+                with self._lock:
+                    if self._pending is None:
+                        return True
+                if time.monotonic() >= deadline:
+                    break
+            return False
+        finally:
+            self._write_lock.release()
 
     def _flush_version(self, version: int) -> None:
+        with self._write_lock:
+            self._write_pending(version)
+
+    def _write_pending(self, version: int | None = None) -> bool:
+        # Caller owns the writer lock. Keep the payload pending until the
+        # atomic replace succeeds, and never clear an edit made during I/O.
         with self._lock:
-            if self._pending is None:
-                return
-            # 过期 idle 定时器：不清掉更新的 pending，仅返回。
-            if version != self._version:
-                return
-            payload = dict(self._pending)
-            write_ver = self._version
-            self._pending = None
+            payload = self._pending
+            if payload is None or (version is not None and version != self._version):
+                return True
             self._cancel_idle_timer_locked()
             self._cancel_deadline_timer_locked()
-            self._first_pending_at = 0.0
-        with self._write_lock:
-            with self._lock:
-                if write_ver < self._written_version:
-                    return
-                self._write_active = True
-            try:
-                self._write_payload(payload)
-            except OSError:
-                with self._lock:
-                    self._write_active = False
-                return
-            with self._lock:
-                self._write_active = False
-                if write_ver >= self._written_version:
-                    self._written_version = write_ver
-                    self._last_write_at = time.monotonic()
-                needs_again = self._pending is not None
-                again_ver = self._version
-        if needs_again:
-            self._flush_version(again_ver)
+        try:
+            self._write_payload(payload)
+        except OSError:
+            return False
+        with self._lock:
+            if self._pending is payload:
+                self._pending = None
+        return True
 
     def _write_payload(self, payload: dict[str, Any]) -> None:
         document = copy.deepcopy(payload["document"])
@@ -298,6 +345,8 @@ class RecoveryStore:
             timestamp=time.time(),
             dirty=bool(payload.get("dirty")),
             saved_fingerprint=payload.get("saved_fingerprint"),
+            disk_fingerprint=payload.get("disk_fingerprint"),
+            asset_workspace=payload.get("asset_workspace"),
         )
         folder = self.session_dir
         folder.mkdir(parents=True, exist_ok=True)
@@ -322,7 +371,6 @@ class RecoveryStore:
                 self._cancel_idle_timer_locked()
                 self._cancel_deadline_timer_locked()
                 self._pending = None
-                self._first_pending_at = 0.0
             folder = self.session_dir
             current = folder / "draft.json"
             if not current.is_file():
@@ -338,9 +386,10 @@ class RecoveryStore:
                 pass
 
     def delete_session(self, session_id: str) -> None:
-        folder = self._session_folder(session_id)
+        folder = self._inactive_folder(session_id)
         if not folder.is_dir():
             return
+        self._remove_asset_workspaces(folder)
         for path in folder.glob("*"):
             try:
                 path.unlink()
@@ -389,6 +438,10 @@ class RecoveryStore:
                 continue
             if (folder / "ignored").is_file():
                 continue
+            try:
+                self._inactive_folder(folder.name)
+            except (OSError, ValueError, RuntimeError):
+                continue
             data = self._read_draft_dict(folder)
             if data is None:
                 continue
@@ -411,7 +464,7 @@ class RecoveryStore:
 
     def ignore_session(self, session_id: str) -> None:
         """标记会话为已忽略，下次启动不再提示（草稿文件仍保留至手动清理）。"""
-        folder = self._session_folder(str(session_id))
+        folder = self._inactive_folder(session_id)
         if not folder.is_dir():
             return
         try:
@@ -435,6 +488,7 @@ class RecoveryStore:
         return RecoveryDraft.from_dict(data)
 
     def load_session_draft(self, session_id: str) -> RecoveryDraft:
+        self._inactive_folder(session_id)
         return self.load_draft(session_id)
 
 

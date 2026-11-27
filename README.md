@@ -2,6 +2,8 @@
 
 Windows 优先的 LVGL 9 UI 编辑器：即时预览、JSON DSL 编辑、原生 C 代码生成。需要 **Python 3.10+**。
 
+产品范围与优先级见[项目大纲与实施路线](Agent_GUI.txt)；Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
+
 ## 新设备上手
 
 拉代码后**不能直接双击就用**，`runtime/` 不进仓库，需做一次环境准备：
@@ -99,7 +101,14 @@ python ui_productivity_gui.py
 - **原生验证**编译并打开独立 LVGL 模拟器；状态栏显示准备、编译、成功或失败，构建中可取消
 - 左侧页面区支持折叠与拖动分隔条调整高度；聚焦分隔条后用上下键微调、Shift 加速、Home/End 调整到边界。折叠后仍可切换当前页，布局设置跨启动保存
 
-图片导入到 `images/`，中文文件名会规范为 ASCII 安全名。GIF 在 WASM 预览中播放；Native 验证走 `lv_gif`。
+### 工程图片与搬迁
+
+工程文件 `project.json` 旁的 `images/` 是该工程的图片目录。例如，`asset: "仪表/logo.png"` 引用 `images/仪表/logo.png`。页面、组件、WASM 预览、CLI 生成和原生验证使用同一查找规则：先找工程图，再找随包清单中的内置图，不搜索启动目录。切换工程后，旧工程的预览图片 URL 失效。
+
+- 未命名工程导入的原图暂存在该会话的恢复目录，首次保存时随 JSON 发布。导入文件名会规范为安全名；不会更改图片内容。
+- **另存为**复制页面和组件实际引用的原图，保留相对子目录，不复制无关素材。目标已有相同字节可复用；不同字节则停止，不覆盖目标图，也不切换原工程路径。把新 JSON 和旁边的 `images/` 一起交给同事即可。
+- 旧项目只在共享目录有图时，桌面「问题」面板列出来源；确认迁入才复制。CLI 可先运行 `python ui_productivity.py migrate-assets project.json` 查看来源，核对后追加 `--apply`。取消不写盘。Qt 工程继续在自己的 QRC 中将交付的 `dependencies/images/` 映射到 `:/images/`。
+- PNG、GIF 原文件与转换后的 LVGL C 资源分开；宽 GIF 的预览转换不会覆盖原图。中文预览只需字体和字体转换工具，不依赖原生 C 编译器。
 
 ## CLI
 
@@ -115,6 +124,8 @@ python ui_productivity.py doctor
 - `generator_api_version=3` 为 opt-in，额外产出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
 - 生成版本由统一策略解析：显式 Python 调用参数优先于工程中的 `generator_api_version`，再使用默认版本；支持数字 `1`–`4` 及 `"v3"` 形式。数据契约要求至少 v3，契约 v2 要求至少 v4，且不会降低显式选择的较高版本。GUI、CLI 和诊断使用同一策略；v4 复用 v3 控件能力。
 - `generate` / `tune` 与 GUI 共用诊断规则；存在错误时非零退出。
+- `tune` 在副本上修改、诊断和生成，发布成功才写回输入 JSON；`generate` 不写输入。生成中发现工程或目标文件已变会报冲突。不要删除输出目录中的 `.agent-gui/export-ownership.json`：它记录可安全更新或清理的生成文件，不属于设备构建输入。
+- 若 Windows 文件占用阻止回滚，保留报错指出的恢复记录和临时备份。解除文件占用后，用同一 Windows 用户重新打开工程或向同一目录发布；不要删日志后强行覆盖。详见[发布与恢复](docs/editor_sessions.md#project-publication)。
 - 示例：`examples/lvgl_control_gallery.json`、`examples/lvgl_dashboard.json`、`examples/multi_page.json`。
 
 多页面 DSL 使用 `pages` + `initial_page`；按钮事件示例：
@@ -171,7 +182,9 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 - 快路径 / 专业编辑：`python -m unittest test_preview_fast_path test_professional_edit`
 - 编辑器操作验收：`python scripts/verify_editor_workflow.py`（真实 WebView2；覆盖命令面板、快捷键、页面区和预览提交保护，报告与截图位于 `artifacts/editor_workflow/`）
-- 原生验证完整操作：上述命令追加 `--native-validation`；测试便携版可追加 `--exe build/windows/dist/LVGLGui/LVGLGui.exe`
+- 给上条命令追加 `--publication`，会用独立工程实际保存 JSON、生成 C，并核对可见编辑和手写 hook 的磁盘字节。
+- 工程图片验收：`python scripts/verify_project_resources.py` 在同一窗口切换两份同名不同图的工程，核对真实像素、组件 GIF 帧、导出原图、旧 URL 失效和迁入确认；可追加 `--exe` 验证便携版。
+- 原生验证完整操作：`python scripts/verify_editor_workflow.py --native-validation`；测试便携版可追加 `--exe build/windows/dist/LVGLGui/LVGLGui.exe`。
 - 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout`
 - dist 白名单：`python -m unittest test_dist_whitelist`
 - 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
@@ -186,7 +199,7 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 - 正式桌面编辑器不再回退到 Edge `--app`；该路径仅由显式 `--browser-debug` 保留，并受本地写盘限制。
 - 拖动性能相对改动前 ≤10% 需同机 WebView2 手工对比（基准脚本覆盖树搜索/选中与诊断）。
-- 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器、资源打包和设备内存预算仍需下一阶段处理。
+- 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器和设备内存预算仍需下一阶段处理。
 
 ## 仓库说明
 

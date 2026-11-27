@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
 
 
 C_RESERVED_IDENTIFIERS = frozenset({
@@ -27,3 +29,29 @@ def c_ident(name: str) -> str:
     if ident in C_RESERVED_IDENTIFIERS:
         return ident + "_widget"
     return ident
+
+
+def image_symbol(asset: str | Path) -> str:
+    """Keep the historical basename-derived symbol independent of host separators."""
+    stem = PurePosixPath(str(asset).replace("\\", "/")).stem
+    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", stem)
+
+
+def image_safe_identifiers(names: Iterable[str], image_symbols: Iterable[str]) -> dict[str, str]:
+    """Rename only C identifiers that collide with an image descriptor or its map."""
+    assets = {name for symbol in image_symbols for name in (symbol, f"{symbol}_map")}
+    if not assets:
+        return {}
+    taken = set(names)
+    collisions = sorted(taken & assets)
+    taken.update(assets)
+    replacements = {}
+    for name in collisions:
+        candidate = f"{name}_widget"
+        suffix = 2
+        while candidate in taken:
+            candidate = f"{name}_widget_{suffix}"
+            suffix += 1
+        taken.add(candidate)
+        replacements[name] = candidate
+    return replacements

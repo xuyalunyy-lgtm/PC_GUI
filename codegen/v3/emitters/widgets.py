@@ -115,6 +115,23 @@ def emit_widget_create(
             source.line(f'ui_live_register("{widget.object_id}__visual", {internal_access(widget.visual_ident)});')
 
 
+def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
+    assert widget.asset is not None
+    symbol = image_symbol(widget.asset)
+    if widget.asset.lower().endswith(".gif"):
+        source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
+        source.line(f"lv_gif_set_src({obj}, &{symbol});")
+    else:
+        source.line(f"lv_image_set_src({obj}, &{symbol});")
+    align = {
+        "contain": "LV_IMAGE_ALIGN_CONTAIN",
+        "stretch": "LV_IMAGE_ALIGN_STRETCH",
+        "cover": "LV_IMAGE_ALIGN_COVER",
+        "center": "LV_IMAGE_ALIGN_CENTER",
+    }.get(str(widget.image_align or "contain"), "LV_IMAGE_ALIGN_CONTAIN")
+    source.line(f"lv_image_set_inner_align({obj}, {align});")
+
+
 def _configure_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
     if widget.kind == WidgetKind.LABEL and widget.text is not None:
         source.line(f"lv_label_set_text({obj}, {c_utf8_string(widget.text)});")
@@ -124,19 +141,7 @@ def _configure_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
         source.line(f"lv_label_set_text({label}, {c_utf8_string(widget.text or '')});")
         source.line(f"lv_obj_center({label});")
     if widget.kind == WidgetKind.IMAGE and widget.asset:
-        symbol = image_symbol(widget.asset)
-        if str(widget.asset).lower().endswith(".gif"):
-            source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
-            source.line(f"lv_gif_set_src({obj}, &{symbol});")
-        else:
-            source.line(f"lv_image_set_src({obj}, &{symbol});")
-        align = {
-            "contain": "LV_IMAGE_ALIGN_CONTAIN",
-            "stretch": "LV_IMAGE_ALIGN_STRETCH",
-            "cover": "LV_IMAGE_ALIGN_COVER",
-            "center": "LV_IMAGE_ALIGN_CENTER",
-        }.get(str(widget.image_align or "contain"), "LV_IMAGE_ALIGN_CONTAIN")
-        source.line(f"lv_image_set_inner_align({obj}, {align});")
+        emit_image_source(source, widget, obj)
     if widget.kind in {WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC}:
         mn = widget.min_value if widget.min_value is not None else 0
         mx = widget.max_value if widget.max_value is not None else 100

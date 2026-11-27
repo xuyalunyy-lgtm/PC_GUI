@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from domain.generation import resolve_generation_target
-from infrastructure.paths import IMAGE_DIR
+from infrastructure.project_assets import ProjectAssets, iter_asset_refs, normalize_asset_name
 
 # Compatibility exports: shared rules live below the CLI/generator entry point.
 from domain.project import (
@@ -58,6 +59,8 @@ from domain.project import (
 from domain.identifiers import (
     C_RESERVED_IDENTIFIERS,
     c_ident,
+    image_safe_identifiers,
+    image_symbol,
 )
 from codegen.c_support import (
     BEGIN,
@@ -74,12 +77,6 @@ LIFECYCLE_BEGIN = "/* === USER PAGE LIFECYCLE BEGIN === */"
 LIFECYCLE_END = "/* === USER PAGE LIFECYCLE END === */"
 CUSTOM_BEGIN = "/* === USER CUSTOM CODE VIA AGENT BEGIN === */"
 CUSTOM_END = "/* === USER CUSTOM CODE VIA AGENT END === */"
-
-
-def load_spec(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    validate_spec(data)
-    return data
 
 
 def parse_value(raw: str) -> Any:
@@ -146,26 +143,8 @@ def qt_code(spec: dict[str, Any], with_router: bool = False) -> tuple[str, str]:
     members = "\n".join(member_lines)
     lines = []
     for w in ordered_widgets(spec["widgets"]):
+        lines.extend(_qt_widget_body(w, root="this"))
         wid = wname(w)
-        parent_expr = f"{widget_parent_id(w)}_" if widget_parent_id(w) else "this"
-        if w.get("component"):
-            args = ", ".join(str(int(w.get(k, 0))) for k in ("width", "height"))
-            lines.append(f"    {wid}_ = new {qtype(w)}({parent_expr}, {args});")
-        else:
-            constructor = f"new {qtype(w)}(Qt::Horizontal, {parent_expr})" if w.get("type") == "slider" else f"new {qtype(w)}({parent_expr})"
-            lines.append(f"    {wid}_ = {constructor};")
-        lines.append(f"    {wid}_->setObjectName(\"{wid}\");")
-        if "text" in w:
-            lines.append(f"    {wid}_->setProperty(\"text\", QStringLiteral({json.dumps(str(w['text']))}));")
-        if w.get("type") == "image":
-            if Path(str(w["asset"])).suffix.lower() == ".gif":
-                lines += [f"    {wid}_movie_ = new QMovie(QStringLiteral(\":/images/{w['asset']}\"), QByteArray(), {wid}_);", f"    {wid}_->setMovie({wid}_movie_);", f"    {wid}_movie_->start();"]
-            else:
-                lines.append(f"    {wid}_->setPixmap(QPixmap(\":/images/{w['asset']}\"));")
-        geom = ", ".join(str(int(w.get(k, 0))) for k in ("x", "y", "width", "height"))
-        lines.append(f"    {wid}_->setGeometry({geom});")
-        if w.get("type") == "custom_container":
-            lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         clicked = w.get("events", {}).get("clicked") if isinstance(w.get("events", {}), dict) else None
         if with_router and clicked:
             if clicked.get("action") == "navigate":
@@ -214,6 +193,35 @@ private:
     return header, source
 
 
+def _qt_widget_body(widget: dict[str, Any], *, root: str, local: bool = False) -> list[str]:
+    wid = wname(widget)
+    parent_id = widget_parent_id(widget)
+    parent = f"{c_ident(parent_id)}_" if parent_id else root
+    widget_type = qtype(widget)
+    if widget.get("component"):
+        size = ", ".join(str(int(widget.get(key, 0))) for key in ("width", "height"))
+        constructor = f"{widget_type}({parent}, {size})"
+    else:
+        orientation = "Qt::Horizontal, " if widget.get("type") == "slider" else ""
+        constructor = f"{widget_type}({orientation}{parent})"
+    lines = [f"    {'auto *' if local else ''}{wid}_ = new {constructor};", f'    {wid}_->setObjectName("{wid}");']
+    if "text" in widget:
+        lines.append(f"    {wid}_->setProperty(\"text\", QStringLiteral({json.dumps(str(widget['text']))}));")
+    if widget.get("type") == "image":
+        asset = normalize_asset_name(widget["asset"])
+        if asset.lower().endswith(".gif"):
+            declaration = "auto *" if local else ""
+            lines += [f'    {declaration}{wid}_movie_ = new QMovie(QStringLiteral(":/images/{asset}"), QByteArray(), {wid}_);',
+                      f"    {wid}_->setMovie({wid}_movie_);", f"    {wid}_movie_->start();"]
+        else:
+            lines.append(f'    {wid}_->setPixmap(QPixmap(":/images/{asset}"));')
+    geom = ", ".join(str(int(widget.get(key, 0))) for key in ("x", "y", "width", "height"))
+    lines.append(f"    {wid}_->setGeometry({geom});")
+    if widget.get("type") == "custom_container":
+        lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
+    return lines
+
+
 def _main_style_items(style: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
     """Return hashable MAIN-part style items used for shared lv_style_t pooling."""
     keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
@@ -238,15 +246,59 @@ def _lvgl_part(part: str) -> str:
     return {"main": "LV_PART_MAIN", "indicator": "LV_PART_INDICATOR", "knob": "LV_PART_KNOB", "items": "LV_PART_ITEMS", "selected": "LV_PART_SELECTED", "cursor": "LV_PART_CURSOR", "scrollbar": "LV_PART_SCROLLBAR"}[part]
 
 
+def _lvgl_widget_names(widgets: list[dict[str, Any]]) -> dict[str, str]:
+    images = {image_symbol(w["asset"]) for w in widgets if w.get("type") == "image"}
+    if not images:
+        return {}
+    names = set()
+    for widget in widgets:
+        name = wname(widget)
+        names.add(name)
+        if widget.get("type") == "container":
+            names.add(f"{name}__visual")
+        if widget.get("component") and isinstance(widget.get("props"), dict) and widget["props"]:
+            names.add(f"{name}_props")
+        layout = widget.get("layout", {})
+        if layout and layout.get("type") != "flex":
+            names.update((f"{name}_grid_columns", f"{name}_grid_rows"))
+        events = widget.get("events")
+        if isinstance(events, dict):
+            names.update(f"{name}_{event}_event_cb" for event in events)
+    return image_safe_identifiers(names, images)
+
+
 def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: bool = False) -> tuple[str, str]:
+    return _lvgl_code(spec, _lvgl_widget_names(spec["widgets"]), with_router, font_header, live_preview)
+
+
+def _lvgl_code(
+    spec: dict[str, Any], object_names: dict[str, str], with_router: bool = False,
+    font_header: str | None = None, live_preview: bool = False, *, widget_root: str = "page",
+    component_props: dict[str, str] | None = None,
+) -> tuple[str, str]:
     page = spec["page"]
     component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
-    widget_statics = "\n".join(f"static lv_obj_t *{wname(w)};" for w in spec["widgets"])
+
+    def source_name(name: str) -> str:
+        return object_names.get(name, name)
+
+    def object_name(widget: dict[str, Any]) -> str:
+        return source_name(wname(widget))
+
+    def widget_text(value: Any) -> str:
+        text = str(value)
+        if component_props and text.startswith("{{") and text.endswith("}}"):
+            key = text[2:-2]
+            if key in component_props:
+                return f"(props && props->{key} ? props->{key} : {c_utf8_string(component_props[key])})"
+        return c_utf8_string(text)
+
+    widget_statics = "\n".join(f"static lv_obj_t *{object_name(w)};" for w in spec["widgets"])
     view_type = f"{page}_view_t"
     def view_member(widget: dict[str, Any]) -> str:
         return wname(widget)
     view_fields = "\n".join(f"    lv_obj_t *{view_member(w)};" for w in spec["widgets"])
-    view_assignments = "\n".join(f"    if (view) view->{view_member(w)} = {wname(w)};" for w in spec["widgets"])
+    view_assignments = "\n".join(f"    if (view) view->{view_member(w)} = {object_name(w)};" for w in spec["widgets"])
     focus_widgets = sorted((w for w in spec["widgets"] if w.get("focusable", w.get("type") in {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"})), key=lambda w: int(w.get("focus_order", 100000)))
     group_assignments = "\n".join(f"    if (view->{view_member(w)}) lv_group_add_obj(group, view->{view_member(w)});" for w in focus_widgets)
     bindings: list[tuple[str, str, str, str]] = []
@@ -338,7 +390,10 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             return str(int(raw))
         columns = ", ".join(track(value) for value in layout.get("columns", ["1fr"]))
         rows = ", ".join(track(value) for value in layout.get("rows", ["1fr"]))
-        return [f"    static int32_t {widget_id}_grid_columns[] = {{ {columns}, LV_GRID_TEMPLATE_LAST }};", f"    static int32_t {widget_id}_grid_rows[] = {{ {rows}, LV_GRID_TEMPLATE_LAST }};", f"    lv_obj_set_grid_dsc_array({widget_id}, {widget_id}_grid_columns, {widget_id}_grid_rows);", f"    lv_obj_set_layout({widget_id}, LV_LAYOUT_GRID);"]
+        base = wname(widget)
+        column_ident = source_name(f"{base}_grid_columns")
+        row_ident = source_name(f"{base}_grid_rows")
+        return [f"    static int32_t {column_ident}[] = {{ {columns}, LV_GRID_TEMPLATE_LAST }};", f"    static int32_t {row_ident}[] = {{ {rows}, LV_GRID_TEMPLATE_LAST }};", f"    lv_obj_set_grid_dsc_array({widget_id}, {column_ident}, {row_ident});", f"    lv_obj_set_layout({widget_id}, LV_LAYOUT_GRID);"]
 
     def grid_cell_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
         grid = widget.get("grid", {})
@@ -350,11 +405,16 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
         y_align = "LV_GRID_ALIGN_" + str(grid.get("y_align", "stretch")).upper()
         return [f"    lv_obj_set_grid_cell({widget_id}, {x_align}, {column}, {col_span}, {y_align}, {row}, {row_span});"]
     image_declarations = []
+    declared_images: set[str] = set()
     for w in spec["widgets"]:
         if w.get("type") == "image":
-            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
+            asset = normalize_asset_name(w["asset"])
+            symbol = image_symbol(asset)
+            if symbol in declared_images:
+                continue
+            declared_images.add(symbol)
             image_declarations.extend([
-                f"#define UI_ASSET_{symbol} {json.dumps(str(w['asset']))}",
+                f"#define UI_ASSET_{symbol} {json.dumps(asset)}",
                 f"{image_declare}({symbol});",
             ])
     lines = []
@@ -381,12 +441,12 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
 """)
     callback_names = sorted({str(event.get("name")) for widget in spec["widgets"] for event in (widget.get("events", {}) or {}).values() if isinstance(event, dict) and event.get("action") == "callback"})
     for w in ordered_widgets(spec["widgets"]):
-        wid = wname(w)
+        wid = object_name(w)
         parent_id = widget_parent_id(w)
-        parent_c = layout_parents.get(parent_id, c_ident(parent_id) if parent_id else "page")
+        parent_c = layout_parents.get(parent_id, source_name(c_ident(parent_id))) if parent_id else widget_root
         is_animated_gif = lvgl_version == "9" and w.get("type") == "image" and Path(str(w.get("asset", ""))).suffix.lower() == ".gif"
         if w.get("type") == "container":
-            frame = f"{wid}__visual"
+            frame = source_name(f"{wname(w)}__visual")
             lines += [
                 f"    lv_obj_t *{frame} = lv_obj_create({parent_c});",
                 f"    lv_obj_set_pos({frame}, {_lvgl_dimension(w.get('x', 0))}, {_lvgl_dimension(w.get('y', 0))});",
@@ -415,8 +475,8 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             instance_props = w.get("props", {}) if isinstance(w.get("props"), dict) else {}
             if instance_props:
                 props_type = component_props_type(str(w["component"]))
-                props_name = f"{wid}_props"
-                fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in instance_props.items())
+                props_name = source_name(f"{wname(w)}_props")
+                fields = ", ".join(f".{key} = {widget_text(value)}" for key, value in instance_props.items())
                 lines.append(f"    {props_type} {props_name} = {{ {fields} }};")
                 lines.append(f"    {wid} = comp_{w['component']}_create_with_props({parent_c}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))}, &{props_name});")
             else:
@@ -446,7 +506,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                     f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);",
                 ]
         if w.get("type") == "label" and "text" in w:
-            lines.append(f"    lv_label_set_text({wid}, {c_utf8_string(str(w['text']))});")
+            lines.append(f"    lv_label_set_text({wid}, {widget_text(w['text'])});")
         if w.get("type") == "button" and "text" in w:
             # LVGL buttons are containers.  Unlike the Tk preview, they do not
             # render a widget-level text property, so create a centered label
@@ -454,13 +514,13 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines += [
                 "    {",
                 f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
-                f"        lv_label_set_text({wid}_label, {c_utf8_string(str(w['text']))});",
+                f"        lv_label_set_text({wid}_label, {widget_text(w['text'])});",
                 *( [f"        lv_obj_set_style_text_font({wid}_label, &ui_project_font, LV_PART_MAIN);"] if font_header else [] ),
                 f"        lv_obj_center({wid}_label);",
                 "    }",
             ]
         if w.get("type") == "image":
-            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(w["asset"]).stem)
+            symbol = image_symbol(w["asset"])
             if is_animated_gif:
                 lines.append(f"    lv_gif_set_color_format({wid}, LV_COLOR_FORMAT_ARGB8888);")
                 lines.append(f"    lv_gif_set_src({wid}, &{symbol});")
@@ -499,7 +559,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
                 lines += [
                     "    {",
                     f"        lv_obj_t *{wid}_label = lv_label_create({wid});",
-                    f"        lv_label_set_text({wid}_label, {c_utf8_string(label_text)});",
+                    f"        lv_label_set_text({wid}_label, {widget_text(label_text)});",
                     f"        lv_obj_center({wid}_label);",
                     "    }",
                 ]
@@ -515,12 +575,12 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
         if w.get("type") in {"checkbox", "dropdown", "roller", "textarea"} and "text" in w:
             setter = {"checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text"}[w["type"]]
             extra = ", LV_ROLLER_MODE_NORMAL" if w.get("type") == "roller" else ""
-            lines.append(f"    {setter}({wid}, {c_utf8_string(str(w['text']))}{extra});")
+            lines.append(f"    {setter}({wid}, {widget_text(w['text'])}{extra});")
         if w.get("type") == "textarea":
             if int(w.get("height") or 0) <= 56:
                 lines.append(f"    lv_textarea_set_one_line({wid}, true);")
             if w.get("placeholder"):
-                lines.append(f"    lv_textarea_set_placeholder_text({wid}, {c_utf8_string(str(w['placeholder']))});")
+                lines.append(f"    lv_textarea_set_placeholder_text({wid}, {widget_text(w['placeholder'])});")
         if w.get("type") == "keyboard":
             kb_h = max(int(w.get("height") or 0), 120)
             lines += [
@@ -560,9 +620,9 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         events = w.get("events", {}) if isinstance(w.get("events", {}), dict) else {}
         for event_name, event in events.items():
-            callback = f"{wid}_{event_name}_event_cb"
+            callback = source_name(f"{wname(w)}_{event_name}_event_cb")
             action = event.get("action")
-            target_c = c_ident(str(event["target"])) if event.get("target") else ""
+            target_c = source_name(c_ident(str(event["target"]))) if event.get("target") else ""
             if action == "navigate":
                 body = f'ui_router_navigate(router, "{event["page"]}");' if with_router else ""
             elif action == "back":
@@ -594,7 +654,7 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             elif action == "callback":
                 body = f"{event['name']}(e);"
             else:
-                body = f'{page}_user_event("{wid}", "{event_name}", e);'
+                body = f'{page}_user_event("{wname(w)}", "{event_name}", e);'
             router_callbacks.append(
                 f'''static void {callback}(lv_event_t *e) {{
     ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);
@@ -610,11 +670,11 @@ def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str 
             kb = keyboard_for_textarea(spec["widgets"], str(ta.get("id")))
             if kb is None:
                 continue
-            lines.append(f"    lv_obj_add_event_cb({wname(ta)}, ui_keyboard_bind_event, LV_EVENT_ALL, {wname(kb)});")
+            lines.append(f"    lv_obj_add_event_cb({object_name(ta)}, ui_keyboard_bind_event, LV_EVENT_ALL, {object_name(kb)});")
         for kb in keyboards:
             default_ta = textarea_for_keyboard(spec["widgets"], kb)
             if default_ta is not None:
-                lines.append(f"    lv_keyboard_set_textarea({wname(kb)}, {wname(default_ta)});")
+                lines.append(f"    lv_keyboard_set_textarea({object_name(kb)}, {object_name(default_ta)});")
     generated = "\n".join(lines)
     lifecycle_declaration = f"UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase);" if with_router else ""
     lifecycle_source = f'''UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase) {{
@@ -774,6 +834,26 @@ def component_code(spec: dict[str, Any], component: dict[str, Any]) -> tuple[str
         raise ValueError(f"{name}.widgets must be an array")
     if spec["framework"] == "qt":
         cls = "".join(part.title() for part in name.split("_")) + "Component"
+        # Emit each image and the ancestors that provide its local coordinates.
+        by_id = widgets_by_id(component_widgets)
+        image_children = set()
+        for widget in component_widgets:
+            if widget.get("type") == "image":
+                child = widget
+                while child["id"] not in image_children:
+                    image_children.add(child["id"])
+                    parent_id = widget_parent_id(child)
+                    if not parent_id:
+                        break
+                    child = by_id[parent_id]
+        child_source = ""
+        include_lines = ""
+        if image_children:
+            children = [widget for widget in ordered_widgets(component_widgets) if widget["id"] in image_children]
+            includes = ["<QLabel>", "<QPushButton>", "<QSlider>", "<QPixmap>", "<QMovie>"]
+            includes.extend(f'"comp_{name}.h"' for name in sorted({w["component"] for w in children if w.get("component")}))
+            include_lines = "\n".join(f"#include {header}" for header in includes) + "\n"
+            child_source = "\n".join(line for w in children for line in _qt_widget_body(w, root="content", local=True)) + "\n"
         header = f'''#pragma once
 #ifndef UI_EXPORT
 #if defined(_WIN32)
@@ -791,14 +871,14 @@ public:
 }};
 '''
         source = f'''#include "comp_{name}.h"
-
+{include_lines}
 {cls}::{cls}(QWidget *parent, int w, int h) : QWidget(parent) {{
     setFixedSize(w, h);
 {BEGIN}
     // Child geometry must be calculated from w/h, never fixed to the page.
     auto *content = new QWidget(this);
     content->setGeometry(0, 0, w, h);
-    {CUSTOM_BEGIN}
+{child_source}    {CUSTOM_BEGIN}
     {CUSTOM_END}
 {END}
 }}
@@ -823,16 +903,19 @@ UI_EXPORT lv_obj_t *comp_{name}_create_with_props(lv_obj_t *parent, int w, int h
     # Reuse the page body generator for visual component contents.  It keeps
     # component child coordinates local to `content` and avoids a second,
     # drifting implementation of every LVGL widget.
-    child_declarations = "\n".join(f"    lv_obj_t *{wname(widget)} = NULL;" for widget in component_widgets)
+    names = _lvgl_widget_names(component_widgets)
+    child_declarations = "\n".join(f"    lv_obj_t *{names.get(wname(widget), wname(widget))} = NULL;" for widget in component_widgets)
     child_body = ""
     if component_widgets:
-        child_spec = {"page": f"comp_{name}_body", "framework": "lvgl", "lvgl_version": spec.get("lvgl_version", "9"), "screen": {"width": width or 1, "height": height or 1}, "components": spec.get("components", []), "widgets": component_widgets}
-        _, child_source = lvgl_code(child_spec)
+        child_spec = {"page": f"comp_{name}_body", "framework": "lvgl", "lvgl_version": spec.get("lvgl_version", "8"), "screen": {"width": width or 1, "height": height or 1}, "components": spec.get("components", []), "widgets": component_widgets}
+        _, child_source = _lvgl_code(child_spec, names, widget_root="content", component_props=props)
         match = re.search(re.escape(BEGIN) + r"\s*(.*?)\s*" + re.escape(END), child_source, re.S)
         if match:
-            child_body = re.sub(r"\bpage\b", "content", match.group(1))
-            for key, default in props.items():
-                child_body = child_body.replace(c_utf8_string("{{" + key + "}}"), f"(props && props->{key} ? props->{key} : {c_utf8_string(default)})")
+            child_body = match.group(1)
+            image_declare = "LV_IMG_DECLARE" if str(child_spec["lvgl_version"]) == "8" else "LV_IMAGE_DECLARE"
+            symbols = sorted({image_symbol(w["asset"]) for w in component_widgets if w.get("type") == "image"})
+            if symbols:
+                child_body = "".join(f"    {image_declare}({symbol});\n" for symbol in symbols) + child_body
     source = f'''#include "comp_{name}.h"
 
 static const {props_type} comp_{name}_defaults = {{
@@ -1167,7 +1250,7 @@ def delivery_manifest(spec: dict[str, Any]) -> str:
     """A hardware-neutral contract for build systems and CI resource checks."""
     project = normalize_project(spec)
     widgets = [widget for page in project["pages"] for widget in page.get("widgets", [])]
-    assets = sorted({str(widget["asset"]) for widget in widgets if widget.get("type") == "image"})
+    assets = sorted({normalize_asset_name(name) for _, _, name in iter_asset_refs(project)})
     widget_types: dict[str, int] = {}
     for widget in widgets:
         kind = str(widget.get("type", "unknown"))
@@ -1188,13 +1271,15 @@ def delivery_manifest(spec: dict[str, Any]) -> str:
     }, ensure_ascii=False, indent=2) + "\n"
 
 
-def resource_estimate(spec: dict[str, Any], image_root: Path | None = None) -> dict[str, int]:
+def resource_estimate(spec: dict[str, Any], image_root: Path | None = None, *, resources: ProjectAssets | None = None) -> dict[str, int]:
     """Conservative, platform-neutral delivery budget (no board assumptions)."""
     project = normalize_project(spec)
     widgets = [widget for page in project["pages"] for widget in page.get("widgets", [])]
-    assets = {str(widget.get("asset", "")) for widget in widgets if widget.get("type") == "image"}
-    root = image_root or IMAGE_DIR
-    asset_bytes = sum((root / Path(asset).name).stat().st_size for asset in assets if (root / Path(asset).name).is_file())
+    assets = {normalize_asset_name(name) for _, _, name in iter_asset_refs(project)}
+    if resources is not None and image_root is not None:
+        raise TypeError("pass either resources or image_root, not both")
+    resources = resources or ProjectAssets(image_root.absolute() if image_root is not None else None)
+    asset_bytes = sum(path.stat().st_size for name in assets if (path := resources.resolve(name)) is not None)
     # Object struct sizes are LVGL-config dependent; count is the reliable
     # portable input to a target-side RAM budget rather than a false byte value.
     return {"object_count": len(widgets) + len(project["pages"]), "asset_count": len(assets), "asset_bytes": asset_bytes, "font_character_count": len({char for page in project["pages"] for widget in page.get("widgets", []) for char in str(widget.get("text", ""))})}
@@ -1204,6 +1289,10 @@ def delivery_cmake(project: dict[str, Any]) -> str:
     """Portable LVGL library; consumers provide LVGL and any board port."""
     pages = "\n    ".join(f"pages/page_{page['name']}.c" for page in project["pages"])
     components = "\n    ".join(f"components/comp_{component['name']}.c" for component in project.get("components", []))
+    if project["framework"] == "lvgl":
+        entries = [components] if components else []
+        entries.extend(f"dependencies/lvgl_assets/{symbol}.c" for symbol in sorted({image_symbol(name) for _, _, name in iter_asset_refs(project)}))
+        components = "\n    ".join(entries)
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.get("project", "ui_project")} C)
 
@@ -1222,23 +1311,24 @@ target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
     project = normalize_project(spec)
     validate_project(project)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
-    return _generate_project_v1(project, out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview)
+        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+    return _generate_project_v1(project, out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
 
-def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False) -> list[Path]:
+def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, resources: ProjectAssets | None = None) -> list[Path]:
+    dependencies = materialize_dependencies(project, out, resources=resources)
     out.mkdir(parents=True, exist_ok=True)
     suffixes = ("h", "cpp") if project["framework"] == "qt" else ("h", "c")
     page_dir = out / "pages"
@@ -1278,24 +1368,27 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
     _write_if_changed(cmake, delivery_cmake(project))
     if project.get("translations"):
         _write_if_changed(out / "ui_strings.json", json.dumps(project["translations"], ensure_ascii=False, indent=2) + "\n")
-    return paths + materialize_dependencies(project, out)
+    return paths + dependencies
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
     if is_project_spec(spec):
-        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version)
+        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources)
     project = normalize_project(spec)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font)
+        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
     # Legacy single-page flat layout (Qt / LVGL 8).
+    validate_spec(spec)
+    # Flat v1 still permits source-only delivery after CLI's non-strict warning.
+    dependencies = materialize_dependencies(project, out, resources=resources, allow_missing=True)
     out.mkdir(parents=True, exist_ok=True)
     font_header = "dependencies/fonts/ui_project_font.h" if embed_lvgl_font and spec["framework"] == "lvgl" else None
     header, source = qt_code(spec) if spec["framework"] == "qt" else lvgl_code(spec, font_header=font_header, live_preview=live_preview)
@@ -1316,7 +1409,7 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
                 content = preserve_regions(path.read_text(encoding="utf-8"), content)
             _write_if_changed(path, content)
             paths.append(path)
-    return paths
+    return paths + dependencies
 
 
 def sync(source: Path, output: Path) -> None:
@@ -1376,6 +1469,11 @@ def sync(source: Path, output: Path) -> None:
         for match in re.finditer(r"lv_obj_set_pos\((\w+),\s*(-?\d+),\s*(-?\d+)\)\s*;\s*lv_obj_set_size\(\1,\s*(\d+),\s*(\d+)\)", text):
             wid, x, y, width, height = match.groups()
             widgets_by_id.setdefault(wid, {"id": wid, "type": "container"}).update(x=int(x), y=int(y), width=int(width), height=int(height))
+        # The v1 view keeps the public widget member even when its backing
+        # static needs a different name to avoid shadowing an image symbol.
+        for member, variable in re.findall(r"\bview->(\w+) = (\w+);", text):
+            if variable != member and variable in widgets_by_id and member not in widgets_by_id:
+                widgets_by_id[variable]["id"] = member
     widgets = list(widgets_by_id.values())
     output.parent.mkdir(parents=True, exist_ok=True)
     framework = "qt" if source.suffix == ".cpp" else "lvgl"
@@ -1431,8 +1529,18 @@ def parse_compile_diagnostics(log: str) -> list[dict[str, Any]]:
     return result
 
 
-def verify_source(source: Path) -> int:
-    """Static guardrail for generated markers and forbidden absolute assets."""
+_SOURCE_TOKENS = re.compile(
+    r'//[^\n]*|/\*.*?\*/'                           # comments
+    r"|'(?:\\.|[^'\\\n])*'"                         # character literals
+    r'|R"(?P<delimiter>[^\s()\\]{0,16})\((?P<raw>.*?)\)(?P=delimiter)"'
+    r'|"(?P<string>(?:\\.|[^"\\\n])*)"'
+    r'|^[ \t]*#[ \t]*include[ \t]*<(?P<header>[^>\n]*)>',
+    re.S | re.M,
+)
+_ABSOLUTE_PATH_PREFIX = re.compile(r"[A-Za-z]:[\\/]|/(?=\S)|\\\\")
+
+
+def _source_verification_errors(source: Path) -> list[str]:
     text = source.read_text(encoding="utf-8")
     errors = []
     if text.count(BEGIN) != text.count(END):
@@ -1440,8 +1548,17 @@ def verify_source(source: Path) -> int:
     for begin, end, label in ((SLOT_BEGIN, SLOT_END, "USER SLOTS"), (CUSTOM_BEGIN, CUSTOM_END, "USER CUSTOM CODE")):
         if text.count(begin) != text.count(end):
             errors.append(f"{label} markers are unbalanced")
-    if re.search(r"(?:[A-Za-z]:[\\/]|/home/|/Users/|/tmp/)", text):
+    # Inspect the start of path literals, not substrings in comments, Qt URLs,
+    # or relative names such as "icons/home/logo.png".
+    if any(_ABSOLUTE_PATH_PREFIX.match(token.group("string") or token.group("raw") or token.group("header") or "")
+           for token in _SOURCE_TOKENS.finditer(text.replace("\\\n", ""))):
         errors.append("absolute filesystem path found in generated source")
+    return errors
+
+
+def verify_source(source: Path) -> int:
+    """Static guardrail for generated markers and forbidden absolute assets."""
+    errors = _source_verification_errors(source)
     if errors:
         for error in errors:
             print(f"verify: FAIL: {error}")
@@ -1473,6 +1590,82 @@ def doctor() -> int:
     return 0
 
 
+def _verify_staged_source(source: Path) -> int:
+    errors = _source_verification_errors(source)
+    for error in errors:
+        print(f"verify: FAIL: {source.name}: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+def _publish_cli_project(args: argparse.Namespace) -> int:
+    from application.project_changes import ChangeRejected, apply_change, plan_change
+    from application.project_export import prepare_export
+    from document_lifecycle import canonical_dsl_text
+    from editor_core import ProjectDocument
+    from infrastructure.publication import file_digest, publish_files, recover_publication
+    from project_diagnostics import has_errors
+
+    # Retain lexical path components: publication rejects reparse points
+    # rather than silently following them into a different output tree.
+    document_path, output = args.spec.absolute(), args.output.absolute()
+    recover_publication(document=document_path, output=output)
+    raw = document_path.read_bytes()
+    base_digest = hashlib.sha256(raw).hexdigest()
+    original = json.loads(raw.decode("utf-8"))
+    validate_spec(original)
+    document = ProjectDocument(original)
+    tuning = args.command == "tune"
+    candidate = copy.deepcopy(original) if tuning else original
+    if tuning:
+        for change in args.changes:
+            set_property(candidate, change)
+
+    resources = ProjectAssets(document_path.parent / "images")
+    plan = plan_change(document, candidate, resources=resources,
+                       missing_asset_level="error" if args.strict else "warning")
+    for issue in plan.issues:
+        stream = sys.stderr if issue.level == "error" else sys.stdout
+        print(f"{issue.level}: {issue.message}", file=stream)
+    if has_errors(plan.issues):
+        return 1
+    transaction = apply_change(document, plan)
+    spec = document.spec
+
+    def guard() -> None:
+        if file_digest(document_path) != base_digest:
+            raise ChangeRejected(f"input project changed during export: {args.spec}")
+
+    with prepare_export(output, spec, emit=lambda staging: generate(spec, staging, preserve=True, resources=resources),
+                        verify=_verify_staged_source) as prepared:
+        if document_path in prepared.files or document_path in prepared.paths:
+            raise ChangeRejected(f"generated output overlaps the input project: {args.spec}")
+        files = dict(prepared.files)
+        if tuning and transaction is not None:
+            files[document_path] = (base_digest, canonical_dsl_text(spec).encode("utf-8"))
+        publish_files(files, document=document_path, output=output, guard=guard)
+        for path in prepared.paths:
+            print(args.output / path.relative_to(output))
+    return 0
+
+
+def _migrate_cli_assets(args: argparse.Namespace) -> int:
+    from application.project_assets import legacy_candidates, migrate_legacy_assets
+    from infrastructure.publication import recover_publication
+
+    document_path = args.spec.absolute()
+    if args.apply:
+        recover_publication(document=document_path)
+    spec = json.loads(document_path.read_text(encoding="utf-8"))
+    validate_spec(spec)
+    resources = ProjectAssets(document_path.parent / "images")
+    candidates = legacy_candidates(spec, resources)
+    for row in candidates:
+        print(f"{row['source']} -> images/{row['asset']}")
+    if args.apply and candidates:
+        migrate_legacy_assets(spec, resources, candidates)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Native Qt/LVGL UI productivity tool")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1480,6 +1673,9 @@ def main() -> int:
     gen.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
     tune = sub.add_parser("tune"); tune.add_argument("spec", type=Path); tune.add_argument("--set", dest="changes", action="append", required=True); tune.add_argument("-o", "--output", type=Path, required=True)
     tune.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
+    migrate = sub.add_parser("migrate-assets", help="列出可从旧共享目录显式迁入的图片")
+    migrate.add_argument("spec", type=Path)
+    migrate.add_argument("--apply", action="store_true", help="确认将列出的图片复制到工程 images 目录")
     syn = sub.add_parser("sync"); syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
     comp = sub.add_parser("compile-verify"); comp.add_argument("source", type=Path); comp.add_argument("--compiler"); comp.add_argument("-I", "--include-dir", action="append", default=[]); comp.add_argument("-D", "--define", action="append", default=[])
     ver = sub.add_parser("verify"); ver.add_argument("source", type=Path)
@@ -1496,32 +1692,9 @@ def main() -> int:
             return verify_source(args.source)
         if args.command == "doctor":
             return doctor()
-        spec = load_spec(args.spec)
-        if args.command == "tune":
-            for change in args.changes:
-                set_property(spec, change)
-            args.spec.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        from project_diagnostics import diagnose_project, has_errors
-        generator = f"v{resolve_generation_target(spec)}"
-        image_dir = Path(args.spec).resolve().parent / "images"
-        if not image_dir.is_dir():
-            image_dir = Path("images")
-        # CLI 默认兼容：缺失图片仅警告；--strict / GUI 交付生成仍为错误。
-        missing_level = "error" if bool(getattr(args, "strict", False)) else "warning"
-        issues = diagnose_project(
-            spec,
-            image_dir=image_dir,
-            generator=generator,
-            missing_asset_level=missing_level,
-        )
-        for issue in issues:
-            stream = sys.stderr if issue.level == "error" else sys.stdout
-            print(f"{issue.level}: {issue.message}", file=stream)
-        if has_errors(issues):
-            return 1
-        for path in generate(spec, args.output, args.command == "tune"):
-            print(path)
-        return 0
+        if args.command == "migrate-assets":
+            return _migrate_cli_assets(args)
+        return _publish_cli_project(args)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
         return 2

@@ -199,6 +199,17 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertIs(self.service._document.spec["pages"][0]["widgets"][0], old_root["pages"][0]["widgets"][0])
         self.assertEqual((self.service._last_transaction or {}).get("revision"), self.service._document.revision)
 
+    def test_invalid_multi_edit_is_rejected_before_any_widget_or_history_changes(self) -> None:
+        self.service.bind_ui(lambda message: None)
+        self.service._select_ids(["a", "b"])
+        before = self.service._document.spec
+        revision = self.service._document.revision
+        result = self.service.handle_command({"name": "apply_properties", "payload": {"patch": {"width": -1}}})
+        self.assertFalse(result["result"]["ok"])
+        self.assertIs(self.service._document.spec, before)
+        self.assertEqual(self.service._document.revision, revision)
+        self.assertTrue(self.service._undo_edit().get("skipped"))
+
     def test_concurrent_http_commands_are_serialized(self) -> None:
         self.service.bind_ui(lambda _message: None)
         self.service._select_ids(["a"])
@@ -256,7 +267,7 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertEqual(revision, self.service._document.revision)
 
     def test_code_request_uses_export_files_and_no_ui_projection(self) -> None:
-        def fake_generate(spec, root):
+        def fake_generate(spec, root, **options):
             path = root / "page.c"
             path.write_text("/* exported */", encoding="utf-8")
             return [path]
@@ -273,11 +284,11 @@ class LayoutPanelTests(unittest.TestCase):
         out.mkdir()
         existing = out / "page.c"
         existing.write_text("old valid package", encoding="utf-8")
-        def bad_generate(spec, root):
+        def bad_generate(spec, root, **options):
             path = root / "page.c"
             path.write_text("invalid", encoding="utf-8")
             return [path]
-        with mock.patch("editor_service.generate", side_effect=bad_generate), mock.patch("editor_service.verify_source", return_value=1), mock.patch("editor_service.diagnose_project", return_value=[]), mock.patch("editor_service.ensure_placeholder_image"), mock.patch("editor_service.ensure_demo_gif"):
+        with mock.patch("editor_service.generate", side_effect=bad_generate), mock.patch("editor_service.verify_source", return_value=1):
             result = self.service.generate_files(str(out))
         self.assertFalse(result["ok"])
         self.assertTrue(result["open_issues"])

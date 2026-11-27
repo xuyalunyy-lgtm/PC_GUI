@@ -47,6 +47,25 @@ python preview_wasm/verify_ssim.py
 python webview2_automation.py --out artifacts/webview2 --rounds 1 --stress-cycles 20 --timeout 300
 ```
 
+`python scripts/verify_editor_workflow.py --publication` 包含「改颜色 → 撤销 → 重做」短复现：要求文档 revision、场景 revision、已绘制程序的 revision 一致，并读取真实 WASM canvas 像素。`python scripts/verify_project_resources.py` 则从第三个工作目录启动真实窗口，验证同名不同 PNG、宽 GIF 的两帧、工程切换后的 404、旧素材的取消/确认及导出文件哈希。两种工作流都可用 `--exe` 指定冻结程序；成功报告和失败截图保存在隔离的运行目录。
+
+## Windows R0：归档与同机对照
+
+基线目录必须独立于当前工程和每次测试输出。`scripts/capture_windows_baseline.py preserve --archive <目录>` 读取其中的旧版 `source/`、`LVGLGui-windows-x64.zip` 及同名 `.zip.sha256`；先核对 ZIP，再用**归档源码**生成 Qt/v1、LVGL v2（中文/GIF/hooks）、数据契约 v3/v4 的样本和文件哈希。已发布版本可用对应提交的 `git archive` 解出 `source/`；若测工作区版本，先复制实际参与发布的源码，不用 HEAD 代替未提交修改。
+
+使用同一真实 Windows 桌面、运行时和四页测试工程。下面的 `$B` 是归档目录，`$SDK` 是旧版便携包的 `runtime` 目录，`$scenario` 是 `webview2_automation.py` 输出的带 `project` 的完整场景 JSON。每个 `--out` 使用新目录：
+
+```powershell
+python scripts/capture_windows_baseline.py preserve --archive $B
+python scripts/capture_windows_baseline.py trace --source "$B/source" --runtime-root $SDK --scenario $scenario --out "$B/source-trace" --rounds 30 --stress-cycles 1000 --timeout 1800
+python scripts/capture_windows_baseline.py compare --archive $B --source . --out artifacts/r1-compatibility
+# 需要测量行为改动对性能的影响时，在同一机器顺序运行；不要与构建或另一个基准并行。
+python scripts/capture_windows_baseline.py trace --source . --runtime-root $SDK --scenario $scenario --overlay "$B/source-trace/canvas_web/automation.js" --out artifacts/r1-trace --rounds 30 --stress-cycles 1000 --timeout 1800
+python scripts/capture_windows_baseline.py compare-trace --baseline "$B/source-trace" --current artifacts/r1-trace --out artifacts/r1-perf-comparison
+```
+
+保存原版 EXE 的成功或失败报告可用 `record` 子命令，不能用带观测代码的源码报告冒充原 EXE 通过。`host-result.json` 含可见反馈和权威文档确认的分项计时；`command-trace.json` 按请求关联消息与后端派发，无法归因的异步消息单独统计。字节数是消息 JSON 大小，不是整机网络流量。`run.json` 记录运行时、实测与请求的环境、缓存口径；操作系统文件缓存不强制清空。样本完整只表示取得基线，不等于通过所有绝对性能门槛。
+
 ## CI 顺序与发布物
 
 `python-fast` 在 checkout 后、任何 runtime 恢复或 WASM 构建之前运行标准库脚本 `check_dist.py`。发布目录缺失、缺文件、多文件、哈希/长度不符、源 JS 与发布 JS 不一致都会失败，不会跳过或自动修复。这保证 `-SkipBuild` 使用的仓库发布物也受检查。

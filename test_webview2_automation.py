@@ -66,7 +66,6 @@ class WebView2AutomationContractTests(unittest.TestCase):
 
     def test_desktop_host_never_uses_edge_fallback_when_sdk_is_missing(self) -> None:
         with mock.patch.object(wv, "ensure_webview2_host", return_value=(None, ["missing"])), \
-             mock.patch.object(wv, "stop_stale_webview_hosts"), \
              mock.patch.object(wv, "_find_edge_browser_exe") as edge:
             host = wv.WebView2Host(mode=wv.LAUNCH_DESKTOP)
             try:

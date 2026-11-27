@@ -10,7 +10,8 @@ import urllib.request
 
 
 def run_self_test(report_path: Path) -> int:
-    from infrastructure.paths import APP_ROOT, DATA_ROOT, RESOURCE_ROOT, IMAGE_DIR, ensure_user_data
+    from infrastructure.paths import APP_ROOT, BUNDLED_IMAGE_DIR, DATA_ROOT, RESOURCE_ROOT, ensure_user_data
+    from infrastructure.project_assets import ProjectAssets
 
     report: dict = {
         "ok": False, "frozen": bool(getattr(sys, "frozen", False)),
@@ -30,6 +31,9 @@ def run_self_test(report_path: Path) -> int:
     ensure_user_data()
     with tempfile.TemporaryDirectory(prefix="package-check-", dir=DATA_ROOT) as folder:
         scratch = Path(folder)
+        fixture_dir = scratch / "images"
+        fixture_dir.mkdir()
+        fixture_assets = ProjectAssets(fixture_dir, bundled_dir=None, legacy_dir=None)
         spec = {
             "project": "package_check", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 320, "height": 240}, "initial_page": "main",
@@ -65,7 +69,7 @@ def run_self_test(report_path: Path) -> int:
             profile = find_embedded_runtime()
             if not profile:
                 raise RuntimeError("Native toolchain profile is missing")
-            for key in ("cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_import", "sdl_dll"):
+            for key in ("cmake", "ninja", "compiler", "sdl_import", "sdl_dll"):
                 if not profile.get(key) or not Path(profile[key]).is_file():
                     raise RuntimeError("Missing runtime tool: " + key)
             for key in ("lvgl_root", "sdl_include"):
@@ -78,7 +82,7 @@ def run_self_test(report_path: Path) -> int:
             versions = []
             for version in (2, 3, 4):
                 output = scratch / f"v{version}"
-                generate({**spec, "generator_api_version": version}, output)
+                generate({**spec, "generator_api_version": version}, output, resources=fixture_assets)
                 manifest = json.loads((output / "ui_manifest.json").read_text(encoding="utf-8"))
                 if manifest["generator_api_version"] != version:
                     raise RuntimeError(f"Wrong generator version: {manifest}")
@@ -86,8 +90,11 @@ def run_self_test(report_path: Path) -> int:
             return versions
 
         def fonts():
-            from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
-            assets = generate_preview_font_bins(spec, scratch / "font-cache", find_embedded_runtime() or {})
+            from lvgl_simulator import find_font_converter, generate_preview_font_bins
+            profile = find_font_converter()
+            if not profile:
+                raise RuntimeError("Preview font converter is missing")
+            assets = generate_preview_font_bins(spec, scratch / "font-cache", profile)
             if not assets:
                 raise RuntimeError("Chinese preview font conversion returned no assets")
             return assets
@@ -95,7 +102,9 @@ def run_self_test(report_path: Path) -> int:
         def bridge():
             from canvas_http import CanvasHttpBridge
             server = CanvasHttpBridge(RESOURCE_ROOT / "canvas_web", extra_roots={"preview_wasm": RESOURCE_ROOT / "preview_wasm"})
-            server.set_asset_root("project", IMAGE_DIR)
+            name = "placeholder.png"
+            bundled = ProjectAssets(bundled_dir=BUNDLED_IMAGE_DIR, builtin_names={name}, legacy_dir=None)
+            server.set_project_assets(bundled)
             base = server.start()
             try:
                 checks = {}
@@ -105,6 +114,13 @@ def run_self_test(report_path: Path) -> int:
                         checks[route] = len(response.read())
                     if not checks[route]:
                         raise RuntimeError("Empty HTTP resource: " + route)
+                with opener.open(base.rstrip("/") + bundled.url(name), timeout=10) as response:
+                    image = response.read()
+                    if response.headers.get_content_type() != "image/png":
+                        raise RuntimeError("Invalid MIME type for packaged PNG")
+                if not image or image != (BUNDLED_IMAGE_DIR / name).read_bytes():
+                    raise RuntimeError("Packaged PNG did not match the original")
+                checks[name] = len(image)
                 return checks
             finally:
                 server.stop()
@@ -115,31 +131,41 @@ def run_self_test(report_path: Path) -> int:
             from canvas_http import CanvasHttpBridge
             from ui_productivity import generate
 
-            source = scratch / "wide.gif"
+            source = fixture_dir / "wide.gif"
             with Image.new("RGB", (800, 200), "red") as first, Image.new("RGB", (800, 200), "blue") as second:
                 first.save(source, save_all=True, append_images=[second], duration=[80, 120], loop=0)
+            original = source.read_bytes()
             server = CanvasHttpBridge(RESOURCE_ROOT / "canvas_web")
-            server.set_asset_root("gif-check", scratch)
+            server.set_project_assets(fixture_assets)
             base = server.start()
             try:
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                with opener.open(base + "assets/gif-check/wide.gif", timeout=10) as response:
+                with opener.open(base.rstrip("/") + fixture_assets.url(source.name), timeout=10) as response:
                     encoded = response.read()
                 with Image.open(BytesIO(encoded)) as decoded:
                     if decoded.size != (480, 120) or decoded.n_frames != 2:
                         raise RuntimeError(f"Invalid preview GIF: {decoded.size}, {decoded.n_frames} frames")
+                    if decoded.convert("RGB").getpixel((240, 60)) != (255, 0, 0):
+                        raise RuntimeError("Incorrect first preview GIF frame")
+                    decoded.seek(1)
+                    if decoded.convert("RGB").getpixel((240, 60)) != (0, 0, 255):
+                        raise RuntimeError("Incorrect second preview GIF frame")
             finally:
                 server.stop()
             gif_spec = {**spec, "pages": [{"name": "main", "widgets": [
-                {"id": "picture", "type": "image", "asset": "demo.gif", "width": 100, "height": 100},
+                {"id": "picture", "type": "image", "asset": source.name, "width": 100, "height": 100},
             ]}]}
             for version in (2, 3, 4):
                 output = scratch / f"gif-v{version}"
-                generate(gif_spec, output, generator_api_version=version)
+                generate(gif_spec, output, generator_api_version=version, resources=fixture_assets)
+                if (output / "dependencies" / "images" / source.name).read_bytes() != original:
+                    raise RuntimeError(f"Wrong original GIF in generator v{version}")
                 code = (output / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
                 obj = "page->picture" if version == 2 else "page->widgets.picture"
                 if f"lv_image_set_inner_align({obj}, LV_IMAGE_ALIGN_CONTAIN);" not in code:
                     raise RuntimeError(f"GIF fitting is missing from generator v{version}")
+            if source.read_bytes() != original:
+                raise RuntimeError("GIF conversion changed the source file")
             return {"source_size": [800, 200], "preview_size": [480, 120], "frames": 2,
                     "native_fit_versions": [2, 3, 4]}
 

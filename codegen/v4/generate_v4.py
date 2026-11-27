@@ -11,6 +11,7 @@ from typing import Any
 
 from codegen.v3.generate_v3 import generate_v3
 from data_contract import migrate_project_to_v2
+from infrastructure.project_assets import ProjectAssets
 
 
 def generate_v4(
@@ -20,6 +21,7 @@ def generate_v4(
     preserve_user: bool = True,
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
+    resources: ProjectAssets | None = None,
 ) -> list[Path]:
     # Keep the v4 boundary strict: old component-level point bindings are
     # normalized into public ports and per-instance wires on a private copy,
@@ -32,4 +34,5 @@ def generate_v4(
         live_preview=live_preview,
         embed_lvgl_font=embed_lvgl_font,
         api_version=4,
+        resources=resources,
     )

@@ -38,9 +38,9 @@
     "control_gallery": {
       "files": {
         "CMakeLists.txt": {
-          "sha256": "4c54aafa5e30384824995a1dd82eb0f135487fcf415f013c62de4c63b7680e39",
-          "bytes": 546,
-          "lines": 18
+          "sha256": "10aa918ef64f4dda8fa55ab3af49050d9a5611a39b190497caef2c4657ef514f",
+          "bytes": 639,
+          "lines": 20
         },
         "components/comp_status_card.c": {
           "sha256": "f994325de1f63c371c9be8a1ec7e62ec4b6a9591b0045e855812f86293d80ac4",

@@ -16,9 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, requires_data_port, validate_spec
+from domain.generation import resolve_generation_target
+from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
+from infrastructure.assets import resolve_dependencies
 from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
 from infrastructure.processes import consoleless_process_options
+from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
 
 
@@ -899,8 +902,8 @@ def generate_preview_font_bins(
 ) -> list[dict[str, Any]]:
     """Build WASM-loadable project subset fonts; returns ``[{size, asset, path}, ...]``."""
     selected_profile = find_font_converter()
-    selected_profile.update(profile or find_embedded_runtime() or {})
-    profile = selected_profile
+    if profile:
+        selected_profile.update(profile)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # Reuse the simulator layout: out_dir/dependencies/fonts/ui_project_font_N.bin
@@ -908,7 +911,7 @@ def generate_preview_font_bins(
         generate_project_font(
             spec,
             out_dir,
-            profile,
+            selected_profile,
             cancel_event=cancel_event,
             progress_callback=progress_callback,
             formats=("bin",),
@@ -932,16 +935,12 @@ def generate_preview_font_bins(
     return fonts
 
 
-def _image_symbol(asset: str) -> str:
-    import re
-    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
-
-
 def preflight(
     spec: dict[str, Any],
     profile: dict[str, Any],
     *,
     check_assets: bool = True,
+    resources: ProjectAssets | None = None,
 ) -> list[PreflightFinding]:
     """Check only local prerequisites; this function never changes files."""
     findings: list[PreflightFinding] = []
@@ -975,42 +974,27 @@ def preflight(
     ninja = str(profile.get("ninja", ""))
     if ninja and not _tool_available(ninja):
         findings.append(PreflightFinding("错误", f"找不到 Ninja: {ninja}"))
-    assets_dir = Path(str(profile.get("assets_dir", "")))
-    image_assets = [str(widget.get("asset")) for page in project["pages"] for widget in page.get("widgets", []) if widget.get("type") == "image"]
-    if check_assets and image_assets:
-        if not assets_dir.is_dir():
-            findings.append(PreflightFinding("错误", "项目使用图片：请配置已转换的 LVGL C 图片资源目录"))
-        else:
-            for asset in image_assets:
-                symbol = _image_symbol(asset)
-                if not (assets_dir / f"{symbol}.c").is_file():
-                    findings.append(PreflightFinding("错误", f"缺少转换资源: {assets_dir / (symbol + '.c')}"))
+    if check_assets:
+        try:
+            resolve_dependencies(project, resources or ProjectAssets())
+        except (ValueError, OSError) as exc:
+            findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
         backend_name = "SDL2" if backend == PREVIEW_BACKEND_SDL else "Windows Driver 兼容"
         findings.append(PreflightFinding("通过", f"LVGL 9 {backend_name} 模拟器预检通过"))
     return findings
 
 
-def _cmake_text(project: SimulatorProject, profile: dict[str, Any]) -> str:
+def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_sources: list[Path], asset_sources: list[Path]) -> str:
     lvgl_root = Path(str(profile["lvgl_root"])).as_posix()
-    assets_dir = Path(str(profile.get("assets_dir", "")))
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
-    generated_sources = []
-    # Generator API v3 keeps the data contract implementation in its own
-    # directory. Treat it as a first-class simulator source/include root so a
-    # data-enabled preview exercises the same runtime as a device build.
-    for folder in ("pages", "components", "data", "router", "user"):
-        root = project.generated_dir / folder
-        if root.is_dir():
-            generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in root.glob("*.c")))
+    # Generators return the files produced by this revision. Preserved user
+    # hooks stay in the target while stale files from a previous API do not.
     font_dir = project.generated_dir / "dependencies" / "fonts"
     if font_dir.is_dir():
-        generated_sources.extend(sorted(path.relative_to(project.root).as_posix() for path in font_dir.glob("*.c")))
-    source_lines = "\n    ".join(f'"{item}"' for item in generated_sources) or ""
-    asset_sources = []
-    if assets_dir.is_dir():
-        asset_sources = sorted(path.as_posix() for path in assets_dir.glob("*.c"))
-    asset_lines = "\n    ".join(f'"{item}"' for item in asset_sources)
+        generated_sources.extend(font_dir.glob("*.c"))
+    source_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(set(generated_sources)))
+    asset_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(asset_sources))
     assets_set = f"set(UI_ASSET_SOURCES\n    {asset_lines}\n)" if asset_lines else "set(UI_ASSET_SOURCES)"
     backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     extra_includes = ""
@@ -1053,7 +1037,7 @@ target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/user"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
-    "{assets_dir.as_posix() if assets_dir.as_posix() != "." else ""}"{extra_includes})
+    {extra_includes})
 target_compile_definitions({project.executable_name[:-4]} PRIVATE {extra_defs})
 target_link_libraries({project.executable_name[:-4]} PRIVATE {extra_libs})
 {post_build}'''
@@ -1113,11 +1097,13 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
     font_cases = "\n".join(f"    case {size}: return &{project_font_symbol(size)};" for size in project_font_sizes(project))
     fingerprint = dsl_ipc_fingerprint(project)
     backend_name = normalize_preview_backend(backend)
-    # Generator API v3 is caller-owned (ui_project_t), while v2 exposes the
-    # heap-backed ui_router_create() helper. Keep the simulator startup in
-    # lockstep with the generated delivery API.
-    is_v3 = requires_data_port(project) or str(project.get("generator_api_version", "2")) in {"3", "v3"}
-    if is_v3:
+    api = resolve_generation_target(project)
+    includes = '#include "ui_generated.h"\n#include "ui_user_hooks.h"'
+    if api == 1:
+        includes = '#include "ui_router.h"\n#define ui_router_current_root ui_router_current'
+        router_startup = """    ui_router_t *router = ui_router_create(lv_display_get_screen_active(display));
+    ui_live_router = router;"""
+    elif api >= 3:
         router_startup = """    ui_project_t project;
     ui_project_hooks_t hooks;
     memset(&project, 0, sizeof(project));
@@ -1147,8 +1133,7 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
 #include <SDL2/SDL.h>
 #endif
 #include "lvgl.h"
-#include "ui_generated.h"
-#include "ui_user_hooks.h"
+{includes}
 #include "ui_project_font.h"
 
 #define UI_LIVE_MAX_OBJECTS 128
@@ -1725,11 +1710,12 @@ int main(int argc, char **argv) {{
 '''
 
 
-def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, Any]) -> SimulatorProject:
+def create_project(
+    spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
+) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
-    # 图片 C 资源正是在下面的 generate() 中产生的；创建工程前只检查工具链，
-    # 否则首次预览会被“尚未生成的资源”错误拦截。独立预检仍保持原有严格行为。
-    findings = preflight(spec, profile, check_assets=False)
+    resources = resources or ProjectAssets()
+    findings = preflight(spec, profile, resources=resources)
     errors = [item.message for item in findings if item.level == "错误"]
     if errors:
         raise ValueError("\n".join(errors))
@@ -1741,14 +1727,23 @@ def create_project(spec: dict[str, Any], output_dir: Path, profile: dict[str, An
     root = output_dir / ".ui_simulator"
     generated_dir = root / "generated"
     build_dir = root / "build"
-    root.mkdir(parents=True, exist_ok=True)
-    generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=True)
-    generate_project_font(project_spec, generated_dir, profile)
+    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=True, resources=resources)
+    font_profile = {**find_font_converter(), **profile}
+    generate_project_font(project_spec, generated_dir, font_profile)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
-    delivery_profile["assets_dir"] = str(generated_dir / "dependencies" / "lvgl_assets")
+    assets_dir = generated_dir / "dependencies" / "lvgl_assets"
+    asset_sources = [path for path in emitted if path.parent == assets_dir and path.suffix == ".c"]
+    source_dirs = {generated_dir / name for name in ("pages", "components", "data", "router", "user")}
+    generated_sources = [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs]
+    api = resolve_generation_target(project_spec)
+    for name, minimum in (("ui_user_hooks.c", 2), ("ui_device_data_port.c", 3)):
+        path = generated_dir / "user" / name
+        if api >= minimum and path.is_file():
+            generated_sources.append(path)
+    delivery_profile["assets_dir"] = str(assets_dir)
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
-    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile))
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
     _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height, delivery_profile["backend"]))
     _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec, delivery_profile["backend"]))

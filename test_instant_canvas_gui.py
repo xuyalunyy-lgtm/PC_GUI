@@ -25,7 +25,6 @@ class InstantCanvasGuiTests(unittest.TestCase):
         host.available = True
         host.last_error = ""
         host.post_json = mock.Mock()
-        host.set_asset_root = mock.Mock()
         host.destroy = mock.Mock()
         self.app._canvas_host = host
         self.app._canvas_bridge.mark_ready()
@@ -669,7 +668,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.assertEqual(button.get("parent"), host["id"])
 
     def test_import_image_and_switch_event(self) -> None:
-        from editor_core import IMAGE_DIR, _PLACEHOLDER_PNG
+        from editor_core import _PLACEHOLDER_PNG
 
         self.app.handle_command({"name": "new_project"})
         payload = {
@@ -681,7 +680,8 @@ class InstantCanvasGuiTests(unittest.TestCase):
         image = result["state"]["selected_widget"]
         self.assertEqual(image["type"], "image")
         self.assertEqual(image["asset"], "zz_picked.png")
-        self.assertTrue((IMAGE_DIR / "zz_picked.png").is_file())
+        self.assertEqual(self.app._resources.resolve(image["asset"]).read_bytes(), _PLACEHOLDER_PNG)
+        self.assertTrue(self.app._resources.image_dir.is_relative_to(self.app._recovery.session_dir))
         result = self.app.handle_command({"name": "import_image", "payload": {**payload, "replace": True}})
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["state"]["selected_widget"]["asset"], "zz_picked.png")

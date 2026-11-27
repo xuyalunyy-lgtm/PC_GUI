@@ -159,6 +159,7 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
     for label, path in (
         ("Overlay", "frontend.overlay_ms.p95"),
         ("属性本地反馈", "timings.property_feedback.p95_ms"),
+        ("属性内核确认", "timings.property_commit.p95_ms"),
         ("选择", "timings.select.p95_ms"),
         ("树搜索", "timings.search.p95_ms"),
         ("绑定预检查", "timings.binding_preflight.p95_ms"),

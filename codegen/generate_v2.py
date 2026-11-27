@@ -22,6 +22,8 @@ from codegen.runtime_state import (
 from codegen.c_support import BEGIN, END, c_utf8_string
 from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
 from infrastructure.assets import materialize_dependencies
+from infrastructure.project_assets import ProjectAssets
+from domain.identifiers import image_safe_identifiers, image_symbol
 
 
 def _size_expr(size: SizeExpr) -> str:
@@ -180,10 +182,6 @@ def _event_code(name: str, dsl_path: str = "") -> str:
     return _EVENT_CODES[name]
 
 
-def _image_symbol(asset: str) -> str:
-    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(str(asset)).stem)
-
-
 def emit_page_files(
     project: ProjectIR,
     page: PageIR,
@@ -282,12 +280,12 @@ def emit_page_files(
         if widget.props.get("component"):
             source.include_local(f"ui_component_{widget.props['component']}.h")
     image_assets = sorted({
-        str(widget.props.get("asset"))
+        image_symbol(str(widget.props["asset"]))
         for widget in page.widgets
         if widget.type == "image" and widget.props.get("asset")
     })
-    for asset in image_assets:
-        source.line(f"LV_IMAGE_DECLARE({_image_symbol(asset)});")
+    for symbol in image_assets:
+        source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
         source.line("void ui_live_register(const char *id, lv_obj_t *obj);")
     source.blank()
@@ -476,20 +474,7 @@ def emit_page_files(
             source._indent -= 1
             source.line("}")
         if widget.type == "image" and widget.props.get("asset"):
-            symbol = _image_symbol(str(widget.props["asset"]))
-            is_gif = str(widget.props.get("asset", "")).lower().endswith(".gif")
-            if is_gif:
-                source.line(f"lv_gif_set_color_format(page->{widget.c_ident}, LV_COLOR_FORMAT_ARGB8888);")
-                source.line(f"lv_gif_set_src(page->{widget.c_ident}, &{symbol});")
-            else:
-                source.line(f"lv_image_set_src(page->{widget.c_ident}, &{symbol});")
-            align = {
-                "contain": "LV_IMAGE_ALIGN_CONTAIN",
-                "stretch": "LV_IMAGE_ALIGN_STRETCH",
-                "cover": "LV_IMAGE_ALIGN_COVER",
-                "center": "LV_IMAGE_ALIGN_CENTER",
-            }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
-            source.line(f"lv_image_set_inner_align(page->{widget.c_ident}, {align});")
+            _emit_image_source(source, widget, f"page->{widget.c_ident}")
         if widget.type in {"slider", "bar", "arc"}:
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))
@@ -1118,6 +1103,23 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
+def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
+    asset = str(widget.props["asset"])
+    symbol = image_symbol(asset)
+    if asset.lower().endswith(".gif"):
+        source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
+        source.line(f"lv_gif_set_src({obj}, &{symbol});")
+    else:
+        source.line(f"lv_image_set_src({obj}, &{symbol});")
+    align = {
+        "contain": "LV_IMAGE_ALIGN_CONTAIN",
+        "stretch": "LV_IMAGE_ALIGN_STRETCH",
+        "cover": "LV_IMAGE_ALIGN_COVER",
+        "center": "LV_IMAGE_ALIGN_CENTER",
+    }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
+    source.line(f"lv_image_set_inner_align({obj}, {align});")
+
+
 def emit_component_files(component) -> tuple[str, str]:
     name = component.name
     external_bindings = [
@@ -1170,6 +1172,17 @@ def emit_component_files(component) -> tuple[str, str]:
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    image_assets = sorted({image_symbol(str(widget.props["asset"])) for widget in component.widgets
+                           if widget.type == "image" and widget.props.get("asset")})
+    label_names = {
+        widget.c_ident: widget.button_label_ident or f"{widget.c_ident}_label"
+        for widget in component.widgets if widget.type == "button" and "text" in widget.props
+    }
+    local_names = image_safe_identifiers(
+        [*(widget.c_ident for widget in component.widgets), *label_names.values()], image_assets,
+    )
+    for symbol in image_assets:
+        source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
     source.line("(void)props;")
@@ -1180,22 +1193,26 @@ def emit_component_files(component) -> tuple[str, str]:
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
     parents: dict[str | None, str] = {None: "root"}
     for widget in component.widgets:
+        obj = local_names.get(widget.c_ident, widget.c_ident)
         parent_c = parents.get(widget.parent_id, "root")
-        source.line(f"lv_obj_t *{widget.c_ident} = {_creator(widget, '9')}({parent_c});")
-        source.line(f"if (!{widget.c_ident}) {{ lv_obj_delete(root); return NULL; }}")
-        source.line(f"lv_obj_set_pos({widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
-        source.line(f"lv_obj_set_size({widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
-        parents[widget.user_id] = widget.c_ident
+        source.line(f"lv_obj_t *{obj} = {_creator(widget, '9')}({parent_c});")
+        source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
+        source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
+        source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
+        parents[widget.user_id] = obj
+        if widget.type == "image" and widget.props.get("asset"):
+            _emit_image_source(source, widget, obj)
         if widget.type == "label" and "text" in widget.props:
             text = str(widget.props["text"])
             if text.startswith("{{") and text.endswith("}}"):
                 key = text[2:-2]
-                source.line(f"lv_label_set_text({widget.c_ident}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
+                source.line(f"lv_label_set_text({obj}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
             else:
-                source.line(f"lv_label_set_text({widget.c_ident}, {c_utf8_string(text)});")
+                source.line(f"lv_label_set_text({obj}, {c_utf8_string(text)});")
         if widget.type == "button" and "text" in widget.props:
-            label_ident = widget.button_label_ident or f"{widget.c_ident}_label"
-            source.line(f"lv_obj_t *{label_ident} = lv_label_create({widget.c_ident});")
+            label_ident = label_names[widget.c_ident]
+            label_ident = local_names.get(label_ident, label_ident)
+            source.line(f"lv_obj_t *{label_ident} = lv_label_create({obj});")
             source.line(f"if (!{label_ident}) {{ lv_obj_delete(root); return NULL; }}")
             source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
             source.line(f"lv_obj_center({label_ident});")
@@ -1205,7 +1222,7 @@ def emit_component_files(component) -> tuple[str, str]:
                 "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
             }
             extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
-            source.line(f"{setters[widget.type]}({widget.c_ident}, {c_utf8_string(str(widget.props['text']))}{extra});")
+            source.line(f"{setters[widget.type]}({obj}, {c_utf8_string(str(widget.props['text']))}{extra});")
     source.line("return root;")
     source.end_block()
     source.blank()
@@ -1296,7 +1313,7 @@ def emit_cmake(project: ProjectIR) -> str:
     pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
     components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
     asset_sources = sorted({
-        f"dependencies/lvgl_assets/{_image_symbol(str(widget.props.get('asset')))}.c"
+        f"dependencies/lvgl_assets/{image_symbol(str(widget.props.get('asset')))}.c"
         for scope in (*project.pages, *project.components)
         for widget in scope.widgets
         if widget.type == "image" and widget.props.get("asset")
@@ -1420,12 +1437,15 @@ def generate_v2(
     preserve_user: bool = True,
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
+    resources: ProjectAssets | None = None,
 ) -> list[Path]:
     validate_spec(spec)
     project = lower_project(spec, generator_api_version=2)
+    project_spec = normalize_project(spec, copy_data=False)
+    project_spec["lvgl_version"] = project.lvgl_version
+    dependency_paths = materialize_dependencies(project_spec, out, resources=resources)
     out.mkdir(parents=True, exist_ok=True)
     export_legacy_slots(out)
-    dependency_paths = materialize_dependencies(normalize_project(spec), out)
     paths: list[Path] = list(dependency_paths)
     generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
 

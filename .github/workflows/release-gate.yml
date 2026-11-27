@@ -88,6 +88,12 @@ jobs:
           }
           python @arguments
 
+      - name: Save and publish through the desktop editor
+        run: python scripts/verify_editor_workflow.py --publication --output artifacts/editor-publication
+
+      - name: Verify project-local images and explicit migration
+        run: python scripts/verify_project_resources.py
+
       - name: Save WebView2 relative baseline
         if: ${{ always() && steps.restore-webview2-baseline.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -116,6 +122,10 @@ jobs:
           name: webview2-release-evidence
           path: |
             artifacts/webview2-baseline/**
+            artifacts/editor-publication/**/verification.json
+            artifacts/editor-publication/**/screenshots/*.png
+            artifacts/r2-resource-workflow/**/verification.json
+            artifacts/r2-resource-workflow/**/screenshots/*.png
             ui_productivity_gui.log
           if-no-files-found: ignore
 

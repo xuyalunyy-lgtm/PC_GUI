@@ -505,6 +505,12 @@
             <label><input type="checkbox" id="issue-filter-warning" checked /> 警告 <span id="issue-count-warning">0</span></label>
             <label><input type="checkbox" id="issue-filter-info" checked /> 信息 <span id="issue-count-info">0</span></label>
           </div>
+          <section id="legacy-assets" aria-labelledby="legacy-assets-title" hidden>
+            <h3 id="legacy-assets-title">共享目录中的旧版资源</h3>
+            <p>这些资源尚未加入工程，不会从共享目录自动加载。</p>
+            <ul id="legacy-assets-list"></ul>
+            <button type="button" id="btn-migrate-legacy-assets" hidden>迁入工程…</button>
+          </section>
           <ul id="issues"></ul>
         </section>
         <section class="side-panel" data-panel="log">
@@ -532,7 +538,7 @@
       <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
     </div>
-    <footer id="status-bar"><span id="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
+    <footer id="status-bar"><span id="status" role="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
   </div>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
@@ -551,7 +557,7 @@
     </div>
   </div>
   <div id="confirm-modal" hidden>
-    <div class="app-modal-card" role="dialog" aria-modal="true">
+    <div class="app-modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-hint">
       <h3 id="confirm-modal-title">确认</h3>
       <p id="confirm-modal-hint"></p>
       <div class="app-modal-actions" id="confirm-modal-actions"></div>

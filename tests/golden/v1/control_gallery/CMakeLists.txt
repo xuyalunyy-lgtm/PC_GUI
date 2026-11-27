@@ -9,6 +9,8 @@ add_library(ui_generated STATIC
     pages/page_extra.c
     router/ui_router.c
     components/comp_status_card.c
+    dependencies/lvgl_assets/ui_img_demo.c
+    dependencies/lvgl_assets/ui_img_placeholder.c
 )
 target_include_directories(ui_generated PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/pages

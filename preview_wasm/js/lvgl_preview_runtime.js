@@ -369,6 +369,7 @@
     this._requestToken = 0;
     this._applyTail = Promise.resolve();
     this._structKey = "";
+    this._resourceScope = "";
     this._fontDigest = "";
     this._assetAbort = null;
     this._metrics = {
@@ -395,6 +396,7 @@
     this._transientEdits = Object.create(null);
     this._frameCache = null;
     this._imageData = null;
+    this._frameSuspended = false;
     this._assets = new AssetCache();
   }
 
@@ -452,22 +454,6 @@
       this.setStatus(STATUS.FAILED, { message: String(err && err.message || err) });
       this.onError(err);
       return false;
-    }
-  };
-
-  LvglPreviewRuntime.prototype._ensureHost = function (width, height) {
-    if (this.host && this.width === width && this.height === height) return;
-    if (this.host) this.module._js_preview_host_destroy(this.host);
-    this.host = this.module._js_preview_host_create(width, height);
-    if (!this.host) throw new Error("LVGL framebuffer 创建失败");
-    this.width = width;
-    this.height = height;
-    this.stride = this.module._js_preview_host_stride(this.host);
-    this._frameCache = null;
-    this._imageData = null;
-    if (this.canvas) {
-      this.canvas.width = width;
-      this.canvas.height = height;
     }
   };
 
@@ -572,8 +558,7 @@
     checkedCall(this, rc, op);
   };
 
-  LvglPreviewRuntime.prototype._loadFont = async function (op, warnings) {
-    const generation = this.generation;
+  LvglPreviewRuntime.prototype._loadFont = async function (op, warnings, isCurrent) {
     const list = warnings || [];
     const signal = this._assetAbort && this._assetAbort.signal;
     const path = String(op.asset || "");
@@ -601,8 +586,8 @@
         if (!encoded || !encoded.length) throw assetFail("fetch", "字体加载失败: " + path);
         return { bytes: encoded };
       });
+      if (!isCurrent()) return;
       this._emitAssets();
-      if (generation !== this.generation) return;
       const encoded = entry.bytes;
       const ptr = this.module._malloc(encoded.length);
       if (!ptr) {
@@ -620,19 +605,18 @@
         this.module._free(ptr);
       }
     } catch (err) {
-      if (err && (err.name === "AbortError" || err.code === 20)) return;
+      if (!isCurrent() || (err && (err.name === "AbortError" || err.code === 20))) return;
       warnAsset(this, list, String(err && err.message || err), op);
       this._emitAssets();
     }
   };
 
-  LvglPreviewRuntime.prototype._loadImage = async function (op, warnings) {
+  LvglPreviewRuntime.prototype._loadImage = async function (op, warnings, isCurrent) {
     const list = warnings || [];
     if (typeof global.fetch !== "function" && typeof this.options.readAssetBytes !== "function") {
       warnAsset(this, list, "当前环境无法拉取图片: " + op.asset, op);
       return;
     }
-    const generation = this.generation;
     const signal = this._assetAbort && this._assetAbort.signal;
     const path = String(op.asset || "");
     const digest = String(op.digest || op.sha256 || "");
@@ -712,8 +696,8 @@
           global.URL.revokeObjectURL(url);
         }
       });
+      if (!isCurrent()) return;
       this._emitAssets();
-      if (generation !== this.generation) return;
 
       if (kind === "gif") {
         const ptr = this.module._malloc(entry.bytes.length);
@@ -766,7 +750,7 @@
         this.module._free(ptr);
       }
     } catch (err) {
-      if (err && (err.name === "AbortError" || err.code === 20)) return;
+      if (!isCurrent() || (err && (err.name === "AbortError" || err.code === 20))) return;
       warnAsset(this, list, String(err && err.message || err), op);
       this._emitAssets();
     }
@@ -861,18 +845,29 @@
     this._metrics.host_recreate_count += 1;
   };
 
-  LvglPreviewRuntime.prototype.applyProgram = function (program) {
-    const token = ++this._requestToken;
-    if (this._assetAbort) {
-      try { this._assetAbort.abort(); } catch (_err) { /* ignore */ }
-    }
+  LvglPreviewRuntime.prototype.cancelPendingApply = function () {
+    this._requestToken += 1;
+    if (this._assetAbort) this._assetAbort.abort();
+    this._assetAbort = null;
+  };
+
+  LvglPreviewRuntime.prototype._beginApply = function () {
+    this.cancelPendingApply();
     this._assetAbort = typeof global.AbortController === "function" ? new global.AbortController() : null;
+    return this._requestToken;
+  };
+
+  // The optional owner predicate is checked after asynchronous assets and
+  // before canvas writes. onPaint runs synchronously after a real blit.
+  LvglPreviewRuntime.prototype.applyProgram = function (program, options = {}) {
+    const token = this._beginApply();
+    const isCurrent = () => token === this._requestToken && (!options.isCurrent || options.isCurrent());
     const run = () => {
-      if (token !== this._requestToken) {
+      if (!isCurrent()) {
         this._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
       }
-      return this._applyProgramNow(program, token);
+      return this._applyProgramNow(program, isCurrent, options);
     };
     const result = this._applyTail.then(run, run);
     this._applyTail = result.catch(function () {});
@@ -883,31 +878,32 @@
    * PreviewDelta 热路径：属性/绝对几何增量，不整树重建。
    * layout/tree/full 回退到 applyProgram。
    */
-  LvglPreviewRuntime.prototype.applyDelta = function (delta, fullProgram) {
+  LvglPreviewRuntime.prototype.applyDelta = function (delta, fullProgram, options = {}) {
     const kind = String(delta && delta.kind || "");
-    if (!delta || kind === "full" || kind === "tree" || kind === "layout") {
-      return this.applyProgram(fullProgram || {
-        version: LvglPreviewRuntime.PROTOCOL_VERSION,
-        generation: Number(delta && delta.generation) || this.generation + 1,
-        screen: (delta && delta.screen) || { width: this.width, height: this.height },
-        ops: (delta && delta.ops) || [],
-      });
-    }
-    const token = ++this._requestToken;
+    const token = this._beginApply();
+    const isCurrent = () => token === this._requestToken && (!options.isCurrent || options.isCurrent());
     const self = this;
     const run = async function () {
-      if (token !== self._requestToken) {
+      if (!isCurrent()) {
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
-      if (!self.host || !self.module) {
-        return self.applyProgram(fullProgram);
+      if (!self.host || self._frameSuspended || !delta || delta.base_generation !== self.generation
+          || (fullProgram && (fullProgram.resource_scope || "") !== self._resourceScope)
+          || (kind !== "hot" && kind !== "resource")) {
+        return self._applyProgramNow(fullProgram || {
+          version: LvglPreviewRuntime.PROTOCOL_VERSION,
+          generation: Number(delta && delta.generation) || self.generation + 1,
+          screen: (delta && delta.screen) || { width: self.width, height: self.height },
+          ops: (delta && delta.ops) || [],
+        }, isCurrent, options);
       }
       const nextGeneration = Number(delta.generation) || self.generation;
       if (nextGeneration < self.generation) {
         self._recordApply("stale", 0, ["old_generation"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
+      self._frameSuspended = true;
       self.generation = nextGeneration;
       if (typeof self.module._js_preview_host_adopt_generation === "function") {
         checkedCall(self, self.module._js_preview_host_adopt_generation(self.host, self.generation), { op: "adopt_generation" });
@@ -916,12 +912,14 @@
       const program = { ops: delta.ops || [], generation: nextGeneration, screen: delta.screen || {} };
       if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
       const reloadFonts = kind === "resource";
-      const mutate = await self._applyMutateOps(program, token, warnings, { reloadFonts: reloadFonts });
-      if (mutate.stale) {
+      const mutate = await self._applyMutateOps(program, isCurrent, warnings, { reloadFonts, delta: true });
+      if (mutate.stale || !isCurrent()) {
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
-      self._paint();
+      const painted = self._paint();
+      self._frameSuspended = false;
+      if (painted && options.onPaint) options.onPaint();
       self._recordApply("delta", mutate.applied, delta.reasons || [kind]);
       self.setStatus(STATUS.READY, {
         applied: mutate.applied,
@@ -934,6 +932,7 @@
       return {
         applied: mutate.applied,
         mode: "wasm",
+        painted: painted,
         warnings: warnings,
         incremental: true,
         delta: true,
@@ -945,46 +944,44 @@
     return result;
   };
 
-  LvglPreviewRuntime.prototype._applyMutateOps = async function (program, requestToken, warnings, options) {
-    const opts = options || {};
+  LvglPreviewRuntime.prototype._applyMutateOps = async function (program, isCurrent, warnings, opts) {
     const reloadFonts = !!opts.reloadFonts;
     let applied = 0;
     if (reloadFonts) {
       const fontOps = (program.ops || []).filter(function (op) { return op && op.op === "load_font"; });
       if (fontOps.length) {
-        await Promise.all(fontOps.map((op) => this._loadFont(op, warnings)));
-        if (requestToken !== this._requestToken) return { applied: 0, stale: true };
+        await Promise.all(fontOps.map((op) => this._loadFont(op, warnings, isCurrent)));
+        if (!isCurrent()) return { applied: 0, stale: true };
         applied += fontOps.length;
       }
     }
     this._pendingAssets = [];
     for (const op of program.ops || []) {
-      if (requestToken !== this._requestToken) return { applied: 0, stale: true };
+      if (!isCurrent()) return { applied: 0, stale: true };
       if (!op || TREE_OPS[op.op]) continue;
       if (op.op === "load_image") {
-        this._pendingAssets.push(this._loadImage(op, warnings));
+        this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
         continue;
       }
       this._applyOp(op);
       applied += 1;
     }
     if (this._pendingAssets.length) {
-      const assetGeneration = this.generation;
       await Promise.all(this._pendingAssets);
-      if (assetGeneration !== this.generation || requestToken !== this._requestToken) {
-        return { applied: 0, stale: true };
-      }
-      checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit_assets" });
+      if (!isCurrent()) return { applied: 0, stale: true };
+    }
+    if (this._pendingAssets.length || (opts.delta && applied)) {
+      checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit" });
       applied += 1;
     }
     return { applied: applied, stale: false };
   };
 
-  LvglPreviewRuntime.prototype._applyProgramNow = async function (program, requestToken) {
+  LvglPreviewRuntime.prototype._applyProgramNow = async function (program, isCurrent, options) {
     const errors = LvglPreviewRuntime.validateProgram(program);
     if (errors.length) throw new Error(errors.join("; "));
     /* 迟到的旧 generation 静默丢弃，不当作同步失败。 */
-    if (Number(program.generation) < this.generation) {
+    if ((program.resource_scope || "") === this._resourceScope && Number(program.generation) < this.generation) {
       this._recordApply("stale", 0, ["old_generation"]);
       return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
     }
@@ -993,7 +990,6 @@
       this._recordApply("none", 0, ["wasm_missing"]);
       return { applied: 0, mode: "none", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
     }
-    this.rememberHandles(program);
     const nextGeneration = Number(program.generation) || 1;
     const screen = program.screen || {};
     const nextWidth = Number(screen.width) || 320;
@@ -1001,8 +997,14 @@
     const classification = classifyProgramUpdate(program.ops, { width: nextWidth, height: nextHeight });
     const nextStruct = classification.structureKey;
     const nextFontDigest = classification.fontDigest;
+    const scope = program.resource_scope || "";
+    const scopeChanged = scope !== this._resourceScope;
+    // An image which fails to load must not inherit the last project's
+    // descriptor on an otherwise identical widget. Switch hosts, not just URLs.
     const canIncremental = !!(
       this.host
+      && !scopeChanged
+      && !this._frameSuspended
       && this._structKey
       && this._structKey === nextStruct
       && this.width === nextWidth
@@ -1012,23 +1014,27 @@
     );
 
     if (canIncremental) {
+      this._frameSuspended = true;
+      this.rememberHandles(program);
       this.generation = nextGeneration;
       checkedCall(this, this.module._js_preview_host_adopt_generation(this.host, this.generation), { op: "adopt_generation" });
       const warnings = [];
-      const fontChanged = this._fontDigest !== nextFontDigest;
+      const fontChanged = !!options.retryFonts || this._fontDigest !== nextFontDigest;
       this.setStatus(STATUS.SYNCING, {
         ops: program.ops.length,
         incremental: true,
         font_reload: fontChanged,
       });
       try {
-        const mutate = await this._applyMutateOps(program, requestToken, warnings, { reloadFonts: fontChanged });
-        if (mutate.stale) {
+        const mutate = await this._applyMutateOps(program, isCurrent, warnings, { reloadFonts: fontChanged });
+        if (mutate.stale || !isCurrent()) {
           this._recordApply("stale", 0, ["stale_request"]);
           return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
         }
         this._fontDigest = nextFontDigest;
-        this._paint();
+        const painted = this._paint();
+        this._frameSuspended = false;
+        if (painted && options.onPaint) options.onPaint();
         this._recordApply("incremental", mutate.applied, fontChanged ? ["font_digest"] : []);
         this.setStatus(STATUS.READY, {
           applied: mutate.applied,
@@ -1040,12 +1046,16 @@
         return {
           applied: mutate.applied,
           mode: "wasm",
+          painted: painted,
           warnings: warnings,
           incremental: true,
           diagnostics: this.getDiagnostics(),
         };
       } catch (err) {
-        this.setStatus(STATUS.DEGRADED, { message: String(err && err.message || err), retained_frame: true });
+        if (isCurrent()) {
+          this.cancelPendingApply();
+          this.setStatus(STATUS.DEGRADED, { message: String(err && err.message || err), retained_frame: true });
+        }
         throw err;
       }
     }
@@ -1055,25 +1065,45 @@
       structuralReasons.push("heap_watermark");
     }
     const previous = {
-      host: this.host, generation: this.generation, width: this.width,
-      height: this.height, stride: this.stride, structKey: this._structKey,
-      fontDigest: this._fontDigest,
+      host: this.host, generation: this.generation, width: this.width, height: this.height,
+      stride: this.stride, suspended: this._frameSuspended, assets: this._assets,
     };
+    const module = this.module;
+    const candidate = module._js_preview_host_create(nextWidth, nextHeight);
+    if (!candidate) throw new Error("LVGL framebuffer 创建失败");
+    this.host = candidate;
     this.generation = nextGeneration;
-    /* 在候选 host 上构建；失败时保留并恢复上一张有效 framebuffer。 */
-    this.host = 0;
-    this.width = 0;
-    this.height = 0;
-    this.stride = 0;
-    this._structKey = "";
-    this._fontDigest = "";
-    this._ensureHost(nextWidth, nextHeight);
-    const candidate = this.host;
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.stride = module._js_preview_host_stride(candidate);
+    this._frameSuspended = true;
+    if (scopeChanged) this._assets = new AssetCache();
+    const restore = () => {
+      // destroy() already freed the active candidate while its assets were pending.
+      if (this.module !== module) {
+        if (previous.host) module._js_preview_host_destroy(previous.host);
+        return;
+      }
+      this.module._js_preview_host_destroy(candidate);
+      this.host = previous.host;
+      this.generation = previous.generation;
+      this.width = previous.width;
+      this.height = previous.height;
+      this.stride = previous.stride;
+      this._frameSuspended = previous.suspended;
+      this._assets = previous.assets;
+    };
+    const discard = () => {
+      restore();
+      this._recordApply("stale", 0, ["stale_request"]);
+      return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
+    };
     this._pendingAssets = [];
     const warnings = [];
     this.setStatus(STATUS.SYNCING, { ops: program.ops.length, structural_reasons: structuralReasons });
+    let applied = 0;
+    let painted = false;
     try {
-      let applied = 0;
       const fontOps = [];
       const otherOps = [];
       for (const op of program.ops) {
@@ -1086,93 +1116,62 @@
         applied += 1;
       }
       if (fontOps.length) {
-        await Promise.all(fontOps.map((op) => this._loadFont(op, warnings)));
-        if (requestToken !== this._requestToken) {
-          if (candidate) this.module._js_preview_host_destroy(candidate);
-          this.host = previous.host;
-          this.generation = previous.generation;
-          this.width = previous.width;
-          this.height = previous.height;
-          this.stride = previous.stride;
-          this._structKey = previous.structKey;
-          this._fontDigest = previous.fontDigest;
-          this._recordApply("stale", 0, ["stale_request"]);
-          return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
-        }
+        await Promise.all(fontOps.map((op) => this._loadFont(op, warnings, isCurrent)));
+        if (!isCurrent()) return discard();
         applied += fontOps.length;
       }
       for (const op of otherOps) {
-        if (requestToken !== this._requestToken) {
-          if (candidate) this.module._js_preview_host_destroy(candidate);
-          this.host = previous.host;
-          this.generation = previous.generation;
-          this.width = previous.width;
-          this.height = previous.height;
-          this.stride = previous.stride;
-          this._structKey = previous.structKey;
-          this._fontDigest = previous.fontDigest;
-          this._recordApply("stale", 0, ["stale_request"]);
-          return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
-        }
+        if (!isCurrent()) return discard();
         if (op.op === "load_image") {
-          this._pendingAssets.push(this._loadImage(op, warnings));
+          this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
           continue;
         }
         this._applyOp(op);
         applied += 1;
       }
       if (this._pendingAssets.length) {
-        const assetGeneration = this.generation;
         await Promise.all(this._pendingAssets);
-        if (assetGeneration !== this.generation || requestToken !== this._requestToken) {
-          if (candidate) this.module._js_preview_host_destroy(candidate);
-          this.host = previous.host;
-          this.generation = previous.generation;
-          this.width = previous.width;
-          this.height = previous.height;
-          this.stride = previous.stride;
-          this._structKey = previous.structKey;
-          this._fontDigest = previous.fontDigest;
-          this._recordApply("stale", 0, ["stale_request"]);
-          return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
-        }
+        if (!isCurrent()) return discard();
         checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit_assets" });
       }
-      if (previous.host) {
-        this.module._js_preview_host_destroy(previous.host);
-        if (structuralReasons.indexOf("heap_watermark") >= 0) this._metrics.host_recreate_count += 1;
-      }
-      this._structKey = nextStruct;
-      this._fontDigest = nextFontDigest;
-      this._paint();
-      this._recordApply("full", applied, structuralReasons);
-      this.setStatus(STATUS.READY, {
-        applied: applied,
-        warnings: warnings.length,
-        incremental: false,
-        diagnostics: this.getDiagnostics(),
-      });
-      this._startLoop();
-      return {
-        applied: applied,
-        mode: "wasm",
-        warnings: warnings,
-        incremental: false,
-        diagnostics: this.getDiagnostics(),
-      };
+      if (!isCurrent()) return discard();
+      // Only a committed host writes the canvas. In particular, resizing an
+      // HTML canvas clears it even if the dimensions have not changed.
+      painted = this._paint(true);
     } catch (err) {
-      if (candidate) this.module._js_preview_host_destroy(candidate);
-      this.host = previous.host;
-      this.generation = previous.generation;
-      this.width = previous.width;
-      this.height = previous.height;
-      this.stride = previous.stride;
-      this._structKey = previous.structKey;
-      this._fontDigest = previous.fontDigest;
-      this._paint();
-      this.setStatus(STATUS.DEGRADED, { message: String(err && err.message || err), retained_frame: !!previous.host });
+      restore();
+      if (isCurrent()) {
+        this.cancelPendingApply();
+        this.setStatus(STATUS.DEGRADED, { message: String(err && err.message || err), retained_frame: !!previous.host });
+      }
       throw err;
     }
+    if (previous.host) {
+      this.module._js_preview_host_destroy(previous.host);
+      if (structuralReasons.indexOf("heap_watermark") >= 0) this._metrics.host_recreate_count += 1;
+    }
+    this._frameSuspended = false;
+    this._structKey = nextStruct;
+    this._resourceScope = scope;
+    this._fontDigest = nextFontDigest;
+    this.rememberHandles(program);
+    if (painted && options.onPaint) options.onPaint();
+    this._recordApply("full", applied, structuralReasons);
+    this.setStatus(STATUS.READY, {
+      applied: applied,
+      warnings: warnings.length,
+      incremental: false,
+      diagnostics: this.getDiagnostics(),
+    });
+    this._startLoop();
+    return {
+      applied: applied,
+      mode: "wasm",
+      painted: painted,
+      warnings: warnings,
+      incremental: false,
+      diagnostics: this.getDiagnostics(),
+    };
   };
 
   LvglPreviewRuntime.prototype.copyFrame = function () {
@@ -1229,6 +1228,7 @@
    * 正式文档 revision 到达后，正常 PreviewProgram 会覆盖临时值。
    */
   LvglPreviewRuntime.prototype.beginTransientEdit = function (id) {
+    if (this._frameSuspended) return false;
     const key = String(id || "");
     const base = this._geometryById[key];
     if (!this.host || !base || !this._idToHandle[key]) return false;
@@ -1244,6 +1244,7 @@
   };
 
   LvglPreviewRuntime.prototype.setTransientGeometry = function (id, patch) {
+    if (this._frameSuspended) return false;
     const key = String(id || "");
     const edit = this._transientEdits[key];
     const handle = this._idToHandle[key];
@@ -1274,6 +1275,7 @@
   };
 
   LvglPreviewRuntime.prototype.commitTransientEdit = function (id) {
+    if (this._frameSuspended) return false;
     const key = String(id || "");
     const handle = this._idToHandle[key];
     if (!this._transientEdits[key]) return false;
@@ -1285,6 +1287,7 @@
   };
 
   LvglPreviewRuntime.prototype.rollbackTransientEdit = function (id) {
+    if (this._frameSuspended) return false;
     const key = String(id || "");
     const edit = this._transientEdits[key];
     const handle = this._idToHandle[key];
@@ -1314,6 +1317,7 @@
 
   /** 热属性的本地乐观预览；失败返回 false，由正式文档同步兜底。 */
   LvglPreviewRuntime.prototype.setTransientProperty = function (id, name, value, meta) {
+    if (this._frameSuspended) return false;
     const key = String(id || "");
     const handle = this._idToHandle[key];
     if (!handle || !this.module || !this.host) return false;
@@ -1421,22 +1425,29 @@
     }
   };
 
-  LvglPreviewRuntime.prototype._paint = function () {
-    if (!this.canvas || !this.host) return;
-    const context = this.canvas.getContext("2d", { alpha: false });
+  LvglPreviewRuntime.prototype._paint = function (replaceFrame) {
+    if (!this.canvas || !this.host) return false;
     const ptr = this.module._js_preview_host_rgba(this.host);
     const size = this.stride * this.height;
-    if (!ptr || !size) return;
-    if (!this._frameCache || this._frameCache.length !== size) {
+    if (!ptr || !size) return false;
+    const context = this.canvas.getContext("2d", { alpha: false });
+    if (!context) return false;
+    const resized = this.canvas.width !== this.width || this.canvas.height !== this.height;
+    if (!this._imageData || this._imageData.width !== this.width || this._imageData.height !== this.height) {
       this._frameCache = new Uint8ClampedArray(size);
       this._imageData = new ImageData(this._frameCache, this.width, this.height);
+      replaceFrame = true;
     }
-    const x = this.module._js_preview_host_dirty_x(this.host);
-    const y = this.module._js_preview_host_dirty_y(this.host);
-    const width = this.module._js_preview_host_dirty_width(this.host);
-    const height = this.module._js_preview_host_dirty_height(this.host);
+    if (resized) {
+      this.canvas.width = this.width;
+      this.canvas.height = this.height;
+    }
+    const width = replaceFrame || resized ? 0 : this.module._js_preview_host_dirty_width(this.host);
+    const height = width > 0 ? this.module._js_preview_host_dirty_height(this.host) : 0;
     const heap = this.module.HEAPU8;
-    if (width > 0 && height > 0 && this._imageData) {
+    if (width > 0 && height > 0) {
+      const x = this.module._js_preview_host_dirty_x(this.host);
+      const y = this.module._js_preview_host_dirty_y(this.host);
       const left = Math.max(0, x | 0);
       const top = Math.max(0, y | 0);
       const right = Math.min(this.width, left + (width | 0));
@@ -1451,6 +1462,7 @@
       this._frameCache.set(heap.subarray(ptr, ptr + size));
       context.putImageData(this._imageData, 0, 0);
     }
+    return true;
   };
 
   LvglPreviewRuntime.prototype._startLoop = function () {
@@ -1460,7 +1472,7 @@
       self._raf = global.requestAnimationFrame(step);
       const elapsed = self._lastTs ? Math.max(1, Math.min(40, Math.round(ts - self._lastTs))) : 16;
       self._lastTs = ts;
-      if (!self.module || !self.host) return;
+      if (!self.module || !self.host || self._frameSuspended) return;
       self.module._js_preview_host_tick(self.host, elapsed);
       const events = self.pollEvents();
       if (events.length) {
@@ -1472,17 +1484,14 @@
   };
 
   LvglPreviewRuntime.prototype.destroy = function () {
-    this._requestToken += 1;
-    if (this._assetAbort) {
-      try { this._assetAbort.abort(); } catch (_err) { /* ignore */ }
-      this._assetAbort = null;
-    }
+    this.cancelPendingApply();
     if (this._raf && typeof global.cancelAnimationFrame === "function") global.cancelAnimationFrame(this._raf);
     this._raf = 0; this._lastTs = 0;
     if (this.module && this.host) this.module._js_preview_host_destroy(this.host);
     this.host = 0; this.module = null; this.width = 0; this.height = 0; this.stride = 0;
     this._pendingAssets = [];
     this._structKey = "";
+    this._resourceScope = "";
     this._fontDigest = "";
     this._handleToId = Object.create(null);
     this._idToHandle = Object.create(null);
@@ -1491,6 +1500,7 @@
     this._transientEdits = Object.create(null);
     this._frameCache = null;
     this._imageData = null;
+    this._frameSuspended = false;
   };
 
   LvglPreviewRuntime.validateProgram = function (program) {

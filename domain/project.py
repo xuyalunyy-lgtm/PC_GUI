@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import copy
 import re
-from pathlib import Path
 from typing import Any
 
-from domain.identifiers import c_ident
+from domain.identifiers import c_ident, image_symbol
 from domain.generator_versions import parse_api_version
 
 
@@ -284,7 +283,8 @@ def validate_project(data: dict[str, Any]) -> None:
     initial = data.get("initial_page")
     if not isinstance(initial, str) or initial not in page_names:
         raise ValueError(f"initial_page must reference an existing page: {initial}")
-    base = {"framework": data["framework"], "screen": data["screen"], "components": data.get("components", [])}
+    base = {"framework": data["framework"], "screen": data["screen"], "lvgl_version": data.get("lvgl_version", "8"),
+            "components": data.get("components", [])}
     for page in data["pages"]:
         page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
         validate_spec(page_data, _skip_events=True)
@@ -300,6 +300,43 @@ def validate_project(data: dict[str, Any]) -> None:
     # contract itself without a circular import.
     from data_contract import validate_data_contract
     validate_data_contract(data)
+
+
+_STYLE_COLORS = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
+_STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255),
+                  "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE)}
+
+
+def validate_editable_widget_values(widget: dict[str, Any]) -> None:
+    """Widget-local invariants shared by full preflight and incremental edits."""
+    wid = widget.get("id")
+    if widget.get("type") == "image" and widget.get("image_align", "contain") not in {"contain", "stretch", "cover", "center"}:
+        raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
+    if widget.get("type") in {"slider", "bar", "arc"}:
+        minimum, maximum = widget.get("min_value", 0), widget.get("max_value", 100)
+        value = widget.get("value", minimum)
+        if not all(isinstance(item, (int, float)) for item in (minimum, maximum, value)) or not minimum <= value <= maximum:
+            raise ValueError(f"{wid} slider range/value is invalid")
+    style = widget.get("style", {})
+    if not isinstance(style, dict):
+        raise ValueError(f"{wid}.style must be an object")
+    unsupported = set(style) - STYLE_PROPERTIES - {"indicator_color", "knob_color"}
+    if unsupported:
+        raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported))}")
+    for key in _STYLE_COLORS.intersection(style):
+        if not isinstance(style[key], str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", style[key]):
+            raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
+    for key, (minimum, maximum) in _STYLE_NUMBERS.items():
+        if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
+            raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
+    if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
+        raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
+    for key in ("x", "y", "width", "height"):
+        value = widget.get(key, 0)
+        if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
+            raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
+        if key in {"width", "height"} and isinstance(value, (int, float)) and value < 0:
+            raise ValueError(f"{wid} dimensions cannot be negative")
 
 
 def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
@@ -329,10 +366,8 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if "font_size" in screen:
         _normalize_font_size(screen.get("font_size"), "screen.font_size")
     allowed = WIDGET_TYPES
-    style_colors = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
-    style_numbers = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255), "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE)}
     ids = set()
-    image_symbols = set()
+    image_symbols: dict[str, tuple[str, str]] = {}
     for widget in data["widgets"]:
         wid = widget.get("id")
         if not isinstance(wid, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", wid):
@@ -347,36 +382,18 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         if "component" in widget and not isinstance(widget["component"], str):
             raise ValueError(f"{wid}.component must be a string")
         if widget.get("type") == "image":
-            asset = widget.get("asset")
-            if not isinstance(asset, str) or not asset or Path(asset).is_absolute() or ".." in Path(asset).parts:
-                raise ValueError(f"{wid}.asset must be a relative asset path")
-            symbol = "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", Path(asset).stem)
-            if symbol in image_symbols:
-                raise ValueError(f"duplicate LVGL image symbol: {symbol}")
-            image_symbols.add(symbol)
-            image_align = widget.get("image_align", "contain")
-            if image_align not in {"contain", "stretch", "cover", "center"}:
-                raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
-        if widget.get("type") in {"slider", "bar", "arc"}:
-            minimum = widget.get("min_value", 0)
-            maximum = widget.get("max_value", 100)
-            value = widget.get("value", minimum)
-            if not all(isinstance(item, (int, float)) for item in (minimum, maximum, value)) or minimum > maximum or not minimum <= value <= maximum:
-                raise ValueError(f"{wid} slider range/value is invalid")
-        style = widget.get("style", {})
-        if not isinstance(style, dict):
-            raise ValueError(f"{wid}.style must be an object")
-        unsupported_style = set(style) - STYLE_PROPERTIES - {"indicator_color", "knob_color"}
-        if unsupported_style:
-            raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported_style))}")
-        for key in style_colors:
-            if key in style and (not isinstance(style[key], str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", style[key])):
-                raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
-        for key, (minimum, maximum) in style_numbers.items():
-            if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
-                raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
-        if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
-            raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
+            from infrastructure.project_assets import normalize_asset_name
+            location = f"{data['page']}.{wid}.asset"
+            try:
+                asset = normalize_asset_name(widget.get("asset"))
+            except ValueError as exc:
+                raise ValueError(f"{location} must be a relative asset path: {exc}") from exc
+            if data["framework"] == "lvgl":
+                symbol = image_symbol(asset)
+                old_asset, old_location = image_symbols.setdefault(symbol, (asset, location))
+                if old_asset != asset:
+                    raise ValueError(f"{location} ({asset}) collides with {old_location} ({old_asset}): duplicate LVGL image symbol {symbol}")
+        validate_editable_widget_values(widget)
         styles = widget.get("styles", [])
         if styles and not isinstance(styles, list):
             raise ValueError(f"{wid}.styles must be an array")
@@ -449,12 +466,6 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             invalid = [item for item in properties if item not in supported]
             if invalid:
                 raise ValueError(f"{wid}.external_control properties are not supported: {', '.join(invalid)}")
-        for key in ("x", "y", "width", "height"):
-            value = widget.get(key, 0)
-            if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
-                raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
-        if (isinstance(widget.get("width", 0), (int, float)) and widget.get("width", 0) < 0) or (isinstance(widget.get("height", 0), (int, float)) and widget.get("height", 0) < 0):
-            raise ValueError(f"{wid} dimensions cannot be negative")
         if "scrollable" in widget:
             if widget.get("type") not in {"container", "custom_container"}:
                 raise ValueError(f"{wid}.scrollable is only valid on containers")
@@ -525,7 +536,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             if not isinstance(nested, list):
                 raise ValueError(f"{component['name']}.widgets must be an array")
             component_refs = [{key: value for key, value in item.items() if key != "widgets"} for item in components]
-            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": data.get("lvgl_version", "9"), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
+            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": data.get("lvgl_version", "8"), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
 
 
 CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "table", "tabview", "tileview"})

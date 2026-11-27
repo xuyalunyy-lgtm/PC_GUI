@@ -45,6 +45,24 @@ restoration, recording suppression, differences, document isolation and request
 mapping isolation. `test_editor_host.py` checks transport response ordering and a
 desktop adapter that has access only to the public service methods.
 
+## Project publication
+
+`application.project_changes` binds a proposal to a document identity and revision. GUI hot edits share the domain's widget validation and commit only the changed paths. A successful batch creates one revision; a no-op, stale proposal or validation error does not. Selection and run-mode state are not persisted by a proposal.
+
+CLI `generate` / `tune` and desktop export use `application.project_export.prepare_export` to generate in private staging, verify sources, reconcile legacy ownership and compute the expected changes. Desktop export prepares outside the command lock and checks the captured document, revision and on-disk input again before publishing. Exporting does not save a dirty desktop document. `tune` publishes the changed DSL last; unchanged DSL retains its original formatting and timestamps. Treat direct calls to the lower-level Python emitters as build primitives for private output directories, not as the transactional editor/CLI entry point.
+
+`infrastructure.publication` uses a per-user OS lock and a recovery journal in `%LOCALAPPDATA%/LVGLGui/publication` on Windows, separate from autosave drafts. Originals and staged replacements are kept on the target's volume. The editor and CLI recover pending work before using the same document or output tree. A locked rollback or an independently modified target stops recovery with a diagnostic; keep both the journal and the indicated backups, release the lock or resolve the conflicting content, then retry. Other processes do not see an instantaneous cross-file snapshot; a failed publication may leave empty newly created directories.
+
+The ownership receipt `.agent-gui/export-ownership.json` belongs to the editor, not to the generated firmware. Existing `user/` code and unrelated files are not owned. Resolve an ambiguous legacy region or foreign target by moving the hand-written code to a known user-owned location or choosing a fresh export directory. Do not edit an ownership receipt to authorize overwrites.
+
+First save and Save As use the same transaction for the DSL and all referenced original images. A target image with different bytes is a resource conflict, not permission to overwrite the document. Unsaved imports live under the recovery session, not the shared image library; restoring a draft restores its staged originals before handing ownership to the new session. The active `ProjectAssets` token scopes preview URLs, decoded bytes and the LVGL host. Changing project or confirming a migration invalidates the old namespace even if the widget tree and document revision are unchanged.
+
+Each running editor holds an OS lock on its recovery session. Other windows cannot offer, restore, dismiss or delete that session. A crash releases the lock. Restoring an inactive session copies its originals and persists the replacement draft **before** deleting the source; if persistence fails, the old session remains recoverable. Launching or rebuilding the SDK host does not terminate another editor process.
+
+Close uses separate identifiers for the native window request and each request/reply message. A dirty confirmation belongs to that document and revision. Only the backend’s matching acknowledgement releases the native window; a browser cancellation, failed save or superseded confirmation cannot discard another revision.
+
+Run `python scripts/verify_editor_workflow.py --publication` for the real Windows save/export workflow. The verifier checks the revision acknowledged by the UI, the edited text on disk and in the emitted C page, and the original hand-written hook bytes.
+
 ## Editor operations
 
 `canvas_web/command_registry.js` supplies shared action definitions, availability,

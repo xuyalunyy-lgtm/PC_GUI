@@ -61,6 +61,15 @@ class CanvasBridgeTests(unittest.TestCase):
         self.assertEqual(outbound[-1]["type"], "patch")
         self.assertEqual(bridge.snapshot["value"], 2)
 
+    def test_reopening_identical_project_advances_the_receivers_base(self) -> None:
+        sent = []
+        bridge = CanvasBridge(on_outbound=sent.append)
+        bridge.load({"width": 100}, 3)
+        bridge.sync_from_document({"width": 100}, 4)
+        bridge.sync_from_document({"width": 140}, 5)
+        self.assertEqual([message["base_revision"] for message in sent[1:]], [3, 4])
+        self.assertEqual([message["revision"] for message in sent], [3, 4, 5])
+
     def test_sync_from_document_accepts_transaction_ops(self) -> None:
         outbound: list[dict] = []
         bridge = CanvasBridge(on_outbound=outbound.append)
