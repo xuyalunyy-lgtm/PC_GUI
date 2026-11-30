@@ -1,0 +1,11 @@
+{
+  "name": "agent-gui-frontend",
+  "private": true,
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

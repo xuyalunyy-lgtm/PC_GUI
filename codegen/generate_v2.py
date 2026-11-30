@@ -44,8 +44,36 @@ def _style_fingerprint(props: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
-def _color_hex(value: str) -> str:
-    return "0x" + value[1:].upper()
+_POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+
+
+def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]]) -> None:
+    if not pools:
+        return
+    source.line("#if LV_VERSION_CHECK(9, 2, 0)")
+    source.line("#define UI_STYLE_PROPERTY(id) (id)")
+    source.line("#else")
+    source.comment("LVGL 9.0/9.1 store pointers to property IDs in const styles.")
+    source.line("#define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })")
+    source.line("#endif")
+    for name, props in pools.items():
+        var = f"ui_style_{name}"
+        source.begin_block(f"static const lv_style_const_prop_t {var}_props[] =")
+        for key, value in props.items():
+            if key.endswith("_color"):
+                rgb = int(str(value)[1:], 16)
+                channels = ", ".join(f"0x{(rgb >> shift) & 255:02X}" for shift in (16, 8, 0))
+                field = f".color = LV_COLOR_MAKE({channels})"
+            else:
+                field = f".num = {int(value)}"
+            keys = ("pad_left", "pad_right", "pad_top", "pad_bottom") if key == "pad_all" else (key,)
+            for prop in keys:
+                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop.upper()}), {{ {field} }} }},")
+        source.line("LV_STYLE_CONST_PROPS_END")
+        source.end_block(";")
+        source.line(f"static LV_STYLE_CONST_INIT({var}, (void *){var}_props);")
+    source.line("#undef UI_STYLE_PROPERTY")
+    source.blank()
 
 
 def _widget_by_id(page: PageIR) -> dict[str, WidgetIR]:
@@ -313,26 +341,10 @@ def emit_page_files(
     for widget in page.widgets:
         if not widget.style or not widget.style.props:
             continue
-        keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
-        props = {key: widget.style.props[key] for key in keys if key in widget.style.props}
+        props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
         if props:
             pooled[_style_fingerprint(props)] = props
-    for name, props in pooled.items():
-        source.line(f"static lv_style_t ui_style_{name};")
-    if pooled:
-        source.blank()
-        source.line("static bool ui_styles_initialized;")
-        source.begin_block("static void ui_styles_init(void)")
-        source.line("if (ui_styles_initialized) return;")
-        source.line("ui_styles_initialized = true;")
-        for name, props in pooled.items():
-            source.line(f"lv_style_init(&ui_style_{name});")
-            for key, value in props.items():
-                if key.endswith("_color"):
-                    source.line(f"lv_style_set_{key}(&ui_style_{name}, lv_color_hex({_color_hex(str(value))}));")
-                else:
-                    source.line(f"lv_style_set_{key}(&ui_style_{name}, {int(value)});")
-        source.end_block()
+    _emit_const_styles(source, pooled)
     # event callbacks
     for widget in page.widgets:
         for event in widget.events:
@@ -409,8 +421,6 @@ def emit_page_files(
     source.line("page->router = router;")
     source.line("page->hooks = hooks;")
     source.line("page->user_data = user_data;")
-    if pooled:
-        source.line("ui_styles_init();")
     source.line("page->root = lv_obj_create(parent);")
     source.line("if (!page->root) return false;")
     source.line("lv_obj_remove_style_all(page->root);")
@@ -545,11 +555,11 @@ def emit_page_files(
             if isinstance(cols, list) and cols:
                 col_name = f"{widget.c_ident}_col_dsc"
                 dsc = ", ".join(_grid_track(v) for v in cols) + ", LV_GRID_TEMPLATE_LAST"
-                source.line(f"static int32_t {col_name}[] = {{ {dsc} }};")
+                source.line(f"static const int32_t {col_name}[] = {{ {dsc} }};")
             if isinstance(rows, list) and rows:
                 row_name = f"{widget.c_ident}_row_dsc"
                 dsc = ", ".join(_grid_track(v) for v in rows) + ", LV_GRID_TEMPLATE_LAST"
-                source.line(f"static int32_t {row_name}[] = {{ {dsc} }};")
+                source.line(f"static const int32_t {row_name}[] = {{ {dsc} }};")
             if col_name or row_name:
                 source.line(
                     f"lv_obj_set_grid_dsc_array(page->{widget.c_ident}, "
@@ -564,8 +574,7 @@ def emit_page_files(
                 f"LV_GRID_ALIGN_{align_y}, {widget.grid.row}, {widget.grid.row_span});"
             )
         if widget.style and widget.style.props:
-            keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
-            props = {key: widget.style.props[key] for key in keys if key in widget.style.props}
+            props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
             if props:
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, &ui_style_{_style_fingerprint(props)}, LV_PART_MAIN);")
             if "font_size" in widget.style.props and embed_font:
@@ -956,7 +965,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block()
     source.blank()
     source.begin_block("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
-    source.line("ui_router_t *router = calloc(1, sizeof(*router));")
+    source.line("ui_router_t *router = malloc(sizeof(*router));")
     source.line("if (!router) return NULL;")
     source.line("if (!ui_router_init_in_place(router, sizeof(*router), parent, hooks, user_data)) { free(router); return NULL; }")
     source.line("router->owns_storage = true;")

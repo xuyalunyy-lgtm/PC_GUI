@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 import tempfile
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -149,6 +150,38 @@ class CanvasBridgeTests(unittest.TestCase):
                 self.assertEqual({**reset, **selection["changes"]}["current_page"], "main")
                 self.assertEqual(selection["changes"]["selected_ids"], ["label"])
             finally:
+                bridge.stop()
+
+    def test_control_requests_reuse_connection_without_replaying_edits(self) -> None:
+        seen: list[str] = []
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = CanvasHttpBridge(Path(folder))
+
+            def receive(message: dict) -> None:
+                request_id = message["payload"]["request_id"]
+                seen.append(request_id)
+                bridge.post_json({"type": "command_result", "result": {"request_id": request_id, "ok": True}})
+
+            bridge.on_message = receive
+            bridge.start()
+            connection = HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+            try:
+                connection.connect()
+                socket = connection.sock
+                for request_id in ("undo-1", "redo-2", "undo-3"):
+                    body = json.dumps({"type": "command", "payload": {"request_id": request_id}})
+                    connection.request("POST", "/api/push", body, {"Content-Type": "application/json"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
+                    connection.request("GET", "/api/pull")
+                    response = connection.getresponse()
+                    reply, = json.load(response)["messages"]
+                    self.assertEqual(reply["result"]["request_id"], request_id)
+                    self.assertIs(connection.sock, socket)
+                self.assertEqual(seen, ["undo-1", "redo-2", "undo-3"])
+            finally:
+                connection.close()
                 bridge.stop()
 
 

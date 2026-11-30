@@ -136,6 +136,11 @@ class CanvasHttpBridge:
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
+            # Reuse connections for frequent local commands and polls. Closing
+            # each one (the HTTP/1.0 default) can exhaust Windows TCP endpoints.
+            protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
                 return
 
@@ -144,6 +149,8 @@ class CanvasHttpBridge:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 # The bridge is localhost-only; avoid granting arbitrary web
                 # pages cross-origin access to the local editor channel.
                 origin = self.headers.get("Origin", "")
@@ -153,7 +160,9 @@ class CanvasHttpBridge:
                 self.wfile.write(body)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
+                self.close_connection = True
                 self.send_response(204)
+                self.send_header("Connection", "close")
                 origin = self.headers.get("Origin", "")
                 if not origin or origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
                     self.send_header("Access-Control-Allow-Origin", origin or "*")
@@ -201,6 +210,7 @@ class CanvasHttpBridge:
                 parsed = urlparse(self.path)
                 project_prefix = "/assets/project/"
                 if parsed.path.startswith(project_prefix):
+                    self.close_connection = True
                     self._send_project_asset(parsed.path[len(project_prefix):])
                     return
                 path = unquote(parsed.path)
@@ -222,6 +232,9 @@ class CanvasHttpBridge:
                     payload = b"".join(parts)
                     self._send(200, payload, "application/json; charset=utf-8")
                     return
+                # Asset fetches may be cancelled on page changes. They do not
+                # share the native host's long-lived control connections.
+                self.close_connection = True
                 if path.startswith("/assets/"):
                     root = bridge._preview_font_root
                     if root is not None and path.startswith("/assets/preview_fonts/"):
@@ -268,20 +281,27 @@ class CanvasHttpBridge:
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
                 if parsed.path != "/api/push":
+                    self.close_connection = True
                     self._send(404, b"not found", "text/plain")
                     return
                 try:
-                    length = int(self.headers.get("Content-Length", "0") or 0)
-                except (TypeError, ValueError):
-                    self._send(400, b"invalid content length", "text/plain")
-                    return
-                if length < 0:
+                    lengths = self.headers.get_all("Content-Length", [])
+                    length = int(lengths[0]) if len(lengths) == 1 else -1
+                except ValueError:
+                    length = -1
+                if length < 0 or self.headers.get("Transfer-Encoding") is not None:
+                    self.close_connection = True
                     self._send(400, b"invalid content length", "text/plain")
                     return
                 if length > MAX_POST_BYTES:
+                    self.close_connection = True
                     self._send(413, b"request too large", "text/plain")
                     return
                 raw = self.rfile.read(length) if length else b"{}"
+                if length and len(raw) != length:
+                    self.close_connection = True
+                    self._send(400, b"incomplete message body", "text/plain")
+                    return
                 try:
                     message = json.loads(raw.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):

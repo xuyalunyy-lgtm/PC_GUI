@@ -11,6 +11,7 @@
   const browserErrors = [];
   let lastProgress = null;
   let workflowEvidence = null;
+  let performanceEvidence = null;
   let trace = null;
 
   function startTrace() {
@@ -77,6 +78,11 @@
     return {
       last_progress: lastProgress,
       workflow: workflowEvidence,
+      performance: performanceEvidence && {
+        ...performanceEvidence,
+        timings: Object.fromEntries(Object.entries(performanceEvidence.timings)
+          .filter(([, samples]) => samples.length).map(([key, samples]) => [key, summarize(samples)])),
+      },
       revision: bridge && bridge.revision,
       document_project: bridge && bridge.snapshot && bridge.snapshot.project,
       frontend: global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
@@ -557,14 +563,52 @@
       requireWorkflow(afterDrag > beforeDrag, "Page panel pointer resize did not increase its height");
       checks.page_panel = { ok: true, tree_expanded_height: expandedHeight, tree_collapsed_height: collapsedHeight, keyboard_resize_delta: afterResize - beforeResize, pointer_resize_delta: afterDrag - beforeDrag };
 
+      postAutomationProgress("workflow_ime_navigation");
+      await selectWidgets([firstId]);
+      const textInput = document.querySelector('#props [name="text"]');
+      requireWorkflow(textInput && !textInput.disabled, "Inspector text input is unavailable");
+      const nextPage = scenario.project.pages.find((page) => page.name !== firstPage).name;
+      textInput.focus();
+      const composingRevision = bridge.revision;
+      const composingStart = commands.length;
+      textInput.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      textInput.value = "zhong";
+      textInput.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true, inputType: "insertCompositionText", data: "zhong" }));
+      keyboard(textInput, "F5", { isComposing: true });
+      keyboard(textInput, "z", { ctrlKey: true, isComposing: true });
+      const blocked = await chrome.commandAsync("set_page", { page: nextPage });
+      requireWorkflow(blocked && blocked.ok === false && blocked.blocked && blocked.property_error,
+        "Composition did not block page navigation");
+      requireWorkflow(textInput.value === "zhong" && bridge.revision === composingRevision && currentPage() === firstPage
+        && !bridge.options.run_mode && !commands.slice(composingStart).some((entry) =>
+          ["set_page", "apply_properties", "set_run_mode", "undo"].includes(entry.name)),
+        "Composition dispatched a shortcut, committed unfinished text or left the page");
+
+      const composedText = "中文组字完成";
+      const navigationStart = observed.length;
+      textInput.value = composedText;
+      textInput.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: composedText }));
+      await command("set_page", { page: nextPage });
+      await waitFor(() => currentPage() === nextPage, "page switch after composition");
+      const navigationEvents = observed.slice(navigationStart);
+      const property = navigationEvents.find((event) => event.type === "command" && event.name === "apply_properties");
+      const acknowledged = property && navigationEvents.findIndex((event) =>
+        event.type === "result" && event.request_id === property.payload.request_id && event.ok === true);
+      const switched = navigationEvents.findIndex((event) => event.type === "command" && event.name === "set_page");
+      const savedText = bridge.snapshot.pages.find((page) => page.name === firstPage).widgets.find((widget) => widget.id === firstId).text;
+      requireWorkflow(acknowledged > 0 && switched > acknowledged && savedText === composedText && bridge.revision === composingRevision + 1,
+        "The page changed before the completed composition was committed exactly once");
+      checks.ime_navigation = { ok: true, composition_revision: composingRevision, committed_revision: bridge.revision };
+      await setSelectedPage(firstPage, firstId);
+
       postAutomationProgress("workflow_mode_commit");
       await selectWidgets([firstId]);
       const oldText = String((bridge.uiProjection.selected_widget || {}).text || "");
       const changedText = "预览提交成功";
       const observationStart = observed.length;
       inputValue(document.querySelector('#props [name="text"]'), changedText);
-      // Click immediately, before the debounce and without an artificial blur.
-      document.getElementById("btn-run").click();
+      // F5 must wait for the pending edit, even before the debounce or blur.
+      keyboard(document.activeElement, "F5");
       await waitFor(function () { return bridge.options.run_mode === true; }, "interactive preview after property commit");
       await waitFor(function () { return (bridge.uiProjection.selected_widget || {}).text === changedText; }, "committed selected text");
       const modeEvents = observed.slice(observationStart);
@@ -902,6 +946,7 @@
     }
     global.requestAnimationFrame(monitorFrame);
     const timings = { property_feedback: [], property_commit: [], select: [], search: [], binding_preflight: [], source_explain: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
+    performanceEvidence = { rounds: 0, stress_cycles: 0, timings };
     // DOM startup initially sends ready before the WebView2 transport has
     // selected itself.  Repeat the handshake once automation is explicitly
     // started so the host cannot miss the first full document projection.
@@ -921,6 +966,7 @@
     await waitFor(function () { return bridge.revision > initialRevision && currentPage(); }, "fixture load", 30000);
     postAutomationProgress("fixture_loaded", "revision=" + bridge.revision);
     const coldStart = now() - started;
+    performanceEvidence.cold_start_to_editable_ms = coldStart;
     const fixturePageWidgetCounts = bridge.snapshot.pages.map((page) => page.widgets.length);
     const pageCount = scenario.project.pages.length;
     const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
@@ -934,7 +980,6 @@
     await setSelectedPage(firstPage, firstId);
 
     const rounds = Math.max(1, Number(scenario.rounds || 1));
-    let completedRounds = 0;
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
       let began = now();
@@ -1021,7 +1066,7 @@
       }, "preview sync", 10000);
       timings.page_wasm.push(now() - wasmStarted);
       await setSelectedPage(firstPage, firstId);
-      completedRounds += 1;
+      performanceEvidence.rounds += 1;
       postAutomationProgress("round_complete", String(round));
     }
 
@@ -1035,7 +1080,6 @@
     const staleGuardOk = currentPage() === firstPage && (bridge.options.selected_ids || [])[0] === firstId;
 
     const stressCycles = Math.max(0, Number(scenario.stress_cycles || 0));
-    let completedStressCycles = 0;
     for (let index = 0; index < stressCycles; index += 1) {
       // One five-operation block edits the page the block actually selected.
       const step = Math.floor(index / 5);
@@ -1051,7 +1095,7 @@
       });
       else if (index % 5 === 3) await command("undo", {});
       else await command("redo", {});
-      completedStressCycles += 1;
+      performanceEvidence.stress_cycles += 1;
     }
     await frame();
     let snapshot;
@@ -1080,8 +1124,8 @@
       stale_guard_ok: staleGuardOk,
       data_arbitration_ok: dataArbitrationOk,
       browser_errors: browserErrors.slice(),
-      rounds: completedRounds,
-      stress_cycles: completedStressCycles,
+      rounds: performanceEvidence.rounds,
+      stress_cycles: performanceEvidence.stress_cycles,
       fixture_page_widget_counts: fixturePageWidgetCounts,
       frame_count: frameDurations.length,
       frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),

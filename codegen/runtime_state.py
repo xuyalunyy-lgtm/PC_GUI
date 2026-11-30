@@ -80,6 +80,21 @@ def emit_runtime_state_functions(
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
     source.blank()
+    if any(_tracks_text(widget) for widget in page.widgets):
+        source.begin_block("static bool ui_capture_text(char *dest, size_t capacity, const char *value)")
+        source.begin_block("if (!value)")
+        source.line("dest[0] = '\\0';")
+        source.line("return false;")
+        source.end_block()
+        source.line("size_t length = 0u;")
+        source.line("while (length < capacity - 1u && value[length] != '\\0') length++;")
+        source.line("bool truncated = value[length] != '\\0';")
+        source.line("while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;")
+        source.line("memcpy(dest, value, length);")
+        source.line("dest[length] = '\\0';")
+        source.line("return truncated;")
+        source.end_block()
+        source.blank()
     source.begin_block(f"void ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
     source.line(f"if (!page || !({page_validity}) || !state) return;")
     for widget in page.widgets:
@@ -98,17 +113,8 @@ def emit_runtime_state_functions(
         if _tracks_text(widget):
             text_obj = button_label_access(widget) or obj
             getter = "lv_textarea_get_text" if kind == "textarea" else "lv_label_get_text"
-            source.line(f"if ({text_obj}) {{")
-            source._indent += 1
-            source.line(f"const char *value = {getter}({text_obj});")
-            source.line("size_t value_len = value ? strlen(value) : 0u;")
-            source.line(f"size_t copy_len = value_len < sizeof(state->{ident}_text) ? value_len : sizeof(state->{ident}_text) - 1u;")
-            source.line("while (copy_len > 0u && value && (((unsigned char)value[copy_len] & 0xC0u) == 0x80u)) copy_len--;")
-            source.line(f"if (copy_len > 0u && value) memcpy(state->{ident}_text, value, copy_len);")
-            source.line(f"state->{ident}_text[copy_len] = '\\0';")
-            source.line(f"state->{ident}_text_truncated = value_len >= sizeof(state->{ident}_text);")
-            source._indent -= 1
-            source.line("}")
+            source.line(f"if ({text_obj}) state->{ident}_text_truncated = ui_capture_text("
+                        f"state->{ident}_text, sizeof(state->{ident}_text), {getter}({text_obj}));")
     source.line("state->captured = true;")
     source.end_block()
 

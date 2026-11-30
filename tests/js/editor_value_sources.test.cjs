@@ -155,7 +155,11 @@ test("automation waits for selection projection and the matching deferred source
     },
     EditorChrome: {
       async commandAsync(name, payload) {
-        if (name === "open_text") { bridge.revision = 2; bridge.options.page = "page_0"; }
+        if (name === "open_text") {
+          bridge.snapshot = JSON.parse(payload.text);
+          bridge.revision = 2;
+          bridge.options.page = bridge.snapshot.initial_page;
+        }
         if (name === "set_page") bridge.options.page = payload.page;
         if (name === "select") {
           bridge.options.selected_ids = payload.ids;
@@ -189,7 +193,10 @@ test("automation waits for selection projection and the matching deferred source
   vm.runInContext(fs.readFileSync(path.join(web, "automation.js"), "utf8"), sandbox);
   try {
     await assert.rejects(sandbox.AgentGuiAutomation.run({
-      project: { initial_page: "page_0", pages: [{ name: "page_0" }, { name: "page_1" }] }, rounds: 1,
+      project: { initial_page: "page_0", pages: [
+        { name: "page_0", widgets: [{ id: "p0_btn_0" }, { id: "p0_btn_42" }] },
+        { name: "page_1", widgets: [] },
+      ] }, rounds: 1,
     }), /explanation reached/);
     assert.deepEqual(phases, ["command-result", "projection", "inspector", "source-render", "click"]);
   } finally {

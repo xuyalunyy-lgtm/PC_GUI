@@ -25,6 +25,14 @@ internal static class Program
         return message != null && message.TryGetValue(key, out value) && value != null ? Convert.ToString(value) : "";
     }
 
+    private static System.Collections.Generic.IDictionary<string, object> MessageObject(
+        System.Collections.Generic.IDictionary<string, object> message, string key)
+    {
+        object value;
+        return message != null && message.TryGetValue(key, out value)
+            ? value as System.Collections.Generic.IDictionary<string, object> : null;
+    }
+
     private static System.Collections.Generic.IDictionary<string, object> ParseMessage(string json)
     {
         try { return Json.DeserializeObject(json) as System.Collections.Generic.IDictionary<string, object>; }
@@ -200,7 +208,9 @@ internal static class Program
                 core.Settings.AreDevToolsEnabled = true;
                 core.Settings.IsStatusBarEnabled = false;
                 var bridgeBase = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
-                var bridgeClient = new HttpClient { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
+                // The bridge is loopback-only, independent of OS proxy settings.
+                var bridgeClient = new HttpClient(new HttpClientHandler { UseProxy = false })
+                    { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
                 var automationCompletion = new TaskCompletionSource<string>();
                 core.WebMessageReceived += async (source, message) =>
@@ -277,10 +287,32 @@ internal static class Program
                             core.PostWebMessageAsJson(Json.Serialize(pickerResult));
                             return;
                         }
-                        using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
-                            await bridgeClient.PostAsync("api/push", body);
+                        // Never retry a command: a response failure does not
+                        // prove that a save or edit was not already applied.
+                        try
+                        {
+                            using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
+                            using (var response = await bridgeClient.PostAsync("api/push", body, bridgeCancel.Token))
+                                response.EnsureSuccessStatusCode();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (web.IsDisposed || bridgeCancel.IsCancellationRequested) return;
+                            var requestId = MessageString(MessageObject(parsed, "payload"), "request_id");
+                            AutomationTrace(automationResult, "relay POST failed: " + messageType + " " + messageName
+                                + " " + requestId + " " + ex);
+                            if (messageType != "command" || String.IsNullOrEmpty(requestId)) return;
+                            core.PostWebMessageAsJson(Json.Serialize(new
+                            {
+                                messages = new object[] { new { type = "command_result", result = new {
+                                    command = messageName, request_id = requestId, ok = false,
+                                    error = "与编辑器内核通信失败，操作结果未知。请检查当前状态后再决定是否重试。",
+                                    transport_error = true,
+                                } } },
+                            }));
+                        }
                     }
-                    catch { /* Python bridge 短暂重启时由下一条消息恢复。 */ }
+                    catch (Exception ex) { AutomationTrace(automationResult, "host message failed: " + ex); }
                 };
                 form.FormClosed += (closedSender, closedArgs) =>
                 {
@@ -330,7 +362,7 @@ internal static class Program
                         startAutomation();
                         return;
                     }
-                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, requestId =>
+                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, automationResult, requestId =>
                     {
                         if (!closePromptPending || requestId != closeRequestSeq.ToString()) return;
                         allowClose = true;
@@ -382,6 +414,7 @@ internal static class Program
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
+        string automationResult,
         Action<string> onAllowClose)
     {
         while (!cancel.IsCancellationRequested)
@@ -404,9 +437,10 @@ internal static class Program
                         core.PostWebMessageAsJson(json);
                 }));
             }
-            catch
+            catch (Exception ex)
             {
                 if (cancel.IsCancellationRequested) return;
+                AutomationTrace(automationResult, "relay GET failed: " + ex);
                 retry = true;
             }
             if (retry) await Task.Delay(150);

@@ -78,6 +78,8 @@ python scripts/capture_windows_baseline.py compare-trace --baseline "$B/source-t
 
 `.gitattributes` 保留发布物原始字节，并将源运行时 JS 固定为 LF，避免 Windows checkout 的换行转换破坏文件哈希。
 
+修改 `frontend/src/` 后运行 `npm ci --prefix frontend`、`npm run --prefix frontend build`，一起提交 `canvas_web/command_client.js` 与 `canvas_web/edit_session.js` 的更新。CI 用 `npm run --prefix frontend check` 在临时目录重新编译并逐字节比对，不覆盖已提交产物。Node/npm 仅在修改 TypeScript 或执行检查时需要；源码启动和冻结包直接加载已编译脚本。
+
 快速组通过后，`windows-gate` 准备工具链并运行 `integration`、`e2e`、基础 SSIM、真实 WebView2 功能烟测及工程保存和资源工作流。烟测为 1 轮、20 次混合操作，只校验证据和功能，不比较 P95。绝对性能验收在固定的 `webview2-perf` Runner 或同等实机上单独跑；`e2e` 不替代它。
 
 修改 `preview_wasm/js/lvgl_preview_runtime.js` 后，需要正常构建并提交对应的 `preview_wasm/dist/` 发布物；CI 不会用重建覆盖来掩盖已提交内容过期。修改 kernel/CMake 后仍应执行完整 WASM 构建与重验证；源 JS 同步检查并不能证明 C/WASM 二进制与任意源码改动等价。

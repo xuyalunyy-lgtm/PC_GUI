@@ -1,6 +1,6 @@
 # Windows 编辑器重构实施方案
 
-**主线：C# WinForms / WebView2、Python 工程内核和 LVGL WASM。** R0 已取得实机基线，R1 已统一工程写入，R2 已将图片归属到工程。R3–R5（TypeScript、宿主通信、发行包拆分）仍是计划。
+**主线：C# WinForms / WebView2、Python 工程内核和 LVGL WASM。** R0–R2 已落地；R3 第一批已迁移命令与编辑会话，界面模块拆分、R4 宿主通信和 R5 发行包拆分仍待实施。
 
 产品目标见[项目大纲](../Agent_GUI.txt)。这轮服务于 Windows x64：工程师能在断网情况下修改真实 LVGL 页面、保存、搬迁工程、导出 C，且再生成不碰手写业务代码。不换 Qt/Tauri/Electron，不迁 Rust，不改工程 JSON 格式、生成器默认版本或设备侧 C 接口。Qt 保留现有 CLI；模型接入和通用 C/C++ 反向解析不在本轮。
 
@@ -57,9 +57,9 @@ flowchart LR
 
 ### R3　前端先迁契约，再迁界面
 
-**落点：** [CommandClient](../canvas_web/command_client.js)、[EditSession](../canvas_web/edit_session.js)、[前端入口](../canvas_web/index.html)、[Python 桥接](../canvas_bridge.py)、[预览增量](../codegen/v3/preview_delta.py)。不引入第二套控件渲染或新的 UI 框架。
+**已完成的边界：** [CommandClient](../frontend/src/command_client.ts)、[EditSession](../frontend/src/edit_session.ts) 和[命令类型](../frontend/src/contracts.d.ts)。保留 v2 消息格式和原有全局入口；源码、Node 行为测试和便携包继续使用 `canvas_web/` 下同一份编译产物，不引入 UI 框架或第二套渲染。
 
-- 先把命令、结果、`request_id`、`base_revision/revision` 和错误类型迁到 TypeScript，保持现有 v2 消息形状。再迁属性编辑、选择/撤销和宿主调用；只在这些边界稳定后，按功能拆 `editor.js`。锁定 TypeScript 编译器；源码启动、Node 行为测试和便携包加载同一份编译产物，不同时维护手写 JS 和 TS 两套实现。终端用户不需要安装 npm。
+- 继续按功能迁属性检查器、选择/撤销与宿主调用，优先拆职责明晰的模块，不整文件重写 `editor.js`。
 - 只给已改变的状态发增量；文档 patch 和命令终态不可丢。首次载入、revision 不连续才整份重同步文档；确实改变结构时允许重建对应页面预览。用 R0 的逐命令数据查大消息，不把初始化流量算到一次缩放头上。
 - **放行：** 一次手柄缩放只增加一个 revision、一步撤销还原，不重发全部页面；中文输入法组字不触发快捷键；F5 等待待提交属性；无效 DSL 保留输入并阻止切换。沿用 [Node 行为测试](../test_editor_transport.py) 和[真实窗口工作流](../scripts/verify_editor_workflow.py)。
 

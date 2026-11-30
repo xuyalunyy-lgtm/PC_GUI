@@ -15,6 +15,11 @@ acknowledgements. `publish_ui_state()` requests a full UI refresh.
 
 The shell still owns WebView2 initialization, repair, JSON decoding and process
 shutdown. It does not access the service's private canvas bridge or host fields.
+
+The desktop HTTP relay reuses loopback command and polling connections. If
+forwarding a correlated command fails, the host resolves that request with
+an unknown outcome rather than automatically resending a possibly applied edit.
+
 The document bridge owns the DSL snapshot. The DSL drawer formats that snapshot only while open, and an edited draft keeps the revision actually shown. Canvas messages own scene and selection; a page scene carries its options and document revision together. `ui_delta` carries changed inspector/tree fields; a full projection resets its sequence base. Widget rows outside the scroll viewport are not instantiated. Preview replay runs at background priority in design mode; a generation is marked current only after the real framebuffer is blitted for the active page, revision and resource scope.
 
 ## Scenario lifecycle
@@ -74,6 +79,13 @@ while editing, except during IME composition.
 native validation. The preview entry also sends an explicitly edited DSL draft
 through `flush_edits`; invalid or concurrently changed drafts remain visible and
 block the operation. Stopping native validation does not require valid input.
+
+The `CommandClient` and `EditSession` sources live in `frontend/src/`. Types
+describe the existing v2 wire fields and DOM adapter boundary; they do not add
+runtime work to a request. The editor, Node tests and frozen package all use the
+same generated scripts in `canvas_web/`. The WebView2 workflow dispatches
+composition events to verify shortcut suppression and revision ordering; this
+does not replace hands-on testing with a system IME.
 
 The page panel stores its preferred height and collapsed state in the desktop
 workspace settings. Its rendered height may shrink temporarily in small windows

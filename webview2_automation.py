@@ -262,6 +262,12 @@ def _baseline_failures(report: dict, baseline: dict, scenario: dict) -> list[str
 
 def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
     browser = _browser_report(report)
+    if browser.get("ok") is False:
+        diagnostics = browser.get("diagnostics")
+        if isinstance(diagnostics, dict):
+            progress = diagnostics.get("performance")
+            browser = {**browser, **(progress if isinstance(progress, dict) else {}),
+                       "revision": diagnostics.get("revision"), "frontend": diagnostics.get("frontend")}
     host = report.get("host") if isinstance(report.get("host"), dict) else {}
     harness = report["harness"]
     lines = [
@@ -273,7 +279,7 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         f"- 完成轮数：{browser.get('rounds', 0)} / {harness['rounds']}",
         f"- 宿主耗时：{host.get('elapsed_ms', 0)} ms",
         f"- 宿主工作集：{host.get('working_set_bytes', 0)} bytes",
-        f"- 文档 revision：{browser.get('revision', 0)}",
+        f"- 文档 revision：{browser.get('revision') or '未记录'}",
         f"- 完成压力操作：{browser.get('stress_cycles', 0)} / {harness['stress_cycles']}",
         "",
         "| 指标 | P95 / 值 |",
@@ -365,7 +371,7 @@ def run_automation(
         report = _read_report(host_result)
         failures.extend(validate_report(report, scenario=scenario, absolute=absolute))
         screenshot = shots / "webview2-final.png"
-        if not screenshot.is_file() or screenshot.stat().st_size == 0:
+        if not failures and (not screenshot.is_file() or screenshot.stat().st_size == 0):
             failures.append("Final WebView2 screenshot is missing")
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         failures.append(str(exc))

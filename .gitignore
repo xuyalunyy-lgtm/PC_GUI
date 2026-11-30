@@ -38,6 +38,7 @@
 # Ad-hoc probe/capture outputs (fonts, rgba, program dumps). Never commit.
 /artifacts/
 /preview_wasm/native-build-fixtures/
+/frontend/node_modules/
 
 # Recovery drafts belong under %LOCALAPPDATA%/LVGLGui/recovery — never the repo root.
 # (Tests must use tempfile; do not use RecoveryStore(root=Path(".")).)
