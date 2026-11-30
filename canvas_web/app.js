@@ -57,7 +57,12 @@
 
   function getPerformanceSnapshot() {
     return {
-      overlay_ms: { last: perfStats.overlay_ms, p50: percentile(perfSamples.overlay_ms, 0.5), p95: percentile(perfSamples.overlay_ms, 0.95) },
+      overlay_ms: {
+        count: perfSamples.overlay_ms.length,
+        last: perfStats.overlay_ms,
+        p50: percentile(perfSamples.overlay_ms, 0.5),
+        p95: percentile(perfSamples.overlay_ms, 0.95),
+      },
       wasm_ms: { last: perfStats.wasm_ms, p50: percentile(perfSamples.wasm_ms, 0.5), p95: percentile(perfSamples.wasm_ms, 0.95) },
       compile_ms: { last: perfStats.compile_ms, p50: percentile(perfSamples.compile_ms, 0.5), p95: percentile(perfSamples.compile_ms, 0.95) },
       long_frames: perfStats.long_frames,

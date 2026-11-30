@@ -4,7 +4,7 @@
 
 ## 重复构建
 
-在仓库根目录使用 Windows x64 Python 3.11：
+在仓库根目录使用 Windows x64 Python 3.11 和 Git（实际打包需要能读取源码提交）：
 
 ```powershell
 python -m venv build/package-venv
@@ -21,10 +21,11 @@ python -m venv build/package-venv
 - `build/windows/dist/LVGLGui/`：可直接运行的完整目录。
 - `build/windows/LVGLGui-windows-x64.zip`：便携分发包。
 - `build/windows/LVGLGui-windows-x64.zip.sha256`：压缩包 SHA-256。
-- `build/windows/dist/LVGLGui/package-manifest.json`：构建版本、图片和运行环境文件清单。
+- `build/windows/dist/LVGLGui/package-manifest.json`：包括 `source_commit`、`source_dirty`、`preview_wasm_sha256`、图片和运行环境文件清单。`source_dirty: true` 表示打的是该提交之上的工作区，不是该提交的原样产物；保留工作区改动以便复现。
 - `build/windows/dist/LVGLGui/README.txt`：Windows 用户使用说明；`licenses/INDEX.txt` 索引随附许可证。
 
 脚本将 PyInstaller 中间文件、spec 和缓存都限制在 `build/windows/`。仅当所有者记录匹配本仓库时，才允许 PyInstaller 替换它之前产生的应用目录；遇到未知的已有应用目录或 ZIP 会停止，不递归清理未知目录。重复构建会覆盖此脚本管理的便携包，运行前应关闭其中的程序。
+使用 `--output build/windows/<候选目录>` 可另打一个候选包，保留已有目录和 ZIP。
 
 ## 包含内容
 
@@ -42,21 +43,20 @@ python -m venv build/package-venv
 
 构建脚本检查 Native 工具路径、主要资源存在性及打包后的 WASM 哈希/源 JS 一致性。它不自动启动 GUI，也不重新编译 LVGL/WASM；交付前应从产物目录验证启动、示例、中文预览、生成 C 代码和一次 Native 编译，并至少在未安装 Python 的 Windows 环境验证启动。
 
-构建完成后运行冻结程序自检和 WebView2 自动化验证。默认功能验收使用 4 页、每页 50 个控件，共 200 个控件：
+对解压后的同一份 EXE 先跑自检和 200／2,000 控件功能烟测（各 1 轮、1 次混合操作），再跑保存/导出、资源迁移和 Native 启停工作流。最后在固定机器上单独跑完整性能门槛：
 
 ```powershell
-.\build\package-venv\Scripts\python.exe scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe
-# 只运行冻结程序自检：追加 --skip-ui
+$exe = "build/windows/dist/LVGLGui/LVGLGui.exe"  # 使用 --output 时改为该候选包中的 EXE
+python scripts/verify_windows_package.py --exe $exe --output artifacts/package_verify
+python scripts/verify_windows_package.py --exe $exe --large-project --output artifacts/package_verify_large
+python scripts/verify_editor_workflow.py --exe $exe --publication --output artifacts/package_publication
+python scripts/verify_project_resources.py --exe $exe --output artifacts/package_resources
+python scripts/verify_editor_workflow.py --exe $exe --native-validation --locked-sdl-cache --output artifacts/package_native
+python webview2_automation.py --exe $exe --out artifacts/package_performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 ```
 
-大规模压力验收单独运行，使用 4 页、每页 500 个控件，共 2,000 个控件，并将结果保存在独立目录：
+两个烟测都不代表 30 轮／1,000 次性能验收；`--skip-ui` 只跑自检。源码版报告不能替代冻结版报告。发布时分别保留结果和失败证据；性能报告同时记录所测 EXE 的路径和 SHA-256。
 
-```powershell
-.\build\package-venv\Scripts\python.exe scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --large-project --output artifacts/package_verify_large
-```
-
-默认功能验收通过只能说明 200 控件场景通过，不能视为 2,000 控件压力验收通过。发布记录应分别注明两种场景的结果；超时、卡死或失败报告应保留。
-
-验证使用隔离的数据目录，默认功能验收报告位于 `artifacts/package_verify/`，上述压力命令报告位于 `artifacts/package_verify_large/`。随包的 README 说明完整解压、WebView2 前置和数据位置；`licenses/` 额外包含 Python、Pillow、PyInstaller 通知，以及来自官方源的 Ninja COPYING 和 WebView2 SDK NuGet LICENSE。
+各项验证使用隔离的数据目录，报告和截图保存在各自的输出目录。随包 README 说明完整解压、WebView2 前置和数据位置；`licenses/` 还包含 Python、Pillow、PyInstaller、Ninja 和 WebView2 SDK 的许可通知。
 
 应用资源位置与可写数据位置由冻结启动入口和路径适配器处理。`runtime/` 必须随 EXE 保留；字体和网页等只读内容位于 `_internal/`。分发包应保留所有随附许可证。

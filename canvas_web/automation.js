@@ -901,7 +901,7 @@
       global.requestAnimationFrame(monitorFrame);
     }
     global.requestAnimationFrame(monitorFrame);
-    const timings = { property_feedback: [], property_commit: [], select: [], search: [], binding_preflight: [], source_explain: [], drag: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
+    const timings = { property_feedback: [], property_commit: [], select: [], search: [], binding_preflight: [], source_explain: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
     // DOM startup initially sends ready before the WebView2 transport has
     // selected itself.  Repeat the handshake once automation is explicitly
     // started so the host cannot miss the first full document projection.
@@ -921,6 +921,7 @@
     await waitFor(function () { return bridge.revision > initialRevision && currentPage(); }, "fixture load", 30000);
     postAutomationProgress("fixture_loaded", "revision=" + bridge.revision);
     const coldStart = now() - started;
+    const fixturePageWidgetCounts = bridge.snapshot.pages.map((page) => page.widgets.length);
     const pageCount = scenario.project.pages.length;
     const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
     const firstIndex = scenario.project.pages.findIndex(function (entry) { return entry.name === firstPage; });
@@ -933,6 +934,7 @@
     await setSelectedPage(firstPage, firstId);
 
     const rounds = Math.max(1, Number(scenario.rounds || 1));
+    let completedRounds = 0;
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
       let began = now();
@@ -987,13 +989,16 @@
 
       began = now();
       const search = document.getElementById("widget-search");
-      if (search) {
-        search.value = "p0_btn_42";
-        search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "p0_btn_42" }));
-        await frame();
-        search.value = "";
-        search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward", data: null }));
+      if (!search) throw new Error("Widget tree search is unavailable");
+      search.value = firstId;
+      search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: firstId }));
+      await frame();
+      const matches = Array.from(document.querySelectorAll("#widget-tree .widget-tree-row"), (row) => row.dataset.widget);
+      if (!matches.includes(firstId) || matches.some((id) => !id.includes(firstId))) {
+        throw new Error("Widget tree search did not filter the visible rows for " + firstId);
       }
+      search.value = "";
+      search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward", data: null }));
       timings.search.push(now() - began);
 
       const multi = Array.from({ length: 20 }, function (_unused, index) { return "p0_btn_" + index; });
@@ -1016,6 +1021,7 @@
       }, "preview sync", 10000);
       timings.page_wasm.push(now() - wasmStarted);
       await setSelectedPage(firstPage, firstId);
+      completedRounds += 1;
       postAutomationProgress("round_complete", String(round));
     }
 
@@ -1029,6 +1035,7 @@
     const staleGuardOk = currentPage() === firstPage && (bridge.options.selected_ids || [])[0] === firstId;
 
     const stressCycles = Math.max(0, Number(scenario.stress_cycles || 0));
+    let completedStressCycles = 0;
     for (let index = 0; index < stressCycles; index += 1) {
       // One five-operation block edits the page the block actually selected.
       const step = Math.floor(index / 5);
@@ -1044,6 +1051,7 @@
       });
       else if (index % 5 === 3) await command("undo", {});
       else await command("redo", {});
+      completedStressCycles += 1;
     }
     await frame();
     let snapshot;
@@ -1067,11 +1075,14 @@
       backend: (bridge.uiProjection && bridge.uiProjection.runtime_metrics) || {},
       trace: await traceReport(),
       revision: bridge.revision,
+      active_page: currentPage(),
       revision_continuous: Number(bridgeTelemetry.revision_discontinuities || 0) === 0,
       stale_guard_ok: staleGuardOk,
       data_arbitration_ok: dataArbitrationOk,
       browser_errors: browserErrors.slice(),
-      stress_cycles: stressCycles,
+      rounds: completedRounds,
+      stress_cycles: completedStressCycles,
+      fixture_page_widget_counts: fixturePageWidgetCounts,
       frame_count: frameDurations.length,
       frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),
       long_frame_ratio: frameDurations.length ? Number((longFrames / frameDurations.length).toFixed(5)) : 1,

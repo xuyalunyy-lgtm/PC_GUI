@@ -8,10 +8,14 @@ that can be attached to a Windows release gate.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
+import os
 import platform
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +26,13 @@ from bench_editor_scale import build_multi_page_spec
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUT = ROOT / "artifacts" / "webview2"
+PERFORMANCE_ROUNDS = 30
+PERFORMANCE_STRESS_CYCLES = 1000
+RESIZES_PER_ROUND = 8
+ROUND_METRICS = (
+    "property_feedback", "property_commit", "select", "search", "binding_preflight",
+    "source_explain", "page_overlay", "page_wasm", "navigation",
+)
 ABSOLUTE_LIMITS: dict[str, float] = {
     "cold_start_to_editable_ms": 2000.0,
     "frontend.overlay_ms.p95": 33.0,
@@ -36,8 +47,10 @@ ABSOLUTE_LIMITS: dict[str, float] = {
 }
 
 
-def build_scenario(*, rounds: int = 30, stress_cycles: int = 1000) -> dict[str, Any]:
+def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES) -> dict[str, Any]:
     """Return the fixed 4 × 500 project and repeatable interaction contract."""
+    if rounds < 1 or stress_cycles < 0:
+        raise ValueError("Use at least one round and a nonnegative stress operation count")
     project = build_multi_page_spec(2000, 4)
     # Keep the fixture size stable while reserving one real two-way textarea
     # for the WebView2 data-arbitration scenario.
@@ -57,23 +70,74 @@ def build_scenario(*, rounds: int = 30, stress_cycles: int = 1000) -> dict[str, 
         "schema": "agent-gui-webview2-automation-v1",
         "run_id": uuid.uuid4().hex,
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
-        "warmup_rounds": 1,
-        "rounds": max(1, int(rounds)),
-        "stress_cycles": max(0, int(stress_cycles)),
+        "rounds": rounds,
+        "stress_cycles": stress_cycles,
         "project": project,
     }
 
 
-def _number_at(data: dict[str, Any], dotted: str) -> float | None:
-    current: Any = data
+def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout: float, log_prefix: Path) -> dict:
+    startupinfo = None
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+    started = time.monotonic()
+    timed_out = False
+    with log_prefix.with_suffix(".stdout.log").open("wb") as stdout, log_prefix.with_suffix(".stderr.log").open("wb") as stderr:
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, startupinfo=startupinfo)
+        try:
+            exit_code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Only terminate the process tree started by this verifier. Killing
+            # the launcher alone can leave the WebView2 host running on Windows.
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=10, check=False, startupinfo=startupinfo,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if process.poll() is None:
+                process.kill()
+            exit_code = process.wait(timeout=10)
+    return {
+        "command": command,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+        "stdout": str(log_prefix.with_suffix(".stdout.log")),
+        "stderr": str(log_prefix.with_suffix(".stderr.log")),
+    }
+
+
+def _read_report(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Report must be a JSON object: {path}")
+    return data
+
+
+def _at(data: dict[str, Any], dotted: str) -> Any:
     for part in dotted.split("."):
-        if not isinstance(current, dict) or part not in current:
+        if not isinstance(data, dict):
             return None
-        current = current[part]
-    try:
-        return float(current)
-    except (TypeError, ValueError):
+        data = data.get(part)
+    return data
+
+
+def _number_at(data: dict[str, Any], dotted: str) -> float | None:
+    value = _at(data, dotted)
+    if type(value) not in (float, int):
         return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def _browser_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -90,73 +154,133 @@ def _browser_report(report: dict[str, Any]) -> dict[str, Any]:
     return browser if isinstance(browser, dict) else {}
 
 
-def validate_report(report: dict[str, Any], *, absolute: bool = False, baseline: dict[str, Any] | None = None) -> list[str]:
-    """Return human-readable failures; an empty list is a passing report."""
+def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolute: bool = False) -> list[str]:
+    """Check observed behavior and samples against the scenario sent to the SDK host."""
     failures: list[str] = []
-    host = report.get("host") if isinstance(report.get("host"), dict) else {}
-    if host.get("error"):
-        failures.append("SDK host reported an automation error: " + str(host["error"]).splitlines()[0])
+    host = report.get("host")
+    if not isinstance(host, dict) or "error" not in host:
+        failures.append("SDK host result is missing")
+    elif host["error"] is not None:
+        failures.append("SDK host reported an automation error: " + str(host["error"]).partition("\n")[0])
     browser = _browser_report(report)
     if not browser:
-        failures.append("browser automation result is missing")
-        return failures
+        return failures + ["browser automation result is missing"]
+    if browser.get("run_id") != scenario["run_id"]:
+        return failures + ["automation result run_id does not match this invocation"]
     if browser.get("ok") is not True:
-        failures.append("browser automation did not finish successfully")
-    if not browser.get("stale_guard_ok"):
-        failures.append("stale page/preview guard did not hold")
-    if not browser.get("data_arbitration_ok"):
-        failures.append("runtime data arbitration did not preserve the UI/data ownership result")
-    if not browser.get("revision_continuous"):
-        failures.append("document revision was not continuous")
-    if int(browser.get("revision", 0) or 0) <= 0:
+        failures.append("browser automation did not finish successfully: " + str(browser.get("error") or "no error detail"))
+        return failures
+    for key, message in (
+        ("stale_guard_ok", "stale page/preview guard did not hold"),
+        ("data_arbitration_ok", "runtime data arbitration did not preserve the UI/data ownership result"),
+        ("revision_continuous", "document revision was not continuous"),
+    ):
+        if browser.get(key) is not True:
+            failures.append(message)
+    errors = browser.get("browser_errors")
+    if not isinstance(errors, list):
+        failures.append("browser error evidence is missing")
+    elif errors:
+        failures.append("Browser reported uncaught errors: " + json.dumps(errors, ensure_ascii=False))
+    if _at(browser, "bridge.transport") != "webview2":
+        failures.append("SDK WebView2 transport was not observed")
+    discontinuities = _at(browser, "bridge.revision_discontinuities")
+    if type(discontinuities) is not int or discontinuities != 0:
+        failures.append("bridge revision continuity evidence is missing or shows a discontinuity")
+
+    revision = browser.get("revision")
+    frontend = browser.get("frontend")
+    if type(revision) is not int or revision < 1:
         failures.append("no document revision was observed")
+    if not isinstance(frontend, dict) or not (
+        frontend.get("frame_current") is True
+        and frontend.get("scene_document_revision") == frontend.get("painted_document_revision") == revision
+        and type(frontend.get("requested_generation")) is int and frontend["requested_generation"] > 0
+        and frontend.get("painted_generation") == frontend["requested_generation"]
+        and type(frontend.get("scene_runtime_revision")) is int and frontend["scene_runtime_revision"] >= 0
+        and frontend.get("painted_runtime_revision") == frontend["scene_runtime_revision"]
+        and isinstance(frontend.get("scene_page"), str) and frontend["scene_page"]
+        and frontend["scene_page"] == browser.get("active_page")
+        and frontend.get("painted_page") == frontend["scene_page"]
+        and isinstance(frontend.get("scene_resource_scope"), str) and frontend["scene_resource_scope"]
+        and frontend.get("painted_resource_scope") == frontend["scene_resource_scope"]
+    ):
+        failures.append("final WASM frame does not match the current document, page, generation, runtime revision and resource scope")
 
-    if absolute:
-        measured = {
-            "cold_start_to_editable_ms": _number_at(browser, "cold_start_to_editable_ms"),
-            "frontend.overlay_ms.p95": _number_at(browser, "frontend.overlay_ms.p95"),
-            "property_feedback": _number_at(browser, "timings.property_feedback.p95_ms"),
-            "select": _number_at(browser, "timings.select.p95_ms"),
-            "search": _number_at(browser, "timings.search.p95_ms"),
-            "binding_preflight": _number_at(browser, "timings.binding_preflight.p95_ms"),
-            "source_explain": _number_at(browser, "timings.source_explain.p95_ms"),
-            "page_overlay": _number_at(browser, "timings.page_overlay.p95_ms"),
-            "page_wasm": _number_at(browser, "timings.page_wasm.p95_ms"),
-            "long_frame_ratio": _number_at(browser, "long_frame_ratio"),
-        }
-        for name, limit in ABSOLUTE_LIMITS.items():
-            value = measured.get(name)
-            if value is None:
-                failures.append(f"missing absolute metric: {name}")
-            elif value > limit:
-                failures.append(f"{name}={value:.3f} exceeds {limit:.3f}")
+    rounds = scenario["rounds"]
+    for path, expected in (
+        ("rounds", rounds), ("stress_cycles", scenario["stress_cycles"]),
+        *((f"timings.{name}.count", rounds) for name in ROUND_METRICS),
+        ("timings.resize.count", rounds * RESIZES_PER_ROUND),
+    ):
+        actual = _at(browser, path)
+        if type(actual) is not int or actual != expected:
+            failures.append(f"{path}: expected {expected}, observed {actual!r}")
+    counts = [len(p["widgets"]) for p in scenario["project"]["pages"]]
+    if browser.get("fixture_page_widget_counts") != counts:
+        failures.append(f"loaded fixture did not have the requested page/widget counts: {counts}")
+    for path in ("frontend.overlay_ms.count", "frame_count"):
+        actual = _at(browser, path)
+        if type(actual) is not int or actual < min(rounds, PERFORMANCE_ROUNDS):
+            failures.append(f"insufficient samples for {path}: {actual!r}")
 
-    if baseline:
-        old_browser = _browser_report(baseline)
-        for path in ("frontend.overlay_ms.p95", "timings.property_feedback.p95_ms", "timings.select.p95_ms", "timings.search.p95_ms"):
-            current = _number_at(browser, path)
-            previous = _number_at(old_browser, path)
-            if current is not None and previous is not None and previous > 0 and current > previous * 1.15:
-                failures.append(f"relative regression for {path}: {current:.3f} vs baseline {previous:.3f}")
+    for name, limit in ABSOLUTE_LIMITS.items():
+        path = f"timings.{name}.p95_ms" if name in ROUND_METRICS else name
+        value = _number_at(browser, path)
+        if value is None or (name == "long_frame_ratio" and value > 1):
+            failures.append(f"missing or invalid metric: {name}")
+        elif absolute and value > limit:
+            failures.append(f"{name}={value:.3f} exceeds {limit:.3f}")
+    for name in ("property_commit", "resize", "navigation"):
+        if _number_at(browser, f"timings.{name}.p95_ms") is None:
+            failures.append(f"missing or invalid metric: {name}")
+    return failures
+
+
+def _baseline_failures(report: dict, baseline: dict, scenario: dict) -> list[str]:
+    prior = baseline.get("harness")
+    if baseline.get("passed") is not True or not isinstance(prior, dict):
+        return ["relative baseline is not a passing acceptance report"]
+    harness = report["harness"]
+    if (prior.get("fixture_sha256") != harness["fixture_sha256"]
+            or prior.get("platform") != harness["platform"]
+            or prior.get("machine") != harness["machine"]
+            or prior.get("target") != harness["target"]):
+        return ["relative baseline must use the same fixture, machine, platform and launch mode"]
+    if not prior.get("run_id") or validate_report(baseline, scenario={**scenario, "run_id": prior["run_id"]}):
+        return ["relative baseline lacks complete evidence for the requested workload"]
+    failures = []
+    browser, old = _browser_report(report), _browser_report(baseline)
+    for path in ("frontend.overlay_ms.p95", "timings.property_feedback.p95_ms", "timings.select.p95_ms", "timings.search.p95_ms"):
+        current, previous = _number_at(browser, path), _number_at(old, path)
+        if current is None or previous is None or previous <= 0:
+            failures.append(f"relative baseline or measurement is invalid for {path}")
+        elif current > previous * 1.15:
+            failures.append(f"relative regression for {path}: {current:.3f} vs baseline {previous:.3f}")
     return failures
 
 
 def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
     browser = _browser_report(report)
     host = report.get("host") if isinstance(report.get("host"), dict) else {}
+    harness = report["harness"]
     lines = [
         "# WebView2 自动化验收报告",
         "",
         "- 结果：" + ("通过" if not failures else "失败"),
+        f"- 目标：`{harness.get('exe') or 'ui_editor.py'}`",
+        f"- 性能门槛：{'绝对' if harness['absolute'] else '不比较绝对值'}{' + 同机相对对照' if harness['baseline'] else ''}",
+        f"- 完成轮数：{browser.get('rounds', 0)} / {harness['rounds']}",
         f"- 宿主耗时：{host.get('elapsed_ms', 0)} ms",
         f"- 宿主工作集：{host.get('working_set_bytes', 0)} bytes",
         f"- 文档 revision：{browser.get('revision', 0)}",
-        f"- 压力循环：{browser.get('stress_cycles', 0)}",
+        f"- 完成压力操作：{browser.get('stress_cycles', 0)} / {harness['stress_cycles']}",
         "",
         "| 指标 | P95 / 值 |",
         "|---|---:|",
     ]
     for label, path in (
+        ("启动到可编辑", "cold_start_to_editable_ms"),
         ("Overlay", "frontend.overlay_ms.p95"),
         ("属性本地反馈", "timings.property_feedback.p95_ms"),
         ("属性内核确认", "timings.property_commit.p95_ms"),
@@ -166,6 +290,7 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         ("来源展开", "timings.source_explain.p95_ms"),
         ("切页 Overlay", "timings.page_overlay.p95_ms"),
         ("切页 WASM", "timings.page_wasm.p95_ms"),
+        ("八方向缩放", "timings.resize.p95_ms"),
         ("长帧比例", "long_frame_ratio"),
     ):
         value = _number_at(browser, path)
@@ -176,44 +301,78 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
 
 
 def run_automation(
-    *, out_dir: Path = DEFAULT_OUT, rounds: int = 30, stress_cycles: int = 1000,
-    timeout_sec: float = 240.0, absolute: bool = False, baseline: Path | None = None,
+    *, out_dir: Path = DEFAULT_OUT, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
+    timeout_sec: float = 240.0, absolute: bool = False, baseline: Path | None = None, exe: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     if platform.system() != "Windows":
         raise RuntimeError("真实 WebView2 自动化只能在 Windows 上运行")
+    if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+        raise ValueError("Timeout must be a positive finite number")
+    if (absolute or baseline is not None) and (rounds < PERFORMANCE_ROUNDS or stress_cycles < PERFORMANCE_STRESS_CYCLES):
+        raise ValueError(f"Performance gates require at least {PERFORMANCE_ROUNDS} rounds and {PERFORMANCE_STRESS_CYCLES} stress operations")
     out_dir = Path(out_dir).resolve()
+    if baseline is not None and baseline.resolve() == out_dir / "webview2_report.json":
+        raise ValueError("Use a separate output directory; do not overwrite the comparison baseline")
+    prior = _read_report(baseline) if baseline is not None else None
+    exe = exe.resolve() if exe is not None else None
+    if exe is not None and not exe.is_file():
+        raise FileNotFoundError(f"Packaged executable is missing: {exe}")
+
     scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles)
-    run_id = str(scenario["run_id"])
+    run_id = scenario["run_id"]
     shots = out_dir / "screenshots" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     scenario_path = out_dir / f"scenario-{run_id}.json"
     host_result = out_dir / f"host-result-{run_id}.json"
     scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
-    command = [
-        sys.executable, str(ROOT / "ui_editor.py"),
+    launch = [str(exe)] if exe is not None else [sys.executable, str(ROOT / "ui_editor.py")]
+    command = launch + [
         "--automation-scenario", str(scenario_path),
         "--automation-result", str(host_result),
         "--automation-screenshots", str(shots),
         "--automation-timeout", str(timeout_sec),
     ]
-    completed = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=timeout_sec + 45, check=False)
-    if not host_result.is_file():
-        raise RuntimeError("automation host did not produce a result file\n" + (completed.stderr or completed.stdout)[-2000:])
-    report = json.loads(host_result.read_text(encoding="utf-8-sig"))
-    browser = _browser_report(report)
-    if browser and browser.get("run_id") != run_id:
-        raise RuntimeError("automation result run_id does not match this invocation")
-    report["harness"] = {
+    data_dir = out_dir / "user-data" / run_id
+    env = dict(os.environ, AGENT_GUI_DATA_DIR=str(data_dir), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    harness = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "command_exit_code": completed.returncode,
+        "run_id": run_id,
+        "target": "frozen" if exe is not None else "source",
+        "exe": str(exe) if exe is not None else None,
+        "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest() if exe is not None else None,
+        "absolute": absolute,
+        "baseline": str(baseline.resolve()) if baseline is not None else None,
         "rounds": rounds,
         "stress_cycles": stress_cycles,
+        "fixture_sha256": hashlib.sha256(json.dumps(scenario["project"], sort_keys=True).encode("utf-8")).hexdigest(),
         "platform": platform.platform(),
+        "machine": platform.node(),
+        "scenario": str(scenario_path),
+        "host_result": str(host_result),
+        "screenshots": str(shots),
     }
-    baseline_report = json.loads(Path(baseline).read_text(encoding="utf-8")) if baseline else None
-    failures = validate_report(report, absolute=absolute, baseline=baseline_report)
-    if completed.returncode != 0:
-        failures.append(f"ui_editor.py exited with {completed.returncode}")
+    report: dict[str, Any] = {}
+    failures: list[str] = []
+    try:
+        process = _run_process(command, cwd=exe.parent if exe is not None else ROOT, env=env,
+                               timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
+        harness["process"] = process
+        harness["command_exit_code"] = process["exit_code"]
+        if process["timed_out"]:
+            failures.append("editor process timed out")
+        elif process["exit_code"] != 0:
+            failures.append(f"editor process exited with {process['exit_code']}")
+        report = _read_report(host_result)
+        failures.extend(validate_report(report, scenario=scenario, absolute=absolute))
+        screenshot = shots / "webview2-final.png"
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
+            failures.append("Final WebView2 screenshot is missing")
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        failures.append(str(exc))
+    report["harness"] = harness
+    if prior is not None and not failures:
+        failures.extend(_baseline_failures(report, prior, scenario))
+    report.update(passed=not failures, failures=failures)
     (out_dir / "webview2_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "webview2_report.md").write_text(markdown_summary(report, failures), encoding="utf-8")
     return report, failures
@@ -222,18 +381,19 @@ def run_automation(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="运行真实 WebView2 自动化验收")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--rounds", type=int, default=30)
-    parser.add_argument("--stress-cycles", type=int, default=1000)
+    parser.add_argument("--rounds", type=int, default=PERFORMANCE_ROUNDS)
+    parser.add_argument("--stress-cycles", type=int, default=PERFORMANCE_STRESS_CYCLES)
     parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument("--exe", type=Path, help="验证指定便携版 EXE，而不是通过 Python 启动源码")
     parser.add_argument("--absolute", action="store_true", help="启用专用性能 Runner 的绝对门槛")
-    parser.add_argument("--baseline", type=Path, help="用于通用 Runner 的相对退化比较报告")
+    parser.add_argument("--baseline", type=Path, help="使用同机、同规模且通过验收的完整报告比较相对退化")
     args = parser.parse_args(argv)
     try:
         _report, failures = run_automation(
             out_dir=args.out, rounds=args.rounds, stress_cycles=args.stress_cycles,
-            timeout_sec=args.timeout, absolute=args.absolute, baseline=args.baseline,
+            timeout_sec=args.timeout, absolute=args.absolute, baseline=args.baseline, exe=args.exe,
         )
-    except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print("WebView2 automation failed:", exc, file=sys.stderr)
         return 1
     if failures:

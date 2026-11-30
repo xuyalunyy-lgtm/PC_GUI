@@ -70,36 +70,14 @@ jobs:
       - name: Native and WASM end-to-end tests
         run: python scripts/run_tests.py --suite e2e
 
-      - name: Restore WebView2 relative baseline
-        id: restore-webview2-baseline
-        uses: actions/cache/restore@v4
-        with:
-          path: artifacts/webview2-baseline
-          key: webview2-relative-${{ github.ref_name }}-${{ github.sha }}
-          restore-keys: |
-            webview2-relative-${{ github.ref_name }}-
-
       - name: WebView2 SDK host automation smoke
-        shell: pwsh
-        run: |
-          $arguments = @('webview2_automation.py', '--out', 'artifacts/webview2-baseline', '--rounds', '1', '--stress-cycles', '20', '--timeout', '300')
-          if (Test-Path 'artifacts/webview2-baseline/webview2_report.json') {
-            $arguments += @('--baseline', 'artifacts/webview2-baseline/webview2_report.json')
-          }
-          python @arguments
+        run: python webview2_automation.py --out artifacts/webview2-smoke --rounds 1 --stress-cycles 20 --timeout 300
 
       - name: Save and publish through the desktop editor
         run: python scripts/verify_editor_workflow.py --publication --output artifacts/editor-publication
 
       - name: Verify project-local images and explicit migration
         run: python scripts/verify_project_resources.py
-
-      - name: Save WebView2 relative baseline
-        if: ${{ always() && steps.restore-webview2-baseline.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: artifacts/webview2-baseline
-          key: webview2-relative-${{ github.ref_name }}-${{ github.sha }}
 
       - name: Baseline SSIM smoke
         run: python preview_wasm/verify_ssim.py
@@ -121,7 +99,7 @@ jobs:
         with:
           name: webview2-release-evidence
           path: |
-            artifacts/webview2-baseline/**
+            artifacts/webview2-smoke/**
             artifacts/editor-publication/**/verification.json
             artifacts/editor-publication/**/screenshots/*.png
             artifacts/r2-resource-workflow/**/verification.json

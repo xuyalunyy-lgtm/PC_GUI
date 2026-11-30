@@ -29,7 +29,7 @@ python ui_editor.py
 ```text
 真实视觉：LVGL WASM framebuffer（唯一控件外观真值）
 编辑交互：SVG/DOM Overlay（选中框、手柄、辅助线、吸附）
-即时反馈：Web 本地 Fast Path（拖动/热属性不经 Python 往返）
+即时反馈：Web 本地 Fast Path（手柄缩放/热属性不经 Python 往返）
 数据真值：Python ProjectDocument + Typed IR
 最终交付：Generator v2 默认 C 代码；V3 为 opt-in
 ```
@@ -58,10 +58,10 @@ scripts/                 分层测试入口、只读发布检查
 
 ## 编辑体验（性能快路径）
 
-- 拖动 / 缩放：`requestAnimationFrame` 合并；Overlay 与 WASM 临时几何同步跟手；`pointerup` 才提交一次 DSL。
+- 八方向缩放：仅从选中框手柄调整自由布局控件；`requestAnimationFrame` 合并即时绘制，松手才提交一次 DSL。拖动画布只平移视图，不改控件坐标。
 - 选中 / 悬停 / 辅助线：只更新 Overlay，不重建 PreviewProgram。
 - 热属性（颜色、文字、圆角等）：本地乐观更新到 LVGL，安静期后再写文档。
-- Flex / Grid 子控件：拖动重排，不误写成绝对坐标。
+- 设计态点击控件主体只选中，不拖动位置。自由布局控件通过检查器或键盘微调位置；Flex / Grid 子项位置由布局计算，X/Y 只读。
 - 组件：双击实例进入定义编辑；Esc 退出作用域。
 - 通信：WebView2 原生 WebMessage；浏览器调试可用 HTTP 长轮询。
 
@@ -77,8 +77,8 @@ python ui_productivity_gui.py
 
 - `python ui_editor.py` 是正式桌面模式：只能由 `CanvasWebViewHost.exe` SDK 宿主启动，以保证关闭窗口时能执行“保存 / 放弃 / 取消”保护。宿主缺失或编译失败会拒绝启动；请使用工具栏的“修复 WebView2”后重试。
 - `python ui_editor.py --browser-debug` 是显式 HTTP 浏览器调试模式。它可导入 JSON、编辑和下载 JSON，但禁用直接本地保存、另存为和写入生成目录；状态栏会持续显示“浏览器调试模式”。它不应用于正式编辑。
-- 真实 WebView2 验收命令：`python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --absolute`。报告写入 `webview2_report.json` 与 `webview2_report.md`，并包含截图、消息字节、前后端耗时、revision 与宿主工作集。
-- 通用 Windows CI 执行 SDK 宿主烟测及相对退化比较；带 `webview2-perf` 标签且设置 `ENABLE_WEBVIEW2_PERF=true` 的专用 Runner 执行绝对性能门槛。
+- 源码版完整性能验收：`python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`。冻结版用同一命令追加 `--exe <LVGLGui.exe>`，并另选输出目录。报告保留样本、最终 WASM 帧版本和截图。
+- 通用 Windows CI 执行单轮功能烟测，不做单样本性能判定。带 `webview2-perf` 标签且设置 `ENABLE_WEBVIEW2_PERF=true` 的专用 Runner 执行绝对性能验收；同机对照和便携包放行步骤见[测试说明](docs/testing.md)与[打包说明](docs/packaging.md)。
 
 常用能力：
 
@@ -198,7 +198,6 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 ### 本轮已知限制
 
 - 正式桌面编辑器不再回退到 Edge `--app`；该路径仅由显式 `--browser-debug` 保留，并受本地写盘限制。
-- 拖动性能相对改动前 ≤10% 需同机 WebView2 手工对比（基准脚本覆盖树搜索/选中与诊断）。
 - 控件树虚拟滚动覆盖固定行高与搜索/选中热路径；拖拽换父级、完整状态样式编辑器和设备内存预算仍需下一阶段处理。
 
 ## 仓库说明

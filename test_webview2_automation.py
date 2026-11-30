@@ -2,32 +2,49 @@
 """Release-mode and WebView2 automation contract tests (no GUI required)."""
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from editor_service import EditorService
 import webview2_embed as wv
-from webview2_automation import build_scenario, validate_report
+from webview2_automation import build_scenario, main, validate_report
 
 
-def _passing_report() -> dict:
+def _passing_report(scenario: dict) -> dict:
+    rounds = scenario["rounds"]
     return {
         "host": {"elapsed_ms": 1200, "working_set_bytes": 100, "error": None},
         "browser": {
             "ok": True,
+            "run_id": scenario["run_id"], "active_page": "page_0",
+            "rounds": rounds, "stress_cycles": scenario["stress_cycles"],
+            "fixture_page_widget_counts": [len(page["widgets"]) for page in scenario["project"]["pages"]],
+            "browser_errors": [], "frame_count": 500,
+            "bridge": {"transport": "webview2", "revision_discontinuities": 0},
             "revision": 42,
             "revision_continuous": True,
             "stale_guard_ok": True,
             "data_arbitration_ok": True,
             "long_frame_ratio": 0.01,
             "cold_start_to_editable_ms": 100,
-            "frontend": {"overlay_ms": {"p95": 10}},
+            "frontend": {
+                "overlay_ms": {"count": 120, "p95": 10}, "frame_current": True,
+                "scene_document_revision": 42, "painted_document_revision": 42,
+                "requested_generation": 17, "painted_generation": 17,
+                "scene_runtime_revision": 2, "painted_runtime_revision": 2,
+                "scene_page": "page_0", "painted_page": "page_0",
+                "scene_resource_scope": "asset-scope", "painted_resource_scope": "asset-scope",
+            },
             "timings": {
-                "property_feedback": {"p95_ms": 20}, "select": {"p95_ms": 30},
-                "search": {"p95_ms": 40}, "page_overlay": {"p95_ms": 50},
-                "binding_preflight": {"p95_ms": 45}, "source_explain": {"p95_ms": 12},
-                "page_wasm": {"p95_ms": 60},
+                name: {"count": rounds * multiplier, "p95_ms": 20}
+                for name, multiplier in (
+                    ("property_feedback", 1), ("property_commit", 1), ("select", 1), ("search", 1),
+                    ("binding_preflight", 1), ("source_explain", 1), ("page_overlay", 1), ("page_wasm", 1),
+                    ("navigation", 1), ("resize", 8),
+                )
             },
         },
     }
@@ -44,13 +61,82 @@ class WebView2AutomationContractTests(unittest.TestCase):
         self.assertEqual(scenario["project"]["pages"][0]["widgets"][0]["binding"]["text"]["mode"], "two_way")
 
     def test_absolute_report_gate_accepts_complete_evidence(self) -> None:
-        self.assertEqual(validate_report(_passing_report(), absolute=True), [])
+        scenario = build_scenario()
+        self.assertEqual(validate_report(_passing_report(scenario), scenario=scenario, absolute=True), [])
 
     def test_absolute_report_gate_rejects_missing_or_slow_metric(self) -> None:
-        report = _passing_report()
-        report["browser"]["timings"]["property_feedback"]["p95_ms"] = 81
-        failures = validate_report(report, absolute=True)
-        self.assertTrue(any("property_feedback" in item for item in failures))
+        scenario = build_scenario()
+        for value in (81, None, "0", True, -1, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                report = _passing_report(scenario)
+                report["browser"]["timings"]["property_feedback"]["p95_ms"] = value
+                failures = validate_report(report, scenario=scenario, absolute=True)
+                self.assertTrue(any("property_feedback" in item for item in failures), failures)
+
+    def test_missing_work_or_stale_frames_fail_even_without_timing_limits(self) -> None:
+        scenario = build_scenario()
+        for path, invalid, diagnostic in (
+            (("rounds",), 29, "rounds"), (("stress_cycles",), 999, "stress_cycles"),
+            (("fixture_page_widget_counts",), [50] * 4, "fixture"),
+            (("timings", "page_wasm", "count"), 0, "page_wasm.count"),
+            (("timings", "resize", "count"), 30, "resize.count"),
+            (("frontend", "overlay_ms", "count"), 1, "overlay_ms.count"),
+            (("frontend", "painted_document_revision"), 41, "final WASM frame"),
+            (("frontend", "painted_generation"), 16, "final WASM frame"),
+            (("frontend", "painted_runtime_revision"), 1, "final WASM frame"),
+            (("frontend", "painted_page"), "page_1", "final WASM frame"),
+            (("active_page",), "page_1", "final WASM frame"),
+            (("frontend", "painted_resource_scope"), "previous-project", "final WASM frame"),
+            (("browser_errors",), [{"message": "Uncaught TypeError"}], "uncaught errors"),
+        ):
+            with self.subTest(field=path):
+                report = _passing_report(scenario)
+                target = report["browser"]
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = invalid
+                self.assertTrue(any(diagnostic in item for item in validate_report(report, scenario=scenario)))
+
+    def test_smoke_cannot_be_used_as_an_absolute_run(self) -> None:
+        with mock.patch("webview2_automation.platform.system", return_value="Windows"), \
+             mock.patch("webview2_automation._run_process") as process:
+            self.assertEqual(main(["--absolute", "--rounds", "1", "--stress-cycles", "20"]), 1)
+        process.assert_not_called()
+
+    def test_frozen_performance_uses_same_gate_and_does_not_promote_failed_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = root / "editor.exe"
+            exe.write_bytes(b"frozen candidate")
+
+            def run(command, *, cwd, env, **_options):
+                def path(flag):
+                    return Path(command[command.index(flag) + 1])
+
+                self.assertEqual(Path(command[0]), exe)
+                self.assertEqual(cwd, root)
+                scenario = json.loads(path("--automation-scenario").read_text(encoding="utf-8"))
+                self.assertEqual(Path(env["AGENT_GUI_DATA_DIR"]).name, scenario["run_id"])
+                shots = path("--automation-screenshots")
+                shots.mkdir(parents=True)
+                (shots / "webview2-final.png").write_bytes(b"screenshot evidence")
+                report = _passing_report(scenario)
+                report["browser"]["timings"]["select"]["p95_ms"] = 151
+                path("--automation-result").write_text(json.dumps(report), encoding="utf-8")
+                return {"exit_code": 0, "timed_out": False}
+
+            with mock.patch("webview2_automation.platform.system", return_value="Windows"), \
+                 mock.patch("webview2_automation._run_process", side_effect=run):
+                self.assertEqual(main(["--exe", str(exe), "--out", str(root / "baseline"), "--absolute"]), 1)
+                baseline = root / "baseline" / "webview2_report.json"
+                original = baseline.read_bytes()
+                report = json.loads(original)
+                self.assertFalse(report["passed"])
+                self.assertIn("select=151.000 exceeds 150.000", report["failures"])
+                self.assertEqual(main(["--exe", str(exe), "--out", str(root / "next"), "--baseline", str(baseline)]), 1)
+                self.assertIn("relative baseline is not a passing acceptance report",
+                              json.loads((root / "next/webview2_report.json").read_bytes())["failures"])
+                self.assertEqual(baseline.read_bytes(), original)
 
     def test_browser_debug_disables_direct_file_writes(self) -> None:
         service = EditorService()

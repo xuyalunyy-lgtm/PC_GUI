@@ -63,7 +63,7 @@
 python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 ```
 
-自动化仅在 SDK 宿主地址携带 `?automation=1` 时暴露测试接口。它装载固定 4×500 fixture，执行冷启动、八方向缩放、画布平移/缩放、属性编辑、搜索、多选、快速切页和 1000 次混合压力循环；会保存 JSON/Markdown 报告、最终截图、前后端遥测、消息字节、revision 连续性与宿主工作集。普通 `windows-latest` CI 运行烟测和相对退化检测；仅 `webview2-perf` 专用 Windows Runner 阻断绝对性能门槛。
+固定 4×500 控件，30 轮测量、1,000 次混合操作。验证实际完成轮数、样本、浏览器错误与最终 WASM 帧；八方向缩放、画布平移和控件主体拖动是不同操作，本场景不包含主体拖动。普通 `windows-latest` CI 只跑功能烟测；专用 `webview2-perf` Runner 执行绝对性能验收。用 `--exe` 单独验收冻结版，源码通过不替代 EXE 通过。
 
 ## 建议验证
 

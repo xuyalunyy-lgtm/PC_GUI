@@ -14,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.verify_windows_package import _read_report, _run_process
-from webview2_automation import _browser_report
+from webview2_automation import _browser_report, _read_report, _run_process
 
 PNG_ASSET = "相册/shared sample.png"
 GIF_ASSET = "wide animation.gif"

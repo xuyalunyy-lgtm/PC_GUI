@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import uuid
 
 
@@ -21,73 +20,17 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-
-def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout: float, log_prefix: Path) -> dict:
-    startupinfo = None
-    if os.name == "nt":
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = subprocess.SW_HIDE
-    started = time.monotonic()
-    timed_out = False
-    with log_prefix.with_suffix(".stdout.log").open("wb") as stdout, log_prefix.with_suffix(".stderr.log").open("wb") as stderr:
-        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, startupinfo=startupinfo)
-        try:
-            exit_code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            # Only terminate the process tree started by this verifier. Killing
-            # the launcher alone can leave the WebView2 host running on Windows.
-            if os.name == "nt":
-                try:
-                    subprocess.run(
-                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=10, check=False, startupinfo=startupinfo,
-                    )
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            if process.poll() is None:
-                process.kill()
-            exit_code = process.wait(timeout=10)
-    return {
-        "command": command,
-        "exit_code": exit_code,
-        "timed_out": timed_out,
-        "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
-        "stdout": str(log_prefix.with_suffix(".stdout.log")),
-        "stderr": str(log_prefix.with_suffix(".stderr.log")),
-    }
-
-
-def _read_report(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Report must be a JSON object: {path}")
-    return data
+from webview2_automation import _read_report, _run_process, build_scenario, validate_report
 
 
 def _build_scenario(*, large_project: bool = False) -> dict:
-    from webview2_automation import build_scenario
-
     # Package acceptance exercises all interactions with a bounded fixture.
-    # Keep the 2,000-widget release stress case available as a separate mode.
+    # The larger fixture is also a smoke test, not an absolute performance run.
     scenario = build_scenario(rounds=1, stress_cycles=1)
     if not large_project:
         for page in scenario["project"]["pages"]:
             page["widgets"] = page["widgets"][:50]
     return scenario
-
-
-def _validate_automation(report: dict, run_id: str) -> list[str]:
-    from webview2_automation import _browser_report, validate_report
-
-    failures = validate_report(report)
-    if _browser_report(report).get("run_id") != run_id:
-        failures.append("Automation result run_id does not match this invocation")
-    if _browser_report(report).get("browser_errors"):
-        failures.append("Browser reported uncaught errors: " + json.dumps(_browser_report(report)["browser_errors"], ensure_ascii=False))
-    return failures
 
 
 def verify_package(exe: Path, *, output: Path, timeout: float = 180, skip_ui: bool = False, large_project: bool = False) -> dict:
@@ -152,7 +95,10 @@ def verify_package(exe: Path, *, output: Path, timeout: float = 180, skip_ui: bo
             summary["errors"].append(f"Packaged editor exited with {automation_process['exit_code']}")
         report = _read_report(result_path)
         summary["automation"]["report"] = report
-        summary["errors"].extend(_validate_automation(report, str(scenario["run_id"])))
+        summary["errors"].extend(validate_report(report, scenario=scenario))
+        screenshot = screenshots / "webview2-final.png"
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
+            summary["errors"].append("Final WebView2 screenshot is missing")
         summary["ok"] = not summary["errors"]
         return summary
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -170,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts" / "package_verify")
     parser.add_argument("--timeout", type=float, default=180, help="Per-stage self-test/automation timeout in seconds")
     parser.add_argument("--skip-ui", action="store_true", help="Only run the packaged executable's non-UI self-test")
-    parser.add_argument("--large-project", action="store_true", help="Use the 2,000-widget stress fixture instead of the 200-widget package smoke test")
+    parser.add_argument("--large-project", action="store_true", help="Run the package smoke test with 2,000 widgets instead of 200")
     args = parser.parse_args(argv)
     try:
         result = verify_package(args.exe, output=args.output, timeout=args.timeout, skip_ui=args.skip_ui, large_project=args.large_project)

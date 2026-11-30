@@ -58,7 +58,7 @@ class PortablePackagePlanTests(unittest.TestCase):
     def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            with patch.object(package, "ROOT", root):
+            with patch.object(package, "BUILD_ROOT", root / "build/windows"):
                 self.assertEqual(package._managed_path(root / "build/windows/dist/app"), root / "build/windows/dist/app")
                 for target in (root / "source.py", root / "build/windows-other", root / "build/windows/../source.py"):
                     with self.subTest(target=target), self.assertRaises(ValueError):
@@ -68,20 +68,20 @@ class PortablePackagePlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             build = root / "build/windows"
-            dist = build / "dist"
-            output = dist / "LVGLGui"
+            candidate = build / "candidate"
+            output = candidate / "dist" / "LVGLGui"
             output.mkdir(parents=True)
             user_file = output / "keep.txt"
             user_file.write_text("user content", encoding="utf-8")
-            values = {"ROOT": root, "BUILD_ROOT": build, "DIST_ROOT": dist, "PACKAGE_ROOT": output,
-                      "ZIP_PATH": build / "LVGLGui-windows-x64.zip", "OWNER_FILE": build / "package-owner.json"}
-            with patch.multiple(package, **values):
+            owner = candidate / "package-owner.json"
+            with patch.multiple(package, ROOT=root, BUILD_ROOT=build):
                 with self.assertRaisesRegex(RuntimeError, "unowned"):
-                    package._claim_build_directory()
+                    package._claim_build_directory(candidate)
                 self.assertEqual(user_file.read_text(encoding="utf-8"), "user content")
-                package.OWNER_FILE.write_text(json.dumps({"schema": 1, "project_root": str(root), "package_root": str(output)}), encoding="utf-8")
-                package._claim_build_directory()
-                self.assertTrue(user_file.exists())
+                owner.write_text(json.dumps({"schema": 1, "project_root": str(root), "package_root": str(output)}), encoding="utf-8")
+                package._claim_build_directory(candidate)
+                self.assertEqual(user_file.read_text(encoding="utf-8"), "user content")
+                self.assertFalse((build / "dist").exists())
 
 
 if __name__ == "__main__":

@@ -26,10 +26,7 @@ from scripts.check_dist import validate_dist
 
 APP_NAME = "LVGLGui"
 BUILD_ROOT = ROOT / "build" / "windows"
-DIST_ROOT = BUILD_ROOT / "dist"
-PACKAGE_ROOT = DIST_ROOT / APP_NAME
-ZIP_PATH = BUILD_ROOT / f"{APP_NAME}-windows-x64.zip"
-OWNER_FILE = BUILD_ROOT / "package-owner.json"
+ZIP_NAME = f"{APP_NAME}-windows-x64.zip"
 CONFIG_FILE = ROOT / "desktop" / "windows-package.json"
 ENTRY_POINT = ROOT / "desktop" / "launcher.py"
 PYINSTALLER_VERSION = "6.22.0"
@@ -53,7 +50,7 @@ def _workspace_path(relative: str) -> Path:
 
 def _managed_path(path: Path) -> Path:
     resolved = path.resolve()
-    if not resolved.is_relative_to(ROOT / "build" / "windows"):
+    if not resolved.is_relative_to(BUILD_ROOT):
         raise ValueError(f"Build output escapes build/windows: {path}")
     return resolved
 
@@ -134,42 +131,46 @@ def build_plan() -> tuple[dict, list[tuple[Path, Path]], list[Path]]:
     assets = example_assets()
     print(f"Runtime sidecar: {len(files)} files, {sum(source.stat().st_size for source, _ in files) / 1048576:.1f} MiB", flush=True)
     print("Example images: " + ", ".join(path.name for path in assets), flush=True)
-    print(f"Portable directory: {PACKAGE_ROOT}", flush=True)
-    print(f"ZIP: {ZIP_PATH}", flush=True)
     return config, files, assets
 
 
-def _claim_build_directory() -> None:
+def _claim_build_directory(output: Path) -> None:
     """Permit PyInstaller to replace only this script's previously owned output."""
-    for path in (BUILD_ROOT, DIST_ROOT, PACKAGE_ROOT, BUILD_ROOT / "pyinstaller", BUILD_ROOT / "spec",
-                 BUILD_ROOT / "cache", OWNER_FILE, ZIP_PATH, ZIP_PATH.with_suffix(".zip.sha256")):
+    package_root = output / "dist" / APP_NAME
+    zip_path = output / ZIP_NAME
+    owner_file = output / "package-owner.json"
+    for path in (output, output / "dist", package_root, output / "pyinstaller", output / "spec",
+                 output / "cache", owner_file, zip_path, zip_path.with_suffix(".zip.sha256")):
         _managed_path(path)
-    owner = {"schema": 1, "project_root": str(ROOT), "package_root": str(PACKAGE_ROOT)}
-    if OWNER_FILE.exists():
-        if json.loads(OWNER_FILE.read_text(encoding="utf-8")) != owner:
-            raise RuntimeError(f"Build directory belongs to another configuration: {OWNER_FILE}")
-    elif PACKAGE_ROOT.exists() or ZIP_PATH.exists():
+    owner = {"schema": 1, "project_root": str(ROOT), "package_root": str(package_root)}
+    if owner_file.exists():
+        if json.loads(owner_file.read_text(encoding="utf-8")) != owner:
+            raise RuntimeError(f"Build directory belongs to another configuration: {owner_file}")
+    elif package_root.exists() or zip_path.exists():
         raise RuntimeError("Existing unowned package output found; move it aside before building. Nothing was deleted.")
-    BUILD_ROOT.mkdir(parents=True, exist_ok=True)
-    OWNER_FILE.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
+    output.mkdir(parents=True, exist_ok=True)
+    owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
 
 
-def _verify_package() -> None:
-    profile = runtime_profile_at(PACKAGE_ROOT / "runtime")
+def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
+    profile = runtime_profile_at(package_root / "runtime")
     required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
     if required - profile.keys():
         raise RuntimeError(f"Incomplete portable runtime: missing {sorted(required - profile.keys())}")
     for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
                      "_internal/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
-        if not (PACKAGE_ROOT / relative).is_file():
+        if not (package_root / relative).is_file():
             raise RuntimeError(f"Missing package output: {relative}")
-    errors = validate_dist(PACKAGE_ROOT / "_internal" / "preview_wasm" / "dist",
-                           PACKAGE_ROOT / "_internal" / "preview_wasm" / "js" / "lvgl_preview_runtime.js")
+    preview = package_root / "_internal" / "preview_wasm"
+    dist = preview / "dist"
+    errors = validate_dist(dist, preview / "js" / "lvgl_preview_runtime.js")
     if errors:
         raise RuntimeError("Packaged WASM validation failed:\n" + "\n".join(errors))
+    if hashlib.sha256((dist / "lvgl_preview.wasm").read_bytes()).hexdigest() != source_wasm_sha256:
+        raise RuntimeError("Packaged WASM does not match the checkout used for the build")
 
 
-def _write_user_documentation() -> None:
+def _write_user_documentation(package_root: Path) -> None:
     readme = """LVGLGui Windows x64 便携版
 
 使用方法
@@ -196,8 +197,8 @@ def _write_user_documentation() -> None:
 第三方许可索引见 licenses/INDEX.txt，完整通知保留在索引列出的目录中。
 构建清单见 package-manifest.json。
 """
-    (PACKAGE_ROOT / "README.txt").write_text(readme, encoding="utf-8-sig")
-    notice_root = PACKAGE_ROOT / "licenses"
+    (package_root / "README.txt").write_text(readme, encoding="utf-8-sig")
+    notice_root = package_root / "licenses"
     notice_root.mkdir(exist_ok=True)
     for source in sorted((ROOT / "desktop" / "licenses").iterdir()):
         if source.is_file():
@@ -218,13 +219,13 @@ def _write_user_documentation() -> None:
     for source in (Path(sys.base_prefix) / "tcl").glob("*/license.terms"):
         shutil.copy2(source, notice_root / f"{source.parent.name}-license.terms")
     notices = []
-    for path in PACKAGE_ROOT.rglob("*"):
+    for path in package_root.rglob("*"):
         if path.is_file() and (path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE")) or path.parent == notice_root):
-            notices.append(path.relative_to(PACKAGE_ROOT).as_posix())
+            notices.append(path.relative_to(package_root).as_posix())
     (notice_root / "INDEX.txt").write_text("Third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
 
 
-def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path]) -> None:
+def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path) -> None:
     if sys.platform != "win32" or struct.calcsize("P") != 8:
         raise RuntimeError("Build with 64-bit Python on Windows")
     if not ENTRY_POINT.is_file():
@@ -232,11 +233,17 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path]) ->
     installed = importlib.metadata.version("PyInstaller")
     if installed != PYINSTALLER_VERSION:
         raise RuntimeError(f"Need PyInstaller {PYINSTALLER_VERSION}, found {installed}; install requirements-build.txt")
-    _claim_build_directory()
+    source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
+    wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
+    _claim_build_directory(output)
+    dist = output / "dist"
+    package_root = dist / APP_NAME
+    zip_path = output / ZIP_NAME
     command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--noupx",
                "--name", APP_NAME, "--contents-directory", "_internal", "--paths", str(ROOT),
-               "--distpath", str(DIST_ROOT), "--workpath", str(BUILD_ROOT / "pyinstaller"),
-               "--specpath", str(BUILD_ROOT / "spec")]
+               "--distpath", str(dist), "--workpath", str(output / "pyinstaller"),
+               "--specpath", str(output / "spec")]
     for package in config.get("collect_submodules", []):
         command.extend(["--collect-submodules", package])
     for relative in config["readonly_data"]:
@@ -248,42 +255,50 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path]) ->
         command.extend(["--add-data", f"{asset};{destination}"])
     command.append(str(ENTRY_POINT))
     environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
-                       PYINSTALLER_CONFIG_DIR=str(BUILD_ROOT / "cache" / "pyinstaller"))
+                       PYINSTALLER_CONFIG_DIR=str(output / "cache" / "pyinstaller"))
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     for source, relative in runtime:
-        destination = _managed_path(PACKAGE_ROOT / relative)
+        destination = _managed_path(package_root / relative)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-    _verify_package()
-    _write_user_documentation()
+    _verify_package(package_root, wasm_sha256)
+    _write_user_documentation(package_root)
     manifest = {
         "app": APP_NAME, "python": sys.version.split()[0], "pyinstaller": installed,
+        "source_commit": source_commit, "source_dirty": source_dirty,
+        "preview_wasm_sha256": wasm_sha256,
         "readonly_data": config["readonly_data"],
         "images": [str(path.relative_to(ROOT)).replace("\\", "/") for path in assets],
         "runtime_files": [relative.as_posix() for _source, relative in runtime],
         "license_index": "licenses/INDEX.txt",
         "system_requirements": ["Windows x64", ".NET Framework 4.6.2+", "Microsoft Edge WebView2 Runtime (Evergreen)"],
     }
-    (PACKAGE_ROOT / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(PACKAGE_ROOT.rglob("*")):
+    (package_root / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(package_root.rglob("*")):
             if path.is_file():
-                archive.write(path, path.relative_to(DIST_ROOT).as_posix())
+                archive.write(path, path.relative_to(dist).as_posix())
     digest = hashlib.sha256()
-    with ZIP_PATH.open("rb") as stream:
+    with zip_path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
-    ZIP_PATH.with_suffix(".zip.sha256").write_text(f"{digest.hexdigest()}  {ZIP_PATH.name}\n", encoding="ascii")
-    print(f"Built {ZIP_PATH} ({ZIP_PATH.stat().st_size / 1048576:.1f} MiB)", flush=True)
+    zip_path.with_suffix(".zip.sha256").write_text(f"{digest.hexdigest()}  {zip_path.name}\n", encoding="ascii")
+    print(f"Built {zip_path} ({zip_path.stat().st_size / 1048576:.1f} MiB)", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="Validate inputs and show the copy plan without writing output")
+    parser.add_argument("--output", type=Path, default=BUILD_ROOT, help="Build directory (default: build/windows; or name a separate child directory)")
     args = parser.parse_args(argv)
+    output = _managed_path(args.output)
+    if output != BUILD_ROOT and (output.parent != BUILD_ROOT or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}):
+        parser.error("--output must be build/windows or a separate child directory of it")
     config, runtime, assets = build_plan()
+    print(f"Portable directory: {output / 'dist' / APP_NAME}", flush=True)
+    print(f"ZIP: {output / ZIP_NAME}", flush=True)
     if not args.plan:
-        build(config, runtime, assets)
+        build(config, runtime, assets, output=output)
     return 0
 
 

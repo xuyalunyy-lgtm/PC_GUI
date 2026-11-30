@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import verify_windows_package as verifier
+from test_webview2_automation import _passing_report
+import webview2_automation
 
 
 class WindowsPackageVerifierTests(unittest.TestCase):
@@ -28,10 +30,11 @@ class WindowsPackageVerifierTests(unittest.TestCase):
                 data = {"ok": True, "frozen": True, "errors": []} if self_test is None else self_test
             else:
                 report_path = Path(command[command.index("--automation-result") + 1])
-                data = {"host": {"error": None}, "browser": {
-                    "ok": True, "run_id": "this-run", "revision": 3,
-                    "revision_continuous": True, "stale_guard_ok": True, "data_arbitration_ok": True,
-                }} if browser is None else browser
+                scenario_path = Path(command[command.index("--automation-scenario") + 1])
+                scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+                data = _passing_report(scenario) if browser is None else browser
+                shots = Path(command[command.index("--automation-screenshots") + 1])
+                (shots / "webview2-final.png").write_bytes(b"screenshot evidence")
             report_path.write_text(json.dumps(data), encoding="utf-8-sig")
             return {"exit_code": exit_code, "timed_out": timed_out}
         return run
@@ -60,8 +63,7 @@ class WindowsPackageVerifierTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     def test_automation_invokes_packaged_exe_and_validates_host_report(self):
-        scenario = {"run_id": "this-run", "rounds": 1, "stress_cycles": 1, "project": {"pages": []}}
-        with patch.object(verifier, "_run_process", side_effect=self.runner()) as run, patch.object(verifier, "_build_scenario", return_value=scenario):
+        with patch.object(verifier, "_run_process", side_effect=self.runner()) as run:
             result = verifier.verify_package(self.exe, output=self.output, timeout=80)
         self.assertTrue(result["ok"])
         self.assertEqual(run.call_count, 2)
@@ -76,7 +78,7 @@ class WindowsPackageVerifierTests(unittest.TestCase):
             "ok": True, "run_id": "old-run", "revision": 3,
             "revision_continuous": True, "stale_guard_ok": True, "data_arbitration_ok": True,
         }}
-        with patch.object(verifier, "_run_process", side_effect=self.runner(browser=report)), patch.object(verifier, "_build_scenario", return_value={"run_id": "this-run"}):
+        with patch.object(verifier, "_run_process", side_effect=self.runner(browser=report)):
             result = verifier.verify_package(self.exe, output=self.output)
         self.assertFalse(result["ok"])
         self.assertTrue(any("run_id" in error for error in result["errors"]))
@@ -89,12 +91,10 @@ class WindowsPackageVerifierTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
 
     def test_success_result_with_uncaught_browser_error_is_rejected(self):
-        report = {"browser": {
-            "ok": True, "run_id": "this-run", "revision": 3,
-            "revision_continuous": True, "stale_guard_ok": True, "data_arbitration_ok": True,
-            "browser_errors": [{"message": "RuntimeError: table index is out of bounds"}],
-        }}
-        with patch.object(verifier, "_run_process", side_effect=self.runner(browser=report)), patch.object(verifier, "_build_scenario", return_value={"run_id": "this-run"}):
+        scenario = verifier._build_scenario()
+        report = _passing_report(scenario)
+        report["browser"]["browser_errors"] = [{"message": "RuntimeError: table index is out of bounds"}]
+        with patch.object(verifier, "_run_process", side_effect=self.runner(browser=report)), patch.object(verifier, "_build_scenario", return_value=scenario):
             result = verifier.verify_package(self.exe, output=self.output)
         self.assertFalse(result["ok"])
         self.assertTrue(any("uncaught errors" in error for error in result["errors"]))
@@ -109,8 +109,8 @@ class WindowsPackageVerifierTests(unittest.TestCase):
         process = Mock(pid=9876)
         process.wait.side_effect = [subprocess.TimeoutExpired([str(self.exe)], 1), 1]
         process.poll.return_value = None
-        with patch.object(verifier.subprocess, "Popen", return_value=process), patch.object(verifier.subprocess, "run") as terminate_tree:
-            result = verifier._run_process([str(self.exe)], cwd=self.root, env={}, timeout=1, log_prefix=self.root / "timeout")
+        with patch.object(webview2_automation.subprocess, "Popen", return_value=process), patch.object(webview2_automation.subprocess, "run") as terminate_tree:
+            result = webview2_automation._run_process([str(self.exe)], cwd=self.root, env={}, timeout=1, log_prefix=self.root / "timeout")
         self.assertTrue(result["timed_out"])
         process.kill.assert_called_once()
         if os.name == "nt":

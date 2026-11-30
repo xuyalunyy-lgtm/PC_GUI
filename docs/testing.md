@@ -49,7 +49,11 @@ python webview2_automation.py --out artifacts/webview2 --rounds 1 --stress-cycle
 
 `python scripts/verify_editor_workflow.py --publication` 包含「改颜色 → 撤销 → 重做」短复现：要求文档 revision、场景 revision、已绘制程序的 revision 一致，并读取真实 WASM canvas 像素。`python scripts/verify_project_resources.py` 则从第三个工作目录启动真实窗口，验证同名不同 PNG、宽 GIF 的两帧、工程切换后的 404、旧素材的取消/确认及导出文件哈希。两种工作流都可用 `--exe` 指定冻结程序；成功报告和失败截图保存在隔离的运行目录。
 
-完整性能门槛使用 `--rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`。切页 Overlay 仍包括目标页上的后续选中确认，切页 WASM 还要等实际绘制的新 generation；不能用命令响应或 DOM 近似帧代替。八方向缩放以画布坐标计算位移，并等待文档 revision 和控件几何确认，避免缩放比例或尺寸下限把手势变成无效样本。
+完整性能验收使用 `--rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`，固定 4 页 × 500 控件。加 `--exe <LVGLGui.exe>` 对冻结版应用同一组 10 项绝对门槛。需核对实际载入控件数、完成轮数、每项计时样本（每轮 8 个缩放样本）、完成的混合操作数、无浏览器异常、最终截图和 WASM 帧与当前页、revision、generation、运行版本及资源范围的一致性。失败报告保留，不作为通过证据。
+
+切页 Overlay 包括目标页上的后续选中确认；切页 WASM 还要等实际绘制的新 generation，不能用命令响应或 DOM 近似帧代替。缩放手柄以画布坐标计算位移并等待文档几何提交；画布平移不移动控件。属性内核确认和缩放耗时随报告记录，不新增绝对门槛。
+
+`--baseline <webview2_report.json>` 只用于同一台机器、相同运行环境、同一启动方式和相同工作量的完整报告；输入必须通过验收，输出用不同目录。普通 CI 不读取或更新性能基线。
 
 ## Windows R0：归档与同机对照
 
@@ -74,6 +78,6 @@ python scripts/capture_windows_baseline.py compare-trace --baseline "$B/source-t
 
 `.gitattributes` 保留发布物原始字节，并将源运行时 JS 固定为 LF，避免 Windows checkout 的换行转换破坏文件哈希。
 
-快速组通过后，`windows-gate` 才准备工具链并运行 `integration`、`e2e`、基础 SSIM 与真实 WebView2 验收。Node 测试、全部控件 SSIM 和 fixture SSIM 都只由所属测试组执行一次。`e2e` 不替代专用 Runner 上的 WebView2 绝对性能验收。
+快速组通过后，`windows-gate` 准备工具链并运行 `integration`、`e2e`、基础 SSIM、真实 WebView2 功能烟测及工程保存和资源工作流。烟测为 1 轮、20 次混合操作，只校验证据和功能，不比较 P95。绝对性能验收在固定的 `webview2-perf` Runner 或同等实机上单独跑；`e2e` 不替代它。
 
 修改 `preview_wasm/js/lvgl_preview_runtime.js` 后，需要正常构建并提交对应的 `preview_wasm/dist/` 发布物；CI 不会用重建覆盖来掩盖已提交内容过期。修改 kernel/CMake 后仍应执行完整 WASM 构建与重验证；源 JS 同步检查并不能证明 C/WASM 二进制与任意源码改动等价。
