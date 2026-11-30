@@ -9,6 +9,7 @@ import time
 import unittest
 import urllib.request
 import urllib.error
+from http.client import HTTPConnection
 from pathlib import Path
 
 from canvas_http import CanvasHttpBridge
@@ -112,7 +113,12 @@ class PreviewFastPathTests(unittest.TestCase):
         result: dict = {}
 
         def receive() -> None:
-            with urllib.request.urlopen(bridge.base_url + "api/pull?wait=20", timeout=2) as response:
+            with urllib.request.urlopen(
+                urllib.request.Request(
+                    bridge.base_url + "api/pull?wait=20", headers=bridge.control_headers()
+                ),
+                timeout=2,
+            ) as response:
                 result.update(json.loads(response.read().decode("utf-8")))
 
         thread = threading.Thread(target=receive, daemon=True)
@@ -143,7 +149,7 @@ class PreviewFastPathTests(unittest.TestCase):
                 self.assertEqual(traversal.exception.code, 404)
                 request = urllib.request.Request(
                     bridge.base_url + "api/push", data=b"not-json", method="POST",
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", **bridge.control_headers()},
                 )
                 with self.assertRaises(urllib.error.HTTPError) as malformed:
                     urllib.request.urlopen(request, timeout=2)
@@ -155,6 +161,54 @@ class PreviewFastPathTests(unittest.TestCase):
             finally:
                 bridge.stop()
 
+    def test_http_control_channel_requires_token_and_same_origin(self) -> None:
+        seen: list[dict] = []
+        bridge = CanvasHttpBridge(ROOT / "canvas_web", on_message=seen.append)
+        bridge.start()
+        connection = HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        origin = bridge.base_url.rstrip("/")
+        token = bridge.control_headers()
+        payload = b'{"type":"probe"}'
+
+        def request(method: str, path: str, headers: dict[str, str], body: bytes | None = None):
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader("Access-Control-Allow-Origin"), response.read()
+
+        try:
+            bridge.post_json({"type": "queued", "value": "keep for editor"})
+            for name, headers, expected in (
+                ("missing token", {}, 401),
+                ("wrong token", {"X-Bridge-Token": "wrong"}, 401),
+                ("foreign host", {**token, "Host": "other.invalid"}, 403),
+                ("foreign origin", {**token, "Origin": "http://localhost:5173"}, 403),
+            ):
+                with self.subTest(name=name):
+                    self.assertEqual(request("GET", "/api/pull", headers)[:2], (expected, None))
+                    self.assertEqual(request("POST", "/api/push", {
+                        **headers, "Content-Type": "application/json",
+                    }, payload)[:2], (expected, None))
+
+            self.assertEqual(request("OPTIONS", "/api/push", {
+                "Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST",
+            })[:2], (403, None))
+            self.assertEqual(request("POST", "/api/push", {
+                **token, "Origin": origin, "Content-Type": "text/plain",
+            }, payload)[:2], (415, None))
+            self.assertEqual(seen, [])
+
+            status, _cors, body = request("GET", "/api/pull", token)
+            self.assertEqual(status, 200)
+            queued, = json.loads(body)["messages"]
+            self.assertEqual((queued["type"], queued["value"]), ("queued", "keep for editor"))
+            self.assertEqual(request("POST", "/api/push", {
+                **token, "Origin": origin, "Content-Type": "application/json; charset=utf-8",
+            }, payload)[:2], (200, None))
+            self.assertEqual(seen, [{"type": "probe"}])
+        finally:
+            connection.close()
+            bridge.stop()
+
     def test_http_bridge_coalesces_only_latest_wins_messages(self) -> None:
         bridge = CanvasHttpBridge(ROOT / "canvas_web")
         for value in range(20):
@@ -164,7 +218,10 @@ class PreviewFastPathTests(unittest.TestCase):
         bridge.post_json({"type": "patch", "revision": 2})
         bridge.start()
         try:
-            with urllib.request.urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+            with urllib.request.urlopen(
+                urllib.request.Request(bridge.base_url + "api/pull", headers=bridge.control_headers()),
+                timeout=2,
+            ) as response:
                 queued = json.load(response)["messages"]
         finally:
             bridge.stop()

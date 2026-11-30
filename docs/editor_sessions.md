@@ -20,6 +20,21 @@ The desktop HTTP relay reuses loopback command and polling connections. If
 forwarding a correlated command fails, the host resolves that request with
 an unknown outcome rather than automatically resending a possibly applied edit.
 
+Each launch creates a random control token. `/api/push` and `/api/pull` require
+`X-Bridge-Token`; the request `Host` must be the bound loopback authority,
+`Origin` must be absent or the editor's own origin, and POST bodies must be
+`application/json`. The native host receives the token as `--bridge-token`.
+Browser-debug mode passes it in the URL fragment. The page stores it in session
+storage before removing the fragment so refreshes keep working. The bridge does
+not grant cross-origin access, even to other localhost ports.
+
+The native host allows top-level navigation only to the loopback editor URL it
+was launched with, including its path and query. Fragment changes are allowed;
+new windows are blocked. The host checks `WebMessageReceived.Source` against the
+same URL before processing native commands or forwarding messages. It starts the
+outbound relay only after successful editor navigation and sends editor state
+only while that document is current.
+
 The document bridge owns the DSL snapshot. The DSL drawer formats that snapshot only while open, and an edited draft keeps the revision actually shown. Canvas messages own scene and selection; a page scene carries its options and document revision together. `ui_delta` carries changed inspector/tree fields; a full projection resets its sequence base. Widget rows outside the scroll viewport are not instantiated. Preview replay runs at background priority in design mode; a generation is marked current only after the real framebuffer is blitted for the active page, revision and resource scope.
 
 ## Scenario lifecycle

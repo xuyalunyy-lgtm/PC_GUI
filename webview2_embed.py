@@ -394,11 +394,21 @@ class WebView2Host:
             # WebView main thread during the initial handshake.
             separator = "&" if "?" in url else "?"
             url += separator + "automation=1&defer_wasm=1"
+        if self.mode == LAUNCH_BROWSER_DEBUG:
+            # The browser page authenticates HTTP control calls with this
+            # per-launch token.  A fragment keeps it out of Referer headers and
+            # server logs; bridge.js removes it from the address bar.
+            url += "#bridge_token=" + self._http.control_token
         try:
             if self.mode != LAUNCH_BROWSER_DEBUG:
                 assert host is not None
                 self._use_sdk_host = True
-                command = [str(host), f"--url={url}", f"--user-data={self._user_data}"]
+                command = [
+                    str(host),
+                    f"--url={url}",
+                    f"--user-data={self._user_data}",
+                    f"--bridge-token={self._http.control_token}",
+                ]
                 if self._hwnd:
                     command.append(f"--parent={self._hwnd}")
                 if self._browser_folder is not None:

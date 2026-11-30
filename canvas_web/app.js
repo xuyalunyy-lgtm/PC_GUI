@@ -770,6 +770,6 @@
     tryStartWasmPreview();
   }
 
-  window.CanvasBridgeClient.ready();
   window.CanvasBridgeClient.pullLoop();
+  window.CanvasBridgeClient.ready();
 })();

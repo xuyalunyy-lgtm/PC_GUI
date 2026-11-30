@@ -2,8 +2,10 @@
 """Local offline HTTP bridge for the instant Web canvas (stdlib only)."""
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
+import secrets
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -84,6 +86,7 @@ class CanvasHttpBridge:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port = 0
+        self._control_token = secrets.token_urlsafe(32)
         self._lock = threading.Lock()
         self._sequence = 0
         self._telemetry: dict[str, Any] = {
@@ -98,6 +101,13 @@ class CanvasHttpBridge:
     @property
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}/"
+
+    @property
+    def control_token(self) -> str:
+        return self._control_token
+
+    def control_headers(self) -> dict[str, str]:
+        return {"X-Bridge-Token": self._control_token}
 
     def _record_telemetry(self, direction: str, message: dict[str, Any], size: int) -> None:
         prefix = "inbound" if direction == "in" else "outbound"
@@ -144,6 +154,22 @@ class CanvasHttpBridge:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
                 return
 
+            def _host_ok(self) -> bool:
+                return self.headers.get_all("Host") == [authority]
+
+            def _origin_ok(self) -> bool:
+                origins = self.headers.get_all("Origin")
+                return origins is None or origins == [origin]
+
+            def _token_ok(self) -> bool:
+                tokens = self.headers.get_all("X-Bridge-Token")
+                return (tokens is not None and len(tokens) == 1 and tokens[0].isascii()
+                        and hmac.compare_digest(tokens[0], bridge._control_token))
+
+            def _reject(self, code: int, body: bytes) -> None:
+                self.close_connection = True
+                self._send(code, body, "text/plain")
+
             def _send(self, code: int, body: bytes, content_type: str) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
@@ -151,24 +177,11 @@ class CanvasHttpBridge:
                 self.send_header("Cache-Control", "no-store")
                 if self.close_connection:
                     self.send_header("Connection", "close")
-                # The bridge is localhost-only; avoid granting arbitrary web
-                # pages cross-origin access to the local editor channel.
-                origin = self.headers.get("Origin", "")
-                if not origin or origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
-                    self.send_header("Access-Control-Allow-Origin", origin or "*")
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
-                self.close_connection = True
-                self.send_response(204)
-                self.send_header("Connection", "close")
-                origin = self.headers.get("Origin", "")
-                if not origin or origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
-                    self.send_header("Access-Control-Allow-Origin", origin or "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
-                self.end_headers()
+                self._reject(403, b"cross-origin requests are not allowed")
 
             def _send_project_asset(self, ref: str) -> None:
                 token, _, name = ref.partition("/")
@@ -207,6 +220,9 @@ class CanvasHttpBridge:
                     self._send(404, b"not found", "text/plain")
 
             def do_GET(self) -> None:  # noqa: N802
+                if not self._host_ok():
+                    self._reject(403, b"invalid host")
+                    return
                 parsed = urlparse(self.path)
                 project_prefix = "/assets/project/"
                 if parsed.path.startswith(project_prefix):
@@ -215,6 +231,12 @@ class CanvasHttpBridge:
                     return
                 path = unquote(parsed.path)
                 if path == "/api/pull":
+                    if not self._origin_ok():
+                        self._reject(403, b"invalid origin")
+                        return
+                    if not self._token_ok():
+                        self._reject(401, b"missing bridge token")
+                        return
                     messages: list[_OutboundMessage] = []
                     # 长轮询：消息一到立即返回，消除 Web 端固定 50ms 等待。
                     with bridge._outbound_condition:
@@ -284,6 +306,19 @@ class CanvasHttpBridge:
                     self.close_connection = True
                     self._send(404, b"not found", "text/plain")
                     return
+                if not self._host_ok():
+                    self._reject(403, b"invalid host")
+                    return
+                if not self._origin_ok():
+                    self._reject(403, b"invalid origin")
+                    return
+                if not self._token_ok():
+                    self._reject(401, b"missing bridge token")
+                    return
+                types = self.headers.get_all("Content-Type", [])
+                if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+                    self._reject(415, b"application/json required")
+                    return
                 try:
                     lengths = self.headers.get_all("Content-Length", [])
                     length = int(lengths[0]) if len(lengths) == 1 else -1
@@ -320,6 +355,8 @@ class CanvasHttpBridge:
         # Bind ephemeral port on localhost only.
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = int(self._server.server_address[1])
+        authority = f"127.0.0.1:{self.port}"
+        origin = f"http://{authority}"
         self._thread = threading.Thread(target=self._server.serve_forever, name="canvas-http", daemon=True)
         self._thread.start()
         return self.base_url

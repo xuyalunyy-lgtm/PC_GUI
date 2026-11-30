@@ -2,6 +2,22 @@
 (function (global) {
   "use strict";
 
+  function takeControlToken() {
+    const fromFragment = new URLSearchParams(global.location.hash.slice(1)).get("bridge_token");
+    if (fromFragment) {
+      try {
+        global.sessionStorage.setItem("bridge_token", fromFragment);
+        global.history.replaceState(null, "", global.location.pathname + global.location.search);
+      } catch (_err) { /* Keep the launch fragment if storage is unavailable. */ }
+      return fromFragment;
+    }
+    try {
+      return global.sessionStorage.getItem("bridge_token") || "";
+    } catch (_err) {
+      return "";
+    }
+  }
+
   /** @typedef {{ name: string, start: function(Bridge): void, send: function(object): void }} PreviewTransport */
 
   function createWebView2Transport() {
@@ -20,25 +36,32 @@
   }
 
   function createHttpLongPollTransport() {
+    let token = takeControlToken();
+    const headers = { "X-Bridge-Token": token };
+    const postHeaders = { ...headers, "Content-Type": "application/json" };
     return {
       name: "http",
-      start: function (bridge) {
-        (async function loop() {
-          for (;;) {
-            try {
-              const res = await fetch("/api/pull?wait=20", { cache: "no-store" });
-              const data = await res.json();
-              bridge.handleEnvelope(data);
-            } catch (_err) {
-              await new Promise(function (r) { setTimeout(r, 150); });
-            }
+      async start(bridge) {
+        while (token) {
+          try {
+            const res = await fetch("/api/pull?wait=20", { cache: "no-store", redirect: "error", headers });
+            if (res.status === 401 || res.status === 403) break;
+            if (!res.ok) throw new Error("Control poll failed: " + res.status);
+            bridge.handleEnvelope(await res.json());
+          } catch (_err) {
+            await new Promise(function (r) { setTimeout(r, 150); });
           }
-        })();
+        }
+        token = "";
+        const status = global.document.getElementById("status");
+        if (status) status.textContent = "本机控制通道未授权，请重新启动浏览器调试窗口。";
       },
       send: function (payload) {
+        if (!token) return;
         fetch("/api/push", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          headers: postHeaders,
           body: JSON.stringify(payload),
         }).catch(function () {});
       },
@@ -51,6 +74,8 @@
     }
     return createHttpLongPollTransport();
   }
+
+  const transport = selectTransport();
 
   const Bridge = {
     revision: 0,
@@ -72,8 +97,7 @@
     uiProjection: null,
     uiSyncPending: false,
     sequence: 0,
-    transport: "http",
-    _transport: null,
+    transport: transport.name,
     telemetry: {
       inbound_messages: 0,
       inbound_bytes: 0,
@@ -106,9 +130,7 @@
     },
 
     async pullLoop() {
-      this._transport = selectTransport();
-      this.transport = this._transport.name;
-      this._transport.start(this);
+      transport.start(this);
     },
 
     handleEnvelope(envelope) {
@@ -259,19 +281,7 @@
         document_revision: this.revision,
       });
       this._recordMessage("out", payload);
-      if (this._transport) {
-        this._transport.send(payload);
-        return;
-      }
-      if (this.transport === "webview2" && global.chrome && global.chrome.webview) {
-        global.chrome.webview.postMessage(payload);
-        return;
-      }
-      fetch("/api/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).catch(function () {});
+      transport.send(payload);
     },
   };
 

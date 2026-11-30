@@ -19,6 +19,15 @@ internal static class Program
 {
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
 
+    private static bool IsEditorDocument(string editorDocument, string candidate)
+    {
+        // Match the full launch URL (including its query); only fragments can vary.
+        return candidate != null
+            && (candidate.Length == editorDocument.Length
+                || (candidate.Length > editorDocument.Length && candidate[editorDocument.Length] == '#'))
+            && candidate.StartsWith(editorDocument, StringComparison.Ordinal);
+    }
+
     private static string MessageString(System.Collections.Generic.IDictionary<string, object> message, string key)
     {
         object value;
@@ -75,13 +84,14 @@ internal static class Program
     private static void Main(string[] args)
     {
         IntPtr parent = IntPtr.Zero;
-        string url = "about:blank";
+        string url = null;
         string browserFolder = null;
         string userData = null;
         string automationScenario = null;
         string automationResult = null;
         string automationScreenshots = null;
         int automationTimeoutMs = 180000;
+        string bridgeToken = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -118,12 +128,33 @@ internal static class Program
                 int.TryParse(args[++i], out automationTimeoutMs);
             else if (arg.StartsWith("--automation-timeout-ms=", StringComparison.Ordinal))
                 int.TryParse(arg.Substring(24), out automationTimeoutMs);
+            else if (arg == "--bridge-token" && i + 1 < args.Length)
+                bridgeToken = args[++i];
+            else if (arg.StartsWith("--bridge-token=", StringComparison.Ordinal))
+                bridgeToken = arg.Substring(15);
         }
         bool automation = !String.IsNullOrWhiteSpace(automationScenario)
             || !String.IsNullOrWhiteSpace(automationResult);
         if (automation && (String.IsNullOrWhiteSpace(automationScenario) || String.IsNullOrWhiteSpace(automationResult)))
         {
             MessageBox.Show("自动化模式需要 --automation-scenario 和 --automation-result", "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        Uri editorUri;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out editorUri) || editorUri.Scheme != Uri.UriSchemeHttp
+            || editorUri.Host != "127.0.0.1" || editorUri.UserInfo.Length != 0)
+        {
+            var error = new ArgumentException("编辑器地址必须是 127.0.0.1 上的 HTTP URL。");
+            if (automation) WriteAutomationFailure(automationResult, error);
+            else MessageBox.Show(error.Message, "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        string editorDocument = editorUri.GetLeftPart(UriPartial.Query);
+        if (String.IsNullOrWhiteSpace(bridgeToken))
+        {
+            var error = new ArgumentException("缺少本机控制通道令牌。");
+            if (automation) WriteAutomationFailure(automationResult, error);
+            else MessageBox.Show(error.Message, "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
         automationTimeoutMs = Math.Max(1000, automationTimeoutMs);
@@ -160,29 +191,31 @@ internal static class Program
             if (allowClose || parent != IntPtr.Zero)
                 return;
             e.Cancel = true;
-            if (closePromptPending || core == null)
+            if (closePromptPending)
                 return;
-            closePromptPending = true;
-            int requestId = ++closeRequestSeq;
-            string payload = "{\"messages\":[{\"type\":\"host_event\",\"name\":\"close_request\",\"request_id\":\"" + requestId + "\"}]}";
             try
             {
-                core.PostWebMessageAsJson(payload);
-            }
-            catch
-            {
-                closePromptPending = false;
-                // 宿主异常：保留恢复草稿后允许退出。
-                var choice = MessageBox.Show(
-                    "无法与编辑器通信。是否保留恢复草稿并退出？",
-                    "退出确认",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning);
-                if (choice == DialogResult.Yes)
+                if (core != null && IsEditorDocument(editorDocument, core.Source))
                 {
-                    allowClose = true;
-                    form.BeginInvoke(new Action(() => form.Close()));
+                    closePromptPending = true;
+                    int requestId = ++closeRequestSeq;
+                    string payload = "{\"messages\":[{\"type\":\"host_event\",\"name\":\"close_request\",\"request_id\":\"" + requestId + "\"}]}";
+                    core.PostWebMessageAsJson(payload);
+                    return;
                 }
+            }
+            catch { /* The editor document cannot answer; use the native fallback. */ }
+            closePromptPending = false;
+            // 宿主异常：保留恢复草稿后允许退出。
+            var choice = MessageBox.Show(
+                "无法与编辑器通信。是否保留恢复草稿并退出？",
+                "退出确认",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (choice == DialogResult.Yes)
+            {
+                allowClose = true;
+                form.BeginInvoke(new Action(() => form.Close()));
             }
         };
 
@@ -207,16 +240,34 @@ internal static class Program
                 core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.AreDevToolsEnabled = true;
                 core.Settings.IsStatusBarEnabled = false;
-                var bridgeBase = new Uri(url).GetLeftPart(UriPartial.Authority) + "/";
-                // The bridge is loopback-only, independent of OS proxy settings.
-                var bridgeClient = new HttpClient(new HttpClientHandler { UseProxy = false })
+                core.NavigationStarting += (navSender, navArgs) =>
+                {
+                    if (IsEditorDocument(editorDocument, navArgs.Uri)) return;
+                    navArgs.Cancel = true;
+                    AutomationTrace(automationResult, "navigation blocked outside editor document");
+                };
+                core.NewWindowRequested += (windowSender, windowArgs) =>
+                {
+                    windowArgs.Handled = true;
+                    AutomationTrace(automationResult, "new window blocked");
+                };
+                var bridgeBase = editorUri.GetLeftPart(UriPartial.Authority) + "/";
+                // Do not send the loopback credential to a redirect target or proxy.
+                var bridgeClient = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
                     { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
+                bridgeClient.DefaultRequestHeaders.Add("X-Bridge-Token", bridgeToken);
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
                 var automationCompletion = new TaskCompletionSource<string>();
                 core.WebMessageReceived += async (source, message) =>
                 {
                     try
                     {
+                        if (!IsEditorDocument(editorDocument, message.Source))
+                        {
+                            AutomationTrace(automationResult, "web message rejected from non-editor source");
+                            return;
+                        }
+                        if (!IsEditorDocument(editorDocument, core.Source)) return;
                         var json = message.WebMessageAsJson;
                         var parsed = ParseMessage(json);
                         var messageType = MessageString(parsed, "type");
@@ -266,6 +317,7 @@ internal static class Program
                                 if (dialog.ShowDialog(form) == DialogResult.OK)
                                     selectedFolder = dialog.SelectedPath;
                             }
+                            if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source)) return;
                             var pickerResult = new
                             {
                                 messages = new object[]
@@ -301,7 +353,8 @@ internal static class Program
                             var requestId = MessageString(MessageObject(parsed, "payload"), "request_id");
                             AutomationTrace(automationResult, "relay POST failed: " + messageType + " " + messageName
                                 + " " + requestId + " " + ex);
-                            if (messageType != "command" || String.IsNullOrEmpty(requestId)) return;
+                            if (messageType != "command" || String.IsNullOrEmpty(requestId)
+                                || !IsEditorDocument(editorDocument, core.Source)) return;
                             core.PostWebMessageAsJson(Json.Serialize(new
                             {
                                 messages = new object[] { new { type = "command_result", result = new {
@@ -329,6 +382,7 @@ internal static class Program
                     AutomationTrace(automationResult, "DOM content loaded; automation requested");
                     var automationTask = RunAutomationAsync(
                         core,
+                        editorDocument,
                         web,
                         form,
                         automationScenario,
@@ -355,14 +409,10 @@ internal static class Program
                 core.NavigationCompleted += (navSender, navArgs) =>
                 {
                     if (relayStarted) return;
-                    relayStarted = true;
                     if (automation) AutomationTrace(automationResult, "navigation completed: " + navArgs.IsSuccess);
-                    if (!navArgs.IsSuccess)
-                    {
-                        startAutomation();
-                        return;
-                    }
-                    var relayTask = RelayOutboundAsync(core, web, bridgeClient, bridgeCancel.Token, automationResult, requestId =>
+                    if (!navArgs.IsSuccess || !IsEditorDocument(editorDocument, core.Source)) return;
+                    relayStarted = true;
+                    var relayTask = RelayOutboundAsync(core, editorDocument, web, bridgeClient, bridgeCancel.Token, automationResult, requestId =>
                     {
                         if (!closePromptPending || requestId != closeRequestSeq.ToString()) return;
                         allowClose = true;
@@ -373,8 +423,8 @@ internal static class Program
                         }));
                     });
                 };
-                core.Navigate(url);
-                if (automation) AutomationTrace(automationResult, "navigation requested: " + url);
+                core.Navigate(editorUri.AbsoluteUri);
+                if (automation) AutomationTrace(automationResult, "navigation requested: " + editorDocument);
                 if (automation)
                 {
                     automationFallback = new System.Threading.Timer(_ =>
@@ -387,6 +437,7 @@ internal static class Program
             }
             catch (Exception ex)
             {
+                allowClose = true;
                 if (automation)
                 {
                     WriteAutomationFailure(automationResult, ex);
@@ -411,6 +462,7 @@ internal static class Program
 
     private static async Task RelayOutboundAsync(
         CoreWebView2 core,
+        string editorDocument,
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
@@ -433,7 +485,7 @@ internal static class Program
                 }
                 web.BeginInvoke(new Action(() =>
                 {
-                    if (!web.IsDisposed && core != null)
+                    if (!web.IsDisposed && IsEditorDocument(editorDocument, core.Source))
                         core.PostWebMessageAsJson(json);
                 }));
             }
@@ -449,6 +501,7 @@ internal static class Program
 
     private static async Task RunAutomationAsync(
         CoreWebView2 core,
+        string editorDocument,
         WebView2 web,
         Form form,
         string scenarioPath,
@@ -471,6 +524,8 @@ internal static class Program
                 // across Evergreen builds and uses the same transport as editor
                 // commands in the release host.
                 await Task.Delay(250);
+                if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source))
+                    throw new InvalidOperationException("The editor document is not available for automation.");
                 AutomationTrace(resultPath, "automation message starting; formDisposed=" + form.IsDisposed + "; webDisposed=" + web.IsDisposed);
                 string scenario = File.ReadAllText(scenarioPath, Encoding.UTF8);
                 core.PostWebMessageAsJson("{\"type\":\"automation_start\",\"scenario\":" + scenario + "}");

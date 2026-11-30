@@ -7,7 +7,7 @@ import unittest
 import tempfile
 from http.client import HTTPConnection
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_http import CanvasHttpBridge
@@ -117,7 +117,7 @@ class CanvasBridgeTests(unittest.TestCase):
             })
             bridge.start()
             try:
-                with urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+                with urlopen(Request(bridge.base_url + "api/pull", headers=bridge.control_headers()), timeout=2) as response:
                     envelope = json.load(response)
             finally:
                 bridge.stop()
@@ -143,7 +143,7 @@ class CanvasBridgeTests(unittest.TestCase):
                 bridge.post_json({"type": "ui_delta", "revision": 3, "base_revision": 3,
                                   "base_projection_sequence": 9, "projection_sequence": 10,
                                   "changes": {"selected_ids": ["label"]}})
-                with urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+                with urlopen(Request(bridge.base_url + "api/pull", headers=bridge.control_headers()), timeout=2) as response:
                     first, reset, selection = json.load(response)["messages"]
                 self.assertEqual(first["changes"]["current_page"], "previous")
                 self.assertEqual(selection["base_projection_sequence"], reset["projection_sequence"])
@@ -170,11 +170,11 @@ class CanvasBridgeTests(unittest.TestCase):
                 socket = connection.sock
                 for request_id in ("undo-1", "redo-2", "undo-3"):
                     body = json.dumps({"type": "command", "payload": {"request_id": request_id}})
-                    connection.request("POST", "/api/push", body, {"Content-Type": "application/json"})
+                    connection.request("POST", "/api/push", body, {"Content-Type": "application/json", **bridge.control_headers()})
                     response = connection.getresponse()
                     self.assertEqual(response.status, 200)
                     response.read()
-                    connection.request("GET", "/api/pull")
+                    connection.request("GET", "/api/pull", headers=bridge.control_headers())
                     response = connection.getresponse()
                     reply, = json.load(response)["messages"]
                     self.assertEqual(reply["result"]["request_id"], request_id)
