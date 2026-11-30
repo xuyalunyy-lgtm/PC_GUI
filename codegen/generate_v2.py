@@ -443,8 +443,6 @@ def emit_page_files(
             source.line(f"lv_obj_set_size(page->{widget.visual_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
             source.line(f"lv_obj_remove_flag(page->{widget.visual_ident}, LV_OBJ_FLAG_SCROLLABLE);")
             source.line(f"page->{widget.c_ident} = lv_obj_create({parent_c});")
-            source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
-            source.line(f"lv_obj_set_style_pad_all(page->{widget.c_ident}, 0, LV_PART_MAIN);")
         elif widget.props.get("component"):
             instance_props = widget.props.get("props") if isinstance(widget.props.get("props"), dict) else {}
             if instance_props:
@@ -462,6 +460,9 @@ def emit_page_files(
         else:
             source.line(f"page->{widget.c_ident} = {_creator(widget, project.lvgl_version)}({parent_c});")
         source.line(f"if (!page->{widget.c_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
+        if widget.needs_visual_frame and widget.visual_ident:
+            source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
+            source.line(f"lv_obj_set_style_pad_all(page->{widget.c_ident}, 0, LV_PART_MAIN);")
         if widget.type != "keyboard":
             if not skip_pos:
                 source.line(f"lv_obj_set_pos(page->{widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")

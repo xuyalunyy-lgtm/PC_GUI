@@ -6,7 +6,7 @@
 #include <string.h>
 
 static bool fail_next_allocation;
-static bool fail_next_object;
+static unsigned object_creates_until_failure;
 static unsigned entry_changes;
 static bool check_history_in_callback;
 
@@ -23,10 +23,7 @@ void *__wrap_lv_malloc(size_t size)
 lv_obj_t *__real_lv_obj_create(lv_obj_t *parent);
 lv_obj_t *__wrap_lv_obj_create(lv_obj_t *parent)
 {
-    if (fail_next_object) {
-        fail_next_object = false;
-        return NULL;
-    }
+    if (object_creates_until_failure && --object_creates_until_failure == 0u) return NULL;
     return __real_lv_obj_create(parent);
 }
 
@@ -96,10 +93,16 @@ static void check_navigation(ui_router_t *router)
     fail_next_allocation = true;
     assert(!ui_router_back(router));
     assert(!fail_next_allocation && ui_router_current_root(router) == details);
-    fail_next_object = true;
-    assert(!ui_router_back(router));
-    assert(!fail_next_object && ui_router_current_page(router) == UI_PAGE_ID_DETAILS);
-    assert(ui_router_current_root(router));
+    lv_obj_t *parent = lv_obj_get_parent(details);
+    uint32_t children = lv_obj_get_child_count(parent);
+    /* Home creates the page root, then the panel frame, then the panel content. */
+    for (unsigned fail_on = 1; fail_on <= 3; ++fail_on) {
+        object_creates_until_failure = fail_on;
+        assert(!ui_router_back(router));
+        assert(object_creates_until_failure == 0u);
+        assert(ui_router_current_page(router) == UI_PAGE_ID_DETAILS && ui_router_current_root(router));
+        assert(lv_obj_get_child_count(parent) == children);
+    }
     assert(ui_router_back(router));
     home = ui_router_page_home(router);
     assert(home && lv_obj_has_state(home->enabled, LV_STATE_CHECKED));

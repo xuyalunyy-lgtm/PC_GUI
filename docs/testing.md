@@ -29,7 +29,7 @@ python scripts/run_tests.py --suite e2e
 
 编译验收报告写入已忽略的 `artifacts/golden/gallery_compile_report.json`，临时工程使用 `tempfile`，不会覆盖受 Git 跟踪的黄金基线。入口为子 Python 进程启用 UTF-8，使 Windows 中文 CLI 输出可稳定解码。
 
-`python -m unittest test_generator_api_v2.GeneratorApiV2NativeTests` 生成默认 v2 工程并链接真实 LVGL，在无窗口环境检查回页状态、快照分配失败与重试、UTF-8 截断、内存释放、实例隔离和外部控制批次。需要 bootstrap 的 Windows Native 工具链。
+`python -m unittest test_generator_api_v2.GeneratorApiV2NativeTests` 生成默认 v2 工程并链接真实 LVGL。无窗口测试分别注入快照分配、页面根节点、容器外框和内容对象创建失败，检查失败回退、残留节点和重试；同时覆盖回页状态、UTF-8 截断、内存释放、实例隔离和外部控制批次。需要 bootstrap 的 Windows Native 工具链。
 
 新增测试默认进入 `fast`，因此不会因为忘记更新清单而漏测。需要外部工具的模块或测试类应声明 `TEST_SUITE = "integration"` 或 `"e2e"`。混合类可以只给少数方法分组：
 

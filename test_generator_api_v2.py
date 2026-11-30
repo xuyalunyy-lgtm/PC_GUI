@@ -266,8 +266,9 @@ class GeneratorApiV2NativeTests(unittest.TestCase):
             "screen": {"width": 160, "height": 120}, "initial_page": "home",
             "pages": [
                 {"name": "home", "widgets": [
+                    {"id": "panel", "type": "container", "width": 160, "height": 120},
                     {"id": "enabled", "type": "switch"},
-                    {"id": "caption", "type": "label", "text": "Default"},
+                    {"id": "caption", "type": "label", "text": "Default", "parent": "panel"},
                     {"id": "level", "type": "slider", "value": 25,
                      "external_control": {"properties": ["value"]}},
                     {"id": "entry", "type": "textarea", "text": "draft",
