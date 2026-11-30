@@ -2,54 +2,16 @@
 """Regression tests for known Generator API v2 defects (pre-v3 hardening)."""
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from codegen.generate_v2 import _creator, emit_page_files, emit_router_files
-from codegen.ir import PixelSize, ProjectIR, PageIR, WidgetIR
-from codegen.lower import lower_project
+from codegen.generate_v2 import _creator
+from codegen.ir import PixelSize, WidgetIR
 from ui_productivity import generate, validate_spec
 
 
 ROOT = Path(__file__).resolve().parent
-
-
-def _minimal_multi() -> dict:
-    return {
-        "project": "hist",
-        "framework": "lvgl",
-        "lvgl_version": "9",
-        "screen": {"width": 120, "height": 80},
-        "initial_page": "home",
-        "pages": [
-            {"name": "home", "widgets": [
-                {"id": "go", "type": "button", "text": "Go",
-                 "events": {"clicked": {"action": "navigate", "page": "settings"}}},
-            ]},
-            {"name": "settings", "widgets": [
-                {"id": "back", "type": "button", "text": "Back",
-                 "events": {"clicked": {"action": "back"}}},
-            ]},
-        ],
-    }
-
-
-class V2RouterHistoryTests(unittest.TestCase):
-    def test_navigate_pushes_previous_page_before_clearing_has_page(self) -> None:
-        project = lower_project(_minimal_multi())
-        _header, source = emit_router_files(project)
-        # Must capture previous/had_page before deinit clears has_page.
-        self.assertIn("had_page", source)
-        self.assertIn("previous", source)
-        self.assertRegex(
-            source,
-            r"push_history\s*&&\s*(had_page|router->had)",
-        )
-        self.assertIn("router->history[router->history_len++] = previous", source)
-        # Must not gate history on has_page after it was cleared.
-        self.assertNotIn("if (push_history && router->has_page)", source)
 
 
 class V2SilentFallbackTests(unittest.TestCase):

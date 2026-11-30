@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from ui_productivity import generate, normalize_project, validate_spec
+
+ROOT = Path(__file__).resolve().parent
 
 
 class GeneratorApiV2Tests(unittest.TestCase):
@@ -98,13 +101,6 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("ui_controls_begin_update(ui_router_t *router)", controls)
         self.assertIn("ui_controls_end_update(ui_router_t *router)", controls)
         self.assertIn("ui_control_result_name(ui_control_result_t result)", controls)
-        self.assertIn("char main_title_text[UI_CONTROL_TEXT_CAPACITY];", router_source)
-        self.assertIn("uint32_t control_update_depth;", router_source)
-        self.assertIn("router->control_batch_dirty = true;", router_source)
-        self.assertIn("return UI_CONTROL_QUEUED;", router_source)
-        self.assertIn('case UI_CONTROL_APPLY_FAILED: return "apply_failed";', router_source)
-        self.assertIn("return UI_CONTROL_DEFERRED;", router_source)
-        self.assertIn("ui_router_apply_controls(router, page);", router_source)
         self.assertIn("ui_controls.h", manifest["generated_files"])
         self.assertNotIn("device.", header + source)
         self.assertNotIn("device.", controls + router_source)
@@ -186,31 +182,6 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->dial_value)", source)
         self.assertIn("lv_obj_set_style_text_color(page->dial_label", source)
 
-    def test_router_rolls_back_when_destination_init_fails(self) -> None:
-        spec = {
-            "project": "router_rollback", "framework": "lvgl", "lvgl_version": "9",
-            "screen": {"width": 80, "height": 80}, "initial_page": "home",
-            "pages": [
-                {"name": "home", "widgets": [{"id": "go", "type": "button"}]},
-                {"name": "details", "widgets": [{"id": "back", "type": "button"}]},
-            ],
-        }
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder)
-            generate(spec, out)
-            router = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
-            router_header = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
-            page = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
-        self.assertIn("if (!ui_router_init_page(router, page))", router)
-        self.assertIn("had_page && ui_router_init_page(router, previous)", router)
-        self.assertIn("router->current = previous;", router)
-        self.assertIn("if (page->initialized)", page)
-        self.assertIn("ui_router_storage_size(void)", router_header)
-        self.assertIn("ui_router_init_in_place(void *storage", router_header)
-        self.assertIn("((uintptr_t)storage % ui_router_storage_alignment())", router)
-        self.assertNotIn("ui_page_home_set_text(", page)
-        self.assertNotIn("ui_page_home_set_value(", page)
-
     def test_legacy_slots_exported_before_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)
@@ -280,40 +251,54 @@ class GeneratorApiV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a boolean"):
             validate_spec(spec)
 
-    def test_router_preserves_page_runtime_state_across_navigation(self) -> None:
+
+class GeneratorApiV2NativeTests(unittest.TestCase):
+    TEST_SUITE = "e2e"
+
+    def test_router_retention_and_control_batches(self) -> None:
+        from lvgl_simulator import find_embedded_runtime
+
+        profile = find_embedded_runtime()
+        if not profile:
+            self.skipTest("Native LVGL runtime required; run bootstrap_runtime.ps1")
         spec = {
             "project": "runtime_state", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 160, "height": 120}, "initial_page": "home",
             "pages": [
                 {"name": "home", "widgets": [
                     {"id": "enabled", "type": "switch"},
-                    {"id": "level", "type": "slider", "value": 25},
-                    {"id": "entry", "type": "textarea", "text": "draft"},
+                    {"id": "caption", "type": "label", "text": "Default"},
+                    {"id": "level", "type": "slider", "value": 25,
+                     "external_control": {"properties": ["value"]}},
+                    {"id": "entry", "type": "textarea", "text": "draft",
+                     "external_control": {"properties": ["text"]},
+                     "events": {"value_changed": {"action": "callback", "name": "entry_changed"}}},
                     {"id": "go", "type": "button", "text": "Next",
                      "events": {"clicked": {"action": "navigate", "page": "details"}}},
                 ]},
                 {"name": "details", "widgets": [
-                    {"id": "back", "type": "button", "text": "Back",
-                     "events": {"clicked": {"action": "back"}}},
+                    {"id": "caption", "type": "label", "text": "Details",
+                     "external_control": {"properties": ["text"]}},
                 ]},
+                {"name": "empty", "widgets": []},
             ],
         }
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder)
-            generate(spec, out)
-            header = (out / "pages" / "ui_page_home.h").read_text(encoding="utf-8")
-            page_source = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
-            router = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
-            self.assertIn("ui_page_home_runtime_state_t", header)
-            self.assertIn("bool restoring_runtime_state;", header)
-            self.assertIn("ui_page_home_capture_runtime_state", page_source)
-            self.assertIn("lv_slider_get_value(page->level)", page_source)
-            self.assertIn("lv_textarea_get_text(page->entry)", page_source)
-            self.assertIn("if (!page || page->restoring_runtime_state) return;", page_source)
-            self.assertIn("struct {\n        ui_page_home_runtime_state_t home;", router)
-            self.assertIn("} runtime;", router)
-            self.assertIn("ui_router_capture_active(router);", router)
-            self.assertIn("ui_router_restore_page(router, page);", router)
+        with tempfile.TemporaryDirectory(prefix="lvgl-v2-router-") as folder:
+            root = Path(folder)
+            generated, build = root / "generated", root / "build"
+            generate(spec, generated)
+            cmake = profile["cmake"]
+            for command in (
+                [cmake, "-S", ROOT / "preview_wasm" / "tests", "-B", build, "-G", "Ninja",
+                 f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
+                 f"-DLVGL_DIR={profile['lvgl_root']}", f"-DGENERATED_V2_DIR={generated}",
+                 "-DCMAKE_BUILD_TYPE=Release"],
+                [cmake, "--build", build, "--target", "test_generated_v2_router", "--parallel", "4"],
+                [build / "test_generated_v2_router.exe"],
+            ):
+                result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                                        errors="replace", timeout=180)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

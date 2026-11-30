@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.ir import ProjectIR, WidgetIR
 
 
 RUNTIME_TEXT_CAPACITY = 256
@@ -67,6 +68,50 @@ def emit_runtime_state_declarations(header: CWriter, page: Any, page_type: str) 
     header.line(f"void ui_page_{page.name}_restore_runtime_state({page_type} *page, const {state_type} *state);")
 
 
+def _emit_text_length(source: CWriter) -> None:
+    source.begin_block("static size_t ui_snapshot_text_length(const char *value, size_t capacity)")
+    source.line("if (!value) return 0u;")
+    source.line("size_t length = 0u;")
+    source.line("while (length < capacity - 1u && value[length] != '\\0') length++;")
+    source.line("while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;")
+    source.line("return length;")
+    source.end_block()
+
+
+def _emit_capture_fields(source: CWriter, widget: Any, obj: str) -> None:
+    ident, kind = widget.c_ident, _kind(widget)
+    values = [("visible", f"!lv_obj_has_flag({obj}, LV_OBJ_FLAG_HIDDEN)")]
+    if _tracks_checked(widget):
+        values.append(("checked", f"lv_obj_has_state({obj}, LV_STATE_CHECKED)"))
+    if kind in {"slider", "bar", "arc"}:
+        values.append(("value", f"lv_{kind}_get_value({obj})"))
+    elif kind in {"dropdown", "roller"}:
+        values.append(("value", f"(int32_t)lv_{kind}_get_selected({obj})"))
+    for field, value in values:
+        source.line(f"if ({obj}) state->{ident}_{field} = {value};")
+
+
+def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str | None) -> None:
+    ident, kind = widget.c_ident, _kind(widget)
+    source.line(f"if ({obj}) {{ if (state->{ident}_visible) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+    if _tracks_checked(widget):
+        source.line(f"if ({obj}) {{ if (state->{ident}_checked) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
+    if kind in {"slider", "bar"}:
+        source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
+    elif kind == "arc":
+        source.line(f"if ({obj}) lv_arc_set_value({obj}, state->{ident}_value);")
+        if arc_label:
+            source.begin_block(f"if ({arc_label})")
+            source.line("char buf[16];")
+            source.line(f"lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->{ident}_value);")
+            source.line(f"lv_label_set_text({arc_label}, buf);")
+            source.end_block()
+    elif kind == "dropdown":
+        source.line(f"if ({obj}) lv_dropdown_set_selected({obj}, (uint32_t)state->{ident}_value);")
+    elif kind == "roller":
+        source.line(f"if ({obj}) lv_roller_set_selected({obj}, (uint32_t)state->{ident}_value, LV_ANIM_OFF);")
+
+
 def emit_runtime_state_functions(
     source: CWriter,
     page: Any,
@@ -79,20 +124,22 @@ def emit_runtime_state_functions(
 ) -> None:
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
+    text_widgets = {
+        widget.c_ident: (
+            button_label_access(widget) or widget_access(widget),
+            f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_get_text",
+            f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_set_text",
+        ) for widget in page.widgets if _tracks_text(widget)
+    }
     source.blank()
-    if any(_tracks_text(widget) for widget in page.widgets):
+    if text_widgets:
+        _emit_text_length(source)
+        source.blank()
         source.begin_block("static bool ui_capture_text(char *dest, size_t capacity, const char *value)")
-        source.begin_block("if (!value)")
-        source.line("dest[0] = '\\0';")
-        source.line("return false;")
-        source.end_block()
-        source.line("size_t length = 0u;")
-        source.line("while (length < capacity - 1u && value[length] != '\\0') length++;")
-        source.line("bool truncated = value[length] != '\\0';")
-        source.line("while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;")
-        source.line("memcpy(dest, value, length);")
+        source.line("size_t length = ui_snapshot_text_length(value, capacity);")
+        source.line("if (length) memcpy(dest, value, length);")
         source.line("dest[length] = '\\0';")
-        source.line("return truncated;")
+        source.line("return value && value[length] != '\\0';")
         source.end_block()
         source.blank()
     source.begin_block(f"void ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
@@ -100,19 +147,9 @@ def emit_runtime_state_functions(
     for widget in page.widgets:
         ident = widget.c_ident
         obj = widget_access(widget)
-        source.line(f"if ({obj}) state->{ident}_visible = !lv_obj_has_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
-        if _tracks_checked(widget):
-            source.line(f"if ({obj}) state->{ident}_checked = lv_obj_has_state({obj}, LV_STATE_CHECKED);")
-        kind = _kind(widget)
-        if kind in {"slider", "bar", "arc"}:
-            source.line(f"if ({obj}) state->{ident}_value = lv_{kind}_get_value({obj});")
-        elif kind == "dropdown":
-            source.line(f"if ({obj}) state->{ident}_value = (int32_t)lv_dropdown_get_selected({obj});")
-        elif kind == "roller":
-            source.line(f"if ({obj}) state->{ident}_value = (int32_t)lv_roller_get_selected({obj});")
-        if _tracks_text(widget):
-            text_obj = button_label_access(widget) or obj
-            getter = "lv_textarea_get_text" if kind == "textarea" else "lv_label_get_text"
+        _emit_capture_fields(source, widget, obj)
+        if text := text_widgets.get(ident):
+            text_obj, getter, _setter = text
             source.line(f"if ({text_obj}) state->{ident}_text_truncated = ui_capture_text("
                         f"state->{ident}_text, sizeof(state->{ident}_text), {getter}({text_obj}));")
     source.line("state->captured = true;")
@@ -125,30 +162,209 @@ def emit_runtime_state_functions(
     for widget in page.widgets:
         ident = widget.c_ident
         obj = widget_access(widget)
-        source.line(f"if ({obj}) {{ if (state->{ident}_visible) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
-        if _tracks_checked(widget):
-            source.line(f"if ({obj}) {{ if (state->{ident}_checked) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
-        kind = _kind(widget)
-        if kind in {"slider", "bar"}:
-            source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
-        elif kind == "arc":
-            source.line(f"if ({obj}) lv_arc_set_value({obj}, state->{ident}_value);")
-            label_obj = arc_label_access(widget) if arc_label_access else None
-            if label_obj:
-                source.line("{")
-                source._indent += 1
-                source.line("char buf[16];")
-                source.line(f"lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->{ident}_value);")
-                source.line(f"if ({label_obj}) lv_label_set_text({label_obj}, buf);")
-                source._indent -= 1
-                source.line("}")
-        elif kind == "dropdown":
-            source.line(f"if ({obj}) lv_dropdown_set_selected({obj}, (uint32_t)state->{ident}_value);")
-        elif kind == "roller":
-            source.line(f"if ({obj}) lv_roller_set_selected({obj}, (uint32_t)state->{ident}_value, LV_ANIM_OFF);")
-        if _tracks_text(widget):
-            text_obj = button_label_access(widget) or obj
-            setter = "lv_textarea_set_text" if kind == "textarea" else "lv_label_set_text"
+        _emit_restore_fields(source, widget, obj, arc_label_access(widget) if arc_label_access else None)
+        if text := text_widgets.get(ident):
+            text_obj, _getter, setter = text
             source.line(f"if ({text_obj}) {setter}({text_obj}, state->{ident}_text);")
     source.line("page->restoring_runtime_state = false;")
     source.end_block()
+
+
+def _route_kind(widget: WidgetIR) -> str:
+    if _tracks_text(widget):
+        return "textarea" if widget.type == "textarea" else "label"
+    if _tracks_checked(widget):
+        return "checked"
+    return widget.type if _tracks_value(widget) else "plain"
+
+
+def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
+    """Emit the v2 router's private state codec and constant page layouts."""
+    widgets = [widget for page in project.pages for widget in page.widgets]
+    kinds = {_route_kind(widget) for widget in widgets}
+    value_kinds = sorted({widget.type for widget in widgets if _tracks_value(widget)})
+    text_kinds = sorted(kinds & {"label", "textarea"})
+    arc_labels = any(widget.arc_label_ident for widget in widgets)
+    source.begin_block("typedef enum")
+    for kind in sorted(kinds):
+        source.line(f"UI_ROUTE_{kind.upper()},")
+    source.end_block(" ui_route_kind_t;")
+    source.begin_block("typedef struct")
+    source.line("size_t object_offset;")
+    source.line("size_t label_offset;")
+    source.line("ui_route_kind_t kind;")
+    source.end_block(" ui_route_widget_t;")
+    source.begin_block("typedef struct")
+    source.line("const ui_route_widget_t *widgets;")
+    source.line("size_t count;")
+    source.line("size_t value_count;")
+    source.line("size_t restoring_offset;")
+    source.end_block(" ui_route_layout_t;")
+    source.begin_block("typedef struct")
+    source.line("size_t capacity;")
+    source.comment("Aligned values, then one byte of visibility/checked flags per widget, then NUL-terminated text.")
+    source.line("int32_t values[];")
+    source.end_block(" ui_route_snapshot_t;")
+    source.line("enum { UI_ROUTE_VISIBLE = 1u, UI_ROUTE_IS_CHECKED = 2u };")
+    for page in project.pages:
+        if not page.widgets:
+            continue
+        page_type = f"ui_page_{page.name}_t"
+        source.blank()
+        source.begin_block(f"static const ui_route_widget_t ui_route_widgets_{page.name}[] =")
+        for widget in page.widgets:
+            label = widget.button_label_ident or widget.arc_label_ident
+            offset = f"offsetof({page_type}, {label})" if label else "0u"
+            source.line(f"{{offsetof({page_type}, {widget.c_ident}), {offset}, UI_ROUTE_{_route_kind(widget).upper()}}},")
+        source.end_block(";")
+    source.blank()
+    source.begin_block(f"static const ui_route_layout_t ui_route_layouts[{len(project.pages)}] =")
+    for page in project.pages:
+        if page.widgets:
+            count = sum(_tracks_value(widget) for widget in page.widgets)
+            source.line(f"[UI_PAGE_ID_{page.name.upper()}] = {{ui_route_widgets_{page.name}, {len(page.widgets)}u, {count}u, "
+                        f"offsetof(ui_page_{page.name}_t, restoring_runtime_state)}},")
+    source.end_block(";")
+    source.blank()
+    source.begin_block("static lv_obj_t *ui_route_object(const void *page, size_t offset)")
+    source.line("return *(lv_obj_t *const *)((const unsigned char *)page + offset);")
+    source.end_block()
+    if text_kinds:
+        source.blank()
+        _emit_text_length(source)
+        source.blank()
+        source.begin_block("static const char *ui_route_text(const void *page, const ui_route_widget_t *widget, lv_obj_t *obj)")
+        if "label" in text_kinds:
+            source.line("if (widget->label_offset) obj = ui_route_object(page, widget->label_offset);")
+        else:
+            source.line("(void)page;")
+            source.line("(void)widget;")
+        source.line("if (!obj) return NULL;")
+        if len(text_kinds) == 2:
+            source.line("if (widget->kind == UI_ROUTE_TEXTAREA) return lv_textarea_get_text(obj);")
+        source.line(f"return lv_{text_kinds[0]}_get_text(obj);")
+        source.end_block()
+
+    source.blank()
+    source.begin_block("static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, ui_route_snapshot_t **saved)")
+    source.line("if (!layout->count) return true;")
+    source.line("size_t bytes = sizeof(ui_route_snapshot_t) + layout->value_count * sizeof(int32_t) + layout->count;")
+    if text_kinds:
+        source.comment("Size first so a failed allocation leaves the active page and snapshot untouched.")
+        source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
+        source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
+        source.line(f"if ({' && '.join(f'widget->kind != UI_ROUTE_{kind.upper()}' for kind in text_kinds)}) continue;")
+        source.line("const char *value = ui_route_text(page, widget, ui_route_object(page, widget->object_offset));")
+        source.line("size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);")
+        source.line("if (length >= SIZE_MAX - bytes) return false;")
+        source.line("bytes += length + 1u;")
+        source.end_block()
+    source.line("ui_route_snapshot_t *state = *saved;")
+    source.begin_block("if (!state || state->capacity < bytes)")
+    source.line("ui_route_snapshot_t *next = lv_malloc(bytes);")
+    source.line("if (!next) return false;")
+    source.line("lv_free(state);")
+    source.line("*saved = state = next;")
+    source.line("state->capacity = bytes;")
+    source.end_block()
+    if value_kinds:
+        source.line("int32_t *value_slot = state->values;")
+    source.line("unsigned char *flags = (unsigned char *)state + offsetof(ui_route_snapshot_t, values) + layout->value_count * sizeof(int32_t);")
+    if text_kinds:
+        source.line("char *text = (char *)(flags + layout->count);")
+    source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
+    source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
+    source.line("lv_obj_t *obj = ui_route_object(page, widget->object_offset);")
+    source.line("unsigned char bits = obj && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) ? UI_ROUTE_VISIBLE : 0u;")
+    if kinds != {"plain"}:
+        source.begin_block("switch (widget->kind)")
+        if "checked" in kinds:
+            source.line("case UI_ROUTE_CHECKED:")
+            source.line("    if (obj && lv_obj_has_state(obj, LV_STATE_CHECKED)) bits |= UI_ROUTE_IS_CHECKED;")
+            source.line("    break;")
+        for kind in value_kinds:
+            prop = "selected" if kind in {"dropdown", "roller"} else "value"
+            source.line(f"case UI_ROUTE_{kind.upper()}:")
+            source.line(f"    *value_slot++ = obj ? (int32_t)lv_{kind}_get_{prop}(obj) : 0;")
+            source.line("    break;")
+        for kind in text_kinds[:-1]:
+            source.line(f"case UI_ROUTE_{kind.upper()}:")
+        if text_kinds:
+            source.begin_block(f"case UI_ROUTE_{text_kinds[-1].upper()}:")
+            source.line("const char *value = ui_route_text(page, widget, obj);")
+            source.line("size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);")
+            source.line("if (length) memcpy(text, value, length);")
+            source.line("text[length] = '\\0';")
+            source.line("text += length + 1u;")
+            source.line("break;")
+            source.end_block()
+        if "plain" in kinds:
+            source.line("case UI_ROUTE_PLAIN: break;")
+        source.end_block()
+    source.line("flags[i] = bits;")
+    source.end_block()
+    source.line("return true;")
+    source.end_block()
+
+    source.blank()
+    source.begin_block("static void ui_route_restore(void *page, const ui_route_layout_t *layout, const ui_route_snapshot_t *state)")
+    source.line("if (!state) return;")
+    source.line("bool *restoring = (bool *)((unsigned char *)page + layout->restoring_offset);")
+    source.line("*restoring = true;")
+    if value_kinds:
+        source.line("const int32_t *value_slot = state->values;")
+    source.line("const unsigned char *flags = (const unsigned char *)state + offsetof(ui_route_snapshot_t, values) + layout->value_count * sizeof(int32_t);")
+    if text_kinds:
+        source.line("const char *text = (const char *)(flags + layout->count);")
+    source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
+    source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
+    source.line("lv_obj_t *obj = ui_route_object(page, widget->object_offset);")
+    source.line("if (obj) { if (flags[i] & UI_ROUTE_VISIBLE) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN); }")
+    if kinds != {"plain"}:
+        source.begin_block("switch (widget->kind)")
+        if "checked" in kinds:
+            source.line("case UI_ROUTE_CHECKED:")
+            source.line("    if (obj) { if (flags[i] & UI_ROUTE_IS_CHECKED) lv_obj_add_state(obj, LV_STATE_CHECKED); else lv_obj_remove_state(obj, LV_STATE_CHECKED); }")
+            source.line("    break;")
+        for kind in value_kinds:
+            source.line(f"case UI_ROUTE_{kind.upper()}:")
+            prop = "selected" if kind in {"dropdown", "roller"} else "value"
+            value = "(uint32_t)*value_slot" if prop == "selected" else "*value_slot"
+            anim = ", LV_ANIM_OFF" if kind in {"slider", "bar", "roller"} else ""
+            source.line(f"    if (obj) lv_{kind}_set_{prop}(obj, {value}{anim});")
+            if kind == "arc" and arc_labels:
+                source.begin_block("    if (widget->label_offset)")
+                source.line("lv_obj_t *label = ui_route_object(page, widget->label_offset);")
+                source.begin_block("if (label)")
+                source.line("char buf[16];")
+                source.line('lv_snprintf(buf, sizeof(buf), "%d", (int)*value_slot);')
+                source.line("lv_label_set_text(label, buf);")
+                source.end_block()
+                source.end_block()
+            source.line("    value_slot++;")
+            source.line("    break;")
+        if "label" in text_kinds:
+            source.begin_block("case UI_ROUTE_LABEL:")
+            source.line("if (widget->label_offset) obj = ui_route_object(page, widget->label_offset);")
+            source.begin_block("if (obj)")
+            source.line("#if !LV_USE_TRANSLATION && !LV_USE_ARABIC_PERSIAN_CHARS")
+            source.line("const char *current = lv_label_get_text(obj);")
+            source.line("if (!current || strcmp(current, text) != 0 || lv_label_get_long_mode(obj) == LV_LABEL_LONG_DOT)")
+            source.line("#endif")
+            source.line("    lv_label_set_text(obj, text);")
+            source.end_block()
+            source.line("text += strlen(text) + 1u;")
+            source.line("break;")
+            source.end_block()
+        if "textarea" in text_kinds:
+            source.line("case UI_ROUTE_TEXTAREA:")
+            source.line("    if (obj) lv_textarea_set_text(obj, text);")
+            source.line("    text += strlen(text) + 1u;")
+            source.line("    break;")
+        if "plain" in kinds:
+            source.line("case UI_ROUTE_PLAIN: break;")
+        source.end_block()
+    source.end_block()
+    source.line("*restoring = false;")
+    source.end_block()
+    source.blank()

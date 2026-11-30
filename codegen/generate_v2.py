@@ -14,10 +14,10 @@ from codegen.cwriter import CWriter
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
 from codegen.runtime_state import (
+    emit_route_snapshots,
     emit_runtime_state_declarations,
     emit_runtime_state_functions,
     emit_runtime_state_header,
-    runtime_state_type_name,
 )
 from codegen.c_support import BEGIN, END, c_utf8_string
 from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
@@ -741,6 +741,10 @@ def emit_page_files(
 
 def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     controls = _project_external_controls(project)
+    has_snapshots = any(page.widgets for page in project.pages)
+    controls_by_page: dict[str, list[tuple[WidgetIR, BindingIR]]] = {}
+    for page, widget, binding in controls:
+        controls_by_page.setdefault(page.name, []).append((widget, binding))
 
     def control_field(page: PageIR, widget: WidgetIR, binding: BindingIR) -> str:
         return f"{page.name}_{widget.c_ident}_{binding.prop}"
@@ -790,7 +794,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     for page in project.pages:
         source.include_local(f"ui_page_{page.name}.h")
     source.blank()
+    if has_snapshots:
+        emit_route_snapshots(source, project)
+    if controls:
+        source.line("enum { UI_CONTROL_CACHED_BIT = 1u, UI_CONTROL_PENDING_BIT = 2u };")
     source.line("#define UI_ROUTER_HISTORY 16")
+    source.line("typedef enum { UI_ROUTE_REPLACE, UI_ROUTE_PUSH, UI_ROUTE_BACK } ui_route_action_t;")
     source.begin_block("struct ui_router_t")
     source.line("lv_obj_t *parent;")
     source.line("const ui_project_hooks_t *hooks;")
@@ -802,17 +811,13 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     for page in project.pages:
         source.line(f"ui_page_{page.name}_t {page.name};")
     source.end_block(" active;")
-    # Every page needs an independent snapshot. A union would overwrite Home
-    # as soon as Details is captured, so use a compact per-page struct here.
-    source.begin_block("struct")
-    for page in project.pages:
-        source.line(f"{runtime_state_type_name(page)} {page.name};")
-    source.end_block(" runtime;")
+    if has_snapshots:
+        source.line(f"ui_route_snapshot_t *snapshots[{len(project.pages)}];")
     if controls:
         source.begin_block("struct")
         for page, widget, binding in controls:
             field = control_field(page, widget, binding)
-            source.line(f"bool has_{field};")
+            source.line(f"uint8_t state_{field};")
             if binding.prop in {"text", "options"}:
                 source.line(f"char {field}[UI_CONTROL_TEXT_CAPACITY];")
             elif binding.prop in {"checked", "visible", "enabled"}:
@@ -831,20 +836,27 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("bool owns_storage;")
     source.end_block(";")
     source.blank()
-    source.begin_block("static bool ui_router_apply_controls(ui_router_t *router, ui_page_id_t page)")
+    source.begin_block("static bool ui_router_apply_controls(ui_router_t *router, ui_page_id_t page, bool pending_only)")
     source.line("if (!router || !router->has_page || router->current != page) return false;")
-    source.line("bool ok = true;")
-    for current_page in project.pages:
-        page_controls = [item for item in controls if item[0].name == current_page.name]
-        if not page_controls:
-            continue
-        source.begin_block(f"if (page == UI_PAGE_ID_{current_page.name.upper()})")
-        for page, widget, binding in page_controls:
-            field = control_field(page, widget, binding)
-            source.line(f"if (router->controls.has_{field}) ok = {control_apply_call(page, binding, f'router->controls.{field}')} && ok;")
-        source.line("return ok;")
-        source.end_block()
-    source.line("return ok;")
+    if controls:
+        source.line("uint8_t mask = pending_only ? UI_CONTROL_PENDING_BIT : UI_CONTROL_CACHED_BIT;")
+        for current_page in project.pages:
+            page_controls = controls_by_page.get(current_page.name)
+            if not page_controls:
+                continue
+            source.begin_block(f"if (page == UI_PAGE_ID_{current_page.name.upper()})")
+            source.line("bool ok = true;")
+            for widget, binding in page_controls:
+                field = control_field(current_page, widget, binding)
+                source.begin_block(f"if (router->controls.state_{field} & mask)")
+                source.line(f"router->controls.state_{field} = UI_CONTROL_CACHED_BIT;")
+                source.line(f"ok = {control_apply_call(current_page, binding, f'router->controls.{field}')} && ok;")
+                source.end_block()
+            source.line("return ok;")
+            source.end_block()
+    else:
+        source.line("(void)pending_only;")
+    source.line("return true;")
     source.end_block()
     source.blank()
     source.begin_block("const char *ui_control_result_name(ui_control_result_t result)")
@@ -874,32 +886,20 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->control_batch_deferred = false;")
     source.line("if (!dirty) return UI_CONTROL_OK;")
     source.line("if (!router->has_page) return UI_CONTROL_DEFERRED;")
-    source.line("if (!ui_router_apply_controls(router, router->current)) return UI_CONTROL_APPLY_FAILED;")
+    source.line("if (!ui_router_apply_controls(router, router->current, true)) return UI_CONTROL_APPLY_FAILED;")
     source.line("return deferred ? UI_CONTROL_DEFERRED : UI_CONTROL_OK;")
     source.end_block()
     source.blank()
-    source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
-    source.line("if (!router || !router->has_page) return;")
-    for page in project.pages:
-        source.line(
-            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
-            f"ui_page_{page.name}_capture_runtime_state(&router->active.{page.name}, &router->runtime.{page.name});"
-        )
-    source.end_block()
-    source.blank()
-    source.begin_block("static void ui_router_restore_page(ui_router_t *router, ui_page_id_t page)")
-    source.line("if (!router) return;")
-    source.begin_block("switch (page)")
+    source.begin_block("static void ui_router_deinit_active(ui_router_t *router)")
+    source.line("if (!router->has_page) return;")
+    source.begin_block("switch (router->current)")
     for page in project.pages:
         source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
-        source._indent += 1
-        source.line(
-            f"ui_page_{page.name}_restore_runtime_state(&router->active.{page.name}, &router->runtime.{page.name});"
-        )
-        source.line("break;")
-        source._indent -= 1
+        source.line(f"    ui_page_{page.name}_deinit(&router->active.{page.name});")
+        source.line("    break;")
     source.line("default: break;")
     source.end_block()
+    source.line("router->has_page = false;")
     source.end_block()
     source.blank()
     source.begin_block("static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page)")
@@ -914,33 +914,33 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block()
     source.end_block()
     source.blank()
-    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
-    source.line("if (!router) return false;")
+    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, ui_route_action_t action)")
+    source.line(f"if (!router || (unsigned)page >= {len(project.pages)}u) return false;")
     source.line("ui_page_id_t previous = router->current;")
     source.line("bool had_page = router->has_page;")
-    source.begin_block("if (router->has_page)")
-    source.line("ui_router_capture_active(router);")
-    for page in project.pages:
-        source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
-    source.line("router->has_page = false;")
-    source.end_block()
+    if has_snapshots:
+        source.line("if (had_page && !ui_route_capture(&router->active, &ui_route_layouts[previous], &router->snapshots[previous])) return false;")
+    source.line("ui_router_deinit_active(router);")
     source.begin_block("if (!ui_router_init_page(router, page))")
     source.begin_block("if (had_page && ui_router_init_page(router, previous))")
-    source.line("ui_router_restore_page(router, previous);")
+    if has_snapshots:
+        source.line("ui_route_restore(&router->active, &ui_route_layouts[previous], router->snapshots[previous]);")
     source.line("router->current = previous;")
     source.line("router->has_page = true;")
-    source.line("ui_router_apply_controls(router, previous);")
+    source.line("ui_router_apply_controls(router, previous, false);")
     source.end_block()
     source.line("return false;")
     source.end_block()
-    source.line("ui_router_restore_page(router, page);")
-    source.begin_block("if (push_history && had_page)")
+    if has_snapshots:
+        source.line("ui_route_restore(&router->active, &ui_route_layouts[page], router->snapshots[page]);")
+    source.line("if (action == UI_ROUTE_BACK) router->history_len--;")
+    source.begin_block("else if (action == UI_ROUTE_PUSH && had_page)")
     source.line("if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }")
     source.line("router->history[router->history_len++] = previous;")
     source.end_block()
     source.line("router->current = page;")
     source.line("router->has_page = true;")
-    source.line("ui_router_apply_controls(router, page);")
+    source.line("ui_router_apply_controls(router, page, false);")
     source.line("return true;")
     source.end_block()
     source.blank()
@@ -960,7 +960,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->parent = parent;")
     source.line("router->hooks = hooks;")
     source.line("router->user_data = user_data;")
-    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, false)) return NULL;")
+    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)) return NULL;")
     source.line("return router;")
     source.end_block()
     source.blank()
@@ -973,17 +973,17 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block()
     source.blank()
     source.begin_block("bool ui_router_navigate(ui_router_t *router, ui_page_id_t page)")
-    source.line("return ui_router_load(router, page, true);")
+    source.line("return ui_router_load(router, page, UI_ROUTE_PUSH);")
     source.end_block()
     source.blank()
     source.begin_block("bool ui_router_replace(ui_router_t *router, ui_page_id_t page)")
-    source.line("return ui_router_load(router, page, false);")
+    source.line("return ui_router_load(router, page, UI_ROUTE_REPLACE);")
     source.end_block()
     source.blank()
     source.begin_block("bool ui_router_back(ui_router_t *router)")
     source.line("if (!router || router->history_len <= 0) return false;")
-    source.line("ui_page_id_t page = router->history[--router->history_len];")
-    source.line("return ui_router_load(router, page, false);")
+    source.line("ui_page_id_t page = router->history[router->history_len - 1];")
+    source.line("return ui_router_load(router, page, UI_ROUTE_BACK);")
     source.end_block()
     source.blank()
     source.begin_block("lv_obj_t *ui_router_current_root(ui_router_t *router)")
@@ -1022,30 +1022,26 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         else:
             source.line("if (!router) return UI_CONTROL_INVALID_ARGUMENT;")
             source.line(f"router->controls.{field} = value;")
-        source.line(f"router->controls.has_{field} = true;")
+        source.line(f"router->controls.state_{field} = UI_CONTROL_CACHED_BIT;")
+        source.line(f"bool active = router->has_page && router->current == UI_PAGE_ID_{page.name.upper()};")
         source.begin_block("if (router->control_update_depth > 0u)")
         source.line("router->control_batch_dirty = true;")
-        source.line(
-            f"if (!router->has_page || router->current != UI_PAGE_ID_{page.name.upper()}) "
-            "router->control_batch_deferred = true;"
-        )
+        source.line(f"if (active) router->controls.state_{field} |= UI_CONTROL_PENDING_BIT;")
+        source.line("else router->control_batch_deferred = true;")
         source.line("return UI_CONTROL_QUEUED;")
         source.end_block()
-        source.line(
-            f"if (!router->has_page || router->current != UI_PAGE_ID_{page.name.upper()}) "
-            "return UI_CONTROL_DEFERRED;"
-        )
+        source.line("if (!active) return UI_CONTROL_DEFERRED;")
         source.line(f"return {control_apply_call(page, binding, f'router->controls.{field}')} ? UI_CONTROL_OK : UI_CONTROL_APPLY_FAILED;")
         source.end_block()
     source.blank()
     source.begin_block("void ui_router_deinit(ui_router_t *router)")
     source.line("if (!router) return;")
-    source.begin_block("if (router->has_page)")
-    source.line("ui_router_capture_active(router);")
-    for page in project.pages:
-        source.line(f"if (router->current == UI_PAGE_ID_{page.name.upper()}) ui_page_{page.name}_deinit(&router->active.{page.name});")
-    source.end_block()
-    source.line("router->has_page = false;")
+    source.line("ui_router_deinit_active(router);")
+    if has_snapshots:
+        source.begin_block(f"for (size_t i = 0; i < {len(project.pages)}u; ++i)")
+        source.line("if (router->snapshots[i]) lv_free(router->snapshots[i]);")
+        source.line("router->snapshots[i] = NULL;")
+        source.end_block()
     source.end_block()
     source.blank()
     source.begin_block("void ui_router_destroy(ui_router_t *router)")
