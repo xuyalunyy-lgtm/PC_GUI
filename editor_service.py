@@ -179,9 +179,14 @@ class EditorService:
         self._last_ui_projection: dict[str, Any] | None = None
         self._ui_projection_sequence = 0
         self._last_bridge_scene: dict[str, Any] | None = None
+        self._published_canvas_options: dict[str, Any] | None = None
         self._last_change_set: dict[str, Any] | None = None
         self._last_transaction: dict[str, Any] | None = None
         self._ui_analysis_spec: dict[str, Any] | None = None
+        self._ui_analysis_timer: threading.Timer | None = None
+        self._ui_analysis_running = False
+        self._ui_contract_cache: tuple[dict, dict] | None = None
+        self._ui_widget_rows: tuple[list, list[dict]] | None = None
         self._close_request_id: str | None = None
         self._close_snapshot: tuple[ProjectDocument, int] | None = None
         self._preview_job = None
@@ -190,7 +195,7 @@ class EditorService:
         self._preview_compile_state_lock = threading.Lock()
         # A document revision alone is not enough to identify a PreviewProgram:
         # Run mode changes controls without changing the DSL revision.
-        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int, bool, ProjectAssets] | None = None
+        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int, ProjectAssets] | None = None
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
@@ -332,14 +337,17 @@ class EditorService:
     def attach_host(self, host: EditorHost) -> None:
         """Connect transport output without exposing bridge/session internals."""
         self._canvas_host = host
+        self._published_canvas_options = None
         host.set_project_assets(self._resources)
         self._canvas_bridge.on_outbound = self._on_bridge_outbound
         self.bind_ui(host.post_json)
         self._ensure_preview_font_mount()
 
     def publish_ui_state(self, *, force_full: bool = True) -> None:
-        if self._canvas_host is not None:
-            self._canvas_host.post_json(self.format_ui_message(self.ui_state(), force_full=force_full))
+        with self._command_lock:
+            if self._canvas_host is not None:
+                state = self.ui_state(include_scene=False, include_code=False)
+                self._canvas_host.post_json(self.format_ui_message(state, force_full=force_full))
 
     def handle_host_state(self, state: str, detail: str) -> None:
         mapped = {
@@ -362,11 +370,13 @@ class EditorService:
             # worker can enqueue its terminal response for the same request.
             with self._command_lock:
                 name = str(message.get("name") or "")
-                result = self.handle_command(message)
+                result = self.handle_command(message, for_host=True)
                 if name == "request_code":
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
                     return
-                state = result.get("state") or self.ui_state()
+                state = result.get("state") or self.ui_state(include_scene=False, include_code=False)
+                if "options" in state:
+                    self._post_canvas_options(state["options"])
                 cmd_result = result.get("result") or {}
                 if isinstance(cmd_result, dict) and cmd_result.get("request_id") is not None:
                     host.post_json({"type": "command_result", "result": cmd_result})
@@ -377,12 +387,14 @@ class EditorService:
                         "request_id": cmd_result["close_request_id"],
                     })
             return
-        if kind == "request_ui_sync":
-            self.publish_ui_state()
+        if kind in {"request_ui_sync", "ready", "request_full_sync"}:
+            with self._command_lock:
+                if kind != "request_ui_sync":
+                    self._canvas_bridge.handle_web_message(message)
+                if kind != "request_full_sync":
+                    self.publish_ui_state()
             return
         self._canvas_bridge.handle_web_message(message)
-        if kind == "ready":
-            self.publish_ui_state()
 
     def configure_launch_mode(self, mode: str) -> None:
         """Apply host-specific file-I/O restrictions before the UI connects."""
@@ -422,24 +434,16 @@ class EditorService:
         return {"backend": measured, "bridge": bridge if isinstance(bridge, dict) else {}}
 
     def format_ui_message(self, state: dict[str, Any], *, force_full: bool = False) -> dict[str, Any]:
-        """Return a full state or a v2 projection delta.
-
-        The full state remains the compatibility format.  Lean command
-        responses are diffed against the last projection so selection and
-        inspector edits do not repeatedly serialize unchanged page metadata.
-        """
+        """Publish a projection or its changes; absent fields keep their last value."""
         previous = self._last_ui_projection
         self._ui_projection_sequence = int(getattr(self, "_ui_projection_sequence", 0)) + 1
         current = dict(state)
         current["projection_sequence"] = self._ui_projection_sequence
-        self._last_ui_projection = current
-        # A lean projection is always safe to diff against the last authority
-        # snapshot, including a preceding full page switch. Requiring the
-        # previous state to be lean made the first selection/data update after
-        # navigation resend the complete 500-row tree and inspector.
-        if force_full or previous is None or not state.get("lean"):
+        if force_full or previous is None:
+            self._last_ui_projection = current
             return current
-        changes = {key: value for key, value in current.items() if previous.get(key) != value}
+        changes = {key: value for key, value in state.items() if key not in previous or previous[key] != value}
+        self._last_ui_projection = {**previous, **changes, "projection_sequence": self._ui_projection_sequence}
         return {
             "type": "ui_delta",
             "protocol": 2,
@@ -463,11 +467,12 @@ class EditorService:
         if lean is None:
             lean = (not include_scene) and (not include_analysis)
         state = self.ui_state(
-                include_scene=include_scene,
-                include_analysis=include_analysis,
-                lean=lean,
-                include_catalog=include_catalog,
-            )
+            include_scene=include_scene and self._canvas_host is None,
+            include_analysis=include_analysis,
+            lean=lean,
+            include_catalog=include_catalog,
+        )
+        self._post_canvas_options(state.get("options"))
         self._on_ui(self.format_ui_message(state))
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
@@ -527,52 +532,48 @@ class EditorService:
                 _header, code = lvgl_code(spec)
             except Exception as exc:  # noqa: BLE001
                 code = str(exc)
-        # The UI projection only needs page names and the initial page.  Do
-        # not normalize/deep-copy every widget just to build the page list.
-        project = {
-            "initial_page": spec.get("initial_page") if isinstance(spec, dict) else None,
-            "pages": [
-                {"name": page.get("name")}
-                for page in (spec.get("pages") or [])
-                if isinstance(page, dict)
-            ],
-        } if spec else {"pages": []}
         result = {
             "key": key,
             "issues": issues,
             "issue_objects": diagnosed,
             "code": code,
-            "project": project,
             "generator": generator,
             "legacy_assets": legacy_candidates(spec, resources) if self._desktop_file_io else [],
         }
         self._record_runtime_metric("diagnostic_ms", (time.perf_counter() - started) * 1000.0)
         return result
 
-    def _schedule_ui_analysis(self, spec: dict[str, Any], key: int) -> None:
-        previous = getattr(self, "_ui_analysis_timer", None)
-        if previous is not None:
-            previous.cancel()
-        # Published ProjectDocument roots are immutable; let the worker hold
-        # this revision directly instead of cloning every page.
-        snapshot = spec
-        resources = self._resources
+    def _schedule_ui_analysis(self) -> None:
+        # Only one diagnostic pass may compete with the command and preview
+        # threads. Read the newest immutable revision when the timer fires.
+        if self._closing or self._on_ui is None or self._ui_analysis_running or self._ui_analysis_timer is not None:
+            return
 
         def finish() -> None:
-            result = self._compute_ui_analysis(
-                snapshot,
-                key,
-                resources=resources,
-                include_code=False,
-                change_set=getattr(self, "_last_change_set", None),
-            )
             with self._command_lock:
-                if self._closing or self._document.revision != key or self._resources is not resources:
+                self._ui_analysis_timer = None
+                snapshot = self._document.spec
+                revision = self._document.revision
+                resources = self._resources
+                cached = getattr(self, "_ui_analysis_cache", None)
+                if self._closing or (cached is not None and cached.get("key") == revision):
                     return
-                self._ui_analysis_cache = result
-                self._ui_analysis_spec = snapshot
-                if self._on_ui is not None:
-                    self._on_ui(self.ui_state(include_scene=False, include_analysis=True, lean=False))
+                change_set = self._last_change_set
+                self._ui_analysis_running = True
+            result = None
+            try:
+                result = self._compute_ui_analysis(snapshot, revision, resources=resources,
+                                                   include_code=False, change_set=change_set)
+            finally:
+                with self._command_lock:
+                    self._ui_analysis_running = False
+                    if not self._closing:
+                        if self._document.spec is not snapshot or self._document.revision != revision or self._resources is not resources:
+                            self._schedule_ui_analysis()
+                        elif result is not None and getattr(self, "_ui_analysis_cache", None) is cached:
+                            self._ui_analysis_cache = result
+                            self._ui_analysis_spec = snapshot
+                            self._emit_ui(include_scene=False, include_analysis=True)
 
         timer = threading.Timer(0.15, finish)
         timer.daemon = True
@@ -601,7 +602,7 @@ class EditorService:
         finally:
             self._record_runtime_metric("projection_ms", (time.perf_counter() - started) * 1000.0)
 
-    def _runtime_data_ui_projection(self, spec: dict[str, Any], *, lean: bool) -> dict[str, Any]:
+    def _runtime_data_ui_projection(self, value_sources: list[dict[str, Any]], *, lean: bool) -> dict[str, Any]:
         """Keep routine UI deltas small while preserving source explanations.
 
         The data drawer is an explicit diagnostic surface.  When it is closed
@@ -616,7 +617,7 @@ class EditorService:
             return self._runtime_data.projection()
         selected_points = {
             str(row.get("point") or "")
-            for row in self._selected_value_sources(spec)
+            for row in value_sources
             if isinstance(row, dict) and row.get("point")
         }
         selected_points.update(self._runtime_data.active_projection_point_ids())
@@ -641,7 +642,6 @@ class EditorService:
                 # UI 状态先返回轻量 Overlay；真实 LVGL 程序在后台完成后按 revision 投递。
                 scene = self.build_preview_scene(spec, include_program=False)
                 scene["document_revision"] = self._document.revision
-                self._schedule_preview_compile(spec, int(self._document.revision))
             except Exception:  # noqa: BLE001
                 scene = None
         analysis_key = int(getattr(self._document, "revision", 0) or 0)
@@ -657,23 +657,16 @@ class EditorService:
                 self._ui_analysis_cache = cached
                 self._ui_analysis_spec = spec
             else:
-                self._schedule_ui_analysis(spec, analysis_key)
+                self._schedule_ui_analysis()
         issues = list(cached.get("issues") or [])
         code = str(cached.get("code") or "")
-        # Page navigation is part of the synchronous projection and must not
-        # wait for the background diagnostics cache to catch up.
-        project = {
-            "initial_page": spec.get("initial_page"),
-            "pages": spec.get("pages") or [],
-        }
+        # Build page and widget lists from the authoritative document, not from
+        # the eventually consistent diagnosis of a prior revision.
         command_result = self._last_command_result
         self._last_command_result = None
-        pages = []
-        for page in project.get("pages") or []:
-            pages.append({"name": page.get("name"), "initial": page.get("name") == project.get("initial_page")})
-        widgets = []
-        for widget in self._active_widgets(spec):
-            widgets.append({
+        active_widgets = self._active_widgets(spec)
+        if self._ui_widget_rows is None or self._ui_widget_rows[0] is not active_widgets:
+            widgets = [{
                 "id": widget.get("id"),
                 "type": widget.get("type"),
                 "parent": widget_parent_id(widget),
@@ -682,7 +675,10 @@ class EditorService:
                 "locked": bool(widget.get("locked")),
                 "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
                 "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
-            })
+            } for widget in active_widgets]
+            self._ui_widget_rows = active_widgets, widgets
+        else:
+            widgets = self._ui_widget_rows[1]
         selected = self._selected_widget_dict(spec)
         property_sources: dict[str, str] = {}
         mixed_fields: list[str] = []
@@ -716,12 +712,13 @@ class EditorService:
             selected["layout"] = copy.deepcopy(layout) if layout else {"type": "absolute"}
             selected["grid"] = copy.deepcopy(selected.get("grid")) if isinstance(selected.get("grid"), dict) else {}
             parent_id = widget_parent_id(selected)
-            parent = next((item for item in self._active_widgets(spec) if item.get("id") == parent_id), None)
+            parent = self._active_widget_by_id.get(parent_id)
             parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
             selected["parent_layout_type"] = str(parent_layout.get("type") or "absolute")
             selected["managed_by_layout"] = selected["parent_layout_type"] in {"flex", "grid"}
-            if scene and isinstance(scene.get("nodes"), list):
-                node = next((item for item in scene["nodes"] if item.get("id") == selected.get("id")), None)
+            layout_scene = scene or self._last_bridge_scene
+            if selected["managed_by_layout"] and layout_scene and layout_scene.get("document_revision") == self._document.revision:
+                node = next((item for item in layout_scene["nodes"] if item.get("id") == selected.get("id")), None)
                 if node:
                     selected["computed_x"] = node.get("x")
                     selected["computed_y"] = node.get("y")
@@ -751,6 +748,10 @@ class EditorService:
             for name in sorted(field_names):
                 property_capabilities[name] = property_support(type_name, name, generator=generator)
         screen = spec.get("screen") or {"width": 320, "height": 240}
+        if self._ui_contract_cache is None or self._ui_contract_cache[0] is not spec:
+            self._ui_contract_cache = spec, contract_projection(spec)
+        data_contract = self._ui_contract_cache[1]
+        value_sources = self._selected_value_sources(spec)
         state: dict[str, Any] = {
             "type": "ui_state",
             "protocol": 2,
@@ -794,11 +795,11 @@ class EditorService:
             "capability_version": CAPABILITY_CATALOG_VERSION,
             "generator": generator,
             "runtime_metrics": self.runtime_metrics(),
-            "runtime_state": self._runtime_state_projection(spec),
-            "runtime_data": self._runtime_data_ui_projection(spec, lean=lean),
+            "runtime_state": self._runtime_state_projection(data_contract),
+            "runtime_data": self._runtime_data_ui_projection(value_sources, lean=lean),
             "runtime_commands": self._runtime_commands.projection(),
-            "data_contract": contract_projection(spec),
-            "selected_value_sources": self._selected_value_sources(spec),
+            "data_contract": data_contract,
+            "selected_value_sources": value_sources,
             "scenario": self._scenario_status(),
         }
         if include_catalog:
@@ -808,13 +809,14 @@ class EditorService:
         state.update({
             "asset_context_token": self._resources.token,
             "legacy_assets": cached.get("legacy_assets", []) if self._desktop_file_io and cached.get("key") == analysis_key else [],
-            "scene": scene,
-            "pages": pages,
+            **({"scene": scene} if include_scene else {}),
+            "pages": [{"name": page.get("name"), "initial": page.get("name") == spec.get("initial_page")}
+                      for page in spec.get("pages") or []],
             "kernel": self._canvas_bridge.state.value,
             "kernel_error": self._canvas_bridge.last_error,
             "log": self.log_view.get(),
-            "code": code if include_analysis and include_code else None,
-            "issues": issues if include_analysis else None,
+            **({"code": code} if include_analysis and include_code else {}),
+            **({"issues": issues} if include_analysis else {}),
             "generated": self.generation_view.get(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
             "widget_type_groups": [
@@ -842,7 +844,6 @@ class EditorService:
         page_name: str | None = None,
         run_mode: bool | None = None,
         runtime_revision: int | None = None,
-        prepared_runtime: bool = False,
         resources: ProjectAssets | None = None,
     ) -> dict[str, Any]:
         spec = spec or self._document.spec
@@ -854,8 +855,8 @@ class EditorService:
         preview_source = self._runtime_project_view(
             spec,
             mutable_page=str(selected_page or ""),
-        ) if selected_run_mode and not prepared_runtime else spec
-        if selected_run_mode and not prepared_runtime:
+        ) if selected_run_mode else spec
+        if selected_run_mode:
             self._apply_runtime_data_to_project(preview_source)
 
         scene = build_scene(
@@ -878,6 +879,12 @@ class EditorService:
         )
         if not include_program:
             return scene
+        scene.update(self._build_preview_program(preview_source, selected_page, resources))
+        return scene
+
+    def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
+                               resources: ProjectAssets) -> dict[str, Any]:
+        scene: dict[str, Any] = {}
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
         try:
             from codegen.v3.lower import lower_project
@@ -888,16 +895,16 @@ class EditorService:
                 project_text,
             )
 
-            # Published document roots are immutable; only override the two
-            # top-level generator tags in a shallow view.
-            preview_spec = dict(preview_source)
+            # Normalize legacy pages without copying published document roots.
+            preview_spec = normalize_project(preview_source, copy_data=False)
             preview_spec["framework"] = "lvgl"
             preview_spec["lvgl_version"] = "9"
             # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
             # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
             pages = preview_spec.get("pages") or []
+            wanted_page = selected_page or preview_spec.get("initial_page")
             active_page = next(
-                (page for page in pages if isinstance(page, dict) and page.get("name") == selected_page),
+                (page for page in pages if isinstance(page, dict) and page.get("name") == wanted_page),
                 pages[0] if pages else {},
             )
             # 页面级内容指纹：修改其他页面时不让当前预览做无意义 lowering / apply。
@@ -905,6 +912,7 @@ class EditorService:
                 "assets_scope": resources.token,
                 "screen": preview_spec.get("screen"),
                 "page": active_page,
+                "page_names": [page.get("name") for page in pages],
                 "components": preview_spec.get("components") or [],
                 "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
             }
@@ -958,31 +966,12 @@ class EditorService:
                         scene["preview_font_error"] = str(font_exc)
                         with self._preview_cache_lock:
                             self._last_preview_font_dir = None
-                # Typed IR 按页面内容缓存；组件/翻译未变时复用整棵 ProjectIR。
-                ir_payload = {
-                    "screen": preview_spec.get("screen"),
-                    "pages": preview_spec.get("pages") or [],
-                    "components": preview_spec.get("components") or [],
-                    "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
-                }
-                ir_key = hashlib.sha256(
-                    json.dumps(ir_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-                ).hexdigest()
-                with self._preview_cache_lock:
-                    cached_ir_key = getattr(self, "_typed_ir_key", None)
-                    cached_ir = getattr(self, "_typed_ir", None)
-                if cached_ir_key == ir_key and cached_ir is not None:
-                    project_ir = cached_ir
-                else:
-                    project_ir = lower_project(preview_spec)
-                    with self._preview_cache_lock:
-                        self._typed_ir = project_ir
-                        self._typed_ir_key = ir_key
+                project_ir = lower_project(preview_spec, preview_page=active_page.get("name"))
                 previous_program = cached_program if isinstance(cached_program, dict) else None
                 program = emit_preview_program(
                     project_ir,
                     generation=self._wasm_preview_generation,
-                    page_name=selected_page,
+                    page_name=wanted_page,
                     fonts=[
                         {
                             "size": item["size"],
@@ -1001,17 +990,14 @@ class EditorService:
                 for op in scene["preview_program"]["ops"]:
                     if op.get("op") == "load_image":
                         op["asset"] = resources.wire_name(op["asset"])
-                try:
+                if (previous_program and previous_program.get("initial_page") == active_page.get("name")
+                        and previous_program.get("resource_scope") == resources.token):
                     from codegen.v3.preview_delta import build_preview_delta
 
-                    scene["preview_delta"] = build_preview_delta(previous_program, scene["preview_program"])
-                except Exception:
-                    scene["preview_delta"] = {
-                        "kind": "full",
-                        "generation": self._wasm_preview_generation,
-                        "ops": scene["preview_program"].get("ops") or [],
-                        "reasons": ["delta_fallback"],
-                    }
+                    delta = build_preview_delta(previous_program, scene["preview_program"])
+                    if delta["kind"] in {"hot", "resource"}:
+                        scene["preview_delta"] = {key: delta[key] for key in (
+                            "kind", "generation", "base_generation", "screen", "ops", "reasons")}
                 preview_fonts = [
                     {"size": item["size"], "asset": item["asset"], "url": "/assets/preview_fonts/" + item["asset"]}
                     for item in font_assets
@@ -1043,7 +1029,6 @@ class EditorService:
                 int(revision),
                 requested_page,
                 requested_runtime_revision,
-                requested_run_mode,
                 self._resources,
             )
         previous = self._preview_compile_timer
@@ -1059,19 +1044,11 @@ class EditorService:
                         if pending is None:
                             self._preview_compile_thread = None
                             return
-                    snapshot, requested_revision, requested_page, requested_runtime_revision, requested_run_mode, resources = pending
+                    snapshot, requested_revision, requested_page, requested_runtime_revision, resources = pending
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
-                            compiled = self.build_preview_scene(
-                                snapshot,
-                                include_program=True,
-                                page_name=requested_page,
-                                run_mode=requested_run_mode,
-                                runtime_revision=requested_runtime_revision,
-                                prepared_runtime=True,
-                                resources=resources,
-                            )
+                            compiled = self._build_preview_program(snapshot, requested_page, resources)
                     except Exception as exc:  # noqa: BLE001
                         # A failed background build must not leave the worker
                         # pointer wedged or silently strand a later page task.
@@ -1082,7 +1059,7 @@ class EditorService:
                     with self._preview_compile_state_lock:
                         has_newer_request = self._preview_compile_pending is not None
                     current_runtime_revision = int(self._runtime_state_revision)
-                    if (
+                    if (self._closing or
                         requested_revision != int(self._document.revision)
                         or resources is not self._resources
                         or requested_page != self.current_page
@@ -1140,30 +1117,23 @@ class EditorService:
                 message.setdefault("protocol", 2)
                 if message.get("type") == "patch":
                     message["change_set"] = message.get("change_set") or self._classify_patch_operations(message.get("operations") or [])
-                hot_patch = message.get("type") == "patch" and bool(message["change_set"].get("hot"))
-                # Even optimistically painted edits receive an authoritative
-                # node delta.  Validation corrections, layout side effects and
-                # undo must never depend on the browser's guessed result.
                 built_scene = self.build_preview_scene(snapshot, include_program=False)
-                if not hot_patch:
-                    message["scene"] = built_scene
-                elif self._last_bridge_scene is not None:
-                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, built_scene)
+                built_scene["document_revision"] = message["revision"]
+                # Hot edits still need an authoritative correction. If the
+                # previous scene is for another page or scope, send the scene.
+                previous = self._last_bridge_scene
+                if (message["type"] == "patch" and message["change_set"].get("hot") and previous
+                        and previous.get("document_revision") == message["base_revision"]
+                        and previous["page"] == built_scene["page"]
+                        and previous["edit_scope"] == built_scene["edit_scope"]
+                        and previous["runtime_revision"] == built_scene["runtime_revision"]):
+                    message["scene_delta"] = self._scene_delta(previous, built_scene)
                 else:
                     message["scene"] = built_scene
-                if message.get("type") == "patch" and "scene_delta" not in message:
-                    message["scene_delta"] = self._scene_delta(self._last_bridge_scene, message["scene"])
-                    # Hot patches are consumed through the incremental scene
-                    # path; keep the full scene only for structural edits and
-                    # v1-compatible load/resync messages.
-                    if message["change_set"].get("hot") and message["scene_delta"].get("kind") == "incremental":
-                        message.pop("scene", None)
-                else:
-                    if message.get("type") != "patch":
-                        message["scene_delta"] = {"kind": "full"}
+                    message["scene_delta"] = {"kind": "full"}
                 self._last_bridge_scene = built_scene
                 message["options"] = self._canvas_options_payload()
-                self._schedule_preview_compile(snapshot, int(message.get("revision", self._document.revision)))
+                self._published_canvas_options = message["options"]
             except Exception:  # noqa: BLE001
                 # Never lose a transport update silently.  The browser can
                 # request a revision resync after a malformed scene, while
@@ -1171,6 +1141,8 @@ class EditorService:
                 self.logger.exception("画布增量准备失败")
         if self._canvas_host is not None:
             self._canvas_host.post_json(message)
+            if message.get("type") in {"load", "patch"}:
+                self._schedule_preview_compile(self._document.spec, int(message["revision"]))
 
     @staticmethod
     def _classify_patch_operations(operations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1229,6 +1201,14 @@ class EditorService:
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
         }
 
+    def _post_canvas_options(self, options: dict[str, Any] | None = None) -> None:
+        if self._canvas_host is None:
+            return
+        options = options if options is not None else self._canvas_options_payload()
+        if options != self._published_canvas_options:
+            self._published_canvas_options = options
+            self._canvas_host.post_json({"type": "options", "options": options})
+
     def _push_instant_canvas(self, *, force_full: bool = False) -> None:
         # ProjectDocument publishes immutable revisions; bridge/load performs
         # its own defensive copy only for a full sync.
@@ -1244,9 +1224,16 @@ class EditorService:
             )
         # load/patch 已由 _on_bridge_outbound 附带 scene+options；noop 时才补投。
         if self._canvas_host is not None and (not emitted or emitted.get("type") == "noop"):
-            self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
-            self._canvas_host.post_json({"type": "scene", "scene": self.build_preview_scene(spec, include_program=False)})
-            self._schedule_preview_compile(spec, int(self._document.revision))
+            revision = self._document.revision
+            scene = self.build_preview_scene(spec, include_program=False)
+            scene["document_revision"] = revision
+            self._last_bridge_scene = scene
+            # One authoritative view update: do not repaint a guessed page
+            # between receiving its options and its scene.
+            options = self._canvas_options_payload()
+            self._published_canvas_options = options
+            self._canvas_host.post_json({"type": "scene", "revision": revision, "options": options, "scene": scene})
+            self._schedule_preview_compile(spec, revision)
 
     def _on_canvas_intent(self, intent: dict) -> None:
         with self._command_lock:
@@ -1280,13 +1267,7 @@ class EditorService:
             if kind == "select":
                 if self.run_mode:
                     return
-                ids = [str(item) for item in (intent.get("ids") or []) if item]
-                self.selected_ids = ids
-                self.selected_widget = ids[0] if ids else None
-                self._update_property_panel()
-                # 选中只更新 options/ui_state；不 bump PreviewProgram，也不全量 load/scene。
-                if self._canvas_host is not None:
-                    self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
+                self._select_ids(intent.get("ids") or [])
                 self._emit_ui(include_scene=False, include_analysis=False)
                 return
             if kind == "enter_component":
@@ -1407,17 +1388,17 @@ class EditorService:
                     and self._resources is request.resources):
                 self._last_command_result = result
                 state = self.ui_state(include_scene=False, include_analysis=True, include_code=False)
-                self._on_ui(self.format_ui_message(state, force_full=True))
+                self._on_ui(self.format_ui_message(state))
 
-    def handle_command(self, command: dict[str, Any]) -> dict[str, Any]:
+    def handle_command(self, command: dict[str, Any], *, for_host: bool = False) -> dict[str, Any]:
         started = time.perf_counter()
         try:
             with self._command_lock:
-                return self._handle_command_locked(command)
+                return self._handle_command_locked(command, for_host=for_host)
         finally:
             self._record_runtime_metric("command_ms", (time.perf_counter() - started) * 1000.0)
 
-    def _handle_command_locked(self, command: dict[str, Any]) -> dict[str, Any]:
+    def _handle_command_locked(self, command: dict[str, Any], *, for_host: bool) -> dict[str, Any]:
         name = str(command.get("name") or command.get("type") or "")
         payload = command.get("payload") or command
         request_id = payload.get("request_id") if isinstance(payload, dict) else None
@@ -1558,7 +1539,7 @@ class EditorService:
                 "new_project", "dsl_replace", "restore_recovery", "migrate_legacy_assets", "save_as", "save",
             } and not deferred
             state = self.ui_state(
-                include_scene=not fast,
+                include_scene=not fast and not for_host,
                 include_analysis=analysis_now,
                 lean=fast,
                 include_catalog=False,
@@ -1582,7 +1563,7 @@ class EditorService:
                 "request_id": request_id,
             }
             self._last_command_result = cmd_result
-            state = self.ui_state()
+            state = self.ui_state(include_scene=not for_host, include_code=False)
             return {"ok": False, "error": str(exc), "result": cmd_result, "state": state}
 
     def _request_code(self) -> dict[str, Any]:
@@ -1610,13 +1591,15 @@ class EditorService:
         self.selected_ids = [str(i) for i in ids if i]
         self.selected_widget = self.selected_ids[0] if self.selected_ids else None
         self._update_property_panel()
-        if self._canvas_host is not None:
-            self._canvas_host.post_json({"type": "options", "options": self._canvas_options_payload()})
+        self._post_canvas_options()
 
     def _select_page(self, name: str) -> None:
         if not name:
             return
         previous_page = str(self.current_page or "")
+        if name == previous_page and not self._edit_scope and not self.run_mode:
+            self._select_ids([])
+            return
         self._edit_scope = None
         self.current_page = name
         self._runtime_data.set_active_page(self._document.spec, name)
@@ -1647,6 +1630,7 @@ class EditorService:
 
     def _set_layout_assist(self, enabled: bool) -> None:
         self._layout_assist = bool(enabled)
+        self._push_instant_canvas()
 
     @staticmethod
     def _normalize_page_panel_height(value: Any, default: int = 260) -> int:
@@ -1746,8 +1730,7 @@ class EditorService:
             self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"
             self._canvas_scale_mode = "fit" if self._workspace_layout["zoom_mode"] == "fit" else "manual"
         self._save_workspace_settings()
-        # Intentionally not recorded in undo / DSL history.
-        self._push_instant_canvas()
+        # Workspace sizing is browser chrome, not an LVGL scene change.
 
     @staticmethod
     def _rewrite_data_point_references(spec: dict[str, Any], old_id: str, new_id: str) -> None:
@@ -1869,7 +1852,7 @@ class EditorService:
         *,
         record_history: bool,
     ) -> dict[str, Any] | None:
-        """Apply scalar/style Inspector edits with path-level COW.
+        """Apply scalar/style edits with path-level COW.
 
         Returns ``None`` for legacy/structural patches.  Browser editing uses
         this path for text, geometry, value and style changes; parent/layout,
@@ -1944,18 +1927,20 @@ class EditorService:
             "hot": True,
             "structural": False,
         }
+        before = self._document.spec
         proposal = plan_prevalidated_change(self._document, operations)
         if record_history:
             self._push_history()
         self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
         self._last_change_set = change_set
         self._active_widget_cache_key = None
+        self._invalidate_runtime_page_state(before, self._document.spec)
         self._dirty = True
         self._schedule_recovery_draft()
-        if len(targets) > 1:
+        if len(affected_ids) > 1:
             self.status.configure(text=f"已应用 {len(affected_ids)} 个控件属性")
         else:
-            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+            self.status.configure(text=f"已应用 {affected_ids[0]} 属性")
         self.render_preview(self._document.spec)
         return {"ok": True}
 
@@ -2075,13 +2060,12 @@ class EditorService:
         request.setdefault("target_page", str(self.current_page or ""))
         request.setdefault("target_scope", self._binding_scope_name())
         request.setdefault("target_ids", list(self.selected_ids or ([self.selected_widget] if self.selected_widget else [])))
-        result = preflight_data_binding(
+        return preflight_data_binding(
             self._document.spec,
             revision=int(self._document.revision),
             payload=request,
+            include_candidate=False,
         )
-        result.pop("candidate", None)
-        return result
 
     def _apply_data_binding_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
@@ -2144,15 +2128,12 @@ class EditorService:
         bindings = selected.get("binding")
         if not isinstance(bindings, dict):
             bindings = {}
-        route_map = {
-            (
-                route.target[len(target_scope) + 1:]
-                if target_scope and route.target.startswith(target_scope + "/")
-                else route.property
-            ): route
-            for route in iter_binding_routes(spec, page_name=str(self.current_page or ""))
-            if target_scope and route.target.startswith(target_scope + "/")
-        }
+        route_map = {}
+        if target_scope:
+            prefix = target_scope + "/"
+            route_map = {route.target[len(prefix):]: route
+                         for route in iter_binding_routes(spec, page_name=str(self.current_page or ""))
+                         if route.target.startswith(prefix)}
         if target_scope:
             bindings = {name: {} for name in route_map}
         if not bindings:
@@ -2655,8 +2636,9 @@ class EditorService:
     def _selected_widget_dict(self, spec: dict) -> dict | None:
         if not self.selected_widget:
             return None
-        if spec is self._document.spec and getattr(self, "_active_widget_cache_key", None) is not None:
-            return getattr(self, "_active_widget_by_id", {}).get(str(self.selected_widget))
+        if spec is self._document.spec:
+            self._active_widgets(spec)
+            return self._active_widget_by_id.get(str(self.selected_widget))
         return next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
 
     def _parent_options(self, spec: dict) -> list[dict[str, str]]:
@@ -3271,6 +3253,9 @@ class EditorService:
     def shutdown_lifecycle(self) -> None:
         with self._command_lock:
             self._closing = True
+            if self._ui_analysis_timer is not None:
+                self._ui_analysis_timer.cancel()
+                self._ui_analysis_timer = None
         with self._runtime_timeout_lock:
             timer = self._runtime_timeout_timer
             self._runtime_timeout_timer = None
@@ -3734,10 +3719,7 @@ class EditorService:
         self._runtime_data.set_active_page(spec, str(self.current_page or ""))
         self._invalidate_runtime_page_state(before, spec)
         self._prune_runtime_page_state_for_bindings(spec)
-        # WebView clients receive `dsl` in the next full projection and do not
-        # need the legacy Tk text widget rewritten for every keystroke.  Keep
-        # the native editor behavior when no bridge is bound, while avoiding a
-        # full pretty-print on the browser hot path.
+        # WebView clients render DSL from document patches on demand.
         if sync_editor is None:
             sync_editor = self._on_ui is None
         if sync_editor:
@@ -4804,8 +4786,25 @@ class EditorService:
 
     def _apply_canvas_geometry_intent(self, intent: dict) -> None:
         widget_id = str(intent.get("id") or "")
-        if not widget_id:
+        if self.run_mode or not widget_id:
             return
+        # Resize never changes widget identity, layout membership or data
+        # routes. Feed the same path-level transaction as Inspector geometry.
+        if intent.get("type") == "resize" and self._on_ui is not None:
+            widgets = self._active_widgets(self._document.spec)
+            widget = self._active_widget_by_id.get(widget_id)
+            if widget is None:
+                return
+            parent = self._active_widget_by_id.get(widget_parent_id(widget))
+            layout = parent.get("layout") if parent and isinstance(parent.get("layout"), dict) else {}
+            if layout.get("type") in {"flex", "grid"}:
+                self.status.configure(text="Flex/Grid 子控件尺寸由布局管理")
+                return
+            candidate = dict(widget)
+            self._set_resize_geometry(candidate, widgets, intent)
+            patch = {key: candidate[key] for key in ("x", "y", "width", "height") if key in candidate}
+            if self._apply_hot_widget_patch_cow(patch, [widget_id], record_history=True) is not None:
+                return
         self._push_history()
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
@@ -4840,16 +4839,18 @@ class EditorService:
             if layout_managed:
                 self.status.configure(text="Flex/Grid 子控件尺寸由布局管理")
                 return
-            if "x" in intent or "y" in intent:
-                abs_x = int(intent.get("x", widget.get("x", 0)))
-                abs_y = int(intent.get("y", widget.get("y", 0)))
-                self._set_abs_xy(widget, widgets, abs_x, abs_y)
-            widget["width"] = max(1, int(intent.get("width", widget.get("width", 1))))
-            widget["height"] = max(1, int(intent.get("height", widget.get("height", 1))))
+            self._set_resize_geometry(widget, widgets, intent)
         validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
+
+    def _set_resize_geometry(self, widget: dict, widgets: list, intent: dict) -> None:
+        if "x" in intent or "y" in intent:
+            self._set_abs_xy(widget, widgets, int(intent.get("x", widget.get("x", 0))),
+                             int(intent.get("y", widget.get("y", 0))))
+        widget["width"] = max(1, int(intent.get("width", widget.get("width", 1))))
+        widget["height"] = max(1, int(intent.get("height", widget.get("height", 1))))
 
     def _apply_canvas_move_many(self, intent: dict[str, Any]) -> None:
         """一次手势提交多控件移动，只生成一个 revision 和一个撤销记录。"""
@@ -5435,9 +5436,8 @@ class EditorService:
         self._arm_runtime_timeout()
         return result
 
-    def _runtime_state_projection(self, spec: dict[str, Any]) -> dict[str, Any]:
+    def _runtime_state_projection(self, contract: dict[str, Any]) -> dict[str, Any]:
         """Expose the state layers without leaking the mutable runtime map."""
-        contract = contract_projection(spec)
         priority_counts: dict[str, int] = {}
         for binding in contract.get("bindings") or []:
             priority = str(binding.get("priority") or "data")

@@ -199,6 +199,19 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertIs(self.service._document.spec["pages"][0]["widgets"][0], old_root["pages"][0]["widgets"][0])
         self.assertEqual((self.service._last_transaction or {}).get("revision"), self.service._document.revision)
 
+    def test_canvas_resize_keeps_local_coordinates_and_one_undo_step(self) -> None:
+        self.service.bind_ui(lambda _message: None)
+        self.addCleanup(self.service.shutdown_lifecycle)
+        baseline = self.service._document.spec
+        revision = self.service._document.revision
+        self.service._on_canvas_intent({"type": "resize", "id": "a", "x": 22, "y": 25, "width": 54, "height": 32})
+        widgets = self.service._document.spec["pages"][0]["widgets"]
+        self.assertEqual({key: widgets[1][key] for key in ("x", "y", "width", "height")},
+                         {"x": 12, "y": 15, "width": 54, "height": 32})
+        self.assertEqual(self.service._document.revision, revision + 1)
+        self.service.handle_command({"name": "undo"})
+        self.assertEqual(self.service._document.spec, baseline)
+
     def test_invalid_multi_edit_is_rejected_before_any_widget_or_history_changes(self) -> None:
         self.service.bind_ui(lambda message: None)
         self.service._select_ids(["a", "b"])

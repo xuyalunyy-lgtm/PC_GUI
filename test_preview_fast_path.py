@@ -69,6 +69,21 @@ class PreviewFastPathTests(unittest.TestCase):
         self.assertEqual(delta["kind"], "hot")
         self.assertTrue(all(op["op"] in {"set_geometry", "set_text"} for op in delta["ops"]))
 
+    def test_generation_markers_do_not_replay_a_page_for_one_text_edit(self) -> None:
+        from codegen.v3.lower import lower_project
+        from codegen.v3.preview_program import emit_preview_program
+        from editor_core import empty_project
+
+        spec = empty_project()
+        widget = {"id": "caption", "type": "label", "text": "Before"}
+        spec["pages"][0]["widgets"] = [widget]
+        before = emit_preview_program(lower_project(spec), generation=8).to_dict()
+        widget["text"] = "After"
+        after = emit_preview_program(lower_project(spec), generation=9).to_dict()
+        delta = build_preview_delta(before, after)
+        self.assertEqual((delta["kind"], delta["base_generation"], delta["generation"]), ("hot", 8, 9))
+        self.assertEqual([(op["op"], op["text"]) for op in delta["ops"]], [("set_text", "After")])
+
     def test_scene_exposes_layout_guides(self) -> None:
         scene = build_scene(
             {
@@ -147,8 +162,12 @@ class PreviewFastPathTests(unittest.TestCase):
             bridge.post_json({"type": "options", "selected_ids": [str(value)]})
         bridge.post_json({"type": "patch", "revision": 1})
         bridge.post_json({"type": "patch", "revision": 2})
-        with bridge._outbound_condition:
-            queued = list(bridge._outbound)
+        bridge.start()
+        try:
+            with urllib.request.urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+                queued = json.load(response)["messages"]
+        finally:
+            bridge.stop()
         self.assertEqual([item["document_revision"] for item in queued if item["type"] == "preview_program"], [19])
         self.assertEqual([item["selected_ids"] for item in queued if item["type"] == "options"], [["19"]])
         self.assertEqual([item["revision"] for item in queued if item["type"] == "patch"], [1, 2])

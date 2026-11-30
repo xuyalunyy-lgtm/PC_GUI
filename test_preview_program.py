@@ -59,6 +59,18 @@ class PreviewProgramTests(unittest.TestCase):
         self.assertGreaterEqual(len(font_family_ops), 2)
         self.assertTrue(all(item.get("value") == "cjk" for item in font_family_ops))
 
+    def test_page_scoped_lowering_preserves_the_requested_program(self) -> None:
+        spec = {
+            "framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+            "pages": [{"name": name, "widgets": [{"id": "title", "type": "label", "text": name}]}
+                      for name in ("main", "settings", "help")],
+        }
+        full = lower_project(spec)
+        scoped = lower_project(spec, preview_page="settings")
+        expected = emit_preview_program(full, page_name="settings", generation=17)
+        actual = emit_preview_program(scoped, page_name="settings", generation=17)
+        self.assertEqual(actual.to_dict(), expected.to_dict())
+
     def test_load_font_ops_emitted_when_fonts_provided(self) -> None:
         spec = {
             "project": "demo",

@@ -45,6 +45,41 @@ class LayoutEngineTests(unittest.TestCase):
         self.assertEqual(snap.widgets["c1"].x, 0)
         self.assertEqual(snap.widgets["c2"].x, 40)
 
+    def test_nested_layout_preserves_source_order_and_absolute_baseline(self) -> None:
+        project = {
+            "screen": {"width": 300, "height": 200},
+            "pages": [{"name": "main", "widgets": [
+                {"id": "leaf", "type": "label", "parent": "loose", "x": 4, "y": 6,
+                 "width": "50%", "height": "content"},
+                {"id": "z_first", "type": "label", "parent": "grid", "width": 10, "height": 10},
+                {"id": "spacer", "type": "label", "parent": "outer", "width": 30, "height": 10},
+                {"id": "outer", "type": "container", "x": 10, "y": 20, "width": 200, "height": 120,
+                 "layout": {"type": "flex", "flow": "row"}},
+                {"id": "loose", "type": "container", "parent": "outer", "x": 120, "y": 30,
+                 "width": 40, "height": 50},
+                {"id": "grid", "type": "container", "parent": "outer", "x": 55, "y": 9,
+                 "width": "50%", "height": 50, "layout": {"type": "grid", "columns": [1, 3]}},
+                {"id": "a_second", "type": "label", "parent": "grid", "width": 10, "height": 10,
+                 "grid": {"row": 1}},
+            ]}],
+        }
+
+        snap = resolve_page_layout(project)
+
+        self.assertEqual(list(snap.widgets), ["outer", "spacer", "loose", "leaf", "grid", "z_first", "a_second"])
+        self.assertEqual(snap.as_dict(), {
+            "outer": {"x": 10, "y": 20, "w": 200, "h": 120},
+            "spacer": {"x": 10, "y": 20, "w": 30, "h": 10},
+            "loose": {"x": 40, "y": 20, "w": 40, "h": 50},
+            "leaf": {"x": 134, "y": 56, "w": 20, "h": 26},
+            "grid": {"x": 80, "y": 20, "w": 100, "h": 50},
+            "z_first": {"x": 80, "y": 20, "w": 10, "h": 10},
+            "a_second": {"x": 105, "y": 45, "w": 10, "h": 10},
+        })
+        self.assertEqual(snap.widgets["leaf"].mode, "content")
+        self.assertEqual(snap.widgets["grid"].mode, "flex")
+        self.assertEqual(snap.widgets["a_second"].mode, "grid")
+
     def test_compare_geometry_tolerance(self) -> None:
         project = {
             "framework": "lvgl",

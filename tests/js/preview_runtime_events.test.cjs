@@ -102,6 +102,92 @@ test("event polling reads a real LVGL input event from the compiled module", asy
   }
 });
 
+test("dirty redraw keeps other pixels and restores removed styles", async () => {
+  const dist = path.join(root, "preview_wasm/dist");
+  const createModule = require(path.join(dist, "lvgl_preview.js"));
+  const runtime = new Runtime();
+  runtime.module = await createModule({ locateFile: name => path.join(dist, name) });
+  const program = (generation, color) => ({
+    version: 2, generation, screen: { width: 81, height: 61 },
+    ops: [{ op: "reset" }, ...[1, 2].flatMap(handle => [
+      { op: "create", handle, kind: "button" },
+      { op: "attach", handle, parent: 0 },
+      { op: "set_geometry", handle, x: handle === 1 ? 8 : 54, y: 28, w: 20, h: 20 },
+      ...((handle === 2 || color != null) ? [{ op: "apply_style", handle, name: "bg_color",
+        value: { kind: "color", rgb: handle === 2 ? 0x006600 : color } }] : []),
+    ]), { op: "commit" }],
+  });
+  const pixel = (x, y) => Array.from(runtime.copyFrame().subarray((y * 81 + x) * 4, (y * 81 + x) * 4 + 4));
+  try {
+    await runtime.applyProgram(program(1, null));
+    const defaultPixel = pixel(18, 38);
+    await runtime.applyProgram(program(2, 0xff0000));
+    assert.deepEqual(pixel(18, 38), [255, 0, 0, 255]);
+    const other = pixel(64, 38);
+    runtime.module._js_preview_host_take_dirty(runtime.host);
+    const style = program(3, 0x0000ff).ops.find(op => op.op === "apply_style" && op.handle === 1);
+    await runtime.applyDelta({ kind: "hot", base_generation: 2, generation: 3, ops: [style] }, program(3, 0x0000ff));
+    assert.ok(runtime.module._js_preview_host_dirty_width(runtime.host) < 81);
+    assert.deepEqual(pixel(18, 38), [0, 0, 255, 255]);
+    assert.deepEqual(pixel(64, 38), other);
+    await runtime.applyProgram(program(4, null));
+    assert.deepEqual(pixel(18, 38), defaultPixel);
+    assert.deepEqual(pixel(64, 38), other);
+  } finally { runtime.destroy(); }
+});
+
+test("a banded rebuild publishes only a complete, current framebuffer", { timeout: 5000 }, async () => {
+  const dist = path.join(root, "preview_wasm/dist");
+  const createModule = require(path.join(dist, "lvgl_preview.js"));
+  const sandbox = {
+    performance: { now: () => 0 }, TextEncoder, AbortController,
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    ImageData: class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, "preview_wasm/js/lvgl_preview_runtime.js"), "utf8"), sandbox);
+  const paints = [];
+  const canvas = { width: 128, height: 73, getContext: () => ({
+    putImageData(image) { paints.push(Buffer.from(image.data)); },
+  }) };
+  const runtime = new sandbox.LvglPreviewRuntime({ canvas });
+  runtime.module = await createModule({ locateFile: name => path.join(dist, name) });
+  const program = (generation, color, resource_scope) => ({
+    version: 2, generation, resource_scope, screen: { width: 128, height: 73 },
+    ops: [{ op: "reset" }, ...Array.from({ length: 64 }, (_unused, i) => {
+      const handle = i + 1;
+      return [
+        { op: "create", handle, kind: "button", object_id: `b${i}` },
+        { op: "attach", handle, parent: 0 },
+        { op: "set_geometry", handle, x: (i % 8) * 14, y: Math.floor(i / 8) * 9, w: 28, h: 21 },
+        { op: "set_text", handle, role: "button_label", text: String(i) },
+        { op: "apply_style", handle, name: "bg_color", value: { kind: "color", rgb: color } },
+      ];
+    }).flat(), { op: "commit" }],
+  });
+  try {
+    await runtime.applyProgram(program(1, 0x3178e3, "initial"));
+    const bandDrawn = deferred(), resume = deferred();
+    sandbox.scheduler = { yield() { bandDrawn.resolve(); return resume.promise; } };
+    const superseded = runtime.applyProgram(program(2, 0x229955, "superseded"), { yieldToUi: true });
+    await bandDrawn.promise;
+    assert.equal(paints.length, 1, "a partial frame must not reach the canvas");
+    const current = program(3, 0xcc5922, "current");
+    const recovering = runtime.applyProgram(current, { yieldToUi: true });
+    resume.resolve();
+    assert.equal((await superseded).mode, "stale");
+    assert.equal((await recovering).painted, true);
+    assert.equal(paints.length, 2, "the superseded frame must never be blitted");
+    const beginBatch = runtime.module._js_preview_host_begin_rebuild;
+    try {
+      // Reference the normal LVGL path with its scrollbars enabled during layout.
+      runtime.module._js_preview_host_begin_rebuild = () => {};
+      await runtime.applyProgram({ ...current, generation: 4, resource_scope: "synchronous-reference" });
+    } finally { runtime.module._js_preview_host_begin_rebuild = beginBatch; }
+    assert.notDeepEqual(paints[1], paints[0]);
+    assert.deepEqual(paints[1], paints[2], "scan bands must not leave seams or unpainted pixels");
+  } finally { runtime.destroy(); }
+});
+
 test("design-mode dispatch drops construction events without reading values or replaying them later", () => {
   let textReads = 0;
   const h = eventDispatchHarness({ getText() { textReads += 1; return "runtime text"; } }, false);
@@ -220,7 +306,7 @@ function previewHarness() {
     // The harness renders real WASM pixels; there is no DOM selection layer.
     CanvasRenderer: {
       paintScene() {},
-      updateInteraction(scene) { assert.deepEqual(Array.from(scene.selected_ids), []); },
+      updateSelectionOnly(scene) { assert.deepEqual(Array.from(scene.selected_ids || []), []); },
       buildSceneFromSnapshot(_snapshot, options) { return overlay(0, options.page); },
     },
     createLvglPreview: () => load.promise.then(() => createModule({ locateFile: (name) => path.join(dist, name) })),
@@ -259,9 +345,9 @@ function previewHarness() {
     tick() {
       for (const [id, callback] of [...raf]) { raf.delete(id); callback(16); }
     },
-    delayAsset(scope) {
+    delayAsset(scope, file = "tile.png") {
       const request = { started: deferred(), bytes: deferred() };
-      imageRequests.set(`${scope}/tile.png`, request);
+      imageRequests.set(`${scope}/${file}`, request);
       return request;
     },
     destroy: () => runtime?.destroy(),
@@ -284,7 +370,7 @@ function loadPreview(scope, revision, runtimeRevision) {
   };
 }
 
-function imageProgram(scope, generation, revision, runtimeRevision, page = "main") {
+function imageProgram(scope, generation, revision, runtimeRevision, page = "main", file = "tile.png") {
   return {
     type: "preview_program", document_revision: revision, runtime_revision: runtimeRevision, page,
     program: {
@@ -292,7 +378,7 @@ function imageProgram(scope, generation, revision, runtimeRevision, page = "main
       ops: [
         { op: "reset" }, { op: "create", kind: "image", handle: 1, object_id: "picture" },
         { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 6, y: 6, w: 8, h: 8 },
-        { op: "load_image", handle: 1, asset: `${scope}/tile.png`, align: "stretch" }, { op: "commit" },
+        { op: "load_image", handle: 1, asset: `${scope}/${file}`, align: "stretch" }, { op: "commit" },
       ],
     },
   };
@@ -361,8 +447,7 @@ test("same-revision scope rotation retains the painted pixels until a current as
     assert.equal(h.accepted(), true);
 
     const discarded = h.delayAsset("superseded");
-    h.send({ type: "options", options: { asset_context_token: "superseded" } });
-    h.send({ type: "scene", scene: overlay(3) });
+    h.send({ type: "scene", revision: 12, options: { asset_context_token: "superseded" }, scene: overlay(3) });
     h.send(imageProgram("superseded", 2, 12, 3));
     await discarded.started.promise;
     h.tick();
@@ -371,7 +456,7 @@ test("same-revision scope rotation retains the painted pixels until a current as
     assert.equal(h.snapshot().painted_generation, 1);
     assert.equal(h.accepted(), false);
 
-    h.send({ type: "options", options: { asset_context_token: "migrated" } });
+    h.send({ type: "scene", revision: 12, options: { asset_context_token: "migrated" }, scene: overlay(3) });
     h.send(imageProgram("superseded", 3, 12, 3)); // delayed compiler result, same DSL and runtime revisions
     assert.equal(h.snapshot().scene_resource_scope, "migrated");
     assert.equal(h.snapshot().requested_generation, NaN);
@@ -380,7 +465,6 @@ test("same-revision scope rotation retains the painted pixels until a current as
     assert.deepEqual(h.paints, [bluePixel]);
 
     const migrated = h.delayAsset("migrated");
-    h.send({ type: "scene", scene: overlay(3) });
     h.send(imageProgram("migrated", 4, 12, 3));
     await migrated.started.promise;
     assert.equal(h.snapshot().requested_generation, 4);
@@ -415,5 +499,37 @@ test("same-revision scope rotation retains the painted pixels until a current as
       options: { asset_context_token: "replacement-2" }, scene: overlay(3) });
     assert.equal(h.canvas.hidden, true, "opening a project can also arrive as an in-place bridge patch");
     assert.equal(h.accepted(), false);
+  } finally { h.destroy(); }
+});
+
+test("an atomic page scene hides the old WASM page until the destination paints", { timeout: 5000 }, async () => {
+  const h = previewHarness();
+  try {
+    const initial = h.delayAsset("project");
+    initial.bytes.resolve(bluePng);
+    h.send(loadPreview("project", 12, 3));
+    h.send(imageProgram("project", 1, 12, 3));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    assert.deepEqual(h.pixel(), bluePixel);
+    assert.equal(h.canvas.hidden, false);
+
+    h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(3, "next") });
+    assert.equal(h.snapshot().scene_page, "next");
+    assert.equal(h.canvas.hidden, true);
+    h.send(imageProgram("project", 2, 12, 3));
+    assert.equal(h.snapshot().requested_generation, NaN);
+
+    const destination = h.delayAsset("project", "next.png");
+    h.send(imageProgram("project", 3, 12, 3, "next", "next.png"));
+    await destination.started.promise;
+    assert.equal(h.canvas.hidden, true);
+    assert.equal(h.accepted(), false);
+    destination.bytes.resolve(greenPng);
+    await h.waitForApply();
+    assert.deepEqual(h.pixel(), greenPixel);
+    assert.equal(h.snapshot().painted_page, "next");
+    assert.equal(h.accepted(), true);
   } finally { h.destroy(); }
 });

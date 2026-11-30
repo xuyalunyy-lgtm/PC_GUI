@@ -339,9 +339,6 @@ internal static class Program
                         {
                             if (!form.IsDisposed) form.Close();
                         }));
-                    }, text =>
-                    {
-                        if (automation) AutomationTrace(automationResult, text);
                     });
                 };
                 core.Navigate(url);
@@ -385,8 +382,7 @@ internal static class Program
         WebView2 web,
         HttpClient client,
         System.Threading.CancellationToken cancel,
-        Action<string> onAllowClose,
-        Action<string> trace)
+        Action<string> onAllowClose)
     {
         while (!cancel.IsCancellationRequested)
         {
@@ -395,10 +391,13 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
-                if (EnvelopeMessage(json, "command_result", "") != null)
-                    trace("relay command result: " + json);
-                var close = EnvelopeMessage(json, "host_control", "allow_close");
-                if (close != null) onAllowClose(MessageString(close, "request_id"));
+                // Ordinary scene/program envelopes need no interpretation
+                // by the native host. Only close control crosses that boundary.
+                if (json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0)
+                {
+                    var close = EnvelopeMessage(json, "host_control", "allow_close");
+                    if (close != null) onAllowClose(MessageString(close, "request_id"));
+                }
                 web.BeginInvoke(new Action(() =>
                 {
                     if (!web.IsDisposed && core != null)

@@ -1,0 +1,224 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+function harness() {
+  const writes = [];
+  const elements = new Map();
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.dataset = {};
+      this.hidden = false;
+      const classes = new Set();
+      this.classList = {
+        add: (name) => classes.add(name), remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name),
+        toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+      };
+      this.style = new Proxy({}, {
+        set: (properties, key, value) => {
+          writes.push([this, key]);
+          properties[key] = value;
+          return true;
+        },
+      });
+    }
+    set id(value) { elements.set(value, this); }
+    set innerHTML(value) {
+      this.markup = value;
+      if (value.includes('id="btn-exit-scope"')) {
+        this.appendChild(new Element("span"));
+        const button = new Element("button");
+        button.id = "btn-exit-scope";
+        this.appendChild(button);
+      }
+    }
+    get innerHTML() { return this.markup; }
+    querySelector(selector) {
+      return selector[0] === "#" ? elements.get(selector.slice(1)) : this.children.find((child) => child.tag === selector);
+    }
+    get firstChild() { return this.children[0] || null; }
+    get nextSibling() {
+      const siblings = this.parentElement?.children;
+      return siblings?.[siblings.indexOf(this) + 1] || null;
+    }
+    appendChild(child) { return this.insertBefore(child, null); }
+    prepend(child) { return this.insertBefore(child, this.firstChild); }
+    insertBefore(child, cursor) {
+      writes.push([this, "insert"]);
+      if (child.tag === "fragment") {
+        for (const element of [...child.children]) this.insertBefore(element, cursor);
+        return child;
+      }
+      if (child === cursor) return child;
+      child.remove();
+      const index = cursor === null ? this.children.length : this.children.indexOf(cursor);
+      assert.ok(index >= 0);
+      this.children.splice(index, 0, child);
+      child.parentElement = this;
+      return child;
+    }
+    replaceWith(child) {
+      this.parentElement.insertBefore(child, this);
+      this.remove();
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const parent = this.parentElement;
+      writes.push([parent, "remove"]);
+      parent.children.splice(parent.children.indexOf(this), 1);
+      this.parentElement = null;
+    }
+    addEventListener() {}
+  }
+  for (const id of ["stage-wrap", "stage-slot", "stage", "screen", "assist", "selection", "lvgl-canvas"]) {
+    elements.set(id, new Element("div"));
+  }
+  elements.get("stage-wrap").clientWidth = 850;
+  elements.get("stage-wrap").clientHeight = 600;
+  const window = {
+    URLSearchParams, performance, location: { search: "?defer_wasm=1" }, addEventListener() {},
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => new Element(tag),
+      createDocumentFragment: () => new Element("fragment"),
+    },
+  };
+  window.window = window;
+  const context = vm.createContext(window);
+  const run = (file) => vm.runInContext(fs.readFileSync(path.join(__dirname, "../../canvas_web", file), "utf8"), context, { filename: file });
+  run("renderer.js");
+  run("interact.js");
+  run("bridge.js");
+  window.CanvasBridgeClient.push = () => {};
+  window.CanvasBridgeClient.pullLoop = () => {};
+  run("app.js");
+  const screen = elements.get("screen");
+  const selection = elements.get("selection");
+  const assist = elements.get("assist");
+  return {
+    screen, selection, assist, writes,
+    roots: { screen, selection, assist, stage: elements.get("stage") },
+    app: window.CanvasApp, renderer: window.CanvasRenderer, interact: window.CanvasInteract,
+    send: (message) => window.CanvasBridgeClient.handleInbound(message),
+  };
+}
+
+function widget(id, overrides) {
+  return { id, type: "button", x: 1, y: 2, w: 20, h: 10, text: id, style: {}, ...overrides };
+}
+
+function scene(nodes, selected = []) {
+  return { page: "main", screen: { width: 100, height: 80 }, nodes, selected_ids: selected, layout_assist: true };
+}
+
+function ids(element) { return element.children.map((child) => child.dataset.id); }
+
+function load(h, initial) {
+  h.send({ type: "load", revision: 1, options: { page: "main" }, snapshot: {}, scene: initial });
+}
+
+function updateScene(h, next, options) {
+  h.send({ type: "scene", revision: 1, options, scene: next });
+}
+
+test("canvas reconciliation keeps stable elements and paints authoritative z-order", () => {
+  const h = harness();
+  load(h, scene([widget("a"), widget("b"), widget("c")]));
+  assert.equal(h.interact.hitTest(2, 3).id, "c");
+  const [a, b, c] = h.screen.children;
+  h.writes.length = 0;
+  updateScene(h, scene([widget("a"), widget("b", { selected: true }), widget("c")]));
+  assert.deepEqual(h.writes, [], "equivalent geometry/appearance should not touch the DOM");
+  assert.deepEqual(h.screen.children, [a, b, c]);
+
+  updateScene(h, scene([widget("c", { x: 3 }), widget("b", { text: "new text" }), widget("d", { locked: true })]));
+  assert.deepEqual(ids(h.screen), ["c", "b", "d"]);
+  assert.equal(h.screen.children[0], c);
+  assert.equal(c.style.left, "3px");
+  assert.equal(h.screen.children[1].textContent, "new text");
+  assert.equal(h.interact.hitTest(4, 3).id, "b", "a topmost locked control must not win hit-testing");
+});
+
+test("selection uses shared scene state without repainting widgets or the assist layer", () => {
+  const h = harness();
+  load(h, scene([widget("a"), widget("b", { x: 40 })], ["a"]));
+  const initial = h.interact.scene;
+  const setScene = h.interact.setScene;
+  let calls = 0;
+  h.interact.setScene = function (...args) { calls += 1; return setScene.apply(this, args); };
+  h.writes.length = 0;
+  h.send({ type: "options", options: { selected_ids: ["b"] } });
+  assert.deepEqual(ids(h.selection), ["b"]);
+  assert.equal(h.selection.firstChild.style.left, "40px");
+  assert.equal(h.selection.firstChild.children.length, 8);
+  assert.equal(calls, 0);
+  assert.equal(h.interact.scene, initial);
+  assert.deepEqual(Array.from(initial.selected_ids), ["b"]);
+  assert.ok(h.writes.every(([element]) => element !== h.screen && element !== h.assist && !h.assist.children.includes(element)));
+  h.writes.length = 0;
+  h.app.updateSelection(["b"]);
+  assert.deepEqual(h.writes, [], "acknowledging the same selection must not rewrite the handle geometry");
+
+  updateScene(h, scene([widget("b", { hidden: true })], ["b"]), { run_mode: true });
+  assert.deepEqual(ids(h.selection), []);
+  assert.equal(h.screen.firstChild.style.display, "none");
+  assert.equal(h.interact.hitTest(2, 3), null);
+  updateScene(h, scene([widget("b")], ["b"]), { run_mode: false });
+  assert.deepEqual(ids(h.selection), ["b"]);
+  assert.notEqual(h.screen.firstChild.style.display, "none");
+});
+
+test("a drag can commit back to its original geometry and hot patches override optimistic edits", () => {
+  const h = harness();
+  load(h, scene([widget("a"), widget("b", { type: "slider" })], ["a"]));
+  const [a, slider] = h.screen.children;
+  const node = h.interact.getNode("a");
+  const original = { x: node.x, y: node.y, w: node.w, h: node.h };
+  Object.assign(node, { x: 19, y: 7, w: 31 });
+  h.renderer.updateTransientNode(node, h.roots, original);
+  assert.match(a.style.transform, /translate3d/);
+  assert.equal(a.style.width, "31px");
+
+  updateScene(h, scene([widget("a"), widget("b", { type: "slider" })], ["a"]));
+  assert.equal(h.screen.firstChild, a);
+  assert.equal(a.style.transform, "");
+  assert.equal(a.style.left, "1px");
+  assert.equal(a.style.width, "20px");
+  assert.equal(h.selection.firstChild.style.left, "1px");
+  h.app.previewPropertyPatch("a", { x: 41 });
+  assert.equal(a.style.left, "41px");
+  assert.equal(h.selection.firstChild.style.left, "41px");
+
+  h.send({ type: "patch", revision: 2, base_revision: 1, operations: [], scene_delta: {
+    kind: "incremental", upsert_nodes: [widget("a", { x: 17 }), widget("b", { type: "slider", w: 31 })],
+  } });
+  assert.equal(h.screen.firstChild, a);
+  assert.equal(a.style.left, "17px");
+  assert.equal(h.selection.firstChild.style.left, "17px");
+  assert.equal(h.assist.firstChild.style.left, "17px");
+  assert.equal(h.interact.hitTest(20, 3).id, "b");
+  assert.equal(h.interact.getNode("a").x, 17);
+  assert.match(h.screen.children[1].innerHTML, /viewBox="0 0 31 10"/);
+  assert.notEqual(h.screen.children[1], slider);
+});
+
+test("a component scene is authoritative within its containing page", () => {
+  const h = harness();
+  load(h, scene([widget("outside")]));
+  const edit_scope = { kind: "component", name: "card" };
+  updateScene(h, { ...scene([widget("inside")], ["inside"]), page: "component:card", edit_scope }, { page: "main", edit_scope });
+  assert.deepEqual(ids(h.screen), ["inside"]);
+  assert.deepEqual(ids(h.selection), ["inside"]);
+  assert.equal(h.app.getSceneSnapshot().page, "component:card");
+  assert.equal(h.app.getPerformanceSnapshot().scene_page, "main", "the runtime compiler still targets the containing page");
+  updateScene(h, scene([widget("outside")], ["outside"]), { edit_scope: null });
+  assert.deepEqual(ids(h.screen), ["outside"]);
+  assert.deepEqual(ids(h.selection), ["outside"]);
+});

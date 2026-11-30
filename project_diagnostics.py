@@ -127,18 +127,36 @@ def compute_reachable_pages(project: dict[str, Any]) -> set[str]:
     return reachable
 
 
+class _EventTargets:
+    def __init__(self, project: dict[str, Any]) -> None:
+        self.project = project
+        self.page_names: set[str] | None = None
+        self.scope_ids: dict[str, set[str]] = {}
+
+    def has_page(self, name: str) -> bool:
+        if self.page_names is None:
+            self.page_names = {str(page.get("name") or "") for page in self.project.get("pages") or []}
+        return name in self.page_names
+
+    def has_widget(self, scope: str, widget_id: str) -> bool:
+        ids = self.scope_ids.get(scope)
+        if ids is None:
+            ids = self.scope_ids[scope] = _widget_ids_in_scope(self.project, scope)
+        return widget_id in ids
+
+
 def _check_event_targets(
-    project: dict[str, Any],
+    targets: _EventTargets,
     page_id: str,
     widget: dict[str, Any],
     dsl_path: str,
     *,
     revision: int,
 ) -> list[GenerationIssue]:
+    events = widget.get("events")
+    if not isinstance(events, dict) or not events:
+        return []
     findings: list[GenerationIssue] = []
-    events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
-    ids = _widget_ids_in_scope(project, page_id)
-    page_names = {str(p.get("name") or "") for p in project.get("pages") or []}
     for trigger, event in events.items():
         if not isinstance(event, dict):
             continue
@@ -153,7 +171,7 @@ def _check_event_targets(
                     dsl_path=event_path, page_id=page_id, widget_id=str(widget.get("id") or ""),
                     property="event_page", revision=revision,
                 ))
-            elif target not in page_names:
+            elif not targets.has_page(target):
                 findings.append(_issue(
                     "error", "validate", "event.navigate.unknown_page",
                     f"{page_id}.{widget.get('id')}: 跳转目标不存在: {target}",
@@ -169,7 +187,7 @@ def _check_event_targets(
                     dsl_path=event_path, page_id=page_id, widget_id=str(widget.get("id") or ""),
                     property="event_target", revision=revision,
                 ))
-            elif target not in ids:
+            elif not targets.has_widget(page_id, target):
                 findings.append(_issue(
                     "error", "validate", "event.target.missing_widget",
                     f"{page_id}.{widget.get('id')}: 事件目标不存在: {target}",
@@ -378,7 +396,7 @@ def diagnose_project(
         structure_issue = _structure_issue_from_exc(exc, revision=revision)
 
     try:
-        project = normalize_project(spec)
+        project = normalize_project(spec, copy_data=False)
     except Exception:  # noqa: BLE001
         if structure_issue is not None:
             findings.append(structure_issue)
@@ -400,8 +418,9 @@ def diagnose_project(
     if structure_issue is not None and structure_issue.code not in _EVENT_STRUCTURE_CODES:
         findings.append(structure_issue)
 
+    targets = _EventTargets(project)
     for page_id, widget, dsl_path in _iter_page_widgets(project):
-        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
@@ -410,7 +429,7 @@ def diagnose_project(
     # 组件定义：完整事件/能力/资源检查，page_id 使用 component:<name> 以便定位。
     for comp_name, widget, dsl_path in _iter_component_widgets(project):
         page_id = f"component:{comp_name}"
-        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
@@ -484,7 +503,7 @@ def diagnose_project_incremental(
                 include_pass=include_pass, missing_asset_level=missing_asset_level,
             )
         generator = f"v{target}"
-        project = normalize_project(spec)
+        project = normalize_project(spec, copy_data=False)
     except Exception:
         return diagnose_project(
             spec,
@@ -546,10 +565,11 @@ def diagnose_project_incremental(
             continue
         findings.append(replace(issue, revision=revision))
 
+    targets = _EventTargets(project)
     for page_id, widget, dsl_path in _iter_page_widgets(project):
         if page_id not in changed_pages and not (str(widget.get("id") or "") in changed_widget_ids):
             continue
-        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
@@ -558,7 +578,7 @@ def diagnose_project_incremental(
         page_id = f"component:{comp_name}"
         if page_id not in changed_pages and str(widget.get("id") or "") not in changed_widget_ids:
             continue
-        findings.extend(_check_event_targets(project, page_id, widget, dsl_path, revision=revision))
+        findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,

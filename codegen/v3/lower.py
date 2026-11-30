@@ -469,11 +469,12 @@ def lower_project(
     *,
     generator_api_version: int = 3,
     registry: WidgetCapabilityRegistry | None = None,
+    preview_page: str | None = None,
 ) -> ProjectIR:
-    """Lower DSL into typed immutable IR. Does not emit C and is not the default generate() path."""
+    """Lower DSL into typed IR; a preview can omit inactive pages' widget trees."""
     if generator_api_version not in {3, 4}:
         raise ValueError(f"codegen.v3.lower_project only supports generator_api_version=3 or 4, got {generator_api_version}")
-    project = normalize_project(spec)
+    project = normalize_project(spec, copy_data=False)
     caps = registry or DEFAULT_REGISTRY
     warnings: list[str] = []
     name_registry = CNameRegistry()
@@ -482,7 +483,10 @@ def lower_project(
         name = str(page.get("name"))
         dsl_path = f"/pages/{page_index}"
         page_ident = name_registry.must_register(f"page_{name}", owner_id=f"page:{name}", dsl_path=dsl_path)
-        widgets = _lower_widgets(list(page.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings, stable_keys=generator_api_version >= 4)
+        widgets = ()
+        if preview_page is None or name == preview_page:
+            widgets = _lower_widgets(page.get("widgets") or [], dsl_path, CNameRegistry(), caps, warnings,
+                                     stable_keys=generator_api_version >= 4)
         callbacks = sorted({
             event.payload.name
             for widget in widgets

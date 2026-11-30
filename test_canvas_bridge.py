@@ -2,9 +2,11 @@
 """Tests for CanvasBridge revision protocol."""
 from __future__ import annotations
 
+import json
 import unittest
 import tempfile
 from pathlib import Path
+from urllib.request import urlopen
 
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_http import CanvasHttpBridge
@@ -112,12 +114,42 @@ class CanvasBridgeTests(unittest.TestCase):
                 "base_projection_sequence": 9, "projection_sequence": 10,
                 "changes": {"status": "完成"},
             })
-            self.assertEqual(len(bridge._outbound), 1)
-            merged = bridge._outbound[0]
+            bridge.start()
+            try:
+                with urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+                    envelope = json.load(response)
+            finally:
+                bridge.stop()
+            merged, = envelope["messages"]
+            self.assertEqual(envelope["message_bytes"], [
+                len(json.dumps(merged, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
+            ])
             self.assertEqual(merged["base_projection_sequence"], 8)
             self.assertEqual(merged["projection_sequence"], 10)
             self.assertEqual(merged["changes"]["selected_ids"], ["a"])
             self.assertEqual(merged["changes"]["status"], "完成")
+
+    def test_full_projection_is_a_coalescing_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = CanvasHttpBridge(Path(folder))
+            bridge.start()
+            try:
+                bridge.post_json({"type": "ui_delta", "revision": 3, "base_revision": 2,
+                                  "base_projection_sequence": 7, "projection_sequence": 8,
+                                  "changes": {"current_page": "previous"}})
+                bridge.post_json({"type": "ui_state", "revision": 3, "projection_sequence": 9,
+                                  "current_page": "main", "selected_ids": []})
+                bridge.post_json({"type": "ui_delta", "revision": 3, "base_revision": 3,
+                                  "base_projection_sequence": 9, "projection_sequence": 10,
+                                  "changes": {"selected_ids": ["label"]}})
+                with urlopen(bridge.base_url + "api/pull", timeout=2) as response:
+                    first, reset, selection = json.load(response)["messages"]
+                self.assertEqual(first["changes"]["current_page"], "previous")
+                self.assertEqual(selection["base_projection_sequence"], reset["projection_sequence"])
+                self.assertEqual({**reset, **selection["changes"]}["current_page"], "main")
+                self.assertEqual(selection["changes"]["selected_ids"], ["label"])
+            finally:
+                bridge.stop()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import json
 import mimetypes
 import threading
 from collections import deque
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -16,7 +17,17 @@ from infrastructure.project_assets import ProjectAssets
 
 MessageHandler = Callable[[dict[str, Any]], None]
 MAX_POST_BYTES = 8 * 1024 * 1024
-LATEST_WINS_TYPES = frozenset({"preview_program", "ui_delta", "options"})
+LATEST_WINS_TYPES = frozenset({"preview_program", "options"})
+
+
+@dataclass(slots=True)
+class _OutboundMessage:
+    payload: dict[str, Any]
+    wire: bytes
+
+    @classmethod
+    def encode(cls, payload: dict[str, Any]) -> _OutboundMessage:
+        return cls(payload, json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def _merge_transient_message(older: dict[str, Any], newer: dict[str, Any]) -> dict[str, Any]:
@@ -68,7 +79,7 @@ class CanvasHttpBridge:
         # A deque + condition lets us coalesce transient messages without
         # touching queue.Queue's private internals.  load/patch/command_result
         # remain ordered; only messages explicitly marked latest-wins collapse.
-        self._outbound: deque[dict[str, Any]] = deque()
+        self._outbound: deque[_OutboundMessage] = deque()
         self._outbound_condition = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -194,16 +205,21 @@ class CanvasHttpBridge:
                     return
                 path = unquote(parsed.path)
                 if path == "/api/pull":
-                    messages: list[dict[str, Any]] = []
+                    messages: list[_OutboundMessage] = []
                     # 长轮询：消息一到立即返回，消除 Web 端固定 50ms 等待。
                     with bridge._outbound_condition:
                         if "wait=" in (parsed.query or "") and not bridge._outbound:
                             bridge._outbound_condition.wait(timeout=20.0)
-                        if bridge._outbound:
-                            messages.append(bridge._outbound.popleft())
                         while bridge._outbound:
                             messages.append(bridge._outbound.popleft())
-                    payload = json.dumps({"messages": messages}, ensure_ascii=False).encode("utf-8")
+                    sizes = b",".join(str(len(message.wire)).encode("ascii") for message in messages)
+                    parts = [b'{"messages":[']
+                    for index, message in enumerate(messages):
+                        if index:
+                            parts.append(b",")
+                        parts.append(message.wire)
+                    parts.extend((b'],"message_bytes":[', sizes, b']}'))
+                    payload = b"".join(parts)
                     self._send(200, payload, "application/json; charset=utf-8")
                     return
                 if path.startswith("/assets/"):
@@ -296,22 +312,33 @@ class CanvasHttpBridge:
             payload.setdefault("kind", str(payload.get("type") or "message"))
             if "revision" in payload:
                 payload.setdefault("document_revision", payload.get("revision"))
-        try:
-            payload_size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        except (TypeError, ValueError):
-            payload_size = 0
-        self._record_telemetry("out", payload, payload_size)
+        queued = _OutboundMessage.encode(payload)
+        self._record_telemetry("out", payload, len(queued.wire))
         message_type = str(payload.get("type") or "")
         with self._outbound_condition:
-            if message_type in LATEST_WINS_TYPES:
-                retained: deque[dict[str, Any]] = deque()
+            if message_type == "ui_delta":
+                # A full projection resets the delta base. Coalesce only
+                # contiguous projections after that boundary, not across it.
+                for offset, item in enumerate(reversed(self._outbound), 1):
+                    item = item.payload
+                    if item.get("type") == "ui_state":
+                        break
+                    if item.get("type") == "ui_delta":
+                        if item.get("projection_sequence") == payload.get("base_projection_sequence") and item.get("revision") == payload.get("base_revision"):
+                            queued = _OutboundMessage.encode(_merge_transient_message(item, payload))
+                            del self._outbound[-offset]
+                        break
+            elif message_type in LATEST_WINS_TYPES:
+                retained: deque[_OutboundMessage] = deque()
                 for item in self._outbound:
-                    if str(item.get("type") or "") == message_type:
-                        payload = _merge_transient_message(item, payload)
+                    if str(item.payload.get("type") or "") == message_type:
+                        if message_type == "options":
+                            payload = _merge_transient_message(item.payload, payload)
+                            queued = _OutboundMessage.encode(payload)
                     else:
                         retained.append(item)
                 self._outbound = retained
-            self._outbound.append(payload)
+            self._outbound.append(queued)
             self._outbound_condition.notify()
 
     def stop(self) -> None:

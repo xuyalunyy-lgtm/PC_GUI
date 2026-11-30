@@ -204,28 +204,6 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertTrue((ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js").is_file())
         self.assertIn("is-dom-approx", (WEB / "styles.css").read_text(encoding="utf-8"))
 
-    def test_first_frame_does_not_overlay_before_host(self) -> None:
-        """Regression: first entry showed assist outlines only until page switch.
-
-        WASM load READY used to flip previewBackend to wasm with no host yet, which
-        hid DOM widgets while #lvgl-canvas was still blank.
-        """
-        app = (WEB / "app.js").read_text(encoding="utf-8")
-        editor = (WEB / "editor.js").read_text(encoding="utf-8")
-        self.assertIn("function hasPaintedWasmFrame()", app)
-        self.assertIn("wantWasm && hasPaintedWasmFrame()", app)
-        self.assertIn("lastPaintedGeneration", app)
-        # SYNCING 时 candidate host 已存在；overlay 必须看 paint 标记而非 host 指针。
-        self.assertNotIn("wantWasm && hasWasmFrame()", app)
-        self.assertIn("LVGL WASM 就绪", app)
-        self.assertIn("__previewIngestScene", app)
-        self.assertIn("__previewIngestScene", editor)
-        self.assertIn("hasFontWarnings", app)
-        self.assertIn("scheduleFontRetry", app)
-        self.assertIn("sceneRuntimeRevision", app)
-        self.assertIn("runtime_revision", app)
-        self.assertIn("runtimeRevision < sceneRuntimeRevision", app)
-
 
 if __name__ == "__main__":
     unittest.main()

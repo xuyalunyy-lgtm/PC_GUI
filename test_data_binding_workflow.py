@@ -109,6 +109,19 @@ class DataBindingWorkflowTests(unittest.TestCase):
         binding = result["candidate"]["pages"][0]["widgets"][0]["binding"]["value"]
         self.assertEqual(binding, {"point": "device.value", "mode": "two_way", "transform": "identity"})
 
+    def test_summary_preflight_matches_the_independent_apply_candidate(self) -> None:
+        project = fixture()
+        original = copy.deepcopy(project)
+        for operation in ("bind", "unbind", "set_ownership"):
+            with self.subTest(operation=operation):
+                payload = {"operation": operation, "target_page": "main", "target_ids": ["slider_a"],
+                           "property": "value", "point": "device.value", "mode": "two_way", "ownership": "ui"}
+                full = preflight_data_binding(project, revision=7, payload=payload)
+                del full["candidate"]
+                summary = preflight_data_binding(project, revision=7, payload=payload, include_candidate=False)
+                self.assertEqual(summary, full)
+                self.assertEqual(project, original)
+
     def test_batch_rejects_incompatible_target_atomically(self) -> None:
         result = preflight_data_binding(fixture(), revision=1, payload={
             "operation": "bind", "target_page": "main", "target_ids": ["slider_a", "label_a"],

@@ -149,10 +149,15 @@
   let previewBackend = "dom";
   let wasmStartPromise = null;
   let wasmReady = false;
-  let previewTarget = { documentRevision: NaN, runtimeRevision: -1, page: "", resourceScope: "" };
+  let previewTarget = { documentRevision: NaN, runtimeRevision: -1, page: "", scenePage: "", resourceScope: "" };
   let requestedFrame = null;
   let paintedFrame = null;
   let fontRetryTimer = 0;
+
+  function canvasPage(options, page) {
+    const scope = options.edit_scope;
+    return scope && scope.kind === "component" ? "component:" + scope.name : page;
+  }
 
   function targetMatchesBridge(target) {
     const bridge = window.CanvasBridgeClient;
@@ -160,6 +165,7 @@
     return target.documentRevision === bridge.revision
       && target.document === bridge.snapshot
       && (!options.page || target.page === String(options.page))
+      && target.scenePage === canvasPage(options, target.page)
       && target.resourceScope === String(options.asset_context_token || "");
   }
 
@@ -178,6 +184,8 @@
     // Replacements sent as patches change both revision and scope; a
     // same-document migration changes only scope until its frame arrives.
     return !!(paintedFrame && bridge.snapshot === paintedFrame.target.document
+      && canvasPage(bridge.options, previewTarget.page) === previewTarget.page
+      && paintedFrame.target.scenePage === paintedFrame.target.page
       && paintedFrame.target.page === String(bridge.options.page || previewTarget.page)
       && (paintedFrame.target.resourceScope === String(bridge.options.asset_context_token || "")
         || paintedFrame.target.documentRevision === bridge.revision));
@@ -192,22 +200,26 @@
     const bridge = window.CanvasBridgeClient;
     const options = bridge.options || {};
     const page = String(options.page || (nextScene && nextScene.page) || previewTarget.page);
+    const scenePage = canvasPage(options, page);
     const resourceScope = String(options.asset_context_token || "");
     const sameContext = previewTarget.documentRevision === documentRevision
       && previewTarget.document === bridge.snapshot
-      && previewTarget.page === page && previewTarget.resourceScope === resourceScope;
+      && previewTarget.page === page && previewTarget.scenePage === scenePage && previewTarget.resourceScope === resourceScope;
     const previousRuntime = sameContext ? previewTarget.runtimeRevision : -1;
-    const revision = nextScene && String(nextScene.page) === page ? nextScene.runtime_revision : undefined;
+    const revision = nextScene && String(nextScene.page) === scenePage ? nextScene.runtime_revision : undefined;
     if (Number.isFinite(revision) && revision < previousRuntime) return false;
     const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
     if (sameContext && runtimeRevision === previousRuntime) return true;
-    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, resourceScope };
+    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope };
     requestedFrame = null;
     if (fontRetryTimer) {
       clearTimeout(fontRetryTimer);
       fontRetryTimer = 0;
     }
-    if (wasmReady) {
+    if (scenePage !== page) {
+      if (wasmReady) previewRuntime.cancelPendingApply();
+      setPreviewMode("DOM 近似预览（编辑组件）", "dom");
+    } else if (wasmReady) {
       previewRuntime.cancelPendingApply();
       setPreviewMode("正在同步预览…", "syncing");
     } else {
@@ -238,15 +250,16 @@
     const wantWasm = previewBackend === "wasm" || previewBackend === "syncing";
     const wasmLayer = wantWasm && hasPaintedWasmFrame();
     if (roots.screen) {
-      roots.screen.dataset.previewFallback = wasmLayer ? "overlay" : "dom";
-      roots.screen.classList.toggle("is-dom-approx", !wasmLayer);
-      if (wasmLayer) {
-        roots.screen.style.background = "transparent";
-      } else if (scene && scene.screen) {
-        roots.screen.style.background = scene.screen.bg_color || "#f3f5f7";
+      const fallback = wasmLayer ? "overlay" : "dom";
+      if (roots.screen.dataset.previewFallback !== fallback) {
+        roots.screen.dataset.previewFallback = fallback;
+        window.CanvasRenderer.updateScreenBackground(roots.screen, scene?.screen);
+      }
+      if (roots.screen.classList.contains("is-dom-approx") === wasmLayer) {
+        roots.screen.classList.toggle("is-dom-approx", !wasmLayer);
       }
     }
-    if (roots.canvas) {
+    if (roots.canvas && roots.canvas.hidden === wasmLayer) {
       roots.canvas.hidden = !wasmLayer;
     }
   }
@@ -266,18 +279,16 @@
     sceneResourceScope = previewTarget.resourceScope;
     window.CanvasInteract.setScene(scene);
     window.CanvasRenderer.paintScene(scene, roots);
-    // paintScene 会写入不透明 inline background；若已在 WASM 模式需立刻清掉。
-    syncPreviewChrome();
     recordPerformance("overlay_ms", performance.now() - started);
   }
 
-  /** ui_state / load / patch：有 PreviewProgram 才套 WASM；纯选中刷新只重画 DOM 辅助层。 */
+  /** Canvas messages alone own the authoritative scene and preview target. */
   function ingestScene(nextScene, options) {
     const opts = options || {};
     const bridge = window.CanvasBridgeClient;
     const revision = opts.documentRevision == null ? bridge.revision : Number(opts.documentRevision);
     if (revision !== bridge.revision || !updatePreviewTarget(revision, nextScene)) return;
-    if (!nextScene || previewTarget.page !== String(nextScene.page)) {
+    if (!nextScene || previewTarget.scenePage !== String(nextScene.page)) {
       refreshFromSnapshot();
       return;
     }
@@ -286,7 +297,6 @@
       requestWasmProgram(nextScene.preview_program, nextScene.preview_delta, nextScene.runtime_revision ?? -1);
     }
   }
-  window.__previewIngestScene = ingestScene;
 
   function refreshFromSnapshot() {
     const bridge = window.CanvasBridgeClient;
@@ -294,7 +304,7 @@
     paintSceneKeepingWasm(
       window.CanvasRenderer.buildSceneFromSnapshot(bridge.snapshot, bridge.options)
     );
-    if (previewBackend !== "wasm" && previewBackend !== "syncing") {
+    if (previewTarget.scenePage === previewTarget.page && previewBackend !== "wasm" && previewBackend !== "syncing") {
       setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
     }
   }
@@ -325,14 +335,15 @@
       } else {
         wasmReady = true;
         if (requestedFrame && isCurrentRequest(requestedFrame)) applyWasmProgram(requestedFrame, false);
-        else setPreviewMode("LVGL WASM 就绪 · 等待预览帧", "loading");
+        else if (previewTarget.scenePage === previewTarget.page) setPreviewMode("LVGL WASM 就绪 · 等待预览帧", "loading");
       }
     });
     return wasmStartPromise;
   }
 
   function requestWasmProgram(program, delta, runtimeRevision) {
-    if (!program || String(program.resource_scope || "") !== previewTarget.resourceScope
+    if (!program || previewTarget.scenePage !== previewTarget.page
+        || String(program.resource_scope || "") !== previewTarget.resourceScope
         || (program.initial_page && String(program.initial_page) !== previewTarget.page)
         || !targetMatchesBridge(previewTarget)) return;
     if (Number.isFinite(runtimeRevision) && runtimeRevision > previewTarget.runtimeRevision) {
@@ -361,6 +372,7 @@
         isCurrent: () => isCurrentRequest(frame),
         onPaint: () => { paintedFrame = frame; },
         retryFonts: fontRetry,
+        yieldToUi: !window.CanvasBridgeClient.options.run_mode,
       };
       let result;
       if (!fontRetry && delta && delta.generation === frame.generation
@@ -547,7 +559,7 @@
         runtime_revision: previewTarget.runtimeRevision,
         selected_ids: (scene.selected_ids || []).slice(),
         nodes: (scene.nodes || []).map(function (node) {
-          return { id: node.id, x: node.x, y: node.y, w: node.w, h: node.h, text: node.text };
+          return { id: node.id, x: node.x, y: node.y, w: node.w, h: node.h, text: node.text, asset_url: node.asset_url };
         }),
       } : null;
     },
@@ -599,17 +611,17 @@
       if (refreshSpatialIndex && window.CanvasInteract && window.CanvasInteract.updateSpatialNode) {
         window.CanvasInteract.updateSpatialNode(node, previousGeometry);
       }
-      if (window.CanvasRenderer && window.CanvasRenderer.updateInteraction) {
-        window.CanvasRenderer.updatePreviewNode(node, roots);
-        window.CanvasRenderer.updateInteraction(scene, roots, node);
-      }
+      window.CanvasRenderer.updateInteraction(scene, roots, node);
       return changed;
     },
     updateSelection: function (ids) {
       if (!scene) return;
-      scene.selected_ids = Array.isArray(ids) ? ids.slice() : [];
-      window.CanvasInteract.setScene(scene);
-      window.CanvasRenderer.updateInteraction(scene, roots);
+      const selected = scene.selected_ids || [];
+      if (!Array.isArray(ids)) ids = [];
+      if (selected.length !== ids.length || !selected.every((id, index) => id === ids[index])) {
+        scene.selected_ids = ids.slice();
+      }
+      window.CanvasRenderer.updateSelectionOnly(scene, roots.selection);
     },
     fitCanvas: function () {
       if (!scene || !scene.screen || !window.CanvasRenderer) return;
@@ -675,17 +687,23 @@
       ingestScene(maybeScene, { documentRevision: revision });
       return;
     }
+    const options = window.CanvasBridgeClient.options || {};
+    const page = canvasPage(options, String(options.page || previewTarget.page));
     if (!scene || !sceneDelta || sceneDelta.kind !== "incremental"
-        || sceneResourceScope !== String(window.CanvasBridgeClient.options.asset_context_token || "")
-        || (window.CanvasBridgeClient.options.page && scene.page !== window.CanvasBridgeClient.options.page)) {
+        || (options.page && previewTarget.page !== String(options.page))
+        || sceneResourceScope !== String(options.asset_context_token || "") || scene.page !== page) {
       ingestScene(null, { documentRevision: revision });
       return;
     }
-    const nodes = new Map((scene.nodes || []).map(function (node) { return [node.id, node]; }));
-    (sceneDelta.remove_ids || []).forEach(function (id) { nodes.delete(id); });
-    (sceneDelta.upsert_nodes || []).forEach(function (node) { nodes.set(node.id, node); });
-    scene.nodes = Array.from(nodes.values());
-    scene.__nodeById = nodes;
+    const remove = sceneDelta.remove_ids || [];
+    const upsert = sceneDelta.upsert_nodes || [];
+    if (remove.length || upsert.length) {
+      const nodes = scene.__nodeById || new Map((scene.nodes || []).map((node) => [node.id, node]));
+      for (const id of remove) nodes.delete(id);
+      for (const node of upsert) nodes.set(node.id, node);
+      scene.nodes = Array.from(nodes.values());
+      scene.__nodeById = nodes;
+    }
     if (sceneDelta.screen) scene.screen = sceneDelta.screen;
     if (Number.isFinite(sceneDelta.runtime_revision)) scene.runtime_revision = sceneDelta.runtime_revision;
     if (sceneDelta.selected_ids) scene.selected_ids = sceneDelta.selected_ids.slice();
@@ -707,13 +725,12 @@
     const options = window.CanvasBridgeClient.options || {};
     const previousTarget = previewTarget;
     updatePreviewTarget(window.CanvasBridgeClient.revision, null);
-    if (!scene || previousTarget.page !== previewTarget.page || previousTarget.resourceScope !== previewTarget.resourceScope) {
+    if (!scene || previousTarget.page !== previewTarget.page || previousTarget.scenePage !== previewTarget.scenePage
+        || previousTarget.resourceScope !== previewTarget.resourceScope) {
       refreshFromSnapshot();
       return;
     }
-    if (Array.isArray(options.selected_ids)) {
-      window.CanvasApp.updateSelection(options.selected_ids);
-    }
+    window.CanvasApp.updateSelection(options.selected_ids || scene.selected_ids);
   };
 
   window.CanvasInteract.bind(roots);

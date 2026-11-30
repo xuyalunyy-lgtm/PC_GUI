@@ -2,6 +2,12 @@
 
 本轮交付桌面保存生命周期、能力/问题面板与控件树/布局面板，默认生成器仍为 **v2**。
 
+## Windows：切页与控件选择
+
+- 切页只投递一次带版本的权威场景，不随属性面板重复传输工程 DSL。选择只更新受影响的控件树、检查器和选框，不重画画布。
+- 复用页面布局索引和诊断索引；缩放沿用单次可撤销的属性事务。设计态的大页面分段构建，布局完成后再计算根滚动条，分带离屏重绘后只提交完整且未过期的帧；局部更新仍只重绘脏区域。
+- 预览只转换当前页的控件到 Typed IR；传输携带已编码的消息字节数，浏览器不再为遥测重复序列化大消息。常规绑定预检查只复制目标控件与数据契约，应用时仍按 revision 重新校验。
+
 ## Windows R2：工程图片与预览同步
 
 - 属性编辑、撤销、重做后，预览就绪同时核对当前页、资源范围和实际绘制的 revision；旧工程迟到的预览不能顶替新工程的画面。
@@ -47,17 +53,17 @@
 
 - 正式桌面端必须使用 `CanvasWebViewHost.exe` SDK 宿主；SDK 宿主不可用会阻止启动，不再自动回退 Edge `--app`，从而避免未保存修改绕过关窗保护。
 - `python ui_editor.py --browser-debug` 仅用于 HTTP 调试：可导入、编辑、下载 JSON，但禁止直接本地保存、另存为和写目录生成；状态栏会持续标记该模式。
-- 500/1000 控件树性能：Python 侧基线见 `artifacts/perf/editor_scale_report.json`；拖动 10% 退化对比需同机 WebView2 手工测量。
+- 500/1000 控件树的 Python 基线见 `artifacts/perf/editor_scale_report.json`。设计态不支持从控件主体拖动位置；位置编辑走属性检查器或键盘微调。
 - 控件树本轮不含树内拖拽换父级。
 - R2 交付可搬迁的工程目录（JSON + 引用原图），不引入工程压缩格式。完整状态样式编辑器、设备内存预算仍未纳入本轮。
 
 ## 发布验收（WebView2）
 
 ```powershell
-python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --absolute
+python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 ```
 
-自动化仅在 SDK 宿主地址携带 `?automation=1` 时暴露测试接口。它装载固定 4×500 fixture，执行冷启动、拖动、八方向缩放、平移/缩放、属性编辑、搜索、多选、快速切页和 1000 次混合压力循环；会保存 JSON/Markdown 报告、最终截图、前后端遥测、消息字节、revision 连续性与宿主工作集。普通 `windows-latest` CI 运行烟测和相对退化检测；仅 `webview2-perf` 专用 Windows Runner 阻断绝对帧率目标。
+自动化仅在 SDK 宿主地址携带 `?automation=1` 时暴露测试接口。它装载固定 4×500 fixture，执行冷启动、八方向缩放、画布平移/缩放、属性编辑、搜索、多选、快速切页和 1000 次混合压力循环；会保存 JSON/Markdown 报告、最终截图、前后端遥测、消息字节、revision 连续性与宿主工作集。普通 `windows-latest` CI 运行烟测和相对退化检测；仅 `webview2-perf` 专用 Windows Runner 阻断绝对性能门槛。
 
 ## 建议验证
 

@@ -50,7 +50,6 @@
   let knownPages = [];
   let treeExpanded = {};
   let treeExpandedBackup = null;
-  let treeScrollTop = 0;
   let treeFilter = "";
   let treeSearchRaf = 0;
   let treeScopeKey = "page:main";
@@ -60,10 +59,13 @@
   let propertyGroupState = {};
   try { propertyGroupState = JSON.parse(window.localStorage.getItem("agent_gui_property_groups") || "{}"); } catch (_err) { propertyGroupState = {}; }
   let lastTreeWidgets = [];
+  let treeSelectedIds = [];
+  let treeSelection = new Set();
   let lastTreeStructureKey = "";
   let dslUserEdited = false;
   let dslSyncedRevision = -1;
   let codeRefreshTimer = 0;
+  let valueSourcesRaf = 0;
   let latestRevision = -1;
   let lastUiState = null;
   let runtimeDataCache = null;
@@ -234,7 +236,7 @@
   function updateTreeSelectionOnly(host, selectedIds) {
     const virtual = host.__virtualTree;
     if (virtual && selectedIds && selectedIds.length) {
-      const index = virtual.rows.findIndex((row) => row.dataset.widget === selectedIds[0]);
+      const index = virtual.rows.findIndex(({ widget }) => widget.id === selectedIds[0]);
       if (index >= 0) {
         const rowHeight = virtual.rowHeight;
         const top = index * rowHeight;
@@ -255,14 +257,15 @@
     }
   }
 
-  function installVirtualTree(host) {
-    const rows = Array.from(host.querySelectorAll(":scope > .widget-tree-row"));
+  function mountWidgetRows(host, rows, renderRow, scrollTop) {
     if (host.__virtualTree) {
       host.removeEventListener("scroll", host.__virtualTree.onScroll);
       if (host.__virtualTree.raf) window.cancelAnimationFrame(host.__virtualTree.raf);
       host.__virtualTree = null;
     }
     if (rows.length <= 200) {
+      host.replaceChildren(...rows.map(renderRow));
+      host.scrollTop = scrollTop;
       return;
     }
     const rowHeight = 30;
@@ -287,10 +290,9 @@
         state.end = end;
         top.style.height = (start * rowHeight) + "px";
         bottom.style.height = Math.max(0, (rows.length - end) * rowHeight) + "px";
-        host.replaceChildren(top, bottom);
         const frag = document.createDocumentFragment();
-        rows.slice(start, end).forEach((row) => frag.appendChild(row));
-        host.insertBefore(frag, bottom);
+        for (let i = start; i < end; i += 1) frag.appendChild(renderRow(rows[i]));
+        host.replaceChildren(top, frag, bottom);
       },
       onScroll() {
         if (state.raf) return;
@@ -301,6 +303,9 @@
       },
     };
     host.__virtualTree = state;
+    bottom.style.height = (rows.length * rowHeight) + "px";
+    host.replaceChildren(top, bottom);
+    host.scrollTop = scrollTop;
     state.mount();
     host.addEventListener("scroll", state.onScroll, { passive: true });
   }
@@ -308,11 +313,12 @@
   function renderWidgetTree(next) {
     const host = $("widget-tree");
     if (!host) return;
-    treeScrollTop = host.scrollTop;
+    const scrollTop = host.scrollTop;
     const scope = currentTreeScopeKey(next);
     if (scope !== treeScopeKey) {
       treeScopeKey = scope;
       treeExpanded = {};
+      treeExpandedBackup = null;
       treeFilter = "";
       lastTreeStructureKey = "";
       if ($("widget-search")) $("widget-search").value = "";
@@ -326,8 +332,9 @@
       treeExpandedBackup = null;
     }
     const expanded = Object.assign({}, treeExpanded);
-    const visibility = collectVisibleTreeIds(forest, filter, expanded);
-    const selected = new Set(next.selected_ids || []);
+    const visibility = filter ? collectVisibleTreeIds(forest, filter, expanded) : null;
+    treeSelectedIds = next.selected_ids || [];
+    const selected = treeSelection = new Set(treeSelectedIds);
     // 画布选中时展开祖先并滚动；若筛选遮挡则清除筛选。
     selected.forEach((id) => {
       let cur = forest.byId[id];
@@ -354,12 +361,10 @@
       return;
     }
     lastTreeStructureKey = structKey;
-    host.innerHTML = "";
-    function appendRow(widget, depth) {
-      if (filter && !visibility.matched.has(widget.id) && !visibility.keepAncestors.has(widget.id)) return;
+    function renderRow({ widget, depth }) {
       const kids = forest.children[widget.id] || [];
       const row = document.createElement("div");
-      row.className = "widget-tree-row" + (selected.has(widget.id) ? " active" : "");
+      row.className = "widget-tree-row" + (treeSelection.has(widget.id) ? " active" : "");
       if (widget.visible === false) row.classList.add("is-hidden-node");
       row.dataset.widget = widget.id;
       row.tabIndex = 0;
@@ -375,7 +380,7 @@
           ev.stopPropagation();
           treeExpanded[widget.id] = !(expanded[widget.id] !== false);
           lastTreeStructureKey = "";
-          renderWidgetTree(next);
+          renderWidgetTree(lastUiState || next);
         });
       } else {
         toggle.textContent = "·";
@@ -421,7 +426,7 @@
       row.appendChild(label);
       row.appendChild(actions);
       row.addEventListener("click", (ev) => {
-        const ids = next.selected_ids || [];
+        const ids = treeSelectedIds;
         if (ev.ctrlKey || ev.metaKey) {
           const set = new Set(ids);
           if (set.has(widget.id)) set.delete(widget.id);
@@ -430,8 +435,9 @@
           return;
         }
         if (ev.shiftKey && ids.length) {
-          const visibleRows = host.__virtualTree ? host.__virtualTree.rows : Array.from(host.querySelectorAll(".widget-tree-row"));
-          const order = visibleRows.map((el) => el.dataset.widget);
+          const virtual = host.__virtualTree;
+          const order = virtual ? virtual.rows.map(({ widget: item }) => item.id)
+            : Array.from(host.querySelectorAll(".widget-tree-row"), (el) => el.dataset.widget);
           const anchor = ids[ids.length - 1];
           const a = order.indexOf(anchor);
           const b = order.indexOf(widget.id);
@@ -451,15 +457,22 @@
       row.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        showWidgetContextMenu(ev.clientX, ev.clientY, widget, next.selected_ids || []);
+        showWidgetContextMenu(ev.clientX, ev.clientY, widget, treeSelectedIds);
       });
-      host.appendChild(row);
+      return row;
+    }
+    const rows = [];
+    function appendRow(widget, depth) {
+      if (visibility && !visibility.matched.has(widget.id) && !visibility.keepAncestors.has(widget.id)) return;
+      rows.push({ widget, depth });
+      const kids = forest.children[widget.id] || [];
       if (kids.length && expanded[widget.id] !== false) {
         kids.forEach((child) => appendRow(child, depth + 1));
       }
     }
     forest.roots.forEach((root) => appendRow(root, 0));
-    if (!host.querySelector(".widget-tree-row")) {
+    mountWidgetRows(host, rows, renderRow, scrollTop);
+    if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "widget-tree-empty";
       empty.textContent = filter ? "无匹配控件（可搜 ID、类型中英文、文字）" : "当前页面暂无控件";
@@ -471,20 +484,14 @@
           treeFilter = "";
           if ($("widget-search")) $("widget-search").value = "";
           lastTreeStructureKey = "";
-          renderWidgetTree(next);
+          renderWidgetTree(lastUiState || next);
         });
         empty.appendChild(document.createElement("br"));
         empty.appendChild(clear);
       }
       host.appendChild(empty);
     }
-    installVirtualTree(host);
-    host.scrollTop = treeScrollTop;
-    if (host.__virtualTree) host.__virtualTree.mount();
-    const active = host.querySelector(".widget-tree-row.active");
-    if (active && typeof active.scrollIntoView === "function") {
-      active.scrollIntoView({ block: "nearest" });
-    }
+    updateTreeSelectionOnly(host, treeSelectedIds);
   }
 
   function parseTrackList(raw, fallback) {
@@ -792,7 +799,10 @@
     if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
     const result = await commandAsync("generate", Object.assign({}, flushed.payload, { folder: picked.folder }));
     if (result && result.ok) {
-      if (flushed.payload.dsl_text != null) dslUserEdited = false;
+      if (flushed.payload.dsl_text != null && $("dsl").value === flushed.payload.dsl_text) {
+        dslUserEdited = false;
+        syncDslEditor();
+      }
       if ($("status")) $("status").textContent = "已生成到 " + (result.path || picked.folder);
     } else if (result && result.error && $("status")) {
       $("status").textContent = "生成失败：" + result.error;
@@ -934,7 +944,10 @@
         URL.revokeObjectURL(url);
         $("status").textContent = "已导出（浏览器下载，未确认写盘）";
       }
-      if (result && result.ok && payload.dsl_text != null) dslUserEdited = false;
+      if (result && result.ok && payload.dsl_text != null && $("dsl").value === payload.dsl_text) {
+        dslUserEdited = false;
+        syncDslEditor();
+      }
       return result;
     }
     const result = await commandAsync(saveAs ? "save_as" : "save", payload);
@@ -944,7 +957,10 @@
     if (result && result.ok === false && !result.cancelled) {
       $("status").textContent = result.error || result.message || (saveAs ? "另存为失败" : "保存失败");
     }
-    if (result && result.ok && payload.dsl_text != null) dslUserEdited = false;
+    if (result && result.ok && payload.dsl_text != null && $("dsl").value === payload.dsl_text) {
+      dslUserEdited = false;
+      syncDslEditor();
+    }
     return result;
   }
 
@@ -1627,6 +1643,19 @@
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
 
+  function syncDslEditor() {
+    const bridge = window.CanvasBridgeClient;
+    const drawer = $("bottom-drawer");
+    const canSync = !dslUserEdited && bridge.snapshot && bridge.revision !== dslSyncedRevision;
+    if (!canSync || !drawer || drawer.hidden || !drawer.querySelector('.side-panel[data-panel="dsl"].is-open')) return;
+    $("dsl").value = JSON.stringify(bridge.snapshot, null, 2) + "\n";
+    dslSyncedRevision = bridge.revision;
+  }
+
+  function fieldsChanged(previous, next, ...keys) {
+    return !previous || keys.some((key) => previous[key] !== next[key]);
+  }
+
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
     const previous = lastUiState;
@@ -1653,14 +1682,10 @@
       }
       $("status").textContent = next.status || "";
       $("badge").textContent = next.badge || "";
-      // 用户正在编辑 DSL 时不得用后台状态覆盖输入框。
-      if (typeof next.dsl === "string" && !dslUserEdited) {
-        $("dsl").value = next.dsl;
-        dslSyncedRevision = Number(next.revision) || dslSyncedRevision;
-      } else if (typeof next.revision === "number" && !dslUserEdited) {
-        dslSyncedRevision = next.revision;
-      }
-      if (typeof next.log === "string") $("log").textContent = next.log;
+      // The document bridge owns DSL. Do not serialise it per page or
+      // mark text as synced to a revision we never showed in the editor.
+      syncDslEditor();
+      if (typeof next.log === "string" && fieldsChanged(previous, next, "log")) $("log").textContent = next.log;
       if (next.screen) {
         const width = next.screen.width || 320;
         const height = next.screen.height || 240;
@@ -1690,21 +1715,12 @@
       }
       updatePreviewOperation(next);
       editorCommands.refresh();
-      if (window.CanvasBridgeClient) {
-        window.CanvasBridgeClient.options = Object.assign(window.CanvasBridgeClient.options || {}, next.options || {}, {
-          run_mode: ("run_mode" in next) ? !!next.run_mode : !!(window.CanvasBridgeClient.options || {}).run_mode,
-          selected_ids: next.selected_ids || [],
-          page: next.current_page,
-          layout_assist: ("layout_assist" in next) ? !!next.layout_assist : !!(window.CanvasBridgeClient.options || {}).layout_assist,
-          grid_enabled: ("grid_enabled" in next) ? !!next.grid_enabled : !!(window.CanvasBridgeClient.options || {}).grid_enabled,
-          place_tool: next.place_tool || (next.options && next.options.place_tool) || null,
-
-          edit_scope: next.edit_scope || (next.options && next.options.edit_scope) || null,
-        });
+      renderLists(next, previous);
+      if (fieldsChanged(previous, next, "selected_widget", "selected_ids", "mixed_fields", "property_sources",
+          "property_capabilities", "event_capability", "widgets", "pages", "current_page", "edit_scope", "run_mode")) {
+        renderProps(next.selected_widget, next);
       }
-      renderLists(next);
-      renderProps(next.selected_widget, next);
-      renderScenarioStatus(next.scenario);
+      if (fieldsChanged(previous, next, "scenario")) renderScenarioStatus(next.scenario);
       const codePanel = $("bottom-drawer") && $("bottom-drawer").querySelector('.side-panel[data-panel="code"].is-open');
       if (codePanel && !$("bottom-drawer").hidden && Number($("code").dataset.revision) !== latestRevision && typeof next.revision === "number") {
         if (codeRefreshTimer) window.clearTimeout(codeRefreshTimer);
@@ -1721,27 +1737,12 @@
           $("kernel-error").hidden = true;
         }
       }
-      // Merged lean projections can retain a scene belonging to an older
-      // document. A projection revision alone does not version that scene.
-      if (next.scene && next.scene.document_revision === next.revision && window.CanvasRenderer && window.CanvasInteract) {
-        if (typeof window.__previewIngestScene === "function") {
-          window.__previewIngestScene(next.scene, { documentRevision: next.scene.document_revision });
-        } else {
-          window.CanvasInteract.setScene(next.scene);
-          window.CanvasRenderer.paintScene(next.scene, {
-            stage: $("stage"),
-            screen: $("screen"),
-            assist: $("assist"),
-            selection: $("selection"),
-            banner: $("kernel-error"),
-            canvas: $("lvgl-canvas"),
-            previewMode: $("preview-mode"),
-          });
-        }
-      } else if (window.CanvasApp && window.CanvasApp.updateSelection) {
-        window.CanvasApp.updateSelection(next.selected_ids || []);
+      if (!valueSourcesRaf && fieldsChanged(previous, next, "selected_value_sources", "selected_ids", "current_page", "edit_scope")) {
+        valueSourcesRaf = window.requestAnimationFrame(() => {
+          valueSourcesRaf = 0;
+          renderSelectedValueSources(lastUiState);
+        });
       }
-      window.requestAnimationFrame(() => renderSelectedValueSources(next));
     } catch (err) {
       $("status").textContent = "界面刷新失败: " + (err && err.message ? err.message : err);
     }
@@ -2141,9 +2142,9 @@
     }
   }
 
-  function renderLists(next) {
+  function renderLists(next, previous) {
     try {
-      if (Array.isArray(next.pages)) {
+      if (Array.isArray(next.pages) && fieldsChanged(previous, next, "pages")) {
         knownPages = next.pages.slice();
         const pages = $("page-list");
         pages.innerHTML = "";
@@ -2182,7 +2183,7 @@
           li.hidden = !!pageFilter && String(page.name || "").toLowerCase().indexOf(pageFilter) < 0;
           pages.appendChild(li);
         });
-      } else if (next.current_page) {
+      } else if (next.current_page && fieldsChanged(previous, next, "current_page")) {
         const pages = $("page-list");
         if (pages) {
           pages.querySelectorAll("li").forEach((li) => {
@@ -2191,11 +2192,13 @@
         }
         const pageSelect = $("page-current-select");
         if (pageSelect) pageSelect.value = next.current_page;
+        const page = knownPages.find((item) => item.name === next.current_page);
+        if ($("page-current-badge")) $("page-current-badge").textContent = page && page.initial ? "初始页" : "";
       }
       const widgets = $("widget-tree");
-      if (widgets) renderWidgetTree(next);
-      if (Array.isArray(next.issues)) renderIssues(next.issues);
-      renderDataCenter(next);
+      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) renderWidgetTree(next);
+      if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues")) renderIssues(next.issues);
+      if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands")) renderDataCenter(next);
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
       if (!bar.dataset.ready) {
@@ -2343,7 +2346,10 @@
     if (propsPane) propsPane.hidden = !hasSelection;
     if (pagePane) pagePane.hidden = hasSelection;
     renderComponentSummary(widget, next, mixed, hasSelection);
-    if (!hasSelection) return;
+    if (!hasSelection) {
+      form.dataset.selectionKey = "[]";
+      return;
+    }
     if (heading) {
       if (next && next.edit_scope) {
         heading.textContent = "属性 · " + (next.edit_scope.label || "组件定义");
@@ -2420,13 +2426,10 @@
       pageSelect.value = current;
     }
     const targetList = $("event-target-options");
-    if (targetList) {
-      targetList.replaceChildren(...((next && next.widgets) || [])
-        .filter((item) => item && item.id)
-        .map((item) => new Option(
-          String(item.id),
-          String(item.id)
-        )));
+    if (targetList && targetList.__widgets !== next.widgets) {
+      targetList.__widgets = next.widgets;
+      targetList.replaceChildren(...(next.widgets || []).filter((item) => item && item.id)
+        .map((item) => new Option(String(item.id), String(item.id))));
     }
     if (form.elements.event_trigger) {
       const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
@@ -2594,6 +2597,7 @@
         panel.classList.toggle("is-open", panel.getAttribute("data-panel") === name);
       });
       if (name === "data" && lastUiState) renderDataCenter(lastUiState);
+      if (name === "dsl") syncDslEditor();
     });
   }
 
@@ -2961,6 +2965,7 @@
     if (result.ok) {
       if ($("dsl").value !== text) return { ok: false, dsl_error: true, error: "DSL 已继续修改，请重新预览" };
       dslUserEdited = false;
+      syncDslEditor();
     }
     return result;
   }
@@ -3249,10 +3254,9 @@
       else if (cmd === "rename-page") renamePage();
       else if (cmd === "delete-page") command("delete_page", {});
       else if (cmd === "set-initial") command("set_initial_page");
-      else if (cmd === "apply-dsl") {
-        dslUserEdited = true;
-        command("dsl_replace", { text: $("dsl").value });
-      }
+      else if (cmd === "apply-dsl") preparePreviewEdits().then((result) => {
+        if (!result.ok) reportEditFailure(result);
+      });
     });
   });
   refreshActionButtons();
@@ -4082,20 +4086,10 @@
   }
 
   window.CanvasBridgeClient.onUiState = function (next) {
-    applyState(next);
-    if (next && next.workspace_layout) applyWorkspaceLayout(next.workspace_layout);
-    const codeFile = $("code-file");
-    if (codeFile && next && Array.isArray(next.generated_files)) {
-      const current = codeFile.value;
-      codeFile.innerHTML = "";
-      next.generated_files.forEach((name) => {
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = name;
-        codeFile.appendChild(opt);
-      });
-      if (current) codeFile.value = current;
+    if (next && next.workspace_layout && fieldsChanged(lastUiState, next, "workspace_layout")) {
+      applyWorkspaceLayout(next.workspace_layout);
     }
+    applyState(next);
   };
 
   // v2 command responses are independent of UI projection updates.  Keep the

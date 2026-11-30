@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from domain.project import CONTAINER_TYPES, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
+from domain.project import CONTAINER_TYPES, normalize_project, ordered_widgets, widget_parent_id, widgets_by_id
 
 
 @dataclass(frozen=True)
@@ -82,14 +82,6 @@ def resolve_dimension(value: Any, parent_size: int, *, content_fallback: int = 4
         return max(0, int(float(text))), "absolute"
     except ValueError:
         return content_fallback, "content"
-
-
-def _children_of(parent_id: str | None, widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    result = []
-    for widget in ordered_widgets(widgets):
-        if widget_parent_id(widget) == parent_id:
-            result.append(widget)
-    return result
 
 
 def _flex_place(children: list[dict[str, Any]], box: Rect, flow: str, sizes: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
@@ -170,6 +162,7 @@ def resolve_page_layout(
     screen_h = _as_int(screen.get("height"), 240)
     widgets = list(current.get("widgets") or [])
     by_id = widgets_by_id(widgets)
+    ordered = ordered_widgets(widgets)
     sizes: dict[str, tuple[int, int]] = {}
     modes: dict[str, str] = {}
 
@@ -189,29 +182,47 @@ def resolve_page_layout(
         modes[wid] = "content" if "content" in {wmode, hmode} else "absolute"
         return sizes[wid]
 
-    for widget in ordered_widgets(widgets):
+    for widget in ordered:
         wid = str(widget.get("id") or "")
         if wid:
             size_of(wid)
 
+    baseline: dict[int, tuple[int, int]] = {}
+
+    def absolute_of(widget: dict[str, Any]) -> tuple[int, int]:
+        key = id(widget)
+        if key in baseline:
+            return baseline[key]
+        x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
+        parent = by_id.get(widget_parent_id(widget))
+        if parent is not None:
+            px, py = absolute_of(parent)
+            x += px
+            y += py
+        pos = (x, y)
+        baseline[key] = pos
+        return pos
+
     placed: dict[str, tuple[int, int]] = {}
-    # Absolute baseline first.
-    for widget in ordered_widgets(widgets):
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    # Absolute descendants use authored offsets, even when a layout moves an ancestor.
+    for widget in ordered:
         wid = str(widget.get("id") or "")
-        if not wid:
-            continue
-        ax, ay = widget_abs_xy(widget, widgets)
-        placed[wid] = (int(ax), int(ay))
+        if wid:
+            placed[wid] = absolute_of(widget)
+        parent_id = widget_parent_id(widget)
+        if parent_id:
+            children_by_parent.setdefault(parent_id, []).append(widget)
 
     # Override children of Flex/Grid containers.
-    for widget in ordered_widgets(widgets):
+    for widget in ordered:
         layout = widget.get("layout") if isinstance(widget.get("layout"), dict) else None
         if not layout or layout.get("type") not in {"flex", "grid"}:
             continue
         parent_id = str(widget.get("id"))
         pw, ph = sizes[parent_id]
         px, py = placed[parent_id]
-        children = _children_of(parent_id, widgets)
+        children = children_by_parent.get(parent_id, [])
         box = Rect(px, py, pw, ph)
         if layout.get("type") == "flex":
             override = _flex_place(children, box, str(layout.get("flow", "row_wrap")), sizes)
@@ -225,7 +236,7 @@ def resolve_page_layout(
                 modes[wid] = "grid"
 
     snapshot_widgets: dict[str, WidgetGeometry] = {}
-    for widget in ordered_widgets(widgets):
+    for widget in ordered:
         wid = str(widget.get("id") or "")
         if not wid:
             continue

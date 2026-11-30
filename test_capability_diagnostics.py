@@ -127,6 +127,40 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(hit.revision, 7)
         self.assertTrue(has_errors(issues))
 
+    def test_event_target_lookup_separates_pages_and_components(self) -> None:
+        button = {"type": "button", "x": 0, "y": 0, "width": 40, "height": 20}
+        spec = {
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "home",
+            "pages": [
+                {"name": "home", "widgets": [
+                    {**button, "id": "home_btn", "events": {"clicked": {"action": "show", "target": "shared"}}},
+                    {**button, "id": "shared"},
+                ]},
+                {"name": "settings", "widgets": [
+                    {**button, "id": "settings_btn", "events": {"clicked": {"action": "hide", "target": "shared"}}},
+                ]},
+            ],
+            "components": [{"name": "home", "widgets": [
+                {**button, "id": "card_btn", "events": {
+                    "clicked": {"action": "show", "target": "shared"},
+                    "pressed": {"action": "hide", "target": "card_btn"},
+                }},
+            ]}],
+        }
+
+        issues = diagnose_project(spec, revision=7)
+
+        self.assertEqual(
+            [(item.page_id, item.dsl_path, item.revision) for item in issues if item.code == "event.target.missing_widget"],
+            [
+                ("settings", "/pages/settings/widgets/0/events/clicked", 7),
+                ("component:home", "/components/home/widgets/0/events/clicked", 7),
+            ],
+        )
+
     def test_stale_revision_can_be_discarded_by_caller(self) -> None:
         spec = {
             "project": "demo",

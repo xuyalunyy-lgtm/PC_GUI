@@ -19,17 +19,31 @@ from data_contract import (
 from data_binding_graph import component_ports, normalize_transform
 
 
-def _widgets_for_scope(project: dict[str, Any], page: str, scope: str) -> list[dict[str, Any]]:
-    if scope:
-        name = scope.split(":", 1)[1] if scope.startswith("component:") else scope
-        for component in project.get("components") or []:
-            if isinstance(component, dict) and str(component.get("name") or "") == name:
-                return [item for item in component.get("widgets") or [] if isinstance(item, dict)]
-        return []
-    for item in project.get("pages") or []:
-        if isinstance(item, dict) and str(item.get("name") or "") == page:
-            return [widget for widget in item.get("widgets") or [] if isinstance(widget, dict)]
-    return []
+def _scope(project: dict[str, Any], page: str, scope: str) -> tuple[str, int, dict[str, Any]] | None:
+    collection = "components" if scope else "pages"
+    name = scope.removeprefix("component:") if scope else page
+    for index, item in enumerate(project.get(collection) or []):
+        if isinstance(item, dict) and str(item.get("name") or "") == name:
+            return collection, index, item
+    return None
+
+
+def _summary_candidate(project: dict[str, Any], location: tuple[str, int, dict] | None,
+                       target_ids: list[str]) -> dict[str, Any]:
+    """Copy only the binding targets and contract; this candidate never escapes."""
+    candidate = dict(project)
+    if isinstance(project.get("data_contract"), dict):
+        candidate["data_contract"] = copy.deepcopy(project["data_contract"])
+    if location is not None and target_ids:
+        collection, index, item = location
+        targets = set(target_ids)
+        rows = list(project[collection])
+        rows[index] = {**item, "widgets": [
+            dict(widget) if isinstance(widget, dict) and str(widget.get("id") or "") in targets else widget
+            for widget in item.get("widgets") or []
+        ]}
+        candidate[collection] = rows
+    return candidate
 
 
 def _issue_dict(issue: Any) -> dict[str, Any]:
@@ -57,8 +71,9 @@ def preflight_data_binding(
     *,
     revision: int,
     payload: dict[str, Any],
+    include_candidate: bool = True,
 ) -> dict[str, Any]:
-    """Build a normalized binding plan without mutating ``project``."""
+    """Build a normalized binding plan, optionally returning an independent candidate."""
     operation = str(payload.get("operation") or "bind")
     if operation not in {"bind", "unbind", "set_ownership", "expose_port"}:
         return {"ok": False, "can_apply": False, "errors": [{"message": "不支持的绑定操作"}]}
@@ -84,9 +99,12 @@ def preflight_data_binding(
             errors.append({"code": "binding.port_property", "message": "请选择要公开的属性"})
     if not target_ids and operation not in {"set_ownership", "expose_port"}:
         errors.append({"code": "binding.targets", "message": "没有可应用的目标控件"})
-    target_widgets = _widgets_for_scope(project, page, scope)
-    component_port_type = next((str(port.get("type") or "") for widget in target_widgets for port in [_component_port(project, widget, property_name)] if port), None)
-    if operation in {"bind", "unbind"} and not binding_property_type(property_name) and not component_port_type:
+    location = _scope(project, page, scope)
+    target_scope = location[2] if location is not None else {}
+    if operation in {"bind", "unbind"} and not binding_property_type(property_name) and not any(
+        _component_port(project, widget, property_name)
+        for widget in target_scope.get("widgets") or [] if isinstance(widget, dict)
+    ):
         errors.append({"code": "binding.property", "message": f"属性 {property_name or '（空）'} 不支持数据绑定"})
     if operation == "bind" and mode not in BINDING_MODES:
         errors.append({"code": "binding.mode", "message": "同步方向无效"})
@@ -103,7 +121,9 @@ def preflight_data_binding(
     if operation == "set_ownership" and ownership not in OWNERSHIP:
         errors.append({"code": "binding.ownership", "message": "数据归属策略无效"})
 
-    candidate = copy.deepcopy(project)
+    # Exposing a port may update every legacy instance, not only the selection.
+    candidate = (copy.deepcopy(project) if include_candidate or operation == "expose_port"
+                 else _summary_candidate(project, location, target_ids))
     raw_contract = candidate.get("data_contract")
     if raw_contract is None:
         contract = {"version": 1, "points": []}
@@ -143,8 +163,9 @@ def preflight_data_binding(
     if operation == "set_ownership" and point is not None:
         point["ownership"] = ownership
 
-    widgets = _widgets_for_scope(candidate, page, scope)
-    by_id = {str(widget.get("id") or ""): widget for widget in widgets}
+    scope_row = candidate[location[0]][location[1]] if location is not None else {}
+    by_id = {str(widget.get("id") or ""): widget for widget in scope_row.get("widgets") or []
+             if isinstance(widget, dict)}
     targets: list[dict[str, Any]] = []
     if operation == "expose_port" and not errors:
         widget = by_id.get(target_ids[0])
@@ -244,7 +265,7 @@ def preflight_data_binding(
             "targets": targets, "affected_locations": [], "errors": errors, "warnings": warnings,
             "preview": {"design_value": copy.deepcopy((by_id.get(target_ids[0]) or {}).get(property_name)) if target_ids else None,
                         "port_id": targets[0].get("port_id") if targets else None},
-            "candidate": candidate,
+            **({"candidate": candidate} if include_candidate else {}),
         }
     for widget_id in target_ids:
         widget = by_id.get(widget_id)
@@ -306,7 +327,7 @@ def preflight_data_binding(
         "ownership": ownership, "new_point": new_point, "transform": copy.deepcopy(transform),
     }
     preview = {
-        "design_value": next((by_id.get(item, {}).get(property_name) for item in target_ids if by_id.get(item)), None),
+        "design_value": copy.deepcopy(next((by_id[item].get(property_name) for item in target_ids if item in by_id), None)),
         "device_value": point.get("default") if isinstance(point, dict) else None,
         "user_value": "用户输入" if binding_property_type(property_name) == "string" else None,
         "priority": (point or {}).get("ownership", "external") if isinstance(point, dict) else "external",
@@ -315,5 +336,5 @@ def preflight_data_binding(
         "ok": not errors, "can_apply": not errors, "revision": int(revision),
         "plan": plan, "targets": targets, "affected_locations": affected,
         "errors": errors, "warnings": warnings, "preview": preview,
-        "candidate": candidate,
+        **({"candidate": candidate} if include_candidate else {}),
     }

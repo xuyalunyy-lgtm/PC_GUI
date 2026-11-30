@@ -49,6 +49,8 @@ python webview2_automation.py --out artifacts/webview2 --rounds 1 --stress-cycle
 
 `python scripts/verify_editor_workflow.py --publication` 包含「改颜色 → 撤销 → 重做」短复现：要求文档 revision、场景 revision、已绘制程序的 revision 一致，并读取真实 WASM canvas 像素。`python scripts/verify_project_resources.py` 则从第三个工作目录启动真实窗口，验证同名不同 PNG、宽 GIF 的两帧、工程切换后的 404、旧素材的取消/确认及导出文件哈希。两种工作流都可用 `--exe` 指定冻结程序；成功报告和失败截图保存在隔离的运行目录。
 
+完整性能门槛使用 `--rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`。切页 Overlay 仍包括目标页上的后续选中确认，切页 WASM 还要等实际绘制的新 generation；不能用命令响应或 DOM 近似帧代替。八方向缩放以画布坐标计算位移，并等待文档 revision 和控件几何确认，避免缩放比例或尺寸下限把手势变成无效样本。
+
 ## Windows R0：归档与同机对照
 
 基线目录必须独立于当前工程和每次测试输出。`scripts/capture_windows_baseline.py preserve --archive <目录>` 读取其中的旧版 `source/`、`LVGLGui-windows-x64.zip` 及同名 `.zip.sha256`；先核对 ZIP，再用**归档源码**生成 Qt/v1、LVGL v2（中文/GIF/hooks）、数据契约 v3/v4 的样本和文件哈希。已发布版本可用对应提交的 `git archive` 解出 `source/`；若测工作区版本，先复制实际参与发布的源码，不用 HEAD 代替未提交修改。

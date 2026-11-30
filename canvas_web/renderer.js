@@ -83,10 +83,14 @@
     const project = snapshot || {};
     const pages = project.pages || [{ name: "main", widgets: [] }];
     const wanted = options.page || project.initial_page || (pages[0] && pages[0].name) || "main";
-    let page = pages.find((p) => p.name === wanted) || pages[0] || { name: "main", widgets: [] };
-    const screen = project.screen || {};
-    const screenW = asInt(screen.width, 320);
-    const screenH = asInt(screen.height, 240);
+    const editScope = options.edit_scope?.kind === "component" ? options.edit_scope : null;
+    const component = editScope && (project.components || []).find((item) => item.name === editScope.name);
+    const page = editScope
+      ? { name: "component:" + editScope.name, widgets: component?.widgets || [] }
+      : pages.find((p) => p.name === wanted) || pages[0] || { name: "main", widgets: [] };
+    const screen = (editScope ? component : project.screen) || {};
+    const screenW = asInt(screen.width, editScope ? 160 : 320);
+    const screenH = asInt(screen.height, editScope ? 80 : 240);
     const widgets = page.widgets || [];
     const byId = {};
     for (const w of widgets) if (w && w.id) byId[w.id] = w;
@@ -154,7 +158,7 @@
       });
     }
     return {
-      screen: { width: screenW, height: screenH, bg_color: pageBackground(page, project) },
+      screen: { width: screenW, height: screenH, bg_color: editScope ? "#e8f5e9" : pageBackground(page, project) },
       page: String(page.name || "main"),
       nodes,
       selected_ids: Array.from(selected),
@@ -180,15 +184,25 @@
         };
       }),
       grid: { enabled: !!options.grid_enabled, size: Math.max(1, asInt(options.grid_size, 8)) },
+      edit_scope: editScope,
     };
+  }
+
+  function updateSize(el, rect, w, h) {
+    if (rect.w !== w) el.style.width = (rect.w = w) + "px";
+    if (rect.h !== h) el.style.height = (rect.h = h) + "px";
+  }
+
+  function updateRect(el, node) {
+    const rect = el.__rect || (el.__rect = {});
+    if (rect.x !== node.x) el.style.left = (rect.x = node.x) + "px";
+    if (rect.y !== node.y) el.style.top = (rect.y = node.y) + "px";
+    updateSize(el, rect, node.w, node.h);
   }
 
   function applyBoxStyle(el, node) {
     const s = node.style || {};
-    el.style.left = node.x + "px";
-    el.style.top = node.y + "px";
-    el.style.width = node.w + "px";
-    el.style.height = node.h + "px";
+    updateRect(el, node);
     el.style.opacity = String(s.opa != null ? s.opa : 1);
     el.style.borderRadius = (s.radius || 0) + "px";
     el.style.fontSize = (s.font_size || 14) + "px";
@@ -201,7 +215,6 @@
       ? (s.border_width + "px solid " + (s.border_color || "#d7dee9"))
       : "none";
     el.style.padding = (s.pad_all || 0) + "px";
-    el.style.transform = "";
     if (node.scrollable === "on") el.style.overflow = "auto";
   }
 
@@ -270,6 +283,7 @@
     el.dataset.id = node.id;
     applyBoxStyle(el, node);
     const t = node.type;
+    if (node.hidden) el.style.display = "none";
     if (t === "slider") el.innerHTML = svgSlider(node);
     else if (t === "bar") el.innerHTML = svgBar(node);
     else if (t === "switch") el.innerHTML = svgSwitch(node);
@@ -317,9 +331,8 @@
       el.style.padding = "4px";
       el.textContent = node.text || "";
     } else if (t === "keyboard") {
-      if (node.hidden) el.style.display = "none";
       el.style.background = (node.style && node.style.bg_color) || "#e9eef5";
-      el.style.display = node.hidden ? "none" : "grid";
+      if (!node.hidden) el.style.display = "grid";
       el.style.gridTemplateColumns = "repeat(10, 1fr)";
       el.style.gap = "3px";
       el.style.padding = "6px";
@@ -380,135 +393,191 @@
     } else {
       el.textContent = node.text || "";
     }
+    // Keep the rendered values separate from the scene's mutable drag/edit nodes.
+    el.__paintedNode = { ...node, style: node.style && { ...node.style } };
     return el;
   }
 
-  function nodeSignature(node) {
-    return JSON.stringify(node);
+  // Only these values affect renderNode(); selection, lock and layout metadata
+  // are consumed by the interaction layer, not the widget's presentation.
+  const STYLE_KEYS = ["opa", "radius", "font_size", "font_family", "text_color", "bg_color",
+    "border_width", "border_color", "pad_all", "indicator_color", "knob_color"];
+  const SIZE_DEPENDENT_TYPES = new Set(["slider", "bar", "switch", "arc", "chart"]);
+
+  function sameWidgetAppearance(previous, node) {
+    if (previous.type !== node.type || previous.text !== node.text || previous.hidden !== node.hidden
+        || previous.checked !== node.checked || previous.value !== node.value
+        || previous.min_value !== node.min_value || previous.max_value !== node.max_value
+        || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align
+        || previous.asset !== node.asset || previous.asset_url !== node.asset_url) return false;
+    if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
+    const before = previous.style;
+    const after = node.style;
+    for (const key of STYLE_KEYS) {
+      if (before?.[key] !== after?.[key]) return false;
+    }
+    return true;
+  }
+
+  function syncWidget(node, el) {
+    if (!el || !sameWidgetAppearance(el.__paintedNode, node)) {
+      const next = renderNode(node);
+      if (el) el.replaceWith(next);
+      return next;
+    }
+    updateRect(el, node);
+    if (el.__transformed) {
+      // A committed or cancelled gesture owns left/top again, even when
+      // the authoritative geometry equals the original box.
+      el.style.transform = "";
+      el.__transformed = false;
+    }
+    return el;
+  }
+
+  function sceneNodesById(scene) {
+    if (scene.__nodeById) return scene.__nodeById;
+    const nodes = new Map();
+    for (const node of scene.nodes || []) nodes.set(node.id, node);
+    return (scene.__nodeById = nodes);
   }
 
   function reconcileWidgets(scene, screen) {
-    const existing = screen.__widgetElements || new Map();
-    if (!screen.__widgetElements) screen.__widgetElements = existing;
-    const seen = new Set();
-    for (const node of scene.nodes || []) {
-      const signature = nodeSignature(node);
-      let el = existing.get(node.id);
-      if (!el || el.dataset.signature !== signature) {
-        const next = renderNode(node);
-        next.dataset.signature = signature;
-        if (el) el.replaceWith(next);
-        else screen.appendChild(next);
-        el = next;
+    const existing = screen.__widgetElements || (screen.__widgetElements = new Map());
+    const nodes = sceneNodesById(scene);
+    for (const [id, el] of existing) {
+      if (!nodes.has(id)) {
+        el.remove();
+        existing.delete(id);
       }
-      existing.set(node.id, el);
-      // A transient drag uses a transform to avoid layout.  A committed
-      // scene owns the canonical left/top again.
-      el.style.transform = "";
-      seen.add(node.id);
-      // appendChild 对已有节点只调整顺序，不创建新 DOM，确保 z-order 与 scene 一致。
-      screen.appendChild(el);
     }
-    existing.forEach((el, id) => { if (!seen.has(id)) { el.remove(); existing.delete(id); } });
+    if (!existing.size && scene.nodes?.length) {
+      const fragment = document.createDocumentFragment();
+      for (const node of scene.nodes) {
+        const el = renderNode(node);
+        existing.set(node.id, el);
+        fragment.appendChild(el);
+      }
+      screen.appendChild(fragment);
+      return;
+    }
+    let cursor = screen.firstChild;
+    for (const node of scene.nodes || []) {
+      const current = existing.get(node.id);
+      const el = syncWidget(node, current);
+      if (el !== current) {
+        existing.set(node.id, el);
+        if (cursor === current) cursor = el;
+      }
+      // Only move a node if it is not already at its scene z-order position.
+      if (el !== cursor) screen.insertBefore(el, cursor);
+      cursor = el.nextSibling;
+    }
   }
 
   function updateAssist(scene, assist) {
-    assist.hidden = !scene.layout_assist;
-    const wanted = new Set();
-    let grid = assist.querySelector(":scope > .assist-grid");
+    const hidden = !scene.layout_assist;
+    if (assist.hidden !== hidden) assist.hidden = hidden;
+    const bounds = assist.__bounds || (assist.__bounds = new Map());
+    const guides = assist.__guides || (assist.__guides = new Map());
+    let grid = assist.__grid;
     if (scene.layout_assist && scene.grid && scene.grid.enabled) {
       if (!grid) {
         grid = document.createElement("div");
         grid.className = "assist-grid";
         assist.prepend(grid);
+        assist.__grid = grid;
       }
-      grid.style.backgroundSize = scene.grid.size + "px " + scene.grid.size + "px";
+      const size = scene.grid.size + "px " + scene.grid.size + "px";
+      if (grid.style.backgroundSize !== size) grid.style.backgroundSize = size;
     } else if (grid) {
       grid.remove();
+      assist.__grid = null;
     }
-    const guideWanted = new Set();
-    const existingGuides = new Map();
-    assist.querySelectorAll(":scope > .layout-guide[data-id]").forEach((el) => existingGuides.set(el.dataset.id, el));
-    if (scene.layout_assist) {
-      for (const guide of scene.layout_guides || []) {
-        guideWanted.add(guide.id);
-        let box = existingGuides.get(guide.id);
-        if (!box) {
-          box = document.createElement("div");
-          box.className = "layout-guide";
-          box.dataset.id = guide.id;
-          const axis = document.createElement("div");
-          axis.className = "layout-guide-axis";
-          box.appendChild(axis);
-          const label = document.createElement("div");
-          label.className = "layout-guide-label";
-          box.appendChild(label);
-          const tracks = document.createElement("div");
-          tracks.className = "layout-guide-tracks";
-          box.appendChild(tracks);
-          assist.appendChild(box);
+    if (hidden) {
+      for (const box of bounds.values()) box.remove();
+      for (const box of guides.values()) box.remove();
+      bounds.clear();
+      guides.clear();
+      return;
+    }
+    const nodes = sceneNodesById(scene);
+    const wantedGuides = new Set();
+    for (const guide of scene.layout_guides || []) {
+      wantedGuides.add(guide.id);
+      let box = guides.get(guide.id);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "layout-guide";
+        box.dataset.id = guide.id;
+        for (const name of ["axis", "label", "tracks"]) {
+          const child = document.createElement("div");
+          child.className = "layout-guide-" + name;
+          box.appendChild(child);
         }
-        box.dataset.type = guide.type;
-        box.style.left = guide.x + "px";
-        box.style.top = guide.y + "px";
-        box.style.width = guide.w + "px";
-        box.style.height = guide.h + "px";
-        const axis = box.querySelector(".layout-guide-axis");
-        const label = box.querySelector(".layout-guide-label");
-        const tracks = box.querySelector(".layout-guide-tracks");
-        if (guide.type === "flex") {
-          const flow = String(guide.flow || "row");
-          const vertical = flow.indexOf("column") >= 0;
-          axis.className = "layout-guide-axis " + (vertical ? "is-column" : "is-row");
-          label.textContent = "Flex · " + flow
-            + " · gap " + (Number(guide.row_gap) || 0) + "/" + (Number(guide.column_gap) || 0);
-          tracks.innerHTML = "";
-        } else if (guide.type === "grid") {
-          axis.className = "layout-guide-axis is-grid";
-          const cols = guide.columns || [];
-          const rows = guide.rows || [];
-          label.textContent = "Grid · " + cols.length + "×" + rows.length
-            + " · gap " + (Number(guide.column_gap) || 0) + "/" + (Number(guide.row_gap) || 0);
-          tracks.innerHTML = "";
-          const colCount = Math.max(1, cols.length || 1);
-          const rowCount = Math.max(1, rows.length || 1);
-          for (let c = 1; c < colCount; c += 1) {
-            const line = document.createElement("div");
-            line.className = "layout-guide-track is-col";
-            line.style.left = ((c / colCount) * 100) + "%";
-            tracks.appendChild(line);
-          }
-          for (let r = 1; r < rowCount; r += 1) {
-            const line = document.createElement("div");
-            line.className = "layout-guide-track is-row";
-            line.style.top = ((r / rowCount) * 100) + "%";
-            tracks.appendChild(line);
-          }
-        }
+        assist.appendChild(box);
+        guides.set(guide.id, box);
+      }
+      updateRect(box, nodes.get(guide.id) || guide);
+      updateLayoutGuide(box, guide);
+    }
+    for (const [id, box] of guides) {
+      if (!wantedGuides.has(id)) {
+        box.remove();
+        guides.delete(id);
       }
     }
-    existingGuides.forEach((box, id) => { if (!guideWanted.has(id)) box.remove(); });
-    if (scene.layout_assist) {
-      const existing = new Map();
-      assist.querySelectorAll(":scope > .assist-bounds[data-id]").forEach((el) => existing.set(el.dataset.id, el));
-      for (const node of scene.nodes || []) {
-        wanted.add(node.id);
-        let box = existing.get(node.id);
-        if (!box) {
-          box = document.createElement("div");
-          box.className = "assist-bounds";
-          box.dataset.id = node.id;
-          assist.appendChild(box);
-        }
-        box.style.left = node.x + "px";
-        box.style.top = node.y + "px";
-        box.style.width = node.w + "px";
-        box.style.height = node.h + "px";
+    for (const [id, box] of bounds) {
+      if (!nodes.has(id)) {
+        box.remove();
+        bounds.delete(id);
       }
-      existing.forEach((box, id) => { if (!wanted.has(id)) box.remove(); });
-    } else {
-      assist.querySelectorAll(":scope > .assist-bounds").forEach((el) => el.remove());
-      assist.querySelectorAll(":scope > .layout-guide").forEach((el) => el.remove());
+    }
+    for (const node of scene.nodes || []) {
+      let box = bounds.get(node.id);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "assist-bounds";
+        box.dataset.id = node.id;
+        assist.appendChild(box);
+        bounds.set(node.id, box);
+      }
+      updateRect(box, node);
+    }
+  }
+
+  function updateLayoutGuide(box, guide) {
+    const axis = box.firstChild;
+    const label = axis.nextSibling;
+    const tracks = label.nextSibling;
+    const rowGap = Number(guide.row_gap) || 0;
+    const columnGap = Number(guide.column_gap) || 0;
+    const grid = guide.type === "grid";
+    const cols = grid ? (guide.columns?.length || 0) : 0;
+    const rows = grid ? (guide.rows?.length || 0) : 0;
+    const flow = String(guide.flow || "row");
+    const mode = grid ? "grid" : (flow.includes("column") ? "column" : "row");
+    const axisClass = "layout-guide-axis is-" + mode;
+    const caption = grid ? "Grid · " + cols + "×" + rows + " · gap " + columnGap + "/" + rowGap
+      : "Flex · " + flow + " · gap " + rowGap + "/" + columnGap;
+    if (box.dataset.type !== guide.type) box.dataset.type = guide.type;
+    if (axis.className !== axisClass) axis.className = axisClass;
+    if (label.textContent !== caption) label.textContent = caption;
+    if (tracks.__columns === cols && tracks.__rows === rows) return;
+    tracks.__columns = cols;
+    tracks.__rows = rows;
+    if (tracks.firstChild) tracks.textContent = "";
+    for (let c = 1; c < cols; c += 1) {
+      const line = document.createElement("div");
+      line.className = "layout-guide-track is-col";
+      line.style.left = ((c / cols) * 100) + "%";
+      tracks.appendChild(line);
+    }
+    for (let r = 1; r < rows; r += 1) {
+      const line = document.createElement("div");
+      line.className = "layout-guide-track is-row";
+      line.style.top = ((r / rows) * 100) + "%";
+      tracks.appendChild(line);
     }
   }
 
@@ -517,8 +586,7 @@
   function updateSelection(scene, selection) {
     const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
     const selected = runMode ? new Set() : new Set(scene.selected_ids || []);
-    const nodes = scene.__nodeById || new Map((scene.nodes || []).map((node) => [node.id, node]));
-    scene.__nodeById = nodes;
+    const nodes = sceneNodesById(scene);
     const existing = selection.__selectionElements || new Map();
     if (!selection.__selectionElements) selection.__selectionElements = existing;
     selected.forEach((id) => {
@@ -539,23 +607,25 @@
         selection.appendChild(box);
         existing.set(id, box);
       }
-      box.style.left = node.x + "px";
-      box.style.top = node.y + "px";
-      box.style.width = node.w + "px";
-      box.style.height = node.h + "px";
+      updateRect(box, node);
     });
     existing.forEach((box, id) => { if (!selected.has(id) || !nodes.has(id)) { box.remove(); existing.delete(id); } });
   }
 
-  /** 仅更新交互覆盖层；选择、拖动和辅助线变化不得重建控件 DOM。 */
+  /** Selection updates leave both the widget stack and the layout assist alone. */
   function updateInteraction(scene, roots, changedNode, options) {
     if (!scene || !roots) return;
-    const opts = options || {};
     if (changedNode) {
-      const widget = roots.screen.__widgetElements && roots.screen.__widgetElements.get(changedNode.id);
-      if (widget) applyBoxStyle(widget, changedNode);
+      const widgets = roots.screen.__widgetElements;
+      const widget = widgets && widgets.get(changedNode.id);
+      if (widget) widgets.set(changedNode.id, syncWidget(changedNode, widget));
+      if (!options || options.assist !== false) {
+        const bounds = roots.assist.__bounds?.get(changedNode.id);
+        const guide = roots.assist.__guides?.get(changedNode.id);
+        if (bounds) updateRect(bounds, changedNode);
+        if (guide) updateRect(guide, changedNode);
+      }
     }
-    if (opts.assist !== false) updateAssist(scene, roots.assist);
     updateSelection(scene, roots.selection);
   }
 
@@ -564,11 +634,12 @@
     const widget = roots.screen.__widgetElements && roots.screen.__widgetElements.get(node.id);
     if (!widget) return;
     if (base && Number.isFinite(Number(base.x)) && Number.isFinite(Number(base.y))) {
-      widget.style.transform = "translate3d(" + (node.x - base.x) + "px," + (node.y - base.y) + "px,0)";
-      widget.style.width = node.w + "px";
-      widget.style.height = node.h + "px";
+      const transform = "translate3d(" + (node.x - base.x) + "px," + (node.y - base.y) + "px,0)";
+      if (widget.style.transform !== transform) widget.style.transform = transform;
+      widget.__transformed = true;
+      updateSize(widget, widget.__rect, node.w, node.h);
     } else {
-      applyBoxStyle(widget, node);
+      roots.screen.__widgetElements.set(node.id, syncWidget(node, widget));
     }
   }
 
@@ -669,24 +740,25 @@
     if (roots.stage) roots.stage.classList.add("is-component-scope");
   }
 
+  function updateScreenBackground(screen, sceneScreen) {
+    const background = screen.dataset.previewFallback === "overlay" ? "transparent" : (sceneScreen?.bg_color || "#f3f5f7");
+    if (screen.__background === background) return;
+    screen.style.background = background;
+    screen.__background = background;
+  }
+
   function paintScene(scene, roots) {
     const screen = roots.screen;
-    const assist = roots.assist;
-    const selection = roots.selection;
     const sw = scene.screen.width;
     const sh = scene.screen.height;
-    screen.style.width = sw + "px";
-    screen.style.height = sh + "px";
-    // WASM overlay 时背景必须透明，否则会盖住下方 #lvgl-canvas（inline style 优先于 CSS）。
-    if (screen.dataset.previewFallback === "overlay") {
-      screen.style.background = "transparent";
-    } else {
-      screen.style.background = scene.screen.bg_color || "#f3f5f7";
-    }
+    const size = screen.__size || (screen.__size = {});
+    const needsFit = size.w !== sw || size.h !== sh;
+    updateSize(screen, size, sw, sh);
+    if (needsFit) fitStage(roots.stage, sw, sh);
+    updateScreenBackground(screen, scene.screen);
     reconcileWidgets(scene, screen);
-    updateInteraction(scene, roots);
-    updateEditScope(roots, scene.edit_scope);
-    fitStage(roots.stage, sw, sh);
+    updateAssist(scene, roots.assist);
+    updateSelection(scene, roots.selection);
   }
 
   let zoomOverride = null;
@@ -722,17 +794,9 @@
   global.CanvasRenderer = {
     buildSceneFromSnapshot,
     paintScene,
+    updateScreenBackground,
     updateInteraction,
-    updatePreviewNode: function (node, roots) {
-      const cache = roots.screen.__widgetElements;
-      const old = cache && cache.get(node.id);
-      if (!old) return;
-      const next = renderNode(node);
-      next.dataset.signature = nodeSignature(node);
-      old.replaceWith(next);
-      cache.set(node.id, next);
-    },
-    updateSelectionOnly: function (scene, selection) { updateSelection(scene, selection); },
+    updateSelectionOnly: updateSelection,
     updateTransientNode,
     updateMarquee,
     updateLayoutTarget,

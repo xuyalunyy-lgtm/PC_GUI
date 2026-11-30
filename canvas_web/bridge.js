@@ -10,7 +10,7 @@
       start: function (bridge) {
         global.chrome.webview.addEventListener("message", function (event) {
           const envelope = event.data || {};
-          for (const message of (envelope.messages || [])) bridge.safeHandleInbound(message);
+          bridge.handleEnvelope(envelope);
         });
       },
       send: function (payload) {
@@ -28,7 +28,7 @@
             try {
               const res = await fetch("/api/pull?wait=20", { cache: "no-store" });
               const data = await res.json();
-              for (const message of (data.messages || [])) bridge.safeHandleInbound(message);
+              bridge.handleEnvelope(data);
             } catch (_err) {
               await new Promise(function (r) { setTimeout(r, 150); });
             }
@@ -83,11 +83,11 @@
     },
     revisionHistory: [],
 
-    _recordMessage: function (direction, message) {
+    _recordMessage: function (direction, message, bytes) {
       const key = direction === "in" ? "inbound" : "outbound";
       this.telemetry[key + "_messages"] += 1;
       try {
-        this.telemetry[key + "_bytes"] += new Blob([JSON.stringify(message || {})]).size;
+        this.telemetry[key + "_bytes"] += bytes ?? new Blob([JSON.stringify(message || {})]).size;
       } catch (_err) { /* Telemetry must never affect the message path. */ }
     },
 
@@ -111,9 +111,17 @@
       this._transport.start(this);
     },
 
-    safeHandleInbound(message) {
+    handleEnvelope(envelope) {
+      const messages = envelope.messages || [];
+      const sizes = envelope.message_bytes || [];
+      for (let index = 0; index < messages.length; index += 1) {
+        this.safeHandleInbound(messages[index], sizes[index]);
+      }
+    },
+
+    safeHandleInbound(message, bytes) {
       try {
-        this.handleInbound(message);
+        this.handleInbound(message, bytes);
       } catch (error) {
         this.push({
           type: "client_error",
@@ -129,9 +137,9 @@
       this.push({ type: "request_ui_sync" });
     },
 
-    handleInbound(message) {
+    handleInbound(message, bytes) {
       if (!message || typeof message !== "object") return;
-      this._recordMessage("in", message);
+      this._recordMessage("in", message, bytes);
       const type = String(message.type || "");
       if (type === "load") {
         const rev = Number(message.revision) || 0;
@@ -162,7 +170,6 @@
         if (this.revisionHistory.length > 2048) this.revisionHistory.shift();
         if (message.options) Object.assign(this.options, message.options);
         if (this.onPatch) this.onPatch(message.operations || [], this.revision, this.snapshot, message.scene || null, message.scene_delta || null);
-        if (message.options && this.onOptions) this.onOptions(this.options);
         this.ack();
         return;
       }
@@ -172,6 +179,8 @@
         return;
       }
       if (type === "scene") {
+        if (message.revision != null && Number(message.revision) !== this.revision) return;
+        if (message.options) Object.assign(this.options, message.options);
         if (this.onLoad) this.onLoad(null, this.revision, message.scene);
         return;
       }
@@ -182,7 +191,6 @@
         return;
       }
       if (type === "ui_state") {
-        if (message.options) Object.assign(this.options, message.options);
         this.uiProjection = message;
         this.uiSyncPending = false;
         if (this.onUiState) this.onUiState(message);

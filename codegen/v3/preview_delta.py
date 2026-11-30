@@ -12,6 +12,7 @@ HOT_OPS = frozenset({
 LAYOUT_OPS = frozenset({"configure_flex", "configure_grid", "set_grid_cell"})
 TREE_OPS = frozenset({"create", "attach", "delete", "begin_page", "end_page", "reset"})
 RESOURCE_OPS = frozenset({"load_image", "load_font"})
+MARKER_OPS = frozenset({"reset", "commit", "begin_page", "end_page", "register_event"})
 
 
 def _size_kind(value: Any) -> str:
@@ -56,26 +57,16 @@ def _structure_fingerprint(ops: list[dict[str, Any]], screen: dict[str, Any]) ->
     return key, reasons
 
 
-def _op_identity(op: dict[str, Any]) -> str:
-    name = str(op.get("op") or "")
-    handle = int(op.get("handle") or 0)
+def _op_identity(op: dict[str, Any]) -> tuple:
+    name = op.get("op")
+    handle = op.get("handle") or 0
     if name == "apply_style":
-        return json.dumps(
-            {"op": name, "handle": handle, "name": op.get("name"), "part": op.get("part"), "state": op.get("state")},
-            sort_keys=True,
-        )
-    if name == "set_geometry":
-        return json.dumps({"op": name, "handle": handle}, sort_keys=True)
-    if name in {"set_text", "set_value", "set_state", "show", "hide", "set_options", "set_placeholder", "set_scrollable"}:
-        return json.dumps({"op": name, "handle": handle, "role": op.get("role")}, sort_keys=True)
+        return name, handle, op.get("name"), op.get("part"), op.get("state")
     if name == "load_font":
-        return json.dumps(
-            {"op": name, "size": op.get("size"), "family": op.get("family"), "digest": op.get("digest") or op.get("asset")},
-            sort_keys=True,
-        )
-    if name == "load_image":
-        return json.dumps({"op": name, "handle": handle, "asset": op.get("asset")}, sort_keys=True)
-    return json.dumps({"op": name, "handle": handle, "payload": op}, sort_keys=True, default=str)
+        return name, op.get("size"), op.get("family")
+    if name in {"show", "hide"}:
+        return "visibility", handle
+    return name, handle, op.get("role")
 
 
 def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]) -> dict[str, Any]:
@@ -119,14 +110,19 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
             "structure_key": next_key,
         }
 
-    prev_map = {_op_identity(op): op for op in previous.get("ops") or [] if isinstance(op, dict)}
-    next_map = {_op_identity(op): op for op in next_ops if isinstance(op, dict)}
+    prev_map = {_op_identity(op): op for op in previous.get("ops") or [] if op["op"] not in MARKER_OPS}
+    next_map = {_op_identity(op): op for op in next_ops if op["op"] not in MARKER_OPS}
+    if prev_map.keys() - next_map.keys():
+        # No sparse opcode means "restore the LVGL default". A new
+        # host must clear styles, images and text absent from the new program.
+        return {"kind": "full", "generation": generation, "screen": screen,
+                "ops": next_ops, "reasons": ["removed_opcode"]}
     changed: list[dict[str, Any]] = []
     resource_only = True
     hot_only = True
     for key, op in next_map.items():
         prev = prev_map.get(key)
-        if prev is not None and json.dumps(prev, sort_keys=True, default=str) == json.dumps(op, sort_keys=True, default=str):
+        if prev == op:
             continue
         name = str(op.get("op") or "")
         if name in TREE_OPS or name in LAYOUT_OPS:
@@ -139,8 +135,6 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
             if name == "set_geometry" and any(_is_expr_size(op.get(axis)) for axis in ("x", "y", "w", "h")):
                 hot_only = False
                 resource_only = False
-        elif name in {"commit", "begin_page", "end_page", "register_event"}:
-            continue
         else:
             hot_only = False
             resource_only = False

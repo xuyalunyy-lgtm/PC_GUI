@@ -68,6 +68,8 @@ struct preview_host_t {
     uint8_t *rgba;
     size_t buffer_bytes;
     bool dirty;
+    bool batch_invalidation;
+    lv_scrollbar_mode_t rebuild_scrollbar_mode;
     int32_t dirty_x1;
     int32_t dirty_y1;
     int32_t dirty_x2;
@@ -122,6 +124,12 @@ static void mark_dirty(preview_host_t *host, int32_t x1, int32_t y1, int32_t x2,
 static preview_object_t *find_object(preview_host_t *host, uint32_t handle)
 {
     if(!host || handle == 0) return NULL;
+    /* Emitter handles are dense and in creation order. Keep the sparse
+     * lookup for external programs and reused handles after deletion. */
+    if(handle <= host->object_count) {
+        preview_object_t *item = &host->objects[handle - 1u];
+        if(item->alive && item->handle == handle) return item;
+    }
     for(uint32_t i = 0; i < host->object_count; i++) {
         preview_object_t *item = &host->objects[i];
         if(item->alive && item->handle == handle) return item;
@@ -345,10 +353,11 @@ static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixe
     int32_t y1 = area->y1 < 0 ? 0 : area->y1;
     int32_t x2 = area->x2 >= (int32_t)host->width ? (int32_t)host->width - 1 : area->x2;
     int32_t y2 = area->y2 >= (int32_t)host->height ? (int32_t)host->height - 1 : area->y2;
-    uint32_t source_width = (uint32_t)(area->x2 - area->x1 + 1);
+    uint32_t source_stride = lv_display_get_buf_active(display)->header.stride;
     for(int32_t y = y1; y <= y2; y++) {
         for(int32_t x = x1; x <= x2; x++) {
-            size_t source_index = ((size_t)(y - area->y1) * source_width + (size_t)(x - area->x1)) * 4u;
+            /* Direct mode flushes a dirty area but passes the whole draw buffer. */
+            size_t source_index = (size_t)y * source_stride + (size_t)x * 4u;
             size_t target_index = (size_t)y * host->stride + (size_t)x * 4u;
             /* XRGB8888 在 wasm little-endian 内存中的字节顺序为 B,G,R,X。 */
             host->rgba[target_index + 0] = pixels[source_index + 2];
@@ -405,7 +414,8 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     host->height = height;
     host->stride = width * 4u;
     host->buffer_bytes = (size_t)host->stride * height;
-    host->draw_buffer = (uint8_t *)malloc(host->buffer_bytes);
+    size_t draw_bytes = (size_t)lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_XRGB8888) * height;
+    host->draw_buffer = (uint8_t *)malloc(draw_bytes);
     host->rgba = (uint8_t *)calloc(1, host->buffer_bytes);
     if(!host->draw_buffer || !host->rgba) {
         preview_host_destroy(host);
@@ -419,7 +429,7 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     lv_display_set_default(host->display);
     lv_display_set_user_data(host->display, host);
     lv_display_set_color_format(host->display, LV_COLOR_FORMAT_XRGB8888);
-    lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)host->buffer_bytes, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)draw_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(host->display, flush_cb);
     host->screen = lv_display_get_screen_active(host->display);
     if(host->screen) {
@@ -566,6 +576,21 @@ int preview_host_set_geometry(preview_host_t *host, uint32_t generation, uint32_
     return 0;
 }
 
+static void set_font_if_changed(lv_obj_t *obj, const lv_font_t *font, lv_style_selector_t selector)
+{
+    lv_style_value_t previous;
+    if(lv_obj_get_local_style_prop(obj, LV_STYLE_TEXT_FONT, &previous, selector) != LV_STYLE_RES_FOUND
+       || previous.ptr != font) {
+        lv_obj_set_style_text_font(obj, font, selector);
+    }
+}
+
+static void set_label_text_if_changed(lv_obj_t *label, const char *text)
+{
+    const char *previous = lv_label_get_text(label);
+    if(!previous || strcmp(previous, text) != 0) lv_label_set_text(label, text);
+}
+
 int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text, int role)
 {
     (void)role;
@@ -573,13 +598,16 @@ int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t ha
     preview_object_t *item = find_object(host, handle);
     if(!item || !text) return -5;
     switch(item->kind) {
-        case PREVIEW_WIDGET_LABEL: lv_label_set_text(item->obj, text); break;
+        case PREVIEW_WIDGET_LABEL: set_label_text_if_changed(item->obj, text); break;
         case PREVIEW_WIDGET_BUTTON:
         case PREVIEW_WIDGET_ARC:
-            if(!item->helper) item->helper = lv_label_create(item->obj);
-            lv_label_set_text(item->helper, text);
-            lv_obj_set_style_text_font(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
-            lv_obj_center(item->helper);
+            if(!item->helper) {
+                item->helper = lv_label_create(item->obj);
+                if(!item->helper) return -4;
+                lv_obj_center(item->helper);
+            }
+            set_font_if_changed(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
+            set_label_text_if_changed(item->helper, text);
             break;
         case PREVIEW_WIDGET_CHECKBOX: lv_checkbox_set_text(item->obj, text); break;
         case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_options(item->obj, text); break;
@@ -933,15 +961,14 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
         case PREVIEW_STYLE_TRANSFORM_SCALE_X: lv_obj_set_style_transform_scale_x(obj, value, selector); break;
         case PREVIEW_STYLE_TRANSFORM_SCALE_Y: lv_obj_set_style_transform_scale_y(obj, value, selector); break;
         case PREVIEW_STYLE_FONT_SIZE:
-            item->font_size = value;
-            lv_obj_set_style_text_font(obj, font_for_size(host, value, item->font_family), selector);
-            if(item->helper) lv_obj_set_style_text_font(item->helper, font_for_size(host, value, item->font_family), LV_PART_MAIN);
+        case PREVIEW_STYLE_FONT_FAMILY: {
+            if(style_id == PREVIEW_STYLE_FONT_SIZE) item->font_size = value;
+            else item->font_family = value;
+            const lv_font_t *font = font_for_size(host, item->font_size, item->font_family);
+            set_font_if_changed(obj, font, selector);
+            if(item->helper) set_font_if_changed(item->helper, font, LV_PART_MAIN);
             break;
-        case PREVIEW_STYLE_FONT_FAMILY:
-            item->font_family = value;
-            lv_obj_set_style_text_font(obj, font_for_size(host, item->font_size, item->font_family), selector);
-            if(item->helper) lv_obj_set_style_text_font(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
-            break;
+        }
         case PREVIEW_STYLE_INDICATOR_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_INDICATOR | (selector & LV_STATE_ANY)); break;
         case PREVIEW_STYLE_KNOB_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_KNOB | (selector & LV_STATE_ANY)); break;
         default: return -7;
@@ -1060,10 +1087,23 @@ int preview_host_delete_object(preview_host_t *host, uint32_t generation, uint32
     return 0;
 }
 
+static void update_preview_layout(preview_host_t *host)
+{
+    lv_obj_update_layout(host->screen);
+    if(host->batch_invalidation) {
+        lv_obj_set_scrollbar_mode(host->screen, host->rebuild_scrollbar_mode);
+    }
+}
+
 int preview_host_commit(preview_host_t *host, uint32_t generation)
 {
     if(!current_generation(host, generation)) return -2;
-    lv_obj_update_layout(host->screen);
+    update_preview_layout(host);
+    if(host->batch_invalidation) {
+        host->batch_invalidation = false;
+        lv_display_enable_invalidation(host->display, true);
+        lv_obj_invalidate(host->screen);
+    }
     lv_refr_now(host->display);
     return 0;
 }
@@ -1279,10 +1319,48 @@ int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generati
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "core/lv_refr_private.h"
 
 #define EXPORT EMSCRIPTEN_KEEPALIVE
 EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
 EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
+EXPORT void js_preview_host_begin_rebuild(preview_host_t *host)
+{
+    if(!host || host->batch_invalidation) return;
+    host->batch_invalidation = true;
+    lv_display_enable_invalidation(host->display, false);
+    // Root geometry changes otherwise rescan every sibling for each child.
+    // Defer only the scrollbar calculation; keep scrolling and final pixels unchanged.
+    host->rebuild_scrollbar_mode = lv_obj_get_scrollbar_mode(host->screen);
+    lv_obj_set_scrollbar_mode(host->screen, LV_SCROLLBAR_MODE_OFF);
+}
+
+/* Only for a suspended candidate. Layout and animation must describe one
+ * frame across all bands; the caller publishes it after the last band. */
+EXPORT int js_preview_host_render_band(preview_host_t *host, uint32_t generation, uint32_t y, uint32_t rows)
+{
+    if(!current_generation(host, generation)) return -2;
+    if(!host->batch_invalidation || y >= host->height || rows == 0 || rows > host->height - y) return -6;
+    if(y == 0) {
+        update_preview_layout(host);
+        lv_anim_refr_now();
+    }
+
+    lv_display_t *display = host->display;
+    lv_display_enable_invalidation(display, true);
+    // LVGL 9.5 has no public API to clear the full-screen invalidation queued at display creation.
+    if(y == 0) lv_inv_area(display, NULL);
+    lv_area_t band = {0, (int32_t)y, (int32_t)host->width - 1, (int32_t)(y + rows) - 1};
+    lv_result_t result = lv_inv_area(display, &band);
+    lv_display_enable_invalidation(display, false);
+    if(result != LV_RESULT_OK) return -6;
+    lv_display_refr_timer(lv_display_get_refr_timer(display));
+    if(y + rows == host->height) {
+        host->batch_invalidation = false;
+        lv_display_enable_invalidation(display, true);
+    }
+    return 0;
+}
 EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
 EXPORT int js_preview_host_adopt_generation(preview_host_t *h, uint32_t g) { return preview_host_adopt_generation(h, g); }
 EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k) { return preview_host_create_object(h, g, id, k); }

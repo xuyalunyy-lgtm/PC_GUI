@@ -23,10 +23,10 @@
       screen_css_px: [global.screen.width, global.screen.height],
       user_agent: global.navigator.userAgent,
     };
-    bridge._recordMessage = function (direction, message) {
+    bridge._recordMessage = function (direction, message, bytes) {
       const key = (direction === "in" ? "inbound" : "outbound") + "_bytes";
       const before = this.telemetry[key];
-      previous.call(this, direction, message);
+      previous.call(this, direction, message, bytes);
       const payload = message.payload || message.result || message.intent;
       messages.push({
         direction: direction, type: message.type, sequence: message.sequence,
@@ -202,22 +202,42 @@
     target.dispatchEvent(new PointerEvent(type, init));
   }
 
-  async function resizeSelected(direction) {
+  async function resizeSelected(direction, round) {
     const handle = document.querySelector('.sel-handle[data-direction="' + direction + '"]');
     if (!handle) throw new Error("Missing resize handle " + direction);
     const rect = handle.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
-    pointer(handle, "pointerdown", x, y);
     const id = String(handle.dataset.id || "");
-    const before = Object.assign({}, sceneNode(id));
-    pointer(global, "pointermove", x + 16, y + 16);
+    const before = sceneNode(id);
+    if (!before) throw new Error("No scene geometry for resize target " + id);
+    const revision = bridge.revision;
+    // Move one logical grid step at any zoom, and reverse a shrinking
+    // gesture at the handle's minimum instead of silently testing a no-op.
+    const scale = Number(document.getElementById("stage").dataset.scale) || 1;
+    const step = Math.max(8, Number(bridge.options.grid_size) || 1);
+    const sign = round % 2 ? -1 : 1;
+    const offset = (size, nearEdge) => {
+      const shrinks = nearEdge ? sign > 0 : sign < 0;
+      return (shrinks && size < 8 + step ? -sign : sign) * step * scale;
+    };
+    const nextX = x + offset(before.w, direction.includes("w"));
+    const nextY = y + offset(before.h, direction.includes("n"));
+    pointer(handle, "pointerdown", x, y);
+    pointer(global, "pointermove", nextX, nextY);
     await frame();
-    pointer(global, "pointerup", x + 16, y + 16);
+    pointer(global, "pointerup", nextX, nextY);
+    const expected = sceneNode(id);
+    if (!expected || (expected.x === before.x && expected.y === before.y && expected.w === before.w && expected.h === before.h)) {
+      throw new Error("Resize " + direction + " did not change canvas geometry for " + id);
+    }
     await frame();
     await waitFor(function () {
-      const after = sceneNode(id);
-      return after && before && (after.x !== before.x || after.y !== before.y || after.w !== before.w || after.h !== before.h);
+      if (bridge.revision <= revision) return false;
+      const page = bridge.snapshot.pages.find((item) => item.name === currentPage());
+      const widget = page?.widgets.find((item) => item.id === id);
+      return widget && widget.x === expected.x && widget.y === expected.y
+        && widget.width === expected.w && widget.height === expected.h;
     }, "authoritative resize " + direction, 5000);
   }
 
@@ -737,7 +757,7 @@
     };
     const canvas = document.getElementById("lvgl-canvas");
     const projection = () => bridge.uiProjection || {};
-    const assetUrl = (widget) => ((projection().scene || {}).nodes || []).find(node => node.id === widget)?.asset_url;
+    const assetUrl = (widget) => global.CanvasInteract.getNode(widget)?.asset_url;
     const visible = (element) => !!(element && !element.hidden && element.getClientRects().length);
     const fetchAsset = (url) => global.fetch(url, { cache: "no-store" });
     const pixel = ([x, y]) => Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
@@ -957,7 +977,7 @@
 
       for (const direction of ["n", "ne", "e", "se", "s", "sw", "w", "nw"]) {
         began = now();
-        await resizeSelected(direction);
+        await resizeSelected(direction, round);
         timings.resize.push(now() - began);
       }
 

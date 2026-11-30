@@ -230,7 +230,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.app._set_run_mode(True)
         self.app._run_canvas_action("enable")
         before = self.app.read_spec()
-        projection = self.app._runtime_state_projection(before)
+        projection = self.app.ui_state(include_scene=False)["runtime_state"]
         self.assertEqual(projection["active_layer"], "session")
         self.assertGreater(projection["page_snapshots"]["main"], 0)
         result = self.app.handle_command({"name": "reset_runtime_state", "payload": {"layer": "page"}})

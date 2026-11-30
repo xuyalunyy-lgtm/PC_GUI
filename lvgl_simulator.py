@@ -713,7 +713,7 @@ def project_text(spec: dict[str, Any]) -> str:
     normalized project prevents the generated subset font from silently
     omitting those labels.
     """
-    project = normalize_project(spec)
+    project = normalize_project(spec, copy_data=False)
     values: list[str] = []
     visible_keys = {"text", "title", "placeholder", "hint"}
 

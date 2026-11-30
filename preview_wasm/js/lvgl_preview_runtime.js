@@ -37,6 +37,22 @@
     begin_page: 1, end_page: 1, register_event: 1, load_font: 1,
   });
 
+  function retainedStateKeys(program) {
+    const keys = new Set();
+    for (const op of program.ops) {
+      if (op.op === "load_font") keys.add(`font:${op.size}:${op.family || "cjk"}`);
+      else if (op.op === "apply_style") keys.add(`style:${op.handle}:${op.name}:${op.part}:${op.state}`);
+      else if (op.op === "load_image" || op.op.startsWith("set_")) keys.add(`${op.op}:${op.handle}:${op.role || ""}`);
+    }
+    return keys;
+  }
+
+  function keepsRetainedState(previous, next) {
+    if (!previous) return false;
+    for (const key of previous) if (!next.has(key)) return false;
+    return true;
+  }
+
   function sizeKindOf(value) {
     if (value && typeof value === "object" && value.kind) return String(value.kind);
     return "px";
@@ -371,6 +387,7 @@
     this._structKey = "";
     this._resourceScope = "";
     this._fontDigest = "";
+    this._retainedState = null;
     this._assetAbort = null;
     this._metrics = {
       full_rebuild_count: 0,
@@ -869,9 +886,7 @@
       }
       return this._applyProgramNow(program, isCurrent, options);
     };
-    const result = this._applyTail.then(run, run);
-    this._applyTail = result.catch(function () {});
-    return result;
+    return queueReplay(this, run, options);
   };
 
   /**
@@ -912,12 +927,13 @@
       const program = { ops: delta.ops || [], generation: nextGeneration, screen: delta.screen || {} };
       if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
       const reloadFonts = kind === "resource";
-      const mutate = await self._applyMutateOps(program, isCurrent, warnings, { reloadFonts, delta: true });
+      const mutate = await self._applyMutateOps(program, isCurrent, warnings, { ...options, reloadFonts, delta: true });
       if (mutate.stale || !isCurrent()) {
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
       const painted = self._paint();
+      self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
       self._frameSuspended = false;
       if (painted && options.onPaint) options.onPaint();
       self._recordApply("delta", mutate.applied, delta.reasons || [kind]);
@@ -939,10 +955,26 @@
         diagnostics: self.getDiagnostics(),
       };
     };
-    const result = this._applyTail.then(run, run);
-    this._applyTail = result.catch(function () {});
-    return result;
+    return queueReplay(this, run, options);
   };
+
+  function replayBudget(options, count) {
+    return options.yieldToUi && count > 256 && typeof global.requestAnimationFrame === "function"
+      ? global.performance.now() + 8 : Infinity;
+  }
+
+  function yieldReplay() {
+    return global.scheduler && typeof global.scheduler.yield === "function"
+      ? global.scheduler.yield() : new Promise((resolve) => global.setTimeout(resolve, 0));
+  }
+
+  function queueReplay(runtime, run, options) {
+    const start = () => options.yieldToUi && global.scheduler?.postTask
+      ? global.scheduler.postTask(run, { priority: "background" }) : run();
+    const result = runtime._applyTail.then(start, start);
+    runtime._applyTail = result.catch(function () {});
+    return result;
+  }
 
   LvglPreviewRuntime.prototype._applyMutateOps = async function (program, isCurrent, warnings, opts) {
     const reloadFonts = !!opts.reloadFonts;
@@ -956,21 +988,27 @@
       }
     }
     this._pendingAssets = [];
+    let deadline = replayBudget(opts, (program.ops || []).length);
     for (const op of program.ops || []) {
       if (!isCurrent()) return { applied: 0, stale: true };
-      if (!op || TREE_OPS[op.op]) continue;
+      if (!op || TREE_OPS[op.op] || op.op === "commit") continue;
       if (op.op === "load_image") {
         this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
         continue;
       }
       this._applyOp(op);
       applied += 1;
+      if (deadline !== Infinity && (applied & 31) === 0 && global.performance.now() >= deadline) {
+        await yieldReplay();
+        deadline = global.performance.now() + 8;
+      }
     }
     if (this._pendingAssets.length) {
       await Promise.all(this._pendingAssets);
       if (!isCurrent()) return { applied: 0, stale: true };
     }
-    if (this._pendingAssets.length || (opts.delta && applied)) {
+    if (applied || this._pendingAssets.length) {
+      if (!isCurrent()) return { applied: 0, stale: true };
       checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit" });
       applied += 1;
     }
@@ -999,6 +1037,7 @@
     const nextFontDigest = classification.fontDigest;
     const scope = program.resource_scope || "";
     const scopeChanged = scope !== this._resourceScope;
+    const nextStateKeys = retainedStateKeys(program);
     // An image which fails to load must not inherit the last project's
     // descriptor on an otherwise identical widget. Switch hosts, not just URLs.
     const canIncremental = !!(
@@ -1007,6 +1046,7 @@
       && !this._frameSuspended
       && this._structKey
       && this._structKey === nextStruct
+      && keepsRetainedState(this._retainedState, nextStateKeys)
       && this.width === nextWidth
       && this.height === nextHeight
       && typeof this.module._js_preview_host_adopt_generation === "function"
@@ -1026,12 +1066,13 @@
         font_reload: fontChanged,
       });
       try {
-        const mutate = await this._applyMutateOps(program, isCurrent, warnings, { reloadFonts: fontChanged });
+        const mutate = await this._applyMutateOps(program, isCurrent, warnings, { ...options, reloadFonts: fontChanged });
         if (mutate.stale || !isCurrent()) {
           this._recordApply("stale", 0, ["stale_request"]);
           return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
         }
         this._fontDigest = nextFontDigest;
+        this._retainedState = nextStateKeys;
         const painted = this._paint();
         this._frameSuspended = false;
         if (painted && options.onPaint) options.onPaint();
@@ -1104,6 +1145,7 @@
     let applied = 0;
     let painted = false;
     try {
+      this.module._js_preview_host_begin_rebuild(this.host);
       const fontOps = [];
       const otherOps = [];
       for (const op of program.ops) {
@@ -1120,21 +1162,44 @@
         if (!isCurrent()) return discard();
         applied += fontOps.length;
       }
+      let deadline = replayBudget(options, otherOps.length);
+      // Coalesce the program's commit and asynchronous image completion.
       for (const op of otherOps) {
         if (!isCurrent()) return discard();
+        if (op.op === "commit") continue;
         if (op.op === "load_image") {
           this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
           continue;
         }
         this._applyOp(op);
         applied += 1;
+        if (deadline !== Infinity && (applied & 31) === 0 && global.performance.now() >= deadline) {
+          await yieldReplay();
+          deadline = global.performance.now() + 8;
+        }
       }
       if (this._pendingAssets.length) {
         await Promise.all(this._pendingAssets);
-        if (!isCurrent()) return discard();
-        checkedCall(this, this.module._js_preview_host_commit(this.host, this.generation), { op: "commit_assets" });
       }
       if (!isCurrent()) return discard();
+      if (deadline === Infinity) {
+        checkedCall(this, module._js_preview_host_commit(candidate, nextGeneration), { op: "commit" });
+      } else {
+        // Opcode yielding is not enough: LVGL can spend a long task drawing
+        // a dense page in one commit. Refresh bands of the offscreen host,
+        // with the same layout and animation time, before a single blit.
+        const bandRows = Math.max(1, Math.min(24, Math.floor(16384 / nextWidth)));
+        const op = { op: "render_band" };
+        for (let y = 0; y < nextHeight; y += bandRows) {
+          const rows = Math.min(bandRows, nextHeight - y);
+          checkedCall(this, module._js_preview_host_render_band(candidate, nextGeneration, y, rows), op);
+          if (y + rows < nextHeight) {
+            await yieldReplay();
+            if (!isCurrent()) return discard();
+          }
+        }
+      }
+      applied += 1;
       // Only a committed host writes the canvas. In particular, resizing an
       // HTML canvas clears it even if the dimensions have not changed.
       painted = this._paint(true);
@@ -1153,6 +1218,7 @@
     this._frameSuspended = false;
     this._structKey = nextStruct;
     this._resourceScope = scope;
+    this._retainedState = nextStateKeys;
     this._fontDigest = nextFontDigest;
     this.rememberHandles(program);
     if (painted && options.onPaint) options.onPaint();
@@ -1206,7 +1272,7 @@
         }
       } else if (op.op === "set_geometry") {
         const objectId = map[Number(op.handle) || 0];
-        if (objectId) geometry[objectId] = JSON.parse(JSON.stringify(op));
+        if (objectId) geometry[objectId] = op;
       }
     }
     this._handleToId = map;
@@ -1239,7 +1305,7 @@
       const rc = this.module._js_preview_host_begin_transient_edit(this.host, this.generation, handle);
       if (rc < 0) return false;
     }
-    this._transientEdits[key] = { base: JSON.parse(JSON.stringify(base)), values: values.slice() };
+    this._transientEdits[key] = { values };
     return true;
   };
 
@@ -1493,6 +1559,7 @@
     this._structKey = "";
     this._resourceScope = "";
     this._fontDigest = "";
+    this._retainedState = null;
     this._handleToId = Object.create(null);
     this._idToHandle = Object.create(null);
     this._geometryById = Object.create(null);

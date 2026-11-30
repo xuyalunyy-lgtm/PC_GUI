@@ -15,7 +15,7 @@ acknowledgements. `publish_ui_state()` requests a full UI refresh.
 
 The shell still owns WebView2 initialization, repair, JSON decoding and process
 shutdown. It does not access the service's private canvas bridge or host fields.
-Existing bridge traffic retains its preview preparation and font-mount behavior.
+The document bridge owns the DSL snapshot. The DSL drawer formats that snapshot only while open, and an edited draft keeps the revision actually shown. Canvas messages own scene and selection; a page scene carries its options and document revision together. `ui_delta` carries changed inspector/tree fields; a full projection resets its sequence base. Widget rows outside the scroll viewport are not instantiated. Preview replay runs at background priority in design mode; a generation is marked current only after the real framebuffer is blitted for the active page, revision and resource scope.
 
 ## Scenario lifecycle
 

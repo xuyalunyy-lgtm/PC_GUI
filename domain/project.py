@@ -119,7 +119,7 @@ def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
 def project_font_sizes(spec: dict[str, Any]) -> list[int]:
     """Return every bitmap size the generator must emit, always including 14px."""
     sizes = {DEFAULT_FONT_SIZE, project_default_font_size(spec)}
-    project = normalize_project(spec)
+    project = normalize_project(spec, copy_data=False)
     for page in project.get("pages") or []:
         for widget in page.get("widgets") or []:
             if isinstance(widget, dict):
