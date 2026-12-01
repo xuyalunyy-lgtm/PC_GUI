@@ -95,6 +95,62 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
 
+    def test_copy_container_remaps_event_target_even_if_original_target_exists(self) -> None:
+        self.service._select_ids(["a"])
+        self.service.apply_widget_patch({"events": {"clicked": {"action": "hide", "target": "b"}}})
+        self.service._select_ids(["box"])
+        copied = self.service.handle_command({"name": "copy", "payload": {"request_id": "copy"}})
+        self.assertEqual(copied["result"]["request_id"], "copy")
+        for suffix in ("_copy", "_copy_2"):
+            pasted = self.service.handle_command({"name": "paste", "payload": {"request_id": suffix}})
+            self.assertTrue(pasted["result"]["ok"])
+            self.assertEqual(pasted["result"]["request_id"], suffix)
+            widgets = {w["id"]: w for w in self.service._document.spec["pages"][0]["widgets"]}
+            self.assertEqual(widgets["a" + suffix]["events"]["clicked"]["target"], "b" + suffix)
+            self.assertEqual(widgets["a" + suffix]["parent"], "box" + suffix)
+            self.assertEqual(widgets["a"]["events"]["clicked"]["target"], "b")
+
+    def test_referenced_target_delete_is_atomic_and_batch_delete_is_undoable(self) -> None:
+        self.service._select_ids(["a"])
+        self.service.apply_widget_patch({"events": {"pressed": {"action": "hide", "target": "b"}}})
+        self.service.apply_widget_patch({"text": "pending redo"})
+        self.service.handle_command({"name": "undo"})
+        self.service._select_ids(["b"])
+        before = self.service._document.spec
+        revision = self.service._document.revision
+        blocked = self.service.handle_command({"name": "delete"})
+        self.assertFalse(blocked["result"]["ok"])
+        self.assertIs(self.service._document.spec, before)
+        self.assertEqual(self.service._document.revision, revision)
+        self.assertEqual(self.service.selected_ids, ["b"])
+        self.service.handle_command({"name": "redo"})
+        self.assertEqual(self.service._document.spec["pages"][0]["widgets"][1]["text"], "pending redo")
+        before = self.service._document.spec
+        self.service._select_ids(["a", "b"])
+        deleted = self.service.handle_command({"name": "delete", "payload": {"request_id": "delete"}})
+        self.assertTrue(deleted["result"]["ok"])
+        self.assertEqual(deleted["result"]["request_id"], "delete")
+        self.assertEqual([w["id"] for w in self.service._document.spec["pages"][0]["widgets"]], ["box"])
+        self.service.handle_command({"name": "undo"})
+        self.assertEqual(self.service._document.spec, before)
+
+    def test_failed_paste_keeps_redo_when_external_target_is_missing(self) -> None:
+        self.service._select_ids(["a"])
+        self.service.apply_widget_patch({"events": {"clicked": {"action": "show", "target": "b"}}})
+        self.service.handle_command({"name": "copy"})
+        self.service.handle_command({"name": "new_page"})
+        self.service.handle_command({"name": "add_widget", "payload": {"widget_type": "button"}})
+        added = self.service._document.spec
+        self.service.handle_command({"name": "undo"})
+        before = self.service._document.spec
+        revision = self.service._document.revision
+        result = self.service.handle_command({"name": "paste"})
+        self.assertFalse(result["result"]["ok"])
+        self.assertIs(self.service._document.spec, before)
+        self.assertEqual(self.service._document.revision, revision)
+        self.service.handle_command({"name": "redo"})
+        self.assertEqual(self.service._document.spec, added)
+
     def test_external_control_requires_explicit_properties(self) -> None:
         self.service._select_ids(["a"])
         with self.assertRaisesRegex(ValueError, "explicit property selection"):

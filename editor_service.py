@@ -1504,7 +1504,9 @@ class EditorService:
             return {"ok": False, "error": f"unknown command: {name}"}
         try:
             result = fn()
-            if result is None:
+            # Keyboard handlers return Tk's "break" sentinel. At the command
+            # boundary they still need a request-id-bearing acknowledgement.
+            if result is None or result == "break":
                 result = {"ok": True}
             deferred = isinstance(result, dict) and bool(result.get("_defer_command_result"))
             if name == "request_code":
@@ -4595,13 +4597,18 @@ class EditorService:
         if self.run_mode or not self.selected_widget:
             return "break" if self.run_mode else None
         spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        drop: set[str] = set()
+        for widget_id in self.selected_ids or [self.selected_widget]:
+            if widget_id not in drop:
+                drop.update(descendant_ids(widget_id, widgets))
+        remaining = [item for item in widgets if item["id"] not in drop]
+        if len(remaining) == len(widgets):
+            return None
+        self._write_project_page_widgets(spec, remaining)
+        # Reject dangling references before changing selection or undo/redo.
+        validate_spec(spec)
         self._push_history()
-        drop = descendant_ids(str(self.selected_widget), self._active_widgets(spec))
-        if is_project_spec(spec):
-            page = next(item for item in spec["pages"] if item.get("name") == self.current_page)
-            page["widgets"] = [item for item in page.get("widgets", []) if str(item.get("id")) not in drop]
-        else:
-            spec["widgets"] = [item for item in spec["widgets"] if str(item.get("id")) not in drop]
         self.selected_widget = None
         self.selected_ids = []
         self._write_spec_to_editor(spec)
@@ -4626,7 +4633,6 @@ class EditorService:
             return None
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
-        self._push_history()
         existing = {str(item.get("id")) for item in widgets}
         mapping: dict[str, str] = {}
         for item in self._clipboard_widgets:
@@ -4653,11 +4659,17 @@ class EditorService:
             target = duplicate.get("target")
             if isinstance(target, str) and target in mapping:
                 duplicate["target"] = mapping[target]
+            for binding in (duplicate.get("events") or {}).values():
+                target = binding.get("target")
+                if isinstance(target, str) and target in mapping:
+                    binding["target"] = mapping[target]
             copies.append(duplicate)
         widgets.extend(copies)
         for item in copies:
             link_keyboard_and_textarea(widgets, item)
+        self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
+        self._push_history()
         self.selected_ids = [mapping[str(item["id"])] for item in self._clipboard_widgets if widget_parent_id(item) not in mapping]
         self.selected_widget = self.selected_ids[-1] if self.selected_ids else None
         self._write_spec_to_editor(spec)

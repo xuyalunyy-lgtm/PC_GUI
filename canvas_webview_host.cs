@@ -167,6 +167,9 @@ internal static class Program
         {
             FormBorderStyle = parent == IntPtr.Zero ? FormBorderStyle.Sizable : FormBorderStyle.None,
             ShowInTaskbar = parent == IntPtr.Zero,
+            // Minimizing a visual acceptance run suspends WebView2 animation
+            // frames, even though command acknowledgements keep arriving.
+            MinimizeBox = !automation,
             StartPosition = FormStartPosition.CenterScreen,
             Location = new Point(0, 0),
             Size = new Size(1440, 900),
@@ -548,7 +551,8 @@ internal static class Program
             catch (Exception ex)
             {
                 error = ex.ToString();
-                AutomationTrace(resultPath, "automation failed: " + ex.Message);
+                AutomationTrace(resultPath, "automation failed; window=" + form.WindowState
+                    + "; webVisible=" + web.Visible + "; " + ex.Message);
             }
             if (error != null)
             {

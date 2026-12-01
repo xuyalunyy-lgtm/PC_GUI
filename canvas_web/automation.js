@@ -115,7 +115,8 @@
   function frame() {
     return new Promise(function (resolve, reject) {
       const timer = global.setTimeout(function () {
-        reject(new Error("No animation frame produced by the visible WebView"));
+        reject(new Error("No animation frame produced by the visible WebView (visibility=" +
+          document.visibilityState + ", focused=" + document.hasFocus() + ")"));
       }, 1000);
       global.requestAnimationFrame(function () {
         global.clearTimeout(timer);
