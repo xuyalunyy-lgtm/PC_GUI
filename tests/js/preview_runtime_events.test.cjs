@@ -299,7 +299,7 @@ function previewHarness() {
     },
     document: { getElementById: (id) => id === "lvgl-canvas" ? canvas : null },
     ImageData: class { constructor(data, w, h) { Object.assign(this, { data, width: w, height: h }); } },
-    location: { search: "?automation=1&defer_wasm=1" }, addEventListener() {},
+    location: { hash: "", search: "?automation=1&defer_wasm=1" }, addEventListener() {},
     requestAnimationFrame(callback) { raf.set(++nextRaf, callback); return nextRaf; },
     cancelAnimationFrame(id) { raf.delete(id); },
     CanvasInteract: { setScene() {}, bind() {} },

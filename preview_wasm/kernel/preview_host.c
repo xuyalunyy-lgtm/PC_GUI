@@ -203,10 +203,15 @@ static int32_t read_widget_value(preview_object_t *item)
         case PREVIEW_WIDGET_ARC: return (int32_t)lv_arc_get_value(item->obj);
         case PREVIEW_WIDGET_SWITCH:
         case PREVIEW_WIDGET_CHECKBOX:
-        case PREVIEW_WIDGET_LED:
             return lv_obj_has_state(item->obj, LV_STATE_CHECKED) ? 1 : 0;
+        case PREVIEW_WIDGET_LED: return lv_led_get_brightness(item->obj) > LV_LED_BRIGHT_MIN;
         case PREVIEW_WIDGET_DROPDOWN: return (int32_t)lv_dropdown_get_selected(item->obj);
         case PREVIEW_WIDGET_ROLLER: return (int32_t)lv_roller_get_selected(item->obj);
+        case PREVIEW_WIDGET_TABVIEW: return (int32_t)lv_tabview_get_tab_active(item->obj);
+        case PREVIEW_WIDGET_TILEVIEW: {
+            lv_obj_t *tile = lv_tileview_get_tile_active(item->obj);
+            return tile ? lv_obj_get_index(tile) : 0;
+        }
         default: return 0;
     }
 }
@@ -511,6 +516,7 @@ int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32
         return -4;
     }
     if(kind == PREVIEW_WIDGET_BAR) lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_CLICKABLE);
+    if(kind == PREVIEW_WIDGET_LED) lv_led_off(item->obj);
     if(kind == PREVIEW_WIDGET_KEYBOARD) {
         lv_obj_add_flag(item->obj, LV_OBJ_FLAG_FLOATING);
         lv_obj_add_flag(item->obj, LV_OBJ_FLAG_HIDDEN);
@@ -656,6 +662,25 @@ int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t h
             lv_arc_set_range(item->obj, minimum, maximum);
             lv_arc_set_value(item->obj, value);
             break;
+        case PREVIEW_WIDGET_DROPDOWN:
+            if(lv_dropdown_get_option_count(item->obj)) lv_dropdown_set_selected(item->obj, LV_MAX(value, 0));
+            break;
+        case PREVIEW_WIDGET_ROLLER:
+            if(lv_roller_get_option_count(item->obj)) lv_roller_set_selected(item->obj, LV_MAX(value, 0), LV_ANIM_OFF);
+            break;
+        case PREVIEW_WIDGET_TABVIEW:
+            if(value >= 0 && (uint32_t)value < lv_tabview_get_tab_count(item->obj))
+                lv_tabview_set_active(item->obj, (uint32_t)value, LV_ANIM_OFF);
+            break;
+        case PREVIEW_WIDGET_TILEVIEW: {
+            lv_obj_t *tile = value >= 0 ? lv_obj_get_child(item->obj, value) : NULL;
+            if(tile && lv_obj_check_type(tile, &lv_tileview_tile_class))
+                lv_tileview_set_tile(item->obj, tile, LV_ANIM_OFF);
+            break;
+        }
+        case PREVIEW_WIDGET_LED:
+            /* Preview programs written before LEDs used set_state. */
+            return preview_host_set_checked(host, generation, handle, value != 0);
         default: return -6;
     }
     return 0;
@@ -812,7 +837,13 @@ int preview_host_set_checked(preview_host_t *host, uint32_t generation, uint32_t
 {
     if(!current_generation(host, generation)) return -2;
     preview_object_t *item = find_object(host, handle);
-    if(!item || (item->kind != PREVIEW_WIDGET_SWITCH && item->kind != PREVIEW_WIDGET_CHECKBOX)) return -5;
+    if(!item) return -5;
+    if(item->kind == PREVIEW_WIDGET_LED) {
+        if(checked) lv_led_on(item->obj);
+        else lv_led_off(item->obj);
+        return 0;
+    }
+    if(item->kind != PREVIEW_WIDGET_SWITCH && item->kind != PREVIEW_WIDGET_CHECKBOX) return -5;
     if(checked) lv_obj_add_state(item->obj, LV_STATE_CHECKED);
     else lv_obj_remove_state(item->obj, LV_STATE_CHECKED);
     return 0;

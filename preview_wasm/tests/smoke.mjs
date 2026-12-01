@@ -59,6 +59,10 @@ widgetKinds.forEach((kind, index) => {
       w: { kind: "px", value: 92 }, h: { kind: "px", value: 92 } },
   );
   if (kind !== "keyboard") galleryOps.push({ op: "show", handle });
+  if (kind === "dropdown" || kind === "roller") {
+    galleryOps.push({ op: "set_options", handle, text: "A\nB\nC" }, { op: "set_value", handle, value: 2 });
+  }
+  if (kind === "led") galleryOps.push({ op: "set_state", handle, checked: true });
 });
 galleryOps.push({ op: "commit" });
 await runtime.applyProgram({
@@ -66,6 +70,20 @@ await runtime.applyProgram({
   initial_page: "gallery", pages: ["gallery"], unsupported: [], ops: galleryOps,
 });
 const galleryFrame = runtime.copyFrame();
+for (const [kind, expected] of [["led", 1], ["dropdown", 2], ["roller", 2]]) {
+  const handle = widgetKinds.indexOf(kind) + 1;
+  const actual = runtime.module._js_preview_host_get_value(runtime.host, handle);
+  if (actual !== expected) throw new Error(`Incorrect ${kind} state after replay: ${actual}`);
+}
+for (const kind of ["led", "switch", "checkbox"]) {
+  const handle = widgetKinds.indexOf(kind) + 1;
+  for (const value of ["1", "0"]) {
+    if (!runtime.setTransientProperty(`gallery_${kind}`, "value", value)
+        || runtime.module._js_preview_host_get_value(runtime.host, handle) !== Number(value)) {
+      throw new Error(`Incorrect ${kind} state after setting numeric value ${value}`);
+    }
+  }
+}
 if (!galleryFrame || galleryFrame.length !== 590 * 394 * 4) throw new Error("gallery framebuffer size mismatch");
 
 // 直接喂入一个 1×1 GIF，验证走的是 LVGL GIF decoder，而不是浏览器首帧占位。

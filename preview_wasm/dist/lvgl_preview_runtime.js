@@ -1388,10 +1388,12 @@
     const handle = this._idToHandle[key];
     if (!handle || !this.module || !this.host) return false;
     const info = meta || {};
+    const kind = info.type || this._kindById[key];
     let op = null;
     if (name === "text") {
-      const kind = info.type || this._kindById[key];
       op = { op: "set_text", handle: handle, text: String(value == null ? "" : value), role: kind === "button" ? "button_label" : kind === "arc" ? "arc_label" : "" };
+    } else if (name === "value" && (kind === "switch" || kind === "checkbox" || kind === "led")) {
+      op = { op: "set_state", handle: handle, checked: Boolean(Number(value)) };
     } else if (name === "value" || name === "min_value" || name === "max_value") {
       op = {
         op: "set_value", handle: handle,

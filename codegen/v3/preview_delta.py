@@ -118,13 +118,18 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
         return {"kind": "full", "generation": generation, "screen": screen,
                 "ops": next_ops, "reasons": ["removed_opcode"]}
     changed: list[dict[str, Any]] = []
+    reset_selections = set()
     resource_only = True
     hot_only = True
     for key, op in next_map.items():
         prev = prev_map.get(key)
-        if prev == op:
-            continue
         name = str(op.get("op") or "")
+        if prev == op and not (name == "set_value" and op["handle"] in reset_selections):
+            continue
+        # LVGL resets the selected index when options are replaced. Replay
+        # the explicit selection that follows, even if its index didn't move.
+        if name == "set_options":
+            reset_selections.add(op["handle"])
         if name in TREE_OPS or name in LAYOUT_OPS:
             hot_only = False
             resource_only = False

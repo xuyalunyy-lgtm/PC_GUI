@@ -59,6 +59,37 @@ class PreviewProgramTests(unittest.TestCase):
         self.assertGreaterEqual(len(font_family_ops), 2)
         self.assertTrue(all(item.get("value") == "cjk" for item in font_family_ops))
 
+    def test_toggles_emit_only_checked_state_including_runtime_and_value_only_inputs(self) -> None:
+        for kind in ("switch", "checkbox", "led"):
+            for fields, expected in (({"value": 0}, False), ({"value": 1}, True),
+                                     ({"checked": False, "value": 1}, False),
+                                     ({"checked": True, "value": 1}, True)):
+                with self.subTest(kind=kind, fields=fields):
+                    spec = {"framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+                            "pages": [{"name": "main", "widgets": [{"id": "toggle", "type": kind, **fields}]}]}
+                    ops = emit_preview_program(lower_project(spec)).ops
+                    self.assertFalse(any(op["op"] == "set_value" for op in ops))
+                    self.assertEqual([op["checked"] for op in ops if op["op"] == "set_state"], [expected])
+
+    def test_options_delta_restores_only_the_affected_selection(self) -> None:
+        from codegen.v3.preview_delta import build_preview_delta
+
+        for kind in ("dropdown", "roller"):
+            with self.subTest(kind=kind):
+                widgets = [{"id": name, "type": kind, "text": "A\nB\nC", "value": 2}
+                           for name in ("first", "second")]
+                spec = {"framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+                        "pages": [{"name": "main", "widgets": widgets}]}
+                before = emit_preview_program(lower_project(spec), generation=1).to_dict()
+                widgets[0]["text"] = "X\nY\nZ"
+                after = emit_preview_program(lower_project(spec), generation=2).to_dict()
+                delta = build_preview_delta(before, after)
+                self.assertEqual(delta["kind"], "hot")
+                self.assertEqual([op["op"] for op in delta["ops"]], ["set_options", "set_value"])
+                options, selection = delta["ops"]
+                self.assertEqual(selection["handle"], options["handle"])
+                self.assertEqual(selection["value"], 2)
+
     def test_page_scoped_lowering_preserves_the_requested_program(self) -> None:
         spec = {
             "framework": "lvgl", "lvgl_version": "9", "initial_page": "main",

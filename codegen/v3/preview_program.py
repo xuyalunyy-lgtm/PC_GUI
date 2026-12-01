@@ -301,7 +301,12 @@ class PreviewProgramEmitter:
                     "dsl_path": widget.dsl_path,
                 })
 
-        if widget.value is not None:
+        checked = widget.checked
+        if kind in {WidgetKind.SWITCH, WidgetKind.CHECKBOX, WidgetKind.LED}:
+            # Run mode may also supply the numeric mirror of the checked state.
+            if checked is None and widget.value is not None:
+                checked = bool(widget.value)
+        elif widget.value is not None:
             self.ops.append({
                 "op": PreviewOpcode.SET_VALUE.value,
                 "handle": handle,
@@ -310,11 +315,11 @@ class PreviewProgramEmitter:
                 "max": widget.max_value,
                 "dsl_path": widget.dsl_path,
             })
-        if widget.checked is not None:
+        if checked is not None:
             self.ops.append({
                 "op": PreviewOpcode.SET_STATE.value,
                 "handle": handle,
-                "checked": widget.checked,
+                "checked": checked,
                 "dsl_path": widget.dsl_path,
             })
 

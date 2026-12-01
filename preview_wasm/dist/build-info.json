@@ -22,12 +22,12 @@
       "sha256": "371e4bc46cf68513c227706e61b93ad5c6a13f7838c7967b3fde158803a8a136"
     },
     "lvgl_preview.wasm": {
-      "bytes": 1668238,
-      "sha256": "402503cf5a10a66b69617e40449cd57ade5e66d6bb5f79cbb2c7e201721fec1c"
+      "bytes": 1668836,
+      "sha256": "51d40a8561fd1f2f04bc288d26fdfd53553dc5bd56d2cddfe8c7b9c46cbd0d07"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 67764,
-      "sha256": "f81621609f92dcc5fac84652742097e71d8c4eed67facd2881bc67db16682c1c"
+      "bytes": 67942,
+      "sha256": "e264e8099358f3748b5e082add944536476ad6faa462bfc9b74bcfd7fa8dbd9c"
     }
   }
 }
