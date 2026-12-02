@@ -56,6 +56,24 @@ class LvglAssetTests(unittest.TestCase):
         self.assertTrue(result.gif_scaled)
         self.assertEqual((result.width, result.height), (480, 5))
 
+    def test_v8_animation_upgrades_static_cache_and_preserves_frame_delays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "indicator.GIF"
+            first, second = (Image.new("RGB", (8, 4), color) for color in ("red", "blue"))
+            first.save(source, save_all=True, append_images=[second], duration=[30, 120], loop=2)
+            static = convert_image_to_lvgl(source, root, lvgl_version="8")
+            self.assertFalse(static.animated_gif)
+            animated = convert_image_to_lvgl(source, root, lvgl_version="8", lvgl8_gif_playback=True)
+            generated = animated.output.read_text("utf-8")
+            self.assertTrue(animated.animated_gif)
+            self.assertIn("const lv_img_dsc_t ui_img_indicator", generated)
+            self.assertIn("LV_IMG_CF_RAW", generated)
+            raw = bytes.fromhex(" ".join(re.findall(r"0x([0-9A-F]{2})", generated)))
+            self.assertEqual(raw, source.read_bytes())
+            self.assertEqual(convert_image_to_lvgl(source, root, lvgl_version="8"), static)
+            self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", static.output.read_text("utf-8"))
+
     def assert_gif_descriptor(self, descriptor, symbol, size, color):
         generated = descriptor.read_text(encoding="utf-8")
         data = generated.split(f"{symbol}_map[] = {{", 1)[1].split("};", 1)[0]
