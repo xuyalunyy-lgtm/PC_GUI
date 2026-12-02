@@ -3,3 +3,10 @@
 /preview_wasm/js/lvgl_preview_runtime.js text eol=lf
 /canvas_web/command_client.js text eol=lf
 /canvas_web/edit_session.js text eol=lf
+# v1 hashes cover on-disk bytes; image descriptors retain their published CRLF.
+/tests/golden/v1/**/*.c text eol=lf
+/tests/golden/v1/**/*.h text eol=lf
+/tests/golden/v1/**/*.json text eol=lf
+/tests/golden/v1/**/CMakeLists.txt text eol=lf
+/tests/golden/v1/**/dependencies/lvgl_assets/*.c text eol=crlf
+/tests/golden/v1/**/dependencies/lvgl_assets/*.meta.json text eol=crlf

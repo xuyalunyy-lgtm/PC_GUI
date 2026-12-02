@@ -42,8 +42,10 @@ class LvglAsset:
 
 
 def _write_if_changed(path: Path, content: str) -> None:
-    if not path.exists() or path.read_text(encoding="utf-8") != content:
-        path.write_text(content, encoding="utf-8")
+    # Device exports and v1 manifests hash the original Windows serialization.
+    data = content.replace("\n", "\r\n").encode("utf-8")
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
 
 
 def _converter_version(native_gif: bool, frame_count: int) -> int:

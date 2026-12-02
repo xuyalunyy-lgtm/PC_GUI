@@ -83,7 +83,7 @@ function harness() {
   elements.get("stage-wrap").clientWidth = 850;
   elements.get("stage-wrap").clientHeight = 600;
   const window = {
-    URLSearchParams, performance, location: { search: "?defer_wasm=1" }, addEventListener() {},
+    URLSearchParams, performance, location: { hash: "", search: "?defer_wasm=1" }, addEventListener() {},
     document: {
       getElementById: (id) => elements.get(id) || null,
       createElement: (tag) => new Element(tag),

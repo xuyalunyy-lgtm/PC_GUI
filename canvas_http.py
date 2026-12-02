@@ -6,7 +6,9 @@ import hmac
 import json
 import mimetypes
 import secrets
+import socket
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -169,6 +171,21 @@ class CanvasHttpBridge:
             def _reject(self, code: int, body: bytes) -> None:
                 self.close_connection = True
                 self._send(code, body, "text/plain")
+                if self.command == "POST":
+                    # Send EOF before closing a socket with unread request data.
+                    # Otherwise Windows can reset it before the client sees the status.
+                    try:
+                        self.connection.shutdown(socket.SHUT_WR)
+                        deadline = time.monotonic() + 0.25
+                        remaining = 64 * 1024
+                        while remaining and (timeout := deadline - time.monotonic()) > 0:
+                            self.connection.settimeout(timeout)
+                            chunk = self.rfile.read1(min(8192, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                    except OSError:
+                        pass  # Disconnected or timed out; rejection is complete.
 
             def _send(self, code: int, body: bytes, content_type: str) -> None:
                 self.send_response(code)

@@ -54,7 +54,7 @@ function harness(adapter = {}) {
   const timers = new Map();
   let timerId = 0;
   const sent = [];
-  const sandbox = { Blob };
+  const sandbox = { Blob, chrome: { webview: { postMessage: (message) => sent.push(message) } } };
   sandbox.window = sandbox;
   sandbox.setTimeout = (callback) => { timers.set(++timerId, callback); return timerId; };
   sandbox.clearTimeout = (id) => timers.delete(id);
@@ -63,7 +63,6 @@ function harness(adapter = {}) {
     vm.runInContext(fs.readFileSync(path.join(web, file), "utf8"), sandbox, { filename: file });
   }
   const bridge = sandbox.CanvasBridgeClient;
-  bridge._transport = { send: (message) => sent.push(message) };
   const session = sandbox.EditSession.create(adapter);
   const client = sandbox.CommandClient.create({
     editSession: session,
@@ -73,7 +72,7 @@ function harness(adapter = {}) {
   });
   bridge.intentDispatcher = (intent) => client.intent(intent);
   bridge.onCommandResult = (result) => client.resolveCommandResult(result);
-  return { bridge, client, session, sent, timers };
+  return { bridge, client, session, sent, timers, webview: sandbox.chrome.webview };
 }
 
 function pendingEdit() {
@@ -304,7 +303,7 @@ test("adapter and transport errors resolve requests without leaking waiters", as
   assert.equal(brokenEdit.timers.size, 0);
 
   const brokenTransport = harness();
-  brokenTransport.bridge._transport.send = () => { throw new Error("disconnected"); };
+  brokenTransport.webview.postMessage = () => { throw new Error("disconnected"); };
   const result = await brokenTransport.client.commandAsync("validate", {});
   assert.equal(result.ok, false);
   assert.equal(result.error, "disconnected");

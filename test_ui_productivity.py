@@ -392,8 +392,8 @@ class UiProductivityTests(unittest.TestCase):
         self.assertIn("#endif\n#include <QWidget>", header)
 
     def test_lvgl_example_generates_page_and_component(self):
-        out = ROOT / "_test_lvgl_output"
-        try:
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "out"
             run("generate", ROOT / "examples" / "lvgl_dashboard.json", "-o", out)
             source = (out / "lv_dashboard.c").read_text(encoding="utf-8")
             self.assertIn("static lv_obj_t *title;", source)
@@ -401,12 +401,6 @@ class UiProductivityTests(unittest.TestCase):
             self.assertIn("comp_meter_create(page, 160, 48)", source)
             self.assertNotIn("typedef struct", source)
             self.assertTrue((out / "comp_meter.c").exists())
-        finally:
-            for path in (out / "lv_dashboard.c", out / "lv_dashboard.h", out / "comp_meter.c", out / "comp_meter.h"):
-                if path.exists():
-                    path.unlink()
-            if out.exists():
-                out.rmdir()
 
     def test_dashboard_example_covers_all_widget_types(self):
         data = json.loads((ROOT / "examples" / "dashboard.json").read_text(encoding="utf-8"))
