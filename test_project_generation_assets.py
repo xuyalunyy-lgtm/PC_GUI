@@ -369,7 +369,7 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
     def test_native_preflight_and_cmake_use_only_actual_project_inputs(self) -> None:
         fake_lvgl = self.root / "lvgl"
         fake_lvgl.mkdir()
-        (fake_lvgl / "lvgl.h").touch()
+        (fake_lvgl / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
         stale = self.root / "converted-elsewhere"
         stale.mkdir()
         (stale / "ui_img___.c").write_text("not the project's image", encoding="utf-8")

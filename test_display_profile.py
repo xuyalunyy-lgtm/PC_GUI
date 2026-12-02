@@ -76,7 +76,11 @@ class DisplayProfileTests(unittest.TestCase):
                 Image.new("RGB", (24 * density, 24 * density)).save(encoded, "PNG")
                 editor._import_image({"base_asset": "power.png", "filename": f"power{density}.png",
                                       "data": base64.b64encode(encoded.getvalue()), "density": density})
-            editor._set_display_target({"target": {"width": 800, "height": 480}})
+            editor._set_display_target({"target": {"width": 800, "height": 480}, "lvgl_release": "8.4.0"})
+            editor._undo_edit()
+            self.assertEqual(editor.read_spec()["lvgl_version"], "9")
+            editor._redo_edit()
+            self.assertFalse(editor._canvas_options_payload()["wasm_preview"])
             saved = root / "copy" / "test.json"
             with patch("editor_service.pick_save_json_file", return_value=saved):
                 result = editor._command_save({}, save_as=True)
@@ -84,14 +88,20 @@ class DisplayProfileTests(unittest.TestCase):
             self.assertEqual({p.name for p in (saved.parent / "images").iterdir()},
                              {"power.png", "power2.png", "power4.png"})
             self.assertTrue(editor._command_open_file({"path": str(saved)})["ok"])
+            self.assertEqual(editor.read_spec()["lvgl_release"], "8.4.0")
+            self.assertNotIn("preview_program", editor.build_preview_scene(run_mode=True))
             output = root / "delivery"
             result = editor.generate_files(str(output))
             self.assertTrue(result["ok"], result)
             self.assertEqual([p.name for p in (output / "dependencies/images").iterdir()], ["power2.png"])
-            editor._set_display_target({"target": None})
+            manifest = json.loads((output / "ui_manifest.json").read_text("utf-8"))
+            self.assertEqual((manifest["lvgl_version"], manifest["lvgl_release"]), ("8", "8.4.0"))
+            self.assertTrue((output / "ui_lvgl8.h").is_file())
+            editor._set_display_target({"target": None, "lvgl_release": "9.5.0"})
             result = editor.generate_files(str(output))
             self.assertTrue(result["ok"], result)
             self.assertEqual([p.name for p in (output / "dependencies/images").iterdir()], ["power.png"])
+            self.assertFalse((output / "ui_lvgl8.h").exists())
 
     def test_device_geometry_assets_and_center_anchor(self):
         spec = design()

@@ -4,14 +4,16 @@ from __future__ import annotations
 import math
 
 from domain.project import MAX_FONT_SIZE, MIN_FONT_SIZE, normalize_project, project_default_font_size
+from domain.lvgl_targets import project_target
 from infrastructure.project_assets import normalize_asset_name
 
 
 def validate_display_settings(project: dict) -> None:
     target = project.get("display_target")
     if target is not None:
-        if project.get("framework") != "lvgl" or str(project.get("lvgl_version", "8")) != "9":
-            raise ValueError("等比适配需要 LVGL 9")
+        if project.get("framework") != "lvgl":
+            raise ValueError("等比适配需要 LVGL 工程")
+        project_target(project)
         if (not isinstance(target, dict) or set(target) != {"width", "height"}
                 or any(type(v) is not int or not 1 <= v <= 4096 for v in target.values())):
             raise ValueError("目标宽高必须是 1–4096 的整数")

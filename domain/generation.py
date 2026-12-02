@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from domain.generator_versions import parse_api_version
+from domain.lvgl_targets import project_target
 from domain.project import normalize_project, requires_data_port, requires_data_port_v4
 
 
@@ -17,8 +18,10 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
     project = normalize_project(spec, copy_data=False)
     requested = override if override is not None else project.get("generator_api_version")
     version = parse_api_version(requested) if requested is not None else (
-        2 if project.get("framework") == "lvgl" and str(project.get("lvgl_version", "9")) == "9" else 1
+        2 if project.get("framework") == "lvgl" and ("lvgl_release" in project or str(project.get("lvgl_version", "9")) == "9") else 1
     )
+    if project.get("framework") == "lvgl" and "lvgl_release" in project and version == 1:
+        raise ValueError(f"LVGL {project_target(project).release} 设备目标需要生成器 API v2 或更高版本")
     minimum = 4 if requires_data_port_v4(project) else 3 if requires_data_port(project) else 1
     if minimum >= 3:
         if project.get("framework") != "lvgl" or str(project.get("lvgl_version", "9")) != "9":
@@ -29,7 +32,15 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
     if any(c.get("plain_root") and any(w.get("events") for w in c.get("widgets", ()))
            for c in project.get("components") or () if isinstance(c, dict)):
         version = max(4, version)
-    return version if project.get("framework") == "lvgl" else 1
+    if project.get("framework") != "lvgl":
+        return 1
+    target = project_target(project)
+    if target.major == "8" and "lvgl_release" in project:
+        if any(w.get("events") for c in project.get("components") or () for w in c.get("widgets") or ()):
+            raise ValueError("LVGL 8 后端尚不支持组件内部事件")
+    if version > target.max_generator_api:
+        raise ValueError(f"LVGL {target.release} 尚不支持生成器 API v{version}，请选择 LVGL 9 或调整工程功能")
+    return version
 
 
 def capability_backend(version: int | str) -> Literal["v2", "v3"]:

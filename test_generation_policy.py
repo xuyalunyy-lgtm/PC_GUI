@@ -29,6 +29,43 @@ def project(**options):
 
 
 class GenerationPolicyTests(unittest.TestCase):
+    def test_device_release_is_independent_of_generator_version(self):
+        from project_diagnostics import diagnose_project
+        spec = project(lvgl_release="8.4.0", lvgl_version="8")
+        self.assertEqual(resolve_generation_target(spec), 2)
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release), self.assertRaisesRegex(ValueError, "v2"):
+                resolve_generation_target({**spec, "lvgl_release": release, "lvgl_version": release[0]}, 1)
+        with self.assertRaisesRegex(ValueError, "8.4.0"):
+            resolve_generation_target(spec, 4)
+        for release in ("9.5.0", "8.99.0"):
+            with self.subTest(release=release), self.assertRaises(ValueError):
+                validate_spec({**spec, "lvgl_release": release})
+        spec["pages"][0]["widgets"] = [{"id": "dial", "type": "scale"}]
+        issue, = [i for i in diagnose_project(spec) if i.code == "lvgl.target.unsupported"]
+        self.assertEqual((issue.page_id, issue.widget_id, issue.property), ("main", "dial", "type"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "delivery"
+            with self.assertRaisesRegex(ValueError, "main.dial"):
+                generate(spec, out)
+            self.assertFalse(out.exists())
+
+    def test_native_preflight_reads_sdk_headers_not_directory_name(self):
+        from lvgl_simulator import preflight
+        spec = project(lvgl_release="8.4.0", lvgl_version="8")
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp) / "lvgl-8.4.0"
+            sdk.mkdir()
+            (sdk / "lvgl.h").write_text("#include \"lv_version.h\"")
+            (sdk / "lv_version.h").write_text(
+                "#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n"
+            )
+            issues = preflight(spec, {"lvgl_root": str(sdk)}, check_assets=False)
+            self.assertTrue(any("8.4.0" in item.message and "9.5.0" in item.message for item in issues))
+            (sdk / "lv_version.h").write_text("#define LVGL_VERSION_MAJOR 8\n#define LVGL_VERSION_MINOR 4\n#define LVGL_VERSION_PATCH 0\n")
+            issues = preflight(project(lvgl_version="9"), {"lvgl_root": str(sdk)}, check_assets=False)
+            self.assertTrue(any("9.5.0" in item.message and "8.4.0" in item.message for item in issues))
+
     def test_defaults_overrides_and_legacy_frameworks(self):
         cases = [
             (project(), None, 2), (project(lvgl_version="8"), None, 1),

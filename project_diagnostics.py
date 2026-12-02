@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from domain.generation import capability_backend, resolve_generation_target
+from domain.lvgl_targets import project_target, unsupported_widget_setting
 
 import json
 from dataclasses import replace
@@ -203,10 +204,17 @@ def _check_capability_fields(
     dsl_path: str,
     *,
     generator: str,
+    lvgl_version: str,
     revision: int,
 ) -> list[GenerationIssue]:
     findings: list[GenerationIssue] = []
     type_name = str(widget.get("type") or "")
+    unsupported = unsupported_widget_setting(lvgl_version, widget)
+    if unsupported:
+        prop, message = unsupported
+        return [_issue("error", "capability", "lvgl.target.unsupported", message,
+                       dsl_path=f"{dsl_path}/{prop}", page_id=page_id, widget_id=str(widget.get("id") or ""),
+                       property=prop, revision=revision)]
     cap = widget_capability(type_name)
     backend = capability_backend(generator)
     if cap.get(backend) == "unsupported" or cap.get("wasm") == "unsupported":
@@ -427,7 +435,7 @@ def diagnose_project(
     targets = _EventTargets(project)
     for page_id, widget, dsl_path in _iter_page_widgets(project):
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -436,7 +444,7 @@ def diagnose_project(
     for comp_name, widget, dsl_path in _iter_component_widgets(project):
         page_id = f"component:{comp_name}"
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -503,7 +511,7 @@ def diagnose_project_incremental(
 
     try:
         target = resolve_generation_target(spec, generator)
-        if target != resolve_generation_target(previous_spec, generator):
+        if target != resolve_generation_target(previous_spec, generator) or project_target(spec) != project_target(previous_spec):
             return diagnose_project(
                 spec, resources=resources, generator=generator, revision=revision,
                 include_pass=include_pass, missing_asset_level=missing_asset_level,
@@ -576,7 +584,7 @@ def diagnose_project_incremental(
         if page_id not in changed_pages and not (str(widget.get("id") or "") in changed_widget_ids):
             continue
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -585,7 +593,7 @@ def diagnose_project_incremental(
         if page_id not in changed_pages and str(widget.get("id") or "") not in changed_widget_ids:
             continue
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))

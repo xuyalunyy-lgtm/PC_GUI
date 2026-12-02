@@ -150,7 +150,7 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
         "int main(int argc, char **argv)",
         "{",
         '    const char *output = argc > 1 ? argv[1] : "native_all_widgets.rgba";',
-        f"    preview_host_t *host = preview_host_create({SCREEN_W}, {SCREEN_H});",
+        f"    preview_host_t *host = preview_host_create({int(program['screen']['width'])}, {int(program['screen']['height'])});",
         "    if (!host) return 2;",
         "    int rc = 0;",
     ]

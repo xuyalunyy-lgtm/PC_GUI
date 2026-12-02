@@ -123,7 +123,7 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
-def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_program: dict | None = None) -> str:
+def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_program: dict | None = None, lvgl_release: str | None = None) -> str:
     from codegen.v3.emitters._util import enum_token, page_prefix
     from codegen.v3.resources import collect_resources, estimate_context_bytes
 
@@ -185,6 +185,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         "project": project.project,
         "framework": project.framework,
         "lvgl_version": project.lvgl_version,
+        **({"lvgl_release": lvgl_release} if lvgl_release else {}),
         "lvgl_version_range": [project.lvgl_version, "9.5.x"],
         "screen": {"width": project.screen_width, "height": project.screen_height},
         "initial_page": project.initial_page,
@@ -310,8 +311,12 @@ def generate_v3(
 ) -> list[Path]:
     project_dict = normalize_project(spec)
     validate_project(project_dict)
+    from domain.lvgl_targets import project_target
+    target = project_target(project_dict)
+    if api_version > target.max_generator_api:
+        raise ValueError(f"LVGL {target.release} 尚不支持生成器 API v{api_version}")
     from domain.display_profile import project_for_display
-    package_fonts = bool(project_dict.get("display_target"))
+    package_fonts = bool(project_dict.get("display_target") or project_dict.get("lvgl_release"))
     embed_lvgl_font = embed_lvgl_font or package_fonts
     project_dict = project_for_display(project_dict)
     if api_version not in {3, 4}:
@@ -419,5 +424,5 @@ def generate_v3(
         "ui_source_map.json",
         "ui_manifest.json",
     ])
-    paths.append(_write(out / "ui_manifest.json", emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict())))
+    paths.append(_write(out / "ui_manifest.json", emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict(), lvgl_release=project_dict.get("lvgl_release"))))
     return paths

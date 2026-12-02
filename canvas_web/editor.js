@@ -2572,6 +2572,9 @@
     const target = project.display_target || project.screen;
     settingsRevision = window.CanvasBridgeClient.revision;
     settingsResourceToken = lastUiState?.asset_context_token;
+    const releases = lastUiState?.lvgl_targets || [];
+    $("target-lvgl").replaceChildren(...releases.map(release => new Option(`LVGL ${release}`, release)));
+    $("target-lvgl").value = lastUiState?.lvgl_release || "";
     $("target-fit").checked = !!project.display_target;
     $("target-width").value = target.width;
     $("target-height").value = target.height;
@@ -2602,6 +2605,7 @@
   });
   $("display-library-close")?.addEventListener("click", () => $("display-library").close());
   $("target-save")?.addEventListener("click", () => saveLibrarySetting("set_display_target", {
+    lvgl_release: $("target-lvgl").value,
     target: $("target-fit").checked ? { width: Number($("target-width").value), height: Number($("target-height").value) } : null,
   }));
   async function updateImageVariant(remove) {

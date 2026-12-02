@@ -228,7 +228,8 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         callback = mock.Mock()
         profile = {"sdl_include": "include", "sdl_import": "import", "sdl_dll": "dll"}
 
-        def prepare(_destination, *, cancel_event, progress_callback):
+        def prepare(_destination, *, release, cancel_event, progress_callback):
+            self.assertEqual(release, "9.5.0")
             self.assertIs(cancel_event, token)
             progress_callback("runtime download")
             return profile, []

@@ -1,6 +1,6 @@
 # LVGL 可视化开发工具
 
-Windows 优先的 LVGL 9 UI 编辑器：即时预览、JSON DSL 编辑、原生 C 代码生成。需要 **Python 3.10+**。
+Windows 优先的 LVGL UI 编辑器：布局预览、JSON DSL 编辑、原生 C 代码生成。需要 **Python 3.10+**。
 
 产品范围与优先级见[项目大纲与实施路线](Agent_GUI.txt)；Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
 
@@ -27,15 +27,15 @@ python ui_editor.py
 ## 产品架构
 
 ```text
-真实视觉：LVGL WASM framebuffer（唯一控件外观真值）
+真实视觉：目标版本的原生 LVGL；9.5.0 另提供浏览器内 WASM framebuffer
 编辑交互：SVG/DOM Overlay（选中框、手柄、辅助线、吸附）
 即时反馈：Web 本地 Fast Path（手柄缩放/热属性不经 Python 往返）
 数据真值：Python ProjectDocument + Typed IR
 最终交付：Generator v2 默认 C 代码；V3 为 opt-in
 ```
 
-- **编辑 / 运行**：同一 WASM 画面；设计态由 Overlay 接管输入，运行态走 LVGL indev（可点击跳转、开关、滑块等）。
-- **DOM 近似层**：仅首帧与 WASM 故障降级，正常时不维护第二套完整控件绘制。
+- **编辑 / 运行**：9.5.0 使用同一 WASM 画面；设计态由 Overlay 接管输入，运行态走 LVGL indev。
+- **DOM 近似层**：8.4.0 在编辑器内显示布局近似图，实际外观与点击交互请用原生模拟器；9.5.0 在首帧或 WASM 不可用时使用近似图。
 - **Native 模拟器**：仅「验证 LVGL / 运行模拟器」时启动，编辑路径**不会**触发 CMake / Native 编译。
 
 ### 源码职责与依赖
@@ -120,7 +120,8 @@ python ui_productivity.py verify build/dashboard.cpp
 python ui_productivity.py doctor
 ```
 
-- GUI 固定 **LVGL 9**，默认 **Generator API v2**。
+- 在「适配与组件 → 设备 SDK」选择 **8.4.0** 或 **9.5.0**，点击「应用目标」后随工程保存。工程的 `lvgl_release` 是设备 SDK，不是 `generator_api_version`。首次原生验证会查找 `runtime/lvgl-<版本>/`，缺少对应源码时再下载。
+- 8.4.0 使用 Generator API v2 和 SDL2 原生验证。图片支持 `center`、`contain`、`cover`，GIF 使用首帧；不支持 V9 的 `scale` 控件、非等比 `stretch`、组件内部事件和需要生成器 v3/v4 的数据契约。
 - `generator_api_version=3` 为 opt-in，额外产出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
 - 生成版本由统一策略解析：显式 Python 调用参数优先于工程中的 `generator_api_version`，再使用默认版本；支持数字 `1`–`4` 及 `"v3"` 形式。数据契约要求至少 v3，契约 v2 要求至少 v4，且不会降低显式选择的较高版本。GUI、CLI 和诊断使用同一策略；v4 复用 v3 控件能力。
 - `generate` / `tune` 与 GUI 共用诊断规则；存在错误时非零退出。

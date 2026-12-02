@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from domain.generation import resolve_generation_target
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
 from infrastructure.assets import resolve_dependencies
@@ -26,7 +27,7 @@ from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
 
 
-LVGL9_SIMULATOR_TAG = "v9.5.0"
+LVGL9_SIMULATOR_TAG = f"v{DEFAULT_RELEASE}"
 LVGL_GITHUB_URL = "https://github.com/lvgl/lvgl.git"
 DOWNLOAD_HEADERS = {
     "User-Agent": "UI-Productivity-Tool/1.0 (+https://github.com)",
@@ -116,6 +117,7 @@ def lvgl_structure_key(spec: dict[str, Any]) -> str:
         widgets = [{key: widget.get(key) for key in widget if key not in live_hot_fields_for(widget)} for widget in page.get("widgets", [])]
         pages.append({"name": page.get("name"), "widgets": widgets})
     relevant = {
+        "lvgl_target": project_target(project).release,
         "screen": project.get("screen"),
         "components": project.get("components"),
         "pages": pages,
@@ -350,10 +352,10 @@ def sdl2_paths_at(root: Path) -> dict[str, str]:
     }
 
 
-def runtime_profile_at(root: Path) -> dict[str, str]:
+def runtime_profile_at(root: Path, release: str = DEFAULT_RELEASE) -> dict[str, str]:
     """Discover a complete runtime directory without changing files."""
     root = root.resolve()
-    lvgl = root / f"lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}"
+    lvgl = root / f"lvgl-{release}"
     tools = root / "toolchain"
     paths = {
         "lvgl_root": lvgl,
@@ -380,10 +382,10 @@ def font_converter_profile_at(root: Path) -> dict[str, str]:
     return {}
 
 
-def find_embedded_runtime() -> dict[str, str]:
+def find_embedded_runtime(release: str = DEFAULT_RELEASE) -> dict[str, str]:
     """Discover a complete sidecar runtime without changing files."""
     for root in runtime_search_roots():
-        profile = runtime_profile_at(root)
+        profile = runtime_profile_at(root, release)
         if profile:
             return profile
     return {}
@@ -395,6 +397,30 @@ def find_font_converter() -> dict[str, str]:
         if profile:
             return profile
     return {}
+
+
+def prepare_target_sdk(destination: Path, release: str, *, cancel_event=None, progress_callback=None) -> Path:
+    """Find the pinned sources or publish a completed download into the user cache."""
+    if release not in TARGETS:
+        raise ValueError(f"未注册的 LVGL SDK：{release}")
+    name = f"lvgl-{release}"
+    for root in (*runtime_search_roots(), destination):
+        if (root / name / "lvgl.h").is_file():
+            return root / name
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".lvgl-sdk-", dir=destination) as temp:
+        stage = Path(temp)
+        archive = stage / f"{name}.zip"
+        _download_zip(f"https://codeload.github.com/lvgl/lvgl/zip/refs/tags/v{release}", archive,
+                      cancel_event=cancel_event, progress_callback=progress_callback)
+        _extract_zip(archive, stage / name, "lvgl.h")
+        _check_cancel(cancel_event)
+        try:
+            (stage / name).rename(destination / name)
+        except FileExistsError:
+            if not (destination / name / "lvgl.h").is_file():
+                raise
+    return destination / name
 
 
 def _tool_available(command: str) -> bool:
@@ -469,7 +495,7 @@ def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG, *, cancel_
     destination.parent.mkdir(parents=True, exist_ok=True)
     git = shutil.which("git")
     if git:
-        _report(progress_callback, "下载 LVGL 9")
+        _report(progress_callback, f"下载 LVGL {tag}")
         result = _run_cancellable([git, "clone", "--depth", "1", "--branch", tag, LVGL_GITHUB_URL, str(destination)], cancel_event=cancel_event)
         if result.returncode == 0 and (destination / "lvgl.h").is_file():
             return destination, "git"
@@ -693,11 +719,18 @@ def download_font_converter(destination: Path, *, cancel_event: threading.Event 
     return profile, status
 
 
-def prepare_embedded_runtime(destination: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
+def prepare_embedded_runtime(destination: Path, *, release: str = DEFAULT_RELEASE, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[dict[str, str], list[str]]:
     """Populate a distributable runtime directory with all simulator prerequisites."""
     destination = destination.resolve()
     _report(progress_callback, "准备 LVGL 模拟器环境")
-    lvgl, method = download_lvgl9(destination / f"lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}", cancel_event=cancel_event, progress_callback=progress_callback)
+    if release != DEFAULT_RELEASE:
+        lvgl = prepare_target_sdk(destination, release, cancel_event=cancel_event, progress_callback=progress_callback)
+        shared = find_embedded_runtime()
+        if shared:
+            return {**shared, "lvgl_root": str(lvgl)}, [f"LVGL {release}: {lvgl}"]
+        method = "reuse"
+    else:
+        lvgl, method = download_lvgl9(destination / f"lvgl-{release}", cancel_event=cancel_event, progress_callback=progress_callback)
     tools, result = download_portable_toolchain(destination / "toolchain", cancel_event=cancel_event, progress_callback=progress_callback)
     font_tools, font_result = download_font_converter(destination / "font_tools", cancel_event=cancel_event, progress_callback=progress_callback)
     sdl_tools, sdl_result = prepare_sdl2_runtime(destination, cancel_event=cancel_event, progress_callback=progress_callback)
@@ -779,7 +812,8 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
     if converted:
         externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
         return f"#pragma once\n#include \"lvgl.h\"\n{externs}\n#define ui_project_font {default}\n"
-    aliases = "\n".join(f"#define {project_font_symbol(size)} lv_font_source_han_sans_sc_14_cjk" for size in sizes)
+    fallback = "(*LV_FONT_DEFAULT)" if project_target(spec).major == "8" else "lv_font_source_han_sans_sc_14_cjk"
+    aliases = "\n".join(f"#define {project_font_symbol(size)} {fallback}" for size in sizes)
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
 
 
@@ -958,14 +992,16 @@ def preflight(
     findings: list[PreflightFinding] = []
     try:
         validate_spec(spec)
+        api = resolve_generation_target(spec)
     except ValueError as exc:
         return [PreflightFinding("错误", f"DSL 无效: {exc}")]
     project = normalize_project(spec)
     if project.get("framework") != "lvgl":
         findings.append(PreflightFinding("错误", "真实模拟器第一版仅支持 LVGL 项目"))
-    if str(project.get("lvgl_version", "8")) != "9":
-        findings.append(PreflightFinding("错误", "真实模拟器第一版仅支持 LVGL 9"))
+    target = project_target(project)
     backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
+    if target.major == "8" and (backend != PREVIEW_BACKEND_SDL or api != 2):
+        findings.append(PreflightFinding("错误", "LVGL 8 原生模拟器需要 SDL2 和生成器 API v2，请选择设备 SDK"))
     if backend not in {PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS}:
         findings.append(PreflightFinding("错误", f"未知预览后端: {backend}（支持 sdl 或 windows_legacy）"))
     if backend == PREVIEW_BACKEND_SDL:
@@ -976,7 +1012,16 @@ def preflight(
             findings.append(PreflightFinding("错误", "SDL2 运行时未就绪：需要头文件、导入库和 SDL2.dll"))
     lvgl_root = Path(str(profile.get("lvgl_root", "")))
     if not lvgl_root.is_dir() or not (lvgl_root / "lvgl.h").is_file():
-        findings.append(PreflightFinding("错误", "LVGL 根目录无效：需要选择包含 lvgl.h 的 LVGL 9 源码目录"))
+        findings.append(PreflightFinding("错误", f"需要包含 lvgl.h 的 LVGL {target.release} 源码目录"))
+    else:
+        version_file = lvgl_root / "lv_version.h"
+        if not version_file.is_file():
+            version_file = lvgl_root / "lvgl.h"
+        macros = dict(re.findall(r"^#define\s+LVGL_VERSION_(MAJOR|MINOR|PATCH)\s+(\d+)",
+                                 version_file.read_text("utf-8"), re.MULTILINE))
+        actual = ".".join(macros.get(key, "?") for key in ("MAJOR", "MINOR", "PATCH"))
+        if actual != target.release:
+            findings.append(PreflightFinding("错误", f"工程要求 LVGL {target.release}，SDK 实际为 {actual}：{lvgl_root}"))
     cmake = str(profile.get("cmake", "cmake"))
     if not _tool_available(cmake):
         findings.append(PreflightFinding("错误", f"找不到 CMake: {cmake}"))
@@ -993,7 +1038,7 @@ def preflight(
             findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
         backend_name = "SDL2" if backend == PREVIEW_BACKEND_SDL else "Windows Driver 兼容"
-        findings.append(PreflightFinding("通过", f"LVGL 9 {backend_name} 模拟器预检通过"))
+        findings.append(PreflightFinding("通过", f"LVGL {target.release} {backend_name} 模拟器预检通过"))
     return findings
 
 
@@ -1030,12 +1075,15 @@ add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
     else:
         lvgl_sdl_includes = ""
         extra_defs += " UI_PREVIEW_WINDOWS=1"
+    v8 = profile.get("lvgl_major") == "8"
+    config = 'set(LV_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)' if v8 else ""
     return f'''cmake_minimum_required(VERSION 3.20)
 {compiler_line}project(ui_lvgl_simulator C)
+{config}
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Simulator does not build LVGL examples" FORCE)
-add_subdirectory("{lvgl_root}" lvgl_build)
+add_subdirectory("{lvgl_root}" lvgl_build EXCLUDE_FROM_ALL)
 {lvgl_sdl_includes}set(UI_GENERATED_SOURCES
     {source_lines}
 )
@@ -1739,14 +1787,16 @@ def create_project(
     output_dir = Path(output_dir).resolve()
     project_spec = normalize_project(spec)
     project_spec["generator_api_version"] = api
-    root = output_dir / ".ui_simulator"
+    v8 = project_target(project_spec).major == "8"
+    root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
-    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=True, resources=resources)
+    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources)
     font_profile = {**find_font_converter(), **profile}
     generate_project_font(project_spec, generated_dir, font_profile)
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
+    delivery_profile["lvgl_major"] = project_target(project_spec).major
     assets_dir = generated_dir / "dependencies" / "lvgl_assets"
     asset_sources = [path for path in emitted if path.parent == assets_dir and path.suffix == ".c"]
     source_dirs = {generated_dir / name for name in ("pages", "components", "data", "router", "user")}
@@ -1759,8 +1809,15 @@ def create_project(
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
-    _write_text_if_changed(root / "lv_conf.h", _lv_conf_text(width, height, delivery_profile["backend"]))
-    _write_text_if_changed(root / "simulator_main.c", _main_text(project_spec, delivery_profile["backend"]))
+    if v8:
+        from infrastructure import lvgl8_simulator
+        config = lvgl8_simulator.config(width, height, simulator_memory_budget(width, height))
+        main = lvgl8_simulator.MAIN
+    else:
+        config = _lv_conf_text(width, height, delivery_profile["backend"])
+        main = _main_text(project_spec, delivery_profile["backend"])
+    _write_text_if_changed(root / "lv_conf.h", config)
+    _write_text_if_changed(root / "simulator_main.c", main)
     _write_text_if_changed(root / "profile.json", json.dumps(delivery_profile, ensure_ascii=False, indent=2) + "\n")
     return project
 

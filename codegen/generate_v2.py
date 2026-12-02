@@ -47,10 +47,10 @@ def _style_fingerprint(props: dict[str, Any]) -> str:
 _POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
 
 
-def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]]) -> None:
+def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:
     if not pools:
         return
-    source.line("#if LV_VERSION_CHECK(9, 2, 0)")
+    source.line("#if LVGL_VERSION_MAJOR == 8 || LV_VERSION_CHECK(9, 2, 0)")
     source.line("#define UI_STYLE_PROPERTY(id) (id)")
     source.line("#else")
     source.comment("LVGL 9.0/9.1 store pointers to property IDs in const styles.")
@@ -69,9 +69,11 @@ def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]]) -> Non
             keys = ("pad_left", "pad_right", "pad_top", "pad_bottom") if key == "pad_all" else (key,)
             for prop in keys:
                 source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop.upper()}), {{ {field} }} }},")
-        source.line("LV_STYLE_CONST_PROPS_END")
+        if lvgl_version != "8":
+            source.line("LV_STYLE_CONST_PROPS_END")
         source.end_block(";")
-        source.line(f"static LV_STYLE_CONST_INIT({var}, (void *){var}_props);")
+        array = f"{var}_props" if lvgl_version == "8" else f"(void *){var}_props"
+        source.line(f"static LV_STYLE_CONST_INIT({var}, {array});")
     source.line("#undef UI_STYLE_PROPERTY")
     source.blank()
 
@@ -186,13 +188,25 @@ def _creator(widget: WidgetIR, lvgl_version: str) -> str:
         "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image,
         "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create",
     }
-    if widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
+    if lvgl_version == "8":
+        mapping.update(image="ui_image_box_create", meter="ui_meter_create")
+    elif widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
         return "lv_gif_create"
     if widget.props.get("component"):
         return f"comp_{widget.props['component']}_create"
     if widget.type not in mapping:
         raise ValueError(f"unsupported widget type '{widget.type}' at {widget.dsl_path}")
     return mapping[widget.type]
+
+
+def _widget_creation(widget: WidgetIR, parent: str, version: str) -> str:
+    args = parent
+    if version == "8":
+        if widget.type == "tabview":
+            args += ", LV_DIR_TOP, 40"
+        elif widget.type == "spinner":
+            args += ", 1000, 60"
+    return f"{_creator(widget, version)}({args})"
 
 
 _EVENT_CODES = {
@@ -298,6 +312,8 @@ def emit_page_files(
 
     source = CWriter()
     source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
+    if project.lvgl_version == "8":
+        source.include_local("ui_lvgl8.h")
     source.include_local(f"ui_page_{page.name}.h")
     source.include_local("ui_router.h")
     source.include_sys("string.h")
@@ -344,7 +360,7 @@ def emit_page_files(
         props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
         if props:
             pooled[_style_fingerprint(props)] = props
-    _emit_const_styles(source, pooled)
+    _emit_const_styles(source, pooled, project.lvgl_version)
     # event callbacks
     for widget in page.widgets:
         for event in widget.events:
@@ -458,7 +474,7 @@ def emit_page_files(
                     f"({parent_c}, {_size_expr(widget.width)}, {_size_expr(widget.height)});"
                 )
         else:
-            source.line(f"page->{widget.c_ident} = {_creator(widget, project.lvgl_version)}({parent_c});")
+            source.line(f"page->{widget.c_ident} = {_widget_creation(widget, parent_c, project.lvgl_version)};")
         source.line(f"if (!page->{widget.c_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
         if widget.needs_visual_frame and widget.visual_ident:
             source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
@@ -485,7 +501,7 @@ def emit_page_files(
             source._indent -= 1
             source.line("}")
         if widget.type == "image" and widget.props.get("asset"):
-            _emit_image_source(source, widget, f"page->{widget.c_ident}")
+            _emit_image_source(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
         if widget.type in {"slider", "bar", "arc"}:
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))
@@ -528,11 +544,15 @@ def emit_page_files(
             source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN);")
         if widget.props.get("checked") is True and widget.type in {"switch", "checkbox"}:
             source.line(f"lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED);")
-        _emit_layout(source, widget, f"page->{widget.c_ident}")
+        _emit_layout(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
         if widget.style and widget.style.props:
             props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
             if props:
-                source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, &ui_style_{_style_fingerprint(props)}, LV_PART_MAIN);")
+                style = f"&ui_style_{_style_fingerprint(props)}"
+                if project.lvgl_version == "8":
+                    # v8 supports const styles but its attachment API lacks const.
+                    style = f"(lv_style_t *){style}"
+                source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
         if embed_font and widget.type != "keyboard" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True)
@@ -656,7 +676,8 @@ def emit_page_files(
 
     def asset_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         if widget.type == "image":
-            w.line(f"if (page->{widget.c_ident}) lv_image_set_src(page->{widget.c_ident}, value);")
+            setter = "ui_image_set_src" if project.lvgl_version == "8" else "lv_image_set_src"
+            w.line(f"if (page->{widget.c_ident}) {setter}(page->{widget.c_ident}, value);")
 
     def bg_color_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         w.line(f"if (page->{widget.c_ident}) lv_obj_set_style_bg_color(page->{widget.c_ident}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
@@ -734,6 +755,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
 
     source = CWriter()
     source.include_local("ui_router.h")
+    if project.lvgl_version == "8":
+        source.include_local("ui_lvgl8.h")
     source.include_local("ui_controls.h")
     source.include_local("ui_hooks.h")
     source.include_sys("stdlib.h")
@@ -1055,9 +1078,20 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
-def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
+def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str) -> None:
     asset = str(widget.props["asset"])
     symbol = image_symbol(asset)
+    if version == "8":
+        align = widget.props.get("image_align", "contain")
+        if align == "center":
+            scale = min(65535, int(widget.props.get("image_scale", 256)))
+            source.line(f"lv_img_set_zoom(lv_obj_get_child({obj}, 0), {scale});")
+        else:
+            cover = "(void *)(uintptr_t)1" if align == "cover" else "NULL"
+            source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_SIZE_CHANGED, {cover});")
+            source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_REFRESH, {cover});")
+        source.line(f"ui_image_set_src({obj}, &{symbol});")
+        return
     if asset.lower().endswith(".gif"):
         source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
         source.line(f"lv_gif_set_src({obj}, &{symbol});")
@@ -1117,7 +1151,7 @@ def _grid_track(value: Any) -> str:
     return str(int(float(text)))
 
 
-def _emit_layout(source: CWriter, widget: WidgetIR, obj: str) -> None:
+def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> None:
     if widget.layout:
         props = widget.layout.props
         if widget.layout.type == "flex":
@@ -1135,7 +1169,8 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str) -> None:
                 if tracks:
                     name = f"{widget.c_ident}_{alias}"
                     values = ", ".join(_grid_track(track) for track in tracks)
-                    source.line(f"static const int32_t {name}[] = {{ {values}, LV_GRID_TEMPLATE_LAST }};")
+                    coord = "lv_coord_t" if version == "8" else "int32_t"
+                    source.line(f"static const {coord} {name}[] = {{ {values}, LV_GRID_TEMPLATE_LAST }};")
                 names.append(name)
             if names != ["NULL", "NULL"]:
                 source.line(f"lv_obj_set_grid_dsc_array({obj}, {', '.join(names)});")
@@ -1148,7 +1183,7 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str) -> None:
                     f"LV_GRID_ALIGN_{cell.y_align.upper()}, {cell.row}, {cell.row_span});")
 
 
-def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, str]:
+def emit_component_files(component, *, embed_font: bool = False, version: str = "9") -> tuple[str, str]:
     name = component.name
     external_bindings = [
         (widget, binding)
@@ -1200,6 +1235,8 @@ def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, s
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    if version == "8":
+        source.include_local("ui_lvgl8.h")
     if embed_font:
         source.include_local("ui_project_font.h")
     image_assets = sorted({image_symbol(str(widget.props["asset"])) for widget in component.widgets
@@ -1228,12 +1265,12 @@ def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, s
     for widget in component.widgets:
         obj = local_names.get(widget.c_ident, widget.c_ident)
         parent_c = parents.get(widget.parent_id, "root")
-        source.line(f"lv_obj_t *{obj} = {_creator(widget, '9')}({parent_c});")
+        source.line(f"lv_obj_t *{obj} = {_widget_creation(widget, parent_c, version)};")
         source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
         source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = obj
-        _emit_layout(source, widget, obj)
+        _emit_layout(source, widget, obj, version)
         if widget.type in {"slider", "bar", "arc"}:
             low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))
             value = int(widget.props.get("value", low))
@@ -1244,7 +1281,7 @@ def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, s
             source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
         _emit_widget_style_rules(source, widget, obj, embed_font)
         if widget.type == "image" and widget.props.get("asset"):
-            _emit_image_source(source, widget, obj)
+            _emit_image_source(source, widget, obj, version)
         if widget.type == "label" and "text" in widget.props:
             text = str(widget.props["text"])
             if text.startswith("{{") and text.endswith("}}") and text[2:-2] in component.props:
@@ -1310,7 +1347,8 @@ def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, s
         elif prop == "enabled":
             source.line("if (value) lv_obj_remove_state(widget, LV_STATE_DISABLED); else lv_obj_add_state(widget, LV_STATE_DISABLED);")
         elif prop == "asset":
-            source.line("lv_image_set_src(widget, value);")
+            setter = "ui_image_set_src" if version == "8" else "lv_image_set_src"
+            source.line(f"{setter}(widget, value);")
         elif prop == "bg_color":
             source.line("lv_obj_set_style_bg_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
         elif prop == "text_color":
@@ -1484,8 +1522,16 @@ def generate_v2(
     resources: ProjectAssets | None = None,
 ) -> list[Path]:
     from domain.display_profile import project_for_display
+    from domain.lvgl_targets import unsupported_widget_setting
     validate_spec(spec)
-    package_fonts = bool(spec.get("display_target"))
+    project_spec = normalize_project(spec, copy_data=False)
+    if str(project_spec.get("lvgl_version")) == "8":
+        for scope in [*project_spec["pages"], *project_spec.get("components", [])]:
+            for widget in scope.get("widgets", []):
+                unsupported = unsupported_widget_setting("8", widget)
+                if unsupported:
+                    raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
+    package_fonts = bool(spec.get("display_target") or spec.get("lvgl_release"))
     embed_lvgl_font = embed_lvgl_font or package_fonts
     spec = project_for_display(spec)
     project = lower_project(spec, generator_api_version=2)
@@ -1502,6 +1548,10 @@ def generate_v2(
     export_legacy_slots(out)
     paths: list[Path] = list(dependency_paths)
     generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
+    if project.lvgl_version == "8":
+        from codegen.lvgl8 import HEADER
+        paths.append(_write(out / "ui_lvgl8.h", HEADER))
+        generated_rel.append("ui_lvgl8.h")
 
     for page in project.pages:
         header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
@@ -1510,7 +1560,7 @@ def generate_v2(
         generated_rel.extend([f"pages/ui_page_{page.name}.h", f"pages/ui_page_{page.name}.c"])
 
     for component in project.components:
-        header, source = emit_component_files(component, embed_font=embed_lvgl_font)
+        header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version)
         paths.append(_write(out / "components" / f"ui_component_{component.name}.h", header))
         paths.append(_write(out / "components" / f"ui_component_{component.name}.c", source))
         generated_rel.extend([f"components/ui_component_{component.name}.h", f"components/ui_component_{component.name}.c"])
@@ -1537,6 +1587,8 @@ def generate_v2(
         paths.append(_write(user_c, stub_c))
 
     manifest = json.loads(emit_manifest(project))
+    if "lvgl_release" in spec:
+        manifest["lvgl_release"] = spec["lvgl_release"]
     manifest["generated_files"] = sorted(set(generated_rel + [
         "CMakeLists.txt", "ui_manifest.json", "user/ui_user_hooks.c", "user/ui_user_hooks.h",
     ]))

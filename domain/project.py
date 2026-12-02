@@ -7,6 +7,7 @@ from typing import Any
 
 from domain.identifiers import c_ident, image_symbol
 from domain.generator_versions import parse_api_version
+from domain.lvgl_targets import project_target
 
 
 WIDGET_TYPES = frozenset({
@@ -181,6 +182,8 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
     pages before every canvas delta; mutation-capable callers retain the safe
     deep-copy default.
     """
+    if "lvgl_release" in data and "lvgl_version" not in data:
+        data = {**data, "lvgl_version": project_target(data).major}
     if is_project_spec(data):
         project = copy.deepcopy(data) if copy_data else dict(data)
         project.setdefault("schema_version", 2)
@@ -198,7 +201,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
-        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants") if key in data},
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release") if key in data},
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
@@ -263,8 +266,7 @@ def validate_project(data: dict[str, Any]) -> None:
         raise ValueError("framework must be 'qt' or 'lvgl'")
     if str(data.get("qt_version", "6")) not in {"5", "6"}:
         raise ValueError("qt_version must be '5' or '6'")
-    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
-        raise ValueError("lvgl_version must be '8' or '9'")
+    project_target(data)
     if "schema_version" in data and (not isinstance(data["schema_version"], int) or data["schema_version"] < 1):
         raise ValueError("schema_version must be a positive integer")
     if "model" in data and not isinstance(data["model"], dict):
@@ -358,8 +360,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         raise ValueError("framework must be 'qt' or 'lvgl'")
     if str(data.get("qt_version", "6")) not in {"5", "6"}:
         raise ValueError("qt_version must be '5' or '6'")
-    if str(data.get("lvgl_version", "8")) not in {"8", "9"}:
-        raise ValueError("lvgl_version must be '8' or '9'")
+    project_target(data)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
         raise ValueError("page must be a valid C/C++ identifier")
     if not isinstance(data.get("widgets", []), list):

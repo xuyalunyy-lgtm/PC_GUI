@@ -158,7 +158,7 @@ class PreviewSessionTests(unittest.TestCase):
             root = Path(folder)
             lvgl_root = root / "lvgl"
             lvgl_root.mkdir()
-            (lvgl_root / "lvgl.h").write_text("/* test */\n", encoding="utf-8")
+            (lvgl_root / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
             sdl = _dummy_sdl_profile(root / "sdl")
             common = {"lvgl_root": str(lvgl_root), "cmake": sys.executable, "compiler": "", "assets_dir": ""}
             sdl_project = create_project(spec, root / "sdl_out", {**common, **sdl, "backend": "sdl"})

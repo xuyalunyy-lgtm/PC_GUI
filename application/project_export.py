@@ -206,7 +206,7 @@ _MODERN_FILE = re.compile(
     r"dependencies/fonts/ui_project_font(?:_[0-9]+\.c|\.h|\.chars\.txt)|"
     r"data/ui_data_(?:port\.h|bindings\.[ch])|preview/preview_program\.json|"
     r"test_support/(?:ui_mock_data_port\.[ch]|ui_scenario_runner\.[ch]|ui_data_test_vectors\.json|scenario_to_c\.py)|"
-    r"ui_(?:common|controls|generated|hooks)\.h|ui_(?:manifest|strings|warnings|budget_report|source_map)\.json|CMakeLists\.txt)\Z"
+    r"ui_(?:common|controls|generated|hooks|lvgl8)\.h|ui_(?:manifest|strings|warnings|budget_report|source_map)\.json|CMakeLists\.txt)\Z"
 )
 
 

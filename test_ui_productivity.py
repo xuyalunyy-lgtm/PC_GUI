@@ -76,7 +76,7 @@ class UiProductivityTests(unittest.TestCase):
             root = Path(folder)
             lvgl_root = root / "lvgl"
             lvgl_root.mkdir()
-            (lvgl_root / "lvgl.h").write_text("/* test */\n", encoding="utf-8")
+            (lvgl_root / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
             profile = {"backend": "windows", "lvgl_root": str(lvgl_root), "cmake": sys.executable, "compiler": "", "assets_dir": ""}
             relative_output = Path(os.path.relpath(root / "out", Path.cwd()))
             project = create_project(spec, relative_output, profile)

@@ -433,6 +433,33 @@ test("deferred WASM startup never paints the previous project program", { timeou
   } finally { h.destroy(); }
 });
 
+test("switching to a DOM-only SDK retires the WASM frame and rejects late programs", { timeout: 5000 }, async () => {
+  const h = previewHarness();
+  try {
+    h.delayAsset("design").bytes.resolve(bluePng);
+    h.send(loadPreview("design", 12, 3));
+    h.send(imageProgram("design", 1, 12, 3));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    assert.equal(h.canvas.hidden, false);
+
+    h.send({ type: "scene", revision: 12, options: { wasm_preview: false }, scene: overlay(3) });
+    h.send(imageProgram("design", 2, 12, 3));
+    assert.equal(h.canvas.hidden, true);
+    assert.equal(h.accepted(), false);
+    assert.equal(h.snapshot().requested_generation, NaN);
+    assert.equal(h.snapshot().painted_generation, NaN);
+
+    h.send({ type: "scene", revision: 12, options: { wasm_preview: true }, scene: overlay(3) });
+    assert.equal(h.canvas.hidden, true);
+    h.send(imageProgram("design", 3, 12, 3));
+    await h.waitForApply();
+    assert.equal(h.snapshot().painted_generation, 3);
+    assert.equal(h.accepted(), true);
+  } finally { h.destroy(); }
+});
+
 test("same-revision scope rotation retains the painted pixels until a current asset commits", { timeout: 5000 }, async () => {
   const h = previewHarness();
   try {

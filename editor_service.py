@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
@@ -271,7 +272,7 @@ class EditorService:
         self.language_var = DummyVar("中文")
         self.mode_var = DummyVar("设计模式")
         self.framework_var = DummyVar("lvgl")
-        self.target_version_var = DummyVar("LVGL 9")
+        self.target_version_var = DummyVar(f"LVGL {DEFAULT_RELEASE}")
         self.grid_enabled = DummyBool(True)
         self.grid_size_var = DummyVar("8")
         self.screen_width = DummyEntry("320")
@@ -775,6 +776,8 @@ class EditorService:
             "grid_enabled": self.grid_enabled.get(),
             "grid_size": int(self.grid_size_var.get() or 8),
             "screen": screen,
+            "lvgl_targets": list(TARGETS),
+            "lvgl_release": project_target(spec).release,
             "language": self.language_var.get(),
             "status": self.status.cget("text"),
             "badge": self.preview_state_label.cget("text"),
@@ -886,6 +889,8 @@ class EditorService:
 
     def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
                                resources: ProjectAssets) -> dict[str, Any]:
+        if not project_target(preview_source).wasm_preview:
+            return {}
         scene: dict[str, Any] = {}
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
         try:
@@ -900,7 +905,6 @@ class EditorService:
             # Normalize legacy pages without copying published document roots.
             preview_spec = normalize_project(preview_source, copy_data=False)
             preview_spec["framework"] = "lvgl"
-            preview_spec["lvgl_version"] = "9"
             # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
             # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
             pages = preview_spec.get("pages") or []
@@ -1196,6 +1200,7 @@ class EditorService:
             "page": self.current_page,
             "asset_context_token": self._resources.token,
             "selected_ids": selected,
+            "wasm_preview": project_target(self._document.spec).wasm_preview,
             "layout_assist": bool(self._layout_assist) or self._preview_display_mode == "compare",
             "grid_enabled": bool(self.grid_enabled.get()),
             "grid_size": self._grid_size(),
@@ -1639,6 +1644,7 @@ class EditorService:
 
     def _commit_project_setting(self, spec: dict) -> None:
         validate_spec(spec)
+        resolve_generation_target(spec)
         if spec != self._document.spec:
             self._push_history()
             self._write_spec_to_editor(spec)
@@ -1646,6 +1652,11 @@ class EditorService:
 
     def _set_display_target(self, payload: dict) -> None:
         spec = self._settings_project(payload)
+        if "lvgl_release" in payload:
+            release = payload["lvgl_release"]
+            if not isinstance(release, str) or release not in TARGETS:
+                raise ValueError("请选择已注册的 LVGL 目标版本")
+            spec.update(lvgl_release=release, lvgl_version=TARGETS[release].major)
         if payload.get("target") is None:
             spec.pop("display_target", None)
         else:
@@ -2897,7 +2908,9 @@ class EditorService:
         if not isinstance(data, dict):
             raise ValueError("DSL 根节点必须是对象")
         data["framework"] = "lvgl"
-        data["lvgl_version"] = "9"
+        data.setdefault("lvgl_version", project_target(data).major)
+        if str(data["lvgl_version"]) == "8":
+            data.setdefault("lvgl_release", project_target(data).release)
         data.pop("qt_version", None)
         if data.get("pages") and not data.get("initial_page"):
             data["initial_page"] = str(data["pages"][0].get("name") or "main")
@@ -2905,7 +2918,7 @@ class EditorService:
         for page in project.get("pages") or []:
             ensure_page_keyboard_links(list(page.get("widgets") or []))
         screen = project.get("screen", {"width": 320, "height": 240})
-        project["screen"] = {"width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
+        project["screen"] = {**screen, "width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
         validate_spec(project)
         # Validate target policy while this is still a private candidate. A
         # rejected target must not replace the document and then break ui_state.
@@ -2934,7 +2947,7 @@ class EditorService:
         self.selected_image_widget = None
         self._edit_scope = None
         self.framework_var.set("lvgl")
-        self.target_version_var.set("LVGL 9")
+        self.target_version_var.set(f"LVGL {project_target(project).release}")
         screen = project.get("screen", {"width": 320, "height": 240})
         self.screen_width.delete(0, "end")
         self.screen_width.insert(0, str(screen.get("width", 320)))
@@ -3542,7 +3555,7 @@ class EditorService:
         return {
             "page": f"page_{page['name']}",
             "framework": "lvgl",
-            "lvgl_version": "9",
+            "lvgl_version": project["lvgl_version"],
             "screen": copy.deepcopy(project["screen"]),
             "components": copy.deepcopy(project.get("components", [])),
             "widgets": page.get("widgets", []),
@@ -3696,7 +3709,6 @@ class EditorService:
     def read_spec(self) -> dict:
         spec = copy.deepcopy(self._document.spec)
         spec["framework"] = "lvgl"
-        spec["lvgl_version"] = "9"
         spec.pop("qt_version", None)
         try:
             spec.setdefault("screen", {}).update(width=int(self.screen_width.get()), height=int(self.screen_height.get()))
@@ -3810,12 +3822,14 @@ class EditorService:
         sync_editor: bool | None = None,
     ) -> None:
         before = self._document.spec
-        spec = {**spec, "framework": "lvgl", "lvgl_version": "9"}
+        spec = {**spec, "framework": "lvgl"}
+        resolve_generation_target(spec)
         spec.pop("qt_version", None)
         self._last_change_set = dict(change_set or self._derive_change_set(before, spec))
         proposal = plan_prevalidated_change(self._document, diff_docs(before, spec))
         self._last_transaction = apply_change(self._document, proposal, change_set=self._last_change_set)
         spec = self._document.spec
+        self.target_version_var.set(f"LVGL {project_target(spec).release}")
         # Reconcile contract edits while retaining valid live data.  Removed
         # points and type changes are discarded by the session; its values are
         # never written back to the immutable document.
@@ -4366,10 +4380,11 @@ class EditorService:
 
         check_cancelled()
         dest = bundled_runtime_directory()
-        profile = find_embedded_runtime()
+        target = project_target(spec)
+        profile = find_embedded_runtime(target.release)
         status: list[str] = []
         if not profile:
-            profile, status = prepare_embedded_runtime(dest, cancel_event=cancel_event, progress_callback=progress)
+            profile, status = prepare_embedded_runtime(dest, release=target.release, cancel_event=cancel_event, progress_callback=progress)
         else:
             status = ["使用已有模拟器运行时"]
         profile = dict(profile)

@@ -167,7 +167,7 @@
   function targetMatchesBridge(target) {
     const bridge = window.CanvasBridgeClient;
     const options = bridge.options || {};
-    return target.documentRevision === bridge.revision
+    return options.wasm_preview !== false && target.documentRevision === bridge.revision
       && target.document === bridge.snapshot
       && (!options.page || target.page === String(options.page))
       && target.scenePage === canvasPage(options, target.page)
@@ -207,7 +207,8 @@
     const page = String(options.page || (nextScene && nextScene.page) || previewTarget.page);
     const scenePage = canvasPage(options, page);
     const resourceScope = String(options.asset_context_token || "");
-    const sameContext = previewTarget.documentRevision === documentRevision
+    const wasmPreview = options.wasm_preview !== false;
+    const sameContext = previewTarget.wasmPreview === wasmPreview && previewTarget.documentRevision === documentRevision
       && previewTarget.document === bridge.snapshot
       && previewTarget.page === page && previewTarget.scenePage === scenePage && previewTarget.resourceScope === resourceScope;
     const previousRuntime = sameContext ? previewTarget.runtimeRevision : -1;
@@ -215,13 +216,17 @@
     if (Number.isFinite(revision) && revision < previousRuntime) return false;
     const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
     if (sameContext && runtimeRevision === previousRuntime) return true;
-    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope };
+    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope, wasmPreview };
     requestedFrame = null;
     if (fontRetryTimer) {
       clearTimeout(fontRetryTimer);
       fontRetryTimer = 0;
     }
-    if (scenePage !== page) {
+    if (!wasmPreview) {
+      paintedFrame = null;
+      if (wasmReady) previewRuntime.cancelPendingApply();
+      setPreviewMode("DOM 布局预览；请用原生模拟器验证目标 LVGL", "dom");
+    } else if (scenePage !== page) {
       if (wasmReady) previewRuntime.cancelPendingApply();
       setPreviewMode("DOM 近似预览（编辑组件）", "dom");
     } else if (wasmReady) {
@@ -270,6 +275,10 @@
   }
 
   function setPreviewMode(label, kind) {
+    if (window.CanvasBridgeClient.options.wasm_preview === false) {
+      label = "DOM 布局预览；请用原生模拟器验证目标 LVGL";
+      kind = "dom";
+    }
     previewBackend = kind || "dom";
     if (roots.previewMode) {
       roots.previewMode.textContent = label;
@@ -347,7 +356,7 @@
   }
 
   function requestWasmProgram(program, delta, runtimeRevision) {
-    if (!program || previewTarget.scenePage !== previewTarget.page
+    if (window.CanvasBridgeClient.options.wasm_preview === false || !program || previewTarget.scenePage !== previewTarget.page
         || String(program.resource_scope || "") !== previewTarget.resourceScope
         || (program.initial_page && String(program.initial_page) !== previewTarget.page)
         || !targetMatchesBridge(previewTarget)) return;
