@@ -124,14 +124,21 @@ class EditorLifecycleTests(unittest.TestCase):
         folder = self.root / "delivery"
         original = self.service.read_spec()
         revision = self.service._document.revision
-        for release in ("8.4.0", "9.5.0"):
+        for override in (None, "8.4.0", "9.5.0"):
+            release = override or "9.5.0"
             result = self.service.handle_command({"name": "generate", "payload": {
-                "folder": str(folder), "lvgl_release": release,
+                "folder": str(folder), **({"lvgl_release": override} if override else {}),
             }})["result"]
             self.assertTrue(result["ok"], result)
             manifest = json.loads((folder / "ui_manifest.json").read_text("utf-8"))
             self.assertEqual(manifest["lvgl_release"], release)
             self.assertEqual(manifest["lvgl_version"], release[0])
+            fonts = [p for p in manifest["generated_files"] if p.startswith("dependencies/fonts/") and p.endswith(".c")]
+            self.assertTrue(fonts)
+            cmake = (folder / "CMakeLists.txt").read_text("utf-8")
+            for font in fonts:
+                self.assertTrue((folder / font).is_file())
+                self.assertIn(font, cmake)
             self.assertEqual((folder / "ui_lvgl8.h").exists(), release == "8.4.0")
         manifest_path = folder / "ui_manifest.json"
         previous = manifest_path.read_bytes()

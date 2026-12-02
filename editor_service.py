@@ -4325,8 +4325,13 @@ class EditorService:
                 result = {"ok": False, "blocked": True, "error": message, "open_issues": project_issues_apply,
                           "errors": errors, "warnings": warnings}
             else:
-                with prepare_export(request.output, request.spec,
-                                    emit=lambda stage: generate(request.spec, stage, preserve=True, resources=request.resources),
+                spec = request.spec
+                if spec.get("framework") == "lvgl" and "lvgl_release" not in spec and resolve_generation_target(spec) >= 2:
+                    # The picker also resolves major-only projects to a device SDK.
+                    # Give the emitter the same target so it includes the device fonts.
+                    spec = {**spec, "lvgl_release": release}
+                with prepare_export(request.output, spec,
+                                    emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
                                     verify=verify_source) as delivery:
                     with self._command_lock:
                         if (self._closing or self._document is not request.document or self._resources is not request.resources

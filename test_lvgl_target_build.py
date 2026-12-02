@@ -17,6 +17,39 @@ ROOT = Path(__file__).resolve().parent
 class DeviceSdkBuildTests(unittest.TestCase):
     TEST_SUITE = "e2e"
 
+    def test_gallery_navigation_preserves_input_and_uses_delivered_font(self):
+        profile = find_embedded_runtime("9.5.0")
+        if not profile:
+            self.skipTest("LVGL 9.5.0 SDK/toolchain not installed")
+        spec = json.loads((ROOT / "examples/lvgl_control_gallery.json").read_text("utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            generate({**spec, "lvgl_release": "9.5.0"}, root / "ui", resources=ProjectAssets(ROOT / "images"))
+            (root / "lv_conf.h").write_text("#define LV_USE_GIF 1\n#define LV_MEM_SIZE (1024 * 1024)\n"
+                                            "#define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1\n"
+                                            "#define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk\n")
+            (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
+project(gallery_navigation C CXX)
+add_subdirectory("{Path(profile['lvgl_root']).as_posix()}" sdk)
+add_subdirectory(ui)
+set_property(SOURCE ui/router/ui_router.c TARGET_DIRECTORY ui_generated
+    APPEND PROPERTY COMPILE_DEFINITIONS lv_malloc=test_router_malloc)
+add_executable(navigation "{(ROOT / 'tests/fixtures/gallery_navigation.c').as_posix()}")
+target_link_libraries(navigation PRIVATE ui_generated)
+""", encoding="utf-8")
+            build = root / "build"
+            for command in (
+                [profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
+                 f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
+                 f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
+                 f"-DLV_BUILD_CONF_PATH={(root / 'lv_conf.h').as_posix()}",
+                 "-DCONFIG_LV_BUILD_EXAMPLES=OFF", "-DCONFIG_LV_BUILD_DEMOS=OFF"],
+                [profile["cmake"], "--build", build, "--target", "navigation", "--parallel", "8"],
+                [build / "navigation.exe"],
+            ):
+                result = subprocess.run(command, capture_output=True, timeout=240)
+                self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+
     def test_gallery_compiles_with_selected_sdk_headers(self):
         source = json.loads((ROOT / "examples/lvgl_control_gallery.json").read_text("utf-8"))
         # The gallery also demonstrates V9's scale widget; use the common subset.

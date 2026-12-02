@@ -184,6 +184,13 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     kinds = {_route_kind(widget) for widget in widgets}
     value_kinds = sorted({widget.type for widget in widgets if _tracks_value(widget)})
     text_kinds = sorted(kinds & {"label", "textarea"})
+    # Labels retain their bounded snapshot. Editable text must survive navigation
+    # in full; both the sizing pass and the copy pass use this same limit.
+    text_capacity = {
+        ("label",): "UI_PAGE_RUNTIME_TEXT_CAPACITY",
+        ("textarea",): "SIZE_MAX",
+        ("label", "textarea"): "widget->kind == UI_ROUTE_TEXTAREA ? SIZE_MAX : UI_PAGE_RUNTIME_TEXT_CAPACITY",
+    }.get(tuple(text_kinds))
     arc_labels = any(widget.arc_label_ident for widget in widgets)
     source.begin_block("typedef enum")
     for kind in sorted(kinds):
@@ -255,7 +262,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
         source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
         source.line(f"if ({' && '.join(f'widget->kind != UI_ROUTE_{kind.upper()}' for kind in text_kinds)}) continue;")
         source.line("const char *value = ui_route_text(page, widget, ui_route_object(page, widget->object_offset));")
-        source.line("size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);")
+        source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
         source.line("if (length >= SIZE_MAX - bytes) return false;")
         source.line("bytes += length + 1u;")
         source.end_block()
@@ -292,7 +299,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
         if text_kinds:
             source.begin_block(f"case UI_ROUTE_{text_kinds[-1].upper()}:")
             source.line("const char *value = ui_route_text(page, widget, obj);")
-            source.line("size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);")
+            source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
             source.line("if (length) memcpy(text, value, length);")
             source.line("text[length] = '\\0';")
             source.line("text += length + 1u;")
