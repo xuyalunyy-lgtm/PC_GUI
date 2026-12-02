@@ -32,6 +32,8 @@ def unsupported_widget_setting(major: str, widget: dict) -> tuple[str, str] | No
 
 
 def project_target(project: dict) -> LvglTarget:
+    if project.get("lvgl8_gif_mode", "animate") not in ("animate", "first_frame"):
+        raise ValueError("lvgl8_gif_mode 必须是 animate 或 first_frame")
     major = project.get("lvgl_version")
     if "lvgl_release" in project:
         release = project["lvgl_release"]

@@ -1540,7 +1540,8 @@ def generate_v2(
     project_spec = normalize_project(spec, copy_data=False)
     project_spec["lvgl_version"] = project.lvgl_version
     device = device_manifest(design, project_spec)
-    dependency_paths = materialize_dependencies(project_spec, out, resources=resources)
+    dependency_paths = materialize_dependencies(project_spec, out, resources=resources,
+                                               lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"])
     font_sources = []
     if package_fonts:
         from lvgl_simulator import materialize_display_fonts

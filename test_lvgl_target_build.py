@@ -17,6 +17,42 @@ ROOT = Path(__file__).resolve().parent
 class DeviceSdkBuildTests(unittest.TestCase):
     TEST_SUITE = "e2e"
 
+    def test_v8_gif_advances_frames_or_runs_without_decoder_in_static_mode(self):
+        profile = find_embedded_runtime("8.4.0")
+        if not profile:
+            self.skipTest("LVGL 8.4.0 SDK/toolchain not installed")
+        spec = {"framework": "lvgl", "lvgl_release": "8.4.0", "screen": {"width": 96, "height": 72},
+                "initial_page": "home", "pages": [{"name": "home", "widgets": [
+                    {"id": "anim", "type": "image", "asset": "demo.gif", "width": 32, "height": 24},
+                    {"id": "still", "type": "image", "asset": "placeholder.png", "width": 8, "height": 8}]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = Path(profile["lvgl_root"]).as_posix()
+            fixture = (ROOT / "tests/fixtures/gif8_playback.c").as_posix()
+            (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
+project(playback C CXX)
+add_subdirectory("{sdk}" sdk)
+add_subdirectory(ui)
+add_executable(playback "{fixture}")
+target_link_libraries(playback PRIVATE ui_generated)
+""", encoding="utf-8")
+            build = root / "build"
+            conf = root / "lv_conf.h"
+            for mode in ("animate", "first_frame"):
+                with self.subTest(mode=mode):
+                    generate({**spec, "lvgl8_gif_mode": mode}, root / "ui", resources=ProjectAssets(ROOT / "images"))
+                    manifest = json.loads((root / "ui/ui_manifest.json").read_bytes())
+                    self.assertEqual("LV_USE_GIF" in manifest["required_lvgl_config"], mode == "animate")
+                    conf.write_text(f"#define LV_USE_GIF {int(mode == 'animate')}\n#define LV_MEM_SIZE (512 * 1024)\n")
+                    for command in ([profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
+                                     f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
+                                     f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
+                                     f"-DLV_CONF_PATH={conf.as_posix()}"],
+                                    [profile["cmake"], "--build", build, "--target", "playback", "--parallel", "8"],
+                                    [build / "playback.exe"]):
+                        result = subprocess.run(command, capture_output=True, timeout=240)
+                        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+
     def test_gallery_navigation_preserves_input_and_uses_delivered_font(self):
         profile = find_embedded_runtime("9.5.0")
         if not profile:
@@ -80,10 +116,10 @@ target_link_libraries(navigation PRIVATE ui_generated)
                 self.assertEqual(manifest["lvgl_release"], target.release)
                 macros = manifest["required_lvgl_config"]
                 self.assertIn("LV_USE_IMG" if target.major == "8" else "LV_USE_IMAGE", macros)
-                self.assertEqual("LV_USE_GIF" in macros, target.major == "9")
+                self.assertIn("LV_USE_GIF", macros)
                 includes = {p.parent for p in files if p.suffix == ".h"} | {out, Path(profile["lvgl_root"])}
                 config = (["-DLV_CONF_INCLUDE_SIMPLE", f"-I{ROOT / 'preview_wasm'}"]
-                          if target.major == "9" else ["-DLV_CONF_SKIP"])
+                          if target.major == "9" else ["-DLV_CONF_SKIP", "-DLV_USE_GIF=1"])
                 result = subprocess.run(
                     [profile["compiler"], "-std=c11", "-Werror", "-fsyntax-only", *config,
                      *(f"-I{p}" for p in sorted(includes)), *(p for p in files if p.suffix == ".c")],

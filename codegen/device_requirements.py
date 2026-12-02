@@ -20,8 +20,9 @@ def required_lvgl_config(project: dict) -> list[str]:
             features.update(widget_features.get(kind, (kind.upper(),)))
             if kind in {"arc", "dropdown", "image", "roller", "textarea", "table"} or (kind == "button" and "text" in widget):
                 features.add("LABEL")
-            if kind == "image" and not v8 and str(widget.get("asset", "")).lower().endswith(".gif"):
-                features.add("GIF")
+            if kind == "image" and str(widget.get("asset", "")).lower().endswith(".gif"):
+                if not v8 or project.get("lvgl8_gif_mode") != "first_frame":
+                    features.add("GIF")
             layout = (widget.get("layout") or {}).get("type")
             if layout in {"flex", "grid"}:
                 features.add(layout.upper())

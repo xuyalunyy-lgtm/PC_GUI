@@ -79,7 +79,7 @@ def resolve_dependencies(
 
 def materialize_dependencies(
     spec: dict[str, Any], out: Path, *, resources: ProjectAssets | None = None,
-    allow_missing: bool = False,
+    allow_missing: bool = False, lvgl8_gif_playback: bool = False,
 ) -> list[Path]:
     """Copy untouched originals and place converted C assets in a separate directory."""
     images = resolve_dependencies(spec, resources or ProjectAssets(), allow_missing=allow_missing)
@@ -94,6 +94,7 @@ def materialize_dependencies(
         copied.append(copied_image)
         if spec["framework"] == "lvgl":
             from lvgl_assets import convert_image_to_lvgl
-            converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir, lvgl_version=str(spec.get("lvgl_version", "8")))
+            converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir, lvgl_version=str(spec.get("lvgl_version", "8")),
+                                              lvgl8_gif_playback=lvgl8_gif_playback)
             copied.extend((converted.output, converted.output.with_suffix(".meta.json")))
     return copied

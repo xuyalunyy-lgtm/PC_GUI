@@ -201,7 +201,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
-        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release") if key in data},
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode") if key in data},
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
