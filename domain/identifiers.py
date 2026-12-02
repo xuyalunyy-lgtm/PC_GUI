@@ -37,9 +37,10 @@ def image_symbol(asset: str | Path) -> str:
     return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", stem)
 
 
-def image_safe_identifiers(names: Iterable[str], image_symbols: Iterable[str]) -> dict[str, str]:
-    """Rename only C identifiers that collide with an image descriptor or its map."""
+def image_safe_identifiers(names: Iterable[str], image_symbols: Iterable[str], *, reserved: Iterable[str] = ()) -> dict[str, str]:
+    """Avoid collisions with external image symbols and names used by the creator."""
     assets = {name for symbol in image_symbols for name in (symbol, f"{symbol}_map")}
+    assets.update(reserved)
     if not assets:
         return {}
     taken = set(names)

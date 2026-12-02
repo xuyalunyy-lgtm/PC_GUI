@@ -197,6 +197,7 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
             height=int(component.get("height") or 0),
             props={str(key): str(value) for key, value in props.items()},
             widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry()),
+            plain_root=bool(component.get("plain_root")),
         ))
     screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
     return ProjectIR(

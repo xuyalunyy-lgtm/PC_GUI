@@ -291,7 +291,7 @@
                 <label>边框宽 <input name="border_width" type="number" min="0" /></label>
                 <label>圆角 <input name="radius" type="number" min="0" /></label>
                 <label>不透明度 <input name="opa" type="number" min="0" max="255" /></label>
-                <label data-field="font_size">字号 <input name="font_size" type="number" min="8" max="48" /></label>
+                <label data-field="font_size">字号 <input name="font_size" type="number" min="8" max="128" /></label>
                 <label data-field="font_family">字体
                   <select name="font_family">
                     <option value="cjk">思源黑体 / CJK</option>
@@ -374,6 +374,7 @@
           <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
           <input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%
+          <button type="button" id="display-library-open">适配与组件</button>
           <span id="scope-breadcrumb" class="scope-breadcrumb">页面 / main</span>
         </div>
         <div id="stage-slot">
@@ -385,6 +386,39 @@
           </div>
         </div>
       </main>
+      <dialog id="display-library" aria-labelledby="display-library-title">
+        <h2 id="display-library-title">屏幕适配与公共组件</h2>
+        <fieldset><legend>目标屏幕</legend>
+          <label><input id="target-fit" type="checkbox"> 等比适配、居中留边</label>
+          <label>宽 <input id="target-width" type="number" min="1" max="4096"></label>
+          <label>高 <input id="target-height" type="number" min="1" max="4096"></label>
+          <button type="button" id="target-save">应用目标</button>
+          <p>编辑保留设计稿尺寸。交互预览、原生验证和生成使用此目标。</p>
+        </fieldset>
+        <fieldset><legend>图片清晰度版本</legend>
+          <p id="variant-description"></p>
+          <p>使用与 1× 图相同的裁切和透明边距；宽高均应为所选倍率。</p>
+          <label>倍率 <select id="variant-density"><option>2</option><option>3</option><option>4</option></select> ×</label>
+          <input id="variant-file" type="file" accept="image/*">
+          <button type="button" id="variant-save">导入版本</button>
+          <button type="button" id="variant-remove">移除该档</button>
+        </fieldset>
+        <fieldset><legend>公共组件库</legend>
+          <label>定义 <select id="shared-definitions"></select></label>
+          <button type="button" id="shared-insert">插入实例</button>
+          <button type="button" id="shared-export">显示定义 JSON</button>
+          <p>各实例共用一份定义。可从实例右键菜单进入定义编辑，修改会应用到所有实例。含事件的公共组件使用生成 API V4。</p>
+          <label>新名称 <input id="shared-name" placeholder="status_card"></label>
+          <button type="button" id="shared-extract">将选中控件树存为定义</button>
+          <details><summary>跨工程复用定义</summary>
+            <p>复制或粘贴定义 JSON。引用的图片和多清晰度资源须在目标工程中可用。</p>
+            <textarea id="shared-json" rows="5" aria-label="组件定义 JSON"></textarea>
+            <button type="button" id="shared-import">导入为新定义</button>
+          </details>
+        </fieldset>
+        <p id="display-library-feedback" role="status"></p>
+        <button type="button" id="display-library-close">关闭</button>
+      </dialog>
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical"></div>
       <aside id="right">
         <section id="page-settings-pane" class="page-settings-pane" hidden>

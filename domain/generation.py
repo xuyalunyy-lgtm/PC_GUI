@@ -24,6 +24,11 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
         if project.get("framework") != "lvgl" or str(project.get("lvgl_version", "9")) != "9":
             raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
         version = max(version, minimum)
+    if project.get("display_target"):
+        version = max(2, version)
+    if any(c.get("plain_root") and any(w.get("events") for w in c.get("widgets", ()))
+           for c in project.get("components") or () if isinstance(c, dict)):
+        version = max(4, version)
     return version if project.get("framework") == "lvgl" else 1
 
 

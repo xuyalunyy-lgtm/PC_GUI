@@ -119,6 +119,7 @@ class ComponentIR:
     height: int
     props: dict[str, str]
     widgets: tuple[WidgetIR, ...]
+    plain_root: bool = False
 
 
 @dataclass(frozen=True)

@@ -70,6 +70,7 @@ class WidgetIR:
     visual_ident: str | None
     button_label_ident: str | None
     arc_label_ident: str | None
+    image_scale: int = 256
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class ComponentIR:
     # them on the typed IR lets emitters expose a stable port vocabulary while
     # device point IDs remain exclusively in the generated route table.
     data_ports: tuple[dict[str, Any], ...] = ()
+    plain_root: bool = False
 
 
 @dataclass(frozen=True)

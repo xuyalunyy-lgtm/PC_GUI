@@ -423,6 +423,7 @@ def _lower_widgets(
             checked=None if "checked" not in widget else bool(widget.get("checked")),
             asset=None if widget.get("asset") is None else str(widget.get("asset")),
             image_align=None if widget.get("image_align") is None else str(widget.get("image_align")),
+            image_scale=int(widget.get("image_scale", 256)),
             component_name=None if widget.get("component") is None else str(widget.get("component")),
             component_props=component_props,
             target=None if widget.get("target") is None else str(widget.get("target")),
@@ -527,6 +528,7 @@ def lower_project(
             props=frozen_map({str(k): str(v) for k, v in props.items()}),
             widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings, stable_keys=generator_api_version >= 4),
             data_ports=data_ports,
+            plain_root=bool(component.get("plain_root")),
         ))
     if not pages:
         raise ValueError("project requires at least one page")

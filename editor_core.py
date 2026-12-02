@@ -383,6 +383,13 @@ def rename_image_asset(spec: dict, old_asset: str, requested_name: str, image_di
         for widget in scope.get("widgets", []):
             if widget.get("type") == "image" and str(widget.get("asset", "")).replace("\\", "/") == old_name:
                 widget["asset"] = new_name
+    variants = spec.get("image_variants", {})
+    if old_name in variants:
+        variants[new_name] = variants.pop(old_name)
+    for versions in variants.values():
+        for density, asset in versions.items():
+            if normalize_asset_name(asset) == old_name:
+                versions[density] = new_name
     return new_name
 
 

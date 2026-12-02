@@ -1312,6 +1312,7 @@ target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 
 
 def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
+    from domain.display_profile import project_for_display
     project = normalize_project(spec)
     validate_project(project)
     api = resolve_generation_target(project, generator_api_version)
@@ -1324,7 +1325,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
         return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
-    return _generate_project_v1(project, out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
+    return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
 
 def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, resources: ProjectAssets | None = None) -> list[Path]:
@@ -1372,7 +1373,7 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
 
 
 def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
-    if is_project_spec(spec):
+    if is_project_spec(spec) or "display_target" in spec or "image_variants" in spec:
         return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources)
     project = normalize_project(spec)
     api = resolve_generation_target(project, generator_api_version)

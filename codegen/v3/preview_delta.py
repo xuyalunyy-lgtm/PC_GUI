@@ -32,7 +32,7 @@ def _structure_fingerprint(ops: list[dict[str, Any]], screen: dict[str, Any]) ->
         name = str(op.get("op") or "")
         handle = int(op.get("handle") or 0)
         if name in {"create", "attach", "delete"}:
-            structural.append({k: op.get(k) for k in ("op", "handle", "kind", "kind_code", "parent") if k in op or k == "op"})
+            structural.append({k: op.get(k) for k in ("op", "handle", "kind", "kind_code", "parent", "plain_root") if k in op or k == "op"})
             reasons.append(f"{name}:{handle}")
         elif name in LAYOUT_OPS:
             structural.append({k: op.get(k) for k in op if k != "dsl_path"})

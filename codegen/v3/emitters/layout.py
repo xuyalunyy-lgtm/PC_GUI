@@ -19,8 +19,8 @@ def _track_c(track: GridTrack) -> str:
     raise ValueError(f"unsupported grid track kind '{track.kind}'")
 
 
-def emit_layout(source: CWriter, widget: WidgetIR) -> None:
-    obj = widget_access(widget)
+def emit_layout(source: CWriter, widget: WidgetIR, obj: str | None = None) -> None:
+    obj = obj or widget_access(widget)
     if widget.layout_kind == LayoutKind.FLEX and isinstance(widget.layout, FlexLayout):
         flow = widget.layout.flow.value.upper()
         source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_FLEX);")

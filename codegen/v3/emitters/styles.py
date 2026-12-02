@@ -107,9 +107,11 @@ def emit_widget_styles(
     pools: dict[str, tuple[StyleProp, ...]],
     *,
     embed_font: bool,
+    obj: str | None = None,
+    control: str | None = None,
 ) -> None:
-    obj = style_obj_target(widget)
-    control = widget_access(widget)
+    obj = obj or style_obj_target(widget)
+    control = control or widget_access(widget)
     main_default = [
         prop for prop in widget.style_props
         if prop.part == StylePart.MAIN

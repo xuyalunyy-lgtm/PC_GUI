@@ -726,6 +726,7 @@ static void set_image_align(lv_obj_t *obj, int align)
         LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_COVER, LV_IMAGE_ALIGN_CENTER
     };
     lv_image_set_inner_align(obj, (align >= 0 && align < 4) ? aligns[align] : LV_IMAGE_ALIGN_CONTAIN);
+    if(align == 3) lv_image_set_scale(obj, LV_SCALE_NONE);
 }
 
 static int adopt_argb_image(preview_object_t *item, uint32_t width, uint32_t height,
@@ -917,7 +918,7 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
                            const uint8_t *bytes, uint32_t byte_count)
 {
     if(!current_generation(host, generation)) return -2;
-    if(!bytes || byte_count == 0 || size < 8 || size > 48) return -5;
+    if(!bytes || byte_count == 0 || size < 8 || size > 128) return -5;
 #if LV_USE_FS_MEMFS
     /* 替换同 size/family 的旧槽位，避免重复加载。 */
     for(uint32_t i = 0; i < host->font_count; i++) {
@@ -1394,7 +1395,16 @@ EXPORT int js_preview_host_render_band(preview_host_t *host, uint32_t generation
 }
 EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
 EXPORT int js_preview_host_adopt_generation(preview_host_t *h, uint32_t g) { return preview_host_adopt_generation(h, g); }
-EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k) { return preview_host_create_object(h, g, id, k); }
+EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k, int plain_root)
+{
+    int rc = preview_host_create_object(h, g, id, k);
+    if(rc == 0 && plain_root) {
+        preview_object_t *item = find_object(h, id);
+        lv_obj_remove_style_all(item->obj);
+        if(item->visual) lv_obj_remove_style_all(item->visual);
+    }
+    return rc;
+}
 EXPORT int js_preview_host_attach(preview_host_t *h, uint32_t g, uint32_t id, uint32_t p) { return preview_host_attach(h, g, id, p); }
 EXPORT int js_preview_host_set_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
 EXPORT int js_preview_host_set_text(preview_host_t *h, uint32_t g, uint32_t id, const char *t, int r) { return preview_host_set_text(h, g, id, t, r); }
@@ -1403,9 +1413,23 @@ EXPORT int js_preview_host_set_options(preview_host_t *h, uint32_t g, uint32_t i
 EXPORT int js_preview_host_set_placeholder(preview_host_t *h, uint32_t g, uint32_t id, const char *t) { return preview_host_set_placeholder(h, g, id, t); }
 EXPORT int js_preview_host_set_keyboard_target(preview_host_t *h, uint32_t g, uint32_t id, uint32_t t) { return preview_host_set_keyboard_target(h, g, id, t); }
 EXPORT int js_preview_host_set_scrollable(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_scrollable(h, g, id, v); }
-EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_rgba(h, g, id, w, he, p, n, a); }
-EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_gif(h, g, id, p, n, a); }
-EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a) { return preview_host_set_image_png(h, g, id, p, n, a); }
+static int apply_image_scale(preview_host_t *host, uint32_t id, int rc, int scale)
+{
+    if(rc == 0 && scale > 0 && scale != LV_SCALE_NONE) {
+        preview_object_t *item = find_object(host, id);
+        lv_image_set_scale(item->helper ? item->helper : item->obj, scale);
+    }
+    return rc;
+}
+EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a, int scale) {
+    return apply_image_scale(h, id, preview_host_set_image_rgba(h, g, id, w, he, p, n, a), scale);
+}
+EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale) {
+    return apply_image_scale(h, id, preview_host_set_image_gif(h, g, id, p, n, a), scale);
+}
+EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale) {
+    return apply_image_scale(h, id, preview_host_set_image_png(h, g, id, p, n, a), scale);
+}
 EXPORT int js_preview_host_load_font(preview_host_t *h, uint32_t g, int size, int family, const uint8_t *p, uint32_t n) { return preview_host_load_font(h, g, size, family, p, n); }
 EXPORT int js_preview_host_set_checked(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_checked(h, g, id, v); }
 EXPORT int js_preview_host_set_style(preview_host_t *h, uint32_t g, uint32_t id, int s, int v, uint32_t rgb, int p, int st) { return preview_host_set_style(h, g, id, s, v, rgb, p, st); }

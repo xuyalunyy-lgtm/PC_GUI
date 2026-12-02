@@ -6,12 +6,13 @@ from typing import Any
 
 from codegen.cwriter import CWriter
 from codegen.v3.capability import DEFAULT_REGISTRY
-from codegen.v3.enums import BindingKind, LayoutKind, StylePart, StyleState, WidgetKind
+from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
-from codegen.v3.emitters._util import collect_bindings, enum_token, fingerprint, size_expr, style_prop_payload
-from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, obj_set_call
+from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
+from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, emit_widget_styles
 from codegen.c_support import BEGIN, END, c_utf8_string
-from codegen.v3.emitters.widgets import emit_image_source
+from codegen.v3.emitters.widgets import configure_widget
+from codegen.v3.emitters.layout import emit_layout
 from domain.identifiers import image_symbol
 
 
@@ -193,7 +194,7 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
             source.end_block()
 
 
-def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[str, str]:
+def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_font: bool = False) -> tuple[str, str]:
     from codegen.v3.emitters.events import emit_component_event_callbacks, emit_component_event_registrations
     name = component.name
     type_name = f"ui_component_{name}_t"
@@ -262,6 +263,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     source = CWriter()
     source.comment(f"Generated component source v{project.generator_api_version}: {name}")
     source.include_local(f"ui_component_{name}.h")
+    if embed_font:
+        source.include_local("ui_project_font.h")
     if project.generator_api_version >= 4:
         source.include_local("ui_router.h")
     source.include_sys("string.h")
@@ -287,6 +290,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
         source.line("ui_styles_init();")
     source.line("comp->root = lv_obj_create(parent);")
     source.line("if (!comp->root) return false;")
+    if component.plain_root:
+        source.line("lv_obj_remove_style_all(comp->root);")
     source.line("lv_obj_set_size(comp->root, w, h);")
     source.line("lv_obj_remove_flag(comp->root, LV_OBJ_FLAG_SCROLLABLE);")
 
@@ -315,8 +320,10 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
             source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {size_expr(widget.width)}, {size_expr(widget.height)});")
         parents[widget.object_id] = obj
-        _configure_component_widget(source, widget, obj)
-        _emit_comp_layout(source, widget, obj)
+        prop_label = bool(widget.text and widget.text.startswith("{{") and widget.text.endswith("}}")
+                          and widget.text[2:-2] in prop_map)
+        configure_widget(source, widget, obj, internal=_comp_internal_access, prop_label=prop_label)
+        emit_layout(source, widget, obj)
         if widget.grid is not None:
             cell = widget.grid
             source.line(
@@ -324,7 +331,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
                 f"LV_GRID_ALIGN_{cell.x_align.value.upper()}, {cell.column}, {cell.column_span}, "
                 f"LV_GRID_ALIGN_{cell.y_align.value.upper()}, {cell.row}, {cell.row_span});"
             )
-        _emit_comp_styles(source, widget, pools)
+        visual = _comp_internal_access(widget.visual_ident) if widget.visual_ident else obj
+        emit_widget_styles(source, widget, pools, embed_font=embed_font, obj=visual, control=obj)
 
     source.line(
         f"if (!ui_component_{name}_apply_props(comp, props)) {{ "
@@ -351,7 +359,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
             continue
         text = widget.text
         obj = _comp_widget_access(widget)
-        if text.startswith("{{") and text.endswith("}}"):
+        if text.startswith("{{") and text.endswith("}}") and text[2:-2] in prop_map:
             key = text[2:-2]
             default = c_utf8_string(prop_map.get(key, ""))
             source.line(
@@ -368,66 +376,3 @@ def emit_component_files(project: ProjectIR, component: ComponentIR) -> tuple[st
     _emit_component_binding_setters(source, component, fake_page, type_name)
     source.line(END)
     return header.text(), source.text()
-
-
-def _configure_component_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
-    if widget.kind == WidgetKind.LABEL and widget.text is not None:
-        text = widget.text
-        if not (text.startswith("{{") and text.endswith("}}")):
-            source.line(f"lv_label_set_text({obj}, {c_utf8_string(text)});")
-    if widget.button_label_ident:
-        label = _comp_internal_access(widget.button_label_ident)
-        source.line(f"{label} = lv_label_create({obj});")
-        source.line(f"lv_label_set_text({label}, {c_utf8_string(widget.text or '')});")
-        source.line(f"lv_obj_center({label});")
-    if widget.kind == WidgetKind.IMAGE and widget.asset:
-        emit_image_source(source, widget, obj)
-    if widget.kind in {WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC}:
-        mn = widget.min_value if widget.min_value is not None else 0
-        mx = widget.max_value if widget.max_value is not None else 100
-        val = widget.value if widget.value is not None else mn
-        source.line(f"lv_{widget.kind.value}_set_range({obj}, {mn}, {mx});")
-        if widget.kind == WidgetKind.ARC:
-            source.line(f"lv_arc_set_value({obj}, {val});")
-        else:
-            source.line(f"lv_{widget.kind.value}_set_value({obj}, {val}, LV_ANIM_OFF);")
-    if widget.checked is True and widget.kind in {WidgetKind.SWITCH, WidgetKind.CHECKBOX}:
-        source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
-
-
-def _emit_comp_layout(source: CWriter, widget: WidgetIR, obj: str) -> None:
-    if widget.layout_kind == LayoutKind.FLEX and widget.layout is not None:
-        flow = widget.layout.flow.value.upper()
-        source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_FLEX);")
-        source.line(f"lv_obj_set_flex_flow({obj}, LV_FLEX_FLOW_{flow});")
-    elif widget.layout_kind == LayoutKind.GRID and widget.layout is not None:
-        source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_GRID);")
-
-
-def _emit_comp_styles(source: CWriter, widget: WidgetIR, pools: dict) -> None:
-    from codegen.v3.emitters.styles import obj_set_call
-
-    obj = _comp_widget_access(widget)
-    main_default = [
-        prop for prop in widget.style_props
-        if prop.part == StylePart.MAIN
-        and prop.state == StyleState.DEFAULT
-        and prop.name != "font_size"
-    ]
-    pooled: set = set()
-    if main_default:
-        ordered = tuple(sorted(main_default, key=lambda item: item.name))
-        name = fingerprint([style_prop_payload(prop) for prop in ordered])
-        if name in pools:
-            source.line(f"lv_obj_add_style({obj}, &ui_style_{name}, LV_PART_MAIN);")
-            pooled = set(main_default)
-    for prop in widget.style_props:
-        if prop in pooled:
-            continue
-        if prop.name == "font_size":
-            size = int(prop.value)
-            source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
-            source.line(f"lv_obj_set_style_text_font({obj}, &lv_font_montserrat_{size}, LV_PART_MAIN | LV_STATE_DEFAULT);")
-            source.line("#endif")
-            continue
-        source.line(obj_set_call(obj, prop))

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from application.editor_host import EditorHost
+from domain.display_profile import project_for_display
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
@@ -858,6 +859,7 @@ class EditorService:
         ) if selected_run_mode else spec
         if selected_run_mode:
             self._apply_runtime_data_to_project(preview_source)
+            preview_source = project_for_display(preview_source)
 
         scene = build_scene(
             preview_source,
@@ -1023,6 +1025,7 @@ class EditorService:
         ) if requested_run_mode else spec
         if requested_run_mode:
             self._apply_runtime_data_to_project(prepared)
+            prepared = project_for_display(prepared)
         with self._preview_compile_state_lock:
             self._preview_compile_pending = (
                 prepared,
@@ -1480,6 +1483,9 @@ class EditorService:
             "rename_widget": lambda: self._rename_widget(str(payload.get("id") or ""), str(payload.get("name") or "")),
             "set_initial_page": lambda: self._set_initial_page(str(payload.get("page") or "")),
             "set_screen": lambda: self._set_screen(payload),
+            "set_display_target": lambda: self._set_display_target(payload),
+            "save_component_definition": lambda: self._save_component_definition(payload),
+            "insert_component": lambda: self._insert_component_definition(payload),
             "set_grid": lambda: self._set_grid(payload),
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
             "upsert_data_point": lambda: self._upsert_data_point(payload),
@@ -1619,9 +1625,76 @@ class EditorService:
         self.screen_height.delete(0, "end")
         self.screen_height.insert(0, str(height))
         spec = self.read_spec()
-        spec["screen"] = {"width": width, "height": height}
+        spec.setdefault("screen", {}).update(width=width, height=height)
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
+
+    def _settings_project(self, payload: dict) -> dict:
+        if self.run_mode:
+            raise ValueError("请先返回编辑模式")
+        if (payload.get("revision", self._document.revision) != self._document.revision
+                or payload.get("asset_context_token", self._resources.token) != self._resources.token):
+            raise ValueError("工程已改变，请重新打开设置")
+        return self.read_spec()
+
+    def _commit_project_setting(self, spec: dict) -> None:
+        validate_spec(spec)
+        if spec != self._document.spec:
+            self._push_history()
+            self._write_spec_to_editor(spec)
+            self.render_preview(spec)
+
+    def _set_display_target(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        if payload.get("target") is None:
+            spec.pop("display_target", None)
+        else:
+            spec["display_target"] = payload["target"]
+        self._commit_project_setting(spec)
+
+    def _save_component_definition(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        definition = copy.deepcopy(payload.get("definition"))
+        if not isinstance(definition, dict):
+            raise ValueError("需要组件定义")
+        name = definition.get("name")
+        definitions = spec.setdefault("components", [])
+        if not isinstance(name, str) or any(c["name"].casefold() == name.casefold() for c in definitions):
+            raise ValueError("组件名为空或与现有组件重名")
+        if payload.get("from_selection"):
+            root = self._selected_widget_dict(spec)
+            if not root or len(self.selected_ids) != 1:
+                raise ValueError("请先选择一个控件或容器")
+            widgets = self._active_widgets(spec)
+            ids = descendant_ids(root["id"], widgets)
+            tree = copy.deepcopy([w for w in widgets if w["id"] in ids])
+            first = next(w for w in tree if w["id"] == root["id"])
+            first.pop("parent", None)
+            first.pop("grid", None)
+            first.update(x=0, y=0, width="100%", height="100%")
+            node = next(n for n in self.build_preview_scene(spec, include_program=False)["nodes"] if n["id"] == root["id"])
+            definition.update(width=max(1, node["w"]), height=max(1, node["h"]), plain_root=True, widgets=tree)
+        if not isinstance(definition.get("widgets"), list) or any(
+            not isinstance(w, dict) or w.get("type") == "component" for w in definition["widgets"]
+        ):
+            raise ValueError("组件定义需要控件列表，不能嵌套其他组件实例")
+        definitions.append(definition)
+        validate_spec(spec)
+        if any(w.get("events") for w in definition["widgets"]):
+            if any(e.get("action") == "callback" for w in definition["widgets"] for e in (w.get("events") or {}).values()):
+                raise ValueError("页面专用回调不能直接复用；请将其留在页面，或改用组件命令端口")
+            # Instance-local events need the router and user-data storage in v4.
+            spec["generator_api_version"] = 4
+        self._commit_project_setting(spec)
+
+    def _insert_component_definition(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        if self._edit_scope:
+            raise ValueError("请退出组件定义，再向页面插入实例")
+        name = payload.get("component")
+        if not any(c["name"] == name for c in spec.get("components", [])):
+            raise ValueError("组件定义不存在")
+        self._insert_placed_widget("component", 0, 0, component=name, parent=self._nest_parent_id(spec))
 
     def _set_grid(self, payload: dict) -> None:
         if "enabled" in payload:
@@ -2545,6 +2618,36 @@ class EditorService:
                     widget.pop("grid", None)
 
     def _import_image(self, payload: dict) -> None:
+        if "density" in payload:
+            spec = self._settings_project(payload)
+            density = str(payload["density"])
+            widget = self._selected_widget_dict(spec)
+            base = payload.get("base_asset")
+            if density not in {"2", "3", "4"} or not widget or widget.get("asset") != base or not base:
+                raise ValueError("请选择对应的图片控件及有效的倍率")
+            base = normalize_asset_name(base)
+            if payload.get("remove"):
+                versions = spec.get("image_variants", {}).get(base, {})
+                versions.pop(density, None)
+                if not versions and base in spec.get("image_variants", {}):
+                    del spec["image_variants"][base]
+                if not spec.get("image_variants"):
+                    spec.pop("image_variants", None)
+            else:
+                raw = base64.b64decode(payload["data"], validate=True)
+                from io import BytesIO
+                from PIL import Image
+                original = self._resources.resolve(base)
+                if original is None:
+                    raise ValueError(f"缺少 1× 图片：{base}")
+                with Image.open(original) as image, Image.open(BytesIO(raw)) as variant:
+                    expected = tuple(n * int(density) for n in image.size)
+                    if variant.size != expected:
+                        raise ValueError(f"{density}× 图片应为 {expected[0]}×{expected[1]}，并保留相同裁切和透明边距")
+                asset = self._resources.import_image(str(payload["filename"]), raw)
+                spec.setdefault("image_variants", {}).setdefault(base, {})[density] = asset
+            self._commit_project_setting(spec)
+            return
         if self.run_mode:
             self.status.configure(text="运行模式为只读，请切换到设计模式")
             return
@@ -3596,7 +3699,7 @@ class EditorService:
         spec["lvgl_version"] = "9"
         spec.pop("qt_version", None)
         try:
-            spec["screen"] = {"width": int(self.screen_width.get()), "height": int(self.screen_height.get())}
+            spec.setdefault("screen", {}).update(width=int(self.screen_width.get()), height=int(self.screen_height.get()))
         except ValueError:
             spec["screen"] = copy.deepcopy(self._document.spec.get("screen", {"width": 320, "height": 240}))
         validate_spec(spec)
@@ -4567,8 +4670,15 @@ class EditorService:
     def _insert_placed_widget(self, widget_type: str, x: int, y: int, asset: str | None = None, parent: str | None = None, component: str | None = None) -> None:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
-        self._push_history()
         prefix, text, width, height = self._widget_place_defaults(widget_type, spec, asset)
+        if widget_type == "component":
+            if self._edit_scope:
+                raise ValueError("不能在组件定义内嵌套组件实例")
+            definition = next((c for c in spec.get("components", []) if c["name"] == component), None)
+            if not definition:
+                raise ValueError("组件定义不存在")
+            width = int(definition.get("width") or width)
+            height = int(definition.get("height") or height)
         existing = {str(item.get("id")) for item in widgets}
         index = 1
         widget_id = prefix
@@ -4586,7 +4696,9 @@ class EditorService:
             widget["component"] = component or ""
         widgets.append(widget)
         link_keyboard_and_textarea(widgets, widget)
+        self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
+        self._push_history()
         self.selected_widget = widget_id
         self.selected_ids = [widget_id]
         self.selected_image_widget = widget_id if widget_type == "image" else None

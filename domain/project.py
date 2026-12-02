@@ -53,7 +53,7 @@ DEFAULT_FONT_SIZE = 14
 MIN_FONT_SIZE = 8
 
 
-MAX_FONT_SIZE = 48
+MAX_FONT_SIZE = 128
 
 
 def external_control_properties(widget_type: str) -> tuple[str, ...]:
@@ -198,6 +198,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants") if key in data},
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
@@ -255,6 +256,9 @@ def validate_project(data: dict[str, Any]) -> None:
         raise ValueError("project spec must contain a pages array")
     if data.get("generator_api_version") is not None:
         parse_api_version(data["generator_api_version"])
+    if "display_target" in data or "image_variants" in data:
+        from domain.display_profile import validate_display_settings
+        validate_display_settings(data)
     if data.get("framework") not in {"qt", "lvgl"}:
         raise ValueError("framework must be 'qt' or 'lvgl'")
     if str(data.get("qt_version", "6")) not in {"5", "6"}:
@@ -347,6 +351,9 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if is_project_spec(data):
         validate_project(data)
         return
+    if "display_target" in data or "image_variants" in data:
+        from domain.display_profile import validate_display_settings
+        validate_display_settings(data)
     if data.get("framework") not in {"qt", "lvgl"}:
         raise ValueError("framework must be 'qt' or 'lvgl'")
     if str(data.get("qt_version", "6")) not in {"5", "6"}:

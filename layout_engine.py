@@ -84,31 +84,33 @@ def resolve_dimension(value: Any, parent_size: int, *, content_fallback: int = 4
         return content_fallback, "content"
 
 
-def _flex_place(children: list[dict[str, Any]], box: Rect, flow: str, sizes: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
+def _flex_place(children: list[dict[str, Any]], box: Rect, layout: dict, sizes: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
     positions: dict[str, tuple[int, int]] = {}
     x = box.x
     y = box.y
     row_h = 0
     col_w = 0
-    flow = (flow or "row_wrap").lower()
+    flow = str(layout.get("flow") or "row_wrap").lower()
+    row_gap = int(layout.get("row_gap") or 0)
+    column_gap = int(layout.get("column_gap") or 0)
     for child in children:
         wid = str(child.get("id"))
         w, h = sizes[wid]
         if flow.startswith("column"):
             if "wrap" in flow and y + h > box.y + box.h and y > box.y:
                 y = box.y
-                x += col_w
+                x += col_w + column_gap
                 col_w = 0
             positions[wid] = (x, y)
-            y += h
+            y += h + row_gap
             col_w = max(col_w, w)
         else:
             if "wrap" in flow and x + w > box.x + box.w and x > box.x:
                 x = box.x
-                y += row_h
+                y += row_h + row_gap
                 row_h = 0
             positions[wid] = (x, y)
-            x += w
+            x += w + column_gap
             row_h = max(row_h, h)
     return positions
 
@@ -120,16 +122,37 @@ def _grid_place(children: list[dict[str, Any]], box: Rect, layout: dict[str, Any
         cols = [1, 1]
     if not isinstance(rows, list) or not rows:
         rows = [1, 1]
-    col_sum = max(1, sum(max(1, int(v)) for v in cols))
-    row_sum = max(1, sum(max(1, int(v)) for v in rows))
-    col_sizes = [max(1, int(round(box.w * max(1, int(v)) / col_sum))) for v in cols]
-    row_sizes = [max(1, int(round(box.h * max(1, int(v)) / row_sum))) for v in rows]
+    def track_sizes(tracks, extent, axis, gap):
+        # Incomplete older guides used proportional numeric rows/columns.
+        if not (layout.get("rows") or layout.get("row_dsc")) and all(str(t).isdigit() for t in tracks):
+            weights = [max(1, int(t)) for t in tracks]
+            return [round(extent * weight / sum(weights)) for weight in weights]
+        fixed = []
+        fractions = []
+        for index, track in enumerate(tracks):
+            text = str(track).lower()
+            fraction = max(1, int(float(text[:-2] or 1))) if text.endswith("fr") else 0
+            if text in {"auto", "content"}:
+                cell = "column" if axis == 0 else "row"
+                size = max((sizes[c["id"]][axis] for c in children if c.get("grid", {}).get(cell, 0) == index), default=0)
+            else:
+                size = 0 if fraction else int(float(text))
+            fractions.append(fraction)
+            fixed.append(size)
+        remaining = max(0, extent - sum(fixed) - gap * (len(tracks) - 1))
+        total = sum(fractions) or 1
+        return [n + round(remaining * f / total) for n, f in zip(fixed, fractions)]
+
+    column_gap = int(layout.get("column_gap") or 0)
+    row_gap = int(layout.get("row_gap") or 0)
+    col_sizes = track_sizes(cols, box.w, 0, column_gap)
+    row_sizes = track_sizes(rows, box.h, 1, row_gap)
     col_x = [box.x]
     for size in col_sizes[:-1]:
-        col_x.append(col_x[-1] + size)
+        col_x.append(col_x[-1] + size + column_gap)
     row_y = [box.y]
     for size in row_sizes[:-1]:
-        row_y.append(row_y[-1] + size)
+        row_y.append(row_y[-1] + size + row_gap)
     positions: dict[str, tuple[int, int]] = {}
     for index, child in enumerate(children):
         wid = str(child.get("id"))
@@ -193,8 +216,14 @@ def resolve_page_layout(
         key = id(widget)
         if key in baseline:
             return baseline[key]
-        x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
         parent = by_id.get(widget_parent_id(widget))
+        pw, ph = sizes[parent["id"]] if parent else (screen_w, screen_h)
+        def offset(value, extent):
+            if isinstance(value, str) and value.endswith("%"):
+                return round(extent * float(value[:-1]) / 100)
+            return int(value)
+        x = offset(widget.get("x", 0), pw)
+        y = offset(widget.get("y", 0), ph)
         if parent is not None:
             px, py = absolute_of(parent)
             x += px
@@ -225,7 +254,7 @@ def resolve_page_layout(
         children = children_by_parent.get(parent_id, [])
         box = Rect(px, py, pw, ph)
         if layout.get("type") == "flex":
-            override = _flex_place(children, box, str(layout.get("flow", "row_wrap")), sizes)
+            override = _flex_place(children, box, layout, sizes)
             for wid, pos in override.items():
                 placed[wid] = pos
                 modes[wid] = "flex"

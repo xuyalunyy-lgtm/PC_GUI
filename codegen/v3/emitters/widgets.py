@@ -104,7 +104,7 @@ def emit_widget_create(
         else:
             source.line(f"lv_obj_remove_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
 
-    _configure_widget(source, widget, obj)
+    configure_widget(source, widget, obj)
     emit_layout(source, widget)
     emit_grid_cell(source, widget)
     emit_widget_styles(source, widget, pools, embed_font=embed_font)
@@ -130,13 +130,15 @@ def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
         "center": "LV_IMAGE_ALIGN_CENTER",
     }.get(str(widget.image_align or "contain"), "LV_IMAGE_ALIGN_CONTAIN")
     source.line(f"lv_image_set_inner_align({obj}, {align});")
+    if widget.image_scale != 256:
+        source.line(f"lv_image_set_scale({obj}, {widget.image_scale});")
 
 
-def _configure_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
-    if widget.kind == WidgetKind.LABEL and widget.text is not None:
+def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=internal_access, prop_label=False) -> None:
+    if widget.kind == WidgetKind.LABEL and widget.text is not None and not prop_label:
         source.line(f"lv_label_set_text({obj}, {c_utf8_string(widget.text)});")
     if widget.button_label_ident:
-        label = internal_access(widget.button_label_ident)
+        label = internal(widget.button_label_ident)
         source.line(f"{label} = lv_label_create({obj});")
         source.line(f"lv_label_set_text({label}, {c_utf8_string(widget.text or '')});")
         source.line(f"lv_obj_center({label});")
@@ -150,7 +152,7 @@ def _configure_widget(source: CWriter, widget: WidgetIR, obj: str) -> None:
         if widget.kind == WidgetKind.ARC:
             source.line(f"lv_arc_set_value({obj}, {val});")
             if widget.arc_label_ident:
-                label = internal_access(widget.arc_label_ident)
+                label = internal(widget.arc_label_ident)
                 label_text = widget.text if widget.text is not None else str(val)
                 source.line(f"{label} = lv_label_create({obj});")
                 source.line(f"lv_label_set_text({label}, {c_utf8_string(label_text)});")

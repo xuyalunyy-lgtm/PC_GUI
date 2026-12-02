@@ -299,6 +299,12 @@ def _check_assets(
 
 
 def _check_image_outputs(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
+    if "image_variants" in project:
+        from domain.display_profile import project_for_display
+        try:
+            project = project_for_display(project)
+        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+            return []  # Structural validation reports the invalid display/asset settings.
     conflicts = image_output_conflicts(project)
     if not conflicts:
         return []

@@ -239,6 +239,7 @@ class PreviewProgramEmitter:
                 "kind": WidgetKind.CONTAINER.value,
                 "object_id": scoped_id,
                 "component": widget.component_name,
+                **({"plain_root": True} if self._components[widget.component_name].plain_root else {}),
                 "dsl_path": widget.dsl_path,
             })
         else:
@@ -275,8 +276,8 @@ class PreviewProgramEmitter:
         })
 
         text = widget.text
-        if text and text.startswith("{{") and text.endswith("}}"):
-            text = component_values.get(text[2:-2], "")
+        if kind == WidgetKind.LABEL and text and text.startswith("{{") and text.endswith("}}"):
+            text = component_values.get(text[2:-2], text)
         if text is not None:
             if kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
                 self.ops.append({
@@ -412,6 +413,7 @@ class PreviewProgramEmitter:
                 "handle": handle,
                 "asset": widget.asset,
                 "align": widget.image_align or "contain",
+                **({"image_scale": widget.image_scale} if widget.image_scale != 256 else {}),
                 "dsl_path": widget.dsl_path,
             })
 

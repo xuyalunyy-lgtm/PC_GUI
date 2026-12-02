@@ -2564,6 +2564,78 @@
     });
   }
 
+  let settingsRevision = null;
+  let settingsResourceToken = null;
+  function openDisplayLibrary() {
+    const project = window.CanvasBridgeClient.snapshot;
+    if (!project) return;
+    const target = project.display_target || project.screen;
+    settingsRevision = window.CanvasBridgeClient.revision;
+    settingsResourceToken = lastUiState?.asset_context_token;
+    $("target-fit").checked = !!project.display_target;
+    $("target-width").value = target.width;
+    $("target-height").value = target.height;
+    const base = lastUiState?.selected_widget?.asset;
+    const versions = project.image_variants?.[base] || {};
+    $("variant-description").textContent = base
+      ? [base + " (1×)", ...Object.entries(versions).map(([d, file]) => `${file} (${d}×)`)].join(" · ")
+      : "请先选择图片控件。";
+    $("variant-file").value = "";
+    const definitions = project.components || [];
+    $("shared-definitions").replaceChildren(...definitions.map(c => new Option(c.name, c.name)));
+    $("display-library-feedback").textContent = lastUiState?.run_mode ? "设置为只读，请返回编辑后修改。" : "";
+    $("display-library").showModal();
+  }
+
+  async function saveLibrarySetting(name, payload) {
+    try {
+      const result = await commandAsync(name, { ...payload, revision: settingsRevision, asset_context_token: settingsResourceToken });
+      if (!result?.ok) throw new Error(result?.error || "设置未保存");
+      $("display-library").close();
+    } catch (err) {
+      $("display-library-feedback").textContent = err.message;
+    }
+  }
+  $("display-library-open")?.addEventListener("click", async () => {
+    const flushed = await flushPendingEdits();
+    if (flushed.ok) openDisplayLibrary();
+  });
+  $("display-library-close")?.addEventListener("click", () => $("display-library").close());
+  $("target-save")?.addEventListener("click", () => saveLibrarySetting("set_display_target", {
+    target: $("target-fit").checked ? { width: Number($("target-width").value), height: Number($("target-height").value) } : null,
+  }));
+  async function updateImageVariant(remove) {
+    const file = $("variant-file").files[0];
+    if (!remove && !file) { $("display-library-feedback").textContent = "请选择图片文件"; return; }
+    try {
+      await saveLibrarySetting("import_image", {
+        density: $("variant-density").value, base_asset: lastUiState?.selected_widget?.asset,
+        remove, filename: file?.name, data: remove ? null : await fileToBase64(file),
+      });
+    } catch (err) { $("display-library-feedback").textContent = err.message; }
+  }
+  $("variant-save")?.addEventListener("click", () => updateImageVariant(false));
+  $("variant-remove")?.addEventListener("click", () => updateImageVariant(true));
+  $("shared-insert")?.addEventListener("click", () => saveLibrarySetting("insert_component", { component: $("shared-definitions").value }));
+  $("shared-extract")?.addEventListener("click", () => saveLibrarySetting("save_component_definition", {
+    from_selection: true, definition: { name: $("shared-name").value.trim() },
+  }));
+  $("shared-export")?.addEventListener("click", () => {
+    const definition = window.CanvasBridgeClient.snapshot.components?.find(c => c.name === $("shared-definitions").value);
+    if (!definition) return;
+    const box = $("shared-json");
+    box.closest("details").open = true;
+    box.value = JSON.stringify(definition, null, 2);
+    box.select();
+  });
+  $("shared-import")?.addEventListener("click", () => {
+    try {
+      const definition = JSON.parse($("shared-json").value);
+      if ($("shared-name").value.trim()) definition.name = $("shared-name").value.trim();
+      saveLibrarySetting("save_component_definition", { definition });
+    } catch (err) { $("display-library-feedback").textContent = err.message; }
+  });
+
   function pickImage(replace) {
     const input = $("file-image");
     if (!input) return;

@@ -94,6 +94,7 @@
             handle: Number(op.handle) || 0,
             kind: op.kind || "",
             kind_code: op.kind_code == null ? null : Number(op.kind_code),
+            ...(op.plain_root ? { plain_root: true } : {}),
           });
           reasons.push("create:" + (Number(op.handle) || 0));
           break;
@@ -513,7 +514,7 @@
       case "begin_page": case "end_page": case "register_event": break;
       case "create":
         if (!(op.kind in WIDGET)) throw new Error("未知预览控件: " + op.kind);
-        rc = m._js_preview_host_create_object(h, g, op.handle, op.kind_code == null ? WIDGET[op.kind] : op.kind_code);
+        rc = m._js_preview_host_create_object(h, g, op.handle, op.kind_code == null ? WIDGET[op.kind] : op.kind_code, op.plain_root ? 1 : 0);
         break;
       case "attach": rc = m._js_preview_host_attach(h, g, op.handle, op.parent || 0); break;
       case "set_geometry": {
@@ -725,7 +726,7 @@
         try {
           this.module.HEAPU8.set(entry.bytes, ptr);
           const rc = this.module._js_preview_host_set_image_gif(
-            this.host, this.generation, op.handle, ptr, entry.bytes.length, align
+            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256
           );
           if (rc < 0) warnAsset(this, list, "GIF 注册失败: " + path + " (" + rc + ")", op);
         } finally { this.module._free(ptr); }
@@ -740,7 +741,7 @@
         try {
           this.module.HEAPU8.set(entry.bytes, ptr);
           const rc = this.module._js_preview_host_set_image_png(
-            this.host, this.generation, op.handle, ptr, entry.bytes.length, align
+            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256
           );
           if (rc < 0) warnAsset(this, list, "PNG 注册失败: " + path + " (" + rc + ")", op);
         } finally { this.module._free(ptr); }
@@ -760,7 +761,7 @@
         this.module.HEAPU8.set(decoded.rgba, ptr);
         const rc = this.module._js_preview_host_set_image_rgba(
           this.host, this.generation, op.handle, decoded.width, decoded.height,
-          ptr, decoded.rgba.length, align
+          ptr, decoded.rgba.length, align, op.image_scale || 256
         );
         if (rc < 0) warnAsset(this, list, "图片注册失败: " + path + " (" + rc + ")", op);
       } finally {

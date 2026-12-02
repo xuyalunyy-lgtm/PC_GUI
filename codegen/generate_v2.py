@@ -528,68 +528,14 @@ def emit_page_files(
             source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN);")
         if widget.props.get("checked") is True and widget.type in {"switch", "checkbox"}:
             source.line(f"lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED);")
-        if widget.layout and widget.layout.type == "flex":
-            flow = str(widget.layout.props.get("flow", "row_wrap")).upper()
-            source.line(f"lv_obj_set_layout(page->{widget.c_ident}, LV_LAYOUT_FLEX);")
-            source.line(f"lv_obj_set_flex_flow(page->{widget.c_ident}, LV_FLEX_FLOW_{flow});")
-        if widget.layout and widget.layout.type == "grid":
-            source.line(f"lv_obj_set_layout(page->{widget.c_ident}, LV_LAYOUT_GRID);")
-            cols = widget.layout.props.get("columns") or widget.layout.props.get("col_dsc") or []
-            rows = widget.layout.props.get("rows") or widget.layout.props.get("row_dsc") or []
-
-            def _grid_track(value: Any) -> str:
-                text = str(value).strip().lower()
-                if text in {"content", "auto"}:
-                    return "LV_GRID_CONTENT"
-                if text.endswith("fr"):
-                    try:
-                        return f"LV_GRID_FR({int(float(text[:-2]) or 1)})"
-                    except ValueError:
-                        return "LV_GRID_FR(1)"
-                try:
-                    return str(int(float(text)))
-                except ValueError:
-                    return "LV_GRID_CONTENT"
-
-            col_name = None
-            row_name = None
-            if isinstance(cols, list) and cols:
-                col_name = f"{widget.c_ident}_col_dsc"
-                dsc = ", ".join(_grid_track(v) for v in cols) + ", LV_GRID_TEMPLATE_LAST"
-                source.line(f"static const int32_t {col_name}[] = {{ {dsc} }};")
-            if isinstance(rows, list) and rows:
-                row_name = f"{widget.c_ident}_row_dsc"
-                dsc = ", ".join(_grid_track(v) for v in rows) + ", LV_GRID_TEMPLATE_LAST"
-                source.line(f"static const int32_t {row_name}[] = {{ {dsc} }};")
-            if col_name or row_name:
-                source.line(
-                    f"lv_obj_set_grid_dsc_array(page->{widget.c_ident}, "
-                    f"{col_name or 'NULL'}, {row_name or 'NULL'});"
-                )
-        if widget.grid:
-            align_x = str(widget.grid.x_align).upper()
-            align_y = str(widget.grid.y_align).upper()
-            source.line(
-                f"lv_obj_set_grid_cell(page->{widget.c_ident}, "
-                f"LV_GRID_ALIGN_{align_x}, {widget.grid.column}, {widget.grid.column_span}, "
-                f"LV_GRID_ALIGN_{align_y}, {widget.grid.row}, {widget.grid.row_span});"
-            )
+        _emit_layout(source, widget, f"page->{widget.c_ident}")
         if widget.style and widget.style.props:
             props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
             if props:
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, &ui_style_{_style_fingerprint(props)}, LV_PART_MAIN);")
-            if "font_size" in widget.style.props and embed_font:
-                size = int(widget.style.props["font_size"])
-                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font_{size}, LV_PART_MAIN);")
-            elif "font_size" in widget.style.props:
-                size = int(widget.style.props["font_size"])
-                source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
-                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &lv_font_montserrat_{size}, LV_PART_MAIN);")
-                source.line("#endif")
-            elif embed_font and widget.type != "keyboard":
-                source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
-        elif embed_font and widget.type != "keyboard":
+        if embed_font and widget.type != "keyboard" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
+        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True)
         if live_preview:
             source.line(f'ui_live_register("{widget.user_id}", page->{widget.c_ident});')
             if widget.visual_ident:
@@ -1124,9 +1070,85 @@ def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
         "center": "LV_IMAGE_ALIGN_CENTER",
     }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
     source.line(f"lv_image_set_inner_align({obj}, {align});")
+    scale = int(widget.props.get("image_scale", 256))
+    if scale != 256:
+        source.line(f"lv_image_set_scale({obj}, {scale});")
 
 
-def emit_component_files(component) -> tuple[str, str]:
+def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False):
+    if not widget.style:
+        return
+    groups = [("main", "default", widget.style.props)]
+    groups.extend((rule.part, rule.state, rule.props) for rule in widget.style.rules)
+    for index, (part, state, props) in enumerate(groups):
+        selector = f"LV_PART_{part.upper()}"
+        if state != "default":
+            selector += f" | LV_STATE_{state.upper()}"
+        for key, value in props.items():
+            if key == "font_family" or (pooled and index == 0 and key in _POOLED_STYLE_KEYS):
+                continue
+            if key == "font_size":
+                size = int(value)
+                if embed_font:
+                    source.line(f"lv_obj_set_style_text_font({obj}, &ui_project_font_{size}, {selector});")
+                else:
+                    source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+                    source.line(f"lv_obj_set_style_text_font({obj}, &lv_font_montserrat_{size}, {selector});")
+                    source.line("#endif")
+            elif key in {"indicator_color", "knob_color"}:
+                target = "LV_PART_INDICATOR" if key == "indicator_color" else "LV_PART_KNOB"
+                source.line(f"lv_obj_set_style_bg_color({obj}, lv_color_hex(0x{value[1:]}), {target});")
+            else:
+                if key.endswith("_color"):
+                    expr = f"lv_color_hex(0x{value[1:]})"
+                elif key == "text_align":
+                    expr = f"LV_TEXT_ALIGN_{value.upper()}"
+                else:
+                    expr = str(int(value))
+                source.line(f"lv_obj_set_style_{key}({obj}, {expr}, {selector});")
+
+
+def _grid_track(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text in {"content", "auto"}:
+        return "LV_GRID_CONTENT"
+    if text.endswith("fr"):
+        return f"LV_GRID_FR({max(1, int(float(text[:-2] or 1)))})"
+    return str(int(float(text)))
+
+
+def _emit_layout(source: CWriter, widget: WidgetIR, obj: str) -> None:
+    if widget.layout:
+        props = widget.layout.props
+        if widget.layout.type == "flex":
+            flow = str(props.get("flow", "row_wrap")).upper()
+            source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_FLEX);")
+            source.line(f"lv_obj_set_flex_flow({obj}, LV_FLEX_FLOW_{flow});")
+            aligns = [f"LV_FLEX_ALIGN_{props.get(key, 'start').upper()}" for key in ("main_place", "cross_place", "track_place")]
+            source.line(f"lv_obj_set_flex_align({obj}, {', '.join(aligns)});")
+        elif widget.layout.type == "grid":
+            source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_GRID);")
+            names = []
+            for axis, alias in (("columns", "col_dsc"), ("rows", "row_dsc")):
+                tracks = props.get(axis) or props.get(alias)
+                name = "NULL"
+                if tracks:
+                    name = f"{widget.c_ident}_{alias}"
+                    values = ", ".join(_grid_track(track) for track in tracks)
+                    source.line(f"static const int32_t {name}[] = {{ {values}, LV_GRID_TEMPLATE_LAST }};")
+                names.append(name)
+            if names != ["NULL", "NULL"]:
+                source.line(f"lv_obj_set_grid_dsc_array({obj}, {', '.join(names)});")
+        for axis in ("row", "column"):
+            if f"{axis}_gap" in props:
+                source.line(f"lv_obj_set_style_pad_{axis}({obj}, {int(props[f'{axis}_gap'])}, LV_PART_MAIN);")
+    if widget.grid:
+        cell = widget.grid
+        source.line(f"lv_obj_set_grid_cell({obj}, LV_GRID_ALIGN_{cell.x_align.upper()}, {cell.column}, {cell.column_span}, "
+                    f"LV_GRID_ALIGN_{cell.y_align.upper()}, {cell.row}, {cell.row_span});")
+
+
+def emit_component_files(component, *, embed_font: bool = False) -> tuple[str, str]:
     name = component.name
     external_bindings = [
         (widget, binding)
@@ -1178,6 +1200,8 @@ def emit_component_files(component) -> tuple[str, str]:
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    if embed_font:
+        source.include_local("ui_project_font.h")
     image_assets = sorted({image_symbol(str(widget.props["asset"])) for widget in component.widgets
                            if widget.type == "image" and widget.props.get("asset")})
     label_names = {
@@ -1186,6 +1210,7 @@ def emit_component_files(component) -> tuple[str, str]:
     }
     local_names = image_safe_identifiers(
         [*(widget.c_ident for widget in component.widgets), *label_names.values()], image_assets,
+        reserved=("w", "h", "props"),
     )
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
@@ -1195,6 +1220,8 @@ def emit_component_files(component) -> tuple[str, str]:
     source.line("if (!parent) return NULL;")
     source.line("lv_obj_t *root = lv_obj_create(parent);")
     source.line("if (!root) return NULL;")
+    if component.plain_root:
+        source.line("lv_obj_remove_style_all(root);")
     source.line("lv_obj_set_size(root, w, h);")
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
     parents: dict[str | None, str] = {None: "root"}
@@ -1206,11 +1233,21 @@ def emit_component_files(component) -> tuple[str, str]:
         source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = obj
+        _emit_layout(source, widget, obj)
+        if widget.type in {"slider", "bar", "arc"}:
+            low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))
+            value = int(widget.props.get("value", low))
+            source.line(f"lv_{widget.type}_set_range({obj}, {low}, {high});")
+            anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
+            source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
+        if widget.type in {"switch", "checkbox"} and widget.props.get("checked"):
+            source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
+        _emit_widget_style_rules(source, widget, obj, embed_font)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj)
         if widget.type == "label" and "text" in widget.props:
             text = str(widget.props["text"])
-            if text.startswith("{{") and text.endswith("}}"):
+            if text.startswith("{{") and text.endswith("}}") and text[2:-2] in component.props:
                 key = text[2:-2]
                 source.line(f"lv_label_set_text({obj}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
             else:
@@ -1315,7 +1352,7 @@ def emit_manifest(project: ProjectIR) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def emit_cmake(project: ProjectIR) -> str:
+def emit_cmake(project: ProjectIR, font_sources=()) -> str:
     pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
     components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
     asset_sources = sorted({
@@ -1324,7 +1361,8 @@ def emit_cmake(project: ProjectIR) -> str:
         for widget in scope.widgets
         if widget.type == "image" and widget.props.get("asset")
     })
-    assets = "\n    ".join(asset_sources)
+    assets = "\n    ".join([*asset_sources, *font_sources])
+    font_include = "\n    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/fonts" if font_sources else ""
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.project} C)
 
@@ -1341,7 +1379,7 @@ target_include_directories(ui_generated PUBLIC
     ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
     ${{CMAKE_CURRENT_SOURCE_DIR}}/components
     ${{CMAKE_CURRENT_SOURCE_DIR}}/router
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/user
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/user{font_include}
 )
 target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
@@ -1445,11 +1483,21 @@ def generate_v2(
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
 ) -> list[Path]:
+    from domain.display_profile import project_for_display
     validate_spec(spec)
+    package_fonts = bool(spec.get("display_target"))
+    embed_lvgl_font = embed_lvgl_font or package_fonts
+    spec = project_for_display(spec)
     project = lower_project(spec, generator_api_version=2)
     project_spec = normalize_project(spec, copy_data=False)
     project_spec["lvgl_version"] = project.lvgl_version
     dependency_paths = materialize_dependencies(project_spec, out, resources=resources)
+    font_sources = []
+    if package_fonts:
+        from lvgl_simulator import materialize_display_fonts
+        fonts = materialize_display_fonts(spec, out)
+        dependency_paths.extend(fonts)
+        font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
     out.mkdir(parents=True, exist_ok=True)
     export_legacy_slots(out)
     paths: list[Path] = list(dependency_paths)
@@ -1462,7 +1510,7 @@ def generate_v2(
         generated_rel.extend([f"pages/ui_page_{page.name}.h", f"pages/ui_page_{page.name}.c"])
 
     for component in project.components:
-        header, source = emit_component_files(component)
+        header, source = emit_component_files(component, embed_font=embed_lvgl_font)
         paths.append(_write(out / "components" / f"ui_component_{component.name}.h", header))
         paths.append(_write(out / "components" / f"ui_component_{component.name}.c", source))
         generated_rel.extend([f"components/ui_component_{component.name}.h", f"components/ui_component_{component.name}.c"])
@@ -1521,7 +1569,7 @@ def generate_v2(
             if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_comps):
                 path.unlink(missing_ok=True)
     paths.append(_write(out / "ui_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"))
-    paths.append(_write(out / "CMakeLists.txt", emit_cmake(project)))
+    paths.append(_write(out / "CMakeLists.txt", emit_cmake(project, font_sources)))
     if project.translations:
         paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
     return paths

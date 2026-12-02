@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from domain.generation import resolve_generation_target
+from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
 from infrastructure.assets import resolve_dependencies
 from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
@@ -109,7 +110,7 @@ def live_hot_fields_for(widget: dict[str, Any]) -> set[str]:
 
 def lvgl_structure_key(spec: dict[str, Any]) -> str:
     """Fingerprint generated C structure; hot leaf fields stay out of the hash."""
-    project = normalize_project(spec)
+    project = normalize_project(project_for_display(spec))
     pages = []
     for page in project.get("pages", []):
         widgets = [{key: widget.get(key) for key in widget if key not in live_hot_fields_for(widget)} for widget in page.get("widgets", [])]
@@ -757,6 +758,7 @@ def project_font_manifest(spec: dict[str, Any], sizes: list[int] | None = None) 
 
 def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
     text = text.replace(str(font), font.name).replace(str(destination), destination.name)
+    text = text.replace('#include "lvgl/lvgl.h"', '#include "lvgl.h"')
     if ".fallback =" in text:
         return re.sub(
             r"\s*\.fallback\s*=\s*[^,]+,",
@@ -819,7 +821,7 @@ def _font_range_args(chars: str) -> list[str]:
     return args
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",)) -> Path | None:
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
@@ -837,12 +839,12 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
-    sizes = _generation_font_sizes(spec, generated_dir)
+    sizes = sizes if sizes is not None else _generation_font_sizes(spec, generated_dir)
     dest_c_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
     dest_bin_files = [font_dir / f"{project_font_symbol(size)}.bin" for size in sizes]
     manifest = project_font_manifest(spec, sizes)
     # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
-    cache_manifest = manifest + f"# formats: {','.join(wanted_formats)}\n"
+    cache_manifest = manifest + f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
     chars_path = header.with_suffix(".chars.txt")
     need_c = "lvgl" in wanted_formats
     need_bin = "bin" in wanted_formats
@@ -890,6 +892,16 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     if need_c:
         return dest_c_files[0]
     return dest_bin_files[0] if dest_bin_files else None
+
+
+def materialize_display_fonts(spec: dict, out: Path) -> list[Path]:
+    """Include the same exact bitmap sizes used by interactive preview in a hardware export."""
+    sizes = project_font_sizes(spec)
+    if generate_project_font(spec, out, find_font_converter(), sizes=sizes) is None:
+        raise ValueError("等比适配导出需要项目字体与 lv_font_conv 转换工具")
+    root = out / "dependencies" / "fonts"
+    return [root / "ui_project_font.h", root / "ui_project_font.chars.txt",
+            *(root / f"{project_font_symbol(size)}.c" for size in sizes)]
 
 
 def generate_preview_font_bins(
@@ -976,7 +988,7 @@ def preflight(
         findings.append(PreflightFinding("错误", f"找不到 Ninja: {ninja}"))
     if check_assets:
         try:
-            resolve_dependencies(project, resources or ProjectAssets())
+            resolve_dependencies(project_for_display(project), resources or ProjectAssets())
         except (ValueError, OSError) as exc:
             findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
@@ -1714,6 +1726,8 @@ def create_project(
     spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
 ) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
+    api = resolve_generation_target(spec)
+    spec = project_for_display(spec)
     resources = resources or ProjectAssets()
     findings = preflight(spec, profile, resources=resources)
     errors = [item.message for item in findings if item.level == "错误"]
@@ -1724,6 +1738,7 @@ def create_project(
     # supplied a relative preview/output directory.
     output_dir = Path(output_dir).resolve()
     project_spec = normalize_project(spec)
+    project_spec["generator_api_version"] = api
     root = output_dir / ".ui_simulator"
     generated_dir = root / "generated"
     build_dir = root / "build"
@@ -1736,7 +1751,6 @@ def create_project(
     asset_sources = [path for path in emitted if path.parent == assets_dir and path.suffix == ".c"]
     source_dirs = {generated_dir / name for name in ("pages", "components", "data", "router", "user")}
     generated_sources = [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs]
-    api = resolve_generation_target(project_spec)
     for name, minimum in (("ui_user_hooks.c", 2), ("ui_device_data_port.c", 3)):
         path = generated_dir / "user" / name
         if api >= minimum and path.is_file():

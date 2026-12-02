@@ -63,6 +63,14 @@ def iter_asset_refs(spec: dict) -> Iterator[tuple[str, str, str]]:
         if isinstance(component, dict):
             scope = f"component:{component.get('name') or ''}"
             yield from scan(scope, component.get("widgets") or ())
+    variants = spec.get("image_variants")
+    if not isinstance(variants, dict):
+        return
+    for base, versions in variants.items():
+        yield "image_variants", base, base
+        if isinstance(versions, dict):
+            for density, source in versions.items():
+                yield "image_variants", f"{base}@{density}x", source
 
 
 def builtin_asset_names(examples_dir: Path) -> frozenset[str]:

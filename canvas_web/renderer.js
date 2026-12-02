@@ -384,6 +384,13 @@
       const img = document.createElement("img");
       img.src = node.asset_url;
       img.alt = node.asset || "";
+      if (node.image_align === "center" && node.image_scale && node.image_scale !== 256) {
+        img.style.width = "auto";
+        img.style.height = "auto";
+        img.style.maxWidth = "none";
+        img.style.flexShrink = "0";
+        img.style.transform = `scale(${node.image_scale / 256})`;
+      }
       el.appendChild(img);
     } else if (t === "button") {
       if (!(node.style && node.style.bg_color)) el.style.background = "#3478C9";
@@ -409,7 +416,7 @@
         || previous.checked !== node.checked || previous.value !== node.value
         || previous.min_value !== node.min_value || previous.max_value !== node.max_value
         || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align
-        || previous.asset !== node.asset || previous.asset_url !== node.asset_url) return false;
+        || previous.asset !== node.asset || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale) return false;
     if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
     const before = previous.style;
     const after = node.style;

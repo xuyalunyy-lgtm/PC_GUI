@@ -146,6 +146,7 @@ def build_widget_node(
         "asset": widget.get("asset"),
         "asset_url": asset_url,
         "image_align": str(widget.get("image_align") or "contain"),
+        **({"image_scale": widget["image_scale"]} if "image_scale" in widget else {}),
         "layout": copy.deepcopy(widget.get("layout")) if isinstance(widget.get("layout"), dict) else None,
         "parent": widget_parent_id(widget),
         "target": widget.get("target"),
@@ -241,15 +242,18 @@ def build_scene(
                 }
                 child_geometry = resolve_geometry(
                     child_page,
-                    _as_int(component.get("width"), geometry[wid]["w"]),
-                    _as_int(component.get("height"), geometry[wid]["h"]),
+                    geometry[wid]["w"], geometry[wid]["h"],
                 )
+                prop_values = {**(component.get("props") or {}), **(widget.get("props") or {})}
                 instance_id = wid
                 for child in ordered_widgets(list(child_page["widgets"])):
                     child_id = str(child.get("id") or "")
                     if not child_id or child_id not in child_geometry:
                         continue
                     effective = copy.deepcopy(child)
+                    text = effective.get("text")
+                    if effective.get("type") == "label" and isinstance(text, str) and text.startswith("{{") and text.endswith("}}"):
+                        effective["text"] = prop_values.get(text[2:-2], text)
                     target_prefix = f"{page_label}/{instance_id}/{child_id}/"
                     for prop in ("text", "options", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
                         target = target_prefix + prop

@@ -246,7 +246,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def emit_cmake(project: ProjectIR) -> str:
+def emit_cmake(project: ProjectIR, font_sources=()) -> str:
     pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
     components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
     asset_sources = sorted({
@@ -255,7 +255,8 @@ def emit_cmake(project: ProjectIR) -> str:
         for widget in scope.widgets
         if widget.kind == WidgetKind.IMAGE and widget.asset
     })
-    assets = "\n    ".join(asset_sources)
+    assets = "\n    ".join([*asset_sources, *font_sources])
+    font_include = "\n    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/fonts" if font_sources else ""
     return f'''cmake_minimum_required(VERSION 3.20)
 project({project.project} C)
 
@@ -276,7 +277,7 @@ target_include_directories(ui_generated PUBLIC
     ${{CMAKE_CURRENT_SOURCE_DIR}}/components
     ${{CMAKE_CURRENT_SOURCE_DIR}}/data
     ${{CMAKE_CURRENT_SOURCE_DIR}}/router
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/user
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/user{font_include}
 )
 target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
@@ -309,6 +310,10 @@ def generate_v3(
 ) -> list[Path]:
     project_dict = normalize_project(spec)
     validate_project(project_dict)
+    from domain.display_profile import project_for_display
+    package_fonts = bool(project_dict.get("display_target"))
+    embed_lvgl_font = embed_lvgl_font or package_fonts
+    project_dict = project_for_display(project_dict)
     if api_version not in {3, 4}:
         raise ValueError("Generator API must be v3 or v4")
     ir = lower_project(project_dict, generator_api_version=api_version)
@@ -316,6 +321,12 @@ def generate_v3(
     out = Path(out)
     resources = resources or ProjectAssets()
     dependency_paths = materialize_dependencies(project_dict, out, resources=resources)
+    font_sources = []
+    if package_fonts:
+        from lvgl_simulator import materialize_display_fonts
+        fonts = materialize_display_fonts(project_dict, out)
+        dependency_paths.extend(fonts)
+        font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
     out.mkdir(parents=True, exist_ok=True)
 
     paths: list[Path] = list(dependency_paths)
@@ -359,7 +370,7 @@ def generate_v3(
         generated_rel.extend([rel_h, rel_c])
 
     for component in ir.components:
-        header, source = emit_component_files(ir, component)
+        header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font)
         rel_h = f"components/ui_component_{component.name}.h"
         rel_c = f"components/ui_component_{component.name}.c"
         paths.append(_write(out / rel_h, header))
@@ -390,7 +401,7 @@ def generate_v3(
         paths.append(_write(device_h, dh))
     generated_rel.extend(["user/ui_device_data_port.h", "user/ui_device_data_port.c"])
 
-    paths.append(_write(out / "CMakeLists.txt", emit_cmake(ir)))
+    paths.append(_write(out / "CMakeLists.txt", emit_cmake(ir, font_sources)))
     from codegen.v3.quality import write_quality_artifacts
     from codegen.v3.resources import write_migration_report
     from codegen.v3.preview_program import write_preview_program
