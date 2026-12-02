@@ -4296,10 +4296,17 @@ class EditorService:
             if chosen is None:
                 return {"ok": False, "cancelled": True}
             folder = str(chosen)
+        spec = self._document.spec
+        if "lvgl_release" in payload:
+            target = project_target({"lvgl_release": payload["lvgl_release"]})
+            spec = {**spec, "lvgl_release": target.release, "lvgl_version": target.major}
+            resolve_generation_target(spec)
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
-                              self._document.spec, self._document_path, self._disk_fingerprint, self._resources)
+                              spec, self._document_path, self._disk_fingerprint, self._resources)
 
     def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
+        release = project_target(request.spec).release
+        project_issues_apply = project_target(request.document.spec).release == release
         def current() -> None:
             # The command lock spans the version check and commit. The input
             # file may still change independently until the publication guard.
@@ -4313,8 +4320,9 @@ class EditorService:
             warnings = sum(issue.level == "warning" for issue in issues)
             if has_errors(issues):
                 errors = sum(issue.level == "error" for issue in issues)
-                message = f"生成已阻止：{errors} 个错误（警告 {warnings}）"
-                result = {"ok": False, "blocked": True, "error": message, "open_issues": True,
+                first = next(issue for issue in issues if issue.level == "error")
+                message = f"生成 LVGL {release} 已阻止：{errors} 个错误（警告 {warnings}）。{first.message}"
+                result = {"ok": False, "blocked": True, "error": message, "open_issues": project_issues_apply,
                           "errors": errors, "warnings": warnings}
             else:
                 with prepare_export(request.output, request.spec,
@@ -4330,11 +4338,11 @@ class EditorService:
                         self.last_generated_dir = request.output
                         self.generation_view.delete("1.0", "end")
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
-                        self.status.configure(text="已生成文件" + (f"（含 {warnings} 个警告）" if warnings else ""))
-                return {"ok": True, "path": str(request.output), "revision": request.revision,
-                        "warnings": warnings, "open_issues": bool(warnings)}
+                        self.status.configure(text=f"已生成文件：LVGL {release}" + (f"（含 {warnings} 个警告）" if warnings else ""))
+                return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
+                        "warnings": warnings, "open_issues": bool(warnings) and project_issues_apply}
         except (OSError, ValueError) as exc:
-            result = {"ok": False, "error": str(exc), "open_issues": True}
+            result = {"ok": False, "error": str(exc), "open_issues": project_issues_apply}
             if isinstance(exc, ExportVerificationError):
                 result["failed_files"] = exc.failed_files
             if isinstance(exc, PublicationConflict):

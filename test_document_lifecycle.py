@@ -120,6 +120,31 @@ class EditorLifecycleTests(unittest.TestCase):
         self.assertTrue(result["conflict"])
         self.assertEqual(path.read_bytes(), replacement)
 
+    def test_generate_can_override_sdk_without_changing_the_project(self) -> None:
+        folder = self.root / "delivery"
+        original = self.service.read_spec()
+        revision = self.service._document.revision
+        for release in ("8.4.0", "9.5.0"):
+            result = self.service.handle_command({"name": "generate", "payload": {
+                "folder": str(folder), "lvgl_release": release,
+            }})["result"]
+            self.assertTrue(result["ok"], result)
+            manifest = json.loads((folder / "ui_manifest.json").read_text("utf-8"))
+            self.assertEqual(manifest["lvgl_release"], release)
+            self.assertEqual(manifest["lvgl_version"], release[0])
+            self.assertEqual((folder / "ui_lvgl8.h").exists(), release == "8.4.0")
+        manifest_path = folder / "ui_manifest.json"
+        previous = manifest_path.read_bytes()
+        invalid = self.service.handle_command({"name": "generate", "payload": {
+            "folder": str(folder), "lvgl_release": "8.99.0",
+        }})["result"]
+        self.assertFalse(invalid["ok"])
+        self.assertIn("8.99.0", invalid["error"])
+        self.assertEqual(manifest_path.read_bytes(), previous)
+        self.assertEqual(self.service.read_spec(), original)
+        self.assertEqual(self.service._document.revision, revision)
+        self.assertFalse(self.service._dirty)
+
     def test_edit_during_export_does_not_publish_a_stale_revision(self) -> None:
         folder = self.root / "delivery"
         self.assertTrue(self.service.generate_files(str(folder))["ok"])

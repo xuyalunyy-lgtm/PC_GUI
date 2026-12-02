@@ -783,7 +783,27 @@
     return commandClient.commandAsync(name, payload);
   }
 
+  function sdkOptions() {
+    return (lastUiState?.lvgl_targets || []).map(release => new Option(`LVGL ${release}`, release));
+  }
+
   async function generateProject() {
+    const dialog = $("generate-target");
+    if (dialog.open) return;
+    if (!lastUiState?.lvgl_targets?.length) {
+      const error = "正在加载工程版本，请稍后再生成";
+      $("status").textContent = error;
+      return { ok: false, error };
+    }
+    const select = $("generate-lvgl");
+    const current = dslUserEdited ? "沿用 DSL 草稿的版本" : `沿用工程版本（LVGL ${lastUiState.lvgl_release}）`;
+    select.replaceChildren(new Option(current, ""), ...sdkOptions());
+    dialog.returnValue = "";
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.showModal();
+    await closed;
+    if (dialog.returnValue !== "continue") return { ok: false, cancelled: true };
+    const target = select.value ? { lvgl_release: select.value } : {};
     const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
     const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
     if (!picked || picked.cancelled) {
@@ -797,13 +817,13 @@
     const flushed = await flushPendingEdits();
     if (!flushed.ok) return flushed;
     if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
-    const result = await commandAsync("generate", Object.assign({}, flushed.payload, { folder: picked.folder }));
+    const result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
     if (result && result.ok) {
       if (flushed.payload.dsl_text != null && $("dsl").value === flushed.payload.dsl_text) {
         dslUserEdited = false;
         syncDslEditor();
       }
-      if ($("status")) $("status").textContent = "已生成到 " + (result.path || picked.folder);
+      if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}`;
     } else if (result && result.error && $("status")) {
       $("status").textContent = "生成失败：" + result.error;
     }
@@ -858,7 +878,7 @@
       button.disabled = !!debugMode;
       button.title = debugMode
         ? "浏览器调试模式不写入生成目录；请使用桌面编辑器或 CLI"
-        : "选择目录并生成 LVGL 源文件";
+        : "选择设备 SDK 和目录，生成 LVGL 源文件";
     });
     document.querySelectorAll('[data-cmd="save-as"]').forEach((button) => {
       button.disabled = !!debugMode;
@@ -2572,8 +2592,7 @@
     const target = project.display_target || project.screen;
     settingsRevision = window.CanvasBridgeClient.revision;
     settingsResourceToken = lastUiState?.asset_context_token;
-    const releases = lastUiState?.lvgl_targets || [];
-    $("target-lvgl").replaceChildren(...releases.map(release => new Option(`LVGL ${release}`, release)));
+    $("target-lvgl").replaceChildren(...sdkOptions());
     $("target-lvgl").value = lastUiState?.lvgl_release || "";
     $("target-fit").checked = !!project.display_target;
     $("target-width").value = target.width;

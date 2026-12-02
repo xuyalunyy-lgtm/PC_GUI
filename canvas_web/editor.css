@@ -5,7 +5,7 @@ html, body.editor-shell {
   font-size: 12px;
 }
 * { scrollbar-width: thin; scrollbar-color: #465365 transparent; }
-#display-library {
+#generate-target, #display-library {
   width: min(560px, 88vw);
   max-height: 85vh;
   overflow: auto;
@@ -14,7 +14,7 @@ html, body.editor-shell {
   border: 1px solid #465365;
   border-radius: 8px;
 }
-#display-library::backdrop { background: rgb(0 0 0 / 55%); }
+#generate-target::backdrop, #display-library::backdrop { background: rgb(0 0 0 / 55%); }
 #display-library fieldset { margin-bottom: 12px; border: 1px solid #465365; }
 #display-library input[type="number"] { width: 6em; }
 #display-library textarea { width: 100%; box-sizing: border-box; }

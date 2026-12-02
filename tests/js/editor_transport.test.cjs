@@ -14,6 +14,42 @@ function deferred() {
   return { promise, resolve };
 }
 
+test("Generate waits for the SDK choice before picking a folder and exporting", async () => {
+  const dialog = new EventTarget();
+  dialog.showModal = () => { dialog.open = true; };
+  const select = { replaceChildren(...options) { this.options = options; this.value = options[0].value; } };
+  const elements = { "generate-target": dialog, "generate-lvgl": select, status: {} };
+  const calls = [];
+  const context = vm.createContext({
+    $: id => elements[id],
+    Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
+    lastUiState: { lvgl_release: "9.5.0", lvgl_targets: ["8.4.0", "9.5.0"] },
+    dslUserEdited: false,
+    flushPendingEdits: async () => ({ ok: true, payload: {} }),
+    commandAsync: async (name, payload) => {
+      calls.push({ name, payload });
+      return name === "pick_output_folder" ? { ok: true, folder: "out" } : { ok: true, lvgl_release: "8.4.0" };
+    },
+  });
+  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
+  vm.runInContext(source.slice(source.indexOf("  function sdkOptions("), source.indexOf("  function resolveCommandResult(")), context);
+  const cancelled = context.generateProject();
+  assert.deepEqual(select.options.map(o => o.value), ["", "8.4.0", "9.5.0"]);
+  assert.match(select.options[0].label, /9\.5\.0/);
+  dialog.open = false;
+  dialog.dispatchEvent(new Event("close"));
+  assert.equal((await cancelled).cancelled, true);
+  assert.deepEqual(calls, []);
+  const confirmed = context.generateProject();
+  select.value = "8.4.0";
+  dialog.returnValue = "continue";
+  dialog.open = false;
+  dialog.dispatchEvent(new Event("close"));
+  await confirmed;
+  assert.deepEqual(calls.map(c => c.name), ["pick_output_folder", "generate"]);
+  assert.equal(calls[1].payload.lvgl_release, "8.4.0");
+});
+
 function harness(adapter = {}) {
   const timers = new Map();
   let timerId = 0;

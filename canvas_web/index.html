@@ -386,6 +386,15 @@
           </div>
         </div>
       </main>
+      <dialog id="generate-target" aria-labelledby="generate-target-title">
+        <form method="dialog">
+          <h2 id="generate-target-title">生成 LVGL 源文件</h2>
+          <label>目标设备 SDK <select id="generate-lvgl" autofocus></select></label>
+          <p>选择设备使用的 LVGL 版本。此选择仅用于本次生成，不修改工程或预览。</p>
+          <button type="submit" value="continue" class="primary">选择输出目录…</button>
+          <button type="submit" value="cancel">取消</button>
+        </form>
+      </dialog>
       <dialog id="display-library" aria-labelledby="display-library-title">
         <h2 id="display-library-title">屏幕适配与公共组件</h2>
         <fieldset><legend>目标屏幕</legend>
