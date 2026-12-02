@@ -121,9 +121,9 @@ python ui_productivity.py doctor
 ```
 
 - 在「适配与组件 → 设备 SDK」选择 **8.4.0** 或 **9.5.0**，点击「应用目标」后随工程保存。工程的 `lvgl_release` 是设备 SDK，不是 `generator_api_version`。首次原生验证会查找 `runtime/lvgl-<版本>/`，缺少对应源码时再下载。
-- 点击「生成」可先检查当前设计或未应用的 DSL 草稿与设备 SDK 是否兼容，再选择输出目录。错误会阻止继续，并标明相关页面和控件；仅有提醒时仍可生成（例如 LVGL 8 的 GIF 导出为静态首帧）。默认沿用工程版本，改选 SDK 只影响本次导出。
-- 接入板级工程时，查看导出包 `ui_manifest.json`：`lvgl_release` 是目标 SDK，`design_screen` 是设计稿尺寸，`target_screen` 是生成坐标对应的设备尺寸（像素）。在板端 `lv_conf.h` 中启用 `required_lvgl_config` 列出的宏；例如 V9 的 GIF 需要 `LV_USE_GIF=1`，V8 导出的静态首帧不需要它。
-- 8.4.0 使用 Generator API v2 和 SDL2 原生验证。图片支持 `center`、`contain`、`cover`，GIF 使用首帧；不支持 V9 的 `scale` 控件、非等比 `stretch`、组件内部事件和需要生成器 v3/v4 的数据契约。
+- 点击「生成」可先检查当前设计或未应用的 DSL 草稿与设备 SDK 是否兼容，再选择输出目录。错误会阻止继续，并标明相关页面和控件；仅有提醒时仍可生成。默认沿用工程版本，改选 SDK 只影响本次导出。
+- 接入板级工程时，查看导出包 `ui_manifest.json`：`lvgl_release` 是目标 SDK，`design_screen` 是设计稿尺寸，`target_screen` 是生成坐标对应的设备尺寸（像素）。在板端 `lv_conf.h` 中启用 `required_lvgl_config` 列出的宏。8.4.0 和 9.5.0 的设备导出均默认保留 GIF 播放，需要 `LV_USE_GIF=1`。若 V8 设备希望节省解码内存，可在工程 JSON 顶层设置 `"lvgl8_gif_mode": "first_frame"`，重新生成后使用静态首帧，无需 GIF 解码器；该设置不影响 V9。
+- 8.4.0 使用 Generator API v2 和 SDL2 原生验证。图片支持 `center`、`contain`、`cover`；不支持 V9 的 `scale` 控件、非等比 `stretch`、组件内部事件和需要生成器 v3/v4 的数据契约。
 - `generator_api_version=3` 为 opt-in，额外产出 `ui_warnings.json` / `ui_budget_report.json` / `ui_source_map.json`。
 - 生成版本由统一策略解析：显式 Python 调用参数优先于工程中的 `generator_api_version`，再使用默认版本；支持数字 `1`–`4` 及 `"v3"` 形式。数据契约要求至少 v3，契约 v2 要求至少 v4，且不会降低显式选择的较高版本。GUI、CLI 和诊断使用同一策略；v4 复用 v3 控件能力。
 - `generate` / `tune` 与 GUI 共用诊断规则；存在错误时非零退出。

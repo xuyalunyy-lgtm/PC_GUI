@@ -51,7 +51,7 @@ class DisplayProfileTests(unittest.TestCase):
 
         eight = check(lvgl_release="8.4.0")["issues"]
         self.assertTrue(any(i["level"] == "error" and i["widget_id"] and "scale" in i["message"] for i in eight))
-        self.assertTrue(any(i["level"] == "warning" and i["widget_id"] == "anim" and "首帧" in i["message"] for i in eight))
+        self.assertTrue(any(i["level"] == "warning" and i["widget_id"] == "anim" and "LV_USE_GIF=1" in i["message"] for i in eight))
         self.assertFalse(any(i["level"] == "error" for i in check()["issues"]))
         draft = design()
         draft.pop("image_variants")
@@ -59,7 +59,10 @@ class DisplayProfileTests(unittest.TestCase):
         body = dict(dsl_user_edited=True, dsl_base_revision=revision, lvgl_release="8.4.0")
         issues = check(**body, dsl_text=json.dumps(draft))["issues"]
         self.assertFalse(any(i["level"] == "error" for i in issues))
-        self.assertTrue(any(i["widget_id"] == "draft_anim" for i in issues))
+        self.assertTrue(any(i["widget_id"] == "draft_anim" and "LV_USE_GIF=1" in i["message"] for i in issues))
+        draft["lvgl8_gif_mode"] = "first_frame"
+        static = check(**body, dsl_text=json.dumps(draft))["issues"]
+        self.assertTrue(any(i["widget_id"] == "draft_anim" and "静态首帧" in i["message"] for i in static))
         self.assertFalse(check(**body, dsl_text="{")["ok"])
         self.assertFalse(check(**{**body, "dsl_base_revision": revision - 1}, dsl_text="{}")["ok"])
         self.assertEqual(editor.read_spec(), original)

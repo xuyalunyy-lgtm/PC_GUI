@@ -4307,8 +4307,10 @@ class EditorService:
             if release == "8.4.0":
                 for scope, widget, asset in iter_asset_refs(project_for_display(spec)):
                     if asset.lower().endswith(".gif"):
+                        detail = ("按工程设置导出为静态首帧" if spec.get("lvgl8_gif_mode") == "first_frame"
+                                  else "保留 GIF 播放，设备需启用 LV_USE_GIF=1")
                         issues.append({"level": "warning", "page_id": scope,
-                                       "widget_id": widget, "message": f"{asset} 将导出为静态首帧"})
+                                       "widget_id": widget, "message": f"{asset}：{detail}"})
             return {"ok": True, "issues": issues, "lvgl_release": release}
         except (ValueError, TypeError, KeyError) as exc:
             return {"ok": False, "error": str(exc)}
