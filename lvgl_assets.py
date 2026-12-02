@@ -50,7 +50,7 @@ def _write_if_changed(path: Path, content: str) -> None:
 
 def _converter_version(native_gif: bool, frame_count: int, lvgl_version: str) -> int:
     if native_gif and lvgl_version == "8":
-        return 4  # Do not reuse the old static first-frame descriptor.
+        return 5  # Earlier V8 streams could change loop counts and frame delays.
     # Only single-frame LVGL 9 GIF descriptors changed. Keep the exact metadata
     # serialization of all other assets, including published v2 descriptors.
     return ASSET_CONVERTER_VERSION if native_gif and frame_count == 1 else _LEGACY_ASSET_CONVERTER_VERSION
@@ -80,10 +80,10 @@ def prepare_gif_for_lvgl(data: bytes, gif_max_width: int = LVGL_GIF_MAX_WIDTH) -
         raise ValueError("无法解码 GIF 图片") from exc
 
 
-def _prepare_gif(data: bytes, gif_max_width: int, *, force_encode: bool = False) -> bytes:
+def _prepare_gif(data: bytes, gif_max_width: int) -> bytes:
     with Image.open(BytesIO(data)) as opened:
         scale = min(1.0, gif_max_width / opened.width)
-        if scale == 1.0 and not opened.is_animated and not force_encode:
+        if scale == 1.0 and not opened.is_animated:
             # Decode before passing through the original stream to the native widget.
             opened.load()
             return data
@@ -166,12 +166,20 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
                     raise ValueError(f"LVGL 8 图片尺寸超过 2047: {source.name}")
                 # gifdec requires GIF89a plus a global color table. Keep original
                 # frame delays, disposal and palettes whenever the table exists.
-                if data[10] & 0x80:
-                    for frame in ImageSequence.Iterator(opened):
-                        frame.load()
-                    raw_gif = b"GIF89a" + data[6:]
-                else:
-                    raw_gif = _prepare_gif(data, width, force_encode=True)
+                raw_gif = b"GIF89a" + data[6:]
+                if not data[10] & 0x80:
+                    # Add only the missing table. Local palettes, extension
+                    # blocks (including absent loop counts) and frame data
+                    # must reach gifdec unchanged. Pillow may expose an
+                    # identity grayscale palette as L instead of P.
+                    opened.seek(0)
+                    palette = opened.getpalette() or [v for v in range(256) for _ in range(3)]
+                    bits = max(1, (len(palette) // 3 - 1).bit_length(), data[11].bit_length())
+                    packed = (data[10] & 0x70) | 0x80 | (bits - 1)
+                    table = bytes(palette).ljust(3 << bits, b"\0")
+                    raw_gif = raw_gif[:10] + bytes([packed]) + data[11:13] + table + data[13:]
+                for frame in ImageSequence.Iterator(opened):
+                    frame.load()
             elif not native_gif:
                 opened.seek(0)
                 with opened.convert("RGBA") as rgba:

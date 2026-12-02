@@ -74,6 +74,41 @@ class LvglAssetTests(unittest.TestCase):
             self.assertEqual(convert_image_to_lvgl(source, root, lvgl_version="8"), static)
             self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", static.output.read_text("utf-8"))
 
+    def test_v8_local_palettes_preserve_playback_and_upgrade_v4_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "local.gif"
+            for loop in (None, 0, 2):
+                with self.subTest(loop=loop):
+                    first, second = (Image.new("RGB", (4, 4), color) for color in ("red", "blue"))
+                    first.save(source, save_all=True, append_images=[second], duration=[10, 100],
+                               **({} if loop is None else {"loop": loop}))
+                    # Relocate the first palette from the logical screen header to the first image.
+                    original = bytearray(source.read_bytes())
+                    size_code = original[10] & 7
+                    end = 13 + (6 << size_code)
+                    palette = original[13:end]
+                    del original[13:end]
+                    original[10] &= 0x7f
+                    start = original.index(b",", 13)
+                    original[start + 9] |= 0x80 | size_code
+                    original[start + 10:start + 10] = palette
+                    source.write_bytes(original)
+                    asset = convert_image_to_lvgl(source, root, lvgl_version="8", lvgl8_gif_playback=True)
+                    meta_path = asset.output.with_suffix(".meta.json")
+                    meta = json.loads(meta_path.read_bytes())
+                    meta_path.write_text(json.dumps({**meta, "version": 4}))
+                    asset.output.write_text("stale descriptor")
+                    convert_image_to_lvgl(source, root, lvgl_version="8", lvgl8_gif_playback=True)
+                    raw = bytes.fromhex(" ".join(re.findall(r"0x([0-9A-F]{2})", asset.output.read_text())))
+                    self.assertTrue(raw[10] & 0x80)
+                    self.assertEqual(raw[13 + (6 << (raw[10] & 7)):], original[13:])
+                    with Image.open(BytesIO(raw)) as decoded:
+                        self.assertEqual(decoded.info.get("loop"), loop)
+                        for index, duration in enumerate([10, 100]):
+                            decoded.seek(index)
+                            self.assertEqual(decoded.info["duration"], duration)
+
     def assert_gif_descriptor(self, descriptor, symbol, size, color):
         generated = descriptor.read_text(encoding="utf-8")
         data = generated.split(f"{symbol}_map[] = {{", 1)[1].split("};", 1)[0]
