@@ -24,7 +24,6 @@ class DeviceSdkBuildTests(unittest.TestCase):
         spec = json.loads((ROOT / "examples/lvgl_control_gallery.json").read_text("utf-8"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            generate({**spec, "lvgl_release": "9.5.0"}, root / "ui", resources=ProjectAssets(ROOT / "images"))
             (root / "lv_conf.h").write_text("#define LV_USE_GIF 1\n#define LV_MEM_SIZE (1024 * 1024)\n"
                                             "#define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1\n"
                                             "#define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk\n")
@@ -38,17 +37,30 @@ add_executable(navigation "{(ROOT / 'tests/fixtures/gallery_navigation.c').as_po
 target_link_libraries(navigation PRIVATE ui_generated)
 """, encoding="utf-8")
             build = root / "build"
-            for command in (
-                [profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
+            configure = [profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
                  f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
                  f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
                  f"-DLV_BUILD_CONF_PATH={(root / 'lv_conf.h').as_posix()}",
-                 "-DCONFIG_LV_BUILD_EXAMPLES=OFF", "-DCONFIG_LV_BUILD_DEMOS=OFF"],
-                [profile["cmake"], "--build", build, "--target", "navigation", "--parallel", "8"],
-                [build / "navigation.exe"],
-            ):
-                result = subprocess.run(command, capture_output=True, timeout=240)
-                self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+                 "-DCONFIG_LV_BUILD_EXAMPLES=OFF", "-DCONFIG_LV_BUILD_DEMOS=OFF"]
+            for small in (False, True):
+                target = {"width": 320, "height": 240} if small else spec["screen"]
+                export = {**spec, "lvgl_release": "9.5.0", "display_target": target}
+                generate(export, root / "ui", resources=ProjectAssets(ROOT / "images"))
+                manifest = json.loads((root / "ui/ui_manifest.json").read_bytes())
+                self.assertEqual(manifest["design_screen"], {"width": 480, "height": 320})
+                self.assertEqual(manifest["target_screen"], target)
+                self.assertEqual(manifest["screen"], target)
+                self.assertIn("LV_USE_GIF", manifest["required_lvgl_config"])
+                for command in (configure, [profile["cmake"], "--build", build, "--target", "navigation", "--parallel", "8"],
+                                [build / "navigation.exe", "small" if small else "original"]):
+                    result = subprocess.run(command, capture_output=True, timeout=240)
+                    self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+            conf = root / "lv_conf.h"
+            conf.write_text(conf.read_text().replace("LV_USE_GIF 1", "LV_USE_GIF 0"))
+            result = subprocess.run([profile["cmake"], "--build", build, "--target", "ui/CMakeFiles/ui_generated.dir/router/ui_router.c.obj"],
+                                    capture_output=True, timeout=120)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"UI requires LV_USE_GIF=1 in lv_conf.h", result.stdout + result.stderr)
 
     def test_gallery_compiles_with_selected_sdk_headers(self):
         source = json.loads((ROOT / "examples/lvgl_control_gallery.json").read_text("utf-8"))
@@ -66,6 +78,9 @@ target_link_libraries(navigation PRIVATE ui_generated)
                 files = generate(spec, out, resources=ProjectAssets(ROOT / "images"))
                 manifest = json.loads((out / "ui_manifest.json").read_text("utf-8"))
                 self.assertEqual(manifest["lvgl_release"], target.release)
+                macros = manifest["required_lvgl_config"]
+                self.assertIn("LV_USE_IMG" if target.major == "8" else "LV_USE_IMAGE", macros)
+                self.assertEqual("LV_USE_GIF" in macros, target.major == "9")
                 includes = {p.parent for p in files if p.suffix == ".h"} | {out, Path(profile["lvgl_root"])}
                 config = (["-DLV_CONF_INCLUDE_SIMPLE", f"-I{ROOT / 'preview_wasm'}"]
                           if target.major == "9" else ["-DLV_CONF_SKIP"])

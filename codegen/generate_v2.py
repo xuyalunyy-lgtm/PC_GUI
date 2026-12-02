@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.device_requirements import compile_checks, device_manifest
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
 from codegen.runtime_state import (
@@ -1533,10 +1534,12 @@ def generate_v2(
                     raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
     package_fonts = bool(spec.get("display_target") or spec.get("lvgl_release"))
     embed_lvgl_font = embed_lvgl_font or package_fonts
+    design = project_spec
     spec = project_for_display(spec)
     project = lower_project(spec, generator_api_version=2)
     project_spec = normalize_project(spec, copy_data=False)
     project_spec["lvgl_version"] = project.lvgl_version
+    device = device_manifest(design, project_spec)
     dependency_paths = materialize_dependencies(project_spec, out, resources=resources)
     font_sources = []
     if package_fonts:
@@ -1570,7 +1573,7 @@ def generate_v2(
 
     router_h, router_c = emit_router_files(project)
     paths.append(_write(out / "router" / "ui_router.h", router_h))
-    paths.append(_write(out / "router" / "ui_router.c", router_c))
+    paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + router_c))
     generated_rel.extend(["router/ui_router.h", "router/ui_router.c"])
 
     paths.append(_write(out / "ui_common.h", emit_common_header()))
@@ -1587,8 +1590,7 @@ def generate_v2(
         paths.append(_write(user_c, stub_c))
 
     manifest = json.loads(emit_manifest(project))
-    if "lvgl_release" in spec:
-        manifest["lvgl_release"] = spec["lvgl_release"]
+    manifest.update(device)
     manifest["generated_files"] = sorted(set(generated_rel + [
         "CMakeLists.txt", "ui_manifest.json", "user/ui_user_hooks.c", "user/ui_user_hooks.h",
     ]))
