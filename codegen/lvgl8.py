@@ -60,6 +60,13 @@ typedef struct {
 } ui_image_update_t;
 
 static inline bool ui_images_set_src(ui_image_update_t *updates, size_t count, const void *src) {
+    /* lv_img_set_src can retain an unreadable filename. Open it with the
+     * registered decoders before changing any of the bound images. */
+    if (src && lv_img_src_get_type(src) == LV_IMG_SRC_FILE) {
+        lv_img_decoder_dsc_t probe;
+        if (lv_img_decoder_open(&probe, src, lv_color_black(), 0) != LV_RES_OK) return false;
+        lv_img_decoder_close(&probe);
+    }
 #if LV_USE_GIF
     const lv_img_dsc_t *dsc = src && lv_img_src_get_type(src) == LV_IMG_SRC_VARIABLE ? (const lv_img_dsc_t *)src : NULL;
     bool gif = dsc && dsc->header.cf == LV_IMG_CF_RAW && dsc->data && dsc->data_size >= 13

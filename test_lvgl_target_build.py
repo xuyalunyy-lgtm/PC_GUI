@@ -29,13 +29,19 @@ class DeviceSdkBuildTests(unittest.TestCase):
                     {"id": "still", "type": "image", "asset": "placeholder.png", "width": 8, "height": 8}]},
                     {"name": "other", "widgets": [{"id": name, "type": "image", "asset": "placeholder.png",
                                                    "binding": {"asset": "linked"}} for name in ("left", "right")]},
-                    {"name": "large", "widgets": [{"id": "big", "type": "image", "asset": "large.gif"}]}],
+                    {"name": "large", "widgets": [{"id": "big", "type": "image", "asset": "large.gif"}]},
+                    {"name": "saved", "widgets": [{"id": "icon", "type": "image", "width": 32, "height": 24, "asset": "first.gif",
+                                                   "external_control": {"properties": ["asset"]}}]},
+                    {"name": "alternate", "widgets": [{"id": "icon", "type": "image", "asset": "second.gif"}]}],
                 "components": [{"name": "badge", "widgets": [{"id": "icon", "type": "image", "asset": "large.gif",
                                  "external_control": {"properties": ["asset"]}}]}]}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with Image.new("RGB", (128, 128), "red") as image:
                 image.save(root / "large.gif")
+            for name, size, color in (("first", 80, "red"), ("second", 76, "blue")):
+                with Image.new("RGB", (size, size), color) as image:
+                    image.save(root / f"{name}.gif", duration=100)
             resources = ProjectAssets(root, bundled_dir=ROOT / "images")
             sdk = Path(profile["lvgl_root"]).as_posix()
             fixture = (ROOT / "tests/fixtures/gif8_playback.c").as_posix()
@@ -43,25 +49,27 @@ class DeviceSdkBuildTests(unittest.TestCase):
 project(playback C CXX)
 add_subdirectory("{sdk}" sdk)
 add_subdirectory(ui)
+target_compile_options(ui_generated PRIVATE -Werror=unused-variable)
 add_executable(playback "{fixture}")
 target_link_libraries(playback PRIVATE ui_generated)
 """, encoding="utf-8")
             build = root / "build"
             conf = root / "lv_conf.h"
-            for mode in ("animate", "first_frame"):
-                with self.subTest(mode=mode):
-                    generate({**spec, "lvgl8_gif_mode": mode}, root / "ui", resources=resources)
+            for mode, initial in (("animate", "home"), ("animate", "saved"), ("first_frame", "home")):
+                with self.subTest(mode=mode, initial=initial):
+                    generate({**spec, "lvgl8_gif_mode": mode, "initial_page": initial}, root / "ui", resources=resources)
                     manifest = json.loads((root / "ui/ui_manifest.json").read_bytes())
                     self.assertEqual("LV_USE_GIF" in manifest["required_lvgl_config"], mode == "animate")
                     conf.write_text(f"#define LV_USE_GIF {int(mode == 'animate')}\n#define LV_MEM_SIZE (48 * 1024)\n"
-                                    "#define LV_COLOR_DEPTH 16\n#define LV_USE_LOG 1\n")
+                                    "#define LV_COLOR_DEPTH 16\n#define LV_USE_LOG 1\n"
+                                    "#define LV_USE_FS_STDIO 1\n#define LV_FS_STDIO_LETTER 'S'\n")
                     for command in ([profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
                                      f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
                                      f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
                                      f"-DLV_CONF_PATH={conf.as_posix()}"],
                                     [profile["cmake"], "--build", build, "--target", "playback", "--parallel", "8"],
-                                    [build / "playback.exe"]):
-                        result = subprocess.run(command, capture_output=True, timeout=240)
+                                    [build / "playback.exe", initial]):
+                        result = subprocess.run(command, cwd=root, capture_output=True, timeout=240)
                         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
 
     def test_gallery_navigation_preserves_input_and_uses_delivered_font(self):

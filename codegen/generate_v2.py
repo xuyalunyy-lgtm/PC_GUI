@@ -319,6 +319,13 @@ def emit_page_files(
     source.include_local("ui_router.h")
     source.include_sys("string.h")
     source.include_sys("stdbool.h")
+    asset_initializers = {}
+    if project.lvgl_version == "8":
+        for widget, binding in _external_control_bindings(page):
+            if binding.prop == "asset":
+                helper = f"ui_router_init_{page.name}_{widget.c_ident}_asset"
+                asset_initializers[binding.key] = helper
+                source.line(f"bool {helper}({type_name} *page, lv_obj_t *box, const void *design_src);")
     if embed_font:
         source.include_local("ui_project_font.h")
     for widget in page.widgets:
@@ -502,8 +509,10 @@ def emit_page_files(
             source._indent -= 1
             source.line("}")
         if widget.type == "image" and widget.props.get("asset"):
+            bound_init = next((asset_initializers[b.key] for b in widget.bindings
+                               if b.prop == "asset" and b.key in asset_initializers), None)
             _emit_image_source(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
-                               on_failure=f"ui_page_{page.name}_deinit(page); return false;")
+                               on_failure=f"ui_page_{page.name}_deinit(page); return false;", bound_init=bound_init)
         if widget.type in {"slider", "bar", "arc"}:
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))
@@ -818,14 +827,36 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("uint32_t control_update_depth;")
     source.line("bool control_batch_dirty;")
     source.line("bool control_batch_deferred;")
+    if checked_assets:
+        source.line("bool restore_cached_assets_only;")
     source.line("bool has_page;")
     source.line("bool owns_storage;")
     source.end_block(";")
     source.blank()
+    if checked_assets:
+        # A newly constructed page has no previous images to preserve. Load
+        # the selected source directly, including when rolling back navigation.
+        for page, widget, binding in controls:
+            if binding.prop != "asset":
+                continue
+            field = control_field(page, widget, binding)
+            source.begin_block(f"bool ui_router_init_{field}(ui_page_{page.name}_t *page, lv_obj_t *box, const void *design_src)")
+            source.line("ui_router_t *router = page->router;")
+            source.line(f"if (!router || page != &router->active.{page.name}) return ui_image_set_src(box, design_src);")
+            source.line(f"uint8_t *state = &router->controls.state_{field};")
+            source.begin_block("if (!router->restore_cached_assets_only && (*state & UI_CONTROL_PENDING_BIT))")
+            source.line(f"if (ui_image_set_src(box, router->controls.pending_{field})) return true;")
+            source.line("*state &= ~UI_CONTROL_PENDING_BIT;")
+            source.line("return false;")
+            source.end_block()
+            source.line(f"return ui_image_set_src(box, (*state & UI_CONTROL_CACHED_BIT) ? router->controls.{field} : design_src);")
+            source.end_block()
+            source.blank()
     source.begin_block("static bool ui_router_apply_controls(ui_router_t *router, ui_page_id_t page, bool pending_only)")
     source.line("if (!router || !router->has_page || router->current != page) return false;")
     if controls:
-        source.line("uint8_t mask = pending_only ? UI_CONTROL_PENDING_BIT : UI_CONTROL_CACHED_BIT;")
+        if not checked_assets or any(b.prop != "asset" for _, _, b in controls):
+            source.line("uint8_t mask = pending_only ? UI_CONTROL_PENDING_BIT : UI_CONTROL_CACHED_BIT;")
         for current_page in project.pages:
             page_controls = controls_by_page.get(current_page.name)
             if not page_controls:
@@ -835,7 +866,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
             for widget, binding in page_controls:
                 field = control_field(current_page, widget, binding)
                 if checked_assets and binding.prop == "asset":
-                    source.begin_block(f"if (router->controls.state_{field} & UI_CONTROL_PENDING_BIT)")
+                    source.begin_block(f"if (!router->restore_cached_assets_only && (router->controls.state_{field} & UI_CONTROL_PENDING_BIT))")
                     source.line(f"router->controls.state_{field} &= ~UI_CONTROL_PENDING_BIT;")
                     pending = f"router->controls.pending_{field}"
                     source.begin_block(f"if ({control_apply_call(current_page, binding, pending)})")
@@ -935,7 +966,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("ui_router_deinit_active(router);")
     source.begin_block("if (!ui_router_init_page(router, page))")
     if checked_assets:
-        source.line("if (had_page) (void)ui_router_init_page(router, previous);")
+        source.begin_block("if (had_page)")
+        source.line("router->restore_cached_assets_only = true;")
+        source.line("(void)ui_router_init_page(router, previous);")
+        source.line("router->restore_cached_assets_only = false;")
+        source.end_block()
     else:
         source.begin_block("if (had_page && ui_router_init_page(router, previous))")
         if has_snapshots:
@@ -1141,7 +1176,8 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
-def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str, *, on_failure: str) -> None:
+def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str, *, on_failure: str,
+                       bound_init: str | None = None) -> None:
     asset = str(widget.props["asset"])
     symbol = image_symbol(asset)
     if version == "8":
@@ -1153,8 +1189,12 @@ def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str
             cover = "(void *)(uintptr_t)1" if align == "cover" else "NULL"
             source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_SIZE_CHANGED, {cover});")
             source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_REFRESH, {cover});")
-        source.begin_block(f"if (!ui_image_set_src({obj}, &{symbol}))")
-        source.line(f'LV_LOG_ERROR("Cannot load image: %s", {c_utf8_string(asset)});')
+        load = f"{bound_init}(page, {obj}, &{symbol})" if bound_init else f"ui_image_set_src({obj}, &{symbol})"
+        source.begin_block(f"if (!{load})")
+        if bound_init:
+            source.line(f'LV_LOG_ERROR("Cannot initialize image %s (design asset: %s)", {c_utf8_string(widget.user_id)}, {c_utf8_string(asset)});')
+        else:
+            source.line(f'LV_LOG_ERROR("Cannot load image: %s", {c_utf8_string(asset)});')
         source.line(on_failure)
         source.end_block()
         return
