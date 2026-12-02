@@ -17,17 +17,29 @@ function deferred() {
 test("Generate waits for the SDK choice before picking a folder and exporting", async () => {
   const dialog = new EventTarget();
   dialog.showModal = () => { dialog.open = true; };
-  const select = { replaceChildren(...options) { this.options = options; this.value = options[0].value; } };
-  const elements = { "generate-target": dialog, "generate-lvgl": select, status: {} };
+  const select = new EventTarget();
+  select.replaceChildren = function (...options) { this.options = options; this.value = options[0].value; };
+  const node = () => ({ replaceChildren() {}, appendChild() {} });
+  const proceed = {};
+  const elements = { "generate-target": dialog, "generate-lvgl": select, status: {},
+    "generate-findings": node(), "generate-continue": proceed, "generate-check": {} };
+  const nextTick = () => new Promise(resolve => setImmediate(resolve));
+  const slow = deferred();
   const calls = [];
   const context = vm.createContext({
     $: id => elements[id],
+    document: { createElement: node },
     Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
     lastUiState: { lvgl_release: "9.5.0", lvgl_targets: ["8.4.0", "9.5.0"] },
     dslUserEdited: false,
     flushPendingEdits: async () => ({ ok: true, payload: {} }),
     commandAsync: async (name, payload) => {
       calls.push({ name, payload });
+      if (name === "preflight_export") {
+        if (calls.length === 1) return slow.promise;
+        return { ok: true, lvgl_release: payload.lvgl_release || "9.5.0", issues: payload.lvgl_release === "8.4.0"
+          ? [{ level: "error", message: "scale", widget_id: "scale1" }] : [{ level: "warning", message: "warning" }] };
+      }
       return name === "pick_output_folder" ? { ok: true, folder: "out" } : { ok: true, lvgl_release: "8.4.0" };
     },
   });
@@ -36,18 +48,30 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
   const cancelled = context.generateProject();
   assert.deepEqual(select.options.map(o => o.value), ["", "8.4.0", "9.5.0"]);
   assert.match(select.options[0].label, /9\.5\.0/);
+  await nextTick();
+  assert.equal(proceed.disabled, true);
   dialog.open = false;
   dialog.dispatchEvent(new Event("close"));
   assert.equal((await cancelled).cancelled, true);
-  assert.deepEqual(calls, []);
   const confirmed = context.generateProject();
   select.value = "8.4.0";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  slow.resolve({ ok: true, issues: [], lvgl_release: "9.5.0" });
+  await nextTick();
+  assert.equal(proceed.disabled, true);
+  assert.match(elements["generate-check"].textContent, /不能生成/);
+  assert.ok(calls.every(c => c.name === "preflight_export"));
+  select.value = "9.5.0";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  assert.equal(proceed.disabled, false);
   dialog.returnValue = "continue";
   dialog.open = false;
   dialog.dispatchEvent(new Event("close"));
   await confirmed;
-  assert.deepEqual(calls.map(c => c.name), ["pick_output_folder", "generate"]);
-  assert.equal(calls[1].payload.lvgl_release, "8.4.0");
+  assert.deepEqual(calls.slice(-2).map(c => c.name), ["pick_output_folder", "generate"]);
+  assert.equal(calls.at(-1).payload.lvgl_release, "9.5.0");
 });
 
 function harness(adapter = {}) {

@@ -800,9 +800,63 @@
     select.replaceChildren(new Option(current, ""), ...sdkOptions());
     dialog.returnValue = "";
     const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+    const proceed = $("generate-continue");
+    const summary = $("generate-check");
+    const findings = $("generate-findings");
+    let sequence = 0;
+    let checkedChoice = null;
+    async function checkTarget() {
+      const request = ++sequence;
+      const choice = select.value;
+      checkedChoice = null;
+      proceed.disabled = true;
+      summary.textContent = "正在检查当前设计…";
+      findings.replaceChildren();
+      const flushed = await flushPendingEdits();
+      if (request !== sequence || !dialog.open) return;
+      const target = choice ? { lvgl_release: choice } : {};
+      const result = flushed.ok ? await commandAsync("preflight_export", { ...flushed.payload, ...target }) : flushed;
+      if (request !== sequence || !dialog.open) return;
+      if (!result.ok) {
+        summary.textContent = "暂不能生成：" + result.error;
+        return;
+      }
+      const errors = result.issues.filter(item => item.level === "error");
+      const warnings = result.issues.filter(item => item.level === "warning");
+      summary.textContent = `LVGL ${result.lvgl_release}：${errors.length ? "不能生成" : "可以生成"}（${errors.length} 个错误，${warnings.length} 个提醒）`;
+      for (const item of [...errors, ...warnings]) {
+        const row = document.createElement("li");
+        const location = [item.page_id, item.widget_id].filter(Boolean).join(" / ");
+        row.textContent = `${item.level === "error" ? "错误" : "提醒"}：${location ? location + "： " : ""}${item.message} `;
+        if (location) {
+          const locate = document.createElement("button");
+          locate.type = "button";
+          locate.textContent = dslUserEdited ? "查看草稿" : "定位";
+          locate.onclick = () => {
+            dialog.close("locate");
+            if (dslUserEdited) {
+              document.querySelector('.side-tabs[data-group="bottom"] [data-panel="dsl"]')?.click();
+              $("dsl").focus();
+            } else {
+              commandAsync("focus_issue", item);
+            }
+          };
+          row.appendChild(locate);
+        }
+        findings.appendChild(row);
+      }
+      if (!errors.length) {
+        checkedChoice = choice;
+        proceed.disabled = false;
+      }
+    }
+    select.addEventListener("change", checkTarget);
     dialog.showModal();
+    checkTarget();
     await closed;
-    if (dialog.returnValue !== "continue") return { ok: false, cancelled: true };
+    sequence++;
+    select.removeEventListener("change", checkTarget);
+    if (dialog.returnValue !== "continue" || checkedChoice !== select.value) return { ok: false, cancelled: true };
     const target = select.value ? { lvgl_release: select.value } : {};
     const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
     const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });

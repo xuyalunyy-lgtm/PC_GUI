@@ -391,7 +391,9 @@
           <h2 id="generate-target-title">生成 LVGL 源文件</h2>
           <label>目标设备 SDK <select id="generate-lvgl" autofocus></select></label>
           <p>选择设备使用的 LVGL 版本。此选择仅用于本次生成，不修改工程或预览。</p>
-          <button type="submit" value="continue" class="primary">选择输出目录…</button>
+          <p id="generate-check" role="status"></p>
+          <ul id="generate-findings"></ul>
+          <button type="submit" value="continue" id="generate-continue" class="primary" disabled>选择输出目录…</button>
           <button type="submit" value="cancel">取消</button>
         </form>
       </dialog>

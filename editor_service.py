@@ -31,7 +31,7 @@ from data_contract import bindable_properties, contract_projection, migrate_proj
 from data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
 from dsl_patch import diff_docs
-from infrastructure.project_assets import AssetConflict, ProjectAssets, normalize_asset_name
+from infrastructure.project_assets import AssetConflict, ProjectAssets, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
 from infrastructure.paths import DEFAULT_GENERATED_DIR, PREVIEW_CACHE_DIR, PREVIEW_DIR
 from dummy_ui import (
@@ -373,7 +373,7 @@ class EditorService:
             with self._command_lock:
                 name = str(message.get("name") or "")
                 result = self.handle_command(message, for_host=True)
-                if name == "request_code":
+                if name in {"request_code", "preflight_export"}:
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
                     return
                 state = result.get("state") or self.ui_state(include_scene=False, include_code=False)
@@ -1430,6 +1430,7 @@ class EditorService:
             "apply_layout": lambda: self._command_apply_layout(payload),
             "validate": self.validate,
             "generate": lambda: self._start_generate_async(payload),
+            "preflight_export": lambda: self._preflight_export(payload),
             "request_code": self._request_code,
             "undo": self._undo_edit,
             "redo": self._redo_edit,
@@ -1520,7 +1521,7 @@ class EditorService:
             if result is None or result == "break":
                 result = {"ok": True}
             deferred = isinstance(result, dict) and bool(result.get("_defer_command_result"))
-            if name == "request_code":
+            if name in {"request_code", "preflight_export"}:
                 result.update(command=name, request_id=request_id)
                 return {"ok": result.get("ok", False), "result": result}
             cmd_result = None
@@ -4282,6 +4283,36 @@ class EditorService:
             self.status.configure(text="DSL 校验通过")
         self._log(self.status.cget("text"))
 
+    @staticmethod
+    def _export_target_spec(spec: dict, payload: dict) -> dict:
+        if "lvgl_release" not in payload:
+            return spec
+        target = project_target({"lvgl_release": payload["lvgl_release"]})
+        return {**spec, "lvgl_release": target.release, "lvgl_version": target.major}
+
+    def _preflight_export(self, payload: dict) -> dict:
+        """Check the same candidate as generation without applying a DSL edit."""
+        spec = self._document.spec
+        try:
+            if payload.get("dsl_user_edited"):
+                if payload.get("dsl_base_revision") != self._document.revision:
+                    return {"ok": False, "error": "DSL 草稿基于过期版本，请先比较当前工程"}
+                spec = self._parse_and_validate_project(payload["dsl_text"])
+            elif self._dsl_draft is not None:
+                return {"ok": False, "error": "尚有未解决的 DSL 草稿，请先修正或放弃"}
+            spec = self._export_target_spec(spec, payload)
+            release = project_target(spec).release
+            issues = [item.to_dict() for item in diagnose_project(spec, resources=self._resources)
+                      if item.level in {"error", "warning"}]
+            if release == "8.4.0":
+                for scope, widget, asset in iter_asset_refs(project_for_display(spec)):
+                    if asset.lower().endswith(".gif"):
+                        issues.append({"level": "warning", "page_id": scope,
+                                       "widget_id": widget, "message": f"{asset} 将导出为静态首帧"})
+            return {"ok": True, "issues": issues, "lvgl_release": release}
+        except (ValueError, TypeError, KeyError) as exc:
+            return {"ok": False, "error": str(exc)}
+
     def _capture_export(self, folder: str | None, payload: dict[str, Any]) -> _ExportRequest | dict[str, Any]:
         """Called under the command lock, before the worker can see a newer document."""
         if not self._desktop_file_io:
@@ -4296,10 +4327,8 @@ class EditorService:
             if chosen is None:
                 return {"ok": False, "cancelled": True}
             folder = str(chosen)
-        spec = self._document.spec
+        spec = self._export_target_spec(self._document.spec, payload)
         if "lvgl_release" in payload:
-            target = project_target({"lvgl_release": payload["lvgl_release"]})
-            spec = {**spec, "lvgl_release": target.release, "lvgl_version": target.major}
             resolve_generation_target(spec)
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
                               spec, self._document_path, self._disk_fingerprint, self._resources)

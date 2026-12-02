@@ -36,6 +36,35 @@ def design():
 class DisplayProfileTests(unittest.TestCase):
     TEST_SUITES = {"test_resource_import_save_as_reopen_and_target_export": "integration"}
 
+    def test_export_preflight_checks_gallery_and_draft_without_applying_either(self):
+        editor = EditorService()
+        self.addCleanup(editor.shutdown_lifecycle)
+        path = Path(__file__).parent / "examples/lvgl_control_gallery.json"
+        self.assertTrue(editor._command_open_file({"path": str(path), "discard": True})["ok"])
+        original = copy.deepcopy(editor.read_spec())
+        revision = editor._document.revision
+
+        def check(**payload):
+            result = editor.handle_command({"name": "preflight_export", "payload": dict(request_id="p", **payload)})
+            self.assertEqual(result["result"]["request_id"], "p")
+            return result["result"]
+
+        eight = check(lvgl_release="8.4.0")["issues"]
+        self.assertTrue(any(i["level"] == "error" and i["widget_id"] and "scale" in i["message"] for i in eight))
+        self.assertTrue(any(i["level"] == "warning" and i["widget_id"] == "anim" and "首帧" in i["message"] for i in eight))
+        self.assertFalse(any(i["level"] == "error" for i in check()["issues"]))
+        draft = design()
+        draft.pop("image_variants")
+        draft["pages"][0]["widgets"] = [{"id": "draft_anim", "type": "image", "asset": "demo.gif"}]
+        body = dict(dsl_user_edited=True, dsl_base_revision=revision, lvgl_release="8.4.0")
+        issues = check(**body, dsl_text=json.dumps(draft))["issues"]
+        self.assertFalse(any(i["level"] == "error" for i in issues))
+        self.assertTrue(any(i["widget_id"] == "draft_anim" for i in issues))
+        self.assertFalse(check(**body, dsl_text="{")["ok"])
+        self.assertFalse(check(**{**body, "dsl_base_revision": revision - 1}, dsl_text="{}")["ok"])
+        self.assertEqual(editor.read_spec(), original)
+        self.assertEqual(editor._document.revision, revision)
+
     def test_undeclared_component_label_placeholder_stays_literal(self):
         from ui_productivity import generate
         spec = design()
