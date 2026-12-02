@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1822,35 +1823,114 @@ def create_project(
     return project
 
 
+def _cmake_tool_path(command: str) -> str:
+    if not command:
+        return ""
+    if Path(command).is_file():
+        return os.path.abspath(command)
+    path = shutil.which(command)
+    return os.path.abspath(path) if path else ""
+
+
+def _cmake_cache_matches(project: SimulatorProject, cmake: str, ninja: str, compiler: str) -> bool:
+    """Check whether CMake can safely configure in the existing build tree."""
+    cache_path = project.build_dir / "CMakeCache.txt"
+    graph = project.build_dir / "build.ninja"
+    if (project.build_dir / ".cmake_configure_pending").exists():
+        return False
+    try:
+        text = cache_path.read_text(encoding="utf-8", errors="replace")
+        # A legacy failed configure can write a new cache without replacing
+        # its old build graph, even when the tool paths still match.
+        if graph.is_file() and cache_path.stat().st_mtime > graph.stat().st_mtime + 1e-3:
+            return False
+    except FileNotFoundError:
+        return False
+    cache = {}
+    for line in text.splitlines():
+        if line.startswith("CMAKE_"):
+            name, _, entry = line.partition(":")
+            _, separator, value = entry.partition("=")
+            if separator:
+                cache[name] = value
+
+    generator = cache.get("CMAKE_GENERATOR")
+    if not generator or (ninja and generator != "Ninja"):
+        return False
+    for name, path in (("CMAKE_HOME_DIRECTORY", project.root), ("CMAKE_CACHEFILE_DIR", project.build_dir)):
+        cached = cache.get(name, "")
+        if not cached or Path(os.path.abspath(cached)) != Path(os.path.abspath(path)):
+            return False
+    tools = [("CMAKE_COMMAND", cmake), ("CMAKE_C_COMPILER", compiler)]
+    # Some generators (e.g. Visual Studio) look up the build program on demand.
+    if generator.startswith("Ninja") or "CMAKE_MAKE_PROGRAM" in cache:
+        tools.append(("CMAKE_MAKE_PROGRAM", ninja))
+    for name, expected in tools:
+        value = cache.get(name, "")
+        if value == "NOTFOUND" or value.endswith("-NOTFOUND"):
+            return False
+        cached = _cmake_tool_path(value)
+        if not cached or (expected and Path(cached) != Path(expected)):
+            return False
+    # project() reloads the compiler from this generated file. After a failed
+    # relocation its path can disagree with an otherwise current CMakeCache.
+    if compiler:
+        for record in (project.build_dir / "CMakeFiles").glob("*/CMakeCCompiler.cmake"):
+            match = re.search(r'^set\(CMAKE_C_COMPILER "([^"]+)"\)', record.read_text("utf-8"), re.MULTILINE)
+            if not match or Path(match[1]) != Path(compiler):
+                return False
+    return True
+
+
 def _needs_cmake_configure(project: SimulatorProject) -> bool:
-    cache = project.build_dir / "CMakeCache.txt"
-    # A failed CMake generation can leave CMakeCache.txt behind without the
-    # Ninja build graph. Treat that partial state as unconfigured so the next
-    # run repairs it instead of invoking Ninja against a missing build.ninja.
-    if not cache.is_file() or not (project.build_dir / "build.ninja").is_file():
+    build = project.build_dir
+    if not (build / "build.ninja").is_file():
         return True
-    cache_mtime = cache.stat().st_mtime
+    try:
+        cache_mtime = (build / "CMakeCache.txt").stat().st_mtime
+    except FileNotFoundError:
+        return True
     for path in (project.root / "CMakeLists.txt", project.root / "lv_conf.h"):
         if path.is_file() and path.stat().st_mtime > cache_mtime + 1e-3:
             return True
     return False
 
 
+def _reset_cmake_metadata(build_dir: Path) -> None:
+    # Like CMake --fresh, but also on CMake 3.20. Never remove the preview
+    # directory, simulator executable, runtime files, or generated sources.
+    (build_dir / "CMakeCache.txt").unlink(missing_ok=True)
+    (build_dir / "build.ninja").unlink(missing_ok=True)
+    cmake_files = build_dir / "CMakeFiles"
+    if cmake_files.is_dir():
+        shutil.rmtree(cmake_files)
+
+
 def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[int, str]:
     cmake = str(profile.get("cmake", "cmake"))
+    cmake_path = _cmake_tool_path(cmake)
+    ninja = _cmake_tool_path(str(profile.get("ninja", "")))
+    compiler = _cmake_tool_path(str(profile.get("compiler", "")))
+    cache_matches = _cmake_cache_matches(project, cmake_path, ninja, compiler)
     output = ""
-    needs = _needs_cmake_configure(project)
     _stop_stale_build_processes(project.build_dir)
-    if needs:
+    if not cache_matches or _needs_cmake_configure(project):
         _report(progress_callback, "配置 CMake 工程")
         configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
-        ninja = str(profile.get("ninja", ""))
-        if ninja and _tool_available(ninja):
+        if ninja:
             configure_command.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"])
-        compiler = str(profile.get("compiler", ""))
-        if compiler and _tool_available(compiler):
+        if compiler:
             configure_command.append(f"-DCMAKE_C_COMPILER={compiler}")
+        pending = project.build_dir / ".cmake_configure_pending"
         try:
+            _check_cancel(cancel_event)
+            project.build_dir.mkdir(parents=True, exist_ok=True)
+            # A failed/cancelled configure can leave a valid-looking cache and
+            # graph (including one it has already written). Only success makes
+            # that pair eligible for incremental builds again.
+            pending.touch()
+            if not cache_matches:
+                _reset_cmake_metadata(project.build_dir)
             configure = _run_cancellable(configure_command, cancel_event=cancel_event)
         except OperationCancelled as exc:
             return -1, str(exc)
@@ -1869,6 +1949,7 @@ def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, c
             output += retry_note + configure.stdout + configure.stderr
         if configure.returncode:
             return configure.returncode, output
+        pending.unlink()
     else:
         output = "skip cmake configure: existing build directory\n"
     _report(progress_callback, "编译 LVGL 模拟器")
