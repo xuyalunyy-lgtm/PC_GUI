@@ -1,12 +1,22 @@
 /* Exercise the exported image box and its actual LVGL 8 decoder. */
 #include "ui_generated.h"
 #include "ui_lvgl8.h"
+#include "ui_component_badge.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
 LV_IMG_DECLARE(ui_img_demo);
 LV_IMG_DECLARE(ui_img_placeholder);
+LV_IMG_DECLARE(ui_img_large);
+
+#if LV_USE_GIF
+static bool logged_asset;
+static void log_message(const char *message)
+{
+    if (strstr(message, "large.gif")) logged_asset = true;
+}
+#endif
 
 static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels)
 {
@@ -36,6 +46,7 @@ int main(void)
     fprintf(stderr, "box %d x %d, content %d x %d, image zoom %u\n", lv_obj_get_width(box),
             lv_obj_get_height(box), lv_obj_get_content_width(box), lv_obj_get_content_height(box), lv_img_get_zoom(image));
 #if LV_USE_GIF
+    lv_log_register_print_cb(log_message);
     if (!lv_obj_check_type(image, &lv_gif_class)) return 3;
     const lv_img_dsc_t *frame = lv_img_get_src(image);
     if (!frame || frame->header.w != 64 || frame->header.h != 48) return 4;
@@ -45,6 +56,8 @@ int main(void)
     memcpy(first, frame->data, len);
     int changed = 0;
     for (int tick = 0; tick < 100 && !changed; ++tick) {
+        if (ui_control_home_anim_set_asset(router, &ui_img_demo) != UI_CONTROL_OK) return 12;
+        if (image != lv_obj_get_child(box, 0)) return 13;
         lv_tick_inc(10);
         lv_timer_handler();
         changed = memcmp(first, frame->data, len) != 0;
@@ -52,10 +65,30 @@ int main(void)
     free(first);
     if (!changed) return 6;
     if (lv_img_get_zoom(image) != 128) return 11;
-    ui_image_set_src(box, &ui_img_placeholder);
-    if (!lv_obj_check_type(lv_obj_get_child(box, 0), &lv_img_class)) return 7;
-    ui_image_set_src(box, &ui_img_demo);
-    if (!lv_obj_check_type(lv_obj_get_child(box, 0), &lv_gif_class)) return 8;
+    if (!ui_image_set_src(box, &ui_img_placeholder) || !lv_obj_check_type(lv_obj_get_child(box, 0), &lv_img_class)) return 7;
+    if (!ui_image_set_src(box, &ui_img_demo) || !lv_obj_check_type(lv_obj_get_child(box, 0), &lv_gif_class)) return 8;
+    image = lv_obj_get_child(box, 0);
+    frame = lv_img_get_src(image);
+    /* The decoder for 128x128 at 16-bit depth needs more than the entire 48 KiB pool. */
+    if (ui_control_home_anim_set_asset(router, &ui_img_large) != UI_CONTROL_APPLY_FAILED) return 14;
+    if (image != lv_obj_get_child(box, 0) || lv_img_get_src(image) != frame) return 15;
+    if (ui_router_navigate(router, UI_PAGE_ID_LARGE) || !logged_asset || !ui_router_page_home(router)) return 16;
+    if (!ui_router_navigate(router, UI_PAGE_ID_OTHER)) return 17;
+    /* Leave room for one decoder, but not two. Both boxes share a binding. */
+    ui_page_other_t *other = ui_router_page_other(router);
+    lv_mem_monitor_t mem;
+    lv_mem_monitor(&mem);
+    void *reserve = mem.free_biggest_size > 24000 ? lv_mem_alloc(mem.free_biggest_size - 24000) : NULL;
+    if (!ui_image_set_src(other->left, &ui_img_demo) || !ui_image_set_src(other->left, &ui_img_placeholder)) return 22;
+    if (ui_page_other_set_asset(other, UI_PAGE_OTHER_ASSET_LINKED, &ui_img_demo)) return 23;
+    if (lv_img_get_src(lv_obj_get_child(other->left, 0)) != &ui_img_placeholder ||
+        lv_img_get_src(lv_obj_get_child(other->right, 0)) != &ui_img_placeholder) return 24;
+    if (reserve) lv_mem_free(reserve);
+    if (ui_control_home_anim_set_asset(router, &ui_img_large) != UI_CONTROL_DEFERRED) return 18;
+    if (ui_router_back(router) || !ui_router_page_other(router)) return 19;
+    if (!ui_router_back(router) || !ui_router_page_home(router)) return 20;
+    if (ui_component_badge_create(lv_scr_act(), 32, 24)) return 21;
+    if (!lv_obj_check_type(lv_obj_get_child(ui_router_page_home(router)->anim, 0), &lv_gif_class)) return 25;
 #else
     if (lv_img_get_src(image) != &ui_img_demo || lv_img_get_zoom(image) != 128) return 9;
 #endif

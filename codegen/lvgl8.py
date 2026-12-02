@@ -54,34 +54,71 @@ static inline void ui_image_fit(lv_event_t *event) {
     lv_img_set_zoom(img, (uint16_t)LV_CLAMP(1, zoom, UINT16_MAX));
 }
 
-static inline void ui_image_set_src(lv_obj_t *box, const void *src) {
-    lv_obj_t *image = lv_obj_get_child(box, 0);
+typedef struct {
+    lv_obj_t *box;
+    lv_obj_t *replacement;
+} ui_image_update_t;
+
+static inline bool ui_images_set_src(ui_image_update_t *updates, size_t count, const void *src) {
 #if LV_USE_GIF
     const lv_img_dsc_t *dsc = src && lv_img_src_get_type(src) == LV_IMG_SRC_VARIABLE ? (const lv_img_dsc_t *)src : NULL;
     bool gif = dsc && dsc->header.cf == LV_IMG_CF_RAW && dsc->data && dsc->data_size >= 13
                && memcmp(dsc->data, "GIF89a", 6) == 0;
-    if (gif || lv_obj_check_type(image, &lv_gif_class)) {
-        /* Keep the layout/event box stable when a binding changes image type.
-         * Initialize a new decoder before disposing the old image and timer. */
-        lv_obj_t *next = gif ? lv_gif_create(box) : lv_img_create(box);
-        if (!next) return;
+    /* A public binding can target multiple boxes. Prepare all decoders before
+     * releasing any old image, so a failed update preserves the entire group. */
+    for (size_t i = 0; i < count; i++) {
+        lv_obj_t *image = lv_obj_get_child(updates[i].box, 0);
+        bool was_gif = lv_obj_check_type(image, &lv_gif_class);
+        if (!gif && !was_gif) continue;
+        if (gif && was_gif) {
+            /* lv_img_get_src returns the decoded canvas. gifdec retains the
+             * original stream address separately for the decoder's lifetime. */
+            gd_GIF *decoder = ((lv_gif_t *)image)->gif;
+            if (decoder && (const void *)decoder->data == dsc->data) continue;
+        }
+        lv_obj_t *next = gif ? lv_gif_create(updates[i].box) : lv_img_create(updates[i].box);
+        updates[i].replacement = next;
+        if (!next) goto failed;
         if (gif) {
             lv_gif_set_src(next, src);
-            if (!lv_img_get_src(next)) { lv_obj_del(next); return; }
         } else {
             lv_img_set_src(next, src);
         }
+        if (src && !lv_img_get_src(next)) goto failed;
         lv_img_set_size_mode(next, LV_IMG_SIZE_MODE_REAL);
         lv_img_set_zoom(next, lv_img_get_zoom(image));
         lv_obj_center(next);
-        lv_obj_move_to_index(next, 0);
-        lv_obj_del(image);
-    } else
-#endif
-    {
-        lv_img_set_src(image, src);
     }
-    lv_event_send(box, LV_EVENT_REFRESH, NULL);
+#endif
+    for (size_t i = 0; i < count; i++) {
+        lv_obj_t *box = updates[i].box;
+        lv_obj_t *image = lv_obj_get_child(box, 0);
+#if LV_USE_GIF
+        if (updates[i].replacement) {
+            lv_obj_move_to_index(updates[i].replacement, 0);
+            lv_obj_del(image);
+        } else if (gif) {
+            continue;  /* Already playing this stream; leave its timer alone. */
+        } else
+#endif
+        {
+            lv_img_set_src(image, src);
+        }
+        lv_event_send(box, LV_EVENT_REFRESH, NULL);
+    }
+    return true;
+#if LV_USE_GIF
+failed:
+    for (size_t i = 0; i < count; i++) {
+        if (updates[i].replacement) lv_obj_del(updates[i].replacement);
+    }
+    return false;
+#endif
+}
+
+static inline bool ui_image_set_src(lv_obj_t *box, const void *src) {
+    ui_image_update_t update = {box, NULL};
+    return ui_images_set_src(&update, 1, src);
 }
 #endif
 '''

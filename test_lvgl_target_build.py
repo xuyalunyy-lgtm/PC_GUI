@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from PIL import Image
 
 from domain.lvgl_targets import TARGETS
 from lvgl_simulator import find_embedded_runtime
@@ -23,10 +24,19 @@ class DeviceSdkBuildTests(unittest.TestCase):
             self.skipTest("LVGL 8.4.0 SDK/toolchain not installed")
         spec = {"framework": "lvgl", "lvgl_release": "8.4.0", "screen": {"width": 96, "height": 72},
                 "initial_page": "home", "pages": [{"name": "home", "widgets": [
-                    {"id": "anim", "type": "image", "asset": "demo.gif", "width": 32, "height": 24},
-                    {"id": "still", "type": "image", "asset": "placeholder.png", "width": 8, "height": 8}]}]}
+                    {"id": "anim", "type": "image", "asset": "demo.gif", "width": 32, "height": 24,
+                     "external_control": {"properties": ["asset"]}},
+                    {"id": "still", "type": "image", "asset": "placeholder.png", "width": 8, "height": 8}]},
+                    {"name": "other", "widgets": [{"id": name, "type": "image", "asset": "placeholder.png",
+                                                   "binding": {"asset": "linked"}} for name in ("left", "right")]},
+                    {"name": "large", "widgets": [{"id": "big", "type": "image", "asset": "large.gif"}]}],
+                "components": [{"name": "badge", "widgets": [{"id": "icon", "type": "image", "asset": "large.gif",
+                                 "external_control": {"properties": ["asset"]}}]}]}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            with Image.new("RGB", (128, 128), "red") as image:
+                image.save(root / "large.gif")
+            resources = ProjectAssets(root, bundled_dir=ROOT / "images")
             sdk = Path(profile["lvgl_root"]).as_posix()
             fixture = (ROOT / "tests/fixtures/gif8_playback.c").as_posix()
             (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
@@ -40,10 +50,11 @@ target_link_libraries(playback PRIVATE ui_generated)
             conf = root / "lv_conf.h"
             for mode in ("animate", "first_frame"):
                 with self.subTest(mode=mode):
-                    generate({**spec, "lvgl8_gif_mode": mode}, root / "ui", resources=ProjectAssets(ROOT / "images"))
+                    generate({**spec, "lvgl8_gif_mode": mode}, root / "ui", resources=resources)
                     manifest = json.loads((root / "ui/ui_manifest.json").read_bytes())
                     self.assertEqual("LV_USE_GIF" in manifest["required_lvgl_config"], mode == "animate")
-                    conf.write_text(f"#define LV_USE_GIF {int(mode == 'animate')}\n#define LV_MEM_SIZE (512 * 1024)\n")
+                    conf.write_text(f"#define LV_USE_GIF {int(mode == 'animate')}\n#define LV_MEM_SIZE (48 * 1024)\n"
+                                    "#define LV_COLOR_DEPTH 16\n#define LV_USE_LOG 1\n")
                     for command in ([profile["cmake"], "-S", root, "-B", build, "-G", "Ninja",
                                      f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
                                      f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
