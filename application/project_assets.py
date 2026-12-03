@@ -1,11 +1,11 @@
-"""Prepare project-owned image transfers without mutating the current document."""
+"""Prepare project-owned asset transfers without mutating the current document."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
 
 from infrastructure.assets import missing_image_message
-from infrastructure.project_assets import AssetConflict, ProjectAssets, iter_asset_refs, normalize_asset_name
+from infrastructure.project_assets import AssetConflict, ProjectAssets, iter_asset_refs, normalize_asset_name, project_mp4_path
 from infrastructure.publication import file_digest, publish_files
 
 
@@ -46,7 +46,7 @@ def _check_layout(name: str, seen: dict[str, tuple[str, bool]]) -> None:
 
 
 def portable_asset_intents(spec: dict, resources: ProjectAssets, target: ProjectAssets) -> AssetIntents:
-    """Prepare every referenced original image for one guarded publication.
+    """Prepare referenced images and original MP4 sidecars for one guarded publication.
 
     The caller adds the DSL intent and publishes both together. Identical target
     bytes (including when saving in place) remain CAS checks, not rewrites.
@@ -73,6 +73,25 @@ def portable_asset_intents(spec: dict, resources: ProjectAssets, target: Project
             intents.transfer(name, destination, old, source, digest)
         except (OSError, ValueError) as exc:
             raise AssetConflict(f"{location}: {exc}") from exc
+    for page in spec.get("pages", [spec]):
+        for widget in page.get("widgets", ()):
+            if "native_mp4" not in widget:
+                continue
+            name = widget["native_mp4"]
+            try:
+                source = project_mp4_path(resources.project_dir, name)
+                destination = project_mp4_path(target.project_dir, name, must_exist=False)
+                if destination in intents:
+                    continue
+                digest = file_digest(source)
+                old = digest if source == destination else file_digest(destination)
+                if digest is None or (old is not None and old != digest):
+                    raise AssetConflict(f"源视频已消失或目标已有不同内容的视频: {name}")
+                # Video paths always resolve inside one project; there is no builtin fallback.
+                intents[destination] = old, source
+                intents.source_digests[destination] = digest
+            except (OSError, ValueError) as exc:
+                raise AssetConflict(f"{page.get('name', '')}.{widget['id']}.native_mp4: {exc}") from exc
     return intents
 
 

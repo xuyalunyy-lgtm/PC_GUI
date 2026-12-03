@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
-from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target, unsupported_widget_setting
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
@@ -31,7 +31,7 @@ from data_contract import bindable_properties, contract_projection, migrate_proj
 from data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
 from dsl_patch import diff_docs
-from infrastructure.project_assets import AssetConflict, ProjectAssets, iter_asset_refs, normalize_asset_name
+from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
 from infrastructure.paths import DEFAULT_GENERATED_DIR, PREVIEW_CACHE_DIR, PREVIEW_DIR
 from dummy_ui import (
@@ -48,6 +48,7 @@ from document_lifecycle import (
     RecoveryStore,
     atomic_write_text,
     canonical_dsl_text,
+    pick_open_file,
     pick_open_json_file,
     pick_save_json_file,
     spec_fingerprint,
@@ -1472,6 +1473,7 @@ class EditorService:
                 property_sequence=payload.get("property_sequence"),
             ),
             "import_image": lambda: self._import_image(payload),
+            "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
@@ -2629,6 +2631,61 @@ class EditorService:
                 if not widget.get("grid"):
                     widget.pop("grid", None)
 
+    def _import_video(self, payload: dict) -> dict:
+        if not self._desktop_file_io:
+            raise ValueError("请使用桌面编辑器选择本地 MP4 文件")
+        spec = self._settings_project(payload)
+        if self._edit_scope or payload.get("page", self.current_page) != self.current_page:
+            raise ValueError("请在当前页面中添加视频")
+        widgets = self._active_widgets(spec)
+        replace_id = payload.get("replace_id")
+        if replace_id:
+            video = next((w for w in widgets if w["id"] == replace_id and "native_mp4" in w), None)
+            if video is None or self.selected_ids != [replace_id]:
+                raise ValueError("请重新选中要更换的视频")
+        else:
+            if any("native_mp4" in w for w in widgets):
+                raise ValueError("每页只能添加一个视频；选中已有视频，在属性中点「更换视频」")
+            parent = self._nest_parent_id(spec)
+            bounds = widgets_by_id(widgets).get(parent) or spec["screen"]
+            area_width, area_height = int(bounds.get("width") or 120), int(bounds.get("height") or 80)
+            width = max(1, min(300, area_width, area_height * 16 // 9))
+            height = max(1, width * 9 // 16)
+            ids = {w["id"] for w in widgets}
+            name = "video"
+            index = 1
+            while name in ids:
+                index += 1
+                name = f"video_{index}"
+            video = {"id": name, "type": "container", "width": width, "height": height,
+                     "x": (area_width - width) // 2, "y": (area_height - height) // 2,
+                     "style": {"bg_color": "#000000", "border_width": 0, "pad_all": 0}}
+            if parent:
+                video["parent"] = parent
+            widgets.append(video)
+        if project_target(spec).major != "8" and not payload.get("switch_target"):
+            return {"ok": False, "needs_video_target": True}
+        spec.update(lvgl_release="8.4.0", lvgl_version="8")
+        resolve_generation_target(spec)
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        for scope in [*spec["pages"], *spec.get("components", ())]:
+            for widget in scope.get("widgets", ()):
+                unsupported = unsupported_widget_setting("8", widget)
+                if unsupported:
+                    raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
+        chosen = pick_open_file(title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
+                                filetypes=[("MP4 视频", "*.mp4")])
+        if chosen is None:
+            return {"ok": False, "cancelled": True}
+        video["native_mp4"] = import_project_mp4(self._resources.project_dir, chosen)
+        self.selected_widget = video["id"]
+        self.selected_ids = [video["id"]]
+        self.selected_image_widget = None
+        self._commit_project_setting(spec)
+        self.status.configure(text=f"视频：{chosen.name}。可调整播放区域，点「原生验证」播放。")
+        return {"ok": True}
+
     def _import_image(self, payload: dict) -> None:
         if "density" in payload:
             spec = self._settings_project(payload)
@@ -3105,7 +3162,7 @@ class EditorService:
             self._resources, image_dir=path.parent / "images", token=uuid.uuid4().hex,
         )
         try:
-            recover_publication(document=path, output=target.image_dir)
+            recover_publication(document=path, output=path.parent)
             expected = file_digest(path)
             if path == self._document_path and not payload.get("force_overwrite") and expected != self._disk_fingerprint:
                 self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
@@ -3114,7 +3171,7 @@ class EditorService:
             if path in files:
                 raise AssetConflict(f"工程路径与图片冲突: {path}")
             files[path] = (expected, data)
-            files.publish(document=path, output=target.image_dir)
+            files.publish(document=path, output=path.parent)
         except AssetConflict as exc:
             self.status.configure(text=f"保存失败: {exc}")
             return {"ok": False, "asset_conflict": True, "error": str(exc)}
@@ -4464,7 +4521,7 @@ class EditorService:
                 return
             spec = self.read_spec()
             resources = self._resources
-            document_dir = self._document_path.parent if self._document_path is not None else None
+            document_dir = resources.project_dir
             self._validation_armed = True
             request = self._run_controller.request(spec, run_after_build=True, reason="validate")
             # Capture this request's token before a later stop/retry replaces it.
