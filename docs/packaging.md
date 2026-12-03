@@ -35,7 +35,9 @@ python -m venv build/package-venv
 
 `runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM 的编译器、库与各目标 sysroot 保留完整，避免 Native 编译时丢失隐含依赖。
 
-精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试/示例/演示、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。LVGL 模拟器生成的 CMake 已明确关闭 examples 和 demos。代码生成、中文子集字体、WASM 即时预览及 Native 验证所需内容均保留。
+两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；9.5.0 不打包这两项目录。其余精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。
+
+在 Windows 的 LVGL 8.4.0 工程中，可在播放页的一个 `container` 上设置 `"native_mp4": "测试.mp4"`。文件路径相对于所打开的工程 JSON，移动或另存工程时请同时携带视频。在「原生验证」窗口导航到该页时，Windows Media Foundation 直接解码视频轨，播完返回上一页；设计画布仍用于排版。普通工程和设备端 C 代码不链接 Windows 解码器。
 
 ## 系统前置与验证
 

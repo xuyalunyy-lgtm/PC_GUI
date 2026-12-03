@@ -21,8 +21,9 @@ from domain.generation import resolve_generation_target
 from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
+from infrastructure import lvgl8_simulator
 from infrastructure.assets import resolve_dependencies
-from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
+from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR, runtime_search_roots
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
@@ -989,6 +990,7 @@ def preflight(
     *,
     check_assets: bool = True,
     resources: ProjectAssets | None = None,
+    document_dir: Path | None = None,
 ) -> list[PreflightFinding]:
     """Check only local prerequisites; this function never changes files."""
     findings: list[PreflightFinding] = []
@@ -1036,6 +1038,7 @@ def preflight(
     if check_assets:
         try:
             resolve_dependencies(project_for_display(project), resources or ProjectAssets())
+            lvgl8_simulator.interlude_dispatch(project, document_dir)
         except (ValueError, OSError) as exc:
             findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
@@ -1044,7 +1047,8 @@ def preflight(
     return findings
 
 
-def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_sources: list[Path], asset_sources: list[Path]) -> str:
+def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_sources: list[Path], asset_sources: list[Path],
+                *, interlude: bool = False) -> str:
     lvgl_root = Path(str(profile["lvgl_root"])).as_posix()
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
     # Generators return the files produced by this revision. Preserved user
@@ -1078,9 +1082,25 @@ add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
         lvgl_sdl_includes = ""
         extra_defs += " UI_PREVIEW_WINDOWS=1"
     v8 = profile.get("lvgl_major") == "8"
+    languages = "C"
+    video_source = ""
+    if interlude:
+        languages = "C CXX"
+        compiler = Path(str(profile.get("compiler") or "clang"))
+        if compiler.name == "clang.exe" and compiler.with_name("clang++.exe").is_file():
+            compiler_line += f'set(CMAKE_CXX_COMPILER "{compiler.with_name("clang++.exe").as_posix()}")\n'
+        video_source = " lvgl8_mp4.cpp"
+        extra_defs += " UI_PREVIEW_MP4=1"
+        extra_libs += " mfreadwrite mfplat mfuuid ole32"
+        post_build += f'''
+target_compile_features({project.executable_name[:-4]} PRIVATE cxx_std_17)
+if(MINGW)
+    target_link_options({project.executable_name[:-4]} PRIVATE -static)
+endif()
+'''
     config = 'set(LV_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)' if v8 else ""
     return f'''cmake_minimum_required(VERSION 3.20)
-{compiler_line}project(ui_lvgl_simulator C)
+{compiler_line}project(ui_lvgl_simulator {languages})
 {config}
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
@@ -1090,7 +1110,7 @@ add_subdirectory("{lvgl_root}" lvgl_build EXCLUDE_FROM_ALL)
     {source_lines}
 )
 {assets_set}
-add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
+add_executable({project.executable_name[:-4]} simulator_main.c{video_source} ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated"
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
@@ -1774,12 +1794,13 @@ int main(int argc, char **argv) {{
 
 def create_project(
     spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
+    document_dir: Path | None = None,
 ) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
     api = resolve_generation_target(spec)
     spec = project_for_display(spec)
     resources = resources or ProjectAssets()
-    findings = preflight(spec, profile, resources=resources)
+    findings = preflight(spec, profile, resources=resources, document_dir=document_dir)
     errors = [item.message for item in findings if item.level == "错误"]
     if errors:
         raise ValueError("\n".join(errors))
@@ -1790,6 +1811,7 @@ def create_project(
     project_spec = normalize_project(spec)
     project_spec["generator_api_version"] = api
     v8 = project_target(project_spec).major == "8"
+    interlude = lvgl8_simulator.interlude_dispatch(project_spec, document_dir)
     root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
@@ -1809,10 +1831,14 @@ def create_project(
             generated_sources.append(path)
     delivery_profile["assets_dir"] = str(assets_dir)
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
-    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources))
+    if interlude:
+        _write_text_if_changed(root / "video_target.h", interlude)
+        source = RESOURCE_ROOT / "infrastructure" / "lvgl8_mp4.cpp"
+        _write_text_if_changed(root / source.name, source.read_text(encoding="utf-8"))
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources,
+                                                               interlude=bool(interlude)))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
     if v8:
-        from infrastructure import lvgl8_simulator
         config = lvgl8_simulator.config(width, height, simulator_memory_budget(width, height))
         main = lvgl8_simulator.MAIN
     else:

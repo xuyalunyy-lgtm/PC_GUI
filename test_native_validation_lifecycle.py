@@ -24,6 +24,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.app = EditorService.__new__(EditorService)
         self.app._command_lock = threading.RLock()
         self.app._resources = ProjectAssets(self.root / "images")
+        self.app._document_path = self.root / "page.json"
         self.app._simulator_build_lock = threading.Lock()
         self.app._run_controller = RunController(self.root)
         self.app._simulator_process = None

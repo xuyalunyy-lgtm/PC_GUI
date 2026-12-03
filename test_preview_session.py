@@ -188,6 +188,35 @@ class PreviewSessionTests(unittest.TestCase):
             self.assertNotIn("--ipc-port", text)
             self.assertNotIn("GEOMETRY", text)
 
+    def test_lvgl8_interlude_uses_project_relative_mp4_only_in_its_native_build(self):
+        from codegen.c_support import c_utf8_string
+        widget = {"id": "view", "type": "container", "x": 0, "y": 0, "width": 80, "height": 60,
+                  "native_mp4": "素材/测试.mp4"}
+        spec = {"page": "clip", "framework": "lvgl", "lvgl_version": "8", "generator_api_version": 2,
+                "screen": {"width": 80, "height": 60}, "widgets": [widget]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            media = root / "document" / "素材" / "测试.mp4"
+            media.parent.mkdir(parents=True)
+            media.write_bytes(b"media")
+            sdk = root / "sdk"
+            sdk.mkdir()
+            (sdk / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 8\n#define LVGL_VERSION_MINOR 4\n#define LVGL_VERSION_PATCH 0\n")
+            profile = {**_dummy_sdl_profile(root / "sdl"), "lvgl_root": str(sdk), "cmake": sys.executable}
+            with patch("lvgl_simulator.generate_project_font"):
+                project = create_project(spec, root / "preview", profile, document_dir=root / "document")
+                target = (project.root / "video_target.h").read_text(encoding="utf-8")
+                self.assertIn(c_utf8_string(media.as_posix()), target)
+                self.assertIn("->view_widget", target)
+                self.assertIn("lvgl8_mp4.cpp", (project.root / "CMakeLists.txt").read_text())
+                for invalid in ("missing.mp4", "../素材/测试.mp4", media.as_posix(), "player.exe"):
+                    widget["native_mp4"] = invalid
+                    with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                        create_project(spec, root / "preview", profile, document_dir=root / "document")
+                del widget["native_mp4"]
+                create_project(spec, root / "preview", profile)
+                self.assertNotIn("mfreadwrite", (project.root / "CMakeLists.txt").read_text())
+
     def test_prepare_sdl2_reuses_cache_without_download(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

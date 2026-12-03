@@ -164,7 +164,8 @@ def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
         if required - profile.keys():
             raise RuntimeError(f"Incomplete LVGL {release} portable runtime: missing {sorted(required - profile.keys())}")
     for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
-                     "_internal/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
+                     "_internal/canvas_webview_host.cs", "_internal/infrastructure/lvgl8_mp4.cpp",
+                     "runtime/webview2/sdk/CanvasWebViewHost.exe"):
         if not (package_root / relative).is_file():
             raise RuntimeError(f"Missing package output: {relative}")
     preview = package_root / "_internal" / "preview_wasm"

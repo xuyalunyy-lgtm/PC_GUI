@@ -146,6 +146,22 @@ def _checked_path(root: Path, name: str) -> tuple[Path, bool]:
     return target, True
 
 
+def project_mp4_path(directory: Path | None, filename: str) -> Path:
+    """Resolve a video sidecar only inside the opened project's directory."""
+    try:
+        name = normalize_asset_name(filename)
+    except ValueError as exc:
+        raise ValueError(f"无效的 MP4 相对路径: {filename!r}") from exc
+    if not name.lower().endswith(".mp4"):
+        raise ValueError(f"视频插播需要工程目录中的 .mp4 文件: {name}")
+    if directory is None:
+        raise ValueError("请先打开或保存工程 JSON，以定位旁边的 MP4 文件")
+    path, exists = _checked_path(directory.absolute(), name)
+    if not exists:
+        raise ValueError(f"找不到工程视频: {path}")
+    return path
+
+
 @dataclass(frozen=True)
 class ProjectAssets:
     image_dir: Path | None = None

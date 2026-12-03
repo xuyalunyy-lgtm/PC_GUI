@@ -4464,6 +4464,7 @@ class EditorService:
                 return
             spec = self.read_spec()
             resources = self._resources
+            document_dir = self._document_path.parent if self._document_path is not None else None
             self._validation_armed = True
             request = self._run_controller.request(spec, run_after_build=True, reason="validate")
             # Capture this request's token before a later stop/retry replaces it.
@@ -4499,7 +4500,7 @@ class EditorService:
                         self._emit_ui()
                     output = request.output_dir
                     output.mkdir(parents=True, exist_ok=True)
-                    project = create_project(spec, output, profile, resources=resources)
+                    project = create_project(spec, output, profile, resources=resources, document_dir=document_dir)
                     if not self._run_controller.is_current(request):
                         return
                     code, log = configure_and_build(
