@@ -128,6 +128,16 @@ function updateScene(h, next, options) {
   h.send({ type: "scene", revision: 1, options, scene: next });
 }
 
+test("replacing an MP4 updates its caption without changing the playback area", () => {
+  const h = harness();
+  const box = widget("video", { type: "container", native_mp4: "测试.mp4" });
+  load(h, scene([box]));
+  assert.match(h.screen.firstChild.textContent, /测试\.mp4/);
+  updateScene(h, scene([{ ...box, native_mp4: "videos/新片.mp4" }]));
+  assert.equal(h.screen.firstChild.textContent, "▶  新片.mp4");
+  assert.equal(h.interact.hitTest(2, 3).id, "video");
+});
+
 test("canvas reconciliation keeps stable elements and paints authoritative z-order", () => {
   const h = harness();
   load(h, scene([widget("a"), widget("b"), widget("c")]));

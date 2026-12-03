@@ -75,7 +75,7 @@ WIDGET_TYPE_LABELS = {
     "chart": "图表", "scale": "刻度", "meter": "仪表", "spinner": "加载", "led": "指示灯",
 }
 WIDGET_TYPE_GROUPS = (
-    ("基础", ("label", "button", "image", "container", "custom_container")),
+    ("基础", ("label", "button", "image", "video", "container", "custom_container")),
     ("输入", ("slider", "switch", "checkbox", "dropdown", "roller", "textarea", "keyboard")),
     ("数据", ("bar", "arc", "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led")),
     ("高级", ("component",)),

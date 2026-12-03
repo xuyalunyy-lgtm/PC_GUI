@@ -131,6 +131,15 @@
           </section>
           <div id="selected-value-sources" class="selected-value-sources" aria-label="所选控件的值来源"></div>
           <form id="props">
+            <section id="video-properties" class="prop-subgroup" hidden>
+              <label>视频文件
+                <span class="file-row">
+                  <input id="video-filename" readonly />
+                  <button type="button" id="btn-replace-video">更换视频</button>
+                </span>
+              </label>
+              <p class="panel-hint">拖动或调整播放区域。点「原生验证」，进入此页即播放。</p>
+            </section>
             <details class="prop-group" data-group="identity" open>
               <summary><span>对象</span><small>身份 · 内容 · 状态</small></summary>
               <section class="prop-subgroup">

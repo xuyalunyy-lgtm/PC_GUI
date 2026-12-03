@@ -37,7 +37,9 @@ python -m venv build/package-venv
 
 两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；9.5.0 不打包这两项目录。其余精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。
 
-在 Windows 的 LVGL 8.4.0 工程中，可在播放页的一个 `container` 上设置 `"native_mp4": "测试.mp4"`。文件路径相对于所打开的工程 JSON，移动或另存工程时请同时携带视频。在「原生验证」窗口导航到该页时，Windows Media Foundation 直接解码视频轨，播完返回上一页；设计画布仍用于排版。普通工程和设备端 C 代码不链接 Windows 解码器。
+从空白工程点「添加控件 → 基础 → 视频（MP4）」，按提示切换到 LVGL 8.4.0，选择本地 MP4。画布上可拖动和调整播放区域；选中后可在右侧属性中更换视频。点「原生验证」，进入该页即播放原片；有上一页时，片尾自动返回。每页支持一个视频。
+
+工程仍以 `container` 的 `native_mp4` 相对路径引用原片。工程外选入的视频保存在 `videos/` 下，首次保存和另存为都会携带引用的视频；手动移动时请一起移动工程目录。Windows 使用 Media Foundation 解码视频轨，设备端生成的 C 不链接 Windows 解码器。
 
 ## 系统前置与验证
 

@@ -674,6 +674,7 @@ class EditorService:
                 "type": widget.get("type"),
                 "parent": widget_parent_id(widget),
                 "text": widget.get("text"),
+                **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
                 "visible": widget.get("visible", True) is not False,
                 "locked": bool(widget.get("locked")),
                 "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
@@ -827,7 +828,8 @@ class EditorService:
             "widget_type_groups": [
                 {
                     "title": title,
-                    "types": [{"id": item, "label": WIDGET_TYPE_LABELS.get(item, item)} for item in types],
+                    "types": [{"id": item, "label": "视频（MP4）" if item == "video" else WIDGET_TYPE_LABELS[item]}
+                              for item in types],
                 }
                 for title, types in WIDGET_TYPE_GROUPS
             ],

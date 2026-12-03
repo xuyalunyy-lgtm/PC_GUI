@@ -103,6 +103,11 @@ html, body {
 .widget.tabview, .widget.tileview {
   display: block;
 }
+.widget.container.video-placeholder {
+  display: flex;
+  color: white !important;
+  text-shadow: 0 1px 3px black;
+}
 .widget.image img {
   width: 100%;
   height: 100%;

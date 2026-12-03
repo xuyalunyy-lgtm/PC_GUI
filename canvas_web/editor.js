@@ -148,11 +148,15 @@
   function widgetMatchesFilter(widget, query) {
     if (!query) return true;
     const type = String(widget.type || "");
-    const typeLabel = WIDGET_TYPE_LABELS[type] || "";
-    const hay = [widget.id, type, typeLabel, widget.text]
+    const hay = [widget.id, type, widgetTypeLabel(widget), widget.text, widget.native_mp4]
       .map((v) => String(v || "").toLowerCase())
       .join(" ");
     return hay.indexOf(query) >= 0;
+  }
+
+  function widgetTypeLabel(widget) {
+    if (widget?.native_mp4) return "视频（MP4）";
+    return WIDGET_TYPE_LABELS[widget?.type] || widget?.type || "";
   }
 
   function setHighlightedText(host, text, query) {
@@ -224,6 +228,7 @@
       widget.type || "",
       widget.parent || "",
       widget.text || "",
+      widget.native_mp4 || "",
       widget.visible === false ? "0" : "1",
       widget.locked ? "1" : "0",
       widget.data_bound ? "1" : "0",
@@ -389,7 +394,7 @@
       const label = document.createElement("span");
       label.className = "widget-tree-label";
       if (widget.data_bound) label.dataset.dataBound = "true";
-      const typeLabel = WIDGET_TYPE_LABELS[widget.type] || widget.type || "";
+      const typeLabel = widgetTypeLabel(widget);
       const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
       const labelText = (widget.id || "") + " · " + typeLabel + textBit;
       setHighlightedText(label, labelText, filter);
@@ -2282,10 +2287,14 @@
           btn.type = "button";
           btn.dataset.type = typeId;
           btn.textContent = label || typeId;
-          btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
+          btn.title = typeId === "video" ? "选择本地 MP4，添加可拖动的播放区域" : "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
           btn.addEventListener("click", (ev) => {
             recentWidgetTypes = [typeId].concat(recentWidgetTypes.filter((item) => item !== typeId)).slice(0, 8);
             try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* ignore */ }
+            if (typeId === "video") {
+              void pickVideo();
+              return;
+            }
             if (typeId === "image" && !ev.shiftKey) {
               pickImage(false);
               return;
@@ -2329,6 +2338,11 @@
       if (bar.dataset.ready) {
         bar.querySelectorAll("button[data-type]").forEach((btn) => {
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
+          if (btn.dataset.type === "video") {
+            btn.disabled = !desktopFileIo || !!next.run_mode || !!next.edit_scope;
+            if (btn.disabled) btn.title = "请在桌面编辑器的页面编辑模式下添加视频";
+            else btn.title = "选择本地 MP4，添加可拖动的播放区域";
+          }
         });
       }
       const addContext = $("add-widget-context");
@@ -2368,7 +2382,7 @@
     const remove = $("component-summary-delete");
     const readOnly = !!(next && next.run_mode) || summaryCommandInflight;
     summary.classList.toggle("is-multi", multi);
-    if (type) type.textContent = multi ? "多选" : (WIDGET_TYPE_LABELS[(widget && widget.type) || ""] || (widget && widget.type) || "控件");
+    if (type) type.textContent = multi ? "多选" : (widgetTypeLabel(widget) || "控件");
     if (context) {
       const scope = next && next.edit_scope;
       context.textContent = scope ? ("组件 / " + (scope.label || scope.name || "定义")) : ("页面 / " + ((next && next.current_page) || ""));
@@ -2407,6 +2421,10 @@
 
   function renderProps(widget, next) {
     const form = $("props");
+    const hasVideo = !!widget?.native_mp4 && next.selected_ids?.length === 1;
+    $("video-properties").hidden = !hasVideo;
+    $("video-filename").value = hasVideo ? widget.native_mp4 : "";
+    $("btn-replace-video").disabled = !hasVideo || next.run_mode || !desktopFileIo;
     const summaryName = $("component-summary-name");
     if (form.dataset.selectionKey === JSON.stringify(next.selected_ids || []) &&
         (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || form.contains(document.activeElement) || summaryName === document.activeElement)) return;
@@ -2712,6 +2730,27 @@
       saveLibrarySetting("save_component_definition", { definition });
     } catch (err) { $("display-library-feedback").textContent = err.message; }
   });
+
+  async function pickVideo(replaceId) {
+    $("add-widget-popover").hidden = true;
+    const prepared = await preparePreviewEdits();
+    if (!prepared.ok) { reportEditFailure(prepared); return; }
+    const payload = { page: lastUiState.current_page, revision: lastUiState.revision,
+      asset_context_token: lastUiState.asset_context_token, replace_id: replaceId };
+    let result = await commandAsync("import_video", payload);
+    if (result.needs_video_target) {
+      const choice = await askConfirm("添加 MP4 视频", "视频在 LVGL 8.4.0 的原生验证窗口中播放。要将此工程切换到 8.4.0 并选择视频吗？", [
+        { label: "取消", value: "cancel" },
+        { label: "切换并选择视频", value: "switch", primary: true },
+      ]);
+      if (choice !== "switch") return;
+      result = await commandAsync("import_video", { ...payload, switch_target: true });
+    }
+    if (result.cancelled) return;
+    if (!result.ok) { showPreviewFeedback("error", result.error || "未能添加视频"); return; }
+    showProperties();
+    showPreviewFeedback("success", "视频已就绪 · 点「原生验证」播放");
+  }
 
   function pickImage(replace) {
     const input = $("file-image");
@@ -3285,6 +3324,7 @@
   }
   relocateTypeBar();
 
+  $("btn-replace-video").addEventListener("click", () => { void pickVideo(lastUiState.selected_widget.id); });
   $("btn-pick-image").addEventListener("click", (ev) => {
     ev.preventDefault();
     pickImage(true);

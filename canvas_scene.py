@@ -145,6 +145,7 @@ def build_widget_node(
         "scrollable": str(widget.get("scrollable") or "off"),
         "asset": widget.get("asset"),
         "asset_url": asset_url,
+        **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
         "image_align": str(widget.get("image_align") or "contain"),
         **({"image_scale": widget["image_scale"]} if "image_scale" in widget else {}),
         "layout": copy.deepcopy(widget.get("layout")) if isinstance(widget.get("layout"), dict) else None,

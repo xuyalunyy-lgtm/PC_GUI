@@ -147,6 +147,7 @@
         scrollable: String(widget.scrollable || "off"),
         asset: widget.asset || null,
         asset_url: assetUrl,
+        native_mp4: widget.native_mp4,
         image_align: String(widget.image_align || "contain"),
         layout: widget.layout || null,
         parent: widget.parent || null,
@@ -373,6 +374,10 @@
       el.style.background = "#ffffff";
       el.style.border = "1px solid #d7dee9";
       el.textContent = node.text || t;
+    } else if (t === "container" && node.native_mp4) {
+      el.classList.add("video-placeholder");
+      el.textContent = "▶  " + String(node.native_mp4).split(/[\\/]/).pop();
+      el.title = "视频播放区域 · 点击「原生验证」播放";
     } else if (["container", "custom_container", "list", "table", "tabview", "tileview"].includes(t)) {
       if (!(node.style && node.style.bg_color)) el.style.background = "rgba(255,255,255,0.35)";
       if (!(node.style && node.style.border_width)) {
@@ -415,7 +420,7 @@
     if (previous.type !== node.type || previous.text !== node.text || previous.hidden !== node.hidden
         || previous.checked !== node.checked || previous.value !== node.value
         || previous.min_value !== node.min_value || previous.max_value !== node.max_value
-        || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align
+        || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align || previous.native_mp4 !== node.native_mp4
         || previous.asset !== node.asset || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale) return false;
     if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
     const before = previous.style;
