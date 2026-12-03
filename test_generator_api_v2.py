@@ -191,6 +191,12 @@ class GeneratorApiV2Tests(unittest.TestCase):
                 "/* === USER SLOTS BEGIN === */\ncustom();\n/* === USER SLOTS END === */\n",
                 encoding="utf-8",
             )
+            # A legacy slot can follow a large table, even outside pages/.
+            (out / "driver.cpp").write_text(
+                "// table row\n" * 4096
+                + '/* === USER PAGE LIFECYCLE BEGIN === */\nupdate("电量");\n/* === USER PAGE LIFECYCLE END === */\n',
+                encoding="utf-8", newline="\r\n",
+            )
             generate({
                 "page": "main", "framework": "lvgl", "lvgl_version": "9",
                 "screen": {"width": 80, "height": 80},
@@ -201,6 +207,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
             data = json.loads(report.read_text(encoding="utf-8"))
             self.assertTrue(data)
             self.assertTrue(any(item.get("type") == "USER_SLOTS" for item in data))
+            self.assertIn('update("电量");', (report.parent / "driver.cpp.txt").read_text(encoding="utf-8"))
 
     def test_qt_stays_on_v1_paths(self) -> None:
         spec = {

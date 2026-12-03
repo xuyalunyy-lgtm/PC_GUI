@@ -1593,8 +1593,12 @@ def export_legacy_slots(output: Path) -> list[dict[str, Any]]:
     for path in list(output.rglob("*.c")) + list(output.rglob("*.cpp")):
         if "user" in path.parts:
             continue
-        text = path.read_text(encoding="utf-8")
-        slots = _extract_legacy_slots(text)
+        with path.open(encoding="utf-8") as source:
+            # Large generated image and font arrays rarely contain user slots.
+            if not any("/* === USER " in line for line in source):
+                continue
+            source.seek(0)
+            slots = _extract_legacy_slots(source.read())
         if not slots:
             continue
         legacy_root.mkdir(parents=True, exist_ok=True)
