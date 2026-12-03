@@ -120,6 +120,36 @@ class PortableProjectTests(unittest.TestCase):
         self.assertEqual(spec['lvgl_release'], '8.4.0')
         self.assertEqual(resolve_generation_target(spec), 2)
 
+    def test_recovered_unpinned_v8_changes_generator_only_after_choosing_a_video(self):
+        from domain.generation import resolve_generation_target
+
+        draft = RecoveryStore(session_id='old-v8', root=self.recovery)
+        draft.schedule(document={**empty_project(), 'lvgl_version': '8'}, current_page='main',
+                       document_path=None, dsl_draft=None, dirty=True, saved_fingerprint=None)
+        self.assertTrue(draft.flush_now())
+        self.assertTrue(self.editor._command_restore_recovery({'session_id': draft.session_id})['ok'])
+        before = self.editor.read_spec()
+        self.assertNotIn('lvgl_release', before)
+        self.assertEqual(resolve_generation_target(before), 1)
+        with patch('editor_service.pick_open_file', return_value=None):
+            self.assertTrue(self.editor._import_video({})['cancelled'])
+        self.assertEqual(self.editor.read_spec(), before)
+
+        clip = self.root / 'clip.mp4'
+        clip.write_bytes(b'original v8 clip')
+        with patch('editor_service.pick_open_file', return_value=clip):
+            self.assertTrue(self.editor._import_video({})['ok'])
+        project = self.editor.read_spec()
+        self.assertEqual(project.get('lvgl_release'), '8.4.0')
+        self.assertEqual(resolve_generation_target(project), 2)
+        destination = self.root / 'transfer' / 'project.json'
+        self.assertTrue(self._save_as(destination)['ok'])
+        self.assertTrue(self.editor._command_open_file({'path': str(destination)})['ok'])
+        reopened = self.editor.read_spec()
+        self.assertEqual(reopened, project)
+        video, = reopened['pages'][0]['widgets']
+        self.assertEqual((destination.parent / video['native_mp4']).read_bytes(), clip.read_bytes())
+
     def test_cancel_or_replace_video_leaves_existing_file_and_geometry_intact(self):
         before = self.editor.read_spec()
         with patch('editor_service.pick_open_file', return_value=None):
