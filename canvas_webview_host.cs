@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -48,20 +49,49 @@ internal static class Program
         catch { return null; }
     }
 
-    private static System.Collections.Generic.IDictionary<string, object> EnvelopeMessage(string json, string type, string name)
+    private static IEnumerable<IDictionary<string, object>> HostControls(string json)
     {
         var envelope = ParseMessage(json);
         object raw;
-        if (envelope == null || !envelope.TryGetValue("messages", out raw)) return null;
+        if (envelope == null || !envelope.TryGetValue("messages", out raw)) yield break;
         var messages = raw as object[];
-        if (messages == null) return null;
+        if (messages == null) yield break;
         foreach (var item in messages)
         {
-            var message = item as System.Collections.Generic.IDictionary<string, object>;
-            if (MessageString(message, "type") == type && (String.IsNullOrEmpty(name) || MessageString(message, "name") == name)) return message;
+            var message = item as IDictionary<string, object>;
+            if (MessageString(message, "type") == "host_control") yield return message;
         }
-        return null;
     }
+
+    // The host owns the foreground, and input during compilation can revoke
+    // a grant made at click time. Activate the visible window once, from here.
+    private static async Task FocusSimulatorAsync(Form editor, int pid)
+    {
+        try
+        {
+            using (var simulator = Process.GetProcessById(pid))
+            {
+                if (!String.Equals(simulator.ProcessName, "ui_lvgl_simulator", StringComparison.OrdinalIgnoreCase)) return;
+                var startup = Stopwatch.StartNew();
+                while (!editor.IsDisposed && GetForegroundWindow() == editor.Handle
+                       && !simulator.HasExited && startup.ElapsedMilliseconds < 10000)
+                {
+                    simulator.Refresh();
+                    var window = simulator.MainWindowHandle;
+                    if (window != IntPtr.Zero)
+                    {
+                        SetForegroundWindow(window);
+                        return;
+                    }
+                    await Task.Delay(40);
+                }
+            }
+        }
+        catch (ArgumentException) { /* Stopped before the launch message arrived. */ }
+        catch (InvalidOperationException) { /* Exited while resolving its main window. */ }
+        catch (System.ComponentModel.Win32Exception) { /* The process is no longer accessible. */ }
+    }
+
     [DllImport("user32.dll")]
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
@@ -72,7 +102,10 @@ internal static class Program
     private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
-    private static extern bool AllowSetForegroundWindow(uint processId);
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -95,7 +128,6 @@ internal static class Program
         string automationScreenshots = null;
         int automationTimeoutMs = 180000;
         string bridgeToken = null;
-        uint editorPid = 0;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -136,8 +168,6 @@ internal static class Program
                 bridgeToken = args[++i];
             else if (arg.StartsWith("--bridge-token=", StringComparison.Ordinal))
                 bridgeToken = arg.Substring(15);
-            else if (arg.StartsWith("--editor-pid=", StringComparison.Ordinal))
-                uint.TryParse(arg.Substring("--editor-pid=".Length), out editorPid);
         }
         bool automation = !String.IsNullOrWhiteSpace(automationScenario)
             || !String.IsNullOrWhiteSpace(automationResult);
@@ -301,10 +331,6 @@ internal static class Program
                             AutomationTrace(automationResult, "browser bridge ready");
                         if (automation && messageType == "command")
                             AutomationTrace(automationResult, "browser command: " + json);
-                        // The foreground window belongs to this host; the editor
-                        // process launches the simulator once compilation finishes.
-                        if (messageType == "command" && messageName == "start_simulator" && editorPid != 0)
-                            AllowSetForegroundWindow(editorPid);
                         if (messageType == "host_control" && messageName == "close_cancelled" && closePromptPending
                             && MessageString(parsed, "request_id") == closeRequestSeq.ToString())
                         {
@@ -434,7 +460,7 @@ internal static class Program
                         {
                             if (!form.IsDisposed) form.Close();
                         }));
-                    });
+                    }, async pid => await FocusSimulatorAsync(form, pid));
                 };
                 core.Navigate(editorUri.AbsoluteUri);
                 if (automation) AutomationTrace(automationResult, "navigation requested: " + editorDocument);
@@ -480,7 +506,8 @@ internal static class Program
         HttpClient client,
         System.Threading.CancellationToken cancel,
         string automationResult,
-        Action<string> onAllowClose)
+        Action<string> onAllowClose,
+        Action<int> onShowSimulator)
     {
         while (!cancel.IsCancellationRequested)
         {
@@ -489,12 +516,17 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
-                // Ordinary scene/program envelopes need no interpretation
-                // by the native host. Only close control crosses that boundary.
+                // Ordinary scene/program envelopes need no interpretation by the native host.
                 if (json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0)
                 {
-                    var close = EnvelopeMessage(json, "host_control", "allow_close");
-                    if (close != null) onAllowClose(MessageString(close, "request_id"));
+                    foreach (var control in HostControls(json))
+                    {
+                        var name = MessageString(control, "name");
+                        int pid;
+                        if (name == "allow_close") onAllowClose(MessageString(control, "request_id"));
+                        else if (name == "show_simulator" && int.TryParse(MessageString(control, "pid"), out pid) && pid > 0)
+                            onShowSimulator(pid);
+                    }
                 }
                 web.BeginInvoke(new Action(() =>
                 {

@@ -408,7 +408,6 @@ class WebView2Host:
                     f"--url={url}",
                     f"--user-data={self._user_data}",
                     f"--bridge-token={self._http.control_token}",
-                    f"--editor-pid={os.getpid()}",
                 ]
                 if self._hwnd:
                     command.append(f"--parent={self._hwnd}")
