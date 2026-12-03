@@ -77,10 +77,28 @@ def _write_c_array(path: Path, description: str, symbol: str, rows: Iterable[str
         staged.unlink(missing_ok=True)
 
 
-def _hex_rows(data: bytes | bytearray) -> Iterator[str]:
+def _hex_rows(data: bytes | bytearray | memoryview) -> Iterator[str]:
     for offset in range(0, len(data), 16):
         values = data[offset:offset + 16].hex(" ").upper()
         yield "    0x" + values.replace(" ", ", 0x") + ",\n"
+
+
+def _gif_rows(blocks: Iterable[bytes | memoryview]) -> Iterator[str]:
+    # Carry at most 15 bytes across block boundaries; never join a whole GIF.
+    tail = b""
+    for block in blocks:
+        view = memoryview(block)
+        if tail:
+            take = min(16 - len(tail), len(view))
+            tail += view[:take]
+            view = view[take:]
+            if len(tail) < 16:
+                continue
+            yield from _hex_rows(tail)
+        whole = len(view) // 16 * 16
+        yield from _hex_rows(view[:whole])
+        tail = bytes(view[whole:])
+    yield from _hex_rows(tail)
 
 
 def _rgba_rows(rgba: bytes) -> Iterator[str]:
@@ -94,7 +112,7 @@ def _rgba_rows(rgba: bytes) -> Iterator[str]:
 
 def _converter_version(native_gif: bool, frame_count: int, lvgl_version: str) -> int:
     if native_gif and lvgl_version == "8":
-        return 5  # Earlier V8 streams could change loop counts and frame delays.
+        return 6  # Compact native frames, keeping original timing and loop controls.
     # Only single-frame LVGL 9 GIF descriptors changed. Keep the exact metadata
     # serialization of all other assets, including published v2 descriptors.
     return ASSET_CONVERTER_VERSION if native_gif and frame_count == 1 else _LEGACY_ASSET_CONVERTER_VERSION
@@ -220,11 +238,9 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
             if native_gif and lvgl_version == "8":
                 if max(width, height) > 2047:
                     raise ValueError(f"LVGL 8 图片尺寸超过 2047: {source.name}")
+                from infrastructure.gif_compaction import compact_gif
                 raw_gif = _lvgl8_gif_stream(data, opened)
-                frame_count = 0
-                for frame in ImageSequence.Iterator(opened):
-                    frame.load()
-                    frame_count += 1
+                blocks, frame_count = compact_gif(raw_gif)
             else:
                 frame_count = int(getattr(opened, "n_frames", 1))
                 if not native_gif:
@@ -265,7 +281,8 @@ const {descriptor} {symbol} = {{
     .data = {symbol}_map,
 }};
 '''
-        _write_c_array(output, description, symbol, _hex_rows(raw_gif), footer)
+        rows = _gif_rows(blocks) if lvgl_version == "8" else _hex_rows(raw_gif)
+        _write_c_array(output, description, symbol, rows, footer)
         result = LvglAsset(source, output, symbol, width, height, frame_count, animated_gif, gif_scaled)
         _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
             **({"lvgl_version": "8"} if lvgl_version == "8" else {}),

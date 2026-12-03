@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from struct import pack
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,17 @@ from ui_productivity import generate
 
 @unittest.skipIf(Image is None, "Pillow is optional")
 class LvglAssetTests(unittest.TestCase):
+    def assert_same_animation(self, source, compact):
+        with Image.open(BytesIO(source)) as old, Image.open(BytesIO(compact)) as new:
+            self.assertEqual((new.size, new.n_frames, new.info.get("loop")),
+                             (old.size, old.n_frames, old.info.get("loop")))
+            for i in range(old.n_frames):
+                old.seek(i)
+                new.seek(i)
+                self.assertEqual(new.info.get("duration"), old.info.get("duration"))
+                self.assertEqual(new.disposal_method, old.disposal_method)
+                self.assertEqual(new.convert("RGBA").tobytes(), old.convert("RGBA").tobytes(), f"frame {i}")
+
     def test_converts_rgba_image_to_lvgl9_c_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -72,11 +84,12 @@ class LvglAssetTests(unittest.TestCase):
             self.assertIn("const lv_img_dsc_t ui_img_indicator", generated)
             self.assertIn("LV_IMG_CF_RAW", generated)
             raw = bytes.fromhex(" ".join(re.findall(r"0x([0-9A-F]{2})", generated)))
-            self.assertEqual(raw, source.read_bytes())
+            self.assertLess(len(raw), source.stat().st_size)
+            self.assert_same_animation(source.read_bytes(), raw)
             self.assertEqual(convert_image_to_lvgl(source, root, lvgl_version="8"), static)
             self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", static.output.read_text("utf-8"))
 
-    def test_v8_local_palettes_preserve_playback_and_upgrade_v4_cache(self):
+    def test_v8_local_palettes_preserve_playback_and_upgrade_v5_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "local.gif"
@@ -99,17 +112,47 @@ class LvglAssetTests(unittest.TestCase):
                     asset = convert_image_to_lvgl(source, root, lvgl_version="8", lvgl8_gif_playback=True)
                     meta_path = asset.output.with_suffix(".meta.json")
                     meta = json.loads(meta_path.read_bytes())
-                    meta_path.write_text(json.dumps({**meta, "version": 4}))
+                    meta_path.write_text(json.dumps({**meta, "version": 5}))
                     asset.output.write_text("stale descriptor")
                     convert_image_to_lvgl(source, root, lvgl_version="8", lvgl8_gif_playback=True)
                     raw = bytes.fromhex(" ".join(re.findall(r"0x([0-9A-F]{2})", asset.output.read_text())))
                     self.assertTrue(raw[10] & 0x80)
-                    self.assertEqual(raw[13 + (6 << (raw[10] & 7)):], original[13:])
+                    self.assert_same_animation(original, raw)
                     with Image.open(BytesIO(raw)) as decoded:
                         self.assertEqual(decoded.info.get("loop"), loop)
                         for index, duration in enumerate([10, 100]):
                             decoded.seek(index)
                             self.assertEqual(decoded.info["duration"], duration)
+
+    def test_v8_compacts_full_frames_without_cropping_disposal_or_transparency(self):
+        from infrastructure.gif_compaction import compact_gif
+
+        w, h = 80, 48
+        palette = bytes([0, 0, 0, 255, 0, 0, 0, 255, 0]) + bytes(768 - 9)
+        header = b"GIF89a" + pack("<HHBBB", w, h, 0x87, 0, 0) + palette
+        comment = b"!\xfe\x05\x2c\x3b\xff\x21\x00\0"
+        blocks = [header, comment]
+        pixels = Image.new("L", (w, h), 1)
+        for i, flags in enumerate((4, 4, 4, 8, 5, 12, 4)):
+            if i != 2:
+                pixels.putpixel((i, 7), 2)
+            blocks.append(b"!\xf9\x04" + pack("<BHB", flags, i, 1) + b"\0")
+            blocks.append(b"," + pack("<HHHHB", 0, 0, w, h, 0x87) + palette)
+            blocks.append(b"\x08" + pixels.tobytes("gif", "L", 8, False) + b"\0")
+        source = b"".join([*blocks, b";"])
+        pieces, count = compact_gif(source)
+        compact = b"".join(pieces)
+        self.assertEqual(count, 7)
+        self.assertLess(len(compact), len(source) // 4)
+        self.assertIn(comment, compact)
+        self.assert_same_animation(source, compact)
+        with Image.open(BytesIO(compact)) as decoded:
+            for i, box in enumerate(((0, 0, w, h), (1, 7, 2, 8), (0, 0, 1, 1),
+                                     *((0, 0, w, h),) * 4)):
+                decoded.seek(i)
+                self.assertEqual(decoded.tile[0][1], box)
+        again, _ = compact_gif(compact)
+        self.assertEqual(b"".join(again), compact)
 
     def test_v8_streamed_rows_keep_exact_layout_and_unchanged_file_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,8 +171,10 @@ class LvglAssetTests(unittest.TestCase):
                     self.assertNotIn(b"\n", content.replace(b"\r\n", b""))
                     body = content.split(b"indicator_map[] = {\r\n", 1)[1].split(b"};", 1)[0]
                     if playback:
-                        rows = ["    " + ", ".join(f"0x{v:02X}" for v in raw[i:i + 16]) + ","
-                                for i in range(0, len(raw), 16)]
+                        encoded = bytes.fromhex(" ".join(re.findall(r"0x([0-9A-F]{2})", body.decode("ascii"))))
+                        self.assert_same_animation(raw, encoded)
+                        rows = ["    " + ", ".join(f"0x{v:02X}" for v in encoded[i:i + 16]) + ","
+                                for i in range(0, len(encoded), 16)]
                     else:
                         rows = ["    " + " ".join([pixel] * 8), "    " + pixel]
                     self.assertEqual(body, ("\r\n".join(rows) + "\r\n").encode("ascii"))
