@@ -1,10 +1,12 @@
 import hashlib
 from io import BytesIO
 import json
+import os
 import re
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from infrastructure.project_assets import ProjectAssets
 from lvgl_assets import Image, convert_image_to_lvgl, image_symbol, prepare_gif_for_lvgl
@@ -108,6 +110,56 @@ class LvglAssetTests(unittest.TestCase):
                         for index, duration in enumerate([10, 100]):
                             decoded.seek(index)
                             self.assertEqual(decoded.info["duration"], duration)
+
+    def test_v8_streamed_rows_keep_exact_layout_and_unchanged_file_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "指示灯.gif"
+            with Image.new("RGB", (9, 1), (12, 34, 56)) as image:
+                image.save(source, duration=80)
+            raw = source.read_bytes()
+            pixel = "UI_RGBA(12, 34, 56, 255)"
+            for playback in (True, False):
+                with self.subTest(playback=playback):
+                    options = {"lvgl_version": "8", "lvgl8_gif_playback": playback}
+                    asset = convert_image_to_lvgl(source, root / "assets", "indicator", **options)
+                    content = asset.output.read_bytes()
+                    self.assertIn(source.name.encode("utf-8"), content)
+                    self.assertNotIn(b"\n", content.replace(b"\r\n", b""))
+                    body = content.split(b"indicator_map[] = {\r\n", 1)[1].split(b"};", 1)[0]
+                    if playback:
+                        rows = ["    " + ", ".join(f"0x{v:02X}" for v in raw[i:i + 16]) + ","
+                                for i in range(0, len(raw), 16)]
+                    else:
+                        rows = ["    " + " ".join([pixel] * 8), "    " + pixel]
+                    self.assertEqual(body, ("\r\n".join(rows) + "\r\n").encode("ascii"))
+                    os.utime(asset.output, (1_000_000_000, 1_000_000_000))
+                    mtime = asset.output.stat().st_mtime_ns
+                    asset.output.with_suffix(".meta.json").unlink()  # Force serialization despite identical content.
+                    convert_image_to_lvgl(source, asset.output.parent, "indicator", **options)
+                    self.assertEqual(asset.output.stat().st_mtime_ns, mtime)
+
+    def test_interrupted_gif_serialization_preserves_previous_output_and_can_retry(self):
+        def interrupted_rows(data):
+            yield "    0x00,\n"
+            raise OSError("interrupted write")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "icon.gif"
+            assets = root / "assets"
+            options = {"lvgl_version": "8", "lvgl8_gif_playback": True}
+            with Image.new("RGB", (4, 4), "red") as image:
+                image.save(source)
+            convert_image_to_lvgl(source, assets, **options)
+            before = {p.name: p.read_bytes() for p in assets.iterdir()}
+            with Image.new("RGB", (4, 4), "blue") as image:
+                image.save(source)
+            with patch("lvgl_assets._hex_rows", interrupted_rows), self.assertRaisesRegex(OSError, "interrupted"):
+                convert_image_to_lvgl(source, assets, **options)
+            self.assertEqual({p.name: p.read_bytes() for p in assets.iterdir()}, before)
+            rebuilt = convert_image_to_lvgl(source, assets, **options)
+            self.assertNotEqual(rebuilt.output.read_bytes(), before[rebuilt.output.name])
 
     def assert_gif_descriptor(self, descriptor, symbol, size, color):
         generated = descriptor.read_text(encoding="utf-8")

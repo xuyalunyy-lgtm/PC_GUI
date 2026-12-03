@@ -6,14 +6,19 @@ in LVGL 9. LVGL 8 device exports can opt into native GIF descriptors.
 """
 from __future__ import annotations
 
-import re
-import json
+import filecmp
 import hashlib
-from io import BytesIO
+import json
+import os
+import re
+import shutil
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from struct import error as StructError
+from uuid import uuid4
 
 from domain.identifiers import image_symbol
 
@@ -48,6 +53,45 @@ def _write_if_changed(path: Path, content: str) -> None:
         path.write_bytes(data)
 
 
+def _write_c_array(path: Path, description: str, symbol: str, rows: Iterable[str], footer: str,
+                   *, macros: str = "") -> None:
+    # A C initializer can be many times larger than its image. Stream the
+    # original UTF-8/CRLF representation and keep an identical file's mtime.
+    staged = path.with_name(f".lvgl-{uuid4().hex}.tmp")
+    out = staged.open("x", encoding="utf-8", newline="\r\n")
+    try:
+        with out:
+            out.write(f'/* Generated from {description}; do not edit manually. */\n#include "lvgl.h"\n\n')
+            out.write(macros)
+            out.write(f"const uint8_t {symbol}_map[] = {{\n")
+            out.writelines(rows)
+            out.write("};\n")
+            out.write(footer)
+        if path.exists():
+            if filecmp.cmp(path, staged, shallow=False):
+                return
+            if os.name == "posix":
+                shutil.copymode(path, staged)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _hex_rows(data: bytes | bytearray) -> Iterator[str]:
+    for offset in range(0, len(data), 16):
+        values = data[offset:offset + 16].hex(" ").upper()
+        yield "    0x" + values.replace(" ", ", 0x") + ",\n"
+
+
+def _rgba_rows(rgba: bytes) -> Iterator[str]:
+    # The last row can contain fewer than eight pixels.
+    pixel = "UI_RGBA(%d, %d, %d, %d)"
+    formats = ["    " + " ".join([pixel] * n) + "\n" for n in range(9)]
+    for offset in range(0, len(rgba), 32):
+        row = rgba[offset:offset + 32]
+        yield formats[len(row) // 4] % tuple(row)
+
+
 def _converter_version(native_gif: bool, frame_count: int, lvgl_version: str) -> int:
     if native_gif and lvgl_version == "8":
         return 5  # Earlier V8 streams could change loop counts and frame delays.
@@ -60,6 +104,19 @@ def _check_gif_stream(data: bytes) -> None:
     # Pillow may decode a last frame without the sub-block terminator or trailer.
     if len(data) < 15 or data[:6] not in (b"GIF87a", b"GIF89a") or not data.endswith(b"\x00;"):
         raise ValueError("无效或不完整的 GIF 图片")
+
+
+def _lvgl8_gif_stream(data: bytes, opened: Image.Image) -> bytes:
+    # gifdec requires GIF89a and a global table. Most streams already qualify.
+    if data[10] & 0x80:
+        return data if data.startswith(b"GIF89a") else b"GIF89a" + memoryview(data)[6:]
+    # Only insert the missing global table; keep local palettes, frame data
+    # and extensions intact. Pillow may expose an identity grayscale palette as L.
+    palette = opened.getpalette() or [v for v in range(256) for _ in range(3)]
+    bits = max(1, (len(palette) // 3 - 1).bit_length(), data[11].bit_length())
+    packed = (data[10] & 0x70) | 0x80 | (bits - 1)
+    table = bytes(palette).ljust(3 << bits, b"\0")
+    return b"".join((b"GIF89a", data[6:10], bytes([packed]), data[11:13], table, memoryview(data)[13:]))
 
 
 @lru_cache(maxsize=8)
@@ -159,31 +216,21 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
                 except (TypeError, ValueError, KeyError):
                     pass
 
-            frame_count = int(getattr(opened, "n_frames", 1))
             width, height = opened.size
             if native_gif and lvgl_version == "8":
                 if max(width, height) > 2047:
                     raise ValueError(f"LVGL 8 图片尺寸超过 2047: {source.name}")
-                # gifdec requires GIF89a plus a global color table. Keep original
-                # frame delays, disposal and palettes whenever the table exists.
-                raw_gif = b"GIF89a" + data[6:]
-                if not data[10] & 0x80:
-                    # Add only the missing table. Local palettes, extension
-                    # blocks (including absent loop counts) and frame data
-                    # must reach gifdec unchanged. Pillow may expose an
-                    # identity grayscale palette as L instead of P.
-                    opened.seek(0)
-                    palette = opened.getpalette() or [v for v in range(256) for _ in range(3)]
-                    bits = max(1, (len(palette) // 3 - 1).bit_length(), data[11].bit_length())
-                    packed = (data[10] & 0x70) | 0x80 | (bits - 1)
-                    table = bytes(palette).ljust(3 << bits, b"\0")
-                    raw_gif = raw_gif[:10] + bytes([packed]) + data[11:13] + table + data[13:]
+                raw_gif = _lvgl8_gif_stream(data, opened)
+                frame_count = 0
                 for frame in ImageSequence.Iterator(opened):
                     frame.load()
-            elif not native_gif:
-                opened.seek(0)
-                with opened.convert("RGBA") as rgba:
-                    raw_rgba = rgba.tobytes()
+                    frame_count += 1
+            else:
+                frame_count = int(getattr(opened, "n_frames", 1))
+                if not native_gif:
+                    opened.seek(0)
+                    with opened.convert("RGBA") as rgba:
+                        raw_rgba = rgba.tobytes()
         if native_gif and lvgl_version == "9":
             raw_gif = prepare_gif_for_lvgl(data, gif_max_width)
     except (EOFError, IndexError, StructError, OSError, ValueError) as exc:
@@ -205,20 +252,9 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         width, height = gif_size
         animated_gif = frame_count > 1
         description = f"animated {source.name}" if animated_gif else source.name
-        rows = []
-        for offset in range(0, len(raw_gif), 16):
-            rows.append("    " + ", ".join(f"0x{value:02X}" for value in raw_gif[offset : offset + 16]) + ",")
-        byte_lines = "\n".join(rows)
         descriptor, color_format = ("lv_img_dsc_t", "LV_IMG_CF_RAW") if lvgl_version == "8" else (
             "lv_image_dsc_t", "LV_COLOR_FORMAT_RAW")
-        _write_if_changed(output,
-            f'''/* Generated from {description}; do not edit manually. */
-#include "lvgl.h"
-
-const uint8_t {symbol}_map[] = {{
-{byte_lines}
-}};
-
+        footer = f'''
 const {descriptor} {symbol} = {{
     .header = {{
         .cf = {color_format},
@@ -228,7 +264,8 @@ const {descriptor} {symbol} = {{
     .data_size = sizeof({symbol}_map),
     .data = {symbol}_map,
 }};
-''')
+'''
+        _write_c_array(output, description, symbol, _hex_rows(raw_gif), footer)
         result = LvglAsset(source, output, symbol, width, height, frame_count, animated_gif, gif_scaled)
         _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
             **({"lvgl_version": "8"} if lvgl_version == "8" else {}),
@@ -243,18 +280,7 @@ const {descriptor} {symbol} = {{
         red, green, blue, alpha = raw_rgba[offset : offset + 4]
         data[offset : offset + 4] = bytes((blue, green, red, alpha))
 
-    rows = []
-    for offset in range(0, len(data), 16):
-        rows.append("    " + ", ".join(f"0x{value:02X}" for value in data[offset : offset + 16]) + ",")
-    byte_lines = "\n".join(rows)
-    _write_if_changed(output,
-        f'''/* Generated from {source.name}; do not edit manually. */
-#include "lvgl.h"
-
-const uint8_t {symbol}_map[] = {{
-{byte_lines}
-}};
-
+    footer = f'''
 const lv_image_dsc_t {symbol} = {{
     .header = {{
         .magic = LV_IMAGE_HEADER_MAGIC,
@@ -267,7 +293,8 @@ const lv_image_dsc_t {symbol} = {{
     .data_size = {len(data)},
     .data = {symbol}_map,
 }};
-''')
+'''
+    _write_c_array(output, source.name, symbol, _hex_rows(data), footer)
     result = LvglAsset(source, output, symbol, width, height, frame_count, False, False)
     _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
         "gif_max_width": gif_max_width, "width": width, "height": height, "frame_count": frame_count,
@@ -279,15 +306,7 @@ def _write_lvgl8(output: Path, name: str, symbol: str, width: int, height: int, 
     # LV_IMG_CF_TRUE_COLOR_ALPHA follows the user's LV_COLOR_DEPTH and 565 swap.
     if width > 2047 or height > 2047:
         raise ValueError(f"LVGL 8 图片尺寸超过 2047: {name}")
-    rows = "\n".join(
-        "    " + " ".join(f"UI_RGBA({r}, {g}, {b}, {a})" for r, g, b, a in
-                            zip(row[0::4], row[1::4], row[2::4], row[3::4]))
-        for row in (rgba[i:i + 32] for i in range(0, len(rgba), 32))
-    )
-    _write_if_changed(output, f'''/* Generated from {name}; do not edit manually. */
-#include "lvgl.h"
-
-#if LV_COLOR_DEPTH == 1
+    macros = '''#if LV_COLOR_DEPTH == 1
 #define UI_RGBA(r, g, b, a) (((r) | (g) | (b)) >> 7), a,
 #elif LV_COLOR_DEPTH == 8
 #define UI_RGBA(r, g, b, a) (((r) & 224) | (((g) >> 3) & 28) | ((b) >> 6)), a,
@@ -303,14 +322,13 @@ def _write_lvgl8(output: Path, name: str, symbol: str, width: int, height: int, 
 #define UI_RGBA(r, g, b, a) b, g, r, a,
 #endif
 
-const uint8_t {symbol}_map[] = {{
-{rows}
-}};
-#undef UI_RGBA
+'''
+    footer = f'''#undef UI_RGBA
 
 const lv_img_dsc_t {symbol} = {{
     .header = {{ .cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = {width}, .h = {height} }},
     .data_size = sizeof({symbol}_map),
     .data = {symbol}_map,
 }};
-''')
+'''
+    _write_c_array(output, name, symbol, _rgba_rows(rgba), footer, macros=macros)
