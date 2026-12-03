@@ -400,12 +400,13 @@ def find_font_converter() -> dict[str, str]:
     return {}
 
 
-def prepare_target_sdk(destination: Path, release: str, *, cancel_event=None, progress_callback=None) -> Path:
+def prepare_target_sdk(destination: Path, release: str, *, reuse_installed: bool = True,
+                       cancel_event=None, progress_callback=None) -> Path:
     """Find the pinned sources or publish a completed download into the user cache."""
     if release not in TARGETS:
         raise ValueError(f"未注册的 LVGL SDK：{release}")
     name = f"lvgl-{release}"
-    for root in (*runtime_search_roots(), destination):
+    for root in (destination, *(runtime_search_roots() if reuse_installed else ())):
         if (root / name / "lvgl.h").is_file():
             return root / name
     destination.mkdir(parents=True, exist_ok=True)

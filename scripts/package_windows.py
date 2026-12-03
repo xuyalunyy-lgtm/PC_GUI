@@ -19,8 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from domain.lvgl_targets import TARGETS
 from infrastructure.project_assets import ProjectAssets, builtin_asset_names
-from lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
+from lvgl_simulator import FONT_CONVERTER, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
 from scripts.check_dist import validate_dist
 
 
@@ -62,8 +63,12 @@ def runtime_copies() -> list[RuntimeCopy]:
     def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
         entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
 
-    add(f"runtime/lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}",
-        ("docs", "tests", "demos", "examples", ".github", ".devcontainer"))
+    for target in TARGETS.values():
+        exclude = ("docs", "tests", ".github", ".devcontainer")
+        # LVGL 8's CMake unconditionally declares both targets from their sources.
+        if target.major != "8":
+            exclude += ("demos", "examples")
+        add(f"runtime/lvgl-{target.release}", exclude)
     for name, tool in PORTABLE_TOOLCHAIN.items():
         add(f"runtime/toolchain/{tool['directory']}", ("doc", "man") if name == "cmake" else ())
         if name == "cmake":
@@ -153,10 +158,11 @@ def _claim_build_directory(output: Path) -> None:
 
 
 def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
-    profile = runtime_profile_at(package_root / "runtime")
     required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
-    if required - profile.keys():
-        raise RuntimeError(f"Incomplete portable runtime: missing {sorted(required - profile.keys())}")
+    for release in TARGETS:
+        profile = runtime_profile_at(package_root / "runtime", release)
+        if required - profile.keys():
+            raise RuntimeError(f"Incomplete LVGL {release} portable runtime: missing {sorted(required - profile.keys())}")
     for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
                      "_internal/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
         if not (package_root / relative).is_file():
