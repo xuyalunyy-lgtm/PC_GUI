@@ -2737,15 +2737,7 @@
     if (!prepared.ok) { reportEditFailure(prepared); return; }
     const payload = { page: lastUiState.current_page, revision: lastUiState.revision,
       asset_context_token: lastUiState.asset_context_token, replace_id: replaceId };
-    let result = await commandAsync("import_video", payload);
-    if (result.needs_video_target) {
-      const choice = await askConfirm("添加 MP4 视频", "视频在 LVGL 8.4.0 的原生验证窗口中播放。要将此工程切换到 8.4.0 并选择视频吗？", [
-        { label: "取消", value: "cancel" },
-        { label: "切换并选择视频", value: "switch", primary: true },
-      ]);
-      if (choice !== "switch") return;
-      result = await commandAsync("import_video", { ...payload, switch_target: true });
-    }
+    const result = await commandAsync("import_video", payload);
     if (result.cancelled) return;
     if (!result.ok) { showPreviewFeedback("error", result.error || "未能添加视频"); return; }
     showProperties();

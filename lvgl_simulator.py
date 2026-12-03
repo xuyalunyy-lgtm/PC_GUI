@@ -26,6 +26,7 @@ from infrastructure.assets import resolve_dependencies
 from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR, runtime_search_roots
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
+from infrastructure.simulator_video import interlude_dispatch
 from ui_productivity import generate
 
 
@@ -1008,7 +1009,8 @@ def preflight(
         findings.append(PreflightFinding("错误", "LVGL 8 原生模拟器需要 SDL2 和生成器 API v2，请选择设备 SDK"))
     if backend not in {PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS}:
         findings.append(PreflightFinding("错误", f"未知预览后端: {backend}（支持 sdl 或 windows_legacy）"))
-    if backend == PREVIEW_BACKEND_SDL:
+    has_video = any("native_mp4" in widget for page in project["pages"] for widget in page.get("widgets", ()))
+    if backend == PREVIEW_BACKEND_SDL or has_video:
         header = Path(str(profile.get("sdl_include", ""))) / "SDL2" / "SDL.h"
         import_lib = Path(str(profile.get("sdl_import", "")))
         dll = Path(str(profile.get("sdl_dll", "")))
@@ -1038,7 +1040,7 @@ def preflight(
     if check_assets:
         try:
             resolve_dependencies(project_for_display(project), resources or ProjectAssets())
-            lvgl8_simulator.interlude_dispatch(project, document_dir)
+            interlude_dispatch(project, document_dir, api)
         except (ValueError, OSError) as exc:
             findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
@@ -1064,20 +1066,21 @@ def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_so
     extra_defs = "UI_LIVE_PREVIEW=1"
     extra_libs = "lvgl ws2_32 user32"
     post_build = ""
-    if backend == PREVIEW_BACKEND_SDL:
+    if backend == PREVIEW_BACKEND_SDL or interlude:
         include = Path(str(profile.get("sdl_include", ""))).as_posix()
         import_lib = Path(str(profile.get("sdl_import", ""))).as_posix()
         dll = Path(str(profile.get("sdl_dll", ""))).as_posix()
         extra_includes = f'\n    "{include}"'
-        # LVGL itself compiles src/drivers/sdl/*.c when LV_USE_SDL=1; those
-        # objects belong to the lvgl target, not ui_lvgl_simulator.
-        lvgl_sdl_includes = f'target_include_directories(lvgl PUBLIC "{include}")\n'
-        extra_defs += " SDL_MAIN_HANDLED=1 UI_PREVIEW_SDL=1"
         extra_libs = f'lvgl "{import_lib}" ws2_32 user32'
         post_build = f'''
 add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
     COMMAND ${{CMAKE_COMMAND}} -E copy_if_different "{dll}" "$<TARGET_FILE_DIR:{project.executable_name[:-4]}>")
 '''
+    if backend == PREVIEW_BACKEND_SDL:
+        # The display driver belongs to lvgl; the video scaler only needs SDL
+        # in the simulator executable, including with the legacy Windows driver.
+        lvgl_sdl_includes = f'target_include_directories(lvgl PUBLIC "{include}")\n'
+        extra_defs += " SDL_MAIN_HANDLED=1 UI_PREVIEW_SDL=1"
     else:
         lvgl_sdl_includes = ""
         extra_defs += " UI_PREVIEW_WINDOWS=1"
@@ -1089,7 +1092,7 @@ add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
         compiler = Path(str(profile.get("compiler") or "clang"))
         if compiler.name == "clang.exe" and compiler.with_name("clang++.exe").is_file():
             compiler_line += f'set(CMAKE_CXX_COMPILER "{compiler.with_name("clang++.exe").as_posix()}")\n'
-        video_source = " lvgl8_mp4.cpp"
+        video_source = " simulator_mp4.cpp"
         extra_defs += " UI_PREVIEW_MP4=1"
         extra_libs += " mfreadwrite mfplat mfuuid ole32"
         post_build += f'''
@@ -1217,6 +1220,9 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
 #include "lvgl.h"
 {includes}
 #include "ui_project_font.h"
+#ifdef UI_PREVIEW_MP4
+#include "video_target.h"
+#endif
 
 #define UI_LIVE_MAX_OBJECTS 128
 #define UI_FRAME_MAGIC 0x55494652U
@@ -1773,6 +1779,18 @@ int main(int argc, char **argv) {{
         ui_live_run_queue();
         lv_unlock();
         uint32_t delay = lv_timer_handler();
+#ifdef UI_PREVIEW_MP4
+        lv_lock();
+        if (!lv_display_get_default()) {{
+            lv_unlock();
+            break;
+        }}
+        const char *file = NULL;
+        lv_obj_t *box = video_target(router, &file);
+        if (ui_video_tick(box, file)) ui_router_back(router);
+        lv_unlock();
+        if (box && delay > 1) delay = 1;
+#endif
         if (lv_tick_elaps(frame_tick) >= 80) {{
             lv_lock();
             ui_live_fix_dropdown_fonts(lv_screen_active());
@@ -1788,6 +1806,7 @@ int main(int argc, char **argv) {{
         Sleep(delay);
 #endif
     }}
+    return 0;
 }}
 '''
 
@@ -1811,7 +1830,7 @@ def create_project(
     project_spec = normalize_project(spec)
     project_spec["generator_api_version"] = api
     v8 = project_target(project_spec).major == "8"
-    interlude = lvgl8_simulator.interlude_dispatch(project_spec, document_dir)
+    interlude = interlude_dispatch(project_spec, document_dir, api)
     root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
@@ -1833,7 +1852,7 @@ def create_project(
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     if interlude:
         _write_text_if_changed(root / "video_target.h", interlude)
-        source = RESOURCE_ROOT / "infrastructure" / "lvgl8_mp4.cpp"
+        source = RESOURCE_ROOT / "infrastructure" / "simulator_mp4.cpp"
         _write_text_if_changed(root / source.name, source.read_text(encoding="utf-8"))
     _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources,
                                                                interlude=bool(interlude)))

@@ -1,38 +1,4 @@
 """SDL display and pointer driver for the LVGL 8 native preview."""
-from pathlib import Path
-
-from codegen.c_support import c_utf8_string
-from codegen.names import CNameRegistry
-from domain.lvgl_targets import project_target
-from infrastructure.project_assets import project_mp4_path
-
-
-def interlude_dispatch(project: dict, directory: Path | None) -> str:
-    """Bind video to generated page objects, without running code from the project."""
-    bindings = []
-    for component in project.get("components", ()):
-        if any("native_mp4" in w for w in component.get("widgets", ())):
-            raise ValueError("请在播放页的 container 上指定 native_mp4")
-    for page in project["pages"]:
-        widgets = [w for w in page.get("widgets", ()) if "native_mp4" in w]
-        if not widgets:
-            continue
-        if project_target(project).major != "8":
-            raise ValueError("MP4 插播需要 LVGL 8.4.0 原生验证")
-        if len(widgets) != 1 or widgets[0]["type"] != "container":
-            raise ValueError(f"{page['name']}: 每个播放页只能在一个 container 上指定 native_mp4")
-        widget = widgets[0]
-        path = project_mp4_path(directory, widget["native_mp4"])
-        name = page["name"]
-        member = CNameRegistry().sanitize(widget["id"])
-        bindings.append(f"""    if (ui_router_current_page(router) == UI_PAGE_ID_{name.upper()}) {{
-        *file = {c_utf8_string(path.as_posix())};
-        return ui_router_page_{name}(router)->{member};
-    }}""")
-    if not bindings:
-        return ""
-    return ("static lv_obj_t *video_target(ui_router_t *router, const char **file) {\n"
-            + "\n".join(bindings) + "\n    return NULL;\n}\n")
 
 
 def config(width: int, height: int, memory_bytes: int) -> str:
@@ -53,7 +19,6 @@ MAIN = '''#include <SDL2/SDL.h>
 #include "ui_user_hooks.h"
 #ifdef UI_PREVIEW_MP4
 #include "video_target.h"
-bool ui_video_tick(lv_obj_t *box, const char *file);
 #endif
 
 static SDL_Texture *texture;

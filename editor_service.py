@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
-from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target, unsupported_widget_setting
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
@@ -2637,6 +2637,8 @@ class EditorService:
         if not self._desktop_file_io:
             raise ValueError("请使用桌面编辑器选择本地 MP4 文件")
         spec = self._settings_project(payload)
+        if spec.get("framework") != "lvgl":
+            raise ValueError("视频播放需要 LVGL 工程")
         if self._edit_scope or payload.get("page", self.current_page) != self.current_page:
             raise ValueError("请在当前页面中添加视频")
         widgets = self._active_widgets(spec)
@@ -2665,17 +2667,9 @@ class EditorService:
             if parent:
                 video["parent"] = parent
             widgets.append(video)
-        if project_target(spec).major != "8" and not payload.get("switch_target"):
-            return {"ok": False, "needs_video_target": True}
-        spec.update(lvgl_release="8.4.0", lvgl_version="8")
         resolve_generation_target(spec)
         self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
-        for scope in [*spec["pages"], *spec.get("components", ())]:
-            for widget in scope.get("widgets", ()):
-                unsupported = unsupported_widget_setting("8", widget)
-                if unsupported:
-                    raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
         chosen = pick_open_file(title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
                                 filetypes=[("MP4 视频", "*.mp4")])
         if chosen is None:

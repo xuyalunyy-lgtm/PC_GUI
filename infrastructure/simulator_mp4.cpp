@@ -1,4 +1,4 @@
-// Windows native preview: present the local MP4's video track inside an LVGL 8 container.
+// Windows native preview: decode the MP4's video track into an LVGL 8 or 9 image.
 #define NOMINMAX
 #include <windows.h>
 #include <mfapi.h>
@@ -7,6 +7,9 @@
 #include <wrl/client.h>
 #include <SDL2/SDL.h>
 #include "lvgl.h"
+#if LVGL_VERSION_MAJOR == 9
+#include "src/misc/cache/instance/lv_image_cache.h"
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -66,6 +69,15 @@ class Interlude {
     Uint64 start = 0;
     unsigned frames = 0;
 
+    void drop_cached_frame() {
+        if (!descriptor.data) return;
+#if LVGL_VERSION_MAJOR == 8
+        lv_img_cache_invalidate_src(&descriptor);
+#else
+        lv_image_cache_drop(&descriptor);
+#endif
+    }
+
     void next_sample() {
         pending.Reset();
         while (!eos && !pending) {
@@ -101,23 +113,33 @@ class Interlude {
         if (SUCCEEDED(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &numerator, &denominator)) && numerator && denominator)
             default_duration = 10000000LL * denominator / numerator;
 
+        drop_cached_frame();
         source = surface(w, h);
         lv_obj_update_layout(box);
-        // LVGL 8 image descriptor dimensions are 11-bit fields.
-        int max_w = std::clamp<int>(lv_obj_get_content_width(box), 1, 2047);
-        int max_h = std::clamp<int>(lv_obj_get_content_height(box), 1, 2047);
+#if LVGL_VERSION_MAJOR == 8
+        constexpr int width_limit = 2047, height_limit = 2047; // 11-bit dimensions.
+#else
+        constexpr int width_limit = UINT16_MAX / 4, height_limit = UINT16_MAX; // 16-bit byte stride.
+#endif
+        int max_w = std::clamp<int>(lv_obj_get_content_width(box), 1, width_limit);
+        int max_h = std::clamp<int>(lv_obj_get_content_height(box), 1, height_limit);
         double scale = std::min(double(max_w) / w, double(max_h) / h);
         int out_w = std::max(1L, std::lround(w * scale)), out_h = std::max(1L, std::lround(h * scale));
         scaled.reset();
         if (out_w != w || out_h != h) scaled = surface(out_w, out_h);
         SDL_Surface *output = scaled ? scaled.get() : source.get();
-        static_assert(LV_COLOR_DEPTH == 32, "Native MP4 uses the simulator's 32-bit RGB display");
-        lv_img_cache_invalidate_src(&descriptor);
+#if LVGL_VERSION_MAJOR == 8
+        static_assert(LV_COLOR_DEPTH == 32, "LVGL 8 true-color images use the configured color depth");
         descriptor.header.cf = LV_IMG_CF_TRUE_COLOR;
+#else
+        descriptor.header.magic = LV_IMAGE_HEADER_MAGIC;
+        descriptor.header.cf = LV_COLOR_FORMAT_XRGB8888;
+        descriptor.header.stride = output->pitch;
+#endif
         descriptor.header.w = out_w;
         descriptor.header.h = out_h;
         descriptor.data = static_cast<const uint8_t *>(output->pixels);
-        descriptor.data_size = output->pitch * out_h;
+        descriptor.data_size = static_cast<uint32_t>(output->pitch) * out_h;
         if (!image) {
             image = lv_img_create(box);
             if (!image) throw std::runtime_error("Cannot create the video image.");
@@ -177,9 +199,15 @@ public:
     }
     ~Interlude() {
         if (image) lv_obj_del(image);
-        lv_img_cache_invalidate_src(&descriptor);
+        if (box) drop_cached_frame();
     }
-    void box_deleted() { image = nullptr; } // LVGL destroys the children itself.
+    void box_deleted() {
+        // The children are destroyed by LVGL. Release cached references here,
+        // while its cache still exists even if the entire display is closing.
+        drop_cached_frame();
+        image = nullptr;
+        box = nullptr;
+    }
 
     bool tick() {
         if (reported) return false;

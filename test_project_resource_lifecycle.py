@@ -57,19 +57,18 @@ class PortableProjectTests(unittest.TestCase):
 
     def test_picked_video_from_blank_project_survives_save_as_and_reopen(self):
         from codegen.c_support import c_utf8_string
-        from infrastructure.lvgl8_simulator import interlude_dispatch
+        from infrastructure.simulator_video import interlude_dispatch
 
         original = self.root / '测试.mp4'
         original.write_bytes(b'original video bytes')
         with patch('editor_service.pick_open_file', return_value=original) as picker:
-            self.assertTrue(self.editor._import_video({})['needs_video_target'])
-            picker.assert_not_called()
-            self.assertTrue(self.editor._import_video({'switch_target': True})['ok'])
+            self.assertTrue(self.editor._import_video({})['ok'])
+            picker.assert_called_once()
         spec = self.editor.read_spec()
-        self.assertEqual(spec['lvgl_release'], '8.4.0')
+        self.assertEqual(spec['lvgl_version'], '9')
         video, = spec['pages'][0]['widgets']
         self.assertEqual((video['type'], video['native_mp4']), ('container', 'videos/测试.mp4'))
-        self.assertIn('ui_router_page_main(router)->video', interlude_dispatch(spec, self.editor._resources.project_dir))
+        self.assertIn('ui_router_page_main(router)->video', interlude_dispatch(spec, self.editor._resources.project_dir, 2))
         with self.assertRaisesRegex(ValueError, '每页只能'):
             self.editor._import_video({})
         self.editor._undo_edit()
@@ -85,17 +84,17 @@ class PortableProjectTests(unittest.TestCase):
         first.parent.rename(self.root / 'moved')
         self.assertTrue(self.editor._command_open_file({'path': str(second)})['ok'])
         expected = c_utf8_string((second.parent / video['native_mp4']).as_posix())
-        self.assertIn(expected, interlude_dispatch(self.editor.read_spec(), self.editor._resources.project_dir))
+        self.assertIn(expected, interlude_dispatch(self.editor.read_spec(), self.editor._resources.project_dir, 2))
 
     def test_cancel_or_replace_video_leaves_existing_file_and_geometry_intact(self):
         before = self.editor.read_spec()
         with patch('editor_service.pick_open_file', return_value=None):
-            self.assertTrue(self.editor._import_video({'switch_target': True})['cancelled'])
+            self.assertTrue(self.editor._import_video({})['cancelled'])
         self.assertEqual(self.editor.read_spec(), before)
         original = self.root / '片段.mp4'
         original.write_bytes(b'first')
         with patch('editor_service.pick_open_file', return_value=original):
-            self.editor._import_video({'switch_target': True})
+            self.editor._import_video({})
             self.editor.apply_widget_patch({'x': 4, 'width': 230})
             video, = self.editor.read_spec()['pages'][0]['widgets']
             original.write_bytes(b'second')
@@ -163,7 +162,7 @@ class PortableProjectTests(unittest.TestCase):
         movie = self.root / '恢复验证.mp4'
         movie.write_bytes(b'unsaved MP4')
         with patch('editor_service.pick_open_file', return_value=movie):
-            self.editor._import_video({'switch_target': True})
+            self.editor._import_video({})
         ref, = [name for _, _, name in iter_asset_refs(self.editor._document.spec)]
         source = self.editor._resources.resolve(ref)
         self.assertTrue(source.is_relative_to(self.editor._recovery.session_dir))

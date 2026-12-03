@@ -208,7 +208,7 @@ class PreviewSessionTests(unittest.TestCase):
                 target = (project.root / "video_target.h").read_text(encoding="utf-8")
                 self.assertIn(c_utf8_string(media.as_posix()), target)
                 self.assertIn("->view_widget", target)
-                self.assertIn("lvgl8_mp4.cpp", (project.root / "CMakeLists.txt").read_text())
+                self.assertIn("simulator_mp4.cpp", (project.root / "CMakeLists.txt").read_text())
                 for invalid in ("missing.mp4", "../素材/测试.mp4", media.as_posix(), "player.exe"):
                     widget["native_mp4"] = invalid
                     with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -216,6 +216,27 @@ class PreviewSessionTests(unittest.TestCase):
                 del widget["native_mp4"]
                 create_project(spec, root / "preview", profile)
                 self.assertNotIn("mfreadwrite", (project.root / "CMakeLists.txt").read_text())
+
+    def test_v9_native_mp4_targets_the_generated_page_for_each_api(self):
+        widget = {"id": "view", "type": "container", "width": 80, "height": 60, "native_mp4": "movie.mp4"}
+        spec = {"page": "clip", "framework": "lvgl", "lvgl_version": "9",
+                "screen": {"width": 80, "height": 60}, "widgets": [widget]}
+        with tempfile.TemporaryDirectory() as folder, patch("lvgl_simulator.generate_project_font"):
+            root = Path(folder)
+            (root / "movie.mp4").write_bytes(b"media")
+            (root / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
+            profile = {**_dummy_sdl_profile(root / "sdl"), "lvgl_root": str(root), "cmake": sys.executable}
+            for api, getter in [(1, "page_clip_preview_video()"), (2, "->view_widget"),
+                                (3, "->widgets.view_widget"), (4, "->widgets.view_widget")]:
+                with self.subTest(api=api):
+                    project = create_project({**spec, "generator_api_version": api}, root / str(api), profile, document_dir=root)
+                    self.assertIn(getter, (project.root / "video_target.h").read_text())
+                    self.assertIn("ui_video_tick(box, file)", (project.root / "simulator_main.c").read_text())
+            project = create_project(spec, root / "win", {**profile, "backend": "windows_legacy"}, document_dir=root)
+            cmake = (project.root / "CMakeLists.txt").read_text()
+            self.assertIn("UI_PREVIEW_WINDOWS=1", cmake)
+            self.assertIn("mfreadwrite", cmake)
+            self.assertIn("SDL2.dll", cmake)
 
     def test_prepare_sdl2_reuses_cache_without_download(self):
         with tempfile.TemporaryDirectory() as folder:
