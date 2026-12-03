@@ -122,6 +122,8 @@ int main(int argc, char **argv)
     if (!lv_obj_check_type(lv_obj_get_child(ui_router_page_home(router)->anim, 0), &lv_gif_class)) return 25;
 #else
     if (lv_img_get_src(image) != &ui_img_demo || lv_img_get_zoom(image) != 128) return 9;
+    if (ui_img_demo.header.cf != LV_IMG_CF_TRUE_COLOR ||
+        ui_img_demo.data_size != 64 * 48 * sizeof(lv_color_t)) return 43;
 #endif
     FILE *file = fopen("valid.bin", "wb");
     if (!file || fwrite(&ui_img_placeholder.header, sizeof(lv_img_header_t), 1, file) != 1 ||

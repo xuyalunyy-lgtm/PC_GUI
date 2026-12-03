@@ -111,8 +111,8 @@ def _rgba_rows(rgba: bytes) -> Iterator[str]:
 
 
 def _converter_version(native_gif: bool, frame_count: int, lvgl_version: str) -> int:
-    if native_gif and lvgl_version == "8":
-        return 6  # Compact native frames, keeping original timing and loop controls.
+    if lvgl_version == "8":
+        return 6 if native_gif else 7  # Compact GIF stream or native-color still.
     # Only single-frame LVGL 9 GIF descriptors changed. Keep the exact metadata
     # serialization of all other assets, including published v2 descriptors.
     return ASSET_CONVERTER_VERSION if native_gif and frame_count == 1 else _LEGACY_ASSET_CONVERTER_VERSION
@@ -246,6 +246,8 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
                 if not native_gif:
                     opened.seek(0)
                     with opened.convert("RGBA") as rgba:
+                        if lvgl_version == "8":
+                            opaque = rgba.getextrema()[3][0] == 255
                         raw_rgba = rgba.tobytes()
         if native_gif and lvgl_version == "9":
             raw_gif = prepare_gif_for_lvgl(data, gif_max_width)
@@ -256,7 +258,7 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
     converter_version = _converter_version(native_gif, frame_count, lvgl_version)
 
     if lvgl_version == "8" and not native_gif:
-        _write_lvgl8(output, source.name, symbol, width, height, raw_rgba)
+        _write_lvgl8(output, source.name, symbol, width, height, raw_rgba, opaque=opaque)
         _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
             "lvgl_version": lvgl_version, "gif_max_width": gif_max_width, "width": width, "height": height,
             "frame_count": frame_count, "animated_gif": False, "gif_scaled": False}, sort_keys=True) + "\n")
@@ -319,31 +321,45 @@ const lv_image_dsc_t {symbol} = {{
     return result
 
 
-def _write_lvgl8(output: Path, name: str, symbol: str, width: int, height: int, rgba: bytes) -> None:
-    # LV_IMG_CF_TRUE_COLOR_ALPHA follows the user's LV_COLOR_DEPTH and 565 swap.
+def _write_lvgl8(output: Path, name: str, symbol: str, width: int, height: int, rgba: bytes, *, opaque: bool) -> None:
     if width > 2047 or height > 2047:
         raise ValueError(f"LVGL 8 图片尺寸超过 2047: {name}")
-    macros = '''#if LV_COLOR_DEPTH == 1
-#define UI_RGBA(r, g, b, a) (((r) | (g) | (b)) >> 7), a,
+    # Native color still occupies four bytes at depth 32. Other depths save
+    # one byte/pixel and the renderer can blit opaque images directly.
+    alpha = "" if opaque else " a,"
+    color_format = "LV_IMG_CF_TRUE_COLOR" if opaque else "LV_IMG_CF_TRUE_COLOR_ALPHA"
+    macros = f'''#if LV_COLOR_DEPTH == 1
+#define UI_RGBA(r, g, b, a) (((r) | (g) | (b)) >> 7),{alpha}
 #elif LV_COLOR_DEPTH == 8
-#define UI_RGBA(r, g, b, a) (((r) & 224) | (((g) >> 3) & 28) | ((b) >> 6)), a,
+#define UI_RGBA(r, g, b, a) (((r) & 224) | (((g) >> 3) & 28) | ((b) >> 6)),{alpha}
 #elif LV_COLOR_DEPTH == 16
 #define UI_RGB565_LOW(g, b) ((((g) & 28) << 3) | ((b) >> 3))
 #define UI_RGB565_HIGH(r, g) (((r) & 248) | ((g) >> 5))
 #if LV_COLOR_16_SWAP
-#define UI_RGBA(r, g, b, a) UI_RGB565_HIGH(r, g), UI_RGB565_LOW(g, b), a,
+#define UI_RGBA(r, g, b, a) UI_RGB565_HIGH(r, g), UI_RGB565_LOW(g, b),{alpha}
 #else
-#define UI_RGBA(r, g, b, a) UI_RGB565_LOW(g, b), UI_RGB565_HIGH(r, g), a,
+#define UI_RGBA(r, g, b, a) UI_RGB565_LOW(g, b), UI_RGB565_HIGH(r, g),{alpha}
 #endif
 #elif LV_COLOR_DEPTH == 32
 #define UI_RGBA(r, g, b, a) b, g, r, a,
 #endif
 
 '''
+    if opaque:
+        # The true-color fast path can read native words from the byte map.
+        macros += '''#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Alignas(4)
+#elif defined(__GNUC__)
+__attribute__((aligned(4)))
+#elif defined(_MSC_VER)
+__declspec(align(4))
+#endif
+LV_ATTRIBUTE_MEM_ALIGN
+'''
     footer = f'''#undef UI_RGBA
 
 const lv_img_dsc_t {symbol} = {{
-    .header = {{ .cf = LV_IMG_CF_TRUE_COLOR_ALPHA, .w = {width}, .h = {height} }},
+    .header = {{ .cf = {color_format}, .w = {width}, .h = {height} }},
     .data_size = sizeof({symbol}_map),
     .data = {symbol}_map,
 }};

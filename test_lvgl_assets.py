@@ -87,7 +87,25 @@ class LvglAssetTests(unittest.TestCase):
             self.assertLess(len(raw), source.stat().st_size)
             self.assert_same_animation(source.read_bytes(), raw)
             self.assertEqual(convert_image_to_lvgl(source, root, lvgl_version="8"), static)
-            self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", static.output.read_text("utf-8"))
+            self.assertIn(".cf = LV_IMG_CF_TRUE_COLOR,", static.output.read_text("utf-8"))
+
+    def test_v8_static_cache_upgrade_only_omits_fully_opaque_alpha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "icon.png"
+            with Image.new("RGBA", (3, 1), (12, 34, 56, 255)) as image:
+                for alpha in (255, 254, 0):
+                    image.putpixel((1, 0), (90, 80, 70, alpha))
+                    image.save(source)
+                    asset = convert_image_to_lvgl(source, root, lvgl_version="8")
+                    meta = asset.output.with_suffix(".meta.json")
+                    meta.write_text(json.dumps({**json.loads(meta.read_bytes()), "version": 2}))
+                    asset.output.write_text("old cache")
+                    convert_image_to_lvgl(source, root, lvgl_version="8")
+                    text = asset.output.read_text(encoding="utf-8")
+                    color = "LV_IMG_CF_TRUE_COLOR" if alpha == 255 else "LV_IMG_CF_TRUE_COLOR_ALPHA"
+                    self.assertIn(f".cf = {color},", text)
+                    self.assertIn(f"UI_RGBA(90, 80, 70, {alpha})", text)
 
     def test_v8_local_palettes_preserve_playback_and_upgrade_v5_cache(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -284,7 +302,7 @@ class LvglAssetTests(unittest.TestCase):
             self.assertFalse(static.animated_gif)
             self.assertFalse(static.gif_scaled)
             generated = static.output.read_text(encoding="utf-8")
-            self.assertIn("LV_IMG_CF_TRUE_COLOR_ALPHA", generated)
+            self.assertIn(".cf = LV_IMG_CF_TRUE_COLOR,", generated)
             data = generated.split(f"{static.symbol}_map[] = {{", 1)[1].split("};", 1)[0]
             self.assertEqual(re.findall(r"UI_RGBA\(([^)]+)\)", data), ["12, 34, 56, 255"] * 9600)
 
