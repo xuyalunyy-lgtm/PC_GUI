@@ -59,7 +59,7 @@ class Interlude {
     MediaRuntime runtime; // Released after the samples and reader.
     ComPtr<IMFSourceReader> reader;
     ComPtr<IMFSample> pending;
-    bool format_changed = true, eos = false, reported = false;
+    bool format_changed = true, eos = false;
     UINT32 stored_w = 0, stored_h = 0;
     LONG left = 0, top = 0, stride = 0;
     Surface source{nullptr, SDL_FreeSurface}, scaled{nullptr, SDL_FreeSurface};
@@ -209,23 +209,25 @@ public:
         box = nullptr;
     }
 
-    bool tick() {
-        if (reported) return false;
+    bool tick(uint32_t &delay_ms) {
+        if (!reader) return false;
         double elapsed = double(SDL_GetPerformanceCounter() - start) * 10000000.0 / SDL_GetPerformanceFrequency();
-        if (!pending) {
-            if (elapsed < end_pts - origin) return false;
-            reported = true;
+        if (!pending && elapsed >= end_pts - origin) {
+            // A page with no back history keeps the last image, not the decoder.
+            reader.Reset();
+            if (scaled) source.reset();
             std::fprintf(stderr, "MP4 end: frames=%u elapsed_ms=%.2f\n", frames, elapsed / 10000.);
             std::fflush(stderr);
             return true;
         }
-        if (elapsed >= pts - origin) {
+        if (pending && elapsed >= pts - origin) {
             present();
             LONGLONG duration;
             if (FAILED(pending->GetSampleDuration(&duration)) || duration <= 0) duration = default_duration;
             end_pts = pts + duration;
             next_sample();
         }
+        delay_ms = std::min<uint32_t>(delay_ms, 1);
         return false;
     }
 };
@@ -239,7 +241,7 @@ void box_deleted(lv_event_t *) {
 }
 } // namespace
 
-extern "C" bool ui_video_tick(lv_obj_t *box, const char *file) {
+extern "C" bool ui_video_tick(lv_obj_t *box, const char *file, uint32_t *delay_ms) {
     try {
         if (!box || active_box != box) {
             if (active_box) lv_obj_remove_event_cb(active_box, box_deleted);
@@ -249,7 +251,7 @@ extern "C" bool ui_video_tick(lv_obj_t *box, const char *file) {
             lv_obj_add_event_cb(box, box_deleted, LV_EVENT_DELETE, nullptr);
             playing = std::make_unique<Interlude>(box, file);
         }
-        return playing && playing->tick();
+        return playing && playing->tick(*delay_ms);
     } catch (const std::exception &error) {
         playing.reset();
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "无法播放 MP4", (std::string(file) + "\n" + error.what()).c_str(),

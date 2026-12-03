@@ -8,7 +8,7 @@ from infrastructure.project_assets import project_mp4_path
 
 def interlude_dispatch(project: dict, directory: Path | None, api: int) -> str:
     bindings = []
-    declarations = ["bool ui_video_tick(lv_obj_t *box, const char *file);"]
+    declarations = ["bool ui_video_tick(lv_obj_t *box, const char *file, uint32_t *delay_ms);"]
     for component in project.get("components", ()):
         if any("native_mp4" in w for w in component.get("widgets", ())):
             raise ValueError("请在播放页的 container 上指定 native_mp4")

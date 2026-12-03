@@ -1801,9 +1801,8 @@ int main(int argc, char **argv) {{
         }}
         const char *file = NULL;
         lv_obj_t *box = video_target(router, &file);
-        if (ui_video_tick(box, file)) ui_router_back(router);
+        if (ui_video_tick(box, file, &delay)) ui_router_back(router);
         lv_unlock();
-        if (box && delay > 1) delay = 1;
 #endif
         if (lv_tick_elaps(frame_tick) >= 80) {{
             lv_lock();

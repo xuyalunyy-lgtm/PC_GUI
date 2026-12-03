@@ -76,6 +76,7 @@ int main(void) {
     if (!router) return 1;
     SDL_RaiseWindow(window);
     uint32_t last = SDL_GetTicks();
+    uint32_t delay_ms = 5;
     bool running = true;
     while (running) {
         SDL_Event event;
@@ -84,17 +85,16 @@ int main(void) {
         lv_tick_inc(now - last);
         last = now;
         lv_timer_handler();
+        delay_ms = 5;
 #ifdef UI_PREVIEW_MP4
         const char *file = NULL;
         lv_obj_t *box = video_target(router, &file);
-        if (ui_video_tick(box, file)) ui_router_back(router);
-        SDL_Delay(box ? 1 : 5);
-#else
-        SDL_Delay(5);
+        if (ui_video_tick(box, file, &delay_ms)) ui_router_back(router);
 #endif
+        SDL_Delay(delay_ms);
     }
 #ifdef UI_PREVIEW_MP4
-    ui_video_tick(NULL, NULL);
+    ui_video_tick(NULL, NULL, &delay_ms);
 #endif
     ui_router_destroy(router);
     SDL_DestroyTexture(texture);
