@@ -1595,6 +1595,21 @@ static void ui_live_recv_enqueue(void) {{
     }}
 }}
 
+static void ui_show_simulator(lv_display_t *display) {{
+#ifdef UI_PREVIEW_SDL
+    SDL_Window *window = lv_sdl_window_get_window(display);
+    if (!window) return;
+    SDL_RestoreWindow(window);
+    SDL_ShowWindow(window);
+    SDL_RaiseWindow(window);
+#else
+    HWND hwnd = lv_windows_get_display_window_handle(display);
+    if (!hwnd) return;
+    ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+#endif
+}}
+
 static bool ui_live_apply_job(ui_ipc_job_t *job) {{
     char history[192];
     _snprintf_s(history, sizeof(history), _TRUNCATE, "#%s %s %s %s", job->sequence, job->op, job->id, job->args);
@@ -1623,18 +1638,18 @@ static bool ui_live_apply_job(ui_ipc_job_t *job) {{
         return true;
     }}
     if (strcmp(job->op, "WINDOW") == 0) {{
+        lv_display_t *display = lv_display_get_default();
+        if (!display) return false;
+        if (strcmp(job->id, "show") == 0) {{
+            ui_show_simulator(display);
+        }} else {{
 #ifdef UI_PREVIEW_SDL
-        SDL_Window *window = lv_sdl_window_get_window(lv_display_get_default());
-        if (!window) return false;
-        if (strcmp(job->id, "show") == 0) {{ SDL_RestoreWindow(window); SDL_ShowWindow(window); SDL_RaiseWindow(window); }}
-        else {{ SDL_HideWindow(window); }}
-        return true;
+            SDL_HideWindow(lv_sdl_window_get_window(display));
 #else
-        HWND hwnd = lv_windows_get_display_window_handle(lv_display_get_default());
-        if (!hwnd) return false;
-        ShowWindow(hwnd, strcmp(job->id, "show") == 0 ? SW_SHOW : SW_HIDE);
-        return true;
+            ShowWindow(lv_windows_get_display_window_handle(display), SW_HIDE);
 #endif
+        }}
+        return true;
     }}
     lv_obj_t *obj = job->id[0] ? ui_live_find(job->id) : NULL;
     if (!obj || !ui_live_allows(obj, job->op)) return false;
@@ -1724,17 +1739,14 @@ int main(int argc, char **argv) {{
         else if (strcmp(argv[index], "--frame-map") == 0) frame_map_name = argv[++index];
     }}
     SetUnhandledExceptionFilter(ui_crash_filter);
+    const bool background = ipc_port != 0 || frame_map_name != NULL;
     lv_init();
 #ifdef UI_PREVIEW_SDL
     lv_display_t *display = lv_sdl_window_create({width}, {height});
     if (!display) return 2;
     lv_sdl_window_set_title(display, "UI Productivity LVGL Simulator ({width}x{height})");
     lv_sdl_window_set_resizeable(display, false);
-    SDL_Window *sdl_window = lv_sdl_window_get_window(display);
-    if (sdl_window) {{
-        SDL_HideWindow(sdl_window);
-        SDL_MinimizeWindow(sdl_window);
-    }}
+    if (background) SDL_HideWindow(lv_sdl_window_get_window(display));
     lv_lock();
     lv_display_set_default(display);
     lv_indev_t *pointer = lv_sdl_mouse_create();
@@ -1747,7 +1759,8 @@ int main(int argc, char **argv) {{
     if (hwnd) {{
         LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
         SetWindowLongPtr(hwnd, GWL_STYLE, style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (background) ShowWindow(hwnd, SW_HIDE);
     }}
     lv_lock();
     lv_display_set_default(display);
@@ -1770,6 +1783,7 @@ int main(int argc, char **argv) {{
     }}
     lv_unlock();
     if (!router) return 4;
+    if (!background) ui_show_simulator(display);
     ui_frame_open(frame_map_name);
     ui_live_open(ipc_port);
     uint32_t frame_tick = lv_tick_get();

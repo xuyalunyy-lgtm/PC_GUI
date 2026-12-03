@@ -71,6 +71,9 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint processId);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
     {
@@ -92,6 +95,7 @@ internal static class Program
         string automationScreenshots = null;
         int automationTimeoutMs = 180000;
         string bridgeToken = null;
+        uint editorPid = 0;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -132,6 +136,8 @@ internal static class Program
                 bridgeToken = args[++i];
             else if (arg.StartsWith("--bridge-token=", StringComparison.Ordinal))
                 bridgeToken = arg.Substring(15);
+            else if (arg.StartsWith("--editor-pid=", StringComparison.Ordinal))
+                uint.TryParse(arg.Substring("--editor-pid=".Length), out editorPid);
         }
         bool automation = !String.IsNullOrWhiteSpace(automationScenario)
             || !String.IsNullOrWhiteSpace(automationResult);
@@ -295,6 +301,10 @@ internal static class Program
                             AutomationTrace(automationResult, "browser bridge ready");
                         if (automation && messageType == "command")
                             AutomationTrace(automationResult, "browser command: " + json);
+                        // The foreground window belongs to this host; the editor
+                        // process launches the simulator once compilation finishes.
+                        if (messageType == "command" && messageName == "start_simulator" && editorPid != 0)
+                            AllowSetForegroundWindow(editorPid);
                         if (messageType == "host_control" && messageName == "close_cancelled" && closePromptPending
                             && MessageString(parsed, "request_id") == closeRequestSeq.ToString())
                         {

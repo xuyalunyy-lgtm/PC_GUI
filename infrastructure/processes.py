@@ -11,3 +11,9 @@ def consoleless_process_options() -> dict[str, int]:
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
     return {}
+
+
+def allow_foreground_window(pid: int) -> None:
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.AllowSetForegroundWindow(pid)

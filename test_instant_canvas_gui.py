@@ -371,6 +371,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
             mock.patch("lvgl_simulator.configure_and_build", return_value=(0, "built")),
             mock.patch("lvgl_simulator.find_executable", return_value=exe),
             mock.patch("subprocess.Popen", return_value=process) as launched,
+            mock.patch("infrastructure.processes.allow_foreground_window"),
             mock.patch("threading.Thread", ImmediateThread),
         ):
             self.app.start_lvgl_validation()

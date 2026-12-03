@@ -140,6 +140,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
             mock.patch("lvgl_simulator.configure_and_build", side_effect=build),
             mock.patch("lvgl_simulator.find_executable", return_value=exe),
             mock.patch("subprocess.Popen") as launch,
+            mock.patch("infrastructure.processes.allow_foreground_window") as grant_foreground,
         ):
             self.app.start_lvgl_validation()
             first_token = self.app._run_controller.cancel_event_for(self.app._run_controller.current)
@@ -155,6 +156,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.assertFalse(second_token.is_set())
         self.app._preview_session.fail_current.assert_not_called()
         launch.assert_called_once()
+        grant_foreground.assert_called_once_with(launch.return_value.pid)
         if sys.platform == "win32":
             self.assertTrue(launch.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
         self.assertEqual(self.app._run_controller.stage, RunStage.RUNNING)

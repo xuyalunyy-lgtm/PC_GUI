@@ -74,6 +74,7 @@ int main(void) {
     ui_user_hooks_configure(&hooks);
     ui_router_t *router = ui_router_create(lv_scr_act(), &hooks, NULL);
     if (!router) return 1;
+    SDL_RaiseWindow(window);
     uint32_t last = SDL_GetTicks();
     bool running = true;
     while (running) {
