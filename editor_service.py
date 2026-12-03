@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
-from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target, unsupported_widget_setting
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
@@ -2667,6 +2667,16 @@ class EditorService:
             if parent:
                 video["parent"] = parent
             widgets.append(video)
+        target = project_target(spec)
+        if target.major == "8":
+            # A legacy V8 project without a pinned SDK otherwise defaults to
+            # generator v1; the V8 native driver needs the v2 page API.
+            spec.setdefault("lvgl_release", target.release)
+            for scope in [*spec["pages"], *spec.get("components", ())]:
+                for widget in scope.get("widgets", ()):
+                    unsupported = unsupported_widget_setting(target.major, widget)
+                    if unsupported:
+                        raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
         resolve_generation_target(spec)
         self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
