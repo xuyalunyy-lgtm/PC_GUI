@@ -2651,8 +2651,12 @@ class EditorService:
             if any("native_mp4" in w for w in widgets):
                 raise ValueError("每页只能添加一个视频；选中已有视频，在属性中点「更换视频」")
             parent = self._nest_parent_id(spec)
-            bounds = widgets_by_id(widgets).get(parent) or spec["screen"]
-            area_width, area_height = int(bounds.get("width") or 120), int(bounds.get("height") or 80)
+            if parent:
+                from layout_engine import resolve_page_layout
+                geometry = resolve_page_layout(spec, self.current_page, copy_data=False).widgets[parent]
+                area_width, area_height = max(1, geometry.w), max(1, geometry.h)
+            else:
+                area_width, area_height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
             width = max(1, min(300, area_width, area_height * 16 // 9))
             height = max(1, width * 9 // 16)
             ids = {w["id"] for w in widgets}

@@ -86,6 +86,26 @@ class PortableProjectTests(unittest.TestCase):
         expected = c_utf8_string((second.parent / video['native_mp4']).as_posix())
         self.assertIn(expected, interlude_dispatch(self.editor.read_spec(), self.editor._resources.project_dir, 2))
 
+    def test_video_placement_uses_resolved_nested_container_dimensions(self):
+        project = empty_project()
+        project['screen'].update(width=480, height=240)
+        project['pages'][0]['widgets'] = [
+            {'id': 'outer', 'type': 'container', 'width': '75%', 'height': '100%'},
+            {'id': 'inner', 'type': 'container', 'parent': 'outer', 'width': '50%', 'height': 'content'},
+        ]
+        self._open(project)
+        self.editor.selected_widget = 'inner'
+        self.editor.selected_ids = ['inner']
+        clip = self.root / 'clip.mp4'
+        clip.write_bytes(b'video')
+        with patch('editor_service.pick_open_file', return_value=clip):
+            self.assertTrue(self.editor._import_video({})['ok'])
+        outer, inner, video = self.editor.read_spec()['pages'][0]['widgets']
+        self.assertEqual((outer['width'], inner['width'], inner['height']), ('75%', '50%', 'content'))
+        # The resolved 180 x 80 parent fits a 142 x 79 video.
+        self.assertEqual((video['parent'], video['x'], video['y'], video['width'], video['height']),
+                         ('inner', 19, 0, 142, 79))
+
     def test_legacy_v8_import_keeps_its_sdk_and_uses_the_v8_native_generator(self):
         from domain.generation import resolve_generation_target
 
