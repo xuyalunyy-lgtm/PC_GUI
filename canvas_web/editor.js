@@ -1198,6 +1198,15 @@
 
   const colorPalette = $("color-palette");
   const hexColor = /^#[0-9a-f]{6}$/i;
+  let recentProjectColors = [];
+
+  function rememberProjectColor(history, value) {
+    const color = value.toUpperCase();
+    const index = history.indexOf(color);
+    if (index !== -1) history.splice(index, 1);
+    history.unshift(color);
+    if (history.length > 16) history.pop();
+  }
 
   function colorSelectionKey(state) {
     return JSON.stringify([state.asset_context_token, state.current_page || state.page, state.edit_scope?.name,
@@ -1220,21 +1229,31 @@
     swatch.setAttribute("aria-label", swatch.title);
   }
 
-  function openColorPalette(input) {
+  async function openColorPalette(input) {
     if (input.disabled || input.form.hidden || colorPalette.open) return;
+    const selection = colorSelectionKey(lastUiState);
+    // A click can blur a manually typed color before its acknowledgement.
+    if (pendingPropertyPatch || propertyInflight.length) {
+      await flushPendingEdits();
+      if (input.disabled || input.form.hidden || colorPalette.open || selection !== colorSelectionKey(window.CanvasBridgeClient.options)) return;
+    }
     const current = describeColor(input);
     const ids = lastUiState.selected_ids;
     colorPalette.dataset.field = input.name;
-    const selection = colorSelectionKey(lastUiState);
     colorPalette.dataset.selection = selection;
     window.EditorColorPalette.open({
       title: input.labels[0].textContent,
       context: ids.length === 1 ? ids[0] : `已选 ${ids.length} 个控件`,
       current,
       color: hexColor.test(current) ? current : null,
+      project: window.CanvasBridgeClient.snapshot,
+      recentColors: recentProjectColors,
     }, (color) => {
       if (input.disabled || input.form.hidden || selection !== colorSelectionKey(window.CanvasBridgeClient.options)) return;
-      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) return;
+      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) {
+        if (color) rememberProjectColor(recentProjectColors, color);
+        return;
+      }
       input.closest(".color-field").classList.remove("is-mixed");
       input.placeholder = input.dataset.placeholder;
       input.value = color;
@@ -1294,6 +1313,12 @@
     pendingPropertyPatch = null;
     if (!patch || !Object.keys(patch).length) return null;
     const target = pendingPropertyTarget || capturePropertyTarget($("props") && $("props").elements.id ? $("props").elements.id.value : "");
+    // A full form submit also sends unedited values. Promote only the colors
+    // actually changed, after the edit succeeds, in its original document.
+    const colorHistory = recentProjectColors;
+    const changedColors = Object.entries(patch).filter(([name, value]) =>
+      name.endsWith("_color") && typeof value === "string" && hexColor.test(value) &&
+      (lastUiState?.mixed_fields?.includes(name) || String(lastUiState?.selected_widget?.[name] || "").toUpperCase() !== value.toUpperCase()));
     const sequence = ++propertySequence;
     pendingPropertyTarget = null;
     const tracked = trackPropertyCommit(
@@ -1307,7 +1332,10 @@
           pendingPropertyPatch = Object.assign({}, patch, pendingPropertyPatch || {});
           pendingPropertyTarget = target;
           $("status").textContent = propertyFailure.error || "属性提交失败";
-        } else propertyFailure = null;
+        } else {
+          propertyFailure = null;
+          for (const [, color] of changedColors) rememberProjectColor(colorHistory, color);
+        }
         return result;
       })
     );
@@ -1876,6 +1904,7 @@
     if (!next || next.type !== "ui_state") return;
     const previous = lastUiState;
     lastUiState = next;
+    if (previous?.document_open_revision !== next.document_open_revision) recentProjectColors = [];
     try {
       if (typeof next.revision === "number") latestRevision = next.revision;
       if (next.command_result) {
@@ -3397,13 +3426,13 @@
         description: "在容器的「位置与尺寸」中，用 Flex 按行列排布，或用 Grid 指定网格位置。",
         unavailable: () => singleWidgetUnavailable((w) => CONTAINER_TYPES.has(w.type), "请单选要排列子项的父容器；也可以搜索「添加容器」。"),
         run: () => showProperties("layout_type") },
-      { id: "color-palette", label: "背景色 · 打开色盘", keywords: "调色板 配色 选颜色 自定义颜色 自选颜色 拾色器 color picker",
-        description: "从常用色或自定义色谱选取背景色。文字、边框和按钮按下色也可在「外观」中点色块设置。",
+      { id: "color-palette", label: "背景色 · 打开色盘", keywords: "本工程用色 复用颜色 最近颜色 调色板 配色 选颜色 自定义颜色 自选颜色 拾色器 color picker",
+        description: "复用其他页面或组件的颜色，也可从常用色和色谱中选择。文字、边框和按钮按下色也可在「外观」中点色块设置。",
         unavailable: () => editUnavailable() || (lastUiState.editable_properties?.includes("bg_color") ? "" : "请先选中要配色的控件。"),
         run: () => {
           const swatch = $("props").querySelector('[data-field="bg_color"] .color-swatch');
           showProperties(swatch);
-          swatch.click();
+          return openColorPalette($("props").elements.bg_color);
         } },
       { id: "pressed-style", label: "按钮按下变色 · 状态样式", keywords: "按钮按下后变色 按下反馈 按钮按压颜色 按钮反馈 pressed state style",
         description: () => "在「外观」设置按住按钮时的背景色，松开恢复常态。" +

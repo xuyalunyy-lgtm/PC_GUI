@@ -136,6 +136,7 @@ class EditorService:
         # mutations while retaining re-entrancy for command -> ui_state calls.
         self._command_lock = threading.RLock()
         self._document = ProjectDocument(empty_project())
+        self._document_open_revision = self._document.revision
         self._preview_session = PreviewSession()
         self._canvas_bridge = CanvasBridge()
         self._canvas_bridge.on_intent = self._on_canvas_intent
@@ -819,6 +820,7 @@ class EditorService:
             "options": self._canvas_options_payload(),
             "dirty": self._dirty,
             "document_path": str(self._document_path) if self._document_path else None,
+            "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
             "last_generated_dir": str(self.last_generated_dir) if self.last_generated_dir else None,
             "desktop_file_io": bool(self._desktop_file_io),
@@ -3069,6 +3071,7 @@ class EditorService:
             # Opening a file changes its identity without breaking revision
             # continuity on the existing connection.
             self._document = ProjectDocument(project, revision=self._document.revision + 1)
+            self._document_open_revision = self._document.revision
             self._last_transaction = None
         self._last_change_set = None
         self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"

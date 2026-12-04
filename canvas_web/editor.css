@@ -704,12 +704,12 @@ html, body.editor-shell {
 
 .color-entry { display: grid; grid-template-columns: 27px minmax(0, 1fr); gap: 4px; }
 .color-entry input { font: 12px Consolas, monospace; }
-#props .color-swatch, #color-presets button, #color-sample {
+#props .color-swatch, .palette-swatches button, #color-sample {
   min-width: 0; padding: 0; border: 1px solid #67788c; border-radius: 5px; cursor: pointer;
   background: var(--swatch, repeating-linear-gradient(135deg, #354151 0 4px, #1a222c 4px 8px));
 }
 #props .color-swatch.is-mixed { background: linear-gradient(135deg, #93a5bb 50%, #354151 50%); }
-#props .color-swatch:hover, #color-presets button:hover { border-color: #d1e6ff; }
+#props .color-swatch:hover, .palette-swatches button:hover { border-color: #d1e6ff; }
 #color-palette { width: min(320px, calc(100vw - 32px)); padding: 16px; }
 #color-palette h2 { margin: 0; font-size: 17px; }
 #color-palette-context { margin: 4px 0 14px; font-size: 12px; color: #aab9cc; }
@@ -730,9 +730,14 @@ html, body.editor-shell {
   border: 2px solid #fff; background: hsl(var(--hue, 0) 100% 50%); box-shadow: 0 0 0 1px #253041;
 }
 #color-palette :focus-visible { outline: 2px solid #9acfff; outline-offset: 2px; }
-#color-presets { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
-#color-presets button { height: 26px; }
-#color-presets button[aria-pressed="true"] { box-shadow: 0 0 0 1px #151b23, 0 0 0 3px #9acfff; }
+#color-palette h3 { margin: 0 0 5px; font-size: 12px; color: #bccbdd; }
+.color-group-heading { display: flex; align-items: baseline; justify-content: space-between; }
+#color-project-section { margin-bottom: 10px; }
+#color-project-more { padding: 0 2px; border: 0; background: transparent; color: #9acfff; cursor: pointer; }
+#color-project-list { max-height: 92px; overflow: auto; padding: 3px; margin: -3px; }
+.palette-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+.palette-swatches button { height: 26px; }
+.palette-swatches button[aria-pressed="true"] { box-shadow: 0 0 0 1px #151b23, 0 0 0 3px #9acfff; }
 .custom-color-row { display: flex; align-items: center; gap: 8px; margin: 16px 0; font-size: 13px; }
 #color-sample { width: 26px; height: 26px; cursor: default; }
 #color-custom { flex: 1; min-width: 0; background: #10141a; color: inherit; border: 1px solid #52657b;
@@ -740,6 +745,11 @@ html, body.editor-shell {
 #color-custom[aria-invalid="true"] { border-color: #ff897f; }
 #color-apply:disabled { opacity: .5; cursor: default; }
 #color-default { margin-right: auto; }
+@media (max-height: 600px) {
+  #color-palette { max-height: calc(100vh - 16px); padding: 12px 16px; }
+  #color-project-list { max-height: 62px; }
+  .custom-color-row { margin: 10px 0; }
+}
 
 #props .span-2,
 #props button[type="submit"] {

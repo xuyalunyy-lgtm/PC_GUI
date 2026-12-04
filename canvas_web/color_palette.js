@@ -7,6 +7,10 @@
   const marker = byId("color-marker");
   const hueSlider = byId("color-hue");
   const presets = byId("color-presets");
+  const projectList = byId("color-project-list");
+  const more = byId("color-project-more");
+  const projectButtons = new Map();
+  let projectColors = [];
   const hexInput = byId("color-custom");
   const sample = byId("color-sample");
   const apply = byId("color-apply");
@@ -39,7 +43,9 @@
   }
 
   function render(color, keepTypedText = false) {
+    projectButtons.get(draft)?.setAttribute("aria-pressed", "false");
     draft = color;
+    projectButtons.get(color)?.setAttribute("aria-pressed", "true");
     apply.disabled = color === null;
     if (!keepTypedText) hexInput.value = color || "";
     hexInput.setAttribute("aria-invalid", String(color === null && !!hexInput.value));
@@ -98,23 +104,71 @@
     render(valid ? hex : null, true);
   });
 
+  function makeSwatch(color, label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.color = color;
+    button.style.setProperty("--swatch", color);
+    button.title = label + " " + color;
+    button.setAttribute("aria-label", button.title);
+    return button;
+  }
+
+  function collectProjectColors(project, recent) {
+    if (!project) return [];
+    const used = new Set();
+    function collectStyle(style) {
+      for (const [key, value] of Object.entries(style || {})) {
+        if (key.endsWith("_color") && typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) {
+          used.add(value.toUpperCase());
+        }
+      }
+    }
+    collectStyle(project.screen);
+    collectStyle(project.style);
+    for (const scope of [...(project.pages || [project]), ...(project.components || [])]) {
+      collectStyle(scope.style);
+      for (const widget of scope.widgets || []) {
+        collectStyle(widget.style);
+        if (Array.isArray(widget.styles)) {
+          for (const rule of widget.styles) collectStyle(rule?.props);
+        }
+      }
+    }
+    return [...new Set([...recent.filter((color) => used.has(color)), ...used])];
+  }
+
+  function showProjectSwatches(expanded) {
+    byId("color-project-section").hidden = projectColors.length === 0;
+    more.hidden = projectColors.length <= 8;
+    more.textContent = expanded ? "收起" : `全部 ${projectColors.length} 色`;
+    more.setAttribute("aria-expanded", String(expanded));
+    projectButtons.clear();
+    const fragment = document.createDocumentFragment();
+    for (const color of expanded ? projectColors : projectColors.slice(0, 8)) {
+      const button = makeSwatch(color, "本工程用色");
+      button.setAttribute("aria-pressed", String(color === draft));
+      projectButtons.set(color, button);
+      fragment.appendChild(button);
+    }
+    projectList.replaceChildren(fragment);
+    projectList.scrollTop = 0;
+  }
+  more.addEventListener("click", () => showProjectSwatches(more.getAttribute("aria-expanded") !== "true"));
+  dialog.addEventListener("click", (event) => {
+    const swatch = event.target.closest("button[data-color]");
+    if (!swatch) return;
+    positionSpectrum(swatch.dataset.color);
+    render(swatch.dataset.color);
+  });
+
   for (const [name, color] of [
     ["白", "#FFFFFF"], ["浅灰", "#CBD5E1"], ["深灰", "#475569"], ["黑", "#000000"],
     ["红", "#EF4444"], ["橙", "#F97316"], ["琥珀", "#F59E0B"], ["黄", "#FACC15"],
     ["草绿", "#84CC16"], ["绿", "#22C55E"], ["青绿", "#14B8A6"], ["青", "#06B6D4"],
     ["蓝", "#3478C9"], ["靛蓝", "#6366F1"], ["紫", "#A855F7"], ["粉", "#EC4899"],
   ]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.color = color;
-    button.style.setProperty("--swatch", color);
-    button.title = name + " " + color;
-    button.setAttribute("aria-label", button.title);
-    button.addEventListener("click", () => {
-      positionSpectrum(color);
-      render(color);
-    });
-    presets.appendChild(button);
+    presets.appendChild(makeSwatch(color, name));
   }
   byId("color-default").addEventListener("click", () => {
     hexInput.placeholder = "主题默认";
@@ -128,7 +182,7 @@
   });
 
   global.EditorColorPalette = {
-    open({ title, context, current, color }, commit) {
+    open({ title, context, current, color, project, recentColors }, commit) {
       onApply = commit;
       byId("color-palette-title").textContent = title + " · 色盘";
       byId("color-palette-context").textContent = context + " · 当前：" + current;
@@ -136,9 +190,11 @@
       hexInput.placeholder = color ? "#RRGGBB" : current;
       hue = 0;
       positionSpectrum(color || "#3478C9");
+      projectColors = collectProjectColors(project, recentColors);
+      showProjectSwatches(false);
       render(color);
       dialog.showModal();
-      (presets.querySelector('[aria-pressed="true"]') || tone).focus();
+      (projectButtons.get(color) || presets.querySelector('[aria-pressed="true"]') || tone).focus();
     },
   };
 })(window);

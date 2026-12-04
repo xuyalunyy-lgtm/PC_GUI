@@ -669,7 +669,15 @@
          aria-describedby="color-tone-hint"><span id="color-marker"></span></div>
     <span id="color-tone-hint" class="sr-only">左右键调饱和度，上下键调亮度，按住 Shift 可加大步长。</span>
     <label class="color-hue-row">色相 <input id="color-hue" type="range" min="0" max="360" step="1" /></label>
-    <div id="color-presets" role="group" aria-label="常用颜色"></div>
+    <section id="color-project-section" hidden>
+      <div class="color-group-heading">
+        <h3 id="color-project-title">本工程用色</h3>
+        <button type="button" id="color-project-more" aria-expanded="false" aria-controls="color-project-list" hidden></button>
+      </div>
+      <div id="color-project-list" class="palette-swatches" role="group" aria-labelledby="color-project-title"></div>
+    </section>
+    <h3 id="color-presets-title">常用色</h3>
+    <div id="color-presets" class="palette-swatches" role="group" aria-labelledby="color-presets-title"></div>
     <div class="custom-color-row">
       <span id="color-sample" aria-hidden="true"></span>
       <label for="color-custom">色值</label>
