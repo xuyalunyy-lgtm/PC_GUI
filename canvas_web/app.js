@@ -582,7 +582,7 @@
         }),
       } : null;
     },
-    previewPropertyPatch: function (id, patch) {
+    previewPropertyPatch: function (id, patch, startGeometry) {
       if (!id || !patch || !scene) return false;
       const nodeMap = scene.__nodeById || new Map((scene.nodes || []).map(function (item) { return [item.id, item]; }));
       scene.__nodeById = nodeMap;
@@ -601,8 +601,8 @@
               runtime.beginTransientEdit(id);
             }
             const geometry = {};
-            if (name === "x") geometry.dx = numeric - node.x;
-            else if (name === "y") geometry.dy = numeric - node.y;
+            if (name === "x") geometry.dx = numeric - (startGeometry || node).x;
+            else if (name === "y") geometry.dy = numeric - (startGeometry || node).y;
             else if (name === "width") geometry.width = numeric;
             else geometry.height = numeric;
             changed = !!(runtime && runtime.setTransientGeometry(id, geometry)) || changed;

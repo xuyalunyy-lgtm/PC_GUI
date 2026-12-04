@@ -802,6 +802,7 @@ class EditorService:
             "selected_ids": list(self.selected_ids),
             "selected_widget": selected,
             "selection_summary": selection_summary,
+            "arrange_count": len(self._arrange_roots(self._active_widget_by_id)),
             "mixed_fields": mixed_fields,
             "property_sources": property_sources,
             "property_capabilities": property_capabilities,
@@ -1527,6 +1528,7 @@ class EditorService:
             "group": self._group_selected,
             "ungroup": self._ungroup_selected,
             "align": lambda: self.align_widgets(str(payload.get("mode") or "")),
+            "arrange_selection": lambda: self._arrange_selection(payload),
             "new_page": self._new_page,
             "rename_page": lambda: self._rename_page(str(payload.get("page") or ""), str(payload.get("name") or "")),
             "delete_page": lambda: self._delete_page(str(payload.get("page") or "")),
@@ -4219,6 +4221,82 @@ class EditorService:
 
     def _image_align_key(self, label: str) -> str:
         return {"包含": "contain", "铺满": "stretch", "裁切": "cover", "居中": "center"}.get(label, label)
+
+    def _arrange_roots(self, by_id: dict[str, dict]) -> list[str]:
+        """Move selected ancestors as units; never move a locked or layout-managed root."""
+        if len(self.selected_ids) < 2 or self.run_mode:
+            return []
+        selected = set(self.selected_ids)
+        roots = []
+        for wid in self.selected_ids:
+            widget = by_id.get(wid)
+            if not widget or widget.get("locked"):
+                return []
+            parent = by_id.get(widget_parent_id(widget))
+            ancestor = parent
+            while ancestor and ancestor["id"] not in selected:
+                if ancestor.get("locked"):
+                    return []
+                ancestor = by_id.get(widget_parent_id(ancestor))
+            if ancestor:
+                continue
+            if parent and (parent.get("layout") or {}).get("type") in ("flex", "grid"):
+                return []
+            roots.append(wid)
+        return roots
+
+    def _arrange_selection(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        if (payload.get("target_ids") != self.selected_ids or payload.get("target_page") != self.current_page
+                or payload.get("target_scope") != (self._edit_scope or {}).get("name", "")):
+            raise ValueError("选区已改变，请重新选择对齐对象")
+        modes = {
+            "left": ("x", "w", 0), "hcenter": ("x", "w", .5), "right": ("x", "w", 1),
+            "top": ("y", "h", 0), "vcenter": ("y", "h", .5), "bottom": ("y", "h", 1),
+            "hspace": ("x", "w", None), "vspace": ("y", "h", None),
+        }
+        mode = payload.get("mode")
+        if mode not in modes:
+            raise ValueError("未识别的对齐方式")
+        axis, size, fraction = modes[mode]
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        roots = self._arrange_roots(by_id)
+        if len(roots) < (3 if fraction is None else 2):
+            raise ValueError("对齐需要两个可自由移动的控件，等距分布需要三个")
+        # The same resolved geometry as the canvas includes percentage/content
+        # sizes, positioned ancestors and the dimensions of a component definition.
+        scene = self.build_preview_scene(spec, include_program=False)
+        boxes = {node["id"]: node for node in scene["nodes"]}
+        if fraction is None:
+            roots.sort(key=lambda wid: boxes[wid][axis])
+            first, last = boxes[roots[0]], boxes[roots[-1]]
+            occupied = sum(boxes[wid][size] for wid in roots[:-1])
+            gap = (last[axis] - first[axis] - occupied) / (len(roots) - 1)
+            position = first[axis] + first[size] + gap
+            positions = {}
+            for wid in roots[1:-1]:
+                positions[wid] = round(position)
+                position += boxes[wid][size] + gap
+        else:
+            start = min(boxes[wid][axis] for wid in roots)
+            end = max(boxes[wid][axis] + boxes[wid][size] for wid in roots)
+            positions = {wid: round(start + fraction * (end - start - boxes[wid][size])) for wid in roots}
+        changed = False
+        for wid, position in positions.items():
+            if position != boxes[wid][axis]:
+                widget = by_id[wid]
+                offset = widget.get(axis, 0)
+                if isinstance(offset, str) and offset.endswith("%"):
+                    parent = boxes.get(widget_parent_id(widget))
+                    extent = parent[size] if parent else scene["screen"]["width" if axis == "x" else "height"]
+                    offset = round(extent * float(offset[:-1]) / 100)
+                # A free child can itself be inside a layout-positioned ancestor.
+                widget[axis] = int(offset) + position - boxes[wid][axis]
+                changed = True
+        if changed:
+            self._write_project_page_widgets(spec, widgets)
+            self._commit_project_setting(spec)
 
     def align_widgets(self, mode: str | None = None) -> None:
         if self.run_mode:

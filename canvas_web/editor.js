@@ -1245,7 +1245,7 @@
     if (history.length > 16) history.pop();
   }
 
-  function colorSelectionKey(state) {
+  function selectionContextKey(state) {
     return JSON.stringify([state.asset_context_token, state.current_page || state.page, state.edit_scope?.name,
       state.selected_ids, !!state.run_mode]);
   }
@@ -1268,11 +1268,11 @@
 
   async function openColorPalette(input) {
     if (input.disabled || input.form.hidden || colorPalette.open) return;
-    const selection = colorSelectionKey(lastUiState);
+    const selection = selectionContextKey(lastUiState);
     // A click can blur a manually typed color before its acknowledgement.
     if (pendingPropertyPatch || propertyInflight.length) {
       await flushPendingEdits();
-      if (input.disabled || input.form.hidden || colorPalette.open || selection !== colorSelectionKey(window.CanvasBridgeClient.options)) return;
+      if (input.disabled || input.form.hidden || colorPalette.open || selection !== selectionContextKey(window.CanvasBridgeClient.options)) return;
     }
     const current = describeColor(input);
     const ids = lastUiState.selected_ids;
@@ -1286,7 +1286,7 @@
       project: window.CanvasBridgeClient.snapshot,
       recentColors: recentProjectColors,
     }, (color) => {
-      if (input.disabled || input.form.hidden || selection !== colorSelectionKey(window.CanvasBridgeClient.options)) return;
+      if (input.disabled || input.form.hidden || selection !== selectionContextKey(window.CanvasBridgeClient.options)) return;
       if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) {
         if (color) rememberProjectColor(recentProjectColors, color);
         return;
@@ -1312,6 +1312,7 @@
   function parseLiveProperty(input) {
     const name = input.name;
     const raw = String(input.value == null ? "" : input.value).trim();
+    if ((name === "x" || name === "y") && /^-?\d+(\.\d+)?%$/.test(raw)) return { ok: true, value: raw };
     if (["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].includes(name)) {
       const value = Number(raw);
       return raw !== "" && Number.isFinite(value) && input.checkValidity()
@@ -1387,7 +1388,7 @@
     return editSession.flushPendingEdits();
   }
 
-  function previewAndQueueProperty(input) {
+  function previewAndQueueProperty(input, preview = true) {
     if (!input || input.disabled || input.form?.hidden || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
     if (composingProperty) return;
     if (input.placeholder === "混合值" && String(input.value || "").trim() === "") return;
@@ -1405,7 +1406,7 @@
     patch[input.name] = parsed.value;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
     pendingPropertyTarget = pendingPropertyTarget || capturePropertyTarget(id);
-    if (id && !(input.name.endsWith("_color") && parsed.value === "")) queuePropertyPreview(id, patch);
+    if (preview && id && !(input.name.endsWith("_color") && parsed.value === "")) queuePropertyPreview(id, patch);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
@@ -2615,6 +2616,15 @@
     const copy = $("component-summary-copy");
     const remove = $("component-summary-delete");
     const readOnly = !!(next && next.run_mode) || summaryCommandInflight;
+    const arrange = $("selection-arrange");
+    arrange.hidden = !multi;
+    if (multi) {
+      for (const button of arrange.children) {
+        const needed = button.dataset.arrange.endsWith("space") ? 3 : 2;
+        button.disabled = readOnly || next.arrange_count < needed;
+        button.title = next.arrange_count < needed ? `需要 ${needed} 个独立、未锁定且可自由定位的控件` : button.getAttribute("aria-label");
+      }
+    }
     summary.classList.toggle("is-multi", multi);
     const icon = multi ? "pages" : WIDGET_ICONS[widget?.native_mp4 ? "video" : widget?.type] || "widget";
     $("component-summary-icon").setAttribute("href", "#icon-" + icon);
@@ -2679,7 +2689,7 @@
     $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
     renderComponentSummary(widget, next, mixed, hasSelection);
     const selectionKey = JSON.stringify(next.selected_ids || []);
-    if (colorPalette.open && colorPalette.dataset.selection !== colorSelectionKey(next)) colorPalette.close();
+    if (colorPalette.open && colorPalette.dataset.selection !== selectionContextKey(next)) colorPalette.close();
     if (form.hidden) {
       form.dataset.selectionKey = selectionKey;
       delete form.dataset.contextKey;
@@ -2744,6 +2754,12 @@
       }
     });
     updateOpacityPercent(form.elements.opa);
+    form.querySelectorAll(".dimension").forEach((label) => {
+      const input = label.control;
+      const allowed = editable.has(input.name) && !mixed.has(input.name) && scrubValue(input) !== null;
+      label.classList.toggle("can-scrub", allowed);
+      label.querySelector(".scrub-prefix").title = allowed ? "左右拖动微调，Esc 取消" : "请直接输入尺寸或位置";
+    });
     const parentSelect = form.elements.parent;
     if (parentSelect) {
       const options = (next && next.parent_options) || [{ id: "", label: "（页面）" }];
@@ -3109,6 +3125,27 @@
   }
 
   function bindComponentSummary() {
+    for (const [mode, label, icon, angle] of [
+      ["left", "左对齐", "align-start", 0], ["hcenter", "水平居中", "align-center", 0], ["right", "右对齐", "align-start", 180],
+      ["top", "顶对齐", "align-start", 90], ["vcenter", "垂直居中", "align-center", 90], ["bottom", "底对齐", "align-start", 270],
+      ["hspace", "水平等距分布", "distribute", 0], ["vspace", "垂直等距分布", "distribute", 90],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.arrange = mode;
+      button.setAttribute("aria-label", label);
+      const glyph = workbenchIcon(icon);
+      glyph.style.transform = `rotate(${angle}deg)`;
+      button.append(glyph);
+      button.addEventListener("click", () => {
+        const state = lastUiState;
+        void runSummaryCommand("arrange_selection", {
+          mode, target_ids: state.selected_ids.slice(), target_page: state.current_page,
+          target_scope: state.edit_scope?.name || "", asset_context_token: state.asset_context_token,
+        }, "已" + label);
+      });
+      $("selection-arrange").append(button);
+    }
     const name = $("component-summary-name");
     const visible = $("component-summary-visible");
     const lock = $("component-summary-lock");
@@ -3991,6 +4028,96 @@
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
+  function scrubValue(input) {
+    if (!input.value && ["x", "y"].includes(input.name)) return 0;
+    const parsed = parseLiveProperty(input);
+    if (!parsed.ok || ["content", "auto"].includes(parsed.value)) return null;
+    return parseFloat(parsed.value);
+  }
+
+  function bindDimensionScrub(form) {
+    let drag = null;
+    let frame = 0;
+    function sameTarget() {
+      return drag && !drag.input.disabled && drag.context === selectionContextKey(window.CanvasBridgeClient.options);
+    }
+    function paint() {
+      frame = 0;
+      if (!sameTarget() || !drag.box) return;
+      const { input, box, initial, value, percent, extent } = drag;
+      const position = input.name === "x" || input.name === "y";
+      const currentPixels = percent ? Math.round(value * extent / 100) : value;
+      const initialPixels = percent ? Math.round(initial * extent / 100) : initial;
+      const pixels = position ? box[input.name] + currentPixels - initialPixels : currentPixels;
+      window.CanvasApp.previewPropertyPatch(box.id, { [input.name]: pixels }, box);
+    }
+    function finish(commit) {
+      if (!drag) return;
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = 0;
+      const { input, prefix, pointerId, original, box } = drag;
+      if (sameTarget()) {
+        if (commit && drag.value !== drag.initial) {
+          paint();
+          propertyInteraction = "scrub-" + (++propertyInteractionCounter);
+          pendingPropertyTarget = capturePropertyTarget(lastUiState.selected_ids[0]);
+          previewAndQueueProperty(input, false);
+          commitPendingProperty();
+        } else {
+          input.value = original;
+          if (box && drag.moved) {
+            const axis = { width: "w", height: "h" }[input.name] || input.name;
+            window.CanvasApp.previewPropertyPatch(box.id, { [input.name]: box[axis] }, box);
+            window.CanvasApp.rollbackTransientEdit(box.id);
+          }
+        }
+      }
+      drag = null;
+      if (prefix.hasPointerCapture(pointerId)) prefix.releasePointerCapture(pointerId);
+    }
+    form.addEventListener("pointerdown", (event) => {
+      const prefix = event.target.closest(".can-scrub .scrub-prefix");
+      if (!prefix || drag || event.button !== 0 || !event.isPrimary) return;
+      const input = prefix.closest("label").control;
+      const initial = scrubValue(input);
+      if (initial === null || input.disabled) return;
+      event.preventDefault();
+      input.focus();
+      const state = lastUiState;
+      const nodes = state.selected_ids.length === 1 ? window.CanvasApp.getSceneSnapshot()?.nodes : null;
+      const box = nodes?.find((node) => node.id === state.selected_ids[0]);
+      const parent = box && nodes.find((node) => node.id === state.selected_widget.parent);
+      const horizontal = input.name === "width" || input.name === "x";
+      const extent = parent ? parent[horizontal ? "w" : "h"] : parseFloat($("screen").style[horizontal ? "width" : "height"]);
+      drag = { input, prefix, box, extent, original: input.value, initial, value: initial, percent: input.value.endsWith("%"),
+        pointerId: event.pointerId, start: event.clientX, moved: false, context: selectionContextKey(state) };
+      if (event.isTrusted) prefix.setPointerCapture(event.pointerId);
+    });
+    form.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.pointerId || !sameTarget()) return;
+      const delta = Math.round(event.clientX - drag.start);
+      const dimension = ["width", "height"].includes(drag.input.name);
+      const next = dimension ? Math.max(0, drag.initial + delta) : drag.initial + delta;
+      if (next === drag.value) return;
+      drag.moved = true;
+      drag.value = next;
+      drag.input.value = String(next) + (drag.percent ? "%" : "");
+      if (!frame) frame = window.requestAnimationFrame(paint);
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) form.addEventListener(type, (event) => {
+      if (drag && event.pointerId === drag.pointerId) finish(type === "pointerup");
+    });
+    form.addEventListener("keydown", (event) => {
+      if (drag && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+      }
+    });
+    window.addEventListener("blur", () => finish(false));
+  }
+  bindDimensionScrub($("props"));
+
   function updateOpacityPercent(input) {
     const value = input.valueAsNumber;
     $("opacity-percent").textContent = Number.isFinite(value) && input.validity.valid ? Math.round(value * 100 / 255) + "%" : "";
