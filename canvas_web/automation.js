@@ -512,7 +512,9 @@
     bar.click();
     await waitFor(() => bridge.uiProjection.selected_widget?.type === "bar", "progress bar for the sensor");
     byId("btn-close-add").click();
-    const barId = bridge.uiProjection.selected_widget.id;
+    const barId = "value";  // A reserved generated C identifier; the DSL name stays unchanged.
+    await command("apply_properties", { target_page: "main", target_ids: [bridge.uiProjection.selected_widget.id], patch: { id: barId } });
+    await waitFor(() => bridge.uiProjection.selected_widget?.id === barId, "renamed sensor bar");
     await choose("显示传感器数值", "bind-data");
     requireWorkflow(!byId("binding-wizard").hidden && byId("binding-target-summary").textContent.includes(barId), "Wrong data binding target");
     byId("binding-wizard-next").click();
@@ -524,8 +526,19 @@
     await waitFor(() => !byId("binding-wizard-apply").disabled, "valid sensor binding preflight");
     byId("binding-wizard-apply").click();
     await waitFor(() => byId("binding-wizard").hidden && widget(barId)?.binding?.value?.point === "device.temperature", "persisted sensor binding");
+    await choose("用 C 更新控件", "external-api");
+    const external = byId("external-control-properties");
+    requireWorkflow(external.contains(document.activeElement), "External-control search did not focus a property");
+    const property = (name) => external.querySelector('[data-external-control-property="' + name + '"]');
+    requireWorkflow(property("value").closest("label").textContent.includes("使用已有绑定"), "Bound property advertised a standalone setter");
+    property("visible").click();
+    await waitFor(() => widget(barId)?.external_control?.properties?.includes("visible"), "enabled firmware setter");
+    const api = "ui_page_main_value_widget_set_visible";
+    requireWorkflow(byId("external-control-api-preview").textContent.includes(api + "("), "Wrong C name in the Inspector");
+    const code = await command("request_code", {});
+    requireWorkflow(Object.entries(code.files).some(([name, contents]) => name.endsWith(".h") && contents.includes(api + "(")), "Advertised setter missing from generated headers");
     return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
-      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId };
+      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api };
   }
 
   async function runEditorWorkflow(scenario) {

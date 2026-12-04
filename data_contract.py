@@ -72,7 +72,7 @@ def bindable_properties(widget_type: str) -> tuple[str, ...]:
     """
     widget_type = str(widget_type)
     result: list[str] = []
-    if widget_type in {"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"}:
+    if widget_type in {"label", "button", "checkbox", "dropdown", "roller", "textarea"}:
         result.append("text")
     if widget_type in {"dropdown", "roller"}:
         result.append("options")

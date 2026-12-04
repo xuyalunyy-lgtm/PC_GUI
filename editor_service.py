@@ -26,6 +26,7 @@ from application.project_export import ExportVerificationError, prepare_export
 from application.scenario_session import ScenarioRuntime, ScenarioSession
 from canvas_bridge import CanvasBridge, CanvasState
 from canvas_scene import build_scene
+from codegen.names import CNameRegistry
 from data_binding_graph import apply_transform, iter_binding_routes
 from data_contract import bindable_properties, contract_projection, migrate_project_to_v2, parse_binding
 from data_binding_workflow import preflight_data_binding
@@ -87,6 +88,7 @@ from run_pipeline import RunController, RunStage
 from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
+    external_control_properties,
     is_project_spec,
     link_keyboard_and_textarea,
     normalize_project,
@@ -754,6 +756,17 @@ class EditorService:
             }
             for name in sorted(field_names):
                 property_capabilities[name] = property_support(type_name, name, generator=generator)
+            if self._edit_scope:
+                owner = f"component_{self._edit_scope['name']}"
+            else:
+                owner = ("control_" if generator == "v2" else "page_") + self.current_page
+            ident = CNameRegistry().sanitize(selected["id"])
+            # Existing bindings take precedence over independent setters in both generators.
+            bound = selected.get("binding") or {}
+            selected["external_control_apis"] = {
+                prop: f"ui_{owner}_{ident}_set_{prop}" if generator != "v1" and prop not in bound else None
+                for prop in external_control_properties(type_name)
+            }
         screen = spec.get("screen") or {"width": 320, "height": 240}
         if self._ui_contract_cache is None or self._ui_contract_cache[0] is not spec:
             self._ui_contract_cache = spec, contract_projection(spec)

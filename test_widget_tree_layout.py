@@ -201,6 +201,14 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertNotIn("external_control", widget)
 
+    def test_external_control_hint_uses_the_name_in_the_generated_v2_header(self) -> None:
+        self.service._select_ids(["a"])
+        self.service.apply_widget_patch({"id": "value", "external_control": {"properties": ["visible"]}})
+        offered = self.service.ui_state(include_scene=False)["selected_widget"]["external_control_apis"]["visible"]
+        self.assertEqual(offered, "ui_control_main_value_widget_set_visible")
+        headers = [text for path, text in self.service._request_code()["files"].items() if path.endswith(".h")]
+        self.assertTrue(any(offered + "(" in text for text in headers))
+
     def test_runtime_uses_the_actual_event_trigger(self) -> None:
         """A configured press action must not wait for a synthetic click event."""
         self.service._select_ids(["a"])

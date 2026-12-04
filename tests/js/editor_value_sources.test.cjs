@@ -40,7 +40,7 @@ function valueSourceHarness() {
   // unrelated editor panels. Containers come from the shipped HTML shell.
   const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
   const metadataStart = source.indexOf("  const BINDING_LABELS =");
-  const metadataEnd = source.indexOf("  function externalControlProperties(", metadataStart);
+  const metadataEnd = source.indexOf("  function renderExternalControl(", metadataStart);
   assert.ok(metadataStart >= 0 && metadataEnd > metadataStart, "binding metadata must be declared by the production editor");
   vm.runInContext(source.slice(metadataStart, metadataEnd), sandbox);
   const start = source.indexOf("  function showValueSourceDetail(");
@@ -89,6 +89,7 @@ test("a missing inspector container does not abort the canvas value-source badge
 
 test("binding wizard uses production property labels and filters by the declared data type", () => {
   const h = valueSourceHarness();
+  assert.ok(!h.sandbox.dataBindingProperties("tabview").some(([prop]) => prop === "text"));
   h.sandbox.lastUiState = {
     selected_ids: ["bound"], selected_widget: { id: "bound", type: "textarea" },
     widgets: [{ id: "bound", type: "textarea" }],

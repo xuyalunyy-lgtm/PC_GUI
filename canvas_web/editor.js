@@ -1435,7 +1435,7 @@
 
   function dataBindingProperties(type) {
     const entries = [];
-    if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push("text");
+    if (["label", "button", "checkbox", "dropdown", "roller", "textarea"].includes(type)) entries.push("text");
     if (["dropdown", "roller"].includes(type)) entries.push("options");
     if (["slider", "bar", "arc"].includes(type)) entries.push("value");
     if (["switch", "checkbox"].includes(type)) entries.push("checked");
@@ -1443,21 +1443,6 @@
     if (type === "image") entries.push("asset");
     entries.push("bg_color", "text_color");
     return entries.map((property) => [property, BINDING_LABELS[property]]);
-  }
-
-  function externalControlProperties(type) {
-    const labels = {
-      text: "文字", options: "选项", value: "数值", checked: "选中状态",
-      visible: "可见性", enabled: "可用状态", asset: "图片资源",
-      bg_color: "背景颜色", text_color: "文字颜色",
-    };
-    const names = ["visible", "enabled", "bg_color", "text_color"];
-    if (["label", "button", "checkbox", "textarea"].includes(type)) names.push("text");
-    if (["dropdown", "roller"].includes(type)) names.push("options");
-    if (["slider", "bar", "arc"].includes(type)) names.push("value");
-    if (["switch", "checkbox"].includes(type)) names.push("checked");
-    if (type === "image") names.push("asset");
-    return names.map((name) => [name, labels[name] || name]);
   }
 
   function renderExternalControl(widget, next) {
@@ -1468,14 +1453,14 @@
     const apiMulti = apiSelectedIds.length > 1;
     group.hidden = !widget || apiMulti;
     if (!widget || apiMulti) return;
-    const entries = externalControlProperties(widget.type || "");
+    const entries = Object.entries(widget.external_control_apis || {});
     const selected = new Set(widget.external_control && typeof widget.external_control === "object"
       && Array.isArray(widget.external_control.properties) ? widget.external_control.properties : []);
     const propertyHost = $("external-control-properties");
     const apiPreview = $("external-control-api-preview");
     if (propertyHost) {
       propertyHost.innerHTML = "";
-      entries.forEach(([name, label]) => {
+      entries.forEach(([name, api]) => {
         const row = document.createElement("label");
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
@@ -1483,17 +1468,19 @@
         checkbox.checked = selected.has(name);
         checkbox.disabled = !!next.run_mode;
         row.appendChild(checkbox);
-        row.appendChild(document.createTextNode(label));
+        const bound = !api && next.generator !== "v1" ? "（使用已有绑定）" : "";
+        row.appendChild(document.createTextNode((BINDING_LABELS[name] || name) + bound));
         propertyHost.appendChild(row);
       });
     }
     if (apiPreview) {
-      const owner = next.edit_scope?.name ? "component_" + next.edit_scope.name :
-        (next.generator === "v2" ? "control_" : "page_") + next.current_page;
-      const apis = entries.filter((entry) => selected.has(entry[0]))
-        .map(([name]) => "ui_" + owner + "_" + widget.id + "_set_" + name + "(...)");
-      apiPreview.textContent = next.generator === "v1" ? "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。"
-        : apis.length ? apis.join("\n") : "尚未选择属性，不会生成外部控制 API";
+      const apis = entries.filter(([name, api]) => api && selected.has(name)).map(([, api]) => api + "(...)");
+      if (next.generator === "v1") {
+        apiPreview.textContent = "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。";
+      } else {
+        apiPreview.textContent = apis.join("\n") || (selected.size
+          ? "所选属性使用已有绑定，不单独生成外部控制接口。" : "尚未选择属性，不会生成外部控制 API");
+      }
     }
     if ($("btn-external-control-all")) $("btn-external-control-all").disabled = !!next.run_mode;
     if ($("btn-external-control-none")) $("btn-external-control-none").disabled = !!next.run_mode;
