@@ -21,7 +21,7 @@ function harness() {
         contains: (name) => classes.has(name),
         toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
       };
-      this.style = new Proxy({}, {
+      this.style = new Proxy({ setProperty(key, value) { this[key] = value; } }, {
         set: (properties, key, value) => {
           writes.push([this, key]);
           properties[key] = value;

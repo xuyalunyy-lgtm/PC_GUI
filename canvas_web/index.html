@@ -71,8 +71,8 @@
           </svg>
           <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
         </div>
-        <button type="button" data-cmd="open"><svg class="ui-icon" aria-hidden="true"><use href="#icon-open"/></svg>打开</button>
-        <button type="button" data-cmd="save"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save"/></svg>保存</button>
+        <button type="button" data-cmd="open" title="打开工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-open"/></svg>打开</button>
+        <button type="button" data-cmd="save" title="保存工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save"/></svg>保存</button>
         <button type="button" class="history-action" data-cmd="undo" aria-label="撤销" title="撤销 (Ctrl+Z)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-undo"/></svg></button>
         <button type="button" class="history-action" data-cmd="redo" aria-label="重做" title="重做 (Ctrl+Y / Ctrl+Shift+Z)"><svg class="ui-icon icon-mirror" aria-hidden="true"><use href="#icon-undo"/></svg></button>
         <details class="toolbar-more">
@@ -132,7 +132,7 @@
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-pages"/></svg><strong>页面</strong>
             <button type="button" data-cmd="new-page" aria-label="新建页面" title="新建页面"><svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg></button>
             <button type="button" id="page-actions-open" popovertarget="page-actions" aria-label="当前页操作" title="当前页操作"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"/></svg></button>
-            <div id="page-actions" popover aria-label="当前页操作">
+            <div id="page-actions" class="nav-actions" popover aria-label="当前页操作">
               <button type="button" data-cmd="rename-page">重命名</button>
               <button type="button" data-cmd="set-initial">设为初始页</button>
               <button type="button" data-cmd="delete-page">删除页面</button>
