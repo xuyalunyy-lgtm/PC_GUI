@@ -104,6 +104,12 @@ class ProjectExportTests(unittest.TestCase):
         previous = _project()
         previous["translations"] = {"en": {"hello": "Hello"}}
         generate(previous, self.out)
+        # Older v2 deliveries did not include their translations in the inventory.
+        manifest_path = self.out / "ui_manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["generated_files"].remove("ui_strings.json")
+        manifest.pop("build")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         strings = self.out / "ui_strings.json"
         expected = file_digest(strings)
         self._publish(previous)

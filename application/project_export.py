@@ -227,7 +227,10 @@ def _manifest(baseline: _Baseline) -> tuple[dict, set[str], bool]:
         if _reserved(name) or name.casefold() in seen or (not _is_user(name) and not _MODERN_FILE.fullmatch(name)):
             raise PublicationConflict(f"Invalid delivery manifest entry: {name!r}")
         seen.add(name.casefold())
-        if not _is_user(name):
+        # Localizers may edit delivered strings before the first tracked export.
+        # Their inventory entry is not proof of ownership; use the receipt or
+        # compare the pre-export bytes with the freshly generated strings below.
+        if not _is_user(name) and name != "ui_strings.json":
             owned.add(name)
     if _MANIFEST not in owned:
         raise PublicationConflict(f"Delivery manifest does not identify itself: {baseline.root / _MANIFEST}")
@@ -531,7 +534,7 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
     project = normalize_project(spec, copy_data=False)
     legacy_strings = (
         baseline.digest("ui_strings.json")
-        if project.get("translations") and baseline.digests[_RECEIPT] is None and "ui_strings.json" not in owned
+        if project.get("translations") and baseline.digests[_RECEIPT] is None
         and baseline.entries.get("ui_strings.json") == [("ui_strings.json", "file")]
         else None
     )
@@ -618,8 +621,7 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
                 assert digest is not None
                 managed[name] = digest
             if old_path is not None and name not in owned:
-                # Older manifests may name languages but not their strings
-                # file. Take over an unlisted file only on exact byte proof.
+                # Adopt pre-receipt translations only on exact byte proof.
                 if name != "ui_strings.json" or legacy_strings != managed[name]:
                     raise PublicationConflict(f"Generated file would overwrite an unowned file: {old_path}")
             managed_old = legacy.get(name)

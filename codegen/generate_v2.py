@@ -1676,7 +1676,8 @@ def generate_v2(
         try:
             old = json.loads(old_manifest_path.read_text(encoding="utf-8"))
             for rel in old.get("generated_files") or []:
-                if rel.startswith("user/"):
+                # Direct generation has no ownership receipt for user-edited translations.
+                if rel.startswith("user/") or rel == "ui_strings.json":
                     continue
                 if rel not in manifest["generated_files"]:
                     stale = out / rel
