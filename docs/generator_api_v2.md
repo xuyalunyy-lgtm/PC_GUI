@@ -30,6 +30,21 @@ ui_router_t *router = ui_router_create(parent, &hooks, user_data);
 4. 用枚举更新绑定字段：`ui_page_main_set_text(page, UI_PAGE_MAIN_TEXT_TITLE, "Hi");`
 5. 销毁：`ui_router_destroy(router);`
 
+## 接入板级构建
+
+Generator API v2、v3、v4 都生成 `ui_generated` 静态库。在已有 `lvgl::lvgl` 目标的板级 CMake 工程中，假设导出目录为 `ui/`：
+
+```cmake
+add_subdirectory(ui)
+target_link_libraries(firmware PRIVATE ui_generated)
+```
+
+使用 Keil、IAR 或自有 Makefile 时，读取导出目录的 `ui_manifest.json`：把 `build.sources` 列出的 C 文件加入编译，把 `build.include_dirs` 加入头文件搜索路径，从 `build.entry_header`（`ui_generated.h`）接入。所有路径都相对清单所在目录。板端还需提供清单指定版本的 LVGL，并启用 `required_lvgl_config` 中的配置。
+
+`generated_files` 是交付文件清单，还包括预览、测试、原始图片和报告；请勿把整个目录的 `*.c` 递归加入固件。旧导出包没有 `build` 字段，可继续使用其中的 `CMakeLists.txt`，或重新导出以获得构建清单。
+
+## 实例与内存
+
 多实例：每个显示栈持有独立 hooks 和 router；每个 router 同时只保留一个活动页面的 LVGL 对象树。若需要应用预分配路由上下文，使用 `ui_router_storage_size()`、`ui_router_storage_alignment()` 和 `ui_router_init_in_place()`，结束后调用 `ui_router_deinit()`。这只预分配上下文；LVGL 对象和回页快照仍使用 LVGL 堆。
 
 ## 嵌入式资源预算

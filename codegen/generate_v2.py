@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from codegen.build_layout import DeviceBuild, delivery_files, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.device_requirements import compile_checks, device_manifest
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
@@ -1466,7 +1467,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     return header.text(), source.text()
 
 
-def emit_manifest(project: ProjectIR) -> str:
+def emit_manifest(project: ProjectIR, *, build: DeviceBuild | None = None) -> str:
     bindings: dict[str, Any] = {}
     for page in project.pages:
         page_map: dict[str, dict[str, str]] = {
@@ -1491,44 +1492,12 @@ def emit_manifest(project: ProjectIR) -> str:
         "pages": [page.name for page in project.pages],
         "components": [component.name for component in project.components],
         "generated_files": [],
+        "build": (build or device_build(project)).manifest(),
         "bindings": bindings,
         "input": {"requires_driver": False},
         "languages": sorted(project.translations.keys()),
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-
-
-def emit_cmake(project: ProjectIR, font_sources=()) -> str:
-    pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
-    components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
-    asset_sources = sorted({
-        f"dependencies/lvgl_assets/{image_symbol(str(widget.props.get('asset')))}.c"
-        for scope in (*project.pages, *project.components)
-        for widget in scope.widgets
-        if widget.type == "image" and widget.props.get("asset")
-    })
-    assets = "\n    ".join([*asset_sources, *font_sources])
-    font_include = "\n    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/fonts" if font_sources else ""
-    return f'''cmake_minimum_required(VERSION 3.20)
-project({project.project} C)
-
-# Portable LVGL UI package; no display, input or board dependency.
-add_library(ui_generated STATIC
-    {pages}
-    router/ui_router.c
-    user/ui_user_hooks.c
-    {components}
-    {assets}
-)
-target_include_directories(ui_generated PUBLIC
-    ${{CMAKE_CURRENT_SOURCE_DIR}}
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/components
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/router
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/user{font_include}
-)
-target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
-'''
 
 
 def emit_ui_generated_header(project: ProjectIR) -> str:
@@ -1662,36 +1631,29 @@ def generate_v2(
     out.mkdir(parents=True, exist_ok=True)
     export_legacy_slots(out)
     paths: list[Path] = list(dependency_paths)
-    generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
     if project.lvgl_version == "8":
         from codegen.lvgl8 import HEADER
         paths.append(_write(out / "ui_lvgl8.h", HEADER))
-        generated_rel.append("ui_lvgl8.h")
 
     for page in project.pages:
         header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
         paths.append(_write(out / "pages" / f"ui_page_{page.name}.h", header))
         paths.append(_write(out / "pages" / f"ui_page_{page.name}.c", source))
-        generated_rel.extend([f"pages/ui_page_{page.name}.h", f"pages/ui_page_{page.name}.c"])
 
     for component in project.components:
         header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version)
         paths.append(_write(out / "components" / f"ui_component_{component.name}.h", header))
         paths.append(_write(out / "components" / f"ui_component_{component.name}.c", source))
-        generated_rel.extend([f"components/ui_component_{component.name}.h", f"components/ui_component_{component.name}.c"])
 
     paths.append(_write(out / "ui_controls.h", emit_controls_header(project)))
-    generated_rel.append("ui_controls.h")
 
     router_h, router_c = emit_router_files(project)
     paths.append(_write(out / "router" / "ui_router.h", router_h))
     paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + router_c))
-    generated_rel.extend(["router/ui_router.h", "router/ui_router.c"])
 
     paths.append(_write(out / "ui_common.h", emit_common_header()))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(project)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(project)))
-    generated_rel.extend(["ui_common.h", "ui_hooks.h", "ui_generated.h"])
 
     user_h = out / "user" / "ui_user_hooks.h"
     user_c = out / "user" / "ui_user_hooks.c"
@@ -1701,11 +1663,13 @@ def generate_v2(
     if not user_c.exists() or not preserve_user:
         paths.append(_write(user_c, stub_c))
 
-    manifest = json.loads(emit_manifest(project))
+    build = device_build(project, font_sources)
+    paths.append(_write(out / "CMakeLists.txt", build.cmake(project.project)))
+    if project.translations:
+        paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
+    manifest = json.loads(emit_manifest(project, build=build))
     manifest.update(device)
-    manifest["generated_files"] = sorted(set(generated_rel + [
-        "CMakeLists.txt", "ui_manifest.json", "user/ui_user_hooks.c", "user/ui_user_hooks.h",
-    ]))
+    manifest["generated_files"] = delivery_files(out, paths, (user_h, user_c))
     # delete stale generated files recorded previously + leftover v1 names
     old_manifest_path = out / "ui_manifest.json"
     if old_manifest_path.is_file():
@@ -1735,7 +1699,4 @@ def generate_v2(
             if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_comps):
                 path.unlink(missing_ok=True)
     paths.append(_write(out / "ui_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"))
-    paths.append(_write(out / "CMakeLists.txt", emit_cmake(project, font_sources)))
-    if project.translations:
-        paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
     return paths
