@@ -455,7 +455,7 @@
     const widget = (id) => bridge.snapshot.pages[0].widgets.find((item) => item.id === id);
     const props = byId("props");
     const group = (name) => props.querySelector(`[data-group="${name}"]`);
-    const absentField = (name) => props.elements[name].disabled && props.elements[name].closest("label").hidden &&
+    const absentField = (name) => props.elements[name].disabled && props.elements[name].closest(".color-field, label").hidden &&
       !props.elements[name].getClientRects().length;
     requireWorkflow(group("identity").hidden && group("data").hidden && byId("btn-binding-wizard").hidden, "Empty container groups are visible on V8");
     await choose("Flex 自动排列", "layout");

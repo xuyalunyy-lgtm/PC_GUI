@@ -288,16 +288,38 @@
               </div>
             </details>
             <details class="prop-group" data-group="appearance">
-              <summary><span>外观</span></summary>
+              <summary><span>外观</span><small>点色块选色</small></summary>
               <div class="prop-grid">
-                <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
-                <label class="span-2" data-field="pressed_bg_color" hidden>按下时的背景色
-                  <input name="pressed_bg_color" placeholder="例如 #2367A8" pattern="#[0-9a-fA-F]{6}" aria-describedby="pressed-color-hint" />
-                  <small id="pressed-color-hint">按住按钮时生效，松开恢复常态。留空使用主题默认反馈。</small>
-                </label>
-                <label data-field="text_color">文字色 <input name="text_color" placeholder="#20252B" /></label>
-                <label>边框色 <input name="border_color" placeholder="#D7DEE9" /></label>
+                <div class="color-field" data-field="bg_color">
+                  <label for="prop-bg-color">背景色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开背景色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-bg-color" name="bg_color" placeholder="#F3F5F7" spellcheck="false" />
+                  </div>
+                </div>
+                <div class="color-field" data-field="text_color">
+                  <label for="prop-text-color">文字色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开文字色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-text-color" name="text_color" placeholder="#20252B" spellcheck="false" />
+                  </div>
+                </div>
+                <div class="color-field" data-field="border_color">
+                  <label for="prop-border-color">边框色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开边框色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-border-color" name="border_color" placeholder="#D7DEE9" spellcheck="false" />
+                  </div>
+                </div>
                 <label>边框宽 <input name="border_width" type="number" min="0" /></label>
+                <div class="color-field span-2" data-field="pressed_bg_color" hidden>
+                  <label for="prop-pressed-bg-color">按下时的背景色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开按下背景色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-pressed-bg-color" name="pressed_bg_color" placeholder="例如 #2367A8" pattern="#[0-9a-fA-F]{6}" aria-describedby="pressed-color-hint" spellcheck="false" />
+                  </div>
+                  <small id="pressed-color-hint">按住按钮时生效，松开恢复常态。留空使用主题默认反馈。</small>
+                </div>
                 <label>圆角 <input name="radius" type="number" min="0" /></label>
                 <label>不透明度 <input name="opa" type="number" min="0" max="255" /></label>
                 <label data-field="font_size">字号 <input name="font_size" type="number" min="8" max="128" /></label>
@@ -640,6 +662,25 @@
       <div class="app-modal-actions" id="confirm-modal-actions"></div>
     </div>
   </div>
+  <dialog id="color-palette" aria-labelledby="color-palette-title" aria-describedby="color-palette-context">
+    <h2 id="color-palette-title">选择颜色</h2>
+    <p id="color-palette-context"></p>
+    <div id="color-tone" role="slider" tabindex="0" aria-label="饱和度与亮度" aria-valuemin="0" aria-valuemax="100"
+         aria-describedby="color-tone-hint"><span id="color-marker"></span></div>
+    <span id="color-tone-hint" class="sr-only">左右键调饱和度，上下键调亮度，按住 Shift 可加大步长。</span>
+    <label class="color-hue-row">色相 <input id="color-hue" type="range" min="0" max="360" step="1" /></label>
+    <div id="color-presets" role="group" aria-label="常用颜色"></div>
+    <div class="custom-color-row">
+      <span id="color-sample" aria-hidden="true"></span>
+      <label for="color-custom">色值</label>
+      <input id="color-custom" type="text" maxlength="7" placeholder="#RRGGBB" spellcheck="false" autocomplete="off" />
+    </div>
+    <div class="app-modal-actions">
+      <button type="button" id="color-default">使用主题默认</button>
+      <button type="button" id="color-cancel">取消</button>
+      <button type="button" id="color-apply" class="primary">应用颜色</button>
+    </div>
+  </dialog>
   <div id="binding-wizard" hidden>
     <div class="binding-wizard-card" role="dialog" aria-modal="true" aria-labelledby="binding-wizard-title">
       <header><div><small id="binding-wizard-step-label">步骤 1 / 4</small><h3 id="binding-wizard-title">连接数据</h3></div><button type="button" id="binding-wizard-close" aria-label="关闭">×</button></header>
@@ -687,6 +728,7 @@
   <script src="command_client.js"></script>
   <script src="command_registry.js"></script>
   <script src="page_panel.js"></script>
+  <script src="color_palette.js"></script>
   <script src="interact.js"></script>
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>

@@ -1196,6 +1196,63 @@
     };
   }
 
+  const colorPalette = $("color-palette");
+  const hexColor = /^#[0-9a-f]{6}$/i;
+
+  function colorSelectionKey(state) {
+    return JSON.stringify([state.asset_context_token, state.current_page || state.page, state.edit_scope?.name,
+      state.selected_ids, !!state.run_mode]);
+  }
+
+  function describeColor(input) {
+    const value = input.value.trim();
+    if (value) return hexColor.test(value) ? value.toUpperCase() : "色值无效";
+    return input.closest(".is-mixed") ? "混合值" : "主题默认";
+  }
+
+  function syncColorSwatch(input) {
+    const swatch = input.parentElement.querySelector(".color-swatch");
+    const color = describeColor(input);
+    if (hexColor.test(color)) swatch.style.setProperty("--swatch", color);
+    else swatch.style.removeProperty("--swatch");
+    swatch.classList.toggle("is-mixed", color === "混合值");
+    swatch.title = input.labels[0].textContent + "：" + color + " · 打开色盘";
+    swatch.setAttribute("aria-label", swatch.title);
+  }
+
+  function openColorPalette(input) {
+    if (input.disabled || input.form.hidden || colorPalette.open) return;
+    const current = describeColor(input);
+    const ids = lastUiState.selected_ids;
+    colorPalette.dataset.field = input.name;
+    const selection = colorSelectionKey(lastUiState);
+    colorPalette.dataset.selection = selection;
+    window.EditorColorPalette.open({
+      title: input.labels[0].textContent,
+      context: ids.length === 1 ? ids[0] : `已选 ${ids.length} 个控件`,
+      current,
+      color: hexColor.test(current) ? current : null,
+    }, (color) => {
+      if (input.disabled || input.form.hidden || selection !== colorSelectionKey(window.CanvasBridgeClient.options)) return;
+      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) return;
+      input.closest(".color-field").classList.remove("is-mixed");
+      input.placeholder = input.dataset.placeholder;
+      input.value = color;
+      propertyInteraction = "color-" + (++propertyInteractionCounter);
+      pendingPropertyTarget = capturePropertyTarget(ids[0]);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      commitPendingProperty();
+    });
+  }
+
+  $("props").querySelectorAll(".color-entry").forEach((row) => {
+    const input = row.querySelector("input");
+    const button = row.querySelector("button");
+    button.setAttribute("aria-controls", colorPalette.id);
+    button.addEventListener("click", () => openColorPalette(input));
+    input.addEventListener("input", () => syncColorSwatch(input));
+  });
+
   function parseLiveProperty(input) {
     const name = input.name;
     const raw = String(input.value == null ? "" : input.value).trim();
@@ -1210,7 +1267,7 @@
       if (/^\d+(\.\d+)?%$/.test(raw) || raw === "content" || raw === "auto") return { ok: true, value: raw };
       return { ok: false };
     }
-    if (/_color$/.test(name)) return /^#[0-9a-fA-F]{6}$/.test(raw) ? { ok: true, value: raw } : { ok: false };
+    if (/_color$/.test(name)) return raw === "" || hexColor.test(raw) ? { ok: true, value: raw } : { ok: false };
     if (["checked", "visible", "locked"].includes(name)) return { ok: true, value: raw === "true" };
     return { ok: true, value: input.value };
   }
@@ -1283,7 +1340,7 @@
     patch[input.name] = parsed.value;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
     pendingPropertyTarget = pendingPropertyTarget || capturePropertyTarget(id);
-    if (id) queuePropertyPreview(id, patch);
+    if (id && !(input.name.endsWith("_color") && parsed.value === "")) queuePropertyPreview(id, patch);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
@@ -2447,7 +2504,7 @@
     const input = form.elements[name];
     if (!input) return;
     input.disabled = !enabled;
-    const label = input.closest("label");
+    const label = input.closest(".color-field, label");
     if (label) label.hidden = !enabled;
     if (!enabled && input.hasAttribute("aria-invalid")) {
       input.removeAttribute("aria-invalid");
@@ -2531,6 +2588,7 @@
     $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
     renderComponentSummary(widget, next, mixed, hasSelection);
     const selectionKey = JSON.stringify(next.selected_ids || []);
+    if (colorPalette.open && colorPalette.dataset.selection !== colorSelectionKey(next)) colorPalette.close();
     if (form.hidden) {
       form.dataset.selectionKey = selectionKey;
       delete form.dataset.contextKey;
@@ -2551,7 +2609,9 @@
     const sameContext = form.dataset.contextKey === contextKey && form.dataset.selectionKey === selectionKey;
     if (!sameContext || (!pendingPropertyPatch && !propertyInflight.length)) renderExternalControl(widget, next);
     if (sameContext && (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty ||
-        form.contains(document.activeElement) || $("component-summary-name") === document.activeElement)) return;
+        colorPalette.open ||
+        (form.contains(document.activeElement) && !document.activeElement.matches(".color-swatch")) ||
+        $("component-summary-name") === document.activeElement)) return;
     form.dataset.contextKey = contextKey;
     const hasVideo = !!widget?.native_mp4 && !multi;
     $("video-properties").hidden = !hasVideo;
@@ -2566,7 +2626,7 @@
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
-      const label = input.closest("label");
+      const label = input.closest(".color-field, label");
       if (mixed.has(name)) {
         input.value = "";
         input.placeholder = "混合值";
@@ -2582,6 +2642,7 @@
         }
       }
       if (label) {
+        if (label.classList.contains("color-field")) syncColorSwatch(input);
         const source = sources[name];
         label.title = [source && "值来源：" + source, label.dataset.updateKind && "预览：" + label.dataset.updateKind].filter(Boolean).join(" · ");
       }
@@ -2649,6 +2710,7 @@
     if (stretch.disabled && align.value === "stretch") align.selectedIndex = -1;
     setFieldEnabled(form, "parent", editable.has("parent") && hasParentChoice);
     setFieldEnabled(form, "pressed_bg_color", !editorCommands.get("pressed-style").reason);
+    if (colorPalette.open && form.elements[colorPalette.dataset.field].disabled) colorPalette.close();
     form.querySelector('[data-group="identity"]').hidden = !form.querySelector('[data-group="identity"] label:not([hidden])');
     form.querySelector('[data-group="event"]').hidden = !eventsSupported;
     setFieldEnabled(form, "event_trigger", eventsSupported);
@@ -3335,6 +3397,14 @@
         description: "在容器的「位置与尺寸」中，用 Flex 按行列排布，或用 Grid 指定网格位置。",
         unavailable: () => singleWidgetUnavailable((w) => CONTAINER_TYPES.has(w.type), "请单选要排列子项的父容器；也可以搜索「添加容器」。"),
         run: () => showProperties("layout_type") },
+      { id: "color-palette", label: "背景色 · 打开色盘", keywords: "调色板 配色 选颜色 自定义颜色 自选颜色 拾色器 color picker",
+        description: "从常用色或自定义色谱选取背景色。文字、边框和按钮按下色也可在「外观」中点色块设置。",
+        unavailable: () => editUnavailable() || (lastUiState.editable_properties?.includes("bg_color") ? "" : "请先选中要配色的控件。"),
+        run: () => {
+          const swatch = $("props").querySelector('[data-field="bg_color"] .color-swatch');
+          showProperties(swatch);
+          swatch.click();
+        } },
       { id: "pressed-style", label: "按钮按下变色 · 状态样式", keywords: "按钮按下后变色 按下反馈 按钮按压颜色 按钮反馈 pressed state style",
         description: () => "在「外观」设置按住按钮时的背景色，松开恢复常态。" +
           (lastUiState?.lvgl_release === "8.4.0" ? "用「原生验证」查看 LVGL 8 的效果。" : "在「交互预览」中按住按钮试色。"),
@@ -4080,7 +4150,7 @@
     }, { passive: false, capture: true });
   }
   $("props").querySelectorAll("[name]").forEach((input) => {
-    const label = input.closest("label");
+    const label = input.closest(".color-field, label");
     if (!label) return;
     input.dataset.placeholder = input.placeholder || "";
     let kind = "重建";
