@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from application.design_review import DesignReview, compare_designs, instance_counts, review_appearance
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target, unsupported_widget_setting
@@ -113,6 +114,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _LAYOUT_MISSING = object()
+_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review"}
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,7 @@ class EditorService:
         self._command_lock = threading.RLock()
         self._document = ProjectDocument(empty_project())
         self._document_open_revision = self._document.revision
+        self._design_review: tuple[str, int, str, DesignReview] | None = None
         self._preview_session = PreviewSession()
         self._canvas_bridge = CanvasBridge()
         self._canvas_bridge.on_intent = self._on_canvas_intent
@@ -377,7 +380,7 @@ class EditorService:
             with self._command_lock:
                 name = str(message.get("name") or "")
                 result = self.handle_command(message, for_host=True)
-                if name in {"request_code", "preflight_export"}:
+                if name in _RESULT_ONLY_COMMANDS:
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
                     return
                 state = result.get("state") or self.ui_state(include_scene=False, include_code=False)
@@ -1464,6 +1467,9 @@ class EditorService:
             "dismiss_recovery": lambda: self._command_dismiss_recovery(),
             "focus_issue": lambda: self._command_focus_issue(payload),
             "apply_layout": lambda: self._command_apply_layout(payload),
+            "preview_design_review": lambda: self._preview_design_review(payload),
+            "apply_design_review": lambda: self._apply_design_review(payload),
+            "discard_design_review": lambda: self._discard_design_review(payload),
             "validate": self.validate,
             "generate": lambda: self._start_generate_async(payload),
             "preflight_export": lambda: self._preflight_export(payload),
@@ -1558,7 +1564,7 @@ class EditorService:
             if result is None or result == "break":
                 result = {"ok": True}
             deferred = isinstance(result, dict) and bool(result.get("_defer_command_result"))
-            if name in {"request_code", "preflight_export"}:
+            if name in _RESULT_ONLY_COMMANDS:
                 result.update(command=name, request_id=request_id)
                 return {"ok": result.get("ok", False), "result": result}
             cmd_result = None
@@ -1687,6 +1693,45 @@ class EditorService:
             self._push_history()
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
+
+    def _preview_design_review(self, payload: dict) -> dict:
+        self._design_review = None
+        revision, token = self._document.revision, self._resources.token
+        if self.run_mode or (payload.get("revision"), payload.get("asset_context_token")) != (revision, token):
+            raise ValueError("编辑目标已改变，请在编辑模式下重新比较")
+        project = self._document.spec
+        if payload.get("appearance_source") is not None:
+            scope = ("components", self._edit_scope["name"]) if self._edit_scope else ("pages", self.current_page)
+            if list(scope) != payload.get("target_scope") or not self.selected_ids or self.selected_ids != payload.get("target_ids"):
+                raise ValueError("选区已改变，请重新选择外观目标")
+            review = review_appearance(project, payload["appearance_source"], scope, self.selected_ids)
+        else:
+            drafts = []
+            for key, label in (("original", "原稿"), ("updated", "新稿")):
+                try:
+                    drafts.append(self._parse_and_validate_project(payload[key]))
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"{label}需要有效的 LVGL 工程 JSON：{exc}") from exc
+            review = compare_designs(*drafts, project)
+        review_id = uuid.uuid4().hex
+        self._design_review = review_id, revision, token, review
+        return {"ok": True, "review_id": review_id, "revision": revision, "changes": copy.deepcopy(review.changes),
+                "skipped": list(review.skipped), "instances": instance_counts(project)}
+
+    def _discard_design_review(self, payload: dict) -> None:
+        if self._design_review and self._design_review[0] == payload.get("review_id"):
+            self._design_review = None
+
+    def _apply_design_review(self, payload: dict) -> dict:
+        expected = (payload.get("review_id"), self._document.revision, self._resources.token)
+        if self.run_mode or not self._design_review or self._design_review[:3] != expected:
+            raise ValueError("工程或改稿预览已改变，请重新比较")
+        selected = payload.get("selected")
+        candidate = self._design_review[3].candidate(self._document.spec, selected)
+        self._commit_project_setting(candidate)
+        self._design_review = None
+        self.status.configure(text=f"已应用 {len(selected)} 项外观改动，可一次撤销")
+        return {"ok": True, "applied": len(selected)}
 
     def _set_display_target(self, payload: dict) -> None:
         spec = self._settings_project(payload)
@@ -3043,10 +3088,10 @@ class EditorService:
         data.setdefault("lvgl_version", project_target(data).major)
         if str(data["lvgl_version"]) == "8":
             data.setdefault("lvgl_release", project_target(data).release)
-        data.pop("qt_version", None)
         if data.get("pages") and not data.get("initial_page"):
             data["initial_page"] = str(data["pages"][0].get("name") or "main")
         project = normalize_project(data)
+        project.pop("qt_version", None)  # The shared legacy normalizer also serves Qt projects.
         for page in project.get("pages") or []:
             ensure_page_keyboard_links(list(page.get("widgets") or []))
         screen = project.get("screen", {"width": 320, "height": 240})
@@ -3072,6 +3117,7 @@ class EditorService:
             # continuity on the existing connection.
             self._document = ProjectDocument(project, revision=self._document.revision + 1)
             self._document_open_revision = self._document.revision
+            self._design_review = None
             self._last_transaction = None
         self._last_change_set = None
         self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
