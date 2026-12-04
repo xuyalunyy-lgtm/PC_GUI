@@ -98,6 +98,7 @@ _TEXT_TYPES = frozenset({"label", "button", "checkbox", "dropdown", "roller", "t
 _RANGE_TYPES = frozenset({"slider", "bar", "arc"})
 _CHECKED_TYPES = frozenset({"switch", "checkbox"})
 _CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "tabview", "tileview"})
+_TEXT_STYLE_TYPES = _TEXT_TYPES | _CONTAINER_TYPES | {"keyboard", "table", "scale", "meter", "component"}
 
 _V2_WIDGETS = frozenset(WIDGET_TYPES)
 _ACTION_DEFAULT = ("navigate", "back", "toggle", "show", "hide", "set", "callback")
@@ -212,6 +213,8 @@ def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str
         gen = prop.get(backend)
         if gen == "editor_only" or (wasm == "supported" and gen == "supported"):
             names.add(str(prop["name"]))
+    if type_name not in _TEXT_STYLE_TYPES:
+        names.difference_update({"text_color", "font_size", "font_family"})
     return names
 
 

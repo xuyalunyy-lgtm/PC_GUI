@@ -25,6 +25,8 @@ class CapabilityCatalogTests(unittest.TestCase):
         locked = property_support("button", "locked", generator="v2")
         self.assertTrue(locked["editor_only"])
         self.assertTrue(locked["editable"])
+        self.assertIn("font_size", editable_property_names("keyboard"))
+        self.assertNotIn("font_size", editable_property_names("bar"))
 
     def test_keyboard_events_match_registry(self) -> None:
         catalog = get_capability_catalog()

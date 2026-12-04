@@ -674,6 +674,7 @@ class EditorService:
             widgets = [{
                 "id": widget.get("id"),
                 "type": widget.get("type"),
+                **({"component": widget["component"]} if widget.get("component") else {}),
                 "parent": widget_parent_id(widget),
                 "text": widget.get("text"),
                 **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
@@ -716,6 +717,8 @@ class EditorService:
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
+                definition = next((item for item in spec.get("components", []) if item["name"] == selected.get("component")), {})
+                selected["component_prop_defaults"] = dict(definition.get("props") or {})
             layout = selected.get("layout") if isinstance(selected.get("layout"), dict) else {}
             selected["layout_type"] = str(layout.get("type") or "absolute")
             selected["layout"] = copy.deepcopy(layout) if layout else {"type": "absolute"}
@@ -740,7 +743,18 @@ class EditorService:
         event_capability: dict[str, Any] = {"supported": False, "events": [], "actions": []}
         if selected and selected.get("type"):
             type_name = str(selected.get("type"))
-            editable_props = sorted(editable_property_names(type_name, generator=generator))
+            common = editable_property_names(type_name, generator=generator)
+            if len(self.selected_ids) > 1:
+                targets = [self._active_widget_by_id[wid] for wid in self.selected_ids if wid in self._active_widget_by_id]
+                for other_type in {w["type"] for w in targets} - {type_name}:
+                    common.intersection_update(editable_property_names(other_type, generator=generator))
+                common.difference_update({"id", "parent", "asset", "image_align", "target"})
+                parents = (self._active_widget_by_id.get(widget_parent_id(w), {}) for w in targets)
+                if any((p.get("layout") or {}).get("type") in {"flex", "grid"} for p in parents):
+                    common.difference_update({"x", "y"})
+            elif selected["managed_by_layout"]:
+                common.difference_update({"x", "y"})
+            editable_props = sorted(common)
             widget_events = widget_capability(type_name)
             event_capability = {
                 "supported": bool(widget_events.get("events")),
@@ -789,6 +803,7 @@ class EditorService:
             "event_capability": event_capability,
             "editable_properties": editable_props,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
+            "can_paste": bool(self._clipboard_widgets),
             "run_mode": self.run_mode,
             "layout_assist": self._layout_assist,
             "grid_enabled": self.grid_enabled.get(),
