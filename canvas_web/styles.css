@@ -2,9 +2,9 @@
   --stage-bg: #171b22;
   --screen-bg: #f3f5f7;
   /* Editing overlays need to read over light and dark project pixels alike. */
-  --selection-rgb: 20 126 112;
+  --selection-rgb: 73 75 183;
   --select: rgb(var(--selection-rgb));
-  --guide-rgb: 77 106 121;
+  --guide-rgb: 78 96 132;
   --text: #20252b;
 }
 

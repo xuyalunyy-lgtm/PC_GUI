@@ -229,7 +229,8 @@
     const rows = [], start = listPage * pageSize;
     const format = value => value == null ? "未设置" : JSON.stringify(value);
     const fields = {x: "横坐标", y: "纵坐标", width: "宽度", height: "高度", text: "文字", radius: "圆角",
-      text_color: "文字色", bg_color: "背景色", row_gap: "行间距", column_gap: "列间距", font_size: "字号"};
+      text_color: "文字色", bg_color: "背景色", border_color: "边框色", indicator_color: "指示器色", knob_color: "旋钮色",
+      row_gap: "行间距", column_gap: "列间距", font_size: "字号"};
     review.changes.slice(start, start + pageSize).forEach((row, offset) => {
       const index = start + offset, item = document.createElement("li"), label = document.createElement("label");
       const check = document.createElement("input"), text = document.createElement("span");
@@ -241,9 +242,14 @@
       const scope = row.group === "pages" ? `页面 ${row.scope}` : `公共组件 ${row.scope}（${review.instances[row.scope] || 0} 个实例）`;
       label.dataset.conflict = String(row.conflict);
       const name = fields[row.field[row.field.length - 1]];
-      text.textContent = `${scope} / ${row.id} · ${name ? name + " " : ""}${row.field.join(".")}\n` +
-        (row.conflict ? `冲突：原稿 ${format(row.old)} · ` : "") +
+      const heading = document.createElement("strong"), values = document.createElement("small");
+      heading.textContent = `${scope} / ${row.id} · ${name ? name + " " : ""}`;
+      const path = document.createElement("code");
+      path.textContent = row.field.join(".");
+      heading.append(path);
+      values.textContent = (row.conflict ? `冲突：原稿 ${format(row.old)} · ` : "") +
         `当前 ${format(row.current)} → 新值 ${format(row.new)}` + (row.blocked ? ` · ${row.blocked}` : "");
+      text.append(heading, values);
       label.append(check, text); item.append(label); rows.push(item);
     });
     $("review-rows").replaceChildren(...rows);

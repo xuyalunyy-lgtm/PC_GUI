@@ -787,6 +787,8 @@
       slot.style.width = Math.round(sw * scale) + "px";
       slot.style.height = Math.round(sh * scale) + "px";
     }
+    const captionSize = document.getElementById("artboard-size");
+    if (captionSize) captionSize.textContent = `${sw} × ${sh}`;
     stage.style.width = sw + "px";
     stage.style.height = sh + "px";
     stage.style.transformOrigin = "top left";

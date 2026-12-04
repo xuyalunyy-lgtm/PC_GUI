@@ -126,6 +126,23 @@
     keyboard: "键盘", list: "列表", table: "表格", tabview: "标签页", tileview: "平铺视图",
     chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯", video: "视频（MP4）",
   };
+  const WIDGET_ICONS = {
+    label: "text", textarea: "text", keyboard: "text",
+    button: "button", checkbox: "button", switch: "button", dropdown: "button", roller: "button",
+    bar: "range", slider: "range", arc: "range", scale: "range", meter: "range", chart: "range",
+    image: "media", video: "media", component: "pages",
+  };
+
+  function workbenchIcon(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const use = document.createElementNS(ns, "use");
+    svg.setAttribute("class", "ui-icon");
+    svg.setAttribute("aria-hidden", "true");
+    use.setAttribute("href", "#icon-" + name);
+    svg.append(use);
+    return svg;
+  }
   const WIDGET_USES = {
     label: "显示标题、单位或一行说明文字。",
     button: "响应点击；可以设置按钮按下变色，或用点击事件跳转页面。",
@@ -361,6 +378,7 @@
     const forest = buildWidgetForest(lastTreeWidgets);
     $("tree-count").textContent = String(lastTreeWidgets.length);
     const hasBranches = lastTreeWidgets.some((item) => item.parent);
+    host.classList.toggle("has-branches", hasBranches);
     $("widget-tree-expand").hidden = !hasBranches;
     $("widget-tree-collapse").hidden = !hasBranches;
     const filter = String(treeFilter || "").trim().toLowerCase();
@@ -406,7 +424,7 @@
       if (widget.visible === false) row.classList.add("is-hidden-node");
       row.dataset.widget = widget.id;
       row.tabIndex = 0;
-      row.style.paddingLeft = (4 + depth * 14) + "px";
+      row.style.paddingLeft = (8 + depth * 14) + "px";
       row.setAttribute("role", "treeitem");
       row.setAttribute("aria-level", String(depth + 1));
       row.setAttribute("aria-selected", String(treeSelection.has(widget.id)));
@@ -445,7 +463,7 @@
       actions.className = "widget-tree-actions";
       const visBtn = document.createElement("button");
       visBtn.type = "button";
-      visBtn.textContent = widget.visible === false ? "隐" : "显";
+      visBtn.append(workbenchIcon(widget.visible === false ? "eye-off" : "eye"));
       visBtn.title = (widget.visible === false ? "显示 " : "隐藏 ") + widget.id;
       visBtn.setAttribute("aria-label", visBtn.title);
       visBtn.addEventListener("click", async (ev) => {
@@ -458,7 +476,7 @@
       });
       const lockBtn = document.createElement("button");
       lockBtn.type = "button";
-      lockBtn.textContent = widget.locked ? "锁" : "编";
+      lockBtn.append(workbenchIcon(widget.locked ? "lock" : "unlock"));
       lockBtn.title = (widget.locked ? "解锁 " : "锁定 ") + widget.id;
       lockBtn.setAttribute("aria-label", lockBtn.title);
       lockBtn.addEventListener("click", async (ev) => {
@@ -471,9 +489,7 @@
       });
       actions.appendChild(visBtn);
       actions.appendChild(lockBtn);
-      row.appendChild(toggle);
-      row.appendChild(label);
-      row.appendChild(actions);
+      row.append(toggle, workbenchIcon(WIDGET_ICONS[widget.native_mp4 ? "video" : widget.type] || "widget"), label, actions);
       row.addEventListener("click", (ev) => {
         const ids = treeSelectedIds;
         if (ev.ctrlKey || ev.metaKey) {
@@ -1963,6 +1979,7 @@
       const scopeBreadcrumb = $("scope-breadcrumb");
       if (scopeBreadcrumb) {
         const scope = next.edit_scope;
+        $("artboard-name").textContent = scope ? (scope.name || scope.label) : next.current_page;
         scopeBreadcrumb.textContent = scope ? (scope.label || ("组件 / " + (scope.name || ""))) : ("页面 / " + (next.current_page || "main"));
         scopeBreadcrumb.disabled = !scope;
         scopeBreadcrumb.title = scope ? scopeBreadcrumb.textContent + " · 返回页面" : scopeBreadcrumb.textContent;
@@ -2455,7 +2472,7 @@
           link.setAttribute("aria-current", active ? "page" : "false");
           const name = document.createElement("span");
           name.textContent = page.name;
-          link.appendChild(name);
+          link.append(workbenchIcon("page"), name);
           if (page.initial) {
             const badge = document.createElement("small");
             badge.textContent = "初始";
@@ -2507,7 +2524,7 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.dataset.type = typeId;
-          btn.textContent = label || typeId;
+          btn.append(workbenchIcon(WIDGET_ICONS[typeId] || "widget"), label || typeId);
           const hint = document.createElement("small");
           hint.textContent = WIDGET_USES[typeId] || "";
           btn.title = hint.textContent;
@@ -2597,6 +2614,8 @@
     const remove = $("component-summary-delete");
     const readOnly = !!(next && next.run_mode) || summaryCommandInflight;
     summary.classList.toggle("is-multi", multi);
+    const icon = multi ? "pages" : WIDGET_ICONS[widget?.native_mp4 ? "video" : widget?.type] || "widget";
+    $("component-summary-icon").setAttribute("href", "#icon-" + icon);
     if (type) type.textContent = multi ? "多选" : (widgetTypeLabel(widget) || "控件");
     if (context) {
       const scope = next && next.edit_scope;

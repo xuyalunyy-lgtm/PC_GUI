@@ -210,7 +210,7 @@ internal static class Program
             Location = new Point(0, 0),
             Size = new Size(1440, 900),
             MinimumSize = new Size(960, 640),
-            BackColor = Color.FromArgb(23, 27, 34),
+            BackColor = Color.White,
             Text = automation ? "LVGL GUI Automation" : "LVGL GUI",
         };
 
