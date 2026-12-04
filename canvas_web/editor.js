@@ -20,7 +20,7 @@
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
   // debounced, optimistic property commit as the rest of the Inspector.
-  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target"]);
+  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target", "pressed_bg_color"]);
   // IDs are referential names.  Commit them on blur/Enter rather than for
   // every keystroke so partially typed IDs never rewrite references.
   const BLUR_COMMIT_FIELDS = new Set(["id"]);
@@ -1710,6 +1710,14 @@
     if (!input || input.disabled ||
         (!DEFERRED_PROPERTY_FIELDS.has(input.name) && !(allowBlurCommit && BLUR_COMMIT_FIELDS.has(input.name))) ||
         composingProperty) return;
+    if (input.name === "pressed_bg_color") {
+      const valid = input.checkValidity();
+      input.classList.toggle("is-invalid", !valid);
+      input.setAttribute("aria-invalid", String(!valid));
+      if (!valid) return;
+      if (input.value === (lastUiState?.selected_widget?.pressed_bg_color || "") &&
+          !pendingPropertyPatch && !propertyInflight.length) return;
+    }
     const form = input.form;
     const id = form && form.elements.id ? form.elements.id.value : "";
     propertyInteraction = "property-" + (++propertyInteractionCounter);
@@ -2421,6 +2429,11 @@
 
   function renderProps(widget, next) {
     const form = $("props");
+    const pressedColor = form.elements.pressed_bg_color;
+    const showPressedColor = widget?.type === "button" && next.selected_ids?.length === 1 &&
+      window.CanvasBridgeClient.snapshot?.framework === "lvgl";
+    pressedColor.closest("label").hidden = !showPressedColor;
+    pressedColor.disabled = !showPressedColor || !!next.run_mode;
     const hasVideo = !!widget?.native_mp4 && next.selected_ids?.length === 1;
     $("video-properties").hidden = !hasVideo;
     $("video-filename").value = hasVideo ? widget.native_mp4 : "";
@@ -2458,7 +2471,7 @@
     const hasImage = type === "image";
     const fields = [
       "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
-      "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
+      "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
       "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
     ];
@@ -3582,7 +3595,7 @@
       else patch[name] = raw;
     });
     if (form.elements.text && !form.elements.text.disabled) patch.text = form.elements.text.value;
-    ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent", "id"].forEach((name) => {
+    ["bg_color", "pressed_bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent", "id"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
       patch[name] = input.value;

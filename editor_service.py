@@ -695,6 +695,9 @@ class EditorService:
             style = selected.get("style") if isinstance(selected.get("style"), dict) else {}
             for key, value in style.items():
                 selected.setdefault(key, value)
+            if selected.get("type") == "button":
+                rules = self._pressed_background_rules(selected)
+                selected["pressed_bg_color"] = rules[-1]["props"]["bg_color"] if rules else ""
             events = selected.get("events") if isinstance(selected.get("events"), dict) else {}
             trigger = next(iter(events), "")
             event = events.get(trigger) if trigger else {}
@@ -2510,6 +2513,12 @@ class EditorService:
     def _scenario_replay_stop(self) -> dict[str, Any]:
         return self._scenario_session.stop_replay()
 
+    @staticmethod
+    def _pressed_background_rules(widget: dict) -> list[dict]:
+        return [rule for rule in widget.get("styles") or []
+                if rule.get("part", "main") == "main" and rule.get("state") == "pressed"
+                and "bg_color" in rule.get("props", {})]
+
     def _apply_patch_to_widget(
         self,
         widget: dict[str, Any],
@@ -2569,6 +2578,24 @@ class EditorService:
                 widget.pop("style", None)
         elif "style" in patch:
             widget.pop("style", None)
+        if "pressed_bg_color" in patch:
+            if multi or widget.get("type") != "button":
+                raise ValueError("请单独选中一个按钮，再设置按下时的背景色")
+            color = patch["pressed_bg_color"]
+            rules = self._pressed_background_rules(widget)
+            if color != "":
+                if rules:
+                    rules[-1]["props"]["bg_color"] = color
+                else:
+                    widget.setdefault("styles", []).append({"part": "main", "state": "pressed", "props": {"bg_color": color}})
+            else:
+                # Remove all matching overrides so an older rule cannot reappear.
+                for rule in rules:
+                    del rule["props"]["bg_color"]
+                    if not rule["props"] and set(rule) <= {"part", "state", "props"}:
+                        widget["styles"].remove(rule)
+                if rules and not widget["styles"]:
+                    del widget["styles"]
         if "events" in patch and not multi:
             if patch["events"] is None:
                 widget.pop("events", None)

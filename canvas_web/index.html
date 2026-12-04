@@ -292,9 +292,13 @@
               </div>
             </details>
             <details class="prop-group" data-group="appearance">
-              <summary><span>外观</span><small>颜色 · 字体 · 边框</small></summary>
+              <summary><span>外观</span><small>颜色 · 字体 · 状态样式</small></summary>
               <div class="prop-grid">
                 <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
+                <label class="span-2" data-field="pressed_bg_color" hidden>按下时的背景色
+                  <input name="pressed_bg_color" placeholder="例如 #2367A8" pattern="#[0-9a-fA-F]{6}" aria-describedby="pressed-color-hint" />
+                  <small id="pressed-color-hint">按住按钮时生效，松开恢复常态。留空使用主题默认反馈。</small>
+                </label>
                 <label data-field="text_color">文字色 <input name="text_color" placeholder="#20252B" /></label>
                 <label>边框色 <input name="border_color" placeholder="#D7DEE9" /></label>
                 <label>边框宽 <input name="border_width" type="number" min="0" /></label>
