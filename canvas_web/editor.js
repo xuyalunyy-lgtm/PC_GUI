@@ -127,10 +127,11 @@
     chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯", video: "视频（MP4）",
   };
   const WIDGET_ICONS = {
-    label: "text", textarea: "text", keyboard: "text",
-    button: "button", checkbox: "button", switch: "button", dropdown: "button", roller: "button",
-    bar: "range", slider: "range", arc: "range", scale: "range", meter: "range", chart: "range",
-    image: "media", video: "media", component: "pages",
+    label: "text", textarea: "input", keyboard: "keyboard",
+    button: "button", checkbox: "check", switch: "switch", dropdown: "dropdown", roller: "roller",
+    bar: "range", slider: "slider", arc: "dial", scale: "ruler", meter: "dial", chart: "chart",
+    led: "light", spinner: "spin", image: "media", video: "play", component: "pages",
+    container: "frame", list: "list", table: "table", tabview: "pages", tileview: "widget",
   };
 
   function workbenchIcon(name) {
@@ -425,6 +426,7 @@
       row.dataset.widget = widget.id;
       row.tabIndex = 0;
       row.style.paddingLeft = (8 + depth * 14) + "px";
+      if (depth) row.style.setProperty("--tree-indent", depth * 14 + "px");
       row.setAttribute("role", "treeitem");
       row.setAttribute("aria-level", String(depth + 1));
       row.setAttribute("aria-selected", String(treeSelection.has(widget.id)));
@@ -1980,6 +1982,7 @@
       if (scopeBreadcrumb) {
         const scope = next.edit_scope;
         $("artboard-name").textContent = scope ? (scope.name || scope.label) : next.current_page;
+        $("artboard-sdk").textContent = next.lvgl_release ? "LVGL " + next.lvgl_release : "";
         scopeBreadcrumb.textContent = scope ? (scope.label || ("组件 / " + (scope.name || ""))) : ("页面 / " + (next.current_page || "main"));
         scopeBreadcrumb.disabled = !scope;
         scopeBreadcrumb.title = scope ? scopeBreadcrumb.textContent + " · 返回页面" : scopeBreadcrumb.textContent;
@@ -2525,10 +2528,8 @@
           btn.type = "button";
           btn.dataset.type = typeId;
           btn.append(workbenchIcon(WIDGET_ICONS[typeId] || "widget"), label || typeId);
-          const hint = document.createElement("small");
-          hint.textContent = WIDGET_USES[typeId] || "";
-          btn.title = hint.textContent;
-          btn.appendChild(hint);
+          btn.title = WIDGET_USES[typeId] || label || typeId;
+          btn.setAttribute("aria-description", btn.title);
           btn.addEventListener("click", (ev) => {
             if (ev.shiftKey && typeId !== "video") void chooseWidgetType(typeId, true);
             else void editorCommands.execute("add-" + typeId);
@@ -2601,6 +2602,7 @@
     const summary = $("component-summary");
     if (!summary) return;
     summary.hidden = !hasSelection || !!next.run_mode;
+    document.querySelector(".component-summary-actions").hidden = summary.hidden;
     if (summary.hidden) return;
     const ids = (next && next.selected_ids) || [];
     const multi = ids.length > 1;
@@ -2643,14 +2645,16 @@
     if (visible) {
       visible.hidden = multi && visibleMixed;
       visible.disabled = readOnly || multi && visibleMixed || !widget;
-      visible.textContent = visibleMixed ? "可见 · 混合" : (widget && widget.visible === false ? "显示" : "隐藏");
+      visible.querySelector("use").setAttribute("href", widget?.visible === false ? "#icon-eye-off" : "#icon-eye");
       visible.title = visibleMixed ? "多选控件的可见性不一致" : (widget && widget.visible === false ? "显示所选控件" : "隐藏所选控件");
+      visible.setAttribute("aria-label", visible.title);
     }
     if (lock) {
       lock.hidden = multi && lockedMixed;
       lock.disabled = readOnly || multi && lockedMixed || !widget;
-      lock.textContent = lockedMixed ? "锁定 · 混合" : (widget && widget.locked ? "解锁" : "锁定");
+      lock.querySelector("use").setAttribute("href", widget?.locked ? "#icon-lock" : "#icon-unlock");
       lock.title = lockedMixed ? "多选控件的锁定状态不一致" : (widget && widget.locked ? "解锁所选控件" : "锁定所选控件");
+      lock.setAttribute("aria-label", lock.title);
     }
     if (copy) copy.disabled = readOnly || !ids.length;
     if (remove) remove.disabled = readOnly || !ids.length;
@@ -2660,7 +2664,7 @@
     const form = $("props");
     const propsPane = $("props-pane");
     const pagePane = $("page-settings-pane");
-    const heading = document.querySelector("#props-pane > h2");
+    const heading = document.querySelector(".inspector-heading h2");
     const mixed = new Set((next && next.mixed_fields) || []);
     const sources = (next && next.property_sources) || {};
     const multiCount = (next && next.selected_ids && next.selected_ids.length) || 0;
@@ -2730,10 +2734,16 @@
       }
       if (label) {
         if (label.classList.contains("color-field")) syncColorSwatch(input);
-        const source = sources[name];
-        label.title = [source && "值来源：" + source, label.dataset.updateKind && "预览：" + label.dataset.updateKind].filter(Boolean).join(" · ");
+        const binding = !multi && widget?.binding?.[name];
+        const source = sources[name] || (name === "pressed_bg_color" && widget?.pressed_bg_color ? "按下态 style" : "默认");
+        label.dataset.valueSource = source;
+        if (binding) label.dataset.sourceMark = "bound";
+        else if (source !== "默认" && !mixed.has(name)) label.dataset.sourceMark = "set";
+        else delete label.dataset.sourceMark;
+        label.title = (binding ? "数据绑定 · " : "") + "值来源：" + (mixed.has(name) ? "混合值" : source) + " · 预览：" + label.dataset.updateKind;
       }
     });
+    updateOpacityPercent(form.elements.opa);
     const parentSelect = form.elements.parent;
     if (parentSelect) {
       const options = (next && next.parent_options) || [{ id: "", label: "（页面）" }];
@@ -2826,7 +2836,8 @@
       const label = document.createElement("label");
       label.className = "span-2";
       label.dataset.valueSource = sources["prop:" + key] || "组件默认";
-      label.title = "值来源：" + label.dataset.valueSource + " · 留空使用组件默认值";
+      if (label.dataset.valueSource !== "组件默认") label.dataset.sourceMark = "set";
+      label.title = "值来源：" + label.dataset.valueSource + " · 预览：重建 · 留空使用组件默认值";
       const input = document.createElement("input");
       input.name = "prop__" + key;
       input.value = props[key] != null ? props[key] : "";
@@ -3728,6 +3739,15 @@
     command("set_screen", { width: Number($("page-screen-w").value), height: Number($("page-screen-h").value) });
   });
   $("page-current-select").addEventListener("change", (ev) => command("set_page", { page: ev.target.value }));
+  $("page-actions").addEventListener("beforetoggle", (ev) => {
+    if (ev.newState !== "open") return;
+    const rect = $("page-actions-open").getBoundingClientRect();
+    $("page-actions").style.left = Math.max(4, rect.right - 144) + "px";
+    $("page-actions").style.top = rect.bottom + 4 + "px";
+  });
+  $("page-actions").addEventListener("click", (ev) => {
+    if (ev.target.closest("button")) $("page-actions").hidePopover();
+  });
   $("page-search").addEventListener("input", (ev) => {
     pageFilter = String(ev.target.value || "").trim().toLowerCase();
     const list = $("page-list");
@@ -3971,7 +3991,12 @@
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
+  function updateOpacityPercent(input) {
+    const value = input.valueAsNumber;
+    $("opacity-percent").textContent = Number.isFinite(value) && input.validity.valid ? Math.round(value * 100 / 255) + "%" : "";
+  }
   $("props").addEventListener("input", (ev) => {
+    if (ev.target.name === "opa") updateOpacityPercent(ev.target);
     if (["grid_columns", "grid_rows"].includes(ev.target.name)) updateGridTrackActions();
     else if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
@@ -4403,6 +4428,7 @@
   const workspace = $("workspace");
   let workspaceLayout = {
     layout_version: 2,
+    theme: "dark",
     left_width: 240,
     right_width: 300,
     left_collapsed: false,
@@ -4446,6 +4472,12 @@
     const pagePanelChanged = !pagePanelApplied || workspaceLayout.page_panel_height !== layout.page_panel_height ||
       workspaceLayout.page_panel_collapsed !== layout.page_panel_collapsed;
     workspaceLayout = Object.assign(workspaceLayout, layout);
+    const theme = workspaceLayout.theme === "light" ? "light" : "dark";
+    if (document.documentElement.dataset.theme !== theme) {
+      document.documentElement.dataset.theme = theme;
+      $("workspace-theme").value = theme;
+      window.chrome?.webview?.postMessage({ type: "host_control", name: "workspace_theme", theme });
+    }
     workspaceLayout.layout_version = 2;
     workspaceLayout.left_width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240));
     workspaceLayout.right_width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300));
@@ -4501,6 +4533,11 @@
     }, 150);
   }
   window.__persistWorkspaceLayout = persistWorkspaceLayout;
+  $("workspace-theme").addEventListener("change", (event) => {
+    workspaceLayout.theme = event.target.value;
+    applyWorkspaceLayout(workspaceLayout);
+    persistWorkspaceLayout();
+  });
 
   function bindSplitter(el, side) {
     if (!el) return;

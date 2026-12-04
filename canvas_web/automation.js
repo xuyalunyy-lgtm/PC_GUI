@@ -834,11 +834,22 @@
       ratios[name] = Number(ratio.toFixed(2));
     }
     const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
-    requireWorkflow(style("#left").colorScheme === "light" && style("#screen").colorScheme === "dark",
+    const theme = document.getElementById("workspace-theme");
+    const revision = bridge.revision;
+    const originalTheme = theme.value;
+    async function chooseTheme(value) {
+      theme.value = value;
+      theme.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => bridge.uiProjection.workspace_layout?.theme === value && style("#left").colorScheme === value, "workspace theme " + value);
+      requireWorkflow(bridge.revision === revision && style("#screen").colorScheme === "dark", "Workspace theme changed the device or document");
+    }
+    await chooseTheme(originalTheme === "light" ? "dark" : "light");
+    await chooseTheme(originalTheme);
+    requireWorkflow(style("#left").colorScheme === originalTheme && style("#screen").colorScheme === "dark",
       "The editor color scheme leaked into the legacy device preview");
     requireWorkflow(style("#screen").boxShadow !== "none", "The DOM device lost the paint layer used for Windows text antialiasing");
-    const add = style("#btn-add-widget");
-    checkContrast("primary", add.color, add.backgroundColor);
+    const generate = style('#toolbar [data-cmd="generate"]');
+    checkContrast("primary", generate.color, generate.backgroundColor);
     const mode = style("#toolbar .mode-switch button.on");
     checkContrast("active_mode", mode.color, mode.backgroundColor);
     checkContrast("selected_detail", style(".widget-tree-row.active .tree-detail").color, style(".widget-tree-row.active").backgroundColor);

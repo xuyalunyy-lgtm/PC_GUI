@@ -11,6 +11,7 @@
     banner: document.getElementById("banner"),
     canvas: document.getElementById("lvgl-canvas"),
     previewMode: document.getElementById("preview-mode"),
+    artboardRenderer: document.getElementById("artboard-renderer"),
     perfTelemetry: document.getElementById("perf-telemetry"),
     assetTelemetry: document.getElementById("asset-telemetry"),
     assetDialog: document.getElementById("asset-diag-dialog"),
@@ -259,6 +260,8 @@
   function syncPreviewChrome() {
     const wantWasm = previewBackend === "wasm" || previewBackend === "syncing";
     const wasmLayer = wantWasm && hasPaintedWasmFrame();
+    const renderer = wasmLayer ? "WASM" : "DOM";
+    if (roots.artboardRenderer && roots.artboardRenderer.textContent !== renderer) roots.artboardRenderer.textContent = renderer;
     if (roots.screen) {
       const fallback = wasmLayer ? "overlay" : "dom";
       if (roots.screen.dataset.previewFallback !== fallback) {

@@ -254,6 +254,7 @@ class EditorService:
         self._subwindow_mode = "canvas"
         self._workspace_layout = {
             "layout_version": 2,
+            "theme": "dark",
             "left_width": 240,
             "right_width": 300,
             "left_collapsed": False,
@@ -1838,6 +1839,7 @@ class EditorService:
                     })
                     layout = migrated
                 self._workspace_layout.update({key: layout[key] for key in self._workspace_layout if key in layout})
+                self._workspace_layout["theme"] = "light" if layout.get("theme") == "light" else "dark"
                 self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
                     self._workspace_layout.get("page_panel_height", 260)
                 )
@@ -1874,6 +1876,8 @@ class EditorService:
         layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload
         if not isinstance(layout, dict):
             return
+        if layout.get("theme") in ("dark", "light"):
+            self._workspace_layout["theme"] = layout["theme"]
         if "page_panel_height" in layout:
             self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
                 layout["page_panel_height"], self._workspace_layout["page_panel_height"]

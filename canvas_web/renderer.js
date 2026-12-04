@@ -793,6 +793,7 @@
     stage.style.height = sh + "px";
     stage.style.transformOrigin = "top left";
     stage.style.transform = "scale(" + scale + ")";
+    stage.style.setProperty("--handle-unscale", String(1 / scale));
     stage.dataset.scale = String(scale);
   }
 

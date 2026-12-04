@@ -107,6 +107,17 @@ internal static class Program
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr window);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private static void SetTitleBarTheme(IntPtr window, bool dark)
+    {
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        int enabled = dark ? 1 : 0;
+        // Older Windows versions simply reject the unsupported attribute.
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, ref enabled, sizeof(int));
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
     {
@@ -210,11 +221,13 @@ internal static class Program
             Location = new Point(0, 0),
             Size = new Size(1440, 900),
             MinimumSize = new Size(960, 640),
-            BackColor = Color.White,
+            BackColor = Color.FromArgb(22, 24, 29),
             Text = automation ? "LVGL GUI Automation" : "LVGL GUI",
         };
 
-        var web = new WebView2 { Dock = DockStyle.Fill };
+        if (parent == IntPtr.Zero)
+            form.HandleCreated += (sender, e) => SetTitleBarTheme(form.Handle, true);
+        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = form.BackColor };
         form.Controls.Add(web);
 
         bool allowClose = false;
@@ -311,6 +324,14 @@ internal static class Program
                         var parsed = ParseMessage(json);
                         var messageType = MessageString(parsed, "type");
                         var messageName = MessageString(parsed, "name");
+                        if (messageType == "host_control" && messageName == "workspace_theme")
+                        {
+                            bool dark = MessageString(parsed, "theme") != "light";
+                            form.BackColor = dark ? Color.FromArgb(22, 24, 29) : Color.White;
+                            web.DefaultBackgroundColor = form.BackColor;
+                            if (parent == IntPtr.Zero) SetTitleBarTheme(form.Handle, dark);
+                            return;
+                        }
                         if (automation && messageType == "automation_result")
                         {
                             string result = ExtractAutomationResult(json);
