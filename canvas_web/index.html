@@ -14,48 +14,62 @@
     <button type="button" id="btn-repair">修复 WebView2</button>
   </div>
   <div id="app">
-    <header id="toolbar">
+    <svg width="0" height="0" class="ui-symbols" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol>
+      <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 17V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6"/></symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M5 10h9a6 6 0 0 1 0 12" transform="translate(0 -1)"/></symbol>
+      <symbol id="icon-pages" viewBox="0 0 24 24"><rect x="7" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10"/></symbol>
+      <symbol id="icon-tree" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><path d="M6 9v10h6M6 12h6"/><rect x="12" y="9" width="9" height="5" rx="1"/><rect x="12" y="17" width="9" height="5" rx="1"/></symbol>
+    </svg>
+    <header id="toolbar" aria-label="工程工具栏">
       <div class="cluster file">
-        <button type="button" data-cmd="open">打开</button>
-        <button type="button" data-cmd="save">保存</button>
-        <button type="button" data-cmd="undo" title="撤销 (Ctrl+Z)">撤销</button>
-        <button type="button" data-cmd="redo" title="重做 (Ctrl+Y / Ctrl+Shift+Z)">重做</button>
-        <span id="file-title" class="file-title">未命名工程</span>
+        <div class="project-identity">
+          <svg class="project-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+            <rect width="32" height="32" rx="9" fill="#304768"/>
+            <path d="m6 19 10 6 10-6" fill="none" stroke="#8ec6e1" stroke-width="2" stroke-linejoin="round"/>
+            <path d="m5 14 11-7 11 7-11 7z" fill="#c4dcff"/>
+          </svg>
+          <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
+        </div>
+        <button type="button" data-cmd="open"><svg class="ui-icon" aria-hidden="true"><use href="#icon-open"/></svg>打开</button>
+        <button type="button" data-cmd="save"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save"/></svg>保存</button>
+        <button type="button" class="history-action" data-cmd="undo" aria-label="撤销" title="撤销 (Ctrl+Z)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-undo"/></svg></button>
+        <button type="button" class="history-action" data-cmd="redo" aria-label="重做" title="重做 (Ctrl+Y / Ctrl+Shift+Z)"><svg class="ui-icon icon-mirror" aria-hidden="true"><use href="#icon-undo"/></svg></button>
+        <details class="toolbar-more">
+          <summary>更多</summary>
+          <div class="toolbar-menu" aria-label="工程与工作区操作">
+            <span class="menu-label">工程</span>
+            <button type="button" data-cmd="new">空白工程</button>
+            <button type="button" data-cmd="save-as">另存为</button>
+            <button type="button" data-cmd="example">加载示例</button>
+            <button type="button" data-cmd="validate">校验</button>
+            <span class="menu-label">工作区</span>
+            <button type="button" id="btn-toggle-left" title="折叠左侧">页面与控件栏</button>
+            <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
+            <button type="button" data-cmd="repair">修复 WebView2</button>
+            <label class="menu-language">界面语言
+              <select id="language"><option value="中文">中文</option><option value="English">English</option></select>
+            </label>
+          </div>
+        </details>
       </div>
       <div class="cluster stage">
-        <button type="button" id="btn-command-palette" aria-haspopup="dialog" aria-controls="command-palette">功能搜索 <kbd>Ctrl+K</kbd></button>
-        <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+Shift+A)">添加控件</button>
+        <button type="button" id="btn-command-palette" aria-haspopup="dialog" aria-controls="command-palette"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>功能搜索 <kbd>Ctrl+K</kbd></button>
+        <button type="button" id="btn-add-widget" class="primary" aria-controls="add-widget-popover" aria-haspopup="dialog" aria-expanded="false" title="添加控件 (Ctrl+Shift+A)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg>添加控件</button>
         <div class="mode-switch" role="group" aria-label="画布模式">
           <button type="button" id="btn-design" class="on" aria-pressed="true">编辑</button>
           <button type="button" id="btn-run" aria-pressed="false" title="在画布中操作控件，体验页面与事件">交互预览</button>
         </div>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
-        <button type="button" data-cmd="generate" class="accent">生成</button>
-        <button type="button" id="btn-sim" class="accent simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
+        <button type="button" data-cmd="generate">生成</button>
+        <button type="button" id="btn-sim" class="simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
         <button type="button" id="drawer-left" aria-controls="left" aria-expanded="false" hidden>页面与控件</button>
         <button type="button" id="drawer-right" aria-controls="right" aria-expanded="false" hidden>属性</button>
         <button type="button" id="btn-properties" title="显示属性面板">属性</button>
-        <details class="toolbar-more">
-          <summary>更多</summary>
-          <div class="toolbar-menu" aria-label="工程与工作区操作">
-          <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
-          <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
-          <button type="button" data-cmd="new">空白工程</button>
-          <button type="button" data-cmd="save-as">另存为</button>
-          <button type="button" data-cmd="example">加载示例</button>
-          <button type="button" data-cmd="validate">校验</button>
-          <button type="button" data-cmd="repair">修复 WebView2</button>
-          </div>
-        </details>
       </div>
-      <div class="cluster run">
-        <select id="language">
-          <option value="中文">中文</option>
-          <option value="English">English</option>
-        </select>
-        <span id="badge">加载中</span>
-        <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
-      </div>
+      <span id="badge" hidden></span>
     </header>
     <dialog id="asset-diag-dialog">
       <form method="dialog" class="asset-diag">
@@ -74,12 +88,11 @@
         </nav>
         <section id="page-panel" class="side-panel is-open" data-panel="pages">
           <div class="nav-section-heading">
-            <strong>项目页面</strong>
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-pages"/></svg><strong>项目页面</strong>
             <button type="button" id="page-panel-toggle" aria-expanded="true" aria-controls="page-panel-content" title="折叠页面列表，保留当前页切换">折叠</button>
           </div>
           <div class="current-page-bar">
             <label>当前页 <select id="page-current-select"></select></label>
-            <span id="page-current-badge"></span>
           </div>
           <div id="page-panel-content">
           <input id="page-search" type="search" aria-label="搜索工程页面" placeholder="按页面名称查找" spellcheck="false" />
@@ -98,7 +111,7 @@
         <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
         <section class="side-panel is-open" data-panel="widgets">
           <div class="nav-section-heading">
-            <strong>控件层级</strong>
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-tree"/></svg><strong>控件层级</strong>
             <span id="tree-count" class="nav-count"></span>
           </div>
           <div id="type-bar"></div>
@@ -108,7 +121,7 @@
             <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
             <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
           </div>
-          <div id="widget-tree" class="widget-tree" role="tree"></div>
+          <div id="widget-tree" class="widget-tree" role="tree" aria-label="本页控件层级" aria-multiselectable="true"></div>
         </section>
         <section id="props-pane">
           <h2>属性</h2>
@@ -405,6 +418,7 @@
       <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical"></div>
       <main id="stage-wrap">
         <div id="canvas-toolbar" aria-label="画布工具">
+          <button type="button" id="scope-breadcrumb" class="scope-breadcrumb" disabled>页面 / main</button>
           <button type="button" id="btn-fit-canvas" title="适应页面">适应页面</button>
           <button type="button" id="btn-focus-selection" title="定位选中">定位选中</button>
           <label><input id="layout-assist" type="checkbox" checked /> 辅助</label>
@@ -412,7 +426,6 @@
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
           <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
           <button type="button" id="display-library-open">适配与组件</button>
-          <span id="scope-breadcrumb" class="scope-breadcrumb">页面 / main</span>
         </div>
         <div id="stage-slot">
           <div id="stage">
@@ -618,18 +631,27 @@
         <button type="button" id="btn-close-drawer" title="关闭抽屉">关闭</button>
       </div>
     </section>
-    <div id="add-widget-popover" hidden>
-      <div class="popover-head"><strong>添加控件</strong><button type="button" id="btn-close-add">关闭</button></div>
+    <div id="add-widget-popover" role="dialog" aria-labelledby="add-widget-title" hidden>
+      <div class="popover-head"><strong id="add-widget-title">添加控件</strong><button type="button" id="btn-close-add" aria-label="关闭添加控件">关闭</button></div>
       <input id="widget-type-search" type="search" aria-label="搜索可添加的控件" placeholder="按控件名或用途查找，例如：进度、电量" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
       <p id="widget-type-empty" class="panel-hint" hidden>没有匹配的控件。要查布局、样式或事件，请打开「功能搜索」。</p>
     </div>
-    <footer id="status-bar"><span id="status" role="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
+    <footer id="status-bar">
+      <span id="status" role="status">就绪</span>
+      <span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span>
+      <span id="status-target" title="工程 SDK · 设计尺寸"></span>
+      <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
+      <button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button>
+    </footer>
   </div>
   <section id="command-palette" role="dialog" aria-labelledby="command-title" hidden>
     <div class="popover-head"><strong id="command-title">功能搜索</strong><button type="button" id="command-close" aria-label="关闭功能搜索">关闭</button></div>
     <p id="command-context" class="panel-hint"></p>
-    <input type="search" aria-label="搜索功能、控件或命令" aria-describedby="command-context" placeholder="想做什么？输入用途、控件名或命令" autocomplete="off" spellcheck="false" />
+    <div class="command-search">
+      <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
+      <input type="search" aria-label="搜索功能、控件或命令" aria-describedby="command-context" placeholder="想做什么？输入用途、控件名或命令" autocomplete="off" spellcheck="false" />
+    </div>
     <div class="command-examples" aria-label="搜索示例">试试
       <button type="button" data-query="自动排列">自动排列</button>
       <button type="button" data-query="按钮按下变色">按钮按下变色</button>

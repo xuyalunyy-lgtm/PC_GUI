@@ -281,7 +281,9 @@
     }
     const selected = new Set(selectedIds || []);
     host.querySelectorAll(".widget-tree-row").forEach((row) => {
-      row.classList.toggle("active", selected.has(row.dataset.widget));
+      const active = selected.has(row.dataset.widget);
+      row.classList.toggle("active", active);
+      row.setAttribute("aria-selected", String(active));
     });
     const active = host.querySelector(".widget-tree-row.active");
     if (active && typeof active.scrollIntoView === "function") {
@@ -406,12 +408,16 @@
       row.tabIndex = 0;
       row.style.paddingLeft = (4 + depth * 14) + "px";
       row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-level", String(depth + 1));
+      row.setAttribute("aria-selected", String(treeSelection.has(widget.id)));
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = "widget-tree-toggle";
       if (kids.length) {
         const open = expanded[widget.id] !== false;
         toggle.textContent = open ? "▾" : "▸";
+        row.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute("aria-label", (open ? "折叠 " : "展开 ") + widget.id);
         toggle.addEventListener("click", (ev) => {
           ev.stopPropagation();
           treeExpanded[widget.id] = !(expanded[widget.id] !== false);
@@ -427,15 +433,21 @@
       if (widget.data_bound) label.dataset.dataBound = "true";
       const typeLabel = widgetTypeLabel(widget);
       const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
-      const labelText = (widget.id || "") + " · " + typeLabel + textBit;
-      setHighlightedText(label, labelText, filter);
+      const identity = document.createElement("span");
+      identity.className = "tree-identity";
+      setHighlightedText(identity, widget.id, filter);
+      const detail = document.createElement("span");
+      detail.className = "tree-detail";
+      setHighlightedText(detail, " · " + typeLabel + textBit, filter);
+      label.append(identity, detail);
       label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
       const actions = document.createElement("span");
       actions.className = "widget-tree-actions";
       const visBtn = document.createElement("button");
       visBtn.type = "button";
       visBtn.textContent = widget.visible === false ? "隐" : "显";
-      visBtn.title = "切换可见";
+      visBtn.title = (widget.visible === false ? "显示 " : "隐藏 ") + widget.id;
+      visBtn.setAttribute("aria-label", visBtn.title);
       visBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const flushed = await flushPendingEdits();
@@ -447,7 +459,8 @@
       const lockBtn = document.createElement("button");
       lockBtn.type = "button";
       lockBtn.textContent = widget.locked ? "锁" : "编";
-      lockBtn.title = "切换锁定";
+      lockBtn.title = (widget.locked ? "解锁 " : "锁定 ") + widget.id;
+      lockBtn.setAttribute("aria-label", lockBtn.title);
       lockBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const flushed = await flushPendingEdits();
@@ -1938,12 +1951,14 @@
         $("screen-h").value = height;
         if ($("page-screen-w")) $("page-screen-w").value = width;
         if ($("page-screen-h")) $("page-screen-h").value = height;
+        $("status-target").textContent = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
       }
       const scopeBreadcrumb = $("scope-breadcrumb");
       if (scopeBreadcrumb) {
         const scope = next.edit_scope;
         scopeBreadcrumb.textContent = scope ? (scope.label || ("组件 / " + (scope.name || ""))) : ("页面 / " + (next.current_page || "main"));
-        scopeBreadcrumb.title = scope ? "点击退出组件编辑" : "当前页面编辑范围";
+        scopeBreadcrumb.disabled = !scope;
+        scopeBreadcrumb.title = scope ? scopeBreadcrumb.textContent + " · 返回页面" : scopeBreadcrumb.textContent;
         scopeBreadcrumb.classList.toggle("is-component", !!scope);
       }
       if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
@@ -1956,7 +1971,7 @@
         $("btn-run").setAttribute("aria-pressed", String(!!next.run_mode));
         document.body.classList.toggle("is-previewing", !!next.run_mode);
         $("display-library-open").hidden = !!next.run_mode;
-      if (next.run_mode) $("add-widget-popover").hidden = true;
+        if (next.run_mode) closeAddWidget();
       }
       if ("simulator_running" in next) {
         $("btn-sim").classList.toggle("on", !!next.simulator_running);
@@ -2408,6 +2423,7 @@
       if (Array.isArray(next.pages) && fieldsChanged(previous, next, "pages")) {
         knownPages = next.pages.slice();
         const pages = $("page-list");
+        const focusedPage = document.activeElement.closest("#page-list li")?.dataset.page;
         pages.innerHTML = "";
         const pageSelect = $("page-current-select");
         if (pageSelect) {
@@ -2420,13 +2436,25 @@
           });
           pageSelect.value = next.current_page || (next.pages[0] && next.pages[0].name) || "";
         }
-        const currentPage = next.pages.find((page) => page.name === next.current_page);
-        if ($("page-current-badge")) $("page-current-badge").textContent = currentPage && currentPage.initial ? "初始页" : "";
-        next.pages.forEach((page) => {
-          const li = document.createElement("li");
-          li.textContent = page.name + (page.initial ? " (初始)" : "");
-          li.className = page.name === next.current_page ? "active" : "";
+         next.pages.forEach((page) => {
+           const li = document.createElement("li");
+          const active = page.name === next.current_page;
+          li.className = active ? "active" : "";
           li.dataset.page = page.name;
+          const link = document.createElement("button");
+          link.type = "button";
+          link.className = "page-link";
+          link.title = page.name;
+          link.setAttribute("aria-current", active ? "page" : "false");
+          const name = document.createElement("span");
+          name.textContent = page.name;
+          link.appendChild(name);
+          if (page.initial) {
+            const badge = document.createElement("small");
+            badge.textContent = "初始";
+            link.appendChild(badge);
+          }
+          li.appendChild(link);
           li.addEventListener("click", () => command("set_page", { page: page.name }));
           li.addEventListener("dblclick", (ev) => {
             ev.preventDefault();
@@ -2444,17 +2472,21 @@
           li.hidden = !!pageFilter && String(page.name || "").toLowerCase().indexOf(pageFilter) < 0;
           pages.appendChild(li);
         });
+        if (focusedPage) {
+          const row = pages.querySelector(`[data-page="${CSS.escape(focusedPage)}"]:not([hidden])`) || pages.querySelector("li.active:not([hidden])");
+          row?.firstElementChild.focus({ preventScroll: true });
+        }
       } else if (next.current_page && fieldsChanged(previous, next, "current_page")) {
         const pages = $("page-list");
         if (pages) {
           pages.querySelectorAll("li").forEach((li) => {
-            li.classList.toggle("active", li.dataset.page === next.current_page);
+            const active = li.dataset.page === next.current_page;
+            li.classList.toggle("active", active);
+            li.firstElementChild.setAttribute("aria-current", active ? "page" : "false");
           });
         }
         const pageSelect = $("page-current-select");
         if (pageSelect) pageSelect.value = next.current_page;
-        const page = knownPages.find((item) => item.name === next.current_page);
-        if ($("page-current-badge")) $("page-current-badge").textContent = page && page.initial ? "初始页" : "";
       }
       const widgets = $("widget-tree");
       if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) renderWidgetTree(next);
@@ -2880,7 +2912,7 @@
   });
 
   async function pickVideo(replaceId) {
-    $("add-widget-popover").hidden = true;
+    closeAddWidget();
     const prepared = await preparePreviewEdits();
     if (!prepared.ok) { reportEditFailure(prepared); return; }
     const payload = { page: lastUiState.current_page, revision: lastUiState.revision,
@@ -3349,8 +3381,28 @@
     }
   }
 
+  function positionWidgetPicker() {
+    const picker = $("add-widget-popover");
+    if (picker.hidden) return;
+    const anchor = $("btn-add-widget").getBoundingClientRect();
+    const left = Math.min(anchor.left, window.innerWidth - picker.offsetWidth - 8);
+    picker.style.left = Math.max(8, left) + "px";
+    picker.style.setProperty("--popover-top", anchor.bottom + 6 + "px");
+  }
+
+  function closeAddWidget(restoreFocus = false) {
+    const picker = $("add-widget-popover");
+    if (picker.hidden) return;
+    picker.hidden = true;
+    const trigger = $("btn-add-widget");
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  }
+
   function openAddWidget() {
+    $("btn-add-widget").setAttribute("aria-expanded", "true");
     $("add-widget-popover").hidden = false;
+    positionWidgetPicker();
     const input = $("widget-type-search");
     input.value = "";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3541,7 +3593,7 @@
     const menu = $("ctx-menu");
     if (menu && !menu.hidden && !menu.contains(ev.target)) hideContextMenu();
     const popover = $("add-widget-popover");
-    if (popover && !popover.hidden && !popover.contains(ev.target) && ev.target !== $("btn-add-widget")) popover.hidden = true;
+    if (!popover.hidden && !popover.contains(ev.target) && !$("btn-add-widget").contains(ev.target)) closeAddWidget();
     const diagnostic = $("status-diagnostics-popover");
     if (diagnostic && !diagnostic.hidden && !diagnostic.contains(ev.target) && ev.target !== $("status-diagnostics")) diagnostic.hidden = true;
   });
@@ -3656,7 +3708,7 @@
   });
   $("btn-open-drawer").addEventListener("click", () => openBottomDrawer($("btn-open-drawer").dataset.drawerPanel || "issues"));
   $("btn-close-drawer").addEventListener("click", closeBottomDrawer);
-  $("btn-close-add").addEventListener("click", () => { $("add-widget-popover").hidden = true; });
+  $("btn-close-add").addEventListener("click", () => closeAddWidget(true));
   $("status-diagnostics").addEventListener("click", () => {
     let panel = $("status-diagnostics-popover");
     if (!panel) {
@@ -4253,6 +4305,7 @@
         if (overlay && !overlay.hidden) {
           if (id === "bottom-drawer") closeBottomDrawer();
           else if (id === "binding-wizard") closeBindingWizard();
+          else if (id === "add-widget-popover") closeAddWidget(true);
           else if (id === "command-palette" && commandPaletteController) commandPaletteController.close();
           else overlay.hidden = true;
           ev.preventDefault(); return;
@@ -4271,7 +4324,6 @@
       hideContextMenu();
       if ($("command-palette") && !$("command-palette").hidden) { $("command-palette").hidden = true; ev.preventDefault(); return; }
       if ($("status-diagnostics-popover") && !$("status-diagnostics-popover").hidden) { $("status-diagnostics-popover").hidden = true; ev.preventDefault(); return; }
-      if ($("add-widget-popover") && !$("add-widget-popover").hidden) { $("add-widget-popover").hidden = true; ev.preventDefault(); return; }
       if ($("value-source-popover") && !$("value-source-popover").hidden) { $("value-source-popover").hidden = true; ev.preventDefault(); return; }
       if ($("binding-wizard") && !$("binding-wizard").hidden) { closeBindingWizard(); ev.preventDefault(); return; }
       if ($("bottom-drawer") && !$("bottom-drawer").hidden) { closeBottomDrawer(); ev.preventDefault(); return; }
@@ -4282,14 +4334,22 @@
     }
     const treeRow = ev.target && ev.target.closest && ev.target.closest(".widget-tree-row");
     if (treeRow && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "F2"].includes(ev.key)) {
+      if (ev.key === "Enter" && ev.target.closest("button")) return;
       const virtual = $("widget-tree").__virtualTree;
       const rows = virtual ? virtual.rows : Array.from($("widget-tree").querySelectorAll(".widget-tree-row"));
-      const index = rows.indexOf(treeRow);
       if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
-        const nextRow = rows[Math.max(0, Math.min(rows.length - 1, index + (ev.key === "ArrowUp" ? -1 : 1)))];
-        if (nextRow) {
-          if (virtual) { $("widget-tree").scrollTop = rows.indexOf(nextRow) * virtual.rowHeight; virtual.mount(); }
-          nextRow.focus();
+        const index = virtual ? rows.findIndex(({widget}) => widget.id === treeRow.dataset.widget) : rows.indexOf(treeRow);
+        const nextIndex = Math.max(0, Math.min(rows.length - 1, index + (ev.key === "ArrowUp" ? -1 : 1)));
+        if (virtual) {
+          const tree = $("widget-tree");
+          const selector = `[data-widget="${CSS.escape(rows[nextIndex].widget.id)}"]`;
+          if (!tree.querySelector(selector)) {
+            tree.scrollTop = nextIndex * virtual.rowHeight;
+            virtual.mount();
+          }
+          tree.querySelector(selector)?.focus();
+        } else {
+          rows[nextIndex].focus();
         }
       } else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
         const toggle = treeRow.querySelector(".widget-tree-toggle:not(:disabled)");
@@ -4475,6 +4535,7 @@
     if (!narrow) workspace.classList.remove("drawer-left-open");
     if (!veryNarrow) workspace.classList.remove("drawer-right-open");
     syncDrawerButtons();
+    positionWidgetPicker();
   }
   function syncDrawerButtons() {
     for (const side of ["left", "right"]) {

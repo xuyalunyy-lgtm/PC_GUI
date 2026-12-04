@@ -274,15 +274,18 @@
     }
   }
 
-  function setPreviewMode(label, kind) {
+  function setPreviewMode(label, kind, severity = "") {
     if (window.CanvasBridgeClient.options.wasm_preview === false) {
       label = "DOM 布局预览；请用原生模拟器验证目标 LVGL";
       kind = "dom";
+      severity = "";
     }
     previewBackend = kind || "dom";
     if (roots.previewMode) {
       roots.previewMode.textContent = label;
       roots.previewMode.dataset.kind = previewBackend;
+      roots.previewMode.dataset.severity = severity;
+      roots.previewMode.title = label;
     }
     syncPreviewChrome();
   }
@@ -411,7 +414,7 @@
       if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
       else frame.settled = true;
       if (warnings.length) {
-        setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm");
+        setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm", "warning");
         if (roots.previewMode) {
           const last = warnings[warnings.length - 1] || {};
           roots.previewMode.title = (last.asset ? (last.asset + " · ") : "")
@@ -422,7 +425,6 @@
         }
       } else {
         setPreviewMode("LVGL WASM 实时预览", "wasm");
-        if (roots.previewMode) roots.previewMode.title = "预览后端";
         if (previewRuntime && previewRuntime.getAssetDiagnostics) {
           updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
         }
@@ -432,9 +434,9 @@
       frame.failed = true;
       recordPerformance("wasm_ms", performance.now() - applyStarted);
       if (hasPaintedWasmFrame()) {
-        setPreviewMode("LVGL 同步失败 · 保留上一帧", "wasm");
+        setPreviewMode("LVGL 同步失败 · 保留上一帧", "wasm", "error");
       } else {
-        setPreviewMode("LVGL 同步失败 · DOM 降级", "dom");
+        setPreviewMode("LVGL 同步失败 · DOM 降级", "dom", "error");
       }
       if (roots.previewMode) roots.previewMode.title = String(err && err.message || err);
       if (window.console) console.error("LVGL preview", err);
