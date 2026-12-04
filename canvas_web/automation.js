@@ -691,6 +691,38 @@
     return { ok: true, unique: expected.length, component_state_color: pressed };
   }
 
+  async function verifyWorkbenchChrome() {
+    const byId = (id) => document.getElementById(id);
+    const toolbar = byId("toolbar");
+    const trigger = byId("btn-add-widget");
+    const picker = byId("add-widget-popover");
+    const summary = toolbar.querySelector(".toolbar-more summary");
+    summary.click();
+    requireWorkflow(byId("language").getClientRects().length && byId("language").labels.length,
+      "The workspace menu did not expose its language control");
+    keyboard(summary, "Escape");
+    requireWorkflow(!summary.parentElement.open && document.activeElement === summary, "Esc lost focus from the workspace menu");
+
+    trigger.click();
+    await waitFor(() => !picker.hidden, "anchored widget picker");
+    const anchor = trigger.getBoundingClientRect();
+    const box = picker.getBoundingClientRect();
+    requireWorkflow(box.top >= anchor.bottom && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+      trigger.getAttribute("aria-expanded") === "true" && document.activeElement === byId("widget-type-search"),
+      "The widget picker is clipped, covers its trigger or failed to focus search");
+    keyboard(document.activeElement, "Escape");
+    requireWorkflow(picker.hidden && trigger.getAttribute("aria-expanded") === "false" && document.activeElement === trigger,
+      "Esc did not return to the Add widget action");
+    const currentPage = document.querySelector('#page-list button[aria-current="page"]');
+    const selectedRow = document.querySelector('#widget-tree [aria-selected="true"]');
+    requireWorkflow(currentPage?.closest("li").dataset.page === bridge.uiProjection.current_page &&
+      selectedRow?.dataset.widget === bridge.uiProjection.selected_ids[0], "Navigation does not identify the active page and widget");
+    const screen = bridge.snapshot.screen;
+    requireWorkflow(byId("status-target").textContent === `LVGL ${bridge.uiProjection.lvgl_release} · ${screen.width} × ${screen.height}` &&
+      byId("status-bar").contains(byId("preview-mode")), "Footer does not identify the current project and preview backend");
+    return { ok: true };
+  }
+
   async function verifyComponentInspector() {
     const byId = (id) => document.getElementById(id);
     const fixture = {project: "contextual_components", framework: "lvgl", lvgl_release: "8.4.0", lvgl_version: "8",
@@ -733,6 +765,10 @@
     await waitFor(() => byId("display-library").open, "component library in definition scope");
     requireWorkflow(byId("image-variants").hidden && byId("shared-insert").hidden, "Library actions ignored scope or selection");
     byId("display-library-close").click();
+    const back = byId("scope-breadcrumb");
+    requireWorkflow(!back.disabled && back.getClientRects().length, "Component return action is inaccessible");
+    back.click();
+    await waitFor(() => !bridge.options.edit_scope && back.disabled, "returned from component to page");
     return {ok: true, declared_override: "caption", sdk: "8.4.0"};
   }
 
@@ -802,6 +838,7 @@
           && currentPage() === firstPage && sceneNode(firstId);
       }, "workflow fixture");
       await setSelectedPage(firstPage, firstId);
+      checks.workbench_chrome = await verifyWorkbenchChrome();
       await startWasmAcceptance();
       // Last five commands of the R0 trace. Observe the actual LVGL pixels
       // and the program that painted them, not an optimistic Inspector value.
