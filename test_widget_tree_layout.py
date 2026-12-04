@@ -95,6 +95,17 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
 
+    def test_v8_data_entry_points_explain_sdk_limit_before_mutating_the_project(self) -> None:
+        self.service._set_display_target({"lvgl_release": "8.4.0"})
+        original = self.service._document.spec
+        self.assertFalse(self.service._preflight_data_binding({})["can_apply"])
+        result = self.service.handle_command({"name": "upsert_data_point", "payload": {
+            "point": {"id": "temperature", "type": "number", "access": "read"},
+        }})["result"]
+        self.assertFalse(result["ok"])
+        self.assertIn("LVGL 9", result["error"])
+        self.assertIs(self.service._document.spec, original)
+
     def test_pressed_button_color_preserves_other_rules_and_can_restore_the_theme(self) -> None:
         spec = self.service.read_spec()
         rules = [

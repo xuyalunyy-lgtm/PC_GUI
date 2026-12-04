@@ -1886,6 +1886,7 @@ class EditorService:
         contract["points"] = points
         spec["data_contract"] = contract
         validate_spec(spec)
+        resolve_generation_target(spec)
         self._push_history()
         self._write_spec_to_editor(spec, change_set={
             "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
@@ -2150,6 +2151,11 @@ class EditorService:
         return ""
 
     def _preflight_data_binding(self, payload: dict[str, Any]) -> dict[str, Any]:
+        target = project_target(self._document.spec)
+        if target.max_generator_api < 3:
+            return {"ok": False, "can_apply": False, "errors": [
+                {"code": "binding.sdk", "message": f"LVGL {target.release} 不支持设备数据契约，请使用 LVGL 9"}
+            ]}
         request = dict(payload or {})
         request.setdefault("target_page", str(self.current_page or ""))
         request.setdefault("target_scope", self._binding_scope_name())
@@ -2188,6 +2194,7 @@ class EditorService:
         if int(raw_contract.get("version", 1) or 1) < 2:
             candidate = migrate_project_to_v2(candidate)
         validate_spec(candidate)
+        resolve_generation_target(candidate)
         self._push_history()
         self._write_spec_to_editor(
             candidate,
