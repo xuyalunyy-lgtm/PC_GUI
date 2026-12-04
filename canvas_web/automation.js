@@ -475,8 +475,16 @@
     await choose("按钮按下变色", "pressed-style");
     const color = byId("props").elements.pressed_bg_color;
     requireWorkflow(document.activeElement === color && color.closest("details").open, "Pressed-state field was not revealed");
-    inputValue(color, "#19CC5A");
-    color.blur();
+    const colorDialog = byId("color-palette");
+    const swatch = (name) => props.querySelector(`[data-field="${name}"] .color-swatch`);
+    swatch("pressed_bg_color").click();
+    requireWorkflow(colorDialog.open && byId("color-default").hidden && byId("color-apply").disabled,
+      "Opening a theme default must not supply an override");
+    inputValue(byId("color-custom"), "#zz");
+    requireWorkflow(byId("color-apply").disabled && byId("color-custom").getAttribute("aria-invalid") === "true",
+      "Incomplete custom color can be applied");
+    inputValue(byId("color-custom"), "#19cc5a");
+    byId("color-apply").click();
     await waitFor(() => widget(buttonId)?.styles?.some((rule) => rule.state === "pressed" && rule.props.bg_color === "#19CC5A"), "persisted pressed style");
     await choose("跳转页面", "events");
     const form = byId("props").elements;
@@ -565,8 +573,53 @@
     requireWorkflow(flushed.ok && widget(barId).external_control.properties.includes("visible") &&
       widget(buttonId).events.clicked.page === "settings" && !widget(buttonId).external_control,
       "Submitting shared properties changed hidden settings");
+    await selectWidgets([buttonId]);
+    group("appearance").open = true;
+    swatch("text_color").click();
+    byId("color-presets").querySelector('[data-color="#FFFFFF"]').click();
+    inputValue(byId("color-hue"), "240");
+    keyboard(byId("color-tone"), "End");
+    keyboard(byId("color-tone"), "ArrowDown", { shiftKey: true });
+    requireWorkflow(byId("color-custom").value === "#0000E6", "Hue, saturation and brightness did not yield the expected RGB value");
+    byId("color-apply").click();
+    await waitFor(() => widget(buttonId).style?.text_color === "#0000E6", "applied spectrum text color");
+    swatch("pressed_bg_color").click();
+    byId("color-default").click();
+    byId("color-apply").click();
+    await waitFor(() => !widget(buttonId).styles?.some((rule) => rule.state === "pressed" && rule.props?.bg_color),
+      "restored button press feedback");
+    inputValue(form.border_color, "#123abc");
+    requireWorkflow(swatch("border_color").style.getPropertyValue("--swatch") === "#123ABC", "Typed hex did not update the swatch");
+    form.border_color.blur();
+    await waitFor(() => widget(buttonId).style?.border_color === "#123abc", "manual border color");
+    await selectWidgets([barId, buttonId]);
+    requireWorkflow(swatch("border_color").classList.contains("is-mixed") && !swatch("text_color").getClientRects().length,
+      "Mixed colors and inapplicable colors should look different");
+    const mixedRevision = bridge.revision;
+    const chooseBlack = () => {
+      swatch("border_color").click();
+      requireWorkflow(colorDialog.open && byId("color-palette-context").textContent.includes("混合值") && byId("color-apply").disabled,
+        "Mixed colors must start without a replacement value");
+      byId("color-presets").querySelector('[data-color="#000000"]').click();
+    };
+    chooseBlack();
+    byId("color-cancel").click();
+    requireWorkflow(bridge.revision === mixedRevision && !widget(barId).style?.border_color &&
+      widget(buttonId).style.border_color === "#123abc", "Cancel changed the selection's colors");
+    chooseBlack();
+    byId("color-apply").click();
+    await waitFor(() => [barId, buttonId].every((id) => widget(id).style?.border_color === "#000000"), "applied mixed border color");
+    requireWorkflow(bridge.revision === mixedRevision + 1, "One color selection should make one edit");
+    swatch("border_color").click();
+    byId("color-default").click();
+    byId("color-apply").click();
+    await waitFor(() => [barId, buttonId].every((id) => !widget(id).style?.border_color), "removed color overrides");
+    swatch("border_color").click();
+    await selectWidgets([barId]);
+    requireWorkflow(!colorDialog.open, "Changing the selection left a stale color dialog open");
     return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
-      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api, contextual_inspector: true };
+      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api,
+      contextual_inspector: true, color_palette: true };
   }
 
   async function verifyComponentInspector() {
@@ -687,7 +740,11 @@
       const sample = () => Array.from(canvas.getContext("2d").getImageData(node.x + 12, node.y + 10, 1, 1).data);
       const originalPixel = sample();
       const base = bridge.revision;
-      await command("apply_properties", { target_page: firstPage, target_ids: [firstId], patch: { bg_color: "#cc2244" } });
+      await chrome.commands.execute("color-palette");
+      requireWorkflow(document.getElementById("color-palette").open, "Color palette command did not open the dialog");
+      inputValue(document.getElementById("color-custom"), "#cc2244");
+      document.getElementById("color-apply").click();
+      await waitFor(() => bridge.snapshot.pages[0].widgets[0].style?.bg_color === "#CC2244", "applied custom color");
       await command("undo", {});
       await command("redo", {});
       requireWorkflow(bridge.revision === base + 3, "Edit/undo/redo did not commit three revisions");

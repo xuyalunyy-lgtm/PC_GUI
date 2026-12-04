@@ -180,6 +180,10 @@ def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str
         return ["Saved project does not contain the edit acknowledged by WebView2"]
     delivery = run_dir / "delivery"
     generated = (delivery / "pages" / f"ui_page_{page}.c").read_text(encoding="utf-8")
+    if not any(w.get("id") == widget and w.get("style", {}).get("bg_color") == "#CC2244" for w in widgets):
+        return ["Saved project does not contain the color applied from the palette"]
+    if "LV_COLOR_MAKE(0xCC, 0x22, 0x44)" not in generated:
+        return ["Published C page does not contain the saved palette color"]
     # LVGL code can express Unicode as a literal or as explicit UTF-8 bytes.
     if target not in generated and c_utf8_string(target) not in generated:
         return ["Published C page does not contain the saved button text"]
