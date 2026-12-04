@@ -408,10 +408,13 @@
     const palette = byId("command-palette");
     const launcher = byId("btn-command-palette");
     const search = palette.querySelector("input");
-    async function resultFor(query, id) {
+    async function searchFor(query) {
       if (palette.hidden) launcher.click();
       await waitFor(() => !palette.hidden && document.activeElement === search, "visible feature search");
       inputValue(search, query);
+    }
+    async function resultFor(query, id) {
+      await searchFor(query);
       const row = palette.querySelector('[data-command-id="' + id + '"]');
       requireWorkflow(row, "Missing search result: " + query + " / " + id);
       return row;
@@ -433,18 +436,28 @@
     await waitFor(() => bridge.snapshot?.project === legacy.project && bridge.uiProjection.lvgl_release === "8.4.0", "legacy V8 draft");
     await selectWidgets([]);
     const beforeSearch = bridge.revision;
-    const layout = await resultFor("自动排列", "layout");
-    requireWorkflow(layout.disabled && layout.textContent.includes("父容器"), "Missing empty-selection layout guidance");
-    const scale = await resultFor("scale", "add-scale");
-    requireWorkflow(scale.disabled && scale.textContent.includes("添加仪表"), "Missing V8 scale alternative");
-    const binding = await resultFor("显示传感器数值", "bind-data");
-    requireWorkflow(binding.disabled && binding.textContent.includes("9.5.0"), "Missing data-contract SDK requirement");
+    for (const [query, id, reason] of [["自动排列", "layout", "父容器"], ["scale", "add-scale", "添加仪表"], ["显示传感器数值", "bind-data", "9.5.0"]]) {
+      await searchFor(query);
+      requireWorkflow(!palette.querySelector(`[data-command-id="${id}"]`) && palette.querySelector(".command-guidance").textContent.includes(reason),
+        "Unavailable feature should be guidance, not an action: " + id);
+    }
+    keyboard(search, "Escape");
+    byId("btn-add-widget").click();
+    await waitFor(() => !byId("add-widget-popover").hidden, "V8 widget picker");
+    inputValue(byId("widget-type-search"), "scale");
+    requireWorkflow(!byId("type-bar").querySelector('[data-type="scale"]:not([hidden])'), "V8 picker offered Scale");
+    byId("btn-close-add").click();
     requireWorkflow(bridge.snapshot.lvgl_version === "8" && bridge.revision === beforeSearch, "Search modified the loaded V8 draft");
 
     await choose("添加容器", "add-container");
     await waitFor(() => bridge.uiProjection.selected_widget?.type === "container", "new layout container");
     const containerId = bridge.uiProjection.selected_widget.id;
     const widget = (id) => bridge.snapshot.pages[0].widgets.find((item) => item.id === id);
+    const props = byId("props");
+    const group = (name) => props.querySelector(`[data-group="${name}"]`);
+    const absentField = (name) => props.elements[name].disabled && props.elements[name].closest("label").hidden &&
+      !props.elements[name].getClientRects().length;
+    requireWorkflow(group("identity").hidden && group("data").hidden && byId("btn-binding-wizard").hidden, "Empty container groups are visible on V8");
     await choose("Flex 自动排列", "layout");
     const layoutType = byId("props").elements.layout_type;
     requireWorkflow(document.activeElement === layoutType && layoutType.closest("details").open, "Layout field was not revealed");
@@ -457,6 +470,8 @@
     await waitFor(() => bridge.uiProjection.selected_widget?.type === "button", "new child button");
     const buttonId = bridge.uiProjection.selected_widget.id;
     requireWorkflow(widget(buttonId).parent === containerId, "Added button did not go into the selected container");
+    requireWorkflow(absentField("asset") && absentField("checked") && absentField("x") && absentField("y") &&
+      !props.elements.width.disabled && !props.elements.text.disabled, "Button or Flex child properties are incorrect");
     await choose("按钮按下变色", "pressed-style");
     const color = byId("props").elements.pressed_bg_color;
     requireWorkflow(document.activeElement === color && color.closest("details").open, "Pressed-state field was not revealed");
@@ -470,6 +485,8 @@
     form.event_trigger.dispatchEvent(new Event("change", { bubbles: true }));
     form.event_action.value = "navigate";
     form.event_action.dispatchEvent(new Event("change", { bubbles: true }));
+    requireWorkflow(form.event_page.getClientRects().length > 0 && absentField("event_target") && absentField("event_callback"),
+      "Navigate did not reveal just its destination");
     form.event_page.value = "settings";
     form.event_page.dispatchEvent(new Event("change", { bubbles: true }));
     await waitFor(() => widget(buttonId)?.events?.clicked?.page === "settings", "configured navigation");
@@ -484,6 +501,8 @@
     await startWasmAcceptance();
     byId("btn-run").click();
     await waitFor(() => bridge.options.run_mode && global.CanvasApp.useWasmInput(), "interactive LVGL input");
+    requireWorkflow(!props.getClientRects().length && !byId("btn-add-widget").getClientRects().length &&
+      byId("inspector-edit").getClientRects().length > 0, "Preview exposed design controls");
     const button = sceneNode(buttonId);
     const canvas = byId("lvgl-canvas");
     const bounds = canvas.getBoundingClientRect();
@@ -515,6 +534,7 @@
     const barId = "value";  // A reserved generated C identifier; the DSL name stays unchanged.
     await command("apply_properties", { target_page: "main", target_ids: [bridge.uiProjection.selected_widget.id], patch: { id: barId } });
     await waitFor(() => bridge.uiProjection.selected_widget?.id === barId, "renamed sensor bar");
+    requireWorkflow(absentField("text") && absentField("font_size") && absentField("pressed_bg_color") && !form.value.disabled, "Range field filtering failed");
     await choose("显示传感器数值", "bind-data");
     requireWorkflow(!byId("binding-wizard").hidden && byId("binding-target-summary").textContent.includes(barId), "Wrong data binding target");
     byId("binding-wizard-next").click();
@@ -530,15 +550,68 @@
     const external = byId("external-control-properties");
     requireWorkflow(external.contains(document.activeElement), "External-control search did not focus a property");
     const property = (name) => external.querySelector('[data-external-control-property="' + name + '"]');
-    requireWorkflow(property("value").closest("label").textContent.includes("使用已有绑定"), "Bound property advertised a standalone setter");
+    requireWorkflow(!property("value"), "Bound property was offered as an independent setter");
     property("visible").click();
     await waitFor(() => widget(barId)?.external_control?.properties?.includes("visible"), "enabled firmware setter");
     const api = "ui_page_main_value_widget_set_visible";
-    requireWorkflow(byId("external-control-api-preview").textContent.includes(api + "("), "Wrong C name in the Inspector");
+    await waitFor(() => byId("external-control-api-preview").textContent.includes(api + "("), "generated setter in the Inspector");
     const code = await command("request_code", {});
     requireWorkflow(Object.entries(code.files).some(([name, contents]) => name.endsWith(".h") && contents.includes(api + "(")), "Advertised setter missing from generated headers");
+    await selectWidgets([barId, buttonId]);
+    requireWorkflow(absentField("value") && absentField("text") && group("event").hidden && group("external-control").hidden &&
+      byId("component-summary-name").hidden && !form.height.disabled, "Mixed selection exposed non-common properties");
+    props.requestSubmit();
+    const flushed = await chrome.flushPendingEdits();
+    requireWorkflow(flushed.ok && widget(barId).external_control.properties.includes("visible") &&
+      widget(buttonId).events.clicked.page === "settings" && !widget(buttonId).external_control,
+      "Submitting shared properties changed hidden settings");
     return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
-      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api };
+      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api, contextual_inspector: true };
+  }
+
+  async function verifyComponentInspector() {
+    const byId = (id) => document.getElementById(id);
+    const fixture = {project: "contextual_components", framework: "lvgl", lvgl_release: "8.4.0", lvgl_version: "8",
+      screen: {width: 320, height: 240}, initial_page: "main",
+      components: [
+        {name: "plain", width: 80, height: 32, widgets: [{id: "light", type: "led", width: 20, height: 20}]},
+        {name: "captioned", width: 80, height: 32, props: {caption: "Ready"}, widgets: [
+          {id: "action", type: "button", text: "{{caption}}", width: 80, height: 32},
+        ]},
+      ], pages: [{name: "main", widgets: [
+        {id: "first", type: "component", component: "plain", width: 80, height: 32},
+        {id: "second", type: "component", component: "captioned", x: 90, width: 80, height: 32},
+        {id: "picture", type: "image", asset: "placeholder.png", width: 40, height: 40},
+      ]}]};
+    await command("open_text", {text: JSON.stringify(fixture), discard: true});
+    await waitFor(() => bridge.snapshot?.project === fixture.project, "component Inspector fixture");
+    await selectWidgets(["first"]);
+    requireWorkflow(byId("component-props").hidden && !byId("props").elements.prop__title, "Inspector invented a component property");
+    await selectWidgets(["second"]);
+    const caption = byId("props").elements.prop__caption;
+    requireWorkflow(!byId("component-props").hidden && caption.placeholder === "Ready", "Declared component defaults not available");
+    byId("component-props").open = true;
+    inputValue(caption, "Start");
+    caption.blur();
+    await waitFor(() => bridge.snapshot.pages[0].widgets[1].props?.caption === "Start", "instance override committed");
+    await selectWidgets(["picture"]);
+    const align = byId("props").elements.image_align;
+    requireWorkflow(!align.closest("label").hidden && align.querySelector('[value="stretch"]').disabled &&
+      align.querySelector('[value="stretch"]').hidden, "V8 offered unsupported image stretching");
+    byId("display-library-open").click();
+    await waitFor(() => byId("display-library").open, "image variant settings");
+    requireWorkflow(!byId("image-variants").hidden && byId("variant-remove").hidden, "Image variants did not reflect the asset");
+    byId("display-library-close").click();
+    await selectWidgets(["second"]);
+    await command("enter_component", {id: "second"});
+    await selectWidgets(["action"]);
+    requireWorkflow(byId("props").querySelector('[data-group="event"]').hidden &&
+      byId("btn-binding-wizard").hidden, "V8 component definition offered unavailable editing actions");
+    byId("display-library-open").click();
+    await waitFor(() => byId("display-library").open, "component library in definition scope");
+    requireWorkflow(byId("image-variants").hidden && byId("shared-insert").hidden, "Library actions ignored scope or selection");
+    byId("display-library-close").click();
+    return {ok: true, declared_override: "caption", sdk: "8.4.0"};
   }
 
   async function runEditorWorkflow(scenario) {
@@ -590,6 +663,7 @@
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
       postAutomationProgress("workflow_feature_discovery");
       checks.feature_discovery = await verifyFeatureDiscovery();
+      checks.component_inspector = await verifyComponentInspector();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {
