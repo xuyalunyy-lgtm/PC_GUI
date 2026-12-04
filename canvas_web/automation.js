@@ -622,6 +622,75 @@
       contextual_inspector: true, color_palette: true };
   }
 
+  async function verifyProjectColors() {
+    const byId = (id) => document.getElementById(id);
+    const list = byId("color-project-list");
+    const section = byId("color-project-section");
+    const more = byId("color-project-more");
+    const shown = () => Array.from(list.children, (button) => button.dataset.color);
+    const swatch = (color) => list.querySelector(`[data-color="${color}"]`);
+    const open = () => chrome.commands.execute("color-palette");
+    const first = { id: "paint", type: "label", text: "#BADBAD", width: 96, height: 24 };
+    const fixture = { project: "project_colors", framework: "lvgl", lvgl_version: "8",
+      screen: { width: 320, height: 240, bg_color: "#102030" }, initial_page: "main",
+      pages: [
+        { name: "main", style: { bg_color: "#204060" }, widgets: [first] },
+        { name: "other", widgets: [{ id: "range", type: "slider", width: 96, height: 24,
+          style: { bg_color: "#204060", border_color: "#984223", knob_color: "#ABCDEF", indicator_color: "#283849" },
+          styles: [{ part: "knob", state: "focused", props: { bg_color: "#abcdef" } }] }] },
+      ], components: [{ name: "card", width: 96, height: 24, widgets: [{ id: "action", type: "button", width: 96, height: 24,
+        style: { bg_color: "#543210", border_color: "#346789", text_color: "#56789A" },
+        styles: [{ state: "pressed", props: { bg_color: "#92ab86" } }] }] }] };
+    async function load(project) {
+      await command("open_text", { text: JSON.stringify(project), discard: true });
+      await selectWidgets(["paint"]);
+    }
+    await load(fixture);
+    const initial = bridge.revision;
+    const pressed = "#92AB86";
+    await open();
+    requireWorkflow(!section.hidden && shown().length === 8 && !more.hidden, "Project palette should start with one row");
+    more.click();
+    const expected = ["#102030", "#204060", "#984223", "#ABCDEF", "#283849", "#543210", "#346789", "#56789A", pressed];
+    requireWorkflow(shown().length === expected.length && expected.every(swatch), "Project palette omitted styles or included unrelated strings");
+    swatch(pressed).click();
+    byId("color-cancel").click();
+    await open();
+    requireWorkflow(!swatch(pressed) && bridge.revision === initial && !bridge.uiProjection.dirty, "Cancel changed the old V8 draft or its recent colors");
+    more.click();
+    swatch(pressed).click();
+    byId("color-apply").click();
+    await chrome.flushPendingEdits();
+    await waitFor(() => bridge.snapshot.pages[0].widgets[0].style?.bg_color === pressed, "component state color reused on page");
+    await open();
+    requireWorkflow(shown()[0] === pressed && bridge.revision === initial + 1, "Applied project color was not promoted in one edit");
+    byId("color-cancel").click();
+
+    const border = byId("props").elements.border_color;
+    inputValue(border, "#31415a");
+    await open();
+    requireWorkflow(bridge.snapshot.pages[0].widgets[0].style?.border_color === "#31415a" &&
+      shown()[0] === "#31415A" && shown()[1] === pressed, "Opening immediately after typing did not use the confirmed color");
+    byId("color-cancel").click();
+    await command("undo", {});
+    await selectWidgets(["paint"]);
+    await open();
+    more.click();
+    requireWorkflow(!swatch("#31415A") && shown()[0] === pressed, "Undo left an unused recent color in the project palette");
+    byId("color-cancel").click();
+
+    const other = { ...fixture, components: [], pages: [{ name: "main", widgets: [{ ...first, style: { text_color: pressed } }] }] };
+    await load(other);
+    await open();
+    requireWorkflow(shown().join() === ["#102030", pressed].join() && more.hidden, "A same-named project inherited swatches or recent order");
+    byId("color-cancel").click();
+    await load({ ...other, screen: { width: 320, height: 240 }, pages: [{ name: "main", widgets: [first] }] });
+    await open();
+    requireWorkflow(section.hidden && !list.children.length && !byId("color-presets").hidden, "An empty project should only offer built-in colors");
+    byId("color-cancel").click();
+    return { ok: true, unique: expected.length, component_state_color: pressed };
+  }
+
   async function verifyComponentInspector() {
     const byId = (id) => document.getElementById(id);
     const fixture = {project: "contextual_components", framework: "lvgl", lvgl_release: "8.4.0", lvgl_version: "8",
@@ -717,6 +786,7 @@
       postAutomationProgress("workflow_feature_discovery");
       checks.feature_discovery = await verifyFeatureDiscovery();
       checks.component_inspector = await verifyComponentInspector();
+      checks.project_colors = await verifyProjectColors();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {
@@ -742,7 +812,11 @@
       const base = bridge.revision;
       await chrome.commands.execute("color-palette");
       requireWorkflow(document.getElementById("color-palette").open, "Color palette command did not open the dialog");
-      inputValue(document.getElementById("color-custom"), "#cc2244");
+      const existing = document.querySelector('#color-project-list [data-color="#CC2244"]');
+      if (scenario.project_color) {
+        requireWorkflow(existing, "Color from the other page is missing in the project palette");
+        existing.click();
+      } else inputValue(document.getElementById("color-custom"), "#cc2244");
       document.getElementById("color-apply").click();
       await waitFor(() => bridge.snapshot.pages[0].widgets[0].style?.bg_color === "#CC2244", "applied custom color");
       await command("undo", {});

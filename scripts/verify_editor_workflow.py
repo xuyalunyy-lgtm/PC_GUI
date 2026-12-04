@@ -30,7 +30,7 @@ from webview2_automation import _browser_report, _read_report, _run_process
 
 
 REQUIRED_CHECKS = (
-    "feature_discovery", "component_inspector", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
+    "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation",
     "mode_commit", "mode_validation", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
@@ -117,9 +117,11 @@ def build_scenario(*, native_validation: bool = False) -> dict:
     for page in project["pages"]:
         for index, widget in enumerate(page["widgets"]):
             widget.update(x=24 + index % 2 * 136, y=24 + index // 2 * 48, width=120, height=36)
+    project["pages"][1]["widgets"][0]["style"] = {"bg_color": "#cc2244"}
     return {
         "schema": "agent-gui-webview2-automation-v1", "kind": "editor-workflow",
         "native_validation": native_validation,
+        "project_color": True,
         "run_id": uuid.uuid4().hex,
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
         "project": project,
