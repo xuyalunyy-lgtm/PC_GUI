@@ -403,6 +403,131 @@
       && rect.left < global.innerWidth && rect.top < global.innerHeight;
   }
 
+  async function verifyFeatureDiscovery() {
+    const byId = (id) => document.getElementById(id);
+    const palette = byId("command-palette");
+    const launcher = byId("btn-command-palette");
+    const search = palette.querySelector("input");
+    async function resultFor(query, id) {
+      if (palette.hidden) launcher.click();
+      await waitFor(() => !palette.hidden && document.activeElement === search, "visible feature search");
+      inputValue(search, query);
+      const row = palette.querySelector('[data-command-id="' + id + '"]');
+      requireWorkflow(row, "Missing search result: " + query + " / " + id);
+      return row;
+    }
+    async function choose(query, id) {
+      const row = await resultFor(query, id);
+      requireWorkflow(!row.disabled, "Feature is unexpectedly disabled: " + row.textContent);
+      row.click();
+      await waitFor(() => palette.hidden && !chrome.commands.get(id).busy, "feature destination: " + id);
+    }
+    const rect = launcher.getBoundingClientRect();
+    requireWorkflow(rect.width > 0 && launcher.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+      "Feature search is not clickable on the main toolbar");
+
+    const legacy = { project: "feature_discovery", framework: "lvgl", lvgl_version: "8",
+      screen: { width: 320, height: 240 }, initial_page: "main",
+      pages: [{ name: "main", widgets: [] }, { name: "settings", widgets: [] }] };
+    await command("open_text", { text: JSON.stringify(legacy), discard: true });
+    await waitFor(() => bridge.snapshot?.project === legacy.project && bridge.uiProjection.lvgl_release === "8.4.0", "legacy V8 draft");
+    await selectWidgets([]);
+    const beforeSearch = bridge.revision;
+    const layout = await resultFor("自动排列", "layout");
+    requireWorkflow(layout.disabled && layout.textContent.includes("父容器"), "Missing empty-selection layout guidance");
+    const scale = await resultFor("scale", "add-scale");
+    requireWorkflow(scale.disabled && scale.textContent.includes("添加仪表"), "Missing V8 scale alternative");
+    const binding = await resultFor("显示传感器数值", "bind-data");
+    requireWorkflow(binding.disabled && binding.textContent.includes("9.5.0"), "Missing data-contract SDK requirement");
+    requireWorkflow(bridge.snapshot.lvgl_version === "8" && bridge.revision === beforeSearch, "Search modified the loaded V8 draft");
+
+    await choose("添加容器", "add-container");
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "container", "new layout container");
+    const containerId = bridge.uiProjection.selected_widget.id;
+    const widget = (id) => bridge.snapshot.pages[0].widgets.find((item) => item.id === id);
+    await choose("Flex 自动排列", "layout");
+    const layoutType = byId("props").elements.layout_type;
+    requireWorkflow(document.activeElement === layoutType && layoutType.closest("details").open, "Layout field was not revealed");
+    layoutType.value = "flex";
+    layoutType.dispatchEvent(new Event("change", { bubbles: true }));
+    byId("btn-apply-layout").click();
+    await waitFor(() => widget(containerId)?.layout?.type === "flex", "applied Flex layout");
+
+    await choose("按钮按下变色", "add-button");
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "button", "new child button");
+    const buttonId = bridge.uiProjection.selected_widget.id;
+    requireWorkflow(widget(buttonId).parent === containerId, "Added button did not go into the selected container");
+    await choose("按钮按下变色", "pressed-style");
+    const color = byId("props").elements.pressed_bg_color;
+    requireWorkflow(document.activeElement === color && color.closest("details").open, "Pressed-state field was not revealed");
+    inputValue(color, "#19CC5A");
+    color.blur();
+    await waitFor(() => widget(buttonId)?.styles?.some((rule) => rule.state === "pressed" && rule.props.bg_color === "#19CC5A"), "persisted pressed style");
+    await choose("跳转页面", "events");
+    const form = byId("props").elements;
+    requireWorkflow(document.activeElement === form.event_trigger, "Event editor did not receive focus");
+    form.event_trigger.value = "clicked";
+    form.event_trigger.dispatchEvent(new Event("change", { bubbles: true }));
+    form.event_action.value = "navigate";
+    form.event_action.dispatchEvent(new Event("change", { bubbles: true }));
+    form.event_page.value = "settings";
+    form.event_page.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => widget(buttonId)?.events?.clicked?.page === "settings", "configured navigation");
+
+    await choose("设备 SDK", "display-target");
+    requireWorkflow(byId("display-library").open && document.activeElement === byId("target-lvgl"), "SDK settings not reached");
+    byId("target-lvgl").value = "9.5.0";
+    byId("target-save").click();
+    await waitFor(() => !byId("display-library").open && bridge.uiProjection.lvgl_release === "9.5.0", "V9 device target");
+    requireWorkflow(!(await resultFor("scale", "add-scale")).disabled, "Scale remained unavailable on LVGL 9");
+    keyboard(search, "Escape");
+    await startWasmAcceptance();
+    byId("btn-run").click();
+    await waitFor(() => bridge.options.run_mode && global.CanvasApp.useWasmInput(), "interactive LVGL input");
+    const button = sceneNode(buttonId);
+    const canvas = byId("lvgl-canvas");
+    const bounds = canvas.getBoundingClientRect();
+    const x = button.x + 12;
+    const y = button.y + 12;
+    const clientX = bounds.left + x * bounds.width / canvas.width;
+    const clientY = bounds.top + y * bounds.height / canvas.height;
+    const sample = () => Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
+    const resting = sample();
+    pointer(canvas, "pointerdown", clientX, clientY);
+    await waitFor(() => {
+      const [r, g, b] = sample();
+      return g > r + 50 && g > b + 30 && g > resting[1] + 10;
+    }, "custom pressed background in the LVGL framebuffer");
+    const pressed = sample();
+    pointer(global, "pointerup", clientX, clientY);
+    await waitFor(() => currentPage() === "settings", "click navigated to settings");
+    byId("btn-design").click();
+    await waitFor(() => !bridge.options.run_mode && !chrome.commands.get("design").busy, "edit after navigation");
+    await setSelectedPage("main", buttonId);
+    byId("btn-add-widget").click();
+    await waitFor(() => !byId("add-widget-popover").hidden, "add-widget search");
+    inputValue(byId("widget-type-search"), "电量");
+    const bar = byId("type-bar").querySelector('button[data-type="bar"]:not([hidden])');
+    requireWorkflow(bar && bar.getBoundingClientRect().width > 0, "Widget use search did not find a progress bar");
+    bar.click();
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "bar", "progress bar for the sensor");
+    byId("btn-close-add").click();
+    const barId = bridge.uiProjection.selected_widget.id;
+    await choose("显示传感器数值", "bind-data");
+    requireWorkflow(!byId("binding-wizard").hidden && byId("binding-target-summary").textContent.includes(barId), "Wrong data binding target");
+    byId("binding-wizard-next").click();
+    byId("binding-new-id").closest("details").open = true;
+    inputValue(byId("binding-new-id"), "device.temperature");
+    inputValue(byId("binding-new-default"), "23");
+    byId("binding-wizard-next").click();
+    byId("binding-wizard-next").click();
+    await waitFor(() => !byId("binding-wizard-apply").disabled, "valid sensor binding preflight");
+    byId("binding-wizard-apply").click();
+    await waitFor(() => byId("binding-wizard").hidden && widget(barId)?.binding?.value?.point === "device.temperature", "persisted sensor binding");
+    return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
+      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId };
+  }
+
   async function runEditorWorkflow(scenario) {
     const started = now();
     const checks = {};
@@ -450,6 +575,8 @@
       bridge.ready();
       bridge.requestFullSync();
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
+      postAutomationProgress("workflow_feature_discovery");
+      checks.feature_discovery = await verifyFeatureDiscovery();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {

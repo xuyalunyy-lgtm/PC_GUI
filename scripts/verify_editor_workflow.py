@@ -30,7 +30,7 @@ from webview2_automation import _browser_report, _read_report, _run_process
 
 
 REQUIRED_CHECKS = (
-    "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
+    "feature_discovery", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation",
     "mode_commit", "mode_validation", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
