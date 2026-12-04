@@ -25,11 +25,15 @@
       <div class="cluster stage">
         <button type="button" id="btn-command-palette" aria-haspopup="dialog" aria-controls="command-palette">功能搜索 <kbd>Ctrl+K</kbd></button>
         <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+Shift+A)">添加控件</button>
-        <button type="button" id="btn-design" class="on">编辑</button>
-        <button type="button" id="btn-run" title="在画布中操作控件，体验页面与事件">交互预览</button>
+        <div class="mode-switch" role="group" aria-label="画布模式">
+          <button type="button" id="btn-design" class="on" aria-pressed="true">编辑</button>
+          <button type="button" id="btn-run" aria-pressed="false" title="在画布中操作控件，体验页面与事件">交互预览</button>
+        </div>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
         <button type="button" data-cmd="generate" class="accent">生成</button>
         <button type="button" id="btn-sim" class="accent simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
+        <button type="button" id="drawer-left" aria-controls="left" aria-expanded="false" hidden>页面与控件</button>
+        <button type="button" id="drawer-right" aria-controls="right" aria-expanded="false" hidden>属性</button>
         <button type="button" id="btn-properties" title="显示属性面板">属性</button>
         <details class="toolbar-more">
           <summary>更多</summary>
@@ -70,8 +74,7 @@
         </nav>
         <section id="page-panel" class="side-panel is-open" data-panel="pages">
           <div class="nav-section-heading">
-            <span class="nav-section-kicker">项目结构</span>
-            <strong>页面</strong>
+            <strong>项目页面</strong>
             <button type="button" id="page-panel-toggle" aria-expanded="true" aria-controls="page-panel-content" title="折叠页面列表，保留当前页切换">折叠</button>
           </div>
           <div class="current-page-bar">
@@ -89,15 +92,14 @@
               <button type="button" data-cmd="delete-page">删除</button>
             </div>
           </details>
-          <div class="nav-list-heading"><span>全部页面</span><span class="nav-list-hint">选择后编辑</span></div>
           <ul id="page-list"></ul>
           </div>
         </section>
         <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
         <section class="side-panel is-open" data-panel="widgets">
           <div class="nav-section-heading">
-            <span class="nav-section-kicker">当前页面</span>
             <strong>控件层级</strong>
+            <span id="tree-count" class="nav-count"></span>
           </div>
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
@@ -106,11 +108,15 @@
             <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
             <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
           </div>
-          <div class="nav-list-heading"><span>对象树</span><span class="nav-list-hint">按父子关系排列</span></div>
           <div id="widget-tree" class="widget-tree" role="tree"></div>
         </section>
         <section id="props-pane">
           <h2>属性</h2>
+          <section id="inspector-preview" class="inspector-note" hidden>
+            <strong>在画布上试用界面</strong>
+            <p>可以点击控件、切换页面，或查看已绑定的数值。</p>
+            <button type="button" id="inspector-edit">返回编辑</button>
+          </section>
           <section id="component-summary" class="component-summary" aria-label="控件摘要" hidden>
             <div class="component-summary-main">
               <span id="component-summary-type" class="component-summary-type">控件</span>
@@ -131,6 +137,7 @@
           </section>
           <div id="selected-value-sources" class="selected-value-sources" aria-label="所选控件的值来源"></div>
           <form id="props">
+            <input type="hidden" name="id" />
             <section id="video-properties" class="prop-subgroup" hidden>
               <label>视频文件
                 <span class="file-row">
@@ -141,19 +148,7 @@
               <p class="panel-hint">拖动或调整播放区域。点「原生验证」，进入此页即播放。</p>
             </section>
             <details class="prop-group" data-group="identity" open>
-              <summary><span>对象</span><small>身份 · 内容 · 状态</small></summary>
-              <section class="prop-subgroup">
-                <h3>身份与层级</h3>
-                <div class="prop-grid">
-                <label>ID <input name="id" /></label>
-                <label>类型 <input name="type" readonly /></label>
-                <label class="span-2" data-field="parent">父级
-                  <select name="parent"></select>
-                </label>
-                </div>
-              </section>
-              <section class="prop-subgroup">
-                <h3>内容与状态</h3>
+              <summary><span>内容与状态</span></summary>
                 <div class="prop-grid">
                 <label class="span-2" data-field="text">文字 <input name="text" /></label>
                 <label class="span-2" data-field="asset">图片资源
@@ -181,15 +176,15 @@
                   <select name="checked"><option value="false">未选中</option><option value="true">已选中</option></select>
                 </label>
                 </div>
-              </section>
             </details>
             <details class="prop-group" data-group="geometry" open>
-              <summary><span>位置与尺寸</span><small>坐标 · 容器布局</small></summary>
+              <summary><span>位置与尺寸</span></summary>
               <div class="prop-grid">
                 <label>X <input name="x" /></label>
                 <label>Y <input name="y" /></label>
                 <label>宽 <input name="width" placeholder="120 / 50% / content" /></label>
                 <label>高 <input name="height" placeholder="40 / auto / content" /></label>
+                <label class="span-2" data-field="parent">父容器 <select name="parent"></select></label>
               </div>
               <div id="layout-panel" class="layout-panel" hidden>
                 <p class="layout-hint">Flex 让子控件按行或列排列、换行；Grid 把子控件放入指定行列。选好后点「应用布局」，切回 Absolute 可恢复原坐标。</p>
@@ -197,9 +192,9 @@
                 <div class="prop-grid" data-role="container-layout">
                   <label class="span-2">容器布局
                     <select name="layout_type">
-                      <option value="absolute">Absolute</option>
-                      <option value="flex">Flex</option>
-                      <option value="grid">Grid</option>
+                      <option value="absolute">自由定位 · Absolute</option>
+                      <option value="flex">弹性排列 · Flex</option>
+                      <option value="grid">行列网格 · Grid</option>
                     </select>
                   </label>
                 </div>
@@ -293,7 +288,7 @@
               </div>
             </details>
             <details class="prop-group" data-group="appearance">
-              <summary><span>外观</span><small>颜色 · 字体 · 状态样式</small></summary>
+              <summary><span>外观</span></summary>
               <div class="prop-grid">
                 <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
                 <label class="span-2" data-field="pressed_bg_color" hidden>按下时的背景色
@@ -315,7 +310,7 @@
               </div>
             </details>
             <details class="prop-group" data-group="data">
-              <summary><span>数据</span><small>数值范围 · 设备绑定</small></summary>
+              <summary><span>数据</span></summary>
               <div class="prop-grid">
                 <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
                 <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
@@ -376,7 +371,10 @@
                 <label data-field="event_value">设置为 <input name="event_value" placeholder="值" /></label>
                 <label class="span-2" data-field="event_callback">回调函数 <input name="event_callback" placeholder="例如 on_submit" spellcheck="false" /></label>
               </div>
-              <p id="event-capability-hint" class="panel-hint" hidden></p>
+            </details>
+            <details id="component-props" class="prop-group" data-group="overrides" open hidden>
+              <summary><span>实例覆盖</span></summary>
+              <div class="prop-grid" data-role="component-props"></div>
             </details>
             <button type="submit" class="props-submit-secondary" title="输入后会自动预览并提交；此按钮用于立即提交全部字段">立即提交</button>
           </form>
@@ -390,7 +388,7 @@
           <label><input id="layout-assist" type="checkbox" checked /> 辅助</label>
           <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
-          <input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%
+          <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
           <button type="button" id="display-library-open">适配与组件</button>
           <span id="scope-breadcrumb" class="scope-breadcrumb">页面 / main</span>
         </div>
@@ -419,12 +417,14 @@
         <fieldset><legend>目标屏幕</legend>
           <label>设备 SDK <select id="target-lvgl"></select></label>
           <label><input id="target-fit" type="checkbox"> 等比适配、居中留边</label>
-          <label>宽 <input id="target-width" type="number" min="1" max="4096"></label>
-          <label>高 <input id="target-height" type="number" min="1" max="4096"></label>
+          <div id="target-dimensions" class="prop-grid">
+            <label>宽 <input id="target-width" type="number" min="1" max="4096"></label>
+            <label>高 <input id="target-height" type="number" min="1" max="4096"></label>
+          </div>
           <button type="button" id="target-save">应用目标</button>
           <p>编辑保留设计稿尺寸。交互预览、原生验证和生成使用此目标。</p>
         </fieldset>
-        <fieldset><legend>图片清晰度版本</legend>
+        <fieldset id="image-variants"><legend>图片清晰度版本</legend>
           <p id="variant-description"></p>
           <p>使用与 1× 图相同的裁切和透明边距；宽高均应为所选倍率。</p>
           <label>倍率 <select id="variant-density"><option>2</option><option>3</option><option>4</option></select> ×</label>
@@ -433,11 +433,13 @@
           <button type="button" id="variant-remove">移除该档</button>
         </fieldset>
         <fieldset><legend>公共组件库</legend>
-          <label>定义 <select id="shared-definitions"></select></label>
+          <div id="library-definitions">
+          <label>已有定义 <select id="shared-definitions"></select></label>
           <button type="button" id="shared-insert">插入实例</button>
           <button type="button" id="shared-export">显示定义 JSON</button>
           <p>各实例共用一份定义。可从实例右键菜单进入定义编辑，修改会应用到所有实例。含事件的公共组件使用生成 API V4。</p>
-          <label>新名称 <input id="shared-name" placeholder="status_card"></label>
+          </div>
+          <label>新定义名称 <input id="shared-name" placeholder="例如 status_card"></label>
           <button type="button" id="shared-extract">将选中控件树存为定义</button>
           <details><summary>跨工程复用定义</summary>
             <p>复制或粘贴定义 JSON。引用的图片和多清晰度资源须在目标工程中可用。</p>
@@ -458,8 +460,7 @@
             <input id="screen-w" type="number" hidden aria-hidden="true" />
             <input id="screen-h" type="number" hidden aria-hidden="true" />
           </div>
-          <p class="panel-hint">未选中控件时编辑当前页面画布尺寸。</p>
-          <p class="panel-hint">要找布局、样式或设备数据？点顶部「功能搜索」，输入你想做的事。</p>
+          <p id="page-settings-hint" class="panel-hint">点选画布或左侧树中的控件，即可编辑它的属性。</p>
         </section>
         <nav class="side-tabs" data-group="right">
           <button type="button" data-panel="code" class="on">代码</button>
@@ -554,7 +555,7 @@
               <label class="span-2">说明 <input name="description" placeholder="给设备端集成人员的说明" /></label>
               <div class="data-point-actions span-2">
                 <button type="submit" class="primary">保存数据点</button>
-                <button type="button" id="btn-data-delete" class="danger">删除</button>
+                <button type="button" id="btn-data-delete" class="danger" hidden>删除</button>
               </div>
             </form>
           </div>
@@ -581,8 +582,6 @@
           <pre id="log"></pre>
         </section>
       </aside>
-      <button type="button" id="drawer-left" class="drawer-btn" hidden>面板</button>
-      <button type="button" id="drawer-right" class="drawer-btn drawer-right" hidden>属性</button>
     </div>
     <section id="bottom-drawer" hidden aria-label="开发抽屉">
       <div id="bottom-drawer-resizer" role="separator" aria-orientation="horizontal"></div>
@@ -614,6 +613,7 @@
       <button type="button" data-query="按钮按下变色">按钮按下变色</button>
       <button type="button" data-query="显示传感器数值">显示传感器数值</button>
     </div>
+    <p class="command-guidance" role="status" hidden></p>
     <div class="command-items"></div>
     <small class="command-keys">↑ ↓ 选择结果 · Enter 打开 · Esc 关闭</small>
   </section>
@@ -655,7 +655,7 @@
         <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
         <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
         <div id="binding-point-options" class="binding-choice-list"></div>
-        <details class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+        <details id="binding-create-point" class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
       </section>
       <section class="binding-step" data-step="3" hidden>
         <div id="binding-mode-options" class="binding-choice-list"></div>

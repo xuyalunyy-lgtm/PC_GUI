@@ -83,7 +83,7 @@
       let rank = 3;
       if (!words.every((word) => text.includes(word))) {
         if (chineseWords.length < 2 || !chineseWords.every((word) => text.includes(word))) continue;
-        rank = 4;
+        rank = chineseWords.every((word) => label.includes(word)) ? 3 : 4;
       }
       if (label === phrase || entry.id === phrase) rank = 0;
       else if (label.includes(phrase)) rank = 1;
@@ -96,6 +96,7 @@
   function bindPalette(palette, registry) {
     const input = palette.querySelector("input");
     const host = palette.querySelector(".command-items");
+    const guidance = palette.querySelector(".command-guidance");
     const doc = palette.ownerDocument;
     let active = 0;
     let previousFocus = null;
@@ -132,7 +133,10 @@
       previousResults = signature;
       const selectedId = rows[active] && rows[active].dataset.commandId;
       host.replaceChildren();
-      rows = entries.map((entry) => {
+      const first = entries[0];
+      guidance.textContent = input.value.trim() && first?.reason ? first.label + "：" + first.reason : "";
+      guidance.hidden = !guidance.textContent;
+      rows = entries.filter((entry) => entry.enabled || entry.busy).map((entry) => {
         const button = doc.createElement("button");
         button.type = "button";
         button.id = "command-option-" + entry.id;
@@ -150,17 +154,11 @@
           detail.textContent = entry.description;
           button.appendChild(detail);
         }
-        if (entry.reason) {
-          const reason = doc.createElement("small");
-          reason.className = "command-reason";
-          reason.textContent = entry.reason;
-          button.appendChild(reason);
-        }
         button.addEventListener("click", () => { close(); void registry.execute(entry.id); });
         host.appendChild(button);
         return button;
       });
-      if (!rows.length) {
+      if (!rows.length && guidance.hidden) {
         const empty = doc.createElement("p");
         empty.className = "command-empty";
         empty.textContent = "没有找到相关功能。试试「自动排列」「跳转页面」或控件名；查页面名或控件 ID 请用左侧搜索。";
