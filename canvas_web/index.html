@@ -27,9 +27,9 @@
       <div class="cluster file">
         <div class="project-identity">
           <svg class="project-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-            <rect width="32" height="32" rx="9" fill="#304768"/>
-            <path d="m6 19 10 6 10-6" fill="none" stroke="#8ec6e1" stroke-width="2" stroke-linejoin="round"/>
-            <path d="m5 14 11-7 11 7-11 7z" fill="#c4dcff"/>
+            <rect width="32" height="32" rx="9" fill="var(--ui-selected)"/>
+            <path d="m6 19 10 6 10-6" fill="none" stroke="var(--ui-primary)" stroke-width="2" stroke-linejoin="round"/>
+            <path d="m5 14 11-7 11 7-11 7z" fill="var(--ui-primary-hover)"/>
           </svg>
           <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
         </div>
@@ -62,7 +62,7 @@
           <button type="button" id="btn-design" class="on" aria-pressed="true">编辑</button>
           <button type="button" id="btn-run" aria-pressed="false" title="在画布中操作控件，体验页面与事件">交互预览</button>
         </div>
-        <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
+        <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total" class="issue-count">0</span></button>
         <button type="button" data-cmd="generate">生成</button>
         <button type="button" id="btn-sim" class="simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
         <button type="button" id="drawer-left" aria-controls="left" aria-expanded="false" hidden>页面与控件</button>
@@ -622,7 +622,7 @@
       <div id="bottom-drawer-resizer" role="separator" aria-orientation="horizontal"></div>
       <div class="bottom-drawer-head">
         <nav class="side-tabs" data-group="bottom">
-          <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count">0</span></button>
+          <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count" class="issue-count">0</span></button>
           <button type="button" data-panel="code">代码</button>
           <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>

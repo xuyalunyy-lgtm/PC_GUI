@@ -1,8 +1,10 @@
 :root {
   --stage-bg: #171b22;
   --screen-bg: #f3f5f7;
-  --select: #3b82f6;
-  --assist: rgba(59, 130, 246, 0.35);
+  /* Editing overlays need to read over light and dark project pixels alike. */
+  --selection-rgb: 20 126 112;
+  --select: rgb(var(--selection-rgb));
+  --guide-rgb: 77 106 121;
   --text: #20252b;
 }
 
@@ -34,6 +36,7 @@ html, body {
   position: relative;
   overflow: hidden;
   background: var(--screen-bg);
+  scrollbar-color: #465365 transparent;
   box-shadow: 0 10px 40px rgba(0,0,0,0.35);
   z-index: 2;
 }
@@ -126,7 +129,7 @@ html, body {
 .sel-box {
   position: absolute;
   border: 2px solid var(--select);
-  box-shadow: 0 0 0 1px rgba(255,255,255,0.5) inset;
+  box-shadow: inset 0 0 0 1px #fff;
   pointer-events: none;
 }
 .sel-handle {
@@ -147,12 +150,12 @@ html, body {
 .sel-handle.handle-w { left: -5px; top: calc(50% - 4px); cursor: ew-resize; }
 .assist-bounds {
   position: absolute;
-  border: 1px dashed var(--assist);
+  border: 1px dashed rgb(var(--guide-rgb) / 45%);
 }
 .layout-guide {
   position: absolute;
-  border: 1px solid rgba(16, 185, 129, 0.55);
-  background: rgba(16, 185, 129, 0.04);
+  border: 1px solid rgb(var(--guide-rgb) / 60%);
+  background: rgb(var(--guide-rgb) / 4%);
   pointer-events: none;
   overflow: hidden;
 }
@@ -163,15 +166,15 @@ html, body {
   padding: 0 4px;
   font-size: 10px;
   line-height: 14px;
-  color: #ecfdf5;
-  background: rgba(6, 95, 70, 0.72);
+  color: #fff;
+  background: rgb(49 67 76 / 94%);
   border-radius: 2px;
   white-space: nowrap;
 }
 .layout-guide-axis {
   position: absolute;
   inset: 8px;
-  border: 1px dashed rgba(16, 185, 129, 0.35);
+  border: 1px dashed rgb(var(--guide-rgb) / 40%);
 }
 .layout-guide-axis.is-row {
   border-top: none;
@@ -187,7 +190,7 @@ html, body {
 }
 .layout-guide-track {
   position: absolute;
-  background: rgba(16, 185, 129, 0.35);
+  background: rgb(var(--guide-rgb) / 40%);
 }
 .layout-guide-track.is-col {
   top: 0;
@@ -203,26 +206,26 @@ html, body {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(to right, rgba(59,130,246,0.12) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(59,130,246,0.12) 1px, transparent 1px);
+    linear-gradient(to right, rgb(var(--guide-rgb) / 14%) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--guide-rgb) / 14%) 1px, transparent 1px);
 }
 .selection-marquee {
   position: absolute;
-  border: 1px solid #60a5fa;
-  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid var(--select);
+  background: rgb(var(--selection-rgb) / 12%);
   pointer-events: none;
 }
 .layout-drop-target {
   position: absolute;
-  border: 2px solid #f59e0b;
-  background: rgba(245, 158, 11, 0.12);
+  border: 2px solid #ad7324;
+  background: rgb(173 115 36 / 12%);
   pointer-events: none;
 }
 .snap-guide {
   position: absolute;
   pointer-events: none;
   z-index: 25;
-  background: #f43f5e;
+  background: #a36088;
 }
 .snap-guide.is-x {
   top: 0;
@@ -242,7 +245,7 @@ html, body {
   font-size: 11px;
   line-height: 16px;
   color: #fff;
-  background: rgba(15, 23, 42, 0.82);
+  background: rgb(24 28 29 / 94%);
   pointer-events: none;
   white-space: nowrap;
 }
@@ -254,8 +257,8 @@ html, body {
   margin: 8px 12px 0;
   padding: 6px 10px;
   border-radius: 6px;
-  background: #065f46;
-  color: #ecfdf5;
+  background: var(--ui-selected);
+  color: var(--ui-text);
   font-size: 12px;
   z-index: 5;
 }
@@ -263,13 +266,13 @@ html, body {
 #edit-scope-banner button {
   border: 0;
   border-radius: 4px;
-  background: #10b981;
-  color: #042f2e;
+  background: var(--ui-primary);
+  color: var(--ui-on-primary);
   padding: 3px 8px;
   cursor: pointer;
 }
 #stage.is-component-scope {
-  outline: 2px dashed rgba(16, 185, 129, 0.55);
+  outline: 2px dashed var(--ui-primary);
   outline-offset: 2px;
 }
 
@@ -280,8 +283,8 @@ html, body {
   bottom: 12px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: rgba(185, 28, 28, 0.92);
-  color: #fff;
+  background: var(--ui-error-bg);
+  color: var(--ui-error);
   font-size: 13px;
   z-index: 50;
 }

@@ -348,7 +348,7 @@
     wasmStartPromise = previewRuntime.load().then(function (ok) {
       if (!ok) {
         wasmStartPromise = null;
-        setPreviewMode("DOM 近似预览（WASM 未构建）", "dom");
+        setPreviewMode("DOM 近似预览（WASM 未构建）", "dom", "warning");
       } else {
         wasmReady = true;
         if (requestedFrame && isCurrentRequest(requestedFrame)) applyWasmProgram(requestedFrame, false);

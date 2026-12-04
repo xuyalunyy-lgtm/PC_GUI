@@ -773,8 +773,14 @@
       if ($("issue-count-warning")) $("issue-count-warning").textContent = String(counts.warning);
       if ($("issue-count-info")) $("issue-count-info").textContent = String(counts.info);
       const total = counts.error + counts.warning + counts.info;
-      if ($("issue-count-total")) $("issue-count-total").textContent = String(total);
-      if ($("drawer-issue-count")) $("drawer-issue-count").textContent = String(total);
+      const severity = counts.error ? "error" : counts.warning ? "warning" : "info";
+      const breakdown = `错误 ${counts.error}，警告 ${counts.warning}，信息 ${counts.info}`;
+      for (const badge of document.querySelectorAll(".issue-count")) {
+        badge.textContent = String(total);
+        badge.dataset.severity = severity;
+        badge.title = breakdown;
+        badge.parentElement.setAttribute("aria-label", `问题 ${total}：${breakdown}`);
+      }
       const drawer = $("bottom-drawer");
       if (!host || (drawer && drawer.hidden)) return;
       host.innerHTML = "";
