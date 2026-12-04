@@ -477,7 +477,12 @@
     requireWorkflow(document.activeElement === color && color.closest("details").open, "Pressed-state field was not revealed");
     const colorDialog = byId("color-palette");
     const swatch = (name) => props.querySelector(`[data-field="${name}"] .color-swatch`);
-    swatch("pressed_bg_color").click();
+    async function openSwatch(name) {
+      swatch(name).click();
+      // Reopening immediately after Apply waits for the previous property acknowledgement.
+      await waitFor(() => colorDialog.open && colorDialog.dataset.field === name, name + " color palette");
+    }
+    await openSwatch("pressed_bg_color");
     requireWorkflow(colorDialog.open && byId("color-default").hidden && byId("color-apply").disabled,
       "Opening a theme default must not supply an override");
     inputValue(byId("color-custom"), "#zz");
@@ -575,7 +580,7 @@
       "Submitting shared properties changed hidden settings");
     await selectWidgets([buttonId]);
     group("appearance").open = true;
-    swatch("text_color").click();
+    await openSwatch("text_color");
     byId("color-presets").querySelector('[data-color="#FFFFFF"]').click();
     inputValue(byId("color-hue"), "240");
     keyboard(byId("color-tone"), "End");
@@ -583,7 +588,7 @@
     requireWorkflow(byId("color-custom").value === "#0000E6", "Hue, saturation and brightness did not yield the expected RGB value");
     byId("color-apply").click();
     await waitFor(() => widget(buttonId).style?.text_color === "#0000E6", "applied spectrum text color");
-    swatch("pressed_bg_color").click();
+    await openSwatch("pressed_bg_color");
     byId("color-default").click();
     byId("color-apply").click();
     await waitFor(() => !widget(buttonId).styles?.some((rule) => rule.state === "pressed" && rule.props?.bg_color),
@@ -596,25 +601,25 @@
     requireWorkflow(swatch("border_color").classList.contains("is-mixed") && !swatch("text_color").getClientRects().length,
       "Mixed colors and inapplicable colors should look different");
     const mixedRevision = bridge.revision;
-    const chooseBlack = () => {
-      swatch("border_color").click();
+    const chooseBlack = async () => {
+      await openSwatch("border_color");
       requireWorkflow(colorDialog.open && byId("color-palette-context").textContent.includes("混合值") && byId("color-apply").disabled,
         "Mixed colors must start without a replacement value");
       byId("color-presets").querySelector('[data-color="#000000"]').click();
     };
-    chooseBlack();
+    await chooseBlack();
     byId("color-cancel").click();
     requireWorkflow(bridge.revision === mixedRevision && !widget(barId).style?.border_color &&
       widget(buttonId).style.border_color === "#123abc", "Cancel changed the selection's colors");
-    chooseBlack();
+    await chooseBlack();
     byId("color-apply").click();
     await waitFor(() => [barId, buttonId].every((id) => widget(id).style?.border_color === "#000000"), "applied mixed border color");
     requireWorkflow(bridge.revision === mixedRevision + 1, "One color selection should make one edit");
-    swatch("border_color").click();
+    await openSwatch("border_color");
     byId("color-default").click();
     byId("color-apply").click();
     await waitFor(() => [barId, buttonId].every((id) => !widget(id).style?.border_color), "removed color overrides");
-    swatch("border_color").click();
+    await openSwatch("border_color");
     await selectWidgets([barId]);
     requireWorkflow(!colorDialog.open, "Changing the selection left a stale color dialog open");
     return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
@@ -831,6 +836,7 @@
     const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
     requireWorkflow(style("#left").colorScheme === "light" && style("#screen").colorScheme === "dark",
       "The editor color scheme leaked into the legacy device preview");
+    requireWorkflow(style("#screen").boxShadow !== "none", "The DOM device lost the paint layer used for Windows text antialiasing");
     const add = style("#btn-add-widget");
     checkContrast("primary", add.color, add.backgroundColor);
     const mode = style("#toolbar .mode-switch button.on");
