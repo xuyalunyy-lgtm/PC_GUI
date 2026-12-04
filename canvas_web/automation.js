@@ -829,9 +829,20 @@
       ratios[name] = Number(ratio.toFixed(2));
     }
     const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+    requireWorkflow(style("#left").colorScheme === "light" && style("#screen").colorScheme === "dark",
+      "The editor color scheme leaked into the legacy device preview");
     const add = style("#btn-add-widget");
     checkContrast("primary", add.color, add.backgroundColor);
+    const mode = style("#toolbar .mode-switch button.on");
+    checkContrast("active_mode", mode.color, mode.backgroundColor);
     checkContrast("selected_detail", style(".widget-tree-row.active .tree-detail").color, style(".widget-tree-row.active").backgroundColor);
+    for (const search of document.querySelectorAll("#left .nav-search")) {
+      const input = search.querySelector("input").getBoundingClientRect();
+      const icon = search.querySelector("svg").getBoundingClientRect();
+      requireWorkflow(icon.width > 0 && icon.left >= input.left && icon.right <= input.right &&
+        Math.abs((icon.top + icon.bottom - input.top - input.bottom) / 2) <= 1,
+        "Navigation search icon is outside the field or not centered: " + search.querySelector("input").id);
+    }
     checkContrast("placeholder", style("#page-search", "::placeholder").color, style("#page-search").backgroundColor);
     checkContrast("field_edge", style("#page-search").borderTopColor, style("#left").backgroundColor, 3);
     document.getElementById("page-search").focus();
@@ -886,6 +897,11 @@
     const screen = bridge.snapshot.screen;
     requireWorkflow(byId("status-target").textContent === `LVGL ${bridge.uiProjection.lvgl_release} · ${screen.width} × ${screen.height}` &&
       byId("status-bar").contains(byId("preview-mode")), "Footer does not identify the current project and preview backend");
+    const caption = byId("artboard-name").parentElement.getBoundingClientRect();
+    requireWorkflow(byId("artboard-name").textContent === bridge.uiProjection.current_page &&
+      byId("artboard-size").textContent === `${screen.width} × ${screen.height}` &&
+      caption.top >= byId("canvas-toolbar").getBoundingClientRect().bottom && caption.bottom <= byId("screen").getBoundingClientRect().top,
+      "Artboard caption is stale or overlaps the toolbar or device pixels");
     return { ok: true };
   }
 
@@ -933,8 +949,10 @@
     byId("display-library-close").click();
     const back = byId("scope-breadcrumb");
     requireWorkflow(!back.disabled && back.getClientRects().length, "Component return action is inaccessible");
+    requireWorkflow(byId("artboard-name").textContent === "captioned", "Artboard still identifies the page inside a component");
     back.click();
     await waitFor(() => !bridge.options.edit_scope && back.disabled, "returned from component to page");
+    requireWorkflow(byId("artboard-name").textContent === "main", "Artboard still identifies the component after returning");
     return {ok: true, declared_override: "caption", sdk: "8.4.0"};
   }
 
