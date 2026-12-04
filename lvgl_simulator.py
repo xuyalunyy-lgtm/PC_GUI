@@ -821,11 +821,12 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
 
 
-def referenced_project_font_sizes(generated_dir: Path) -> list[int]:
+def referenced_project_font_sizes(generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
     sizes: set[int] = set()
     if not generated_dir.is_dir():
         return []
-    for path in generated_dir.rglob("*.c"):
+    candidates = sources if sources is not None else generated_dir.rglob("*.c")
+    for path in candidates:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
@@ -835,9 +836,9 @@ def referenced_project_font_sizes(generated_dir: Path) -> list[int]:
     return sorted(sizes)
 
 
-def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path) -> list[int]:
+def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
     sizes = set(project_font_sizes(spec))
-    sizes.update(referenced_project_font_sizes(generated_dir))
+    sizes.update(referenced_project_font_sizes(generated_dir, sources=sources))
     return sorted(sizes)
 
 
@@ -1049,18 +1050,13 @@ def preflight(
     return findings
 
 
-def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_sources: list[Path], asset_sources: list[Path],
+def _cmake_text(project: SimulatorProject, profile: dict[str, Any], sources: list[Path], include_dirs: list[Path],
                 *, interlude: bool = False) -> str:
     lvgl_root = Path(str(profile["lvgl_root"])).as_posix()
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
-    # Generators return the files produced by this revision. Preserved user
-    # hooks stay in the target while stale files from a previous API do not.
-    font_dir = project.generated_dir / "dependencies" / "fonts"
-    if font_dir.is_dir():
-        generated_sources.extend(font_dir.glob("*.c"))
-    source_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(set(generated_sources)))
-    asset_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(asset_sources))
-    assets_set = f"set(UI_ASSET_SOURCES\n    {asset_lines}\n)" if asset_lines else "set(UI_ASSET_SOURCES)"
+    source_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sources)
+    include_lines = "\n    ".join(f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{path.relative_to(project.root).as_posix()}"'
+                                  for path in include_dirs)
     backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     extra_includes = ""
     extra_defs = "UI_LIVE_PREVIEW=1"
@@ -1112,17 +1108,9 @@ add_subdirectory("{lvgl_root}" lvgl_build EXCLUDE_FROM_ALL)
 {lvgl_sdl_includes}set(UI_GENERATED_SOURCES
     {source_lines}
 )
-{assets_set}
-add_executable({project.executable_name[:-4]} simulator_main.c{video_source} ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
+add_executable({project.executable_name[:-4]} simulator_main.c{video_source} ${{UI_GENERATED_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/data"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/user"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
-    {extra_includes})
+    {include_lines}{extra_includes})
 target_compile_definitions({project.executable_name[:-4]} PRIVATE {extra_defs})
 target_link_libraries({project.executable_name[:-4]} PRIVATE {extra_libs})
 {post_build}'''
@@ -1824,6 +1812,17 @@ int main(int argc, char **argv) {{
 '''
 
 
+def _native_ui_inputs(generated: Path, api: int, emitted: list[Path]) -> tuple[list[Path], list[Path]]:
+    if api >= 2:
+        # Read the manifest generate() just wrote, including preserved user modules.
+        build = json.loads((generated / "ui_manifest.json").read_bytes())["build"]
+        return [generated / name for name in build["sources"]], [generated / name for name in build["include_dirs"]]
+    # V1's public delivery format predates the build inventory.
+    includes = [generated / name for name in (".", "pages", "components", "data", "router", "user")]
+    source_dirs = {*includes, generated / "dependencies/lvgl_assets"}
+    return [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs], includes
+
+
 def create_project(
     spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
     document_dir: Path | None = None,
@@ -1848,26 +1847,28 @@ def create_project(
     generated_dir = root / "generated"
     build_dir = root / "build"
     emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources)
+    sources, includes = _native_ui_inputs(generated_dir, api, emitted)
+    dependencies = generated_dir / "dependencies"
+    font_dir = dependencies / "fonts"
+    ui_sources = [path for path in sources if dependencies not in path.parents]
+    sizes = _generation_font_sizes(project_spec, generated_dir, sources=ui_sources)
     font_profile = {**find_font_converter(), **profile}
-    generate_project_font(project_spec, generated_dir, font_profile)
+    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes)
+    sources = [path for path in sources if path.parent != font_dir]
+    if font is not None:
+        sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)
+    if font_dir not in includes:
+        includes.append(font_dir)  # Even a preview using LVGL's default font has a generated alias header.
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
     delivery_profile["lvgl_major"] = project_target(project_spec).major
-    assets_dir = generated_dir / "dependencies" / "lvgl_assets"
-    asset_sources = [path for path in emitted if path.parent == assets_dir and path.suffix == ".c"]
-    source_dirs = {generated_dir / name for name in ("pages", "components", "data", "router", "user")}
-    generated_sources = [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs]
-    for name, minimum in (("ui_user_hooks.c", 2), ("ui_device_data_port.c", 3)):
-        path = generated_dir / "user" / name
-        if api >= minimum and path.is_file():
-            generated_sources.append(path)
-    delivery_profile["assets_dir"] = str(assets_dir)
+    delivery_profile["assets_dir"] = str(dependencies / "lvgl_assets")
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     if interlude:
         _write_text_if_changed(root / "video_target.h", interlude)
         source = RESOURCE_ROOT / "infrastructure" / "simulator_mp4.cpp"
         _write_text_if_changed(root / source.name, source.read_text(encoding="utf-8"))
-    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources,
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, sources, includes,
                                                                interlude=bool(interlude)))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
     if v8:

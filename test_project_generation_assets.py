@@ -420,8 +420,17 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
                 else:
                     self.assertNotIn("generated/pages/page_home.c", cmake)
         (native.generated_dir / "dependencies/lvgl_assets/ui_img_stale.c").touch()
+        font_dir = native.generated_dir / "dependencies/fonts"
+        (font_dir / "unused.c").write_text("/* ui_project_font_99 */", encoding="utf-8")
+        (native.generated_dir / "user/unrelated.c").write_text("/* ui_project_font_88 */", encoding="utf-8")
         create_project(spec, output, profile, resources=self.resources)
-        self.assertNotIn("ui_img_stale", (native.root / "CMakeLists.txt").read_text(encoding="utf-8"))
+        cmake = (native.root / "CMakeLists.txt").read_text(encoding="utf-8")
+        build = json.loads((native.generated_dir / "ui_manifest.json").read_bytes())["build"]
+        self.assertCountEqual([line.strip().strip('"') for line in cmake.splitlines() if line.endswith('.c"')],
+                              ["generated/" + source for source in build["sources"]])
+        font_header = (font_dir / "ui_project_font.h").read_text(encoding="utf-8")
+        self.assertNotIn("ui_project_font_99", font_header)
+        self.assertNotIn("ui_project_font_88", font_header)
         (self.images / "图标/徽章.png").unlink()
         new_output = self.root / "failed-native"
         with self.assertRaisesRegex(ValueError, r"component:card\.indicator\.asset"):
