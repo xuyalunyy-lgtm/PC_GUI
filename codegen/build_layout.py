@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from codegen.ir import ProjectIR as V2Project
@@ -66,11 +65,3 @@ def device_build(project: V2Project | V3Project, font_sources: Iterable[str] = (
 def emit_cmake(project: V2Project | V3Project, font_sources: Iterable[str] = ()) -> str:
     """Standalone emitter, also available through codegen.emitters."""
     return device_build(project, font_sources).cmake(project.project)
-
-
-def delivery_files(out: Path, written: list[Path], preserved: Iterable[Path]) -> list[str]:
-    """Inventory this generation, including user files omitted from its write result."""
-    files = {path.relative_to(out).as_posix() for path in written}
-    files.update(path.relative_to(out).as_posix() for path in preserved)
-    files.add("ui_manifest.json")
-    return sorted(files)

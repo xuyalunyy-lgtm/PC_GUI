@@ -43,6 +43,8 @@ target_link_libraries(firmware PRIVATE ui_generated)
 
 `generated_files` 是交付文件清单，还包括预览、测试、原始图片和报告；请勿把整个目录的 `*.c` 递归加入固件。旧导出包没有 `build` 字段，可继续使用其中的 `CMakeLists.txt`，或重新导出以获得构建清单。
 
+重复导出时，`user/` 下已有的 hooks、设备数据端口和兼容适配器保留原内容。每个 `.h` 和 `.c` 独立处理：缺少哪一个，就补哪一个。内容未变的页面源码保留修改时间，增量构建可复用对应的目标文件。
+
 ## 实例与内存
 
 多实例：每个显示栈持有独立 hooks 和 router；每个 router 同时只保留一个活动页面的 LVGL 对象树。若需要应用预分配路由上下文，使用 `ui_router_storage_size()`、`ui_router_storage_alignment()` 和 `ui_router_init_in_place()`，结束后调用 `ui_router_deinit()`。这只预分配上下文；LVGL 对象和回页快照仍使用 LVGL 堆。
@@ -68,4 +70,4 @@ target_link_libraries(firmware PRIVATE ui_generated)
 generate(spec, out, generator_api_version=1)
 ```
 
-Qt 与 `lvgl_version != "9"` 默认保持 v1。
+Qt 和仅指定 `lvgl_version: "8"` 的旧草稿默认使用 v1；显式选择 `lvgl_release: "8.4.0"` 的板端工程使用 v2。

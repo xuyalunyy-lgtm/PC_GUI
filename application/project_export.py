@@ -25,7 +25,8 @@ _RECEIPT = ".agent-gui/export-ownership.json"
 _RECEIPT_SCHEMA = "agent-gui.export-ownership.v1"
 _MANIFEST = "ui_manifest.json"
 _USER = ("user/ui_user_hooks.h", "user/ui_user_hooks.c",
-         "user/ui_device_data_port.h", "user/ui_device_data_port.c")
+         "user/ui_device_data_port.h", "user/ui_device_data_port.c",
+         "user/ui_data_port_v2_compat.h", "user/ui_data_port_v2_compat.c", "user/v2_to_v3_migration_report.json")
 _CODE = {".c", ".cpp", ".h"}
 _LAYOUT = (".agent-gui", "pages", "components", "router", "dependencies", "dependencies/images",
            "dependencies/lvgl_assets", "dependencies/fonts", "data", "preview", "test_support", "user", "user/legacy_slots")
@@ -568,24 +569,13 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
                       if kind == "file" and name.startswith("user/legacy_slots/") and name.endswith((".txt", ".original", "/migration_report.json"))}
     user_names = _USER[:2] if api == 2 else _USER if api >= 3 else ()
     users = {name: raw for name in user_names if (raw := baseline.read(name)) is not None}
-    # Modern emitters also write these user-side migration aids unconditionally.
-    if api >= 3:
-        for name in ("user/ui_data_port_v2_compat.h", "user/ui_data_port_v2_compat.c",
-                     "user/v2_to_v3_migration_report.json"):
-            if (raw := baseline.read(name)) is not None:
-                users[name] = raw
-
     with TemporaryDirectory(prefix="agent-gui-export-") as temporary:
         stage = Path(temporary) / "package"
         stage.mkdir()
-        for name in user_names:
-            # V3/V4 skip both hook stubs when the C file is present. Let them
-            # generate a missing header, then restore the existing C verbatim.
-            if name not in users or (api >= 3 and name == _USER[1] and _USER[0] not in users):
-                continue
+        for name, raw in users.items():
             path = stage / name
             path.parent.mkdir(exist_ok=True)
-            path.write_bytes(users[name])
+            path.write_bytes(raw)
         returned = emit(stage)
         staged = _stage_files(stage)
         relative_paths = []

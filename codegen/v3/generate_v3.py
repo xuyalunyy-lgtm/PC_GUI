@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from codegen.build_layout import DeviceBuild, delivery_files, device_build, emit_cmake
+from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.device_requirements import compile_checks, device_manifest
+from codegen.project_files import delivery_files, write_generated as _write, write_user_files
 from data_contract import binding_priority, ownership_priority
 from codegen.v3.ir import ProjectIR
 from codegen.v3.lower import lower_project
@@ -30,24 +29,6 @@ from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converte
 from infrastructure.assets import materialize_dependencies
 from domain.project import normalize_project, validate_project
 from infrastructure.project_assets import ProjectAssets
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-    return path
 
 
 def emit_common_header() -> str:
@@ -308,9 +289,6 @@ def generate_v3(
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
     paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header(api_version=api_version)))
-    compat_header, compat_source = emit_v2_compat_adapter()
-    paths.append(_write(out / "user" / "ui_data_port_v2_compat.h", compat_header))
-    paths.append(_write(out / "user" / "ui_data_port_v2_compat.c", compat_source))
     paths.append(_write(out / "data" / "ui_data_bindings.h", emit_data_bindings_header(ir)))
     paths.append(_write(out / "data" / "ui_data_bindings.c", emit_data_bindings_source(ir)))
     mock_h, mock_c = emit_mock_data_port(ir)
@@ -343,22 +321,15 @@ def generate_v3(
     paths.append(_write(out / "router" / "ui_router.h", rh))
     paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + rc))
 
-    user_h = out / "user" / "ui_user_hooks.h"
-    user_c = out / "user" / "ui_user_hooks.c"
-    if not (preserve_user and user_c.is_file()):
-        uh, uc = emit_user_hooks_stub()
-        paths.append(_write(user_h, uh))
-        paths.append(_write(user_c, uc))
-
-    device_h = out / "user" / "ui_device_data_port.h"
-    device_c = out / "user" / "ui_device_data_port.c"
-    if not (preserve_user and device_c.is_file()):
-        dh, dc = emit_device_port_stub()
-        paths.append(_write(device_h, dh))
-        paths.append(_write(device_c, dc))
-    elif not device_h.is_file():
-        dh, _dc = emit_device_port_stub()
-        paths.append(_write(device_h, dh))
+    hook_h, hook_c = emit_user_hooks_stub()
+    port_h, port_c = emit_device_port_stub()
+    compat_h, compat_c = emit_v2_compat_adapter()
+    user_files = {
+        out / "user/ui_user_hooks.h": hook_h, out / "user/ui_user_hooks.c": hook_c,
+        out / "user/ui_device_data_port.h": port_h, out / "user/ui_device_data_port.c": port_c,
+        out / "user/ui_data_port_v2_compat.h": compat_h, out / "user/ui_data_port_v2_compat.c": compat_c,
+    }
+    paths.extend(write_user_files(user_files, preserve=preserve_user))
 
     build = device_build(ir, font_sources)
     paths.append(_write(out / "CMakeLists.txt", build.cmake(ir.project)))
@@ -368,9 +339,9 @@ def generate_v3(
     paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
     paths.append(preview_path)
-    quality_paths = write_quality_artifacts(out, ir, paths, resources=resources)
+    quality_paths = write_quality_artifacts(out, ir, sorted(set(paths).union(user_files)), resources=resources)
     paths.extend(quality_paths)
-    generated_rel = delivery_files(out, paths, (user_h, user_c, device_h, device_c))
+    generated_rel = delivery_files(out, paths, user_files)
     manifest = emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict(), device=device, build=build)
     paths.append(_write(out / "ui_manifest.json", manifest))
     return paths

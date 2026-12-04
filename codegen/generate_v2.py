@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from codegen.build_layout import DeviceBuild, delivery_files, device_build, emit_cmake
+from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.device_requirements import compile_checks, device_manifest
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
+from codegen.project_files import delivery_files, write_generated as _write, write_user_files
 from codegen.runtime_state import (
     emit_route_snapshots,
     emit_runtime_state_declarations,
@@ -1515,24 +1514,6 @@ def emit_ui_generated_header(project: ProjectIR) -> str:
     return w.text()
 
 
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-    return path
-
-
 def _extract_legacy_slots(text: str) -> list[dict[str, Any]]:
     markers = [
         ("USER_SLOTS", "/* === USER SLOTS BEGIN === */", "/* === USER SLOTS END === */"),
@@ -1655,13 +1636,9 @@ def generate_v2(
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(project)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(project)))
 
-    user_h = out / "user" / "ui_user_hooks.h"
-    user_c = out / "user" / "ui_user_hooks.c"
     stub_h, stub_c = emit_user_hooks_stub()
-    if not user_h.exists() or not preserve_user:
-        paths.append(_write(user_h, stub_h))
-    if not user_c.exists() or not preserve_user:
-        paths.append(_write(user_c, stub_c))
+    user_files = {out / "user/ui_user_hooks.h": stub_h, out / "user/ui_user_hooks.c": stub_c}
+    paths.extend(write_user_files(user_files, preserve=preserve_user))
 
     build = device_build(project, font_sources)
     paths.append(_write(out / "CMakeLists.txt", build.cmake(project.project)))
@@ -1669,7 +1646,7 @@ def generate_v2(
         paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
     manifest = json.loads(emit_manifest(project, build=build))
     manifest.update(device)
-    manifest["generated_files"] = delivery_files(out, paths, (user_h, user_c))
+    manifest["generated_files"] = delivery_files(out, paths, user_files)
     # delete stale generated files recorded previously + leftover v1 names
     old_manifest_path = out / "ui_manifest.json"
     if old_manifest_path.is_file():
