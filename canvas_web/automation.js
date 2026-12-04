@@ -654,6 +654,13 @@
     const expected = ["#102030", "#204060", "#984223", "#ABCDEF", "#283849", "#543210", "#346789", "#56789A", pressed];
     requireWorkflow(shown().length === expected.length && expected.every(swatch), "Project palette omitted styles or included unrelated strings");
     swatch(pressed).click();
+    for (const chip of document.querySelectorAll("#color-palette button[data-color]")) {
+      const channels = chip.dataset.color.slice(1).match(/../g).map((part) => parseInt(part, 16));
+      requireWorkflow(getComputedStyle(chip).backgroundColor === `rgb(${channels.join(", ")})`,
+        "Workbench styling changed the displayed swatch " + chip.dataset.color);
+    }
+    requireWorkflow(getComputedStyle(byId("color-sample")).backgroundColor === getComputedStyle(swatch(pressed)).backgroundColor,
+      "The selected project swatch and the color sample differ");
     byId("color-cancel").click();
     await open();
     requireWorkflow(!swatch(pressed) && bridge.revision === initial && !bridge.uiProjection.dirty, "Cancel changed the old V8 draft or its recent colors");
@@ -689,6 +696,61 @@
     requireWorkflow(section.hidden && !list.children.length && !byId("color-presets").hidden, "An empty project should only offer built-in colors");
     byId("color-cancel").click();
     return { ok: true, unique: expected.length, component_state_color: pressed };
+  }
+
+  async function verifyWorkbenchColors() {
+    const main = { name: "main", widgets: [
+      { id: "picture", type: "image", asset: "missing-palette-fixture.png", width: 32, height: 32 },
+    ] };
+    const project = { project: "issue_colors", framework: "lvgl", lvgl_version: "8", screen: { width: 320, height: 240 },
+      initial_page: "main", pages: [main, { name: "unused", widgets: [] }] };
+    await command("open_text", { text: JSON.stringify(project), discard: true });
+    await selectWidgets(["picture"]);
+
+    const ratios = {};
+    // Read the result of the CSS cascade. Translucent ink or surfaces would need compositing first.
+    function luminance(rgb) {
+      const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(rgb);
+      requireWorkflow(match, "Expected an opaque sRGB color, got " + rgb);
+      const linear = match.slice(1).map((channel) => {
+        const value = Number(channel) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    }
+    function checkContrast(name, ink, background, minimum = 4.5) {
+      const [dark, light] = [luminance(ink), luminance(background)].sort((a, b) => a - b);
+      const ratio = (light + 0.05) / (dark + 0.05);
+      requireWorkflow(ratio >= minimum, `${name} contrast ${ratio.toFixed(2)} is below ${minimum}:1`);
+      ratios[name] = Number(ratio.toFixed(2));
+    }
+    const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+    const add = style("#btn-add-widget");
+    checkContrast("primary", add.color, add.backgroundColor);
+    checkContrast("selected_detail", style(".widget-tree-row.active .tree-detail").color, style(".widget-tree-row.active").backgroundColor);
+    checkContrast("placeholder", style("#page-search", "::placeholder").color, style("#page-search").backgroundColor);
+    checkContrast("field_edge", style("#page-search").borderTopColor, style("#left").backgroundColor, 3);
+    document.getElementById("page-search").focus();
+    const focused = style("#page-search");
+    requireWorkflow(focused.outlineStyle !== "none" && parseFloat(focused.outlineWidth) >= 2, "Search lost its focus ring");
+    checkContrast("focus_ring", focused.outlineColor, style("#left").backgroundColor, 3);
+
+    const badges = ["issue-count-total", "drawer-issue-count"].map((id) => document.getElementById(id));
+    async function issueTone(severity, total) {
+      await waitFor(() => badges.every((badge) => badge.dataset.severity === severity && badge.textContent === String(total)),
+        `both issue counts showing ${total} (${severity})`);
+      const [top, drawer] = badges.map((badge) => getComputedStyle(badge));
+      requireWorkflow(top.color === drawer.color && top.backgroundColor === drawer.backgroundColor, "Issue colors disagree across panels");
+      checkContrast("issues_" + severity, top.color, top.backgroundColor);
+      return top.color;
+    }
+    const error = await issueTone("error", 2); // Missing image plus unreachable page.
+    await command("delete", {});
+    const warning = await issueTone("warning", 1);
+    await command("delete_page", { page: "unused" });
+    const quiet = await issueTone("info", 0);
+    requireWorkflow(new Set([error, warning, quiet]).size === 3, "Issue severity colors remained stale after fixes");
+    return { ok: true, contrast: ratios };
   }
 
   async function verifyWorkbenchChrome() {
@@ -823,6 +885,7 @@
       checks.feature_discovery = await verifyFeatureDiscovery();
       checks.component_inspector = await verifyComponentInspector();
       checks.project_colors = await verifyProjectColors();
+      checks.workbench_colors = await verifyWorkbenchColors();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {
