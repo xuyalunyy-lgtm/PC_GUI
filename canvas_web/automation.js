@@ -698,6 +698,110 @@
     return { ok: true, unique: expected.length, component_state_color: pressed };
   }
 
+  async function verifyDesignReview() {
+    const $ = id => document.getElementById(id);
+    const start = { id: "start", type: "button", text: "Start", x: 8, y: 12, width: 90, height: 32,
+      events: {clicked: {action: "navigate", page: "other"}}, external_control: {properties: ["text"]} };
+    const original = {project: "design_review", framework: "lvgl", lvgl_version: "9", screen: {width: 320, height: 240},
+      initial_page: "main", pages: [{name: "main", widgets: [start, ...["left", "right"].map((id, i) => (
+        { id, type: "component", component: "card", x: 110 + i * 95, width: 90, height: 32 }))]}, {name: "other", widgets: []}],
+      components: [{name: "card", width: 90, height: 32, widgets: [{id: "face", type: "button", width: 90, height: 32,
+        style: {bg_color: "#124433", radius: 3}, styles: [{state: "pressed", props: {bg_color: "#448866"}}]}]}]};
+    function attach(id, file) {
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      $(id).files = transfer.files;
+      $(id).dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    const png = canvas => new Promise(resolve => canvas.toBlob(blob => resolve(new File([blob], "设计稿.png", {type: "image/png"}))));
+    const open = async () => {
+      $("design-review-open").click();
+      await waitFor(() => $("design-review").open, "design review dialog");
+    };
+    const button = () => bridge.snapshot.pages[0].widgets[0];
+    await command("open_text", {text: JSON.stringify(original), discard: true});
+    await waitFor(() => bridge.snapshot?.project === original.project, "review document");
+    await selectWidgets(["start"]);
+    await startWasmAcceptance();
+    const initial = bridge.revision;
+    const image = await png($("lvgl-canvas"));
+    await open();
+    attach("reference-file", image);
+    await waitFor(() => !$("design-reference-layer").hidden, "reference overlay");
+    requireWorkflow(getComputedStyle($("design-reference-layer")).pointerEvents === "none", "Reference intercepted editing");
+    $("reference-pixels").open = true;
+    await waitFor(() => $("reference-map").width === 320, "reference pixels");
+    $("reference-frame").click();
+    requireWorkflow($("reference-diff").textContent.includes("：0 / 76800"), "WASM reference comparison: " + $("reference-diff").textContent);
+    const capture = document.createElement("canvas");
+    capture.width = 320; capture.height = 240;
+    const ctx = capture.getContext("2d");
+    ctx.drawImage($("lvgl-canvas"), 0, 0);
+    const pixel = ctx.getImageData(20, 20, 1, 1);
+    pixel.data[0] ^= 255;
+    ctx.putImageData(pixel, 20, 20);
+    attach("reference-capture", await png(capture));
+    await waitFor(() => $("reference-diff").textContent.includes("：1 / 76800") && $("reference-diff").textContent.includes("(20, 20)–(20, 20)"), "single-pixel native screenshot difference");
+    $("review-files").open = true;
+    $("review-baseline").click();
+    $("review-close").click();
+    requireWorkflow(bridge.revision === initial && !bridge.uiProjection.dirty, "Importing the reference or baseline edited the document");
+    await command("set_page", {page: "other"});
+    await waitFor(() => $("design-reference-layer").hidden, "per-page reference isolation");
+    await setSelectedPage("main", "start");
+    requireWorkflow(!$("design-reference-layer").hidden, "Returning to the page lost the reference");
+    await command("set_run_mode", {run: true});
+    await waitFor(() => $("design-reference-layer").hidden, "reference hidden during interaction");
+    await command("set_run_mode", {run: false});
+    await selectWidgets(["start"]);
+    await command("apply_properties", {patch: {y: 20}});
+    await waitFor(() => button().y === 20, "local position edit");
+    const local = bridge.revision;
+    const updated = JSON.parse(JSON.stringify(original));
+    Object.assign(updated.pages[0].widgets[0], {y: 24, width: 140, events: {}});
+    updated.components[0].widgets[0].style.radius = 8;
+    await open();
+    attach("review-updated", new File([JSON.stringify(updated)], "新版.json", {type: "application/json"}));
+    $("review-compare").click();
+    await waitFor(() => $("review-rows").children.length === 3, "visual three-way review");
+    requireWorkflow(bridge.revision === local && !$("review-rows").querySelector('[data-conflict="true"] input').checked &&
+      $("review-rows").textContent.includes("2 个实例"), "Conflicts or shared component impact were not shown");
+    $("review-none").click();
+    requireWorkflow($("review-apply").disabled, "An empty review was applicable");
+    $("review-safe").click();
+    $("review-apply").click();
+    await waitFor(() => !$("design-review").open && button().width === 140, "review confirmation");
+    requireWorkflow(bridge.revision === local + 1 && button().y === 20 && button().events.clicked.page === "other" &&
+      button().external_control.properties[0] === "text" && bridge.snapshot.components[0].widgets[0].style.radius === 8,
+      "Selective merge lost the local edit, callback, setter or component");
+    await command("undo");
+    await waitFor(() => button().width === 90 && bridge.snapshot.components[0].widgets[0].style.radius === 3, "single undo for design review");
+    await open();
+    $("review-appearance").open = true;
+    $("review-copy").click();
+    await waitFor(() => $("review-rows").children.length === 3, "reuse component appearance");
+    $("review-cancel").click();
+    requireWorkflow(!button().style && $("review-results").hidden, "Cancelling copied a style");
+    $("review-copy").click();
+    await waitFor(() => !$("review-apply").disabled, "appearance confirmation");
+    $("review-apply").click();
+    await waitFor(() => button().styles?.[0]?.props.bg_color === "#448866", "copied pressed style");
+    requireWorkflow(button().y === 20 && button().text === "Start", "Style reuse changed layout or text");
+    await command("open_text", {text: JSON.stringify({...original, lvgl_version: "8"}), discard: true});
+    await waitFor(() => bridge.uiProjection.lvgl_release === "8.4.0" && $("design-reference-layer").hidden, "V8 design document");
+    await open();
+    requireWorkflow($("reference-frame").hidden && !$("review-baseline-label").textContent &&
+      !$("review-updated").files.length, "New document inherited a draft or V8 offered a DOM pixel comparison");
+    $("reference-section").open = true;
+    attach("reference-file", image);
+    await waitFor(() => !$("design-reference-layer").hidden, "V8 reference overlay");
+    $("reference-pixels").open = true;
+    attach("reference-capture", await png(capture));
+    await waitFor(() => $("reference-diff").textContent.includes("：1 / 76800"), "V8 comparison uses supplied PNG");
+    $("review-close").click();
+    return {ok: true, native_png_changed_pixels: 1, shared_instances: 2};
+  }
+
   async function verifyWorkbenchColors() {
     const main = { name: "main", widgets: [
       { id: "picture", type: "image", asset: "missing-palette-fixture.png", width: 32, height: 32 },
@@ -886,6 +990,7 @@
       checks.component_inspector = await verifyComponentInspector();
       checks.project_colors = await verifyProjectColors();
       checks.workbench_colors = await verifyWorkbenchColors();
+      checks.design_review = await verifyDesignReview();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {

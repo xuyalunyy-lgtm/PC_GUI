@@ -1936,6 +1936,7 @@
         }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      window.DesignReview.sync(next, previous);
       updateFileTitle(next);
       if (!previous || next.legacy_assets !== previous.legacy_assets
           || next.desktop_file_io !== previous.desktop_file_io || next.asset_context_token !== previous.asset_context_token) {
@@ -3510,6 +3511,13 @@
       { id: "display-target", label: "屏幕适配与设备 SDK", keywords: "分辨率 屏幕缩放 更换版本 切换版本 LVGL 8.4.0 9.5.0 display target",
         description: "保留设计尺寸，为目标屏幕等比缩放、居中留边，或切换工程使用的 LVGL 版本。",
         unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
+      { id: "design-review", label: "设计校对 · 参考图与局部改稿", keywords: "设计图 还原 叠图 对照 取色 测距 像素差异 复用外观 第二版 改稿 冲突",
+        description: "叠加本页参考 PNG、比较渲染像素，或按控件 ID 审阅两版工程的外观变化。",
+        unavailable: editUnavailable, run: async () => {
+          const prepared = await preparePreviewEdits();
+          if (!prepared.ok) return prepared;
+          window.DesignReview.open();
+        } },
       { id: "shared-components", label: "复用公共组件", keywords: "组件库 重复使用 控件模板 复用卡片 跨页面复用 component",
         description: "把控件树存为定义，再插入多个实例；修改定义会一起更新。含事件的公共组件需要 LVGL 9 / API v4。",
         unavailable: editUnavailable, run: () => showDisplayLibrary("shared-name") },

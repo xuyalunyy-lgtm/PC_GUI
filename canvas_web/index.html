@@ -426,16 +426,63 @@
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
           <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
           <button type="button" id="display-library-open">适配与组件</button>
+          <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog">设计校对</button>
+          <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
         </div>
         <div id="stage-slot">
           <div id="stage">
             <canvas id="lvgl-canvas" hidden aria-label="LVGL WASM preview"></canvas>
             <div id="screen" data-preview-fallback="dom"></div>
+            <img id="design-reference-layer" alt="" draggable="false" hidden />
             <div id="assist" hidden></div>
             <div id="selection"></div>
           </div>
         </div>
       </main>
+      <dialog id="design-review" aria-labelledby="design-review-title">
+        <header class="popover-head"><h2 id="design-review-title">设计校对</h2><button type="button" id="review-close">关闭</button></header>
+        <p id="review-context"></p>
+        <details id="reference-section" name="design-review-mode" open><summary>对照本页设计图</summary>
+          <p>选择与设计尺寸相同的 1× PNG。参考图仅在本次打开工程时显示，可继续点选、移动控件。</p>
+          <label>参考图 <input type="file" id="reference-file" accept="image/png,.png" /></label>
+          <p id="reference-info" role="status"></p>
+          <div id="reference-options" hidden>
+            <label>参考图不透明度 <input type="range" id="reference-opacity" min="0" max="100" value="50" /> <output for="reference-opacity" id="reference-percent"></output></label>
+            <button type="button" id="reference-remove">移除参考图</button>
+            <details id="reference-pixels"><summary>查看像素与差异</summary>
+              <p>点图取色，连续点两处可量间距。比较时只统计参考图中不透明的像素。</p>
+              <button type="button" id="reference-frame">对比当前 LVGL 画面</button>
+              <label>或选择原生截图 <input type="file" id="reference-capture" accept="image/png,.png" /></label>
+              <p id="reference-diff" role="status"></p>
+              <canvas id="reference-map" aria-label="参考图；对比后差异像素以红色标出"></canvas>
+              <p id="reference-sample" role="status"></p>
+              <button type="button" id="reference-locate" hidden>定位此处控件</button>
+            </details>
+          </div>
+        </details>
+        <details id="review-files" name="design-review-mode"><summary>对比两版工程改稿</summary>
+          <p>用同一设计的原稿和新稿（工程 JSON）比较位置、尺寸、文字、布局间距和控件样式。按页面／公共组件及控件 ID 配对。事件、接线、资源和控件结构保留当前版本。</p>
+          <label>原稿 <input type="file" id="review-original" accept=".json,application/json" /></label>
+          <button type="button" id="review-baseline">记住当前工程作原稿</button> <span id="review-baseline-label"></span>
+          <label>新稿 <input type="file" id="review-updated" accept=".json,application/json" /></label>
+          <button type="button" id="review-compare">预览改动</button>
+        </details>
+        <details id="review-appearance" name="design-review-mode"><summary>复用工程中的控件外观</summary>
+          <p>从同类型控件或公共组件中取用颜色、圆角和状态样式。只复制勾选的属性；要让多个实例持续同步，请编辑公共组件定义。</p>
+          <p id="review-targets"></p>
+          <label>外观来源 <select id="review-source"></select></label>
+          <button type="button" id="review-copy">预览外观改动</button>
+        </details>
+        <p id="review-message" role="status"></p>
+        <section id="review-results" hidden aria-label="待确认的外观差异">
+          <p>勾选表示采用新值。冲突项默认保留当前值。</p>
+          <div class="review-actions"><button type="button" id="review-safe">勾选无冲突项</button><button type="button" id="review-none">清空勾选</button></div>
+          <ul id="review-rows"></ul>
+          <div class="review-actions"><button type="button" id="review-prev">上一页</button><span id="review-range"></span><button type="button" id="review-next">下一页</button></div>
+          <details id="review-skipped" hidden><summary>未匹配的结构</summary><ul></ul></details>
+          <div class="review-actions"><button type="button" id="review-cancel">取消改动</button><button type="button" id="review-apply" class="primary" disabled>应用勾选项</button></div>
+        </section>
+      </dialog>
       <dialog id="generate-target" aria-labelledby="generate-target-title">
         <form method="dialog">
           <h2 id="generate-target-title">生成 LVGL 源文件</h2>
@@ -759,6 +806,7 @@
   <script src="command_registry.js"></script>
   <script src="page_panel.js"></script>
   <script src="color_palette.js"></script>
+  <script src="design_review.js"></script>
   <script src="interact.js"></script>
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>

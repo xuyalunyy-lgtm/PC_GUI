@@ -48,7 +48,7 @@ html, body.editor-shell {
 }
 .icon-mirror { transform: scaleX(-1); }
 * { scrollbar-width: thin; }
-#generate-target, #display-library, #color-palette {
+#generate-target, #display-library, #color-palette, #design-review {
   width: min(560px, 88vw);
   max-height: 85vh;
   overflow: auto;
@@ -58,7 +58,7 @@ html, body.editor-shell {
   border-radius: 14px;
   box-shadow: var(--ui-shadow);
 }
-#generate-target::backdrop, #display-library::backdrop, #color-palette::backdrop { background: rgb(0 0 0 / 55%); }
+#generate-target::backdrop, #display-library::backdrop, #color-palette::backdrop, #design-review::backdrop { background: rgb(0 0 0 / 55%); }
 #generate-findings { max-height: 38vh; overflow: auto; padding-inline-start: 22px; }
 #generate-findings li { margin-bottom: 6px; }
 #display-library fieldset { margin: 12px 0; padding: 12px; border: 1px solid var(--ui-divider); border-radius: 10px; background: var(--ui-panel); }
@@ -74,11 +74,28 @@ html, body.editor-shell {
   min-height: 30px; padding: 4px 7px; border: 1px solid var(--ui-outline); border-radius: 6px;
   color: var(--ui-text); background: var(--ui-field);
 }
-:where(#display-library, #bottom-drawer, #asset-diag-dialog) button {
+:where(#display-library, #bottom-drawer, #asset-diag-dialog, #design-review) button {
   padding: 5px 9px; border: 1px solid var(--ui-outline); border-radius: 6px;
   color: var(--ui-text); background: var(--ui-surface); cursor: pointer;
 }
-:where(#display-library, #bottom-drawer, #asset-diag-dialog) button:not(:disabled):hover { background: var(--ui-hover); }
+:where(#display-library, #bottom-drawer, #asset-diag-dialog, #design-review) button:not(:disabled):hover { background: var(--ui-hover); }
+#design-review { width: min(610px, 94vw); padding: 16px; }
+#design-review h2 { margin: 0; font-size: 18px; }
+#design-review details { margin: 9px 0; padding: 9px 12px; border: 1px solid var(--ui-divider); border-radius: 8px; background: var(--ui-panel); }
+#design-review summary { cursor: pointer; font-weight: 600; }
+#design-review p { margin: 7px 0; color: var(--ui-muted); overflow-wrap: anywhere; }
+#design-review label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#design-review :is(input, select, canvas) { max-width: 100%; }
+#design-review input[type="file"] { min-width: 0; }
+#design-review button:disabled { opacity: .55; cursor: default; }
+#design-review .primary { color: var(--ui-on-primary); background: var(--ui-primary); font-weight: 600; }
+#design-review [hidden] { display: none; }
+#reference-map { display: block; height: auto; max-height: none; cursor: crosshair; image-rendering: pixelated; }
+#review-rows, #review-skipped ul { max-height: 32vh; overflow: auto; list-style: none; margin: 0; padding: 0; user-select: text; }
+#review-rows label { flex-wrap: nowrap; gap: 9px; padding: 5px; border-bottom: 1px solid var(--ui-divider); }
+#review-rows span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+#review-rows [data-conflict="true"] { color: var(--ui-warning); }
+.review-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
 #bottom-drawer button.primary { color: var(--ui-on-primary); background: var(--ui-primary); font-weight: 600; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
