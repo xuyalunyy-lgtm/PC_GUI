@@ -321,6 +321,7 @@ html, body.editor-shell {
 .runtime-data-actions button { padding: 4px 6px; font-size: 10px; }
 .runtime-data-log { max-height: 70px; margin-top: 7px; overflow: auto; border-top: 1px solid #2b3340; color: #8795a8; font: 10px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 .data-point-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 8px; border-top: 1px solid #2b3340; }
+.data-point-form[hidden] { display: none; }
 .data-point-form label { display: flex; flex-direction: column; gap: 3px; color: #9eabbc; font-size: 11px; }
 .data-point-form input, .data-point-form select { min-width: 0; }
 .data-point-actions { display: flex; justify-content: flex-end; gap: 6px; }
@@ -1045,6 +1046,8 @@ body.is-placing #workspace #stage-wrap {
 #toolbar .cluster.run { flex: 0 0 auto; margin-left: auto; }
 #toolbar .file-title { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cbd5e1; font-size: 12px; padding-left: 5px; }
 #toolbar .file-title.is-dirty::before { content: "● "; color: #f4bf63; }
+#toolbar #btn-command-palette { border-color: #648bb5; background: #203246; color: #e2f1ff; }
+#btn-command-palette kbd { margin-left: 3px; color: #a8c7e7; font-size: 10px; }
 #toolbar label:has(#screen-w) { display: none; }
 
 #left { width: 240px; }
@@ -1177,13 +1180,24 @@ body.is-placing #workspace #stage-wrap {
 .popover-head { display: flex; align-items: center; justify-content: space-between; }
 .popover-head button { background: transparent; color: #aebbd0; border: 0; cursor: pointer; }
 #add-widget-popover #type-bar { display: flex; flex-direction: column; gap: 8px; }
-#command-palette { position: fixed; left: 50%; top: 12vh; transform: translateX(-50%); z-index: 140; width: min(520px, calc(100vw - 28px)); padding: 10px; border: 1px solid #4b5a70; border-radius: 10px; background: #1c222c; box-shadow: 0 18px 42px rgba(0,0,0,.5); }
+#type-bar .chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#type-bar button { text-align: left; background: #252f3c; color: #e8edf4; border: 1px solid #3b4656; border-radius: 5px; cursor: pointer; }
+#type-bar button:hover:not(:disabled), #type-bar button.on { border-color: #74aded; background: #233d59; }
+#type-bar button small { display: block; margin-top: 3px; font-size: 11px; line-height: 1.45; color: #b5c2d3; }
+#type-bar button:disabled { cursor: not-allowed; color: #98a3b2; }
+#type-bar button:disabled small, #command-palette .command-reason { color: #efc987; }
+#command-palette { position: fixed; display: flex; flex-direction: column; left: 50%; top: 9vh; transform: translateX(-50%); z-index: 140; box-sizing: border-box; width: min(580px, calc(100vw - 28px)); max-height: 85vh; padding: 14px; border: 1px solid #4b5a70; border-radius: 10px; background: #1c222c; color: #e8edf4; box-shadow: 0 18px 42px rgba(0,0,0,.5); }
 #command-palette[hidden] { display: none; }
+#command-palette .panel-hint { margin: 5px 0 10px; }
 #command-palette > input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 6px; border: 1px solid #3b4656; background: #10141a; color: #e8edf4; }
-#command-palette .command-items { display: flex; flex-direction: column; gap: 2px; margin-top: 7px; max-height: 360px; overflow: auto; }
-#command-palette button { display: flex; justify-content: space-between; padding: 8px 10px; border: 0; border-radius: 5px; background: transparent; color: #e8edf4; text-align: left; cursor: pointer; }
-#command-palette button:hover, #command-palette button.active { background: #3478c9; }
-#command-palette button:disabled { opacity: .5; cursor: not-allowed; background: transparent; }
+.command-examples { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 8px; color: #a6b5c5; font-size: 12px; }
+.command-examples button { padding: 3px 7px; border: 1px solid #43576c; border-radius: 5px; background: #233243; color: #d3e8ff; cursor: pointer; }
+#command-palette .command-items { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; min-height: 0; max-height: 48vh; overflow: auto; }
+.command-items button { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; padding: 8px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #e8edf4; font-size: 13px; text-align: left; cursor: pointer; }
+.command-items button small { grid-column: 1 / -1; color: #bac9da; font-size: 12px; line-height: 1.45; }
+.command-items button:hover:not(:disabled), .command-items button.active { border-color: #598ac1; background: #243c56; }
+.command-items button:disabled { color: #a2aebd; cursor: not-allowed; }
+.command-keys { margin-top: 7px; color: #9caec1; font-size: 11px; }
 #command-palette .command-empty { margin: 8px 4px; padding: 8px 6px; color: #9aa7b8; font-size: 12px; }
 #command-palette kbd { color: #b6c3d4; font-size: 11px; }
 
@@ -1227,6 +1241,7 @@ body.is-placing #workspace #stage-wrap {
 .canvas-value-source-badge { position: absolute; z-index: 18; padding: 3px 7px; color: #eef7ff; background: #17659c; border: 1px solid #67b9ee; border-radius: 999px; box-shadow: 0 4px 10px rgba(0,0,0,.28); font-size: 11px; cursor: pointer; pointer-events: auto; transform: translateY(-100%); }
 
 @media (max-width: 1199px) {
+  #btn-command-palette kbd { display: none; }
   #workspace.auto-narrow #left { display: none; position: absolute; left: 0; top: 0; bottom: 0; z-index: 15; width: min(320px, 82vw); box-shadow: 8px 0 24px rgba(0,0,0,.35); }
   #workspace.auto-narrow #splitter-left { display: none; }
   #workspace.auto-narrow.drawer-left-open #left { display: flex; }
@@ -1235,6 +1250,8 @@ body.is-placing #workspace #stage-wrap {
   .drawer-btn.drawer-right { left: auto; right: 8px; }
 }
 @media (max-width: 959px) {
+  #toolbar { height: auto; max-height: none; flex-wrap: wrap; gap: 4px 12px; }
+  #toolbar .cluster.stage { order: -1; flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; padding-left: 0; border-left: 0; }
   #workspace.auto-narrow #right { display: none; }
   #workspace.auto-narrow.drawer-right-open #right { display: flex; width: min(360px, 88vw); }
   #canvas-toolbar { overflow-x: auto; }
@@ -1247,6 +1264,7 @@ body.is-placing #workspace #stage-wrap {
   #workspace #drawer-right { display: none; }
 }
 @media (max-width: 700px) {
+  #add-widget-popover { box-sizing: border-box; left: 8px; }
   #toolbar { gap: 5px; padding: 5px 7px; }
   #toolbar .cluster.file button:nth-child(n+3), #toolbar .cluster.run #language { display: none; }
   #toolbar .file-title { max-width: 110px; }

@@ -171,7 +171,7 @@ function paletteHarness(definitions) {
   const controller = api.bindPalette(palette, registry);
   return {
     registry, doc, previousFocus, palette, input, host, controller,
-    key: (key, options) => palette.emit("keydown", keyEvent(key, options)),
+    key: (key, options) => palette.emit("keydown", keyEvent(key, { target: input, ...options })),
     search: (value) => { input.value = value; input.emit("input"); },
     rows: () => host.children.filter((child) => child.tagName === "BUTTON"),
     activeId: () => input.getAttribute("aria-activedescendant"),
@@ -232,7 +232,7 @@ test("empty or disabled palette results cannot execute and Escape restores the p
   h.search("missing command");
   assert.equal(h.rows().length, 0);
   assert.equal(h.activeId(), null);
-  assert.equal(h.host.children[0].textContent, "没有匹配的命令");
+  assert.match(h.host.children[0].textContent, /没有找到相关功能.*左侧搜索/);
   h.key("ArrowDown"); h.key("ArrowUp"); h.key("Enter");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 0);
@@ -255,6 +255,28 @@ test("composition keys do not select commands or close the palette", async () =>
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.palette.hidden, false);
   assert.equal(calls, 0);
+});
+
+test("purpose searches rank the actual feature first and show why a match cannot run", () => {
+  let selected = false;
+  const h = paletteHarness([
+    { id: "add-button", label: "添加按钮", description: "按钮按下变色", run() {} },
+    { id: "press", label: "按钮按下变色", description: "状态样式", keywords: "pressed",
+      unavailable: () => selected ? "" : "请先单选按钮", run() {} },
+  ]);
+  h.controller.open();
+  h.search("按钮按下变色");
+  assert.deepEqual(h.rows().map((row) => row.dataset.commandId), ["press", "add-button"]);
+  assert.equal(h.rows()[0].disabled, true);
+  assert.equal(h.rows()[0].children.at(-1).textContent, "请先单选按钮");
+  h.search("如何让按钮在按下时变色");
+  assert.equal(h.rows().some((row) => row.dataset.commandId === "press"), true);
+  h.search("ＰＲＥＳＳＥＤ　状态样式");
+  assert.equal(h.rows().length, 1);
+  selected = true;
+  h.registry.refresh();
+  assert.equal(h.rows()[0].disabled, false);
+  assert.equal(h.activeId(), "command-option-press");
 });
 
 test("opening an already open palette preserves the original focus destination", () => {

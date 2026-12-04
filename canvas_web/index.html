@@ -23,6 +23,7 @@
         <span id="file-title" class="file-title">未命名工程</span>
       </div>
       <div class="cluster stage">
+        <button type="button" id="btn-command-palette" aria-haspopup="dialog" aria-controls="command-palette">功能搜索 <kbd>Ctrl+K</kbd></button>
         <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+Shift+A)">添加控件</button>
         <button type="button" id="btn-design" class="on">编辑</button>
         <button type="button" id="btn-run" title="在画布中操作控件，体验页面与事件">交互预览</button>
@@ -33,7 +34,6 @@
         <details class="toolbar-more">
           <summary>更多</summary>
           <div class="toolbar-menu" aria-label="工程与工作区操作">
-          <button type="button" id="btn-command-palette" title="命令面板 (Ctrl+K)">命令面板 <kbd>Ctrl+K</kbd></button>
           <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
           <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
           <button type="button" data-cmd="new">空白工程</button>
@@ -79,7 +79,7 @@
             <span id="page-current-badge"></span>
           </div>
           <div id="page-panel-content">
-          <input id="page-search" type="search" placeholder="搜索页面" spellcheck="false" />
+          <input id="page-search" type="search" aria-label="搜索工程页面" placeholder="按页面名称查找" spellcheck="false" />
           <details class="nav-actions">
             <summary>页面管理</summary>
             <div class="row">
@@ -102,7 +102,7 @@
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
           <div class="widget-tree-toolbar">
-            <input id="widget-search" type="search" placeholder="搜索 ID / 类型 / 文字" spellcheck="false" />
+            <input id="widget-search" type="search" aria-label="查找当前页面的控件" placeholder="本页控件：ID / 类型 / 文字" spellcheck="false" />
             <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
             <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
           </div>
@@ -192,7 +192,8 @@
                 <label>高 <input name="height" placeholder="40 / auto / content" /></label>
               </div>
               <div id="layout-panel" class="layout-panel" hidden>
-                <p class="layout-hint">切换 Flex/Grid 会保留子项顺序、尺寸与原坐标；切回 Absolute 使用已保存坐标。</p>
+                <p class="layout-hint">Flex 让子控件按行或列排列、换行；Grid 把子控件放入指定行列。选好后点「应用布局」，切回 Absolute 可恢复原坐标。</p>
+                <p id="layout-child-hint" class="panel-hint" hidden>位置由父容器的布局计算。要调整排列方式或间距，请选中父容器。</p>
                 <div class="prop-grid" data-role="container-layout">
                   <label class="span-2">容器布局
                     <select name="layout_type">
@@ -314,12 +315,14 @@
               </div>
             </details>
             <details class="prop-group" data-group="data">
-              <summary><span>数据</span><small>范围 · 当前值</small></summary>
+              <summary><span>数据</span><small>数值范围 · 设备绑定</small></summary>
               <div class="prop-grid">
                 <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
                 <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
+              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接设备数据…</button>
+              <p id="binding-entry-hint" class="panel-hint"></p>
             </details>
             <details id="external-control-group" class="prop-group" data-group="external-control">
               <summary><span>外部控制</span><small>生成属性 API</small></summary>
@@ -336,6 +339,7 @@
             </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
+              <p class="panel-hint">例如：让按钮打开设置页，先选「点击」，再选「跳转页面」和目标页。</p>
               <div class="prop-grid">
                 <label data-field="event_trigger">事件
                   <select name="event_trigger">
@@ -455,6 +459,7 @@
             <input id="screen-h" type="number" hidden aria-hidden="true" />
           </div>
           <p class="panel-hint">未选中控件时编辑当前页面画布尺寸。</p>
+          <p class="panel-hint">要找布局、样式或设备数据？点顶部「功能搜索」，输入你想做的事。</p>
         </section>
         <nav class="side-tabs" data-group="right">
           <button type="button" data-panel="code" class="on">代码</button>
@@ -472,7 +477,7 @@
         <section class="side-panel" data-panel="data">
           <div id="data-center" class="data-center">
             <div class="data-center-head">
-              <div><strong>数据中心</strong><small>设备接口与 Mock 数据共用一份契约</small></div>
+              <div><strong>数据中心</strong><small id="data-sdk-hint">设备接口与模拟数据共用一份契约。</small></div>
               <button type="button" id="btn-data-new">新建数据点</button>
             </div>
             <nav id="data-center-categories" class="data-center-categories" aria-label="数据中心分类">
@@ -594,11 +599,24 @@
     </section>
     <div id="add-widget-popover" hidden>
       <div class="popover-head"><strong>添加控件</strong><button type="button" id="btn-close-add">关闭</button></div>
-      <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
+      <input id="widget-type-search" type="search" aria-label="搜索可添加的控件" placeholder="按控件名或用途查找，例如：进度、电量" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
+      <p id="widget-type-empty" class="panel-hint" hidden>没有匹配的控件。要查布局、样式或事件，请打开「功能搜索」。</p>
     </div>
     <footer id="status-bar"><span id="status" role="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
   </div>
+  <section id="command-palette" role="dialog" aria-labelledby="command-title" hidden>
+    <div class="popover-head"><strong id="command-title">功能搜索</strong><button type="button" id="command-close" aria-label="关闭功能搜索">关闭</button></div>
+    <p id="command-context" class="panel-hint"></p>
+    <input type="search" aria-label="搜索功能、控件或命令" aria-describedby="command-context" placeholder="想做什么？输入用途、控件名或命令" autocomplete="off" spellcheck="false" />
+    <div class="command-examples" aria-label="搜索示例">试试
+      <button type="button" data-query="自动排列">自动排列</button>
+      <button type="button" data-query="按钮按下变色">按钮按下变色</button>
+      <button type="button" data-query="显示传感器数值">显示传感器数值</button>
+    </div>
+    <div class="command-items"></div>
+    <small class="command-keys">↑ ↓ 选择结果 · Enter 打开 · Esc 关闭</small>
+  </section>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
   <input id="file-scenario" type="file" accept=".agscenario.json,application/json" hidden />
@@ -637,7 +655,7 @@
         <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
         <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
         <div id="binding-point-options" class="binding-choice-list"></div>
-        <details class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+        <details class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
       </section>
       <section class="binding-step" data-step="3" hidden>
         <div id="binding-mode-options" class="binding-choice-list"></div>

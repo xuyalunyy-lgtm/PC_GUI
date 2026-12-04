@@ -124,7 +124,34 @@
     custom_container: "自定义容器", component: "组件", switch: "开关", checkbox: "复选框",
     bar: "进度条", arc: "圆弧", dropdown: "下拉框", roller: "滚轮", textarea: "文本输入",
     keyboard: "键盘", list: "列表", table: "表格", tabview: "标签页", tileview: "平铺视图",
-    chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯",
+    chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯", video: "视频（MP4）",
+  };
+  const WIDGET_USES = {
+    label: "显示标题、单位或一行说明文字。",
+    button: "响应点击；可以设置按钮按下变色，或用点击事件跳转页面。",
+    container: "把子控件放在一起，用 Flex / Grid 自动排列。",
+    custom_container: "为一组子控件建立可单独设置外观和布局的区域。",
+    image: "显示图标、照片或 GIF；可选择资源和适配方式。",
+    video: "选择本地 MP4 原片，每页一个；Windows 原生验证播放，设备端需自接解码器。",
+    slider: "拖动调节亮度、音量等连续数值。",
+    switch: "切换开关，例如启用或停用某项设置。",
+    checkbox: "勾选或取消一个选项，适合多选设置。",
+    dropdown: "从下拉列表中选择一项，节省屏幕空间。",
+    roller: "用滚轮上下滚动选择档位或选项。",
+    textarea: "输入或修改文字，可连接屏幕键盘。",
+    keyboard: "用屏幕软键盘向文本输入框录入文字。",
+    bar: "用进度条显示电量或任务完成比例；在 LVGL 9 工程中可绑定数据点显示传感器数值。",
+    arc: "用圆弧显示或调节数值，适合环形仪表。",
+    list: "把菜单项放在可滚动的列表中。",
+    table: "用表格呈现行列数据；单元格内容可在设备代码中设置。",
+    tabview: "用标签页组织不同内容区域。",
+    tileview: "用可滑动的平铺页组织相邻视图。",
+    chart: "为趋势曲线预留图表区域；数据序列可在设备代码中设置。",
+    scale: "在仪表上显示刻度尺，使用 LVGL 9 的 Scale 控件。",
+    meter: "显示仪表刻度；LVGL 8 使用 Meter，LVGL 9 使用 Scale。",
+    spinner: "显示旋转等待动画，适合没有确定进度的加载过程。",
+    led: "用指示灯表示设备状态。",
+    component: "插入已有公共组件的实例，复用同一套界面。",
   };
   const EVENT_LABELS = {
     clicked: "点击",
@@ -518,7 +545,10 @@
     const type = widget && widget.type;
     const isContainer = !!(type && CONTAINER_TYPES.has(type)) && !multi;
     const managed = !!(widget && widget.managed_by_layout);
-    panel.hidden = !widget || multi;
+    panel.hidden = multi || (!isContainer && !managed);
+    panel.querySelector(".layout-hint").hidden = !isContainer;
+    $("layout-child-hint").hidden = !managed;
+    $("btn-apply-layout").hidden = !isContainer && widget?.parent_layout_type !== "grid";
     const flexBox = panel.querySelector('[data-role="flex-layout"]');
     const gridBox = panel.querySelector('[data-role="grid-layout"]');
     const gridChild = panel.querySelector('[data-role="grid-child"]');
@@ -1404,10 +1434,6 @@
   });
 
   function dataBindingProperties(type) {
-    const newType = $("binding-new-type");
-    if (newType && !newType.querySelector('option[value="color"]')) {
-      const option = document.createElement("option"); option.value = "color"; option.textContent = "color"; newType.appendChild(option);
-    }
     const entries = [];
     if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push("text");
     if (["dropdown", "roller"].includes(type)) entries.push("options");
@@ -1462,11 +1488,12 @@
       });
     }
     if (apiPreview) {
-      const pageName = String((next && next.current_page) || "page");
-      const widgetName = String(widget.id || "widget");
+      const owner = next.edit_scope?.name ? "component_" + next.edit_scope.name :
+        (next.generator === "v2" ? "control_" : "page_") + next.current_page;
       const apis = entries.filter((entry) => selected.has(entry[0]))
-        .map((entry) => "ui_control_" + pageName + "_" + widgetName + "_set_" + entry[0] + "(...)");
-      apiPreview.textContent = apis.length ? apis.join("\n") : "尚未选择属性，不会生成外部控制 API";
+        .map(([name]) => "ui_" + owner + "_" + widget.id + "_set_" + name + "(...)");
+      apiPreview.textContent = next.generator === "v1" ? "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。"
+        : apis.length ? apis.join("\n") : "尚未选择属性，不会生成外部控制 API";
     }
     if ($("btn-external-control-all")) $("btn-external-control-all").disabled = !!next.run_mode;
     if ($("btn-external-control-none")) $("btn-external-control-none").disabled = !!next.run_mode;
@@ -1497,8 +1524,9 @@
 
   function selectedBindingProperties(next) {
     const ids = (next && next.selected_ids) || [];
-    const types = ids.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
-    if (!types.length && next && next.selected_widget) types.push(next.selected_widget.type);
+    const selected = new Set(ids);
+    const types = ids.length === 1 && next.selected_widget ? [next.selected_widget.type]
+      : (next?.widgets || []).filter((row) => selected.has(row.id)).map((row) => row.type);
     if (types.length === 1 && types[0] === "component" && next && next.selected_widget) {
       const component = ((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component);
       return (component && component.ports || []).map((port) => String(port.id || "")).filter(Boolean);
@@ -1507,14 +1535,18 @@
     return sets.length ? Array.from(sets[0]).filter((name) => sets.every((set) => set.has(name))) : [];
   }
 
+  function selectedComponentPort(next, property) {
+    if (next?.selected_widget?.type !== "component") return null;
+    const definition = next.data_contract?.component_ports?.find((row) => row.component === next.selected_widget.component);
+    return definition?.ports?.find((port) => port.id === property);
+  }
+
   function bindingModeCompatible(point, mode, property, next) {
     if (!point) return false;
     const canRead = ["read", "read_write"].includes(point.access);
     const canWritePoint = ["write", "read_write"].includes(point.access);
     const selected = (next.selected_ids || []).map((id) => (next.widgets || []).find((row) => row.id === id)).filter(Boolean);
-    const componentPort = next && next.selected_widget && next.selected_widget.type === "component"
-      ? ((((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(property || ""))
-      : null;
+    const componentPort = selectedComponentPort(next, property);
     const canWriteWidget = componentPort
       ? ["out", "inout"].includes(String(componentPort.direction || "inout"))
       : selected.every((widget) => (property === "value" && ["slider", "bar", "arc"].includes(widget.type)) || (property === "checked" && ["switch", "checkbox"].includes(widget.type)) || (property === "text" && widget.type === "textarea"));
@@ -1522,20 +1554,33 @@
   }
 
   function closeBindingWizard() {
-    if ($("binding-wizard")) $("binding-wizard").hidden = true;
+    $("binding-wizard").hidden = true;
+    $("app").inert = false;
+    bindingWizardState?.opener?.focus();
     bindingWizardState = null;
   }
 
-  function openBindingWizard() {
-    if (!lastUiState || !(lastUiState.selected_ids || []).length) return;
+  async function openBindingWizard() {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const reason = bindingUnavailable();
+    if (reason) return { ok: false, error: reason };
     const properties = selectedBindingProperties(lastUiState);
-    if (!properties.length) return;
     bindingWizardState = {
       step: 1, operation: "bind", property: properties[0], point: "", mode: "read",
-      ownership: "external", excluded: new Set(), preflight: null,
+      ownership: "external", excluded: new Set(), preflight: null, opener: document.activeElement,
     };
+    const wizard = $("binding-wizard");
+    wizard.querySelectorAll("input").forEach((input) => {
+      input.value = input.defaultValue;
+      input.checked = input.defaultChecked;
+    });
+    wizard.querySelectorAll("select").forEach((select) => { select.selectedIndex = 0; });
+    wizard.querySelectorAll("details").forEach((details) => { details.open = false; });
+    $("app").inert = true;
     $("binding-wizard").hidden = false;
     renderBindingWizard();
+    $("binding-property-options").querySelector(".selected")?.focus();
   }
 
   function bindingWizardRequest() {
@@ -1543,9 +1588,7 @@
     const target = capturePropertyTarget((lastUiState.selected_ids || [])[0]);
     const newId = String($("binding-new-id").value || "").trim();
     let defaultValue = $("binding-new-default").value;
-    const portMeta = lastUiState && lastUiState.selected_widget && lastUiState.selected_widget.type === "component"
-      ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === lastUiState.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
-      : null;
+    const portMeta = selectedComponentPort(lastUiState, state.property);
     const newType = portMeta && portMeta.type ? String(portMeta.type) : $("binding-new-type").value;
     if (newType === "number" && defaultValue !== "") defaultValue = Number(defaultValue);
     if (newType === "boolean" && defaultValue !== "") defaultValue = /^(true|1|yes|是)$/i.test(defaultValue);
@@ -1575,10 +1618,15 @@
   }
 
   async function refreshBindingPreflight() {
-    if (!bindingWizardState) return;
-    const result = await commandAsync("preflight_data_binding", bindingWizardRequest());
-    if (!bindingWizardState) return;
-    bindingWizardState.preflight = result;
+    const state = bindingWizardState;
+    if (state?.step !== 4) return;
+    state.preflight = null;
+    $("binding-wizard-apply").disabled = true;
+    const request = bindingWizardRequest();
+    state.latestRequest = request;
+    const result = await commandAsync("preflight_data_binding", request);
+    if (bindingWizardState !== state || state.step !== 4 || state.latestRequest !== request) return;
+    state.preflight = result;
     renderBindingWizardReview();
   }
 
@@ -1608,22 +1656,26 @@
     if (state.step === 1) {
       $("binding-operation").value = state.operation;
       const host = $("binding-property-options"); host.replaceChildren();
-      selectedBindingProperties(lastUiState).forEach((property) => host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + BINDING_TYPES[property] + " 数据", state.property === property, false, () => { state.property = property; state.point = ""; renderBindingWizard(); })));
+      selectedBindingProperties(lastUiState).forEach((property) => {
+        const type = selectedComponentPort(lastUiState, property)?.type || BINDING_TYPES[property];
+        host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + type + " 数据", state.property === property, false, () => {
+          state.property = property; state.point = ""; renderBindingWizard();
+        }));
+      });
     } else if (state.step === 2) {
       const host = $("binding-point-options"); host.replaceChildren();
       const query = String($("binding-point-search").value || "").toLowerCase();
       const showBad = $("binding-show-incompatible").checked;
-      const selectedWidget = lastUiState && lastUiState.selected_widget;
-      const componentMeta = selectedWidget && selectedWidget.type === "component"
-        ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === selectedWidget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
-        : null;
+      const componentMeta = selectedComponentPort(lastUiState, state.property);
       const expectedType = (componentMeta && componentMeta.type) || BINDING_TYPES[state.property];
       ((lastUiState.data_contract || {}).points || []).forEach((point) => {
         const typeOk = state.operation === "set_ownership" || point.type === expectedType;
         const visible = String(point.id || "").toLowerCase().includes(query);
         if (!visible || (!typeOk && !showBad)) return;
-        const reason = typeOk ? (point.type + " · " + point.access) : ("类型为 " + point.type + "，需要 " + BINDING_TYPES[state.property]);
-        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !typeOk, () => { state.point = point.id; renderBindingWizard(); }));
+        const reason = typeOk ? (point.type + " · " + point.access) : ("类型为 " + point.type + "，需要 " + expectedType);
+        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !typeOk, () => {
+          state.point = point.id; $("binding-new-id").value = ""; renderBindingWizard();
+        }));
       });
       $("binding-new-type").value = expectedType || "string";
     } else if (state.step === 3) {
@@ -1801,6 +1853,7 @@
         $("btn-sim").textContent = next.simulator_running ? "停止原生验证" : "原生验证";
       }
       updatePreviewOperation(next);
+      if (!$("command-palette").hidden) updateCommandContext();
       editorCommands.refresh();
       renderLists(next, previous);
       if (fieldsChanged(previous, next, "selected_widget", "selected_ids", "mixed_fields", "property_sources",
@@ -1903,6 +1956,10 @@
     // Keep the data-center DOM cold while its panel is hidden.  The next
     // explicit panel open renders from the latest cached ui_state.
     if ((dataDrawer && dataDrawer.hidden) || (dataPanel && !dataPanel.classList.contains("is-open"))) return;
+    const sdkReason = dataSdkReason(next);
+    $("data-sdk-hint").textContent = sdkReason || "设备接口与模拟数据共用一份契约。";
+    $("btn-data-new").disabled = !!sdkReason || !!next.run_mode;
+    form.hidden = !!sdkReason || !!next.run_mode;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
     const incomingRuntime = (next && next.runtime_data) || { points: [], log: [] };
     const incomingPoints = Array.isArray(incomingRuntime.points) ? incomingRuntime.points : [];
@@ -2295,20 +2352,12 @@
           btn.type = "button";
           btn.dataset.type = typeId;
           btn.textContent = label || typeId;
-          btn.title = typeId === "video" ? "选择本地 MP4，添加可拖动的播放区域" : "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
+          const hint = document.createElement("small");
+          hint.textContent = WIDGET_USES[typeId] || "";
+          btn.appendChild(hint);
           btn.addEventListener("click", (ev) => {
-            recentWidgetTypes = [typeId].concat(recentWidgetTypes.filter((item) => item !== typeId)).slice(0, 8);
-            try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* ignore */ }
-            if (typeId === "video") {
-              void pickVideo();
-              return;
-            }
-            if (typeId === "image" && !ev.shiftKey) {
-              pickImage(false);
-              return;
-            }
-            if (ev.shiftKey) command("arm_place", { widget_type: typeId });
-            else command("add_widget", { widget_type: typeId });
+            if (ev.shiftKey && typeId !== "video") void chooseWidgetType(typeId, true);
+            else void editorCommands.execute("add-" + typeId);
           });
           host.appendChild(btn);
         };
@@ -2341,22 +2390,25 @@
           next.widget_types.forEach((type) => addButton(bar, type, type));
           bar.dataset.ready = "1";
         }
+        if (bar.dataset.ready && !$("add-widget-popover").hidden) filterWidgetTypes();
       }
       const placing = next.place_tool && next.place_tool.type;
       if (bar.dataset.ready) {
         bar.querySelectorAll("button[data-type]").forEach((btn) => {
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
-          if (btn.dataset.type === "video") {
-            btn.disabled = !desktopFileIo || !!next.run_mode || !!next.edit_scope;
-            if (btn.disabled) btn.title = "请在桌面编辑器的页面编辑模式下添加视频";
-            else btn.title = "选择本地 MP4，添加可拖动的播放区域";
-          }
+          const entry = editorCommands.get("add-" + btn.dataset.type);
+          btn.disabled = !entry?.enabled;
+          btn.title = entry?.reason || entry?.description || "";
+          const hint = btn.querySelector("small");
+          if (hint.textContent !== btn.title) hint.textContent = btn.title;
         });
       }
       const addContext = $("add-widget-context");
       if (addContext) {
-        const selected = next.selected_widget || ((next.selected_ids || []).length ? (next.selected_ids || []).join(", ") : "");
-        addContext.textContent = selected ? "将添加到控件：" + selected : "将添加到当前页面";
+        const widget = next.selected_widget;
+        const parent = CONTAINER_TYPES.has(widget?.type) ? widget.id : widget?.parent;
+        addContext.textContent = parent ? "普通控件将添加到容器：" + parent
+          : next.edit_scope ? "将添加到组件定义：" + next.edit_scope.name : "将添加到页面：" + next.current_page;
       }
       document.body.classList.toggle("is-placing", !!placing);
     } catch (err) {
@@ -2703,10 +2755,13 @@
       $("display-library-feedback").textContent = err.message;
     }
   }
-  $("display-library-open")?.addEventListener("click", async () => {
+  async function showDisplayLibrary(field) {
     const flushed = await flushPendingEdits();
-    if (flushed.ok) openDisplayLibrary();
-  });
+    if (!flushed.ok) return flushed;
+    openDisplayLibrary();
+    if (field) $(field).focus();
+  }
+  $("display-library-open")?.addEventListener("click", () => showDisplayLibrary());
   $("display-library-close")?.addEventListener("click", () => $("display-library").close());
   $("target-save")?.addEventListener("click", () => saveLibrarySetting("set_display_target", {
     lvgl_release: $("target-lvgl").value,
@@ -3210,6 +3265,57 @@
     input.focus();
   }
 
+  function editUnavailable() {
+    if (!lastUiState) return "正在载入工程。";
+    return lastUiState.run_mode ? "请先点「编辑」退出交互预览。" : "";
+  }
+
+  function widgetUnavailable(type) {
+    const reason = editUnavailable();
+    if (reason) return reason;
+    if (type === "scale" && lastUiState.lvgl_release === "8.4.0") return "LVGL 8.4.0 没有 Scale，请搜索「添加仪表」。";
+    if (type === "component" && lastUiState.edit_scope) return "请退出组件定义，再向页面插入实例。";
+    if (type === "component" && !window.CanvasBridgeClient.snapshot?.components?.length) {
+      return "工程还没有公共组件，请先通过「复用公共组件」创建或导入定义。";
+    }
+    if (type === "video") {
+      if (!desktopFileIo || lastUiState.edit_scope) return "请在桌面编辑器的页面编辑模式下添加视频。";
+      if (lastUiState.widgets?.some((widget) => widget.native_mp4)) return "每页限一个视频；选中已有视频，在属性中点「更换视频」。";
+    }
+    return "";
+  }
+
+  async function chooseWidgetType(type, place = false) {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const reason = widgetUnavailable(type);
+    if (reason) return { ok: false, error: reason };
+    recentWidgetTypes = [type, ...recentWidgetTypes.filter((item) => item !== type)].slice(0, 8);
+    try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* optional history */ }
+    if (type === "video") return pickVideo();
+    if (type === "image" && !place) return pickImage(false);
+    return commandAsync(place ? "arm_place" : "add_widget", { widget_type: type });
+  }
+
+  function singleWidgetUnavailable(matches, hint) {
+    const reason = editUnavailable();
+    if (reason) return reason;
+    const widget = lastUiState.selected_widget;
+    return lastUiState.selected_ids?.length === 1 && widget && matches(widget) ? "" : hint;
+  }
+
+  function dataSdkReason(state) {
+    return state?.lvgl_release === "8.4.0" ? "设备数据契约需要 LVGL 9.5.0（生成 API v3/v4）。可在「屏幕适配与设备 SDK」查看目标。" : "";
+  }
+
+  function bindingUnavailable() {
+    const reason = editUnavailable() || dataSdkReason(lastUiState);
+    if (reason) return reason;
+    if (lastUiState.edit_scope) return "组件定义通过公开端口取值。请退出定义，选中页面上的实例接线。";
+    if (!lastUiState.selected_ids?.length) return "先选中要显示数据的控件，例如进度条或圆弧。";
+    return selectedBindingProperties(lastUiState).length ? "" : "所选控件没有可连接的共同属性或公开端口。";
+  }
+
   async function validateProject() {
     const prepared = await preparePreviewEdits();
     if (!prepared.ok) { reportEditFailure(prepared); return prepared; }
@@ -3219,31 +3325,75 @@
   }
 
   function createEditorCommands() {
-    const desktop = () => desktopFileIo;
+    const desktopOnly = () => desktopFileIo ? "" : "此操作需要桌面编辑器。";
     const canPreview = () => !previewActionPending;
     const definitions = [
+      { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"],
+        description: "按用途挑选文本、输入控件或仪表。先选容器，再添加的普通控件会放入其中。", run: openAddWidget },
+      { id: "layout", label: "自动排列子控件 · Flex / Grid", keywords: "自动布局 弹性布局 自动换行 横排 竖排 网格布局 对齐 间距",
+        description: "在容器的「位置与尺寸」中，用 Flex 按行列排布，或用 Grid 指定网格位置。",
+        unavailable: () => singleWidgetUnavailable((w) => CONTAINER_TYPES.has(w.type), "请单选要排列子项的父容器；也可以搜索「添加容器」。"),
+        run: () => showProperties("layout_type") },
+      { id: "pressed-style", label: "按钮按下变色 · 状态样式", keywords: "按钮按下后变色 按下反馈 按钮按压颜色 按钮反馈 pressed state style",
+        description: () => "在「外观」设置按住按钮时的背景色，松开恢复常态。" +
+          (lastUiState?.lvgl_release === "8.4.0" ? "用「原生验证」查看 LVGL 8 的效果。" : "在「交互预览」中按住按钮试色。"),
+        unavailable: () => singleWidgetUnavailable((w) => w.type === "button" && window.CanvasBridgeClient.snapshot?.framework === "lvgl",
+          "请在 LVGL 工程中单选一个按钮；也可以搜索「添加按钮」。"),
+        run: () => showProperties("pressed_bg_color") },
+      { id: "events", label: "跳转页面与控件联动 · 事件", keywords: "点击跳转 点击按钮切换页面 返回上一页 点击事件 显示隐藏 用户回调 callback navigate",
+        description: "在「事件」选择触发条件和动作，例如点击后打开设置页、隐藏控件或调用 C 回调。",
+        unavailable: () => singleWidgetUnavailable(() => lastUiState.event_capability?.events?.length,
+          "请单选一个支持事件的控件，例如按钮或开关。") ||
+          (lastUiState.edit_scope && lastUiState.lvgl_release === "8.4.0" ? "LVGL 8 设备目标不生成组件内部事件，请在页面中配置。" : ""),
+        run: () => showProperties("event_trigger") },
+      { id: "bind-data", label: "显示传感器数值 · 设备数据绑定", keywords: "数据接线 显示温度 设备数据点 读写 同步 双向绑定 传感器数据 sensor binding",
+        description: "把进度条的数值等属性连接到设备数据点，可先用模拟值验证，再接入设备。",
+        unavailable: bindingUnavailable, run: openBindingWizard },
+      { id: "display-target", label: "屏幕适配与设备 SDK", keywords: "分辨率 屏幕缩放 更换版本 切换版本 LVGL 8.4.0 9.5.0 display target",
+        description: "保留设计尺寸，为目标屏幕等比缩放、居中留边，或切换工程使用的 LVGL 版本。",
+        unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
+      { id: "shared-components", label: "复用公共组件", keywords: "组件库 重复使用 控件模板 复用卡片 跨页面复用 component",
+        description: "把控件树存为定义，再插入多个实例；修改定义会一起更新。含事件的公共组件需要 LVGL 9 / API v4。",
+        unavailable: editUnavailable, run: () => showDisplayLibrary("shared-name") },
+      { id: "range", label: "设置数值范围与初始值", keywords: "上限 下限 最大值 最小值 进度 百分比 range",
+        description: "在「数据」设置滑块、进度条或圆弧的范围和当前值。",
+        unavailable: () => singleWidgetUnavailable((w) => ["slider", "bar", "arc"].includes(w.type), "请单选一个滑块、进度条或圆弧。"),
+        run: () => showProperties("min_value") },
+      { id: "external-api", label: "用 C 更新控件 · 外部控制", keywords: "固件刷新 设备代码 设置属性 setter API",
+        description: "在「外部控制」勾选要从固件更新的属性，生成 C 接口，无需建立数据点。需要生成 API v2 或更高版本。",
+        unavailable: () => singleWidgetUnavailable(() => window.CanvasBridgeClient.snapshot?.framework === "lvgl", "请在 LVGL 工程中单选需要外部控制的控件。"),
+        run: () => showProperties($("external-control-properties").querySelector("input")) },
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
-      { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, enabled: desktop, run: () => saveProject(true) },
+      { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, unavailable: desktopOnly, run: () => saveProject(true) },
       { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
       { id: "new", label: "新建空白工程", shortcuts: ["Ctrl+N"], run: newProject },
-      { id: "example", label: "加载示例", run: loadExample },
+      { id: "example", label: "加载示例", description: "打开自带的控件示例工程，查看控件组合和属性设置。", run: loadExample },
       { id: "undo", label: "撤销", shortcuts: ["Ctrl+Z"], run: () => commandAsync("undo") },
       { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
-      { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"], run: openAddWidget },
       { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("design") },
-      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("run") },
-      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证", enabled: () => desktop() && canPreview(), run: () => performPreviewAction("native") },
-      { id: "generate", label: "生成 LVGL 源文件", shortcuts: ["Ctrl+Shift+G"], allowInInput: true, enabled: desktop, run: generateProject },
+      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, enabled: canPreview,
+        description: () => lastUiState?.lvgl_release === "8.4.0" ? "LVGL 8 使用近似画布预览；精确外观请用「原生验证」。" : "在画布上操作控件，试验事件与页面跳转。", run: () => performPreviewAction("run") },
+      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证",
+        keywords: "模拟器 运行原片 播放视频 simulator", description: "用当前 SDK 在 Windows 编译运行；MP4 原片在这里播放。",
+        unavailable: desktopOnly, enabled: canPreview, run: () => performPreviewAction("native") },
+      { id: "generate", label: "生成 LVGL 源文件", keywords: "导出 C代码 固件 移植 CMake", description: "选择目标 SDK，检查兼容性后导出可编译的 C 工程。",
+        shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
       { id: "validate", label: "校验工程", run: validateProject },
       { id: "properties", label: "打开属性", run: showProperties },
       { id: "fit", label: "适应页面", run: fitCanvas },
       { id: "focus", label: "定位选中", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
-      ...[["issues", "问题"], ["code", "代码"], ["data", "数据"], ["dsl", "DSL"], ["log", "日志"]].map(([id, label]) =>
-        ({ id: id, label: "打开" + label, run: () => openBottomDrawer(id) })),
+      ...[["issues", "问题", "定位工程校验发现的错误和警告。"], ["code", "代码", "查看当前工程生成的 C 源文件。"],
+        ["data", "数据", "在数据中心管理数据点，注入模拟值、查看读写状态或重放调试场景。"],
+        ["dsl", "DSL", "编辑工程的 JSON 描述，校验后应用到画布。"], ["log", "日志", "查看编辑器和原生验证的运行日志。"]]
+        .map(([id, label, description]) => ({ id, label: "打开" + label, description, run: () => openBottomDrawer(id) })),
       { id: "reset-page", label: "重置当前页运行态", run: () => commandAsync("reset_runtime_state", { layer: "page" }) },
       { id: "reset-all", label: "重置全部运行态", run: () => commandAsync("reset_runtime_state", { layer: "all" }) },
-      { id: "repair", label: "修复 WebView2", enabled: desktop, run: () => command("repair_webview2") },
-      { id: "palette", label: "命令面板", shortcuts: ["Ctrl+K"], allowInInput: true, palette: false, run: openCommandPalette },
+      { id: "repair", label: "修复 WebView2", unavailable: desktopOnly, run: () => command("repair_webview2") },
+      ...Object.entries(WIDGET_USES).map(([type, description]) => ({
+        id: "add-" + type, label: "添加" + WIDGET_TYPE_LABELS[type], description,
+        unavailable: () => widgetUnavailable(type), run: () => chooseWidgetType(type),
+      })),
+      { id: "palette", label: "功能搜索", shortcuts: ["Ctrl+K"], allowInInput: true, palette: false, run: openCommandPalette },
     ];
     return window.CommandRegistry.create(definitions, { onResult: (result) => {
       if (result && result.ok === false && result.error && !result.cancelled) reportEditFailure(result);
@@ -3294,6 +3444,10 @@
     if (popover && !popover.hidden && !popover.contains(ev.target) && ev.target !== $("btn-add-widget")) popover.hidden = true;
     const diagnostic = $("status-diagnostics-popover");
     if (diagnostic && !diagnostic.hidden && !diagnostic.contains(ev.target) && ev.target !== $("status-diagnostics")) diagnostic.hidden = true;
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    const palette = $("command-palette");
+    if (!palette.hidden && !palette.contains(ev.target) && !$("btn-command-palette").contains(ev.target)) commandPaletteController.close();
   });
   window.addEventListener("blur", hideContextMenu);
   window.addEventListener("resize", hideContextMenu);
@@ -3359,7 +3513,7 @@
   const actionButtons = {
     "btn-design": "design", "btn-run": "run", "btn-sim": "native", "btn-repair": "repair",
     "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
-    "btn-fit-canvas": "fit", "btn-focus-selection": "focus",
+    "btn-fit-canvas": "fit", "btn-focus-selection": "focus", "btn-binding-wizard": "bind-data",
   };
   function refreshActionButtons() {
     document.querySelectorAll("[data-editor-command]").forEach((button) => {
@@ -3367,7 +3521,10 @@
       if (!entry) return;
       button.disabled = !entry.enabled;
       button.setAttribute("aria-busy", String(entry.busy));
-      if (entry.shortcut) button.title = entry.label + " (" + entry.shortcut + ")";
+      if (entry.reason || entry.description || entry.shortcut) {
+        button.title = entry.reason || (entry.description || entry.label) + (entry.shortcut ? " (" + entry.shortcut + ")" : "");
+      }
+      if (entry.id === "bind-data") $("binding-entry-hint").textContent = entry.reason || entry.description;
     });
   }
   function bindActionButton(button, id) {
@@ -3420,21 +3577,19 @@
       : "当前暂无性能采样";
     panel.hidden = !panel.hidden;
   });
-  $("widget-type-search").addEventListener("input", (ev) => {
-    const query = String(ev.target.value || "").trim().toLowerCase();
+  function filterWidgetTypes() {
+    const results = new Set(editorCommands.search($("widget-type-search").value).map((entry) => entry.id));
+    let anyVisible = false;
+    $("type-bar").querySelectorAll("button[data-type]").forEach((button) => {
+      button.hidden = !results.has("add-" + button.dataset.type);
+      if (!button.hidden) anyVisible = true;
+    });
     $("type-bar").querySelectorAll(".type-group").forEach((group) => {
-      let visible = false;
-      group.querySelectorAll("button[data-type]").forEach((button) => {
-        const hit = !query || (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) >= 0;
-        button.hidden = !hit;
-        visible = visible || hit;
-      });
-      group.hidden = !visible;
+      group.hidden = !group.querySelector("button[data-type]:not([hidden])");
     });
-    $("type-bar").querySelectorAll(":scope > button[data-type]").forEach((button) => {
-      button.hidden = !!query && (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) < 0;
-    });
-  });
+    $("widget-type-empty").hidden = anyVisible;
+  }
+  $("widget-type-search").addEventListener("input", filterWidgetTypes);
 
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
     const action = btn.getAttribute("data-cmd");
@@ -3688,7 +3843,6 @@
   if ($("btn-data-center")) {
     $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
   }
-  if ($("btn-binding-wizard")) $("btn-binding-wizard").addEventListener("click", openBindingWizard);
   ["binding-wizard-close", "binding-wizard-cancel"].forEach((id) => { if ($(id)) $(id).addEventListener("click", closeBindingWizard); });
   if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => { if (!bindingWizardState) return; bindingWizardState.step = Math.max(1, bindingWizardState.step - 1); renderBindingWizard(); });
   if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
@@ -3703,6 +3857,7 @@
     closeBindingWizard();
   });
   if ($("binding-point-search")) $("binding-point-search").addEventListener("input", renderBindingWizard);
+  $("binding-wizard").querySelector(".binding-transform").addEventListener("input", refreshBindingPreflight);
   if ($("binding-show-incompatible")) $("binding-show-incompatible").addEventListener("change", renderBindingWizard);
   if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => { if (!bindingWizardState) return; bindingWizardState.operation = ev.target.value; bindingWizardState.point = ""; renderBindingWizard(); });
   if ($("binding-ownership")) $("binding-ownership").addEventListener("change", (ev) => { if (bindingWizardState) bindingWizardState.ownership = ev.target.value; });
@@ -3969,6 +4124,16 @@
       }
       return;
     }
+    if (bindingWizardState || document.querySelector("dialog[open]")) {
+      if (ev.key === "Escape" && bindingWizardState) { ev.preventDefault(); closeBindingWizard(); }
+      if (ev.key === "F5" || (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") ev.preventDefault();
+      return;
+    }
+    if (!$("command-palette").hidden) {
+      if (ev.key === "Escape") { ev.preventDefault(); commandPaletteController.close(); }
+      if (ev.key === "F5") ev.preventDefault();
+      return;
+    }
     const shortcut = editorCommands.matchKey(ev);
     if (shortcut) {
       ev.preventDefault();
@@ -4220,7 +4385,7 @@
       persistWorkspaceLayout();
     });
   }
-  function showProperties() {
+  function showProperties(field) {
       workspaceLayout.right_collapsed = false;
       applyWorkspaceLayout(workspaceLayout);
       // On narrow screens the inspector is a mutually-exclusive drawer.
@@ -4230,7 +4395,14 @@
       }
       persistWorkspaceLayout();
       const props = $("props-pane");
-      if (props && !props.hidden) props.querySelector("input, select, textarea, button")?.focus();
+      if (props && !props.hidden) {
+        const target = typeof field === "string" ? $("props").elements[field] : field || props.querySelector("input, select, textarea, button");
+        if (field && target) {
+          target.closest("details").open = true;
+          target.scrollIntoView({ block: "nearest" });
+        }
+        target?.focus();
+      }
   }
   if ($("drawer-left")) {
     $("drawer-left").addEventListener("click", () => {
@@ -4264,20 +4436,28 @@
     });
   }
 
+  function updateCommandContext() {
+    const state = lastUiState;
+    const count = state?.selected_ids?.length || 0;
+    const selection = count > 1 ? "已选 " + count + " 个控件" : count ? widgetTypeLabel(state.selected_widget) + " · " + state.selected_ids[0] : "未选中控件";
+    $("command-context").textContent = state ? `LVGL ${state.lvgl_release}　/　${state.run_mode ? "交互预览" : "编辑"}　/　${selection}` : "正在载入工程…";
+  }
+
   function openCommandPalette() {
-    let palette = $("command-palette");
-    if (!palette) {
-      palette = document.createElement("div");
-      palette.id = "command-palette";
-      palette.hidden = true;
-      palette.setAttribute("role", "dialog");
-      palette.setAttribute("aria-label", "命令面板");
-      palette.innerHTML = '<input type="search" placeholder="输入命令…" aria-label="命令搜索"><div class="command-items"></div>';
-      document.body.appendChild(palette);
-    }
+    const palette = $("command-palette");
     if (!commandPaletteController) commandPaletteController = window.CommandRegistry.bindPalette(palette, editorCommands);
+    updateCommandContext();
     commandPaletteController.open();
   }
+  $("command-close").addEventListener("click", () => commandPaletteController.close());
+  $("command-palette").querySelectorAll("[data-query]").forEach((example) => {
+    example.addEventListener("click", () => {
+      const input = $("command-palette").querySelector("input");
+      input.value = example.dataset.query;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+    });
+  });
 
   window.CanvasBridgeClient.onUiState = function (next) {
     if (next && next.workspace_layout && fieldsChanged(lastUiState, next, "workspace_layout")) {
