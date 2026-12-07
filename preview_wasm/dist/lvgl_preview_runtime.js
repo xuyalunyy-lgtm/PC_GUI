@@ -919,11 +919,26 @@
         self._recordApply("stale", 0, ["old_generation"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
-      self._frameSuspended = true;
+      const toggleEcho = kind === "hot" && options.allowToggleEcho && self._imageData
+        && typeof self.module._js_preview_host_get_value === "function"
+        && Array.isArray(delta.ops) && delta.ops.length > 0 && delta.ops.every(op => {
+          if (op.op !== "set_state" || typeof op.checked !== "boolean") return false;
+          const widget = self._kindById[self._handleToId[op.handle]];
+          return (widget === "switch" || widget === "checkbox")
+            && self.module._js_preview_host_get_value(self.host, op.handle) === Number(op.checked);
+        });
       self.generation = nextGeneration;
       if (typeof self.module._js_preview_host_adopt_generation === "function") {
         checkedCall(self, self.module._js_preview_host_adopt_generation(self.host, self.generation), { op: "adopt_generation" });
       }
+      if (toggleEcho) {
+        // No tree or geometry changed. Leave the animation and pending dirty region to the frame loop.
+        self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
+        self._recordApply("delta", 0, ["toggle_echo"]);
+        return { applied: 0, mode: "wasm", retained: true, painted: false, warnings: [],
+          incremental: true, delta: true, diagnostics: self.getDiagnostics() };
+      }
+      self._frameSuspended = true;
       const warnings = [];
       const program = { ops: delta.ops || [], generation: nextGeneration, screen: delta.screen || {} };
       if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
@@ -1203,7 +1218,7 @@
       applied += 1;
       // Only a committed host writes the canvas. In particular, resizing an
       // HTML canvas clears it even if the dimensions have not changed.
-      painted = this._paint(true);
+      painted = this._paint("full");
     } catch (err) {
       restore();
       if (isCurrent()) {
@@ -1337,7 +1352,7 @@
     if (rc < 0) return false;
     edit.current = values;
     this.module._js_preview_host_commit(this.host, this.generation);
-    this._paint();
+    this._paint("dirty");
     return true;
   };
 
@@ -1372,7 +1387,7 @@
     delete this._transientEdits[key];
     if (rc < 0) return false;
     this.module._js_preview_host_commit(this.host, this.generation);
-    this._paint();
+    this._paint("dirty");
     return true;
   };
 
@@ -1419,7 +1434,7 @@
     try {
       this._applyOp(op);
       this.module._js_preview_host_commit(this.host, this.generation);
-      this._paint();
+      this._paint("dirty");
       return true;
     } catch (_err) {
       return false;
@@ -1494,8 +1509,12 @@
     }
   };
 
-  LvglPreviewRuntime.prototype._paint = function (replaceFrame) {
+  LvglPreviewRuntime.prototype._paint = function (mode) {
     if (!this.canvas || !this.host) return false;
+    // Consume damage on synchronous paints too, so the next edit starts with its own bounds.
+    const dirty = this.module._js_preview_host_take_dirty(this.host);
+    if (mode === "dirty" && !dirty) return false;
+    let replaceFrame = mode === "full";
     const ptr = this.module._js_preview_host_rgba(this.host);
     const size = this.stride * this.height;
     if (!ptr || !size) return false;
@@ -1547,7 +1566,7 @@
       if (events.length) {
         try { self.onEvents(events); } catch (_err) { /* 事件桥失败不中断绘制 */ }
       }
-      if (self.module._js_preview_host_take_dirty(self.host)) self._paint();
+      self._paint("dirty");
     };
     this._raf = global.requestAnimationFrame(step);
   };

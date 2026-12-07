@@ -185,6 +185,21 @@ test("selection uses shared scene state without repainting widgets or the assist
   assert.notEqual(h.screen.firstChild.style.display, "none");
 });
 
+test("deferred widget layers keep hit testing current without writing hidden DOM", () => {
+  const h = harness();
+  load(h, scene([widget("before")]));
+  const after = scene([widget("after", { x: 40 })]);
+  h.writes.length = 0;
+  h.interact.setScene(after);
+  h.renderer.paintScene(after, h.roots, true);
+  assert.deepEqual(h.writes, []);
+  assert.equal(h.interact.hitTest(2, 3), null);
+  assert.equal(h.interact.hitTest(41, 3).id, "after");
+  assert.deepEqual(ids(h.screen), ["before"]);
+  h.renderer.paintScene(after, h.roots);
+  assert.deepEqual(ids(h.screen), ["after"]);
+});
+
 test("a drag can commit back to its original geometry and hot patches override optimistic edits", () => {
   const h = harness();
   load(h, scene([widget("a"), widget("b", { type: "slider" })], ["a"]));

@@ -15,7 +15,7 @@
     "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,HEAP32"
   ],
   "emcc": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.0 (a7c5deabd7c88ba1c38ebe988112256775f944c6)",
-  "out_dir": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\opencode\\display-review-dec02\\preview_wasm\\dist",
+  "out_dir": "D:\\xuyl\\Agent_GUI-discovery\\preview_wasm\\dist",
   "artifacts": {
     "lvgl_preview.js": {
       "bytes": 14633,
@@ -26,8 +26,8 @@
       "sha256": "da7ac1741dffe1a2d0027ce99ae50d5571531601dae88451510f3afc46b8e221"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 68094,
-      "sha256": "65d72ca2f145e0fb74c6c15ff367134e2dcb16cecdeda8f55eaeb4e17e54658b"
+      "bytes": 69335,
+      "sha256": "9114d764176095883e1042db056b56dd77b7e577ee6b5ba578477a36f39b3373"
     }
   }
 }

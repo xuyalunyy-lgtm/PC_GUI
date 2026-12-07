@@ -768,7 +768,7 @@
     screen.__background = background;
   }
 
-  function paintScene(scene, roots) {
+  function paintScene(scene, roots, deferWidgetLayers = false) {
     const screen = roots.screen;
     const sw = scene.screen.width;
     const sh = scene.screen.height;
@@ -777,8 +777,10 @@
     updateSize(screen, size, sw, sh);
     if (needsFit) fitStage(roots.stage, sw, sh);
     updateScreenBackground(screen, scene.screen);
-    reconcileWidgets(scene, screen);
-    updateAssist(scene, roots.assist);
+    if (!deferWidgetLayers) {
+      reconcileWidgets(scene, screen);
+      updateAssist(scene, roots.assist);
+    }
     updateSelection(scene, roots.selection);
   }
 

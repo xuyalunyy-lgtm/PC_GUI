@@ -151,6 +151,7 @@
 
   let scene = null;
   let sceneResourceScope = "";
+  let domLayersDeferred = false;
   let previewRuntime = null;
   let previewBackend = "dom";
   let wasmStartPromise = null;
@@ -280,6 +281,11 @@
     if (roots.canvas && roots.canvas.hidden === wasmLayer) {
       roots.canvas.hidden = !wasmLayer;
     }
+    if (domLayersDeferred && (!wasmLayer || !window.CanvasBridgeClient.options.run_mode)
+        && scene.page === previewTarget.scenePage && sceneResourceScope === previewTarget.resourceScope) {
+      window.CanvasRenderer.paintScene(scene, roots);
+      domLayersDeferred = false;
+    }
   }
 
   function setPreviewMode(label, kind, severity = "") {
@@ -303,7 +309,9 @@
     scene = nextScene;
     sceneResourceScope = previewTarget.resourceScope;
     window.CanvasInteract.setScene(scene);
-    window.CanvasRenderer.paintScene(scene, roots);
+    domLayersDeferred = !!(window.CanvasBridgeClient.options.run_mode && roots.canvas
+      && !roots.canvas.hidden && hasPaintedWasmFrame());
+    window.CanvasRenderer.paintScene(scene, roots, domLayersDeferred);
     recordPerformance("overlay_ms", performance.now() - started);
   }
 
@@ -418,6 +426,8 @@
         onPaint: () => { paintedFrame = frame; },
         retryFonts: fontRetry,
         yieldToUi: !window.CanvasBridgeClient.options.run_mode,
+        allowToggleEcho: quietHotSync && paintedFrame.settled && !roots.canvas.hidden
+          && paintedFrame.target.documentRevision === frame.target.documentRevision,
       };
       let result;
       if (!fontRetry && delta && delta.generation === frame.generation
@@ -432,11 +442,13 @@
       }
       if (!isCurrentRequest(frame)) return;
       recordPerformance("wasm_ms", performance.now() - applyStarted);
-      if (!result || result.mode !== "wasm" || !result.painted) {
+      if (!result || result.mode !== "wasm" || !(result.painted || result.retained)) {
         frame.failed = true;
         if (!hasPaintedWasmFrame()) setPreviewMode("DOM 近似预览（等待 LVGL 帧）", "dom");
         return;
       }
+      // LVGL already owns these pixels and the in-flight toggle animation.
+      if (result.retained) paintedFrame = frame;
       if (result.delta) perfStats.delta_count += 1;
       const warnings = result.warnings || [];
       if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
@@ -835,6 +847,7 @@
       refreshFromSnapshot();
       return;
     }
+    if (domLayersDeferred && !options.run_mode) syncPreviewChrome();
     window.CanvasApp.updateSelection(options.selected_ids || scene.selected_ids);
   };
 
