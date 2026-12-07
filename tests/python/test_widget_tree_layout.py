@@ -400,7 +400,7 @@ class LayoutPanelTests(unittest.TestCase):
             path = root / "page.c"
             path.write_text("invalid", encoding="utf-8")
             return [path]
-        with mock.patch("application.editor_service.generate", side_effect=bad_generate), mock.patch("application.editor_service.verify_source", return_value=1):
+        with mock.patch("application.project_io.generate", side_effect=bad_generate), mock.patch("application.project_io.verify_source", return_value=1):
             result = self.service.generate_files(str(out))
         self.assertFalse(result["ok"])
         self.assertTrue(result["open_issues"])

@@ -1,0 +1,861 @@
+"""Open, save, recover and export editor documents and their resources."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import threading
+import time
+import uuid
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from application.document_lifecycle import (
+    canonical_dsl_text,
+    pick_open_file,
+    pick_open_json_file,
+    pick_save_json_file,
+    spec_fingerprint,
+)
+from application.dsl_patch import diff_docs
+from application.editor_core import (
+    CONTROL_GALLERY_EXAMPLE,
+    EXAMPLE,
+    ProjectDocument,
+    empty_project,
+    pick_directory,
+)
+from application.project_assets import migrate_legacy_assets, portable_asset_intents
+from application.project_changes import apply_change, plan_prevalidated_change
+from application.project_diagnostics import diagnose_project, has_errors
+from application.project_export import ExportVerificationError, prepare_export
+from application.project_starters import starter_project
+from domain.display_profile import project_for_display
+from domain.generation import resolve_generation_target
+from domain.lvgl_targets import project_target, unsupported_widget_setting
+from domain.project import (
+    normalize_project,
+    ensure_page_keyboard_links,
+    validate_spec,
+    widget_parent_id,
+    widgets_by_id,
+)
+from infrastructure.paths import DEFAULT_GENERATED_DIR
+from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
+from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
+from ui_productivity import generate, verify_source
+
+
+@dataclass(frozen=True)
+class _ExportRequest:
+    output: Path
+    document: ProjectDocument
+    revision: int
+    spec: dict[str, Any]
+    path: Path | None
+    disk_digest: str | None
+    resources: ProjectAssets
+
+
+class ProjectIO:
+    def _start_generate_async(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._generate_thread is not None:
+            return {"ok": False, "error": "生成正在进行，请稍候", "busy": True}
+        request = self._capture_export(payload.get("folder"), payload)
+        if isinstance(request, dict):
+            return request
+        if self._on_ui is None:
+            return self._publish_export(request)
+
+        request_id = str(payload.get("request_id") or f"generate-{time.monotonic_ns()}")
+        self.status.configure(text="正在生成文件…")
+        worker = threading.Thread(target=self._run_generate_async, args=(request_id, request),
+                                  name="editor-generate", daemon=True)
+        self._generate_thread = worker
+        try:
+            worker.start()
+        except RuntimeError:
+            self._generate_thread = None
+            raise
+        return {"ok": True, "pending": True, "_defer_command_result": True}
+
+    def _run_generate_async(self, request_id: str, request: _ExportRequest) -> None:
+        try:
+            result = self._publish_export(request)
+        except Exception as exc:
+            self.logger.exception("异步生成失败")
+            result = {"ok": False, "error": str(exc), "open_issues": True}
+        with self._command_lock:
+            self._generate_thread = None
+            if self._closing or self._on_ui is None:
+                return
+            result.update(command="generate", request_id=request_id)
+            # Always resolve the request, even if the user opened another
+            # project. Never attach the old export's issues to the new one.
+            self._on_ui({"type": "command_result", "result": result})
+            if (self._document is request.document and self._document.revision == request.revision
+                    and self._resources is request.resources):
+                self._last_command_result = result
+                state = self.ui_state(include_scene=False, include_analysis=True, include_code=False)
+                self._on_ui(self.format_ui_message(state))
+
+    def _import_video(self, payload: dict) -> dict:
+        if not self._desktop_file_io:
+            raise ValueError("请使用桌面编辑器选择本地 MP4 文件")
+        spec = self._settings_project(payload)
+        if spec.get("framework") != "lvgl":
+            raise ValueError("视频播放需要 LVGL 工程")
+        if self._edit_scope or payload.get("page", self.current_page) != self.current_page:
+            raise ValueError("请在当前页面中添加视频")
+        widgets = self._active_widgets(spec)
+        replace_id = payload.get("replace_id")
+        if replace_id:
+            video = next((w for w in widgets if w["id"] == replace_id and "native_mp4" in w), None)
+            if video is None or self.selected_ids != [replace_id]:
+                raise ValueError("请重新选中要更换的视频")
+        else:
+            if any("native_mp4" in w for w in widgets):
+                raise ValueError("每页只能添加一个视频；选中已有视频，在属性中点「更换视频」")
+            parent = self._nest_parent_id(spec)
+            if parent:
+                from domain.layout_engine import resolve_page_layout
+                geometry = resolve_page_layout(spec, self.current_page, copy_data=False).widgets[parent]
+                area_width, area_height = max(1, geometry.w), max(1, geometry.h)
+            else:
+                area_width, area_height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
+            width = max(1, min(300, area_width, area_height * 16 // 9))
+            height = max(1, width * 9 // 16)
+            ids = {w["id"] for w in widgets}
+            name = "video"
+            index = 1
+            while name in ids:
+                index += 1
+                name = f"video_{index}"
+            video = {"id": name, "type": "container", "width": width, "height": height,
+                     "x": (area_width - width) // 2, "y": (area_height - height) // 2,
+                     "style": {"bg_color": "#000000", "border_width": 0, "pad_all": 0}}
+            if parent:
+                video["parent"] = parent
+            widgets.append(video)
+        target = project_target(spec)
+        if target.major == "8":
+            # A legacy V8 project without a pinned SDK otherwise defaults to
+            # generator v1; the V8 native driver needs the v2 page API.
+            spec.setdefault("lvgl_release", target.release)
+            for scope in [*spec["pages"], *spec.get("components", ())]:
+                for widget in scope.get("widgets", ()):
+                    unsupported = unsupported_widget_setting(target.major, widget)
+                    if unsupported:
+                        raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
+        resolve_generation_target(spec)
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        chosen = pick_open_file(title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
+                                filetypes=[("MP4 视频", "*.mp4")])
+        if chosen is None:
+            return {"ok": False, "cancelled": True}
+        video["native_mp4"] = import_project_mp4(self._resources.project_dir, chosen)
+        self.selected_widget = video["id"]
+        self.selected_ids = [video["id"]]
+        self.selected_image_widget = None
+        self._commit_project_setting(spec)
+        self.status.configure(text=f"视频：{chosen.name}。可调整播放区域，点「原生验证」播放。")
+        return {"ok": True}
+
+    def _import_image(self, payload: dict) -> None:
+        if "density" in payload:
+            spec = self._settings_project(payload)
+            density = str(payload["density"])
+            widget = self._selected_widget_dict(spec)
+            base = payload.get("base_asset")
+            if density not in {"2", "3", "4"} or not widget or widget.get("asset") != base or not base:
+                raise ValueError("请选择对应的图片控件及有效的倍率")
+            base = normalize_asset_name(base)
+            if payload.get("remove"):
+                versions = spec.get("image_variants", {}).get(base, {})
+                versions.pop(density, None)
+                if not versions and base in spec.get("image_variants", {}):
+                    del spec["image_variants"][base]
+                if not spec.get("image_variants"):
+                    spec.pop("image_variants", None)
+            else:
+                raw = base64.b64decode(payload["data"], validate=True)
+                from io import BytesIO
+                from PIL import Image
+                original = self._resources.resolve(base)
+                if original is None:
+                    raise ValueError(f"缺少 1× 图片：{base}")
+                with Image.open(original) as image, Image.open(BytesIO(raw)) as variant:
+                    expected = tuple(n * int(density) for n in image.size)
+                    if variant.size != expected:
+                        raise ValueError(f"{density}× 图片应为 {expected[0]}×{expected[1]}，并保留相同裁切和透明边距")
+                asset = self._resources.import_image(str(payload["filename"]), raw)
+                spec.setdefault("image_variants", {}).setdefault(base, {})[density] = asset
+            self._commit_project_setting(spec)
+            return
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return
+        filename = str(payload.get("filename") or payload.get("name") or "image.png")
+        raw = payload.get("data") or payload.get("bytes") or ""
+        if isinstance(raw, str):
+            raw = base64.b64decode(raw)
+        else:
+            raw = bytes(raw or b"")
+        asset = self._resources.import_image(filename, raw)
+        replace = bool(payload.get("replace"))
+        spec = self.read_spec()
+        selected = self._selected_widget_dict(spec)
+        if replace and selected and selected.get("type") == "image":
+            self.apply_widget_patch({"asset": asset})
+            self.status.configure(text=f"已导入图片 {asset}")
+            return
+        widgets = self._active_widgets(spec)
+        screen = spec["screen"]
+        _prefix, _text, width, height = self._widget_place_defaults("image", spec, asset)
+        parent = self._nest_parent_id(spec)
+        if parent:
+            siblings = [item for item in widgets if widget_parent_id(item) == parent]
+            host = widgets_by_id(widgets).get(parent) or {}
+            x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
+            y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+        else:
+            x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
+            y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
+        self._insert_placed_widget("image", x, y, asset=asset, parent=parent)
+        self.status.configure(text=f"已导入并添加图片 {asset}")
+
+    def _set_dirty(self, dirty: bool) -> None:
+        self._dirty = bool(dirty)
+        self._schedule_recovery_draft()
+
+    def _document_title(self) -> str:
+        if self._document_path is not None:
+            return self._document_path.name
+        return "未命名工程"
+
+    def _current_fingerprint(self) -> str:
+        return spec_fingerprint(self._document.spec)
+
+    def _refresh_dirty_from_baseline(self) -> None:
+        current = self._current_fingerprint()
+        dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
+        self._dirty = dirty
+        self._schedule_recovery_draft()
+
+    def _capture_save_baseline(self, *, path: Path | None, disk_digest: str | None = None) -> None:
+        self._document_path = Path(path).absolute() if path else None
+        self._saved_fingerprint = self._current_fingerprint()
+        self._disk_fingerprint = disk_digest if disk_digest is not None or path is None else file_digest(path)
+        self._dsl_draft = None
+        self._dirty = False
+
+    def _schedule_recovery_draft(self) -> bool:
+        recovery = getattr(self, "_recovery", None)
+        if recovery is None:
+            return False
+        try:
+            recovery.schedule(
+                document=self._document.spec,
+                dsl_draft=self._dsl_draft,
+                document_path=self._document_path,
+                current_page=self.current_page,
+                dirty=bool(self._dirty),
+                saved_fingerprint=self._saved_fingerprint or None,
+                disk_fingerprint=self._disk_fingerprint,
+                asset_workspace=(self._resources.image_dir.parent.name if self._document_path is None else None),
+            )
+        except (OSError, RuntimeError, ValueError):
+            self.logger.exception("无法安排恢复草稿写盘")
+            return False
+        return True
+
+    def _flush_pending_edits(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = payload or {}
+        dsl_text = payload.get("dsl_text")
+        user_edited = payload.get("dsl_user_edited")
+        base_rev = payload.get("dsl_base_revision")
+        if dsl_text is not None and user_edited is True and base_rev is not None:
+            try:
+                current_revision = int(base_rev) == self._document.revision
+            except (ValueError, TypeError):
+                current_revision = False
+            if not current_revision:
+                self._dsl_draft = str(dsl_text)
+                self._set_dirty(True)
+                return {"ok": False, "dsl_error": True, "conflict": True, "error": "DSL 草稿基于过期版本，请先比较当前工程"}
+        # lean ui_state 可能不刷新前端 DSL：未声明“用户改过 DSL”且版本落后时，忽略过期回传。
+        if dsl_text is not None and user_edited is False:
+            dsl_text = None
+        elif dsl_text is not None and user_edited is not True and base_rev is not None:
+            try:
+                if int(base_rev) < int(getattr(self._document, "revision", 0) or 0):
+                    dsl_text = None
+            except (TypeError, ValueError):
+                pass
+        if dsl_text is not None:
+            text = str(dsl_text)
+            current = self.editor.get("1.0", "end")
+            if user_edited is True or text != current:
+                try:
+                    project = self._parse_and_validate_project(text)
+                except json.JSONDecodeError as exc:
+                    self._dsl_draft = text
+                    self._dirty = True
+                    self._schedule_recovery_draft()
+                    line = getattr(exc, "lineno", None)
+                    col = getattr(exc, "colno", None)
+                    where = f" 第 {line} 行第 {col} 列" if line else ""
+                    message = f"DSL 语法错误{where}: {exc.msg}"
+                    self.status.configure(text=message)
+                    return {"ok": False, "error": message, "dsl_error": True, "line": line, "column": col}
+                except ValueError as exc:
+                    self._dsl_draft = text
+                    self._dirty = True
+                    self._schedule_recovery_draft()
+                    self.status.configure(text=f"DSL 校验失败: {exc}")
+                    return {"ok": False, "error": str(exc), "dsl_error": True}
+                self._apply_validated_project(project, keep_history=True)
+            self._dsl_draft = None
+        elif self._dsl_draft is not None:
+            return {"ok": False, "dsl_error": True, "error": "尚有未解决的 DSL 草稿，请先修正或明确放弃"}
+        self._refresh_dirty_from_baseline()
+        return {"ok": True}
+
+    def _parse_and_validate_project(self, content: str) -> dict[str, Any]:
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            raise ValueError("DSL 根节点必须是对象")
+        data["framework"] = "lvgl"
+        data.setdefault("lvgl_version", project_target(data).major)
+        if str(data["lvgl_version"]) == "8":
+            data.setdefault("lvgl_release", project_target(data).release)
+        if data.get("pages") and not data.get("initial_page"):
+            data["initial_page"] = str(data["pages"][0].get("name") or "main")
+        project = normalize_project(data)
+        project.pop("qt_version", None)  # The shared legacy normalizer also serves Qt projects.
+        for page in project.get("pages") or []:
+            ensure_page_keyboard_links(list(page.get("widgets") or []))
+        screen = project.get("screen", {"width": 320, "height": 240})
+        project["screen"] = {**screen, "width": int(screen.get("width", 320)), "height": int(screen.get("height", 240))}
+        validate_spec(project)
+        # Validate target policy while this is still a private candidate. A
+        # rejected target must not replace the document and then break ui_state.
+        resolve_generation_target(project)
+        return project
+
+    def _apply_validated_project(self, project: dict[str, Any], *, keep_history: bool = False) -> None:
+        if keep_history:
+            operations = diff_docs(self._document.spec, project)
+            if not operations:
+                return
+            proposal = plan_prevalidated_change(self._document, operations)
+            self._push_history()
+            self._last_transaction = apply_change(self._document, proposal)
+        else:
+            self._history.clear()
+            self._redo_history.clear()
+            # Opening a file changes its identity without breaking revision
+            # continuity on the existing connection.
+            self._document = ProjectDocument(project, revision=self._document.revision + 1)
+            self._document_open_revision = self._document.revision
+            self._design_review = None
+            self._last_transaction = None
+        self._last_change_set = None
+        self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
+        self.selected_ids = []
+        self.selected_widget = None
+        self.selected_image_widget = None
+        self._edit_scope = None
+        self.framework_var.set("lvgl")
+        self.target_version_var.set(f"LVGL {project_target(project).release}")
+        screen = project.get("screen", {"width": 320, "height": 240})
+        self.screen_width.delete(0, "end")
+        self.screen_width.insert(0, str(screen.get("width", 320)))
+        self.screen_height.delete(0, "end")
+        self.screen_height.insert(0, str(screen.get("height", 240)))
+        # Opening/replacing a project starts a new runtime session.  This is
+        # deliberately separate from ordinary document edits: device values
+        # never become DSL content or undo history.
+        self._runtime_data.reset()
+        self._runtime_data.configure(project, preserve=False)
+        self._runtime_commands.reset()
+        self._runtime_commands.configure(project, preserve=False)
+        self._runtime_data.set_active_page(project, str(self.current_page or ""))
+        self._arm_runtime_timeout()
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", canonical_dsl_text(project))
+        self._run_focus_id = None
+        self._clear_runtime_page_state()
+        self.render_preview()
+
+    def _guard_dirty_replace(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        if self._dirty and not bool(payload.get("discard")):
+            return {"ok": False, "needs_confirm": "dirty", "dirty": True}
+        return None
+
+    def _command_new_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        starter = str(payload.get("starter", "blank"))
+        if starter == "blank":
+            self.new_blank_project()
+        else:
+            project = starter_project(starter)
+            self._load_text(canonical_dsl_text(project), path=None, mark_saved=True)
+            self.status.configure(text="已从模板新建工程")
+        return {"ok": True}
+
+    def _command_open_example(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        path = CONTROL_GALLERY_EXAMPLE if CONTROL_GALLERY_EXAMPLE.is_file() else EXAMPLE
+        self._load_text(path.read_text(encoding="utf-8"), path=None, mark_saved=True)
+        self.status.configure(text="已加载示例")
+        return {"ok": True}
+
+    def _command_open_text(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        text = str(payload.get("text") or "")
+        path_raw = payload.get("path")
+        path = Path(str(path_raw)).absolute() if path_raw and self._desktop_file_io else None
+        digest = None
+        try:
+            if path is not None:
+                recover_publication(document=path)
+                try:
+                    raw = path.read_bytes()
+                except FileNotFoundError:
+                    pass
+                else:
+                    digest = hashlib.sha256(raw).hexdigest()
+                    if raw.decode("utf-8").replace("\r\n", "\n") != text.replace("\r\n", "\n"):
+                        raise PublicationConflict("导入的内容与磁盘文件不同，请重新打开工程")
+            self._load_text(text, path=path, mark_saved=True, disk_digest=digest)
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=f"打开失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "path": str(path) if path else None}
+
+    def _command_open_file(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式请使用“打开”导入 JSON 文件"}
+        path_raw = payload.get("path")
+        if path_raw:
+            path = Path(str(path_raw))
+        else:
+            initial = self._document_path.parent if self._document_path else Path.home()
+            path = pick_open_json_file(title="打开 DSL", initialdir=initial)
+            if path is None:
+                self.status.configure(text="已取消打开")
+                return {"ok": False, "cancelled": True}
+        try:
+            recover_publication(document=path)
+            raw = path.read_bytes()
+            self._load_text(raw.decode("utf-8"), path=path, mark_saved=True,
+                            disk_digest=hashlib.sha256(raw).hexdigest())
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=f"打开失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+        self.status.configure(text=f"已打开 {path.name}")
+        return {"ok": True, "path": str(path)}
+
+    def _command_export_download(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """浏览器调试：仅导出，不视为已确认写盘。"""
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return flush
+        text = canonical_dsl_text(self._document.spec)
+        self.status.configure(text="已导出（浏览器下载，未确认写盘）")
+        return {"ok": True, "exported": True, "text": text, "filename": self._document_title() if self._document_path else "project.json"}
+
+    def _set_project_assets(self, resources: ProjectAssets) -> None:
+        self._resources = resources
+        self._ui_analysis_cache = None
+        self._ui_analysis_spec = None
+        self._code_files_cache = None
+        self._last_bridge_scene = None
+        if self._canvas_host is not None:
+            self._canvas_host.set_project_assets(resources)
+
+    def _migrate_legacy_assets(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式不能迁入本地文件"}
+        if payload.get("token") != self._resources.token or payload.get("base_revision") != self._document.revision:
+            return {"ok": False, "error": "工程已切换或修改，请重新核对资源来源", "asset_conflict": True}
+        try:
+            migrate_legacy_assets(self._document.spec, self._resources, payload.get("confirmed"))
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=f"资源迁入失败: {exc}")
+            return {"ok": False, "error": str(exc), "asset_conflict": True}
+        # The DSL did not change. Rotate the resource namespace so a cached
+        # missing/previous image cannot survive the confirmed migration.
+        self._set_project_assets(replace(self._resources, token=uuid.uuid4().hex))
+        self.render_preview()
+        self.status.configure(text="已将确认的图片迁入工程")
+        return {"ok": True, "revision": self._document.revision}
+
+    def _command_save(self, payload: dict[str, Any], *, save_as: bool) -> dict[str, Any]:
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return flush
+        if not self._desktop_file_io:
+            return self._command_export_download(payload)
+
+        path = self._document_path
+        if save_as or path is None:
+            initialdir = path.parent if path else Path.home()
+            initialfile = path.name if path else "project.json"
+            chosen = pick_save_json_file(
+                title="另存为" if save_as or path is None else "保存 DSL",
+                initialdir=initialdir,
+                initialfile=initialfile,
+            )
+            if chosen is None:
+                self.status.configure(text="已取消保存")
+                return {"ok": False, "cancelled": True}
+            path = chosen
+
+        path = path.absolute()
+        revision = self._document.revision
+        data = canonical_dsl_text(self._document.spec).encode("utf-8")
+        fingerprint_before_write = hashlib.sha256(data).hexdigest()
+        target = self._resources if path == self._document_path else replace(
+            self._resources, image_dir=path.parent / "images", token=uuid.uuid4().hex,
+        )
+        try:
+            recover_publication(document=path, output=path.parent)
+            expected = file_digest(path)
+            if path == self._document_path and not payload.get("force_overwrite") and expected != self._disk_fingerprint:
+                self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
+                return {"ok": False, "conflict": True, "path": str(path), "message": self.status.cget("text")}
+            files = portable_asset_intents(self._document.spec, self._resources, target)
+            if path in files:
+                raise AssetConflict(f"工程路径与图片冲突: {path}")
+            files[path] = (expected, data)
+            files.publish(document=path, output=path.parent)
+        except AssetConflict as exc:
+            self.status.configure(text=f"保存失败: {exc}")
+            return {"ok": False, "asset_conflict": True, "error": str(exc)}
+        except PublicationConflict as exc:
+            self.status.configure(text=f"保存冲突: {exc}")
+            return {"ok": False, "asset_conflict": True, "error": str(exc)}
+        except (OSError, ValueError) as exc:
+            self.status.configure(text=f"保存失败: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+        # 保存期间若文档又变了，基线只对齐已写入内容，保留未保存标记。
+        self._document_path = path
+        if target is not self._resources:
+            self._set_project_assets(target)
+            self.render_preview()
+        self._disk_fingerprint = fingerprint_before_write
+        self._saved_fingerprint = fingerprint_before_write
+        self._dsl_draft = None
+        current = self._current_fingerprint()
+        self._dirty = current != self._saved_fingerprint
+        if not self._dirty:
+            self._recovery.clear_if_matches(fingerprint_before_write)
+        else:
+            self._schedule_recovery_draft()
+        self.status.configure(text=f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        self._log(f"已保存: {path}")
+        return {"ok": True, "path": str(path), "dirty": self._dirty, "revision": revision}
+
+    def _command_request_close(self, payload: dict[str, Any]) -> dict[str, Any]:
+        close_id = str(payload.get("close_request_id") or "")
+        self._close_request_id = None
+        self._close_snapshot = None
+        if not close_id:
+            return {"ok": False, "allow": False, "error": "缺少窗口关闭请求标识"}
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return {"ok": False, "allow": False, "error": flush.get("error")}
+        if self._dirty:
+            self._close_request_id = close_id
+            self._close_snapshot = self._document, self._document.revision
+            return {"ok": True, "allow": False, "needs_confirm": "dirty", "close_request_id": close_id}
+        self._recovery.mark_clean_shutdown()
+        return {"ok": True, "allow": True, "close_request_id": close_id}
+
+    def _command_confirm_close(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "cancel")
+        close_id = str(payload.get("close_request_id") or "")
+        if close_id != self._close_request_id or self._close_snapshot is None:
+            return {"ok": False, "allow": False, "error": "关闭确认已过期"}
+        document, revision = self._close_snapshot
+        self._close_request_id = None
+        self._close_snapshot = None
+        if self._document is not document or self._document.revision != revision:
+            return {"ok": False, "allow": False, "error": "工程已改变，请重新关闭"}
+        if action not in {"save", "discard", "cancel"}:
+            return {"ok": False, "allow": False, "error": "未知的关闭操作"}
+        if action == "cancel":
+            return {"ok": True, "allow": False}
+        if action == "save":
+            saved = self._command_save(payload, save_as=False)
+            if not saved.get("ok"):
+                return {**saved, "allow": False}
+            if self._dirty:
+                return {"ok": False, "allow": False, "error": "保存后仍有未保存修改"}
+        # discard or successful save
+        flushed = self._recovery.flush_now()
+        if not flushed:
+            message = "恢复草稿写盘失败或尚未完成，请检查存储后重试"
+            self.status.configure(text=message)
+            return {"ok": False, "allow": False, "error": message}
+        self._recovery.mark_clean_shutdown()
+        return {"ok": True, "allow": True, "close_request_id": close_id}
+
+    def _command_restore_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(payload.get("session_id") or "")
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式不能恢复本地工程草稿"}
+        try:
+            draft = self._recovery.load_session_draft(session_id)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error": f"恢复草稿不可用: {exc}"}
+        try:
+            project = normalize_project(draft.document)
+            validate_spec(project)
+            path = Path(draft.document_path).absolute() if draft.document_path else None
+            if path is not None:
+                recover_publication(document=path)
+            resources = self._resources_for_document(path)
+            if path is None and draft.asset_workspace:
+                # Recover ALL session originals, including a reference present
+                # only in the (possibly invalid) DSL text draft.
+                self._recovery.restore_asset_workspace(session_id, draft.asset_workspace, resources.image_dir)
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": f"草稿无法恢复: {exc}"}
+        self._set_project_assets(resources)
+        self._apply_validated_project(project, keep_history=False)
+        if draft.current_page:
+            self.current_page = draft.current_page
+        self._document_path = path
+        self._saved_fingerprint = str(draft.saved_fingerprint or "")
+        # Restoring unsaved work must not bless an external edit made since
+        # the crash. Older drafts have no raw digest: require confirmation
+        # before replacing an existing file rather than guessing its base.
+        self._disk_fingerprint = draft.disk_fingerprint
+        self._dsl_draft = draft.dsl_draft
+        self._dirty = True
+        durable = self._schedule_recovery_draft() and self._recovery.flush_now()
+        if durable:
+            self._recovery.delete_session(session_id)
+            self._recovery_prompt = [item for item in (self._recovery_prompt or []) if item.get("session_id") != session_id]
+            message = "已恢复草稿（未保存，不会自动覆盖原文件）"
+        else:
+            message = "草稿已恢复到编辑器，但新恢复副本未写入；原恢复会话已保留"
+            self._log(message, logging.WARNING)
+        self.status.configure(text=message)
+        self.render_preview()
+        return {"ok": True, "dirty": True, "recovery_persisted": durable}
+
+    def _command_discard_recovery(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(payload.get("session_id") or "")
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式不能删除本地工程草稿"}
+        try:
+            self._recovery.delete_session(session_id)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"恢复会话不可用: {exc}"}
+        self._recovery_prompt = [item for item in (self._recovery_prompt or []) if item.get("session_id") != session_id]
+        return {"ok": True}
+
+    def _command_dismiss_recovery(self) -> dict[str, Any]:
+        # 全部忽略必须持久化，否则下次启动仍会弹出同一批草稿。
+        ids = [str(item.get("session_id") or "") for item in (self._recovery_prompt or [])]
+        self._recovery.ignore_sessions(ids)
+        self._recovery_prompt = []
+        return {"ok": True, "ignored": [item for item in ids if item]}
+
+    def shutdown_lifecycle(self) -> None:
+        with self._command_lock:
+            self._closing = True
+            if self._ui_analysis_timer is not None:
+                self._ui_analysis_timer.cancel()
+                self._ui_analysis_timer = None
+        with self._runtime_timeout_lock:
+            timer = self._runtime_timeout_timer
+            self._runtime_timeout_timer = None
+            if timer is not None:
+                timer.cancel()
+        try:
+            flushed = self._recovery.flush_now()
+            if flushed and not self._dirty and not self._dsl_draft:
+                self._recovery.mark_clean_shutdown()
+            elif not flushed:
+                self._log("恢复草稿写盘失败或尚未完成，未标记正常退出", logging.WARNING)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self._recovery.end_session()
+
+    def _resources_for_document(self, path: Path | None) -> ProjectAssets:
+        folder = path.absolute().parent / "images" if path is not None else self._recovery.asset_workspace(uuid.uuid4().hex)
+        return replace(self._resources, image_dir=folder, token=uuid.uuid4().hex)
+
+    def _load_text(self, content: str, *, path: Path | None = None, mark_saved: bool = True,
+                   disk_digest: str | None = None) -> None:
+        # 先读取校验，再替换文档；失败不得清空现有工程。
+        project = self._parse_and_validate_project(content)
+        self._set_project_assets(self._resources_for_document(path))
+        self._apply_validated_project(project, keep_history=False)
+        if mark_saved:
+            self._capture_save_baseline(path=path, disk_digest=disk_digest)
+        else:
+            self._document_path = Path(path) if path else self._document_path
+            self._dirty = True
+            self._schedule_recovery_draft()
+        self._log("已加载 DSL 内容" + (f": {path}" if path else ""))
+        self._document.json_error = None
+
+    def new_blank_project(self) -> None:
+        self._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n", path=None, mark_saved=True)
+        self.status.configure(text="已新建空白工程")
+
+    def _import_json_from_editor(self) -> None:
+        self._import_json_from_text(self.editor.get("1.0", "end"))
+
+    def _import_json_from_text(self, text: str) -> None:
+        try:
+            project = self._parse_and_validate_project(text)
+        except json.JSONDecodeError as exc:
+            self._document.json_error = str(exc)
+            self._dsl_draft = text
+            self._dirty = True
+            self._schedule_recovery_draft()
+            self.status.configure(text=f"DSL 语法错误: {exc.msg}")
+            return
+        except ValueError as exc:
+            self._document.json_error = str(exc)
+            self._dsl_draft = text
+            self._dirty = True
+            self._schedule_recovery_draft()
+            self.status.configure(text=f"DSL 校验失败: {exc}")
+            return
+        self._apply_validated_project(project, keep_history=True)
+        self._dsl_draft = None
+        self._refresh_dirty_from_baseline()
+        self.status.configure(text="已应用 DSL")
+
+    @staticmethod
+    def _export_target_spec(spec: dict, payload: dict) -> dict:
+        if "lvgl_release" not in payload:
+            return spec
+        target = project_target({"lvgl_release": payload["lvgl_release"]})
+        return {**spec, "lvgl_release": target.release, "lvgl_version": target.major}
+
+    def _preflight_export(self, payload: dict) -> dict:
+        """Check the same candidate as generation without applying a DSL edit."""
+        spec = self._document.spec
+        try:
+            if payload.get("dsl_user_edited"):
+                if payload.get("dsl_base_revision") != self._document.revision:
+                    return {"ok": False, "error": "DSL 草稿基于过期版本，请先比较当前工程"}
+                spec = self._parse_and_validate_project(payload["dsl_text"])
+            elif self._dsl_draft is not None:
+                return {"ok": False, "error": "尚有未解决的 DSL 草稿，请先修正或放弃"}
+            spec = self._export_target_spec(spec, payload)
+            release = project_target(spec).release
+            issues = [item.to_dict() for item in diagnose_project(spec, resources=self._resources)
+                      if item.level in {"error", "warning"}]
+            if release == "8.4.0":
+                for scope, widget, asset in iter_asset_refs(project_for_display(spec)):
+                    if asset.lower().endswith(".gif"):
+                        detail = ("按工程设置导出为静态首帧" if spec.get("lvgl8_gif_mode") == "first_frame"
+                                  else "保留 GIF 播放，设备需启用 LV_USE_GIF=1")
+                        issues.append({"level": "warning", "page_id": scope,
+                                       "widget_id": widget, "message": f"{asset}：{detail}"})
+            return {"ok": True, "issues": issues, "lvgl_release": release}
+        except (ValueError, TypeError, KeyError) as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _capture_export(self, folder: str | None, payload: dict[str, Any]) -> _ExportRequest | dict[str, Any]:
+        """Called under the command lock, before the worker can see a newer document."""
+        if not self._desktop_file_io:
+            return {"ok": False, "error": "浏览器调试模式不写入生成目录，请使用桌面编辑器或 CLI 生成"}
+        flush = self._flush_pending_edits(payload)
+        if not flush.get("ok"):
+            return {**flush, "open_issues": True}
+        if not folder:
+            if self._on_ui is not None:
+                return {"ok": False, "requires_folder": True, "error": "请先选择生成文件的存放目录"}
+            chosen = pick_directory(title="选择生成目录", initialdir=self.last_generated_dir or DEFAULT_GENERATED_DIR)
+            if chosen is None:
+                return {"ok": False, "cancelled": True}
+            folder = str(chosen)
+        spec = self._export_target_spec(self._document.spec, payload)
+        if "lvgl_release" in payload:
+            resolve_generation_target(spec)
+        return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
+                              spec, self._document_path, self._disk_fingerprint, self._resources)
+
+    def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
+        release = project_target(request.spec).release
+        project_issues_apply = project_target(request.document.spec).release == release
+        def current() -> None:
+            # The command lock spans the version check and commit. The input
+            # file may still change independently until the publication guard.
+            if request.path is not None and file_digest(request.path) != request.disk_digest:
+                raise PublicationConflict("磁盘上的工程已改变；请重新打开或保存后再生成")
+
+        try:
+            recover_publication(document=request.path, output=request.output)
+            issues = diagnose_project(request.spec, resources=request.resources,
+                                      generator=self._generator_api_version(request.spec), revision=request.revision)
+            warnings = sum(issue.level == "warning" for issue in issues)
+            if has_errors(issues):
+                errors = sum(issue.level == "error" for issue in issues)
+                first = next(issue for issue in issues if issue.level == "error")
+                message = f"生成 LVGL {release} 已阻止：{errors} 个错误（警告 {warnings}）。{first.message}"
+                result = {"ok": False, "blocked": True, "error": message, "open_issues": project_issues_apply,
+                          "errors": errors, "warnings": warnings}
+            else:
+                spec = request.spec
+                if spec.get("framework") == "lvgl" and "lvgl_release" not in spec and resolve_generation_target(spec) >= 2:
+                    # The picker also resolves major-only projects to a device SDK.
+                    # Give the emitter the same target so it includes the device fonts.
+                    spec = {**spec, "lvgl_release": release}
+                with prepare_export(request.output, spec,
+                                    emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
+                                    verify=verify_source) as delivery:
+                    with self._command_lock:
+                        if (self._closing or self._document is not request.document or self._resources is not request.resources
+                                or self._document.revision != request.revision or self._document_path != request.path):
+                            raise PublicationConflict("工程在生成期间已更改；未发布旧版本")
+                        if request.path in delivery.files:
+                            raise PublicationConflict("导出文件与工程 JSON 路径重叠")
+                        publish_files(delivery.files, document=request.path, output=request.output, guard=current)
+                        self.last_generated_dir = request.output
+                        self.generation_view.delete("1.0", "end")
+                        self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
+                        self.status.configure(text=f"已生成文件：LVGL {release}" + (f"（含 {warnings} 个警告）" if warnings else ""))
+                return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
+                        "warnings": warnings, "open_issues": bool(warnings) and project_issues_apply}
+        except (OSError, ValueError) as exc:
+            result = {"ok": False, "error": str(exc), "open_issues": project_issues_apply}
+            if isinstance(exc, ExportVerificationError):
+                result["failed_files"] = exc.failed_files
+            if isinstance(exc, PublicationConflict):
+                result["conflict"] = True
+        with self._command_lock:
+            if self._document is request.document and self._document.revision == request.revision:
+                self.status.configure(text=f"生成失败: {result['error']}")
+            self._log(f"生成失败: {result['error']}")
+        return result
+
+    def generate_files(self, folder: str | None = None, *, dsl_text: str | None = None) -> dict[str, Any]:
+        with self._command_lock:
+            request = self._capture_export(folder, {"dsl_text": dsl_text})
+        return request if isinstance(request, dict) else self._publish_export(request)

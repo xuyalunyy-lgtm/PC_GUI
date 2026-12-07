@@ -154,7 +154,7 @@ class EditorTargetValidationTests(unittest.TestCase):
                 raise ValueError("generator target combination is unsupported")
             return resolve_generation_target(spec)
 
-        with patch("application.editor_service.resolve_generation_target", side_effect=reject_target):
+        with patch("application.project_io.resolve_generation_target", side_effect=reject_target):
             self.assert_rejected_open_preserves_document(candidate)
 
 

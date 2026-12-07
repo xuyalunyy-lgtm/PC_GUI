@@ -52,7 +52,7 @@ class PortableProjectTests(unittest.TestCase):
         return document
 
     def _save_as(self, path):
-        with patch('application.editor_service.pick_save_json_file', return_value=path):
+        with patch('application.project_io.pick_save_json_file', return_value=path):
             return self.editor._command_save({}, save_as=True)
 
     def test_picked_video_from_blank_project_survives_save_as_and_reopen(self):
@@ -61,7 +61,7 @@ class PortableProjectTests(unittest.TestCase):
 
         original = self.root / '测试.mp4'
         original.write_bytes(b'original video bytes')
-        with patch('application.editor_service.pick_open_file', return_value=original) as picker:
+        with patch('application.project_io.pick_open_file', return_value=original) as picker:
             self.assertTrue(self.editor._import_video({})['ok'])
             picker.assert_called_once()
         spec = self.editor.read_spec()
@@ -98,7 +98,7 @@ class PortableProjectTests(unittest.TestCase):
         self.editor.selected_ids = ['inner']
         clip = self.root / 'clip.mp4'
         clip.write_bytes(b'video')
-        with patch('application.editor_service.pick_open_file', return_value=clip):
+        with patch('application.project_io.pick_open_file', return_value=clip):
             self.assertTrue(self.editor._import_video({})['ok'])
         outer, inner, video = self.editor.read_spec()['pages'][0]['widgets']
         self.assertEqual((outer['width'], inner['width'], inner['height']), ('75%', '50%', 'content'))
@@ -114,7 +114,7 @@ class PortableProjectTests(unittest.TestCase):
         self._open(project)
         movie = self.root / 'clip.mp4'
         movie.write_bytes(b'v8 clip')
-        with patch('application.editor_service.pick_open_file', return_value=movie):
+        with patch('application.project_io.pick_open_file', return_value=movie):
             self.assertTrue(self.editor._import_video({})['ok'])
         spec = self.editor.read_spec()
         self.assertEqual(spec['lvgl_release'], '8.4.0')
@@ -131,13 +131,13 @@ class PortableProjectTests(unittest.TestCase):
         before = self.editor.read_spec()
         self.assertNotIn('lvgl_release', before)
         self.assertEqual(resolve_generation_target(before), 1)
-        with patch('application.editor_service.pick_open_file', return_value=None):
+        with patch('application.project_io.pick_open_file', return_value=None):
             self.assertTrue(self.editor._import_video({})['cancelled'])
         self.assertEqual(self.editor.read_spec(), before)
 
         clip = self.root / 'clip.mp4'
         clip.write_bytes(b'original v8 clip')
-        with patch('application.editor_service.pick_open_file', return_value=clip):
+        with patch('application.project_io.pick_open_file', return_value=clip):
             self.assertTrue(self.editor._import_video({})['ok'])
         project = self.editor.read_spec()
         self.assertEqual(project.get('lvgl_release'), '8.4.0')
@@ -152,12 +152,12 @@ class PortableProjectTests(unittest.TestCase):
 
     def test_cancel_or_replace_video_leaves_existing_file_and_geometry_intact(self):
         before = self.editor.read_spec()
-        with patch('application.editor_service.pick_open_file', return_value=None):
+        with patch('application.project_io.pick_open_file', return_value=None):
             self.assertTrue(self.editor._import_video({})['cancelled'])
         self.assertEqual(self.editor.read_spec(), before)
         original = self.root / '片段.mp4'
         original.write_bytes(b'first')
-        with patch('application.editor_service.pick_open_file', return_value=original):
+        with patch('application.project_io.pick_open_file', return_value=original):
             self.editor._import_video({})
             self.editor.apply_widget_patch({'x': 4, 'width': 230})
             video, = self.editor.read_spec()['pages'][0]['widgets']
@@ -225,7 +225,7 @@ class PortableProjectTests(unittest.TestCase):
         self.editor._import_image({'filename': '导入图.png', 'data': b'unsaved original'})
         movie = self.root / '恢复验证.mp4'
         movie.write_bytes(b'unsaved MP4')
-        with patch('application.editor_service.pick_open_file', return_value=movie):
+        with patch('application.project_io.pick_open_file', return_value=movie):
             self.editor._import_video({})
         ref, = [name for _, _, name in iter_asset_refs(self.editor._document.spec)]
         source = self.editor._resources.resolve(ref)
@@ -241,7 +241,7 @@ class PortableProjectTests(unittest.TestCase):
         self.assertEqual(recovered._resources.resolve(ref).read_bytes(), b'unsaved original')
         self.assertEqual((recovered._resources.project_dir / 'videos/恢复验证.mp4').read_bytes(), b'unsaved MP4')
         destination = self.root / '首次保存' / 'doc.json'
-        with patch('application.editor_service.pick_save_json_file', return_value=destination):
+        with patch('application.project_io.pick_save_json_file', return_value=destination):
             saved = recovered._command_save({}, save_as=False)
         self.assertTrue(saved['ok'], saved)
         self.assertEqual((destination.parent / 'images' / ref).read_bytes(), b'unsaved original')

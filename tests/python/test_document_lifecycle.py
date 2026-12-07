@@ -168,7 +168,7 @@ class EditorLifecycleTests(unittest.TestCase):
 
         results = []
         self.service.bind_ui(lambda message: results.append(message["result"]) if message["type"] == "command_result" else None)
-        with mock.patch("application.editor_service.prepare_export", pause_after_generation):
+        with mock.patch("application.project_io.prepare_export", pause_after_generation):
             self.service.handle_command({"name": "generate", "payload": {"request_id": "export", "folder": str(folder)}})
             worker = self.service._generate_thread
             try:
