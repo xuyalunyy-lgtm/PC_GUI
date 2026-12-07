@@ -58,7 +58,25 @@ class PortablePackagePlanTests(unittest.TestCase):
     def test_offline_package_keeps_both_sdks_and_lvgl8_cmake_inputs(self) -> None:
         entries = {entry.destination.as_posix(): entry for entry in package.runtime_copies()}
         self.assertIn("runtime/lvgl-9.5.0", entries)
-        self.assertFalse({"examples", "demos"} & entries["runtime/lvgl-8.4.0"].exclude_top)
+        self.assertFalse({"examples", "demos"} & entries["runtime/lvgl-8.4.0"].exclude_paths)
+
+    def test_slim_copy_plan_keeps_windows_libraries_and_demo_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(package, "ROOT", root):
+                entries = package.runtime_copies()
+            for entry, keep, omit in (
+                (next(e for e in entries if "llvm-mingw" in e.destination.name),
+                 "lib/clang/22/lib/windows/clang_rt.builtins.a", "lib/clang/22/lib/linux/clang_rt.asan.a"),
+                (next(e for e in entries if e.destination.name == "lvgl-8.4.0"),
+                 "demos/music/assets/cover.c", "demos/music/screenshot1.gif"),
+            ):
+                for name in (keep, omit, "LICENSE.txt"):
+                    path = entry.source / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"data")
+                files = {path.relative_to(entry.source).as_posix() for path, _ in package.runtime_files(entry)}
+                self.assertEqual(files, {keep, "LICENSE.txt"})
 
     def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

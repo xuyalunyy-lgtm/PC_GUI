@@ -12,6 +12,7 @@ import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 
@@ -39,7 +40,7 @@ ARCHIVE_SUFFIXES = (".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".nupkg", ".pyc", 
 class RuntimeCopy:
     source: Path
     destination: Path
-    exclude_top: frozenset[str] = frozenset()
+    exclude_paths: frozenset[str] = frozenset()
 
 
 def _workspace_path(relative: str) -> Path:
@@ -57,20 +58,24 @@ def _managed_path(path: Path) -> Path:
 
 
 def runtime_copies() -> list[RuntimeCopy]:
-    """Keep complete compiler/sysroot trees; omit only known non-runtime extras."""
+    """Keep the Windows compiler, sysroot and both buildable LVGL SDKs."""
     entries: list[RuntimeCopy] = []
 
     def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
         entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
 
     for target in TARGETS.values():
-        exclude = ("docs", "tests", ".github", ".devcontainer")
+        exclude = ("docs", "tests", ".github", ".devcontainer", "build", "CMakeFiles",
+                   "CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log", "cmake_install.cmake")
         # LVGL 8's CMake unconditionally declares both targets from their sources.
-        if target.major != "8":
+        if target.major == "8":
+            exclude += ("scripts/built_in_font", "env_support/cmsis-pack/*.pack", "demos/*/screenshot*.gif")
+        else:
             exclude += ("demos", "examples")
         add(f"runtime/lvgl-{target.release}", exclude)
+    tool_extras = {"cmake": ("doc", "man"), "compiler": ("lib/clang/*/lib/linux",)}
     for name, tool in PORTABLE_TOOLCHAIN.items():
-        add(f"runtime/toolchain/{tool['directory']}", ("doc", "man") if name == "cmake" else ())
+        add(f"runtime/toolchain/{tool['directory']}", tool_extras.get(name, ()))
         if name == "cmake":
             # Keep upstream and bundled-library notices even when omitting manuals.
             add(f"runtime/toolchain/{tool['directory']}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
@@ -91,15 +96,18 @@ def runtime_files(entry: RuntimeCopy):
         return
     if not entry.source.is_dir():
         raise FileNotFoundError(f"Missing runtime input: {entry.source}")
+
+    def excluded(relative: Path) -> bool:
+        path = relative.as_posix()
+        return any(fnmatchcase(path, pattern) for pattern in entry.exclude_paths)
+
     for current, directories, filenames in os.walk(entry.source):
         folder = Path(current)
         rel = folder.relative_to(entry.source)
         directories[:] = sorted(name for name in directories
-                                if name not in IGNORED_NAMES
-                                and not (rel == Path(".") and name in entry.exclude_top))
+                                if name not in IGNORED_NAMES and not excluded(rel / name))
         for name in sorted(filenames):
-            if (name in IGNORED_NAMES or name.lower().endswith(ARCHIVE_SUFFIXES)
-                    or (rel == Path(".") and name in entry.exclude_top)):
+            if name in IGNORED_NAMES or name.lower().endswith(ARCHIVE_SUFFIXES) or excluded(rel / name):
                 continue
             source = folder / name
             if source.is_symlink():

@@ -33,9 +33,9 @@ python -m venv build/package-venv
 
 启动编辑器不再把内置图片复制到旧共享目录；工程图片不放在程序安装位置。冻结包的自检分别验证随包原图、工程图片和字体转换。跨工程切换与共享图片确认迁入可用 `python scripts/verify_project_resources.py --exe build/windows/dist/LVGLGui/LVGLGui.exe` 实测。
 
-`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM 的编译器、库与各目标 sysroot 保留完整，避免 Native 编译时丢失隐含依赖。
+`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。保留完整的 Windows 编译器、头文件、启动对象和库；不分发 Clang 的 Linux 专用运行库。
 
-两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；9.5.0 不打包这两项目录。其余精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。
+两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；不打包演示用的截图 GIF、重复的 CMSIS SDK 压缩包和用于重新制作上游内置字体的素材。9.5.0 不打包 examples 和 demos。其余精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试及构建中间目录、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。
 
 LVGL 9.5.0 和 8.4.0 工程都可直接点「添加控件 → 基础 → 视频（MP4）」选择本地原片。画布上可拖动和调整播放区域；选中后可在右侧属性中更换视频。点「原生验证」，进入该页即播放原片；有上一页时，片尾自动返回。每页支持一个视频。
 
