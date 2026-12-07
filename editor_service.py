@@ -1354,7 +1354,7 @@ class EditorService:
                 widget_id = str(intent.get("id") or "")
                 event_page = self.current_page
                 self._run_canvas_event(widget_id, "value_changed")
-                self._run_canvas_event(widget_id, "clicked")
+                self._run_canvas_event(widget_id, "clicked", toggle_on_click=False)
                 self._record_scenario_action({"type": "widget_event", "event": "value_changed", "target": self._scenario_target(event_page, widget_id)})
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
@@ -6228,7 +6228,9 @@ class EditorService:
     def _run_canvas_action(self, widget_id: str | None) -> None:
         self._run_canvas_event(widget_id, "clicked")
 
-    def _run_canvas_event(self, widget_id: str | None, event_name: str, value: Any = None) -> None:
+    def _run_canvas_event(
+        self, widget_id: str | None, event_name: str, value: Any = None, *, toggle_on_click: bool = True,
+    ) -> None:
         """Apply the LVGL event that actually fired and its configured DSL action."""
         if not widget_id or not event_name:
             return
@@ -6292,12 +6294,11 @@ class EditorService:
         events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
         event = events.get(event_name) if isinstance(events, dict) else None
         event = event if isinstance(event, dict) else {}
-        # The real LVGL host normally follows a switch/checkbox click with a
-        # VALUE_CHANGED event.  Keep the DOM fallback and direct automation
-        # equally usable when that follow-up event is unavailable, without
-        # overriding an explicitly configured clicked action.
-        if event_name == "clicked" and not event and self._apply_run_toggle(widget):
-            changed = True
+        if event_name == "clicked" and not event and toggle_on_click:
+            # A native switch/checkbox reports its transition via VALUE_CHANGED.
+            # Bare clicks and native LEDs still need the click fallback.
+            if value is None or wtype == "led":
+                changed = self._apply_run_toggle(widget)
         action = str(event.get("action") or "")
         target_widget = None
         if action == "command":

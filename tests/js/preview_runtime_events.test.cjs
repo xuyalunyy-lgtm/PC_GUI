@@ -459,9 +459,11 @@ test("matching native switch and checkbox echoes advance the frame without forci
       { op: "set_state", handle: index + 1, checked: states[index] },
     ]), { op: "commit" }],
   });
-  function send(generation, states, delta) {
+  function send(generation, states, delta, style) {
+    const full = program(generation, states);
+    if (style) full.ops.splice(-1, 0, style);
     h.send({ type: "preview_program", page: "main", document_revision: 1, runtime_revision: generation,
-      program: program(generation, states), preview_delta: delta });
+      program: full, preview_delta: delta });
   }
   try {
     h.send(loadPreview("design", 1, 0));
@@ -494,6 +496,17 @@ test("matching native switch and checkbox echoes advance the frame without forci
     await h.waitForApply();
     assert.ok(commits > 0, "a backend override must still reach LVGL");
     assert.equal(m._js_preview_host_get_value(runtime.host, 1), 0);
+    const style = { op: "apply_style", handle: 1, name: "bg_color", value: { kind: "color", rgb: 0x116688 } };
+    commits = 0;
+    send(4, [false, true], { kind: "hot", base_generation: 3, generation: 4, ops: [changes[1], style] }, style);
+    await h.waitForApply();
+    assert.ok(commits > 0, "a matching toggle cannot suppress a style edit");
+    // Relative to generation 1, only the checkbox changed. Relative to the
+    // current frame the style must also be removed.
+    send(5, [false, true], { kind: "hot", base_generation: 1, generation: 5, ops: [changes[1]] });
+    await h.waitForApply();
+    assert.equal(runtime.getDiagnostics().last_apply_mode, "full");
+    assert.equal(h.snapshot().painted_generation, 5);
   } finally { h.destroy(); }
 });
 
