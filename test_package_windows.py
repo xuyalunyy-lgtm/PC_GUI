@@ -106,6 +106,28 @@ class PortablePackagePlanTests(unittest.TestCase):
                 self.assertEqual(user_file.read_text(encoding="utf-8"), "user content")
                 self.assertFalse((build / "dist").exists())
 
+    def test_publish_failure_restores_executable_zip_and_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            stage = output / ".stage"
+            for folder, version in ((output, "old"), (stage, "new")):
+                app = folder / "dist" / package.APP_NAME
+                app.mkdir(parents=True)
+                (app / "LVGLGui.exe").write_text(version)
+                (folder / package.ZIP_NAME).write_text(version)
+            checksum = package.ZIP_NAME + ".sha256"
+            (output / checksum).write_text("old")
+            with self.assertRaises(FileNotFoundError):
+                package._publish_package(stage, output)
+            for folder, version in ((output, "old"), (stage, "new")):
+                self.assertEqual((folder / "dist" / "LVGLGui" / "LVGLGui.exe").read_text(), version)
+                self.assertEqual((folder / package.ZIP_NAME).read_text(), version)
+            self.assertEqual((output / checksum).read_text(), "old")
+            (stage / checksum).write_text("new")
+            package._publish_package(stage, output)
+            self.assertEqual((output / checksum).read_text(), "new")
+            self.assertFalse((output / ".publish-previous").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

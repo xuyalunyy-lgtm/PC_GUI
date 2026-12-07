@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -50,11 +51,21 @@ def _workspace_path(relative: str) -> Path:
     return path
 
 
-def _managed_path(path: Path) -> Path:
+def _managed_path(path: Path, base: Path | None = None) -> Path:
     resolved = path.resolve()
-    if not resolved.is_relative_to(BUILD_ROOT):
+    if not resolved.is_relative_to(base or BUILD_ROOT):
         raise ValueError(f"Build output escapes build/windows: {path}")
     return resolved
+
+
+def _primary_checkout() -> Path:
+    if not (ROOT / ".git").is_file():
+        return ROOT
+    listing = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"], cwd=ROOT)
+    first = listing.split(b"\0\0", 1)[0].split(b"\0")
+    if b"bare" in first:
+        return ROOT
+    return Path(os.fsdecode(first[0].removeprefix(b"worktree "))).resolve()
 
 
 def runtime_copies() -> list[RuntimeCopy]:
@@ -147,22 +158,23 @@ def build_plan() -> tuple[dict, list[tuple[Path, Path]], list[Path]]:
     return config, files, assets
 
 
-def _claim_build_directory(output: Path) -> None:
+def _claim_build_directory(output: Path, checkout: Path | None = None) -> None:
     """Permit PyInstaller to replace only this script's previously owned output."""
     package_root = output / "dist" / APP_NAME
     zip_path = output / ZIP_NAME
     owner_file = output / "package-owner.json"
     for path in (output, output / "dist", package_root, output / "pyinstaller", output / "spec",
                  output / "cache", owner_file, zip_path, zip_path.with_suffix(".zip.sha256")):
-        _managed_path(path)
-    owner = {"schema": 1, "project_root": str(ROOT), "package_root": str(package_root)}
+        _managed_path(path, (checkout or ROOT) / "build/windows")
+    owner = {"schema": 1, "project_root": str(checkout or ROOT), "package_root": str(package_root)}
     if owner_file.exists():
         if json.loads(owner_file.read_text(encoding="utf-8")) != owner:
             raise RuntimeError(f"Build directory belongs to another configuration: {owner_file}")
-    elif package_root.exists() or zip_path.exists():
+    elif package_root.exists() or zip_path.exists() or zip_path.with_suffix(".zip.sha256").exists():
         raise RuntimeError("Existing unowned package output found; move it aside before building. Nothing was deleted.")
     output.mkdir(parents=True, exist_ok=True)
-    owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
+    if not owner_file.exists():
+        owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
 
 
 def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
@@ -240,7 +252,7 @@ def _write_user_documentation(package_root: Path) -> None:
     (notice_root / "INDEX.txt").write_text("Third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
 
 
-def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path) -> None:
+def _build_staged(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], output: Path) -> None:
     if sys.platform != "win32" or struct.calcsize("P") != 8:
         raise RuntimeError("Build with 64-bit Python on Windows")
     if not ENTRY_POINT.is_file():
@@ -251,7 +263,6 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
     source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
     source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
     wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
-    _claim_build_directory(output)
     dist = output / "dist"
     package_root = dist / APP_NAME
     zip_path = output / ZIP_NAME
@@ -273,7 +284,7 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
                        PYINSTALLER_CONFIG_DIR=str(output / "cache" / "pyinstaller"))
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     for source, relative in runtime:
-        destination = _managed_path(package_root / relative)
+        destination = _managed_path(package_root / relative, package_root)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
     _verify_package(package_root, wasm_sha256)
@@ -301,19 +312,60 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
     print(f"Built {zip_path} ({zip_path.stat().st_size / 1048576:.1f} MiB)", flush=True)
 
 
+def _publish_package(stage: Path, output: Path) -> None:
+    paths = (Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256"))
+    (output / "dist").mkdir(exist_ok=True)
+    previous = output / ".publish-previous"
+    # Also serializes publishers. After a process crash leave the backup for recovery.
+    previous.mkdir(exist_ok=False)
+    saved: list[Path] = []
+    installed: list[Path] = []
+    try:
+        for path in paths:
+            if (output / path).exists():
+                (output / path).rename(previous / path.name)
+                saved.append(path)
+        for path in paths:
+            (stage / path).rename(output / path)
+            installed.append(path)
+    except BaseException:
+        for path in reversed(installed):
+            (output / path).rename(stage / path)
+        for path in reversed(saved):
+            (previous / path.name).rename(output / path)
+        previous.rmdir()
+        raise
+    shutil.rmtree(previous)
+
+
+def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path,
+          checkout: Path | None = None) -> None:
+    _claim_build_directory(output, checkout)
+    with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as stage:
+        _build_staged(config, runtime, assets, Path(stage))
+        _publish_package(Path(stage), output)
+    print(f"Published {output / ZIP_NAME}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="Validate inputs and show the copy plan without writing output")
-    parser.add_argument("--output", type=Path, default=BUILD_ROOT, help="Build directory (default: build/windows; or name a separate child directory)")
+    parser.add_argument("--output", type=Path, help="Default: the primary worktree's build/windows; a named child of the current checkout's build/windows is an isolated candidate")
     args = parser.parse_args(argv)
-    output = _managed_path(args.output)
-    if output != BUILD_ROOT and (output.parent != BUILD_ROOT or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}):
-        parser.error("--output must be build/windows or a separate child directory of it")
+    checkout = _primary_checkout()
+    official = checkout / "build/windows"
+    if args.output is None or args.output.absolute() in (BUILD_ROOT, official):
+        output = _managed_path(official, official)
+    else:
+        checkout = ROOT
+        output = _managed_path(args.output)
+        if output.parent != BUILD_ROOT or output.name.startswith(".") or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}:
+            parser.error("--output must be build/windows or a separate child directory of it")
     config, runtime, assets = build_plan()
     print(f"Portable directory: {output / 'dist' / APP_NAME}", flush=True)
     print(f"ZIP: {output / ZIP_NAME}", flush=True)
     if not args.plan:
-        build(config, runtime, assets, output=output)
+        build(config, runtime, assets, output=output, checkout=checkout)
     return 0
 
 

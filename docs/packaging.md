@@ -16,7 +16,7 @@ python -m venv build/package-venv
 
 打包需要完整的 `runtime/` 和通过校验的 `preview_wasm/dist/`。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
 
-输出位置：
+默认输出在 Git 主工作树的 `build/windows/`，即使从关联工作树打包也使用同一个出口。源码、网页、SDK 和 `source_commit` 均来自执行打包的工作树。脚本打印最终的绝对路径：
 
 - `build/windows/dist/LVGLGui/`：可直接运行的完整目录。
 - `build/windows/LVGLGui-windows-x64.zip`：便携分发包。
@@ -24,8 +24,8 @@ python -m venv build/package-venv
 - `build/windows/dist/LVGLGui/package-manifest.json`：包括 `source_commit`、`source_dirty`、`preview_wasm_sha256`、图片和运行环境文件清单。`source_dirty: true` 表示打的是该提交之上的工作区，不是该提交的原样产物；保留工作区改动以便复现。
 - `build/windows/dist/LVGLGui/README.txt`：Windows 用户使用说明；`licenses/INDEX.txt` 索引随附许可证。
 
-脚本将 PyInstaller 中间文件、spec 和缓存都限制在 `build/windows/`。仅当所有者记录匹配本仓库时，才允许 PyInstaller 替换它之前产生的应用目录；遇到未知的已有应用目录或 ZIP 会停止，不递归清理未知目录。重复构建会覆盖此脚本管理的便携包，运行前应关闭其中的程序。
-使用 `--output build/windows/<候选目录>` 可另打一个候选包，保留已有目录和 ZIP。
+PyInstaller、中间文件和待发布的包在输出目录内的临时目录构建。构建和文件校验成功后才一起替换应用、ZIP 和校验和；遇到未认领的输出会停止，替换失败则恢复原包。发布前请关闭正在运行的便携程序。若发布进程异常退出，`.publish-previous` 中可能保有上次发布，检查并恢复后再重试。
+日常打包无需 `--output`。只有需要隔离验收时才指定当前工作树下的 `--output build/windows/<候选目录>`。
 
 ## 包含内容
 
