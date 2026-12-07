@@ -40,7 +40,7 @@ function valueSourceHarness() {
   // unrelated editor panels. Containers come from the shipped HTML shell.
   const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
   const metadataStart = source.indexOf("  const BINDING_LABELS =");
-  const metadataEnd = source.indexOf("  function renderExternalControl(", metadataStart);
+  const metadataEnd = source.indexOf("  function queueComponentProperty(", metadataStart);
   assert.ok(metadataStart >= 0 && metadataEnd > metadataStart, "binding metadata must be declared by the production editor");
   vm.runInContext(source.slice(metadataStart, metadataEnd), sandbox);
   const start = source.indexOf("  function showValueSourceDetail(");

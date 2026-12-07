@@ -122,7 +122,7 @@ class ProfessionalEditTests(unittest.TestCase):
     def test_interact_contracts(self) -> None:
         interact = (ROOT / "canvas_web" / "interact.js").read_text(encoding="utf-8")
         renderer = (ROOT / "canvas_web" / "renderer.js").read_text(encoding="utf-8")
-        editor = (ROOT / "canvas_web" / "editor.js").read_text(encoding="utf-8")
+        inspector = (ROOT / "canvas_web" / "inspector_panel.js").read_text(encoding="utf-8")
         self.assertIn("pierceSelect", interact)
         self.assertIn("enter_component", interact)
         self.assertIn("applySmartSnap", interact)
@@ -130,9 +130,9 @@ class ProfessionalEditTests(unittest.TestCase):
         self.assertIn("exit_scope", interact)
         self.assertIn("updateSnapGuides", renderer)
         self.assertIn("updateEditScope", renderer)
-        self.assertIn("is-mixed", editor)
-        self.assertIn("dataset.valueSource", editor)
-        self.assertIn("component-props", editor)
+        self.assertIn("is-mixed", inspector)
+        self.assertIn("dataset.valueSource", inspector)
+        self.assertIn("component-props", inspector)
 
 
 if __name__ == "__main__":
