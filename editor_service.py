@@ -4895,19 +4895,19 @@ class EditorService:
         screen = spec.get("screen", {"width": 320, "height": 240})
         defaults = {
             "label": ("label", "新文本", 120, 28),
-            "button": ("button", "按钮", 120, 36),
-            "slider": ("slider", "", 160, 24),
-            "container": ("container", "", 160, 60),
-            "custom_container": ("custom_container", "", 180, 80),
+            "button": ("button", "按钮", 112, 36),
+            "slider": ("slider", "", 180, 10),
+            "container": ("container", "", 180, 100),
+            "custom_container": ("custom_container", "", 200, 100),
             "image": ("image", "", min(100, int(screen["width"])), min(80, int(screen["height"]))),
             "component": ("component", "", 120, 48),
-            "switch": ("switch", "", 56, 32), "checkbox": ("checkbox", "选项", 110, 28),
-            "bar": ("bar", "", 160, 16), "arc": ("arc", "", 72, 72),
-            "dropdown": ("dropdown", "选项\n项目 2", 120, 36), "roller": ("roller", "项目 1\n项目 2", 100, 80),
-            "textarea": ("textarea", "输入文本", 160, 56), "keyboard": ("keyboard", "", 240, 90),
+            "switch": ("switch", "", 50, 26), "checkbox": ("checkbox", "选项", 110, 26),
+            "bar": ("bar", "", 180, 10), "arc": ("arc", "", 108, 108),
+            "dropdown": ("dropdown", "选项\n项目 2", 120, 36), "roller": ("roller", "项目 1\n项目 2", 100, 84),
+            "textarea": ("textarea", "输入文本", 160, 44), "keyboard": ("keyboard", "", 240, 120),
             "list": ("list", "", 180, 120), "table": ("table", "", 180, 100), "tabview": ("tabview", "", 220, 140),
             "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 180, 110), "scale": ("scale", "", 160, 40),
-            "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 40, 40), "led": ("led", "", 24, 24),
+            "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 56, 56), "led": ("led", "", 24, 24),
         }
         if widget_type not in defaults:
             raise ValueError(f"未知控件类型: {widget_type}")
@@ -5017,6 +5017,12 @@ class EditorService:
             widget["asset"] = normalize_asset_name(asset or "")
         if widget_type == "component":
             widget["component"] = component or ""
+        if widget_type in {"slider", "bar", "arc"}:
+            widget["min_value"] = 0
+            widget["max_value"] = 100
+            widget["value"] = 65 if widget_type == "arc" else 50
+        if widget_type == "led":
+            widget["checked"] = True
         widgets.append(widget)
         link_keyboard_and_textarea(widgets, widget)
         self._write_project_page_widgets(spec, widgets)

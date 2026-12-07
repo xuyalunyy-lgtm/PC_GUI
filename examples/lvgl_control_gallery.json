@@ -24,16 +24,16 @@
         {"id": "title", "type": "label", "text": "基础交互控件", "x": 16, "y": 12, "width": 220, "height": 28, "style": {"font_size": 18}},
         {"id": "next", "type": "button", "text": "输入与选择 →", "x": 330, "y": 10, "width": 130, "height": 34, "events": {"clicked": {"action": "navigate", "page": "input"}}},
         {"id": "save", "type": "button", "text": "按钮", "x": 16, "y": 58, "width": 100, "height": 36, "external_control": {"properties": ["text", "visible", "enabled"]}},
-        {"id": "enable", "type": "switch", "x": 140, "y": 60, "width": 58, "height": 32, "checked": true, "focus_order": 1},
-        {"id": "accept", "type": "checkbox", "text": "复选框", "x": 230, "y": 62, "width": 110, "height": 30, "checked": true, "focus_order": 2},
-        {"id": "volume", "type": "slider", "x": 16, "y": 116, "width": 230, "height": 24, "min_value": 0, "max_value": 100, "value": 65, "styles": [{"part": "indicator", "state": "default", "props": {"bg_color": "#3478C9"}}]},
-        {"id": "progress", "type": "bar", "x": 16, "y": 158, "width": 230, "height": 18, "min_value": 0, "max_value": 100, "value": 60},
-        {"id": "temperature", "type": "arc", "x": 290, "y": 86, "width": 110, "height": 110, "min_value": 0, "max_value": 100, "value": 72},
-        {"id": "panel", "type": "container", "x": 16, "y": 210, "width": 448, "height": 94, "style": {"bg_color": "#F3F5F7", "border_color": "#D7DEE9", "border_width": 1, "radius": 8}},
-        {"id": "hint", "type": "label", "parent": "panel", "text": "容器子控件", "x": 12, "y": 10, "width": 120, "height": 22},
-        {"id": "panel_btn", "type": "button", "parent": "panel", "text": "子按钮", "x": 12, "y": 42, "width": 88, "height": 36},
-        {"id": "panel_led", "type": "led", "parent": "panel", "x": 116, "y": 50, "width": 22, "height": 22},
-        {"id": "panel_spin", "type": "spinner", "parent": "panel", "x": 154, "y": 40, "width": 36, "height": 36}
+        {"id": "enable", "type": "switch", "x": 134, "y": 63, "width": 50, "height": 26, "checked": true, "focus_order": 1},
+        {"id": "accept", "type": "checkbox", "text": "复选框", "x": 204, "y": 63, "width": 110, "height": 26, "checked": true, "focus_order": 2},
+        {"id": "volume", "type": "slider", "x": 16, "y": 122, "width": 228, "height": 10, "min_value": 0, "max_value": 100, "value": 65},
+        {"id": "progress", "type": "bar", "x": 16, "y": 164, "width": 228, "height": 10, "min_value": 0, "max_value": 100, "value": 60},
+        {"id": "temperature", "type": "arc", "x": 310, "y": 90, "width": 104, "height": 104, "min_value": 0, "max_value": 100, "value": 72},
+        {"id": "panel", "type": "container", "x": 16, "y": 208, "width": 448, "height": 96, "style": {"bg_color": "#FFFFFF", "border_color": "#E2E8F0", "border_width": 1, "radius": 10}},
+        {"id": "hint", "type": "label", "parent": "panel", "text": "容器子控件", "x": 14, "y": 10, "width": 120, "height": 22},
+        {"id": "panel_btn", "type": "button", "parent": "panel", "text": "子按钮", "x": 14, "y": 44, "width": 92, "height": 36},
+        {"id": "panel_led", "type": "led", "parent": "panel", "x": 126, "y": 50, "width": 24, "height": 24, "checked": true},
+        {"id": "panel_spin", "type": "spinner", "parent": "panel", "x": 196, "y": 40, "width": 44, "height": 44}
       ]
     },
     {
@@ -46,8 +46,8 @@
         {"id": "time", "type": "roller", "text": "08:00\n09:00\n10:00\n11:00", "x": 170, "y": 58, "width": 100, "height": 86, "focus_order": 2},
         {"id": "name_input", "type": "textarea", "text": "在此输入", "x": 16, "y": 166, "width": 254, "height": 42, "focus_order": 3},
         {"id": "keyboard", "type": "keyboard", "target": "name_input", "x": 0, "y": 180, "width": 480, "height": 140},
-        {"id": "state_led", "type": "led", "x": 320, "y": 76, "width": 24, "height": 24},
-        {"id": "loading", "type": "spinner", "x": 376, "y": 66, "width": 44, "height": 44}
+        {"id": "state_led", "type": "led", "x": 320, "y": 76, "width": 24, "height": 24, "checked": true},
+        {"id": "loading", "type": "spinner", "x": 376, "y": 62, "width": 52, "height": 52}
       ]
     },
     {
@@ -79,13 +79,13 @@
         {"id": "hero_caption", "type": "label", "text": "静态 PNG", "x": 16, "y": 150, "width": 120, "height": 22},
         {"id": "box", "type": "custom_container", "x": 152, "y": 56, "width": 200, "height": 150, "scrollable": true, "style": {"bg_color": "#EEF3F8", "border_color": "#3478C9", "border_width": 1, "radius": 8}},
         {"id": "box_title", "type": "label", "parent": "box", "text": "自定义容器", "x": 10, "y": 8, "width": 176, "height": 22},
-        {"id": "box_slider", "type": "slider", "parent": "box", "x": 10, "y": 40, "width": 176, "height": 22, "min_value": 0, "max_value": 100, "value": 40},
+        {"id": "box_slider", "type": "slider", "parent": "box", "x": 10, "y": 46, "width": 176, "height": 10, "min_value": 0, "max_value": 100, "value": 40},
         {"id": "box_btn", "type": "button", "parent": "box", "text": "容器按钮", "x": 10, "y": 78, "width": 100, "height": 32},
         {"id": "box_check", "type": "checkbox", "parent": "box", "text": "子选项", "x": 10, "y": 116, "width": 120, "height": 24, "checked": false},
         {"id": "card", "type": "component", "component": "status_card", "props": {"title": "运行中"}, "x": 368, "y": 56, "width": 96, "height": 56},
         {"id": "inner", "type": "container", "x": 16, "y": 186, "width": 448, "height": 118, "style": {"bg_color": "#F3F5F7", "radius": 8, "pad_all": 8}},
         {"id": "inner_arc", "type": "arc", "parent": "inner", "x": 12, "y": 16, "width": 72, "height": 72, "value": 55},
-        {"id": "inner_bar", "type": "bar", "parent": "inner", "x": 100, "y": 24, "width": 160, "height": 16, "value": 80},
+        {"id": "inner_bar", "type": "bar", "parent": "inner", "x": 100, "y": 26, "width": 160, "height": 10, "value": 80},
         {"id": "inner_drop", "type": "dropdown", "parent": "inner", "text": "A\nB\nC", "x": 100, "y": 52, "width": 120, "height": 32},
         {"id": "anim", "type": "image", "parent": "inner", "asset": "demo.gif", "image_align": "contain", "x": 280, "y": 8, "width": 148, "height": 72},
         {"id": "anim_caption", "type": "label", "parent": "inner", "text": "GIF 已嵌入", "x": 280, "y": 84, "width": 148, "height": 22}

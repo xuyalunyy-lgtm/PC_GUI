@@ -224,14 +224,16 @@
     const max = Number(node.max_value) || 100;
     const value = Number(node.value != null ? node.value : min);
     const ratio = max === min ? 0 : clamp((value - min) / (max - min), 0, 1);
-    const ind = (node.style && node.style.indicator_color) || "#3478C9";
-    const knob = (node.style && node.style.knob_color) || "#FFFFFF";
-    const y = Math.max(4, node.h / 2);
-    const x = 6 + ratio * Math.max(0, node.w - 12);
-    return `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
-      <rect x="4" y="${y - 3}" width="${node.w - 8}" height="6" rx="3" fill="#d7dee9"/>
-      <rect x="4" y="${y - 3}" width="${Math.max(0, x - 4)}" height="6" rx="3" fill="${ind}"/>
-      <circle cx="${x}" cy="${y}" r="7" fill="${knob}" stroke="#8b96a3" stroke-width="1"/>
+    const ind = (node.style && node.style.indicator_color) || "#2196F3";
+    const knob = (node.style && node.style.knob_color) || ind;
+    const trackH = Math.min(node.h, 10);
+    const knobR = Math.max(7, Math.min(11, trackH * 0.9));
+    const y = node.h / 2;
+    const x = knobR + ratio * Math.max(0, node.w - knobR * 2);
+    return `<svg class="svg-host" style="overflow:visible" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="${y - trackH / 2}" width="${node.w}" height="${trackH}" rx="${trackH / 2}" fill="rgba(33,150,243,0.22)"/>
+      <rect x="0" y="${y - trackH / 2}" width="${Math.max(trackH, x)}" height="${trackH}" rx="${trackH / 2}" fill="${ind}"/>
+      <circle cx="${x}" cy="${y}" r="${knobR}" fill="${knob}"/>
     </svg>`;
   }
 
@@ -240,20 +242,23 @@
     const max = Number(node.max_value) || 100;
     const value = Number(node.value != null ? node.value : min);
     const ratio = max === min ? 0 : clamp((value - min) / (max - min), 0, 1);
-    const ind = (node.style && node.style.indicator_color) || "#3478C9";
+    const ind = (node.style && node.style.indicator_color) || "#2196F3";
+    const rx = Math.round(node.h / 2);
     return `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
-      <rect x="0" y="0" width="${node.w}" height="${node.h}" rx="4" fill="#d7dee9"/>
-      <rect x="0" y="0" width="${Math.round(node.w * ratio)}" height="${node.h}" rx="4" fill="${ind}"/>
+      <rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${rx}" fill="rgba(33,150,243,0.22)"/>
+      <rect x="0" y="0" width="${Math.round(node.w * ratio)}" height="${node.h}" rx="${rx}" fill="${ind}"/>
     </svg>`;
   }
 
   function svgSwitch(node) {
     const on = !!node.checked || Number(node.value) >= 1;
-    const bg = on ? ((node.style && node.style.indicator_color) || "#3478C9") : "#c5cedb";
+    const bg = on ? ((node.style && node.style.indicator_color) || "#2196F3") : "#e0e0e0";
+    const pad = Math.max(3, Math.round(node.h * 0.12));
+    const kr = Math.max(4, node.h / 2 - pad);
     const kx = on ? node.w - node.h / 2 : node.h / 2;
     return `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
-      <rect x="1" y="1" width="${node.w - 2}" height="${node.h - 2}" rx="${node.h / 2}" fill="${bg}"/>
-      <circle cx="${kx}" cy="${node.h / 2}" r="${node.h / 2 - 3}" fill="#fff"/>
+      <rect x="0" y="0" width="${node.w}" height="${node.h}" rx="${node.h / 2}" fill="${bg}"/>
+      <circle cx="${kx}" cy="${node.h / 2}" r="${kr}" fill="#ffffff"/>
     </svg>`;
   }
 
@@ -263,18 +268,19 @@
     const value = Number(node.value != null ? node.value : min);
     const ratio = max === min ? 0 : clamp((value - min) / (max - min), 0, 1);
     const cx = node.w / 2, cy = node.h / 2;
-    const r = Math.min(cx, cy) - 6;
-    const start = -Math.PI * 0.75;
+    const strokeW = Math.max(6, Math.min(10, Math.round(Math.min(node.w, node.h) * 0.095)));
+    const r = Math.min(cx, cy) - strokeW / 2 - 4;
+    const start = Math.PI * 0.75;
     const end = start + ratio * Math.PI * 1.5;
     const x1 = cx + r * Math.cos(start), y1 = cy + r * Math.sin(start);
     const x2 = cx + r * Math.cos(end), y2 = cy + r * Math.sin(end);
     const large = ratio > 0.66 ? 1 : 0;
-    const ind = (node.style && node.style.indicator_color) || "#3478C9";
+    const ind = (node.style && node.style.indicator_color) || "#2196F3";
     return `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
-      <path d="M ${cx + r * Math.cos(start)} ${cy + r * Math.sin(start)} A ${r} ${r} 0 1 1 ${cx + r * Math.cos(start + Math.PI * 1.5)} ${cy + r * Math.sin(start + Math.PI * 1.5)}"
-        fill="none" stroke="#d7dee9" stroke-width="8" stroke-linecap="round"/>
-      <path d="M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}" fill="none" stroke="${ind}" stroke-width="8" stroke-linecap="round"/>
-      <text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="12" fill="#20252B">${Math.round(value)}</text>
+      <path d="M ${x1} ${y1} A ${r} ${r} 0 1 1 ${cx + r * Math.cos(start + Math.PI * 1.5)} ${cy + r * Math.sin(start + Math.PI * 1.5)}"
+        fill="none" stroke="#e0e0e0" stroke-width="${strokeW}" stroke-linecap="round"/>
+      <path d="M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}" fill="none" stroke="${ind}" stroke-width="${strokeW}" stroke-linecap="round"/>
+      <circle cx="${x2}" cy="${y2}" r="${strokeW * 0.75}" fill="${ind}"/>
     </svg>`;
   }
 
@@ -290,8 +296,11 @@
     else if (t === "switch") el.innerHTML = svgSwitch(node);
     else if (t === "arc") el.innerHTML = svgArc(node);
     else if (t === "led") {
+      const lit = node.checked || Number(node.value);
+      const col = (node.style && node.style.bg_color) || "#2196F3";
       el.style.borderRadius = "50%";
-      el.style.background = node.checked || Number(node.value) ? ((node.style && node.style.bg_color) || "#e53935") : "#8b96a3";
+      el.style.background = lit ? `radial-gradient(circle at 35% 30%, #ffffff 0%, ${col} 45%, ${col} 100%)` : "#1e3a52";
+      el.style.boxShadow = lit ? `0 0 10px ${col}88, inset 0 -2px 4px rgba(0,0,0,0.2)` : "inset 0 1px 3px rgba(0,0,0,0.35)";
     } else if (t === "checkbox") {
       el.style.justifyContent = "flex-start";
       el.style.gap = "6px";
