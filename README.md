@@ -19,8 +19,11 @@ python ui_editor.py
 |------|------|
 | 前置 | Python 3.10+、Git、WebView2 / Edge（Windows） |
 | `bootstrap_runtime.ps1` | 准备 `runtime/`（LVGL、CMake、Ninja、LLVM-MinGW、字体工具、SDL2）、按锁文件安装 emsdk，并构建/校验 `preview_wasm/dist/` |
-| `-SkipBuild` | 只准备工具链，不编译 WASM（仓库已带 `preview_wasm/dist/` 时可先跳过） |
+| `-SkipBuild` | 准备工具链、不编译 WASM；默认仍安装 emsdk |
+| `-SkipEmsdk` | 必须与 `-SkipBuild` 联用；校验仓库内的 `preview_wasm/dist/` 后跳过 emsdk 安装 |
 | `-ForceEmsdk` | 强制重装 emsdk |
+
+只运行编辑器且不重建 WASM 时，运行 `.\bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 跳过约 1.3GB 的 emsdk。
 
 启动后若提示内核不可用，用工具栏「修复 WebView2」。
 

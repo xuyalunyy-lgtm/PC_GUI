@@ -47,13 +47,16 @@ class PortablePackagePlanTests(unittest.TestCase):
     def test_runtime_copy_keeps_binaries_and_skips_archives_and_generated_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for relative in ("bin/clang.exe", "lib/builtin.a", "manual/page.html", ".git/config", "download.zip", "__pycache__/module.pyc"):
+            for relative in ("bin/clang.exe", "bin/lldb.exe", "bin/lldb-server.exe", "lib/builtin.a",
+                             "lib/manual/header.h", "manual/page.html", ".git/config", "download.zip",
+                             "__pycache__/module.pyc"):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"content")
-            entry = package.RuntimeCopy(root, Path("runtime/compiler"), frozenset({"manual"}))
-            copied = {str(destination).replace("\\", "/") for _source, destination in package.runtime_files(entry)}
-            self.assertEqual(copied, {"runtime/compiler/bin/clang.exe", "runtime/compiler/lib/builtin.a"})
+            entry = package.RuntimeCopy(root, Path("runtime/compiler"), frozenset({"manual", "bin/lldb*.exe"}))
+            copied = {destination.as_posix() for _source, destination in package.runtime_files(entry)}
+            self.assertEqual(copied, {"runtime/compiler/bin/clang.exe", "runtime/compiler/lib/builtin.a",
+                                      "runtime/compiler/lib/manual/header.h"})
 
     def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

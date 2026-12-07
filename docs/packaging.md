@@ -14,7 +14,7 @@ python -m venv build/package-venv
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py
 ```
 
-打包需要完整的 `runtime/` 和通过校验的 `preview_wasm/dist/`。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
+按 `bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 准备本机运行时即可打包；不必安装 emsdk，但 `preview_wasm/dist/` 必须通过校验。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
 
 输出位置：
 
@@ -33,9 +33,9 @@ python -m venv build/package-venv
 
 启动编辑器不再把内置图片复制到旧共享目录；工程图片不放在程序安装位置。冻结包的自检分别验证随包原图、工程图片和字体转换。跨工程切换与共享图片确认迁入可用 `python scripts/verify_project_resources.py --exe build/windows/dist/LVGLGui/LVGLGui.exe` 实测。
 
-`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM 的编译器、库与各目标 sysroot 保留完整，避免 Native 编译时丢失隐含依赖。
+`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM-MinGW 随包保留 Windows x64 模拟器所需的编译器、库和 sysroot；不提供其他目标架构的交叉编译环境，不影响导出源码供板卡工具链使用。
 
-精简项包括 emsdk、已有 preview 构建结果、下载压缩包、Git/缓存目录、LVGL 文档/测试/示例/演示、CMake 文档/man、SDL2 的 x86/测试/文档，以及 Node 的 npm/corepack。LVGL 模拟器生成的 CMake 已明确关闭 examples 和 demos。代码生成、中文子集字体、WASM 即时预览及 Native 验证所需内容均保留。
+打包时排除 emsdk、旧预览构建、缓存、LVGL 文档/测试/示例/演示和 CMSIS 安装包、内置字体生成输入（保留编译后的字体源和许可证）、CMake GUI/打包/测试工具、LLVM 调试器及其 Python、外部架构 sysroot、SDL2 测试和静态库、Node 的 npm/corepack。SDL2 的 x64 导入库和 DLL 保留。裁剪仅作用于分发包，不改本机 `runtime/`。
 
 ## 系统前置与验证
 

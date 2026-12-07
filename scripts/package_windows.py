@@ -38,7 +38,7 @@ ARCHIVE_SUFFIXES = (".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".nupkg", ".pyc", 
 class RuntimeCopy:
     source: Path
     destination: Path
-    exclude_top: frozenset[str] = frozenset()
+    exclude: frozenset[str] = frozenset()  # Paths or globs relative to source.
 
 
 def _workspace_path(relative: str) -> Path:
@@ -56,20 +56,35 @@ def _managed_path(path: Path) -> Path:
 
 
 def runtime_copies() -> list[RuntimeCopy]:
-    """Keep complete compiler/sysroot trees; omit only known non-runtime extras."""
+    """Bundle the Windows x64 simulator toolchain, not the upstream SDKs in full."""
     entries: list[RuntimeCopy] = []
 
     def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
         entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
 
-    add(f"runtime/lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}",
-        ("docs", "tests", "demos", "examples", ".github", ".devcontainer"))
+    lvgl = f"runtime/lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}"
+    add(lvgl, ("docs", "tests", "demos", "examples", ".github", ".devcontainer",
+               "env_support/cmsis-pack", "scripts/built_in_font"))
+    # The compiled LVGL fonts remain in src/ and retain their upstream notices.
+    add(f"{lvgl}/scripts/built_in_font/font_license")
     for name, tool in PORTABLE_TOOLCHAIN.items():
-        add(f"runtime/toolchain/{tool['directory']}", ("doc", "man") if name == "cmake" else ())
+        relative = f"runtime/toolchain/{tool['directory']}"
         if name == "cmake":
+            add(relative, ("doc", "man", "bin/cmake-gui.exe", "bin/cpack.exe", "bin/ctest.exe"))
             # Keep upstream and bundled-library notices even when omitting manuals.
-            add(f"runtime/toolchain/{tool['directory']}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
-    add(f"runtime/sdl2/{SDL2_RUNTIME['directory']}", ("docs", "test", "i686-w64-mingw32"))
+            add(f"{relative}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
+        elif name == "compiler":
+            foreign_arches = ("aarch64", "arm64ec", "armv7", "i686")
+            add(relative, ("python", "bin/libpython3*.dll", "bin/liblldb.dll", "bin/lldb*.exe",
+                           "bin/clangd.exe", "bin/clang-format.exe", "bin/clang-tidy.exe",
+                           *(f"{arch}-w64-mingw32" for arch in foreign_arches),
+                           *(f"bin/{arch}-*" for arch in foreign_arches)))
+        else:
+            add(relative)
+    # The simulator links the x64 import library and ships the SDL2 DLL.
+    add(f"runtime/sdl2/{SDL2_RUNTIME['directory']}",
+        ("docs", "test", "i686-w64-mingw32", "x86_64-w64-mingw32/lib/libSDL2.a",
+         "x86_64-w64-mingw32/lib/libSDL2_test.a"))
     node = f"runtime/font_tools/{FONT_CONVERTER['node']['directory']}"
     add(f"{node}/{FONT_CONVERTER['node']['executable']}")
     add(f"{node}/LICENSE")
@@ -86,17 +101,16 @@ def runtime_files(entry: RuntimeCopy):
         return
     if not entry.source.is_dir():
         raise FileNotFoundError(f"Missing runtime input: {entry.source}")
+    excluded = {path for pattern in entry.exclude for path in entry.source.glob(pattern)}
     for current, directories, filenames in os.walk(entry.source):
         folder = Path(current)
         rel = folder.relative_to(entry.source)
         directories[:] = sorted(name for name in directories
-                                if name not in IGNORED_NAMES
-                                and not (rel == Path(".") and name in entry.exclude_top))
+                                if name not in IGNORED_NAMES and folder / name not in excluded)
         for name in sorted(filenames):
-            if (name in IGNORED_NAMES or name.lower().endswith(ARCHIVE_SUFFIXES)
-                    or (rel == Path(".") and name in entry.exclude_top)):
-                continue
             source = folder / name
+            if name in IGNORED_NAMES or name.lower().endswith(ARCHIVE_SUFFIXES) or source in excluded:
+                continue
             if source.is_symlink():
                 raise ValueError(f"Unexpected symlink in portable runtime: {source}")
             yield source, entry.destination / rel / name
@@ -187,7 +201,8 @@ def _write_user_documentation(package_root: Path) -> None:
 关闭应用后可备份此数据目录；用户自行选择保存位置的工程文件也应分别备份。
 
 功能与故障排查
-包含 WASM 即时预览、中文字体工具、代码生成和 Native 模拟器编译工具链。
+包含 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
+随包工具链不提供其他目标架构的交叉编译环境。
 不要只复制 EXE，也不要删除 runtime/ 或 _internal/。
 启动异常时检查数据目录中的 ui_productivity_gui.log。
 重新解压应用包不会删除以上独立用户数据。

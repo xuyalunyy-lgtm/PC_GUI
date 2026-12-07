@@ -17,6 +17,8 @@
 
 .PARAMETER SkipBuild
   Prepare runtime + emsdk only; do not compile WASM.
+.PARAMETER SkipEmsdk
+  Skip emsdk installation; requires -SkipBuild and a valid checked-in preview_wasm\dist.
 
 .PARAMETER Clean
   Pass --clean to preview_wasm\build.py (wipe build-emscripten).
@@ -27,12 +29,19 @@
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
+    [switch]$SkipEmsdk,
     [switch]$Clean,
     [switch]$ForceEmsdk
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+if ($SkipEmsdk -and -not $SkipBuild) {
+    throw "-SkipEmsdk requires -SkipBuild."
+}
+if ($SkipEmsdk -and $ForceEmsdk) {
+    throw "-SkipEmsdk cannot be combined with -ForceEmsdk."
+}
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
@@ -213,6 +222,13 @@ if (-not $emsdkVersion) {
     throw "toolchain.lock.json missing emsdk_version"
 }
 Write-Host ("Locked emsdk={0} lvgl={1}" -f $emsdkVersion, $lock.lvgl_version)
+if ($SkipEmsdk) {
+    Write-Step "Validate committed WASM distribution"
+    & $Python (Join-Path $Root "scripts\check_dist.py")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Committed WASM distribution validation failed."
+    }
+}
 
 Write-Step "Prepare runtime (LVGL / CMake / Ninja / LLVM-MinGW / fonts / SDL2)"
 & $Python -m scripts.runtime.prepare_runtime
@@ -220,8 +236,10 @@ if ($LASTEXITCODE -ne 0) {
     throw ("scripts.runtime.prepare_runtime failed (exit {0})" -f $LASTEXITCODE)
 }
 
-Write-Step ("Prepare Emscripten (emsdk {0})" -f $emsdkVersion)
-Ensure-Emsdk -ExpectedVersion $emsdkVersion -GitExe $Git -Force:$ForceEmsdk
+if (-not $SkipEmsdk) {
+    Write-Step ("Prepare Emscripten (emsdk {0})" -f $emsdkVersion)
+    Ensure-Emsdk -ExpectedVersion $emsdkVersion -GitExe $Git -Force:$ForceEmsdk
+}
 
 if ($SkipBuild) {
     Write-Step "Skipped WASM build (-SkipBuild)"
