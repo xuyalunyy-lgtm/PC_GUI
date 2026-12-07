@@ -406,9 +406,9 @@ class RecoveryStore:
         """主草稿损坏时回退 draft.prev.json。"""
         for name in ("draft.json", "draft.prev.json"):
             path = folder / name
-            if not path.is_file():
-                continue
             try:
+                if not path.is_file():
+                    continue
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 continue
@@ -423,21 +423,24 @@ class RecoveryStore:
 
     def list_recoverable_sessions(self) -> list[dict[str, Any]]:
         root = self.root
-        if not root.is_dir():
-            return []
-        rows: list[dict[str, Any]] = []
         try:
+            if not root.is_dir():
+                return []
             folders = list(root.iterdir())
         except OSError:
             return []
+        rows: list[dict[str, Any]] = []
         for folder in folders:
-            if not folder.is_dir():
-                continue
-            if folder.name == self.session_id:
-                continue
-            if (folder / "clean_shutdown").is_file():
-                continue
-            if (folder / "ignored").is_file():
+            try:
+                if not folder.is_dir():
+                    continue
+                if folder.name == self.session_id:
+                    continue
+                if (folder / "clean_shutdown").is_file():
+                    continue
+                if (folder / "ignored").is_file():
+                    continue
+            except OSError:
                 continue
             try:
                 self._inactive_folder(folder.name)
