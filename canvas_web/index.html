@@ -15,59 +15,211 @@
   </div>
   <div id="app">
     <svg width="0" height="0" class="ui-symbols" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
-      <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol>
-      <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-      <symbol id="icon-open" viewBox="0 0 24 24"><path d="M3 17V6a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></symbol>
-      <symbol id="icon-save" viewBox="0 0 24 24"><path d="M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6"/></symbol>
-      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M5 10h9a6 6 0 0 1 0 12" transform="translate(0 -1)"/></symbol>
-      <symbol id="icon-pages" viewBox="0 0 24 24"><rect x="7" y="3" width="13" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10"/></symbol>
-      <symbol id="icon-tree" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><path d="M6 9v10h6M6 12h6"/><rect x="12" y="9" width="9" height="5" rx="1"/><rect x="12" y="17" width="9" height="5" rx="1"/></symbol>
-      <symbol id="icon-page" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 16h5"/></symbol>
-      <symbol id="icon-frame" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><rect x="7" y="7" width="10" height="10" rx="1"/></symbol>
-      <symbol id="icon-review" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16m3-7 2 2 3-4"/></symbol>
-      <symbol id="icon-color" viewBox="0 0 24 24"><path d="M12 2s-7 8-7 13a7 7 0 1 0 14 0c0-5-7-13-7-13zM8 15a4 4 0 0 0 4 4"/></symbol>
-      <symbol id="icon-text" viewBox="0 0 24 24"><path d="M4 8V5h16v3M12 5v14m-4 0h8"/></symbol>
-      <symbol id="icon-button" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="4"/><path d="M8 12h8"/></symbol>
-      <symbol id="icon-range" viewBox="0 0 24 24"><rect x="2" y="8" width="20" height="8" rx="3"/><path d="M5 12h9" stroke-width="2.5"/></symbol>
-      <symbol id="icon-media" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.2"/><path d="m4 17 5-5 4 3 4-5 4 5"/></symbol>
-      <symbol id="icon-widget" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18m-11 0v12"/></symbol>
-      <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></symbol>
-      <symbol id="icon-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M9 5.6a9 9 0 0 1 3-.6c6 0 10 7 10 7a24 24 0 0 1-3 3.7M6 6.8A23 23 0 0 0 2 12s4 7 10 7c1.6 0 3-.5 4.3-1.2"/></symbol>
-      <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
-      <symbol id="icon-unlock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.6-1.8M12 15v2"/></symbol>
-      <symbol id="icon-pointer" viewBox="0 0 24 24"><path d="m5 3 15 10-7 1-3 7z"/></symbol>
-      <symbol id="icon-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"/></symbol>
-      <symbol id="icon-export" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 13v7h16v-7"/></symbol>
-      <symbol id="icon-issues" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3h.01"/></symbol>
-      <symbol id="icon-inspector" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16m3-12h1m-1 4h1"/></symbol>
-      <symbol id="icon-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></symbol>
-      <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v13h2"/></symbol>
-      <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
-      <symbol id="icon-align-start" viewBox="0 0 24 24"><path d="M4 3v18M8 7h12v3H8zM8 14h7v3H8z"/></symbol>
-      <symbol id="icon-align-center" viewBox="0 0 24 24"><path d="M12 2v4m0 4v4m0 4v4M4 6h16v4H4zM8 14h8v4H8z"/></symbol>
-      <symbol id="icon-distribute" viewBox="0 0 24 24"><path d="M3 4v16m18-16v16M6 8h3v8H6zm9 0h3v8h-3z"/></symbol>
-      <symbol id="icon-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
-      <symbol id="icon-switch" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="6"/><circle cx="15" cy="12" r="3"/></symbol>
-      <symbol id="icon-dropdown" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h5m3-1 2 2 2-2"/></symbol>
-      <symbol id="icon-roller" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M5 9h14M5 15h14m-9-3h4"/></symbol>
-      <symbol id="icon-input" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M8 8v8m-2-8h4m-4 8h4m3-2h4"/></symbol>
-      <symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h1m3 0h1m3 0h1m3 0h.1M6 12h1m3 0h1m3 0h1m3 0h.1M8 15h8"/></symbol>
-      <symbol id="icon-slider" viewBox="0 0 24 24"><path d="M2 12h11m5 0h4"/><circle cx="15" cy="12" r="3"/></symbol>
-      <symbol id="icon-dial" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0M12 13l5-5"/><circle cx="12" cy="14" r="1.5"/></symbol>
-      <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M3 3v17h18M6 15l4-6 4 3 6-7"/></symbol>
-      <symbol id="icon-list" viewBox="0 0 24 24"><path d="M4 6h1m3 0h12M4 12h1m3 0h12M4 18h1m3 0h12"/></symbol>
-      <symbol id="icon-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 4v16"/></symbol>
-      <symbol id="icon-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2"/></symbol>
-      <symbol id="icon-spin" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-8 8m0-3 1-2m2-2 2-1"/></symbol>
-      <symbol id="icon-ruler" viewBox="0 0 24 24"><path d="m3 16 13-13 5 5L8 21zM7 12l2 2m1-5 2 2m1-5 2 2"/></symbol>
+      <symbol id="icon-search" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="10.5" r="6.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="m15.5 15.5 4.5 4.5"/>
+      </symbol>
+      <symbol id="icon-add" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.12" stroke="none"/>
+        <path d="M12 6.5v11M6.5 12h11"/>
+      </symbol>
+      <symbol id="icon-open" viewBox="0 0 24 24">
+        <path d="M3.5 7.5a2.5 2.5 0 0 1 2.5-2.5h3.4a2 2 0 0 1 1.5.7l1.2 1.4a2 2 0 0 0 1.5.7H18a2.5 2.5 0 0 1 2.5 2.5v6.7a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1-2.5-2.5z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 11h17"/>
+      </symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24">
+        <path d="M5.5 4h10.2a2 2 0 0 1 1.4.6l2.3 2.3a2 2 0 0 1 .6 1.4V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5.5A1.5 1.5 0 0 1 5.5 4z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8 4v4.5a1 1 0 0 0 1 1h5.5a1 1 0 0 0 1-1V4"/>
+        <rect x="7.5" y="13.5" width="9" height="6.5" rx="1.2"/>
+      </symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24">
+        <path d="M8.5 7 4 11.2l4.5 4.3"/>
+        <path d="M5 11.2h8.8a5.2 5.2 0 0 1 0 10.4H11"/>
+      </symbol>
+      <symbol id="icon-pages" viewBox="0 0 24 24">
+        <rect x="7.5" y="3.5" width="12.5" height="14.5" rx="2.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M4.5 8v10a2.5 2.5 0 0 0 2.5 2.5h9"/>
+      </symbol>
+      <symbol id="icon-tree" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="6" height="5.5" rx="1.5" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M6.5 9v8.5a2 2 0 0 0 2 2h3.5M6.5 12h5.5"/>
+        <rect x="12" y="9.5" width="8.5" height="4.8" rx="1.5" fill="currentColor" fill-opacity="0.12"/>
+        <rect x="12" y="16.7" width="8.5" height="4.8" rx="1.5" fill="currentColor" fill-opacity="0.12"/>
+      </symbol>
+      <symbol id="icon-page" viewBox="0 0 24 24">
+        <path d="M6 3.5h7.6a2 2 0 0 1 1.4.6l3.4 3.4a2 2 0 0 1 .6 1.4V18a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18V6a2.5 2.5 0 0 1 2.5-2.5z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M13.5 3.8V8a1.5 1.5 0 0 0 1.5 1.5h4M8.5 13h7M8.5 16.5h4.5"/>
+      </symbol>
+      <symbol id="icon-frame" viewBox="0 0 24 24">
+        <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" fill-opacity="0.14"/>
+        <path d="M3.5 8V5.5a2 2 0 0 1 2-2H8m8 0h2.5a2 2 0 0 1 2 2V8m0 8v2.5a2 2 0 0 1-2 2H16m-8 0H5.5a2 2 0 0 1-2-2V16"/>
+      </symbol>
+      <symbol id="icon-review" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M11 4.5v15m3-7 2 2 3.2-3.8"/>
+      </symbol>
+      <symbol id="icon-color" viewBox="0 0 24 24">
+        <path d="M12 3.2C9.5 6.8 6 10.6 6 14a6 6 0 1 0 12 0c0-3.4-3.5-7.2-6-10.8z" fill="currentColor" fill-opacity="0.16"/>
+        <path d="M9.2 14.5a2.8 2.8 0 0 0 2.8 2.8"/>
+      </symbol>
+      <symbol id="icon-text" viewBox="0 0 24 24">
+        <path d="M5 7.5V6a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 19 6v1.5M12 4.5v15m-3.5 0h7"/>
+      </symbol>
+      <symbol id="icon-button" viewBox="0 0 24 24">
+        <rect x="3" y="6.5" width="18" height="11" rx="4.5" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M8.5 12h7"/>
+      </symbol>
+      <symbol id="icon-range" viewBox="0 0 24 24">
+        <rect x="3" y="8.5" width="18" height="7" rx="3.5" fill="currentColor" fill-opacity="0.12"/>
+        <rect x="3" y="8.5" width="10.5" height="7" rx="3.5" fill="currentColor" fill-opacity="0.38" stroke="none"/>
+      </symbol>
+      <symbol id="icon-media" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <circle cx="8.8" cy="9.2" r="1.4" fill="currentColor" stroke="none"/>
+        <path d="m4.5 17 4.6-4.4a1.2 1.2 0 0 1 1.7 0l2.2 2.2a1.2 1.2 0 0 0 1.7 0l2.1-2.1a1.2 1.2 0 0 1 1.7 0l1.5 1.5"/>
+      </symbol>
+      <symbol id="icon-widget" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="17" height="17" rx="3.2" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 9.5h17M10 9.5v11"/>
+      </symbol>
+      <symbol id="icon-eye" viewBox="0 0 24 24">
+        <path d="M2.8 12s3.6-6.2 9.2-6.2S21.2 12 21.2 12s-3.6 6.2-9.2 6.2S2.8 12 2.8 12z" fill="currentColor" fill-opacity="0.12"/>
+        <circle cx="12" cy="12" r="2.6" fill="currentColor" fill-opacity="0.28"/>
+      </symbol>
+      <symbol id="icon-eye-off" viewBox="0 0 24 24">
+        <path d="M3.5 3.5 20.5 20.5M9.5 6.2a9 9 0 0 1 2.5-.4c5.6 0 9.2 6.2 9.2 6.2a17 17 0 0 1-2.8 3.4M6.4 7.5A17 17 0 0 0 2.8 12s3.6 6.2 9.2 6.2c1.6 0 3-.5 4.2-1.2"/>
+      </symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24">
+        <rect x="4.5" y="10.5" width="15" height="10" rx="2.8" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7M12 14.5v2.2"/>
+      </symbol>
+      <symbol id="icon-unlock" viewBox="0 0 24 24">
+        <rect x="4.5" y="10.5" width="15" height="10" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7-2M12 14.5v2.2"/>
+      </symbol>
+      <symbol id="icon-pointer" viewBox="0 0 24 24">
+        <path d="M6.2 4.3a.8.8 0 0 1 1.2-.7l11.8 7.6a.8.8 0 0 1-.3 1.5l-5.3 1.1a1.5 1.5 0 0 0-1 .9l-2.3 5a.8.8 0 0 1-1.5-.2z" fill="currentColor" fill-opacity="0.18"/>
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24">
+        <path d="M7.5 5.8a1.3 1.3 0 0 1 2-1.1l10.2 6.2a1.3 1.3 0 0 1 0 2.2L9.5 19.3a1.3 1.3 0 0 1-2-1.1z" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-export" viewBox="0 0 24 24">
+        <path d="M12 14.8V4.2m-3.8 3.8L12 4.2 15.8 8"/>
+        <path d="M4.5 14v3.8a2.2 2.2 0 0 0 2.2 2.2h10.6a2.2 2.2 0 0 0 2.2-2.2V14"/>
+      </symbol>
+      <symbol id="icon-issues" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M12 8.2v4.6"/>
+        <circle cx="12" cy="16" r="0.9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-inspector" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M14 4.5v15m3-10.5h1m-1 4h1"/>
+      </symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24">
+        <circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+        <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+        <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="8.5" y="8.5" width="11.5" height="12" rx="2.4" fill="currentColor" fill-opacity="0.14"/>
+        <path d="M15.5 6V5.5A2 2 0 0 0 13.5 3.5H6A2 2 0 0 0 4 5.5v8a2 2 0 0 0 2 2h.5"/>
+      </symbol>
+      <symbol id="icon-trash" viewBox="0 0 24 24">
+        <path d="M4.5 6.8h15M9.5 6.8V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v1.8"/>
+        <path d="M6.8 6.8 7.6 18.2a2.2 2.2 0 0 0 2.2 2.1h4.4a2.2 2.2 0 0 0 2.2-2.1l.8-11.4" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M10.2 10.8v5.5m3.6-5.5v5.5"/>
+      </symbol>
+      <symbol id="icon-align-start" viewBox="0 0 24 24">
+        <path d="M4.5 4v16"/>
+        <rect x="8" y="6.5" width="11.5" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="8" y="13.7" width="7.5" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-align-center" viewBox="0 0 24 24">
+        <path d="M12 3.5v3m0 3.8v3.4m0 3.8v3"/>
+        <rect x="4.5" y="6.5" width="15" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="7.5" y="13.7" width="9" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-distribute" viewBox="0 0 24 24">
+        <path d="M4 4.5v15m16-15v15"/>
+        <rect x="7.5" y="7.5" width="3.5" height="9" rx="1.3" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="13" y="7.5" width="3.5" height="9" rx="1.3" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24">
+        <rect x="4" y="4" width="16" height="16" rx="4" fill="currentColor" fill-opacity="0.15"/>
+        <path d="m8.2 12.2 2.6 2.6 5.2-5.6"/>
+      </symbol>
+      <symbol id="icon-switch" viewBox="0 0 24 24">
+        <rect x="2.8" y="6.5" width="18.4" height="11" rx="5.5" fill="currentColor" fill-opacity="0.15"/>
+        <circle cx="15.5" cy="12" r="3" fill="currentColor"/>
+      </symbol>
+      <symbol id="icon-dropdown" viewBox="0 0 24 24">
+        <rect x="3" y="6.5" width="18" height="11" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M6.8 12h4.8m2.9-1 2 2 2-2"/>
+      </symbol>
+      <symbol id="icon-roller" viewBox="0 0 24 24">
+        <rect x="5.5" y="3" width="13" height="18" rx="3.2" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M5.5 9.2h13M5.5 14.8h13m-8.5-2.8h4"/>
+      </symbol>
+      <symbol id="icon-input" viewBox="0 0 24 24">
+        <rect x="3" y="5.5" width="18" height="13" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8.5 8.5v7m-1.8-7h3.6m-3.6 7h3.6m3-1.5h3.5"/>
+      </symbol>
+      <symbol id="icon-keyboard" viewBox="0 0 24 24">
+        <rect x="3" y="5.5" width="18" height="13" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M6.8 9.5h.8m2.8 0h.8m2.8 0h.8m2.8 0h.8M6.8 12.5h.8m2.8 0h.8m2.8 0h.8m2.8 0h.8M8.5 15.5h7"/>
+      </symbol>
+      <symbol id="icon-slider" viewBox="0 0 24 24">
+        <path d="M3.5 12h8.5m5.5 0h3"/>
+        <circle cx="14.8" cy="12" r="3" fill="currentColor" fill-opacity="0.24"/>
+      </symbol>
+      <symbol id="icon-dial" viewBox="0 0 24 24">
+        <path d="M4.8 17.5a8.5 8.5 0 1 1 14.4 0"/>
+        <path d="M12 13.5 16.5 9"/>
+        <circle cx="12" cy="14" r="1.8" fill="currentColor" fill-opacity="0.3"/>
+      </symbol>
+      <symbol id="icon-chart" viewBox="0 0 24 24">
+        <path d="M4 4.5V18a1.5 1.5 0 0 0 1.5 1.5H20"/>
+        <path d="m7 15 3.6-5.2 3.4 2.8 5.2-6.2"/>
+        <circle cx="19.2" cy="6.4" r="1.4" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-list" viewBox="0 0 24 24">
+        <circle cx="5.2" cy="6.5" r="1.1" fill="currentColor" stroke="none"/>
+        <circle cx="5.2" cy="12" r="1.1" fill="currentColor" stroke="none"/>
+        <circle cx="5.2" cy="17.5" r="1.1" fill="currentColor" stroke="none"/>
+        <path d="M9 6.5h10.5M9 12h10.5M9 17.5h10.5"/>
+      </symbol>
+      <symbol id="icon-table" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 10h17M3.5 14.8h17M10 4.5v15"/>
+      </symbol>
+      <symbol id="icon-light" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="5" fill="currentColor" fill-opacity="0.22"/>
+        <path d="M12 3.2v2m0 13.6v2M3.2 12h2m13.6 0h2M5.8 5.8l1.4 1.4m9.6 9.6 1.4 1.4m0-12.4-1.4 1.4m-9.6 9.6-1.4 1.4"/>
+      </symbol>
+      <symbol id="icon-spin" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7.5" stroke-opacity="0.22"/>
+        <path d="M12 4.5A7.5 7.5 0 0 1 19.5 12"/>
+      </symbol>
+      <symbol id="icon-ruler" viewBox="0 0 24 24">
+        <rect x="3" y="8" width="18" height="8" rx="2.2" transform="rotate(-45 12 12)" fill="currentColor" fill-opacity="0.12"/>
+        <path d="m8.2 11.4 1.8 1.8m1.2-4.8 1.8 1.8m1.2-4.8 1.8 1.8"/>
+      </symbol>
     </svg>
     <header id="toolbar" aria-label="工程工具栏">
       <div class="cluster file">
         <div class="project-identity">
           <svg class="project-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-            <rect width="32" height="32" rx="9" fill="var(--ui-primary)"/>
-            <path d="m6 20 10 6 10-6" fill="none" stroke="var(--ui-on-primary)" stroke-width="2" stroke-linejoin="round"/>
-            <path d="M6 13.5 16 7l10 6.5L16 20z" fill="var(--ui-on-primary)"/>
+            <defs>
+              <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2563eb"/>
+                <stop offset="60%" stop-color="#1d4ed8"/>
+                <stop offset="100%" stop-color="#0d9488"/>
+              </linearGradient>
+            </defs>
+            <rect width="32" height="32" rx="9" fill="url(#brand-grad)"/>
+            <path d="M7 19.5 16 24.5 25 19.5" fill="none" stroke="#ffffff" stroke-opacity="0.82" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M7.6 13.6a1.1 1.1 0 0 1 0-1.9l7.7-4.4a1.5 1.5 0 0 1 1.4 0l7.7 4.4a1.1 1.1 0 0 1 0 1.9l-7.7 4.4a1.5 1.5 0 0 1-1.4 0z" fill="#ffffff"/>
           </svg>
           <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
         </div>

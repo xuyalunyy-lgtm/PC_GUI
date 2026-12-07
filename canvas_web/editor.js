@@ -133,6 +133,19 @@
     led: "light", spinner: "spin", image: "media", video: "play", component: "pages",
     container: "frame", list: "list", table: "table", tabview: "pages", tileview: "widget",
   };
+  const WIDGET_CATEGORIES = {
+    label: "basic", button: "basic",
+    slider: "input", switch: "input", checkbox: "input", dropdown: "input", roller: "input", textarea: "input", keyboard: "input",
+    image: "media", video: "media",
+    bar: "data", arc: "data", scale: "data", meter: "data", chart: "data", led: "data", spinner: "data",
+    container: "layout", custom_container: "layout", list: "layout", table: "layout", tabview: "layout", tileview: "layout", component: "layout",
+  };
+  function widgetCategory(typeOrWidget) {
+    if (typeOrWidget && typeof typeOrWidget === "object") {
+      return WIDGET_CATEGORIES[typeOrWidget.native_mp4 ? "video" : typeOrWidget.type] || "basic";
+    }
+    return WIDGET_CATEGORIES[typeOrWidget] || "basic";
+  }
 
   function workbenchIcon(name) {
     const ns = "http://www.w3.org/2000/svg";
@@ -491,6 +504,7 @@
       });
       actions.appendChild(visBtn);
       actions.appendChild(lockBtn);
+      row.dataset.category = widgetCategory(widget);
       row.append(toggle, workbenchIcon(WIDGET_ICONS[widget.native_mp4 ? "video" : widget.type] || "widget"), label, actions);
       row.addEventListener("click", (ev) => {
         const ids = treeSelectedIds;
@@ -2528,6 +2542,7 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.dataset.type = typeId;
+          btn.dataset.category = widgetCategory(typeId);
           btn.append(workbenchIcon(WIDGET_ICONS[typeId] || "widget"), label || typeId);
           btn.title = WIDGET_USES[typeId] || label || typeId;
           btn.setAttribute("aria-description", btn.title);
@@ -2626,6 +2641,7 @@
       }
     }
     summary.classList.toggle("is-multi", multi);
+    summary.dataset.category = multi ? "layout" : widgetCategory(widget);
     const icon = multi ? "pages" : WIDGET_ICONS[widget?.native_mp4 ? "video" : widget?.type] || "widget";
     $("component-summary-icon").setAttribute("href", "#icon-" + icon);
     if (type) type.textContent = multi ? "多选" : (widgetTypeLabel(widget) || "控件");
