@@ -437,6 +437,13 @@
       if (!this.drag || !this.scene) return;
       if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
       const pt = this.localPoint(ev);
+      if (this.drag.mode === "wasm_pointer") {
+        // 直接写入 WASM 指针坐标（无渲染开销），避免与 LVGL rAF 主循环错帧抖动。
+        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
+          global.CanvasApp.forwardRunPointer(ev, "move", pt);
+        }
+        return;
+      }
       this.pendingPoint = pt;
       if (this.moveRaf) return;
       this.moveRaf = global.requestAnimationFrame(() => {
@@ -459,12 +466,6 @@
         };
         this.drag.rect = rect;
         global.CanvasRenderer.updateMarquee(this.roots, rect);
-        return;
-      }
-      if (this.drag.mode === "wasm_pointer") {
-        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
-          global.CanvasApp.forwardRunPointer(null, "move", pt);
-        }
         return;
       }
       const node = this.getNode(this.drag.id);
@@ -561,20 +562,17 @@
         this.moveRaf = 0;
       }
       if (this.drag.mode === "wasm_pointer") {
-        // Only flush a real pending move; release must not synthesize one.
-        if (this.pendingPoint) this.applyMove(this.pendingPoint);
-        this.pendingPoint = null;
         this.drag = null;
         global.CanvasApp.forwardRunPointer(ev, "up", this.localPoint(ev));
         return;
       }
-      const pending = this.pendingPoint || this.localPoint(ev);
-      this.pendingPoint = null;
-      this.applyMove(pending);
       const mode = this.drag.mode;
+      const point = this.pendingPoint || this.localPoint(ev);
+      this.pendingPoint = null;
+      this.applyMove(point);
       this.updateHud(null, null);
       if (mode === "marquee") {
-        const rect = this.drag.rect || { x: pending.x, y: pending.y, w: 0, h: 0 };
+        const rect = this.drag.rect || { x: point.x, y: point.y, w: 0, h: 0 };
         const ids = (this.scene.nodes || []).filter((node) => {
           if (node.locked || node.hidden) return false;
           return node.x < rect.x + rect.w && node.x + node.w > rect.x

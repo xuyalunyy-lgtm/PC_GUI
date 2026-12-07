@@ -14,44 +14,255 @@
     <button type="button" id="btn-repair">修复 WebView2</button>
   </div>
   <div id="app">
-    <header id="toolbar">
+    <svg width="0" height="0" class="ui-symbols" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="icon-search" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="10.5" r="6.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="m15.5 15.5 4.5 4.5"/>
+      </symbol>
+      <symbol id="icon-add" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.12" stroke="none"/>
+        <path d="M12 6.5v11M6.5 12h11"/>
+      </symbol>
+      <symbol id="icon-open" viewBox="0 0 24 24">
+        <path d="M3.5 7.5a2.5 2.5 0 0 1 2.5-2.5h3.4a2 2 0 0 1 1.5.7l1.2 1.4a2 2 0 0 0 1.5.7H18a2.5 2.5 0 0 1 2.5 2.5v6.7a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1-2.5-2.5z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 11h17"/>
+      </symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24">
+        <path d="M5.5 4h10.2a2 2 0 0 1 1.4.6l2.3 2.3a2 2 0 0 1 .6 1.4V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5.5A1.5 1.5 0 0 1 5.5 4z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8 4v4.5a1 1 0 0 0 1 1h5.5a1 1 0 0 0 1-1V4"/>
+        <rect x="7.5" y="13.5" width="9" height="6.5" rx="1.2"/>
+      </symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24">
+        <path d="M8.5 7 4 11.2l4.5 4.3"/>
+        <path d="M5 11.2h8.8a5.2 5.2 0 0 1 0 10.4H11"/>
+      </symbol>
+      <symbol id="icon-pages" viewBox="0 0 24 24">
+        <rect x="7.5" y="3.5" width="12.5" height="14.5" rx="2.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M4.5 8v10a2.5 2.5 0 0 0 2.5 2.5h9"/>
+      </symbol>
+      <symbol id="icon-tree" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="6" height="5.5" rx="1.5" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M6.5 9v8.5a2 2 0 0 0 2 2h3.5M6.5 12h5.5"/>
+        <rect x="12" y="9.5" width="8.5" height="4.8" rx="1.5" fill="currentColor" fill-opacity="0.12"/>
+        <rect x="12" y="16.7" width="8.5" height="4.8" rx="1.5" fill="currentColor" fill-opacity="0.12"/>
+      </symbol>
+      <symbol id="icon-page" viewBox="0 0 24 24">
+        <path d="M6 3.5h7.6a2 2 0 0 1 1.4.6l3.4 3.4a2 2 0 0 1 .6 1.4V18a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18V6a2.5 2.5 0 0 1 2.5-2.5z" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M13.5 3.8V8a1.5 1.5 0 0 0 1.5 1.5h4M8.5 13h7M8.5 16.5h4.5"/>
+      </symbol>
+      <symbol id="icon-frame" viewBox="0 0 24 24">
+        <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" fill-opacity="0.14"/>
+        <path d="M3.5 8V5.5a2 2 0 0 1 2-2H8m8 0h2.5a2 2 0 0 1 2 2V8m0 8v2.5a2 2 0 0 1-2 2H16m-8 0H5.5a2 2 0 0 1-2-2V16"/>
+      </symbol>
+      <symbol id="icon-review" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M11 4.5v15m3-7 2 2 3.2-3.8"/>
+      </symbol>
+      <symbol id="icon-color" viewBox="0 0 24 24">
+        <path d="M12 3.2C9.5 6.8 6 10.6 6 14a6 6 0 1 0 12 0c0-3.4-3.5-7.2-6-10.8z" fill="currentColor" fill-opacity="0.16"/>
+        <path d="M9.2 14.5a2.8 2.8 0 0 0 2.8 2.8"/>
+      </symbol>
+      <symbol id="icon-text" viewBox="0 0 24 24">
+        <path d="M5 7.5V6a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 19 6v1.5M12 4.5v15m-3.5 0h7"/>
+      </symbol>
+      <symbol id="icon-button" viewBox="0 0 24 24">
+        <rect x="3" y="6.5" width="18" height="11" rx="4.5" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M8.5 12h7"/>
+      </symbol>
+      <symbol id="icon-range" viewBox="0 0 24 24">
+        <rect x="3" y="8.5" width="18" height="7" rx="3.5" fill="currentColor" fill-opacity="0.12"/>
+        <rect x="3" y="8.5" width="10.5" height="7" rx="3.5" fill="currentColor" fill-opacity="0.38" stroke="none"/>
+      </symbol>
+      <symbol id="icon-media" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <circle cx="8.8" cy="9.2" r="1.4" fill="currentColor" stroke="none"/>
+        <path d="m4.5 17 4.6-4.4a1.2 1.2 0 0 1 1.7 0l2.2 2.2a1.2 1.2 0 0 0 1.7 0l2.1-2.1a1.2 1.2 0 0 1 1.7 0l1.5 1.5"/>
+      </symbol>
+      <symbol id="icon-widget" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="17" height="17" rx="3.2" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 9.5h17M10 9.5v11"/>
+      </symbol>
+      <symbol id="icon-eye" viewBox="0 0 24 24">
+        <path d="M2.8 12s3.6-6.2 9.2-6.2S21.2 12 21.2 12s-3.6 6.2-9.2 6.2S2.8 12 2.8 12z" fill="currentColor" fill-opacity="0.12"/>
+        <circle cx="12" cy="12" r="2.6" fill="currentColor" fill-opacity="0.28"/>
+      </symbol>
+      <symbol id="icon-eye-off" viewBox="0 0 24 24">
+        <path d="M3.5 3.5 20.5 20.5M9.5 6.2a9 9 0 0 1 2.5-.4c5.6 0 9.2 6.2 9.2 6.2a17 17 0 0 1-2.8 3.4M6.4 7.5A17 17 0 0 0 2.8 12s3.6 6.2 9.2 6.2c1.6 0 3-.5 4.2-1.2"/>
+      </symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24">
+        <rect x="4.5" y="10.5" width="15" height="10" rx="2.8" fill="currentColor" fill-opacity="0.15"/>
+        <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7M12 14.5v2.2"/>
+      </symbol>
+      <symbol id="icon-unlock" viewBox="0 0 24 24">
+        <rect x="4.5" y="10.5" width="15" height="10" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7-2M12 14.5v2.2"/>
+      </symbol>
+      <symbol id="icon-pointer" viewBox="0 0 24 24">
+        <path d="M6.2 4.3a.8.8 0 0 1 1.2-.7l11.8 7.6a.8.8 0 0 1-.3 1.5l-5.3 1.1a1.5 1.5 0 0 0-1 .9l-2.3 5a.8.8 0 0 1-1.5-.2z" fill="currentColor" fill-opacity="0.18"/>
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24">
+        <path d="M7.5 5.8a1.3 1.3 0 0 1 2-1.1l10.2 6.2a1.3 1.3 0 0 1 0 2.2L9.5 19.3a1.3 1.3 0 0 1-2-1.1z" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-export" viewBox="0 0 24 24">
+        <path d="M12 14.8V4.2m-3.8 3.8L12 4.2 15.8 8"/>
+        <path d="M4.5 14v3.8a2.2 2.2 0 0 0 2.2 2.2h10.6a2.2 2.2 0 0 0 2.2-2.2V14"/>
+      </symbol>
+      <symbol id="icon-issues" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M12 8.2v4.6"/>
+        <circle cx="12" cy="16" r="0.9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-inspector" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M14 4.5v15m3-10.5h1m-1 4h1"/>
+      </symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24">
+        <circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+        <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+        <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="8.5" y="8.5" width="11.5" height="12" rx="2.4" fill="currentColor" fill-opacity="0.14"/>
+        <path d="M15.5 6V5.5A2 2 0 0 0 13.5 3.5H6A2 2 0 0 0 4 5.5v8a2 2 0 0 0 2 2h.5"/>
+      </symbol>
+      <symbol id="icon-trash" viewBox="0 0 24 24">
+        <path d="M4.5 6.8h15M9.5 6.8V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v1.8"/>
+        <path d="M6.8 6.8 7.6 18.2a2.2 2.2 0 0 0 2.2 2.1h4.4a2.2 2.2 0 0 0 2.2-2.1l.8-11.4" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M10.2 10.8v5.5m3.6-5.5v5.5"/>
+      </symbol>
+      <symbol id="icon-align-start" viewBox="0 0 24 24">
+        <path d="M4.5 4v16"/>
+        <rect x="8" y="6.5" width="11.5" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="8" y="13.7" width="7.5" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-align-center" viewBox="0 0 24 24">
+        <path d="M12 3.5v3m0 3.8v3.4m0 3.8v3"/>
+        <rect x="4.5" y="6.5" width="15" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="7.5" y="13.7" width="9" height="3.8" rx="1.4" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-distribute" viewBox="0 0 24 24">
+        <path d="M4 4.5v15m16-15v15"/>
+        <rect x="7.5" y="7.5" width="3.5" height="9" rx="1.3" fill="currentColor" fill-opacity="0.22"/>
+        <rect x="13" y="7.5" width="3.5" height="9" rx="1.3" fill="currentColor" fill-opacity="0.22"/>
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24">
+        <rect x="4" y="4" width="16" height="16" rx="4" fill="currentColor" fill-opacity="0.15"/>
+        <path d="m8.2 12.2 2.6 2.6 5.2-5.6"/>
+      </symbol>
+      <symbol id="icon-switch" viewBox="0 0 24 24">
+        <rect x="2.8" y="6.5" width="18.4" height="11" rx="5.5" fill="currentColor" fill-opacity="0.15"/>
+        <circle cx="15.5" cy="12" r="3" fill="currentColor"/>
+      </symbol>
+      <symbol id="icon-dropdown" viewBox="0 0 24 24">
+        <rect x="3" y="6.5" width="18" height="11" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M6.8 12h4.8m2.9-1 2 2 2-2"/>
+      </symbol>
+      <symbol id="icon-roller" viewBox="0 0 24 24">
+        <rect x="5.5" y="3" width="13" height="18" rx="3.2" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M5.5 9.2h13M5.5 14.8h13m-8.5-2.8h4"/>
+      </symbol>
+      <symbol id="icon-input" viewBox="0 0 24 24">
+        <rect x="3" y="5.5" width="18" height="13" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8.5 8.5v7m-1.8-7h3.6m-3.6 7h3.6m3-1.5h3.5"/>
+      </symbol>
+      <symbol id="icon-keyboard" viewBox="0 0 24 24">
+        <rect x="3" y="5.5" width="18" height="13" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M6.8 9.5h.8m2.8 0h.8m2.8 0h.8m2.8 0h.8M6.8 12.5h.8m2.8 0h.8m2.8 0h.8m2.8 0h.8M8.5 15.5h7"/>
+      </symbol>
+      <symbol id="icon-slider" viewBox="0 0 24 24">
+        <path d="M3.5 12h8.5m5.5 0h3"/>
+        <circle cx="14.8" cy="12" r="3" fill="currentColor" fill-opacity="0.24"/>
+      </symbol>
+      <symbol id="icon-dial" viewBox="0 0 24 24">
+        <path d="M4.8 17.5a8.5 8.5 0 1 1 14.4 0"/>
+        <path d="M12 13.5 16.5 9"/>
+        <circle cx="12" cy="14" r="1.8" fill="currentColor" fill-opacity="0.3"/>
+      </symbol>
+      <symbol id="icon-chart" viewBox="0 0 24 24">
+        <path d="M4 4.5V18a1.5 1.5 0 0 0 1.5 1.5H20"/>
+        <path d="m7 15 3.6-5.2 3.4 2.8 5.2-6.2"/>
+        <circle cx="19.2" cy="6.4" r="1.4" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-list" viewBox="0 0 24 24">
+        <circle cx="5.2" cy="6.5" r="1.1" fill="currentColor" stroke="none"/>
+        <circle cx="5.2" cy="12" r="1.1" fill="currentColor" stroke="none"/>
+        <circle cx="5.2" cy="17.5" r="1.1" fill="currentColor" stroke="none"/>
+        <path d="M9 6.5h10.5M9 12h10.5M9 17.5h10.5"/>
+      </symbol>
+      <symbol id="icon-table" viewBox="0 0 24 24">
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M3.5 10h17M3.5 14.8h17M10 4.5v15"/>
+      </symbol>
+      <symbol id="icon-light" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="5" fill="currentColor" fill-opacity="0.22"/>
+        <path d="M12 3.2v2m0 13.6v2M3.2 12h2m13.6 0h2M5.8 5.8l1.4 1.4m9.6 9.6 1.4 1.4m0-12.4-1.4 1.4m-9.6 9.6-1.4 1.4"/>
+      </symbol>
+      <symbol id="icon-spin" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7.5" stroke-opacity="0.22"/>
+        <path d="M12 4.5A7.5 7.5 0 0 1 19.5 12"/>
+      </symbol>
+      <symbol id="icon-ruler" viewBox="0 0 24 24">
+        <rect x="3" y="8" width="18" height="8" rx="2.2" transform="rotate(-45 12 12)" fill="currentColor" fill-opacity="0.12"/>
+        <path d="m8.2 11.4 1.8 1.8m1.2-4.8 1.8 1.8m1.2-4.8 1.8 1.8"/>
+      </symbol>
+    </svg>
+    <header id="toolbar" aria-label="工程工具栏">
       <div class="cluster file">
-        <button type="button" data-cmd="open">打开</button>
-        <button type="button" data-cmd="save">保存</button>
-        <button type="button" data-cmd="undo" title="撤销 (Ctrl+Z)">撤销</button>
-        <button type="button" data-cmd="redo" title="重做 (Ctrl+Y / Ctrl+Shift+Z)">重做</button>
-        <span id="file-title" class="file-title">未命名工程</span>
-      </div>
-      <div class="cluster stage">
-        <button type="button" id="btn-add-widget" class="primary" title="添加控件 (Ctrl+Shift+A)">添加控件</button>
-        <button type="button" id="btn-design" class="on">编辑</button>
-        <button type="button" id="btn-run" title="在画布中操作控件，体验页面与事件">交互预览</button>
-        <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志">问题 <span id="issue-count-total">0</span></button>
-        <button type="button" data-cmd="generate" class="accent">生成</button>
-        <button type="button" id="btn-sim" class="accent simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
-        <button type="button" id="btn-properties" title="显示属性面板">属性</button>
+        <div class="project-identity">
+          <svg class="project-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2563eb"/>
+                <stop offset="60%" stop-color="#1d4ed8"/>
+                <stop offset="100%" stop-color="#0d9488"/>
+              </linearGradient>
+            </defs>
+            <rect width="32" height="32" rx="9" fill="url(#brand-grad)"/>
+            <path d="M7 19.5 16 24.5 25 19.5" fill="none" stroke="#ffffff" stroke-opacity="0.82" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M7.6 13.6a1.1 1.1 0 0 1 0-1.9l7.7-4.4a1.5 1.5 0 0 1 1.4 0l7.7 4.4a1.1 1.1 0 0 1 0 1.9l-7.7 4.4a1.5 1.5 0 0 1-1.4 0z" fill="#ffffff"/>
+          </svg>
+          <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
+        </div>
+        <button type="button" data-cmd="open" title="打开工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-open"/></svg>打开</button>
+        <button type="button" data-cmd="save" title="保存工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save"/></svg>保存</button>
+        <button type="button" class="history-action" data-cmd="undo" aria-label="撤销" title="撤销 (Ctrl+Z)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-undo"/></svg></button>
+        <button type="button" class="history-action" data-cmd="redo" aria-label="重做" title="重做 (Ctrl+Y / Ctrl+Shift+Z)"><svg class="ui-icon icon-mirror" aria-hidden="true"><use href="#icon-undo"/></svg></button>
         <details class="toolbar-more">
-          <summary>更多</summary>
+          <summary title="更多工程与工作区操作" aria-label="更多"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"/></svg></summary>
           <div class="toolbar-menu" aria-label="工程与工作区操作">
-          <button type="button" id="btn-command-palette" title="命令面板 (Ctrl+K)">命令面板 <kbd>Ctrl+K</kbd></button>
-          <button type="button" id="btn-toggle-left" title="折叠左侧">左侧</button>
-          <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
-          <button type="button" data-cmd="new">空白工程</button>
-          <button type="button" data-cmd="save-as">另存为</button>
-          <button type="button" data-cmd="example">加载示例</button>
-          <button type="button" data-cmd="validate">校验</button>
-          <button type="button" data-cmd="repair">修复 WebView2</button>
+            <span class="menu-label">工程</span>
+            <button type="button" data-cmd="new">空白工程</button>
+            <button type="button" data-cmd="save-as">另存为</button>
+            <button type="button" data-cmd="example">加载示例</button>
+            <button type="button" data-cmd="validate">校验</button>
+            <span class="menu-label">工作区</span>
+            <button type="button" id="btn-toggle-left" title="折叠左侧">页面与控件栏</button>
+            <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
+            <label class="menu-language">工作台主题
+              <select id="workspace-theme"><option value="dark">深色</option><option value="light">浅色</option></select>
+            </label>
+            <button type="button" data-cmd="repair">修复 WebView2</button>
+            <label class="menu-language">界面语言
+              <select id="language"><option value="中文">中文</option><option value="English">English</option></select>
+            </label>
           </div>
         </details>
+        <button type="button" id="btn-command-palette" aria-haspopup="dialog" aria-controls="command-palette"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>功能搜索 <kbd>Ctrl+K</kbd></button>
+        <button type="button" id="btn-add-widget" aria-controls="add-widget-popover" aria-haspopup="dialog" aria-expanded="false" title="添加控件 (Ctrl+Shift+A)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg>添加控件</button>
       </div>
-      <div class="cluster run">
-        <select id="language">
-          <option value="中文">中文</option>
-          <option value="English">English</option>
-        </select>
-        <span id="badge">加载中</span>
-        <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
+      <div class="mode-switch" role="group" aria-label="画布模式">
+        <button type="button" id="btn-design" class="on" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pointer"/></svg>编辑</button>
+        <button type="button" id="btn-run" aria-pressed="false" title="在画布中操作控件，体验页面与事件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-play"/></svg>交互预览</button>
       </div>
+      <div class="cluster stage">
+        <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志"><svg class="ui-icon" aria-hidden="true"><use href="#icon-issues"/></svg>问题 <span id="issue-count-total" class="issue-count">0</span></button>
+        <button type="button" id="btn-sim" class="simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
+        <button type="button" id="drawer-left" aria-controls="left" aria-expanded="false" hidden>页面与控件</button>
+        <button type="button" id="drawer-right" aria-controls="right" aria-expanded="false" hidden>属性</button>
+        <button type="button" id="btn-properties" title="显示属性面板"><svg class="ui-icon" aria-hidden="true"><use href="#icon-inspector"/></svg>属性</button>
+        <button type="button" data-cmd="generate"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg>生成</button>
+      </div>
+      <span id="badge" hidden></span>
     </header>
     <dialog id="asset-diag-dialog">
       <form method="dialog" class="asset-diag">
@@ -70,81 +281,83 @@
         </nav>
         <section id="page-panel" class="side-panel is-open" data-panel="pages">
           <div class="nav-section-heading">
-            <span class="nav-section-kicker">项目结构</span>
-            <strong>页面</strong>
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-pages"/></svg><strong>页面</strong>
+            <button type="button" data-cmd="new-page" aria-label="新建页面" title="新建页面"><svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg></button>
+            <button type="button" id="page-actions-open" popovertarget="page-actions" aria-label="当前页操作" title="当前页操作"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"/></svg></button>
+            <div id="page-actions" class="nav-actions" popover aria-label="当前页操作">
+              <button type="button" data-cmd="rename-page">重命名</button>
+              <button type="button" data-cmd="set-initial">设为初始页</button>
+              <button type="button" data-cmd="delete-page">删除页面</button>
+            </div>
             <button type="button" id="page-panel-toggle" aria-expanded="true" aria-controls="page-panel-content" title="折叠页面列表，保留当前页切换">折叠</button>
           </div>
           <div class="current-page-bar">
             <label>当前页 <select id="page-current-select"></select></label>
-            <span id="page-current-badge"></span>
           </div>
           <div id="page-panel-content">
-          <input id="page-search" type="search" placeholder="搜索页面" spellcheck="false" />
-          <details class="nav-actions">
-            <summary>页面管理</summary>
-            <div class="row">
-              <button type="button" data-cmd="new-page">新建</button>
-              <button type="button" data-cmd="set-initial">设为初始</button>
-              <button type="button" data-cmd="rename-page">重命名</button>
-              <button type="button" data-cmd="delete-page">删除</button>
-            </div>
-          </details>
-          <div class="nav-list-heading"><span>全部页面</span><span class="nav-list-hint">选择后编辑</span></div>
+          <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="page-search" type="search" aria-label="搜索工程页面" placeholder="按页面名称查找" spellcheck="false" /></div>
           <ul id="page-list"></ul>
           </div>
         </section>
         <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
         <section class="side-panel is-open" data-panel="widgets">
           <div class="nav-section-heading">
-            <span class="nav-section-kicker">当前页面</span>
-            <strong>控件层级</strong>
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-tree"/></svg><strong>控件层级</strong>
+            <span id="tree-count" class="nav-count"></span>
           </div>
           <div id="type-bar"></div>
           <p id="type-hint">选中容器后再点控件，会作为子控件添加。Shift+点击控件后，再点画布可指定位置。</p>
           <div class="widget-tree-toolbar">
-            <input id="widget-search" type="search" placeholder="搜索 ID / 类型 / 文字" spellcheck="false" />
+            <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="widget-search" type="search" aria-label="查找当前页面的控件" placeholder="ID / 类型 / 文字" spellcheck="false" /></div>
             <button type="button" id="widget-tree-expand" title="展开全部">展开</button>
             <button type="button" id="widget-tree-collapse" title="折叠全部">折叠</button>
           </div>
-          <div class="nav-list-heading"><span>对象树</span><span class="nav-list-hint">按父子关系排列</span></div>
-          <div id="widget-tree" class="widget-tree" role="tree"></div>
+          <div id="widget-tree" class="widget-tree" role="tree" aria-label="本页控件层级" aria-multiselectable="true"></div>
         </section>
         <section id="props-pane">
-          <h2>属性</h2>
+          <div class="inspector-heading"><h2>属性</h2>
+            <div class="component-summary-actions" aria-label="控件快捷操作" hidden>
+              <button type="button" id="component-summary-visible" title="隐藏所选控件" aria-label="隐藏所选控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-eye"/></svg></button>
+              <button type="button" id="component-summary-lock" title="锁定所选控件" aria-label="锁定所选控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-unlock"/></svg></button>
+              <button type="button" id="component-summary-copy" title="复制所选控件" aria-label="复制所选控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-copy"/></svg></button>
+              <button type="button" id="component-summary-delete" class="danger" title="删除所选控件" aria-label="删除所选控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-trash"/></svg></button>
+            </div>
+          </div>
+          <section id="inspector-preview" class="inspector-note" hidden>
+            <strong>在画布上试用界面</strong>
+            <p>可以点击控件、切换页面，或查看已绑定的数值。</p>
+            <button type="button" id="inspector-edit">返回编辑</button>
+          </section>
           <section id="component-summary" class="component-summary" aria-label="控件摘要" hidden>
             <div class="component-summary-main">
-              <span id="component-summary-type" class="component-summary-type">控件</span>
+              <svg class="ui-icon summary-glyph" aria-hidden="true"><use id="component-summary-icon" href="#icon-widget"/></svg>
               <div class="component-summary-identity">
                 <label class="sr-only" for="component-summary-name">控件 ID</label>
                 <input id="component-summary-name" type="text" autocomplete="off" spellcheck="false"
                        placeholder="控件 ID" title="控件 ID；按 Enter 或离开输入框后重命名" />
                 <span id="component-summary-context" class="component-summary-context"></span>
               </div>
-              <span id="component-summary-count" class="component-summary-count" hidden></span>
+              <div class="component-summary-meta">
+                <span id="component-summary-type" class="component-summary-type">控件</span>
+                <span id="component-summary-count" class="component-summary-count" hidden></span>
+              </div>
             </div>
-            <div class="component-summary-actions" aria-label="控件快捷操作">
-              <button type="button" id="component-summary-visible" title="切换可见性">隐藏</button>
-              <button type="button" id="component-summary-lock" title="切换编辑锁定">锁定</button>
-              <button type="button" id="component-summary-copy" title="复制所选控件">复制</button>
-              <button type="button" id="component-summary-delete" class="danger" title="删除所选控件">删除</button>
-            </div>
+            <div id="selection-arrange" role="group" aria-label="对齐与等距分布" hidden></div>
           </section>
           <div id="selected-value-sources" class="selected-value-sources" aria-label="所选控件的值来源"></div>
           <form id="props">
+            <input type="hidden" name="id" />
+            <section id="video-properties" class="prop-subgroup" hidden>
+              <label>视频文件
+                <span class="file-row">
+                  <input id="video-filename" readonly />
+                  <button type="button" id="btn-replace-video">更换视频</button>
+                </span>
+              </label>
+              <p class="panel-hint">拖动或调整播放区域。点「原生验证」，进入此页即播放。</p>
+            </section>
             <details class="prop-group" data-group="identity" open>
-              <summary><span>对象</span><small>身份 · 内容 · 状态</small></summary>
-              <section class="prop-subgroup">
-                <h3>身份与层级</h3>
-                <div class="prop-grid">
-                <label>ID <input name="id" /></label>
-                <label>类型 <input name="type" readonly /></label>
-                <label class="span-2" data-field="parent">父级
-                  <select name="parent"></select>
-                </label>
-                </div>
-              </section>
-              <section class="prop-subgroup">
-                <h3>内容与状态</h3>
+              <summary><span>内容与状态</span></summary>
                 <div class="prop-grid">
                 <label class="span-2" data-field="text">文字 <input name="text" /></label>
                 <label class="span-2" data-field="asset">图片资源
@@ -172,24 +385,25 @@
                   <select name="checked"><option value="false">未选中</option><option value="true">已选中</option></select>
                 </label>
                 </div>
-              </section>
             </details>
             <details class="prop-group" data-group="geometry" open>
-              <summary><span>位置与尺寸</span><small>坐标 · 容器布局</small></summary>
+              <summary><span>位置与尺寸</span></summary>
               <div class="prop-grid">
-                <label>X <input name="x" /></label>
-                <label>Y <input name="y" /></label>
-                <label>宽 <input name="width" placeholder="120 / 50% / content" /></label>
-                <label>高 <input name="height" placeholder="40 / auto / content" /></label>
+                <label class="dimension"><span class="scrub-prefix" aria-hidden="true">X</span><input name="x" aria-label="X 坐标" /></label>
+                <label class="dimension"><span class="scrub-prefix" aria-hidden="true">Y</span><input name="y" aria-label="Y 坐标" /></label>
+                <label class="dimension"><span class="scrub-prefix" aria-hidden="true">W</span><input name="width" aria-label="宽度" placeholder="120 / 50% / content" /></label>
+                <label class="dimension"><span class="scrub-prefix" aria-hidden="true">H</span><input name="height" aria-label="高度" placeholder="40 / auto / content" /></label>
+                <label class="span-2" data-field="parent">父容器 <select name="parent"></select></label>
               </div>
               <div id="layout-panel" class="layout-panel" hidden>
-                <p class="layout-hint">切换 Flex/Grid 会保留子项顺序、尺寸与原坐标；切回 Absolute 使用已保存坐标。</p>
+                <p class="layout-hint">Flex 让子控件按行或列排列、换行；Grid 把子控件放入指定行列。选好后点「应用布局」，切回 Absolute 可恢复原坐标。</p>
+                <p id="layout-child-hint" class="panel-hint" hidden>位置由父容器的布局计算。要调整排列方式或间距，请选中父容器。</p>
                 <div class="prop-grid" data-role="container-layout">
                   <label class="span-2">容器布局
                     <select name="layout_type">
-                      <option value="absolute">Absolute</option>
-                      <option value="flex">Flex</option>
-                      <option value="grid">Grid</option>
+                      <option value="absolute">自由定位 · Absolute</option>
+                      <option value="flex">弹性排列 · Flex</option>
+                      <option value="grid">行列网格 · Grid</option>
                     </select>
                   </label>
                 </div>
@@ -283,14 +497,40 @@
               </div>
             </details>
             <details class="prop-group" data-group="appearance">
-              <summary><span>外观</span><small>颜色 · 字体 · 边框</small></summary>
+              <summary><span>外观</span><small>点色块选色</small></summary>
               <div class="prop-grid">
-                <label>背景色 <input name="bg_color" placeholder="#F3F5F7" /></label>
-                <label data-field="text_color">文字色 <input name="text_color" placeholder="#20252B" /></label>
-                <label>边框色 <input name="border_color" placeholder="#D7DEE9" /></label>
+                <div class="color-field" data-field="bg_color">
+                  <label for="prop-bg-color">背景色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开背景色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-bg-color" name="bg_color" placeholder="#F3F5F7" spellcheck="false" />
+                  </div>
+                </div>
+                <div class="color-field" data-field="text_color">
+                  <label for="prop-text-color">文字色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开文字色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-text-color" name="text_color" placeholder="#20252B" spellcheck="false" />
+                  </div>
+                </div>
+                <div class="color-field" data-field="border_color">
+                  <label for="prop-border-color">边框色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开边框色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-border-color" name="border_color" placeholder="#D7DEE9" spellcheck="false" />
+                  </div>
+                </div>
                 <label>边框宽 <input name="border_width" type="number" min="0" /></label>
+                <div class="color-field span-2" data-field="pressed_bg_color" hidden>
+                  <label for="prop-pressed-bg-color">按下时的背景色</label>
+                  <div class="color-entry">
+                    <button type="button" class="color-swatch" aria-label="打开按下背景色色盘" aria-haspopup="dialog"></button>
+                    <input id="prop-pressed-bg-color" name="pressed_bg_color" placeholder="例如 #2367A8" pattern="#[0-9a-fA-F]{6}" aria-describedby="pressed-color-hint" spellcheck="false" />
+                  </div>
+                  <small id="pressed-color-hint">按住按钮时生效，松开恢复常态。留空使用主题默认反馈。</small>
+                </div>
                 <label>圆角 <input name="radius" type="number" min="0" /></label>
-                <label>不透明度 <input name="opa" type="number" min="0" max="255" /></label>
+                <label>不透明度 <span class="opacity-entry"><input name="opa" type="number" min="0" max="255" aria-label="不透明度（0 至 255）" /><span id="opacity-percent"></span></span></label>
                 <label data-field="font_size">字号 <input name="font_size" type="number" min="8" max="128" /></label>
                 <label data-field="font_family">字体
                   <select name="font_family">
@@ -301,12 +541,14 @@
               </div>
             </details>
             <details class="prop-group" data-group="data">
-              <summary><span>数据</span><small>范围 · 当前值</small></summary>
+              <summary><span>数据</span></summary>
               <div class="prop-grid">
                 <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
                 <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
+              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接设备数据…</button>
+              <p id="binding-entry-hint" class="panel-hint"></p>
             </details>
             <details id="external-control-group" class="prop-group" data-group="external-control">
               <summary><span>外部控制</span><small>生成属性 API</small></summary>
@@ -323,6 +565,7 @@
             </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
+              <p class="panel-hint">例如：让按钮打开设置页，先选「点击」，再选「跳转页面」和目标页。</p>
               <div class="prop-grid">
                 <label data-field="event_trigger">事件
                   <select name="event_trigger">
@@ -359,7 +602,10 @@
                 <label data-field="event_value">设置为 <input name="event_value" placeholder="值" /></label>
                 <label class="span-2" data-field="event_callback">回调函数 <input name="event_callback" placeholder="例如 on_submit" spellcheck="false" /></label>
               </div>
-              <p id="event-capability-hint" class="panel-hint" hidden></p>
+            </details>
+            <details id="component-props" class="prop-group" data-group="overrides" open hidden>
+              <summary><span>实例覆盖</span></summary>
+              <div class="prop-grid" data-role="component-props"></div>
             </details>
             <button type="submit" class="props-submit-secondary" title="输入后会自动预览并提交；此按钮用于立即提交全部字段">立即提交</button>
           </form>
@@ -368,68 +614,125 @@
       <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical"></div>
       <main id="stage-wrap">
         <div id="canvas-toolbar" aria-label="画布工具">
-          <button type="button" id="btn-fit-canvas" title="适应页面">适应页面</button>
+          <button type="button" id="scope-breadcrumb" class="scope-breadcrumb" disabled>页面 / main</button>
+          <button type="button" id="btn-fit-canvas" title="适应页面"><svg class="ui-icon" aria-hidden="true"><use href="#icon-frame"/></svg>适应页面</button>
           <button type="button" id="btn-focus-selection" title="定位选中">定位选中</button>
           <label><input id="layout-assist" type="checkbox" checked /> 辅助</label>
           <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
-          <input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%
+          <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
           <button type="button" id="display-library-open">适配与组件</button>
-          <span id="scope-breadcrumb" class="scope-breadcrumb">页面 / main</span>
+          <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对</button>
+          <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
         </div>
         <div id="stage-slot">
+          <div class="artboard-caption" aria-hidden="true"><svg class="ui-icon"><use href="#icon-frame"/></svg><span id="artboard-name"></span><span id="artboard-size"></span><span id="artboard-sdk"></span><span id="artboard-renderer"></span></div>
           <div id="stage">
             <canvas id="lvgl-canvas" hidden aria-label="LVGL WASM preview"></canvas>
             <div id="screen" data-preview-fallback="dom"></div>
+            <img id="design-reference-layer" alt="" draggable="false" hidden />
             <div id="assist" hidden></div>
             <div id="selection"></div>
           </div>
         </div>
       </main>
+      <dialog id="design-review" aria-labelledby="design-review-title">
+        <header class="popover-head"><div class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg><h2 id="design-review-title">设计校对</h2></div><button type="button" id="review-close">关闭</button></header>
+        <p id="review-context"></p>
+        <details id="reference-section" name="design-review-mode" open><summary>对照本页设计图</summary>
+          <p>选择与设计尺寸相同的 1× PNG。参考图仅在本次打开工程时显示，可继续点选、移动控件。</p>
+          <label>参考图 <input type="file" id="reference-file" accept="image/png,.png" /></label>
+          <p id="reference-info" role="status"></p>
+          <div id="reference-options" hidden>
+            <label>参考图不透明度 <input type="range" id="reference-opacity" min="0" max="100" value="50" /> <output for="reference-opacity" id="reference-percent"></output></label>
+            <button type="button" id="reference-remove">移除参考图</button>
+            <details id="reference-pixels"><summary>查看像素与差异</summary>
+              <p>点图取色，连续点两处可量间距。比较时只统计参考图中不透明的像素。</p>
+              <button type="button" id="reference-frame">对比当前 LVGL 画面</button>
+              <label>或选择原生截图 <input type="file" id="reference-capture" accept="image/png,.png" /></label>
+              <p id="reference-diff" role="status"></p>
+              <canvas id="reference-map" aria-label="参考图；对比后差异像素以红色标出"></canvas>
+              <p id="reference-sample" role="status"></p>
+              <button type="button" id="reference-locate" hidden>定位此处控件</button>
+            </details>
+          </div>
+        </details>
+        <details id="review-files" name="design-review-mode"><summary>对比两版工程改稿</summary>
+          <p>用同一设计的原稿和新稿（工程 JSON）比较位置、尺寸、文字、布局间距和控件样式。按页面／公共组件及控件 ID 配对。事件、接线、资源和控件结构保留当前版本。</p>
+          <div class="review-file-pair">
+            <div><label>原稿 <input type="file" id="review-original" accept=".json,application/json" /></label>
+              <button type="button" id="review-baseline">记住当前工程作原稿</button> <span id="review-baseline-label"></span>
+            </div>
+            <div><label>新稿 <input type="file" id="review-updated" accept=".json,application/json" /></label></div>
+          </div>
+          <div class="review-actions"><button type="button" id="review-compare">预览改动</button></div>
+        </details>
+        <details id="review-appearance" name="design-review-mode"><summary>复用工程中的控件外观</summary>
+          <p>从同类型控件或公共组件中取用颜色、圆角和状态样式。只复制勾选的属性；要让多个实例持续同步，请编辑公共组件定义。</p>
+          <p id="review-targets"></p>
+          <label>外观来源 <select id="review-source"></select></label>
+          <button type="button" id="review-copy">预览外观改动</button>
+        </details>
+        <p id="review-message" role="status"></p>
+        <section id="review-results" hidden aria-label="待确认的外观差异">
+          <p>勾选表示采用新值。冲突项默认保留当前值。</p>
+          <div class="review-actions"><button type="button" id="review-safe">勾选无冲突项</button><button type="button" id="review-none">清空勾选</button></div>
+          <ul id="review-rows"></ul>
+          <div class="review-actions"><button type="button" id="review-prev">上一页</button><span id="review-range"></span><button type="button" id="review-next">下一页</button></div>
+          <details id="review-skipped" hidden><summary>未匹配的结构</summary><ul></ul></details>
+          <div class="review-actions"><button type="button" id="review-cancel">取消改动</button><button type="button" id="review-apply" class="primary" disabled>应用勾选项</button></div>
+        </section>
+      </dialog>
       <dialog id="generate-target" aria-labelledby="generate-target-title">
         <form method="dialog">
-          <h2 id="generate-target-title">生成 LVGL 源文件</h2>
+          <header class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg><h2 id="generate-target-title">生成 LVGL 源文件</h2></header>
+          <section class="dialog-section">
           <label>目标设备 SDK <select id="generate-lvgl" autofocus></select></label>
           <p>选择设备使用的 LVGL 版本。此选择仅用于本次生成，不修改工程或预览。</p>
           <p id="generate-check" role="status"></p>
           <ul id="generate-findings"></ul>
-          <button type="submit" value="continue" id="generate-continue" class="primary" disabled>选择输出目录…</button>
-          <button type="submit" value="cancel">取消</button>
+          </section>
+          <footer class="dialog-actions"><button type="submit" value="continue" id="generate-continue" class="primary" disabled>选择输出目录…</button>
+          <button type="submit" value="cancel">取消</button></footer>
         </form>
       </dialog>
       <dialog id="display-library" aria-labelledby="display-library-title">
-        <h2 id="display-library-title">屏幕适配与公共组件</h2>
-        <fieldset><legend>目标屏幕</legend>
+        <header class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-widget"/></svg><h2 id="display-library-title">屏幕适配与公共组件</h2></header>
+        <section class="dialog-section"><h3>目标屏幕</h3>
           <label>设备 SDK <select id="target-lvgl"></select></label>
           <label><input id="target-fit" type="checkbox"> 等比适配、居中留边</label>
-          <label>宽 <input id="target-width" type="number" min="1" max="4096"></label>
-          <label>高 <input id="target-height" type="number" min="1" max="4096"></label>
+          <div id="target-dimensions" class="prop-grid">
+            <label>宽 <input id="target-width" type="number" min="1" max="4096"></label>
+            <label>高 <input id="target-height" type="number" min="1" max="4096"></label>
+          </div>
           <button type="button" id="target-save">应用目标</button>
           <p>编辑保留设计稿尺寸。交互预览、原生验证和生成使用此目标。</p>
-        </fieldset>
-        <fieldset><legend>图片清晰度版本</legend>
+        </section>
+        <section class="dialog-section" id="image-variants"><h3>图片清晰度版本</h3>
           <p id="variant-description"></p>
           <p>使用与 1× 图相同的裁切和透明边距；宽高均应为所选倍率。</p>
           <label>倍率 <select id="variant-density"><option>2</option><option>3</option><option>4</option></select> ×</label>
           <input id="variant-file" type="file" accept="image/*">
           <button type="button" id="variant-save">导入版本</button>
           <button type="button" id="variant-remove">移除该档</button>
-        </fieldset>
-        <fieldset><legend>公共组件库</legend>
-          <label>定义 <select id="shared-definitions"></select></label>
+        </section>
+        <section class="dialog-section"><h3>公共组件库</h3>
+          <div id="library-definitions">
+          <label>已有定义 <select id="shared-definitions"></select></label>
           <button type="button" id="shared-insert">插入实例</button>
           <button type="button" id="shared-export">显示定义 JSON</button>
           <p>各实例共用一份定义。可从实例右键菜单进入定义编辑，修改会应用到所有实例。含事件的公共组件使用生成 API V4。</p>
-          <label>新名称 <input id="shared-name" placeholder="status_card"></label>
+          </div>
+          <label>新定义名称 <input id="shared-name" placeholder="例如 status_card"></label>
           <button type="button" id="shared-extract">将选中控件树存为定义</button>
           <details><summary>跨工程复用定义</summary>
             <p>复制或粘贴定义 JSON。引用的图片和多清晰度资源须在目标工程中可用。</p>
             <textarea id="shared-json" rows="5" aria-label="组件定义 JSON"></textarea>
             <button type="button" id="shared-import">导入为新定义</button>
           </details>
-        </fieldset>
-        <p id="display-library-feedback" role="status"></p>
-        <button type="button" id="display-library-close">关闭</button>
+        </section>
+        <footer class="dialog-actions"><p id="display-library-feedback" role="status"></p>
+        <button type="button" id="display-library-close">完成</button></footer>
       </dialog>
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical"></div>
       <aside id="right">
@@ -441,7 +744,7 @@
             <input id="screen-w" type="number" hidden aria-hidden="true" />
             <input id="screen-h" type="number" hidden aria-hidden="true" />
           </div>
-          <p class="panel-hint">未选中控件时编辑当前页面画布尺寸。</p>
+          <p id="page-settings-hint" class="panel-hint">点选画布或左侧树中的控件，即可编辑它的属性。</p>
         </section>
         <nav class="side-tabs" data-group="right">
           <button type="button" data-panel="code" class="on">代码</button>
@@ -459,7 +762,7 @@
         <section class="side-panel" data-panel="data">
           <div id="data-center" class="data-center">
             <div class="data-center-head">
-              <div><strong>数据中心</strong><small>设备接口与 Mock 数据共用一份契约</small></div>
+              <div><strong>数据中心</strong><small id="data-sdk-hint">设备接口与模拟数据共用一份契约。</small></div>
               <button type="button" id="btn-data-new">新建数据点</button>
             </div>
             <nav id="data-center-categories" class="data-center-categories" aria-label="数据中心分类">
@@ -536,7 +839,7 @@
               <label class="span-2">说明 <input name="description" placeholder="给设备端集成人员的说明" /></label>
               <div class="data-point-actions span-2">
                 <button type="submit" class="primary">保存数据点</button>
-                <button type="button" id="btn-data-delete" class="danger">删除</button>
+                <button type="button" id="btn-data-delete" class="danger" hidden>删除</button>
               </div>
             </form>
           </div>
@@ -563,14 +866,12 @@
           <pre id="log"></pre>
         </section>
       </aside>
-      <button type="button" id="drawer-left" class="drawer-btn" hidden>面板</button>
-      <button type="button" id="drawer-right" class="drawer-btn drawer-right" hidden>属性</button>
     </div>
     <section id="bottom-drawer" hidden aria-label="开发抽屉">
       <div id="bottom-drawer-resizer" role="separator" aria-orientation="horizontal"></div>
       <div class="bottom-drawer-head">
         <nav class="side-tabs" data-group="bottom">
-          <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count">0</span></button>
+          <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count" class="issue-count">0</span></button>
           <button type="button" data-panel="code">代码</button>
           <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
@@ -579,13 +880,36 @@
         <button type="button" id="btn-close-drawer" title="关闭抽屉">关闭</button>
       </div>
     </section>
-    <div id="add-widget-popover" hidden>
-      <div class="popover-head"><strong>添加控件</strong><button type="button" id="btn-close-add">关闭</button></div>
-      <input id="widget-type-search" type="search" placeholder="搜索控件类型" spellcheck="false" />
+    <div id="add-widget-popover" role="dialog" aria-labelledby="add-widget-title" hidden>
+      <div class="popover-head"><strong id="add-widget-title">添加控件</strong><button type="button" id="btn-close-add" aria-label="关闭添加控件">关闭</button></div>
+      <input id="widget-type-search" type="search" aria-label="搜索可添加的控件" placeholder="按控件名或用途查找，例如：进度、电量" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
+      <p id="widget-type-empty" class="panel-hint" hidden>没有匹配的控件。要查布局、样式或事件，请打开「功能搜索」。</p>
     </div>
-    <footer id="status-bar"><span id="status" role="status">就绪</span><span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span><button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button></footer>
+    <footer id="status-bar">
+      <span id="status" role="status">就绪</span>
+      <span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span>
+      <span id="status-target" title="工程 SDK · 设计尺寸"></span>
+      <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
+      <button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button>
+    </footer>
   </div>
+  <section id="command-palette" role="dialog" aria-labelledby="command-title" hidden>
+    <div class="popover-head"><strong id="command-title">功能搜索</strong><button type="button" id="command-close" aria-label="关闭功能搜索">关闭</button></div>
+    <p id="command-context" class="panel-hint"></p>
+    <div class="command-search">
+      <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
+      <input type="search" aria-label="搜索功能、控件或命令" aria-describedby="command-context" placeholder="想做什么？输入用途、控件名或命令" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="command-examples" aria-label="搜索示例">试试
+      <button type="button" data-query="自动排列">自动排列</button>
+      <button type="button" data-query="按钮按下变色">按钮按下变色</button>
+      <button type="button" data-query="显示传感器数值">显示传感器数值</button>
+    </div>
+    <p class="command-guidance" role="status" hidden></p>
+    <div class="command-items"></div>
+    <small class="command-keys">↑ ↓ 选择结果 · Enter 打开 · Esc 关闭</small>
+  </section>
   <input id="file-open" type="file" accept=".json,application/json" hidden />
   <input id="file-image" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,.png,.jpg,.jpeg,.gif,.webp,.bmp" hidden />
   <input id="file-scenario" type="file" accept=".agscenario.json,application/json" hidden />
@@ -609,6 +933,33 @@
       <div class="app-modal-actions" id="confirm-modal-actions"></div>
     </div>
   </div>
+  <dialog id="color-palette" aria-labelledby="color-palette-title" aria-describedby="color-palette-context">
+    <div class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg><h2 id="color-palette-title">选择颜色</h2></div>
+    <p id="color-palette-context"></p>
+    <div id="color-tone" role="slider" tabindex="0" aria-label="饱和度与亮度" aria-valuemin="0" aria-valuemax="100"
+         aria-describedby="color-tone-hint"><span id="color-marker"></span></div>
+    <span id="color-tone-hint" class="sr-only">左右键调饱和度，上下键调亮度，按住 Shift 可加大步长。</span>
+    <label class="color-hue-row">色相 <input id="color-hue" type="range" min="0" max="360" step="1" /></label>
+    <section id="color-project-section" hidden>
+      <div class="color-group-heading">
+        <h3 id="color-project-title">本工程用色</h3>
+        <button type="button" id="color-project-more" aria-expanded="false" aria-controls="color-project-list" hidden></button>
+      </div>
+      <div id="color-project-list" class="palette-swatches" role="group" aria-labelledby="color-project-title"></div>
+    </section>
+    <h3 id="color-presets-title">常用色</h3>
+    <div id="color-presets" class="palette-swatches" role="group" aria-labelledby="color-presets-title"></div>
+    <div class="custom-color-row">
+      <span id="color-sample" aria-hidden="true"></span>
+      <label for="color-custom">色值</label>
+      <input id="color-custom" type="text" maxlength="7" placeholder="#RRGGBB" spellcheck="false" autocomplete="off" />
+    </div>
+    <div class="app-modal-actions">
+      <button type="button" id="color-default">使用主题默认</button>
+      <button type="button" id="color-cancel">取消</button>
+      <button type="button" id="color-apply" class="primary">应用颜色</button>
+    </div>
+  </dialog>
   <div id="binding-wizard" hidden>
     <div class="binding-wizard-card" role="dialog" aria-modal="true" aria-labelledby="binding-wizard-title">
       <header><div><small id="binding-wizard-step-label">步骤 1 / 4</small><h3 id="binding-wizard-title">连接数据</h3></div><button type="button" id="binding-wizard-close" aria-label="关闭">×</button></header>
@@ -624,7 +975,7 @@
         <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
         <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
         <div id="binding-point-options" class="binding-choice-list"></div>
-        <details class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+        <details id="binding-create-point" class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
       </section>
       <section class="binding-step" data-step="3" hidden>
         <div id="binding-mode-options" class="binding-choice-list"></div>
@@ -656,6 +1007,8 @@
   <script src="command_client.js"></script>
   <script src="command_registry.js"></script>
   <script src="page_panel.js"></script>
+  <script src="color_palette.js"></script>
+  <script src="design_review.js"></script>
   <script src="interact.js"></script>
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>

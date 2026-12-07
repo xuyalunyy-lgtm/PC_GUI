@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from infrastructure.lvgl_simulator import bundled_runtime_directory, prepare_embedded_runtime
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS
+from infrastructure.lvgl_simulator import bundled_runtime_directory, prepare_embedded_runtime, prepare_target_sdk
 
 
 def main() -> int:
@@ -13,6 +14,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=bundled_runtime_directory(), help="运行环境输出目录（默认：应用目录/runtime）")
     args = parser.parse_args()
     profile, status = prepare_embedded_runtime(args.output)
+    for release in TARGETS:
+        if release != DEFAULT_RELEASE:
+            sdk = prepare_target_sdk(args.output, release, reuse_installed=False)
+            status.append(f"LVGL {release}: {sdk}")
     print("内置运行环境已准备:")
     print("\n".join(status))
     for key, value in profile.items():

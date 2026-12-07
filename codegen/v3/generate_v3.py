@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
+from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.device_requirements import compile_checks, device_manifest
+from codegen.project_files import delivery_files, write_generated as _write, write_user_files
 from domain.data_contract import binding_priority, ownership_priority
-from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
-from codegen.v3.emitters._util import image_symbol
 from codegen.v3.lower import lower_project
 from codegen.v3.emitters.pages import emit_page_files
 from codegen.v3.emitters.router import emit_router_files
@@ -31,24 +29,6 @@ from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converte
 from infrastructure.assets import materialize_dependencies
 from domain.project import normalize_project, validate_project
 from infrastructure.project_assets import ProjectAssets
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-    return path
 
 
 def emit_common_header() -> str:
@@ -124,7 +104,8 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
-def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_program: dict | None = None, lvgl_release: str | None = None, device: dict | None = None) -> str:
+def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_program: dict | None = None,
+                  lvgl_release: str | None = None, device: dict | None = None, build: DeviceBuild | None = None) -> str:
     from codegen.v3.emitters._util import enum_token, page_prefix
     from codegen.v3.resources import collect_resources, estimate_context_bytes
 
@@ -194,6 +175,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
         "pages": [page.name for page in project.pages],
         "components": [component.name for component in project.components],
         "generated_files": generated_rel,
+        "build": (build or device_build(project)).manifest(),
         "bindings": bindings,
         "data_contract": {
             "version": 2 if project.generator_api_version >= 4 else 1,
@@ -249,43 +231,6 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def emit_cmake(project: ProjectIR, font_sources=()) -> str:
-    pages = "\n    ".join(f"pages/ui_page_{page.name}.c" for page in project.pages)
-    components = "\n    ".join(f"components/ui_component_{component.name}.c" for component in project.components)
-    asset_sources = sorted({
-        f"dependencies/lvgl_assets/{image_symbol(widget.asset)}.c"
-        for scope in (*project.pages, *project.components)
-        for widget in scope.widgets
-        if widget.kind == WidgetKind.IMAGE and widget.asset
-    })
-    assets = "\n    ".join([*asset_sources, *font_sources])
-    font_include = "\n    ${CMAKE_CURRENT_SOURCE_DIR}/dependencies/fonts" if font_sources else ""
-    return f'''cmake_minimum_required(VERSION 3.20)
-project({project.project} C)
-
-# Portable LVGL UI package; Generator API v{project.generator_api_version}.
-add_library(ui_generated STATIC
-    {pages}
-    data/ui_data_bindings.c
-    router/ui_router.c
-    user/ui_user_hooks.c
-    user/ui_device_data_port.c
-    user/ui_data_port_v2_compat.c
-    {components}
-    {assets}
-)
-target_include_directories(ui_generated PUBLIC
-    ${{CMAKE_CURRENT_SOURCE_DIR}}
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/pages
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/components
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/data
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/router
-    ${{CMAKE_CURRENT_SOURCE_DIR}}/user{font_include}
-)
-target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
-'''
-
-
 def emit_ui_generated_header(project: ProjectIR) -> str:
     w = CWriter()
     w.comment("Unified generated UI entry (v3)")
@@ -339,15 +284,11 @@ def generate_v3(
     out.mkdir(parents=True, exist_ok=True)
 
     paths: list[Path] = list(dependency_paths)
-    generated_rel: list[str] = [path.relative_to(out).as_posix() for path in dependency_paths]
 
     paths.append(_write(out / "ui_common.h", emit_common_header()))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
     paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header(api_version=api_version)))
-    compat_header, compat_source = emit_v2_compat_adapter()
-    paths.append(_write(out / "user" / "ui_data_port_v2_compat.h", compat_header))
-    paths.append(_write(out / "user" / "ui_data_port_v2_compat.c", compat_source))
     paths.append(_write(out / "data" / "ui_data_bindings.h", emit_data_bindings_header(ir)))
     paths.append(_write(out / "data" / "ui_data_bindings.c", emit_data_bindings_source(ir)))
     mock_h, mock_c = emit_mock_data_port(ir)
@@ -361,14 +302,6 @@ def generate_v3(
     paths.append(_write(out / "test_support" / "ui_scenario_runner.h", scenario_h))
     paths.append(_write(out / "test_support" / "ui_scenario_runner.c", scenario_c))
     paths.append(_write(out / "test_support" / "scenario_to_c.py", scenario_converter_script()))
-    generated_rel.extend([
-        "ui_common.h", "ui_hooks.h", "ui_generated.h",
-        "data/ui_data_port.h", "data/ui_data_bindings.h", "data/ui_data_bindings.c",
-        "test_support/ui_mock_data_port.h", "test_support/ui_mock_data_port.c",
-        "test_support/ui_data_test_vectors.json",
-        "test_support/ui_scenario_runner.h", "test_support/ui_scenario_runner.c",
-        "test_support/scenario_to_c.py",
-    ])
 
     for page in ir.pages:
         header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font)
@@ -376,7 +309,6 @@ def generate_v3(
         rel_c = f"pages/ui_page_{page.name}.c"
         paths.append(_write(out / rel_h, header))
         paths.append(_write(out / rel_c, source))
-        generated_rel.extend([rel_h, rel_c])
 
     for component in ir.components:
         header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font)
@@ -384,49 +316,32 @@ def generate_v3(
         rel_c = f"components/ui_component_{component.name}.c"
         paths.append(_write(out / rel_h, header))
         paths.append(_write(out / rel_c, source))
-        generated_rel.extend([rel_h, rel_c])
 
     rh, rc = emit_router_files(ir)
     paths.append(_write(out / "router" / "ui_router.h", rh))
     paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + rc))
-    generated_rel.extend(["router/ui_router.h", "router/ui_router.c"])
 
-    user_h = out / "user" / "ui_user_hooks.h"
-    user_c = out / "user" / "ui_user_hooks.c"
-    if not (preserve_user and user_c.is_file()):
-        uh, uc = emit_user_hooks_stub()
-        paths.append(_write(user_h, uh))
-        paths.append(_write(user_c, uc))
-    generated_rel.extend(["user/ui_user_hooks.h", "user/ui_user_hooks.c"])
+    hook_h, hook_c = emit_user_hooks_stub()
+    port_h, port_c = emit_device_port_stub()
+    compat_h, compat_c = emit_v2_compat_adapter()
+    user_files = {
+        out / "user/ui_user_hooks.h": hook_h, out / "user/ui_user_hooks.c": hook_c,
+        out / "user/ui_device_data_port.h": port_h, out / "user/ui_device_data_port.c": port_c,
+        out / "user/ui_data_port_v2_compat.h": compat_h, out / "user/ui_data_port_v2_compat.c": compat_c,
+    }
+    paths.extend(write_user_files(user_files, preserve=preserve_user))
 
-    device_h = out / "user" / "ui_device_data_port.h"
-    device_c = out / "user" / "ui_device_data_port.c"
-    if not (preserve_user and device_c.is_file()):
-        dh, dc = emit_device_port_stub()
-        paths.append(_write(device_h, dh))
-        paths.append(_write(device_c, dc))
-    elif not device_h.is_file():
-        dh, _dc = emit_device_port_stub()
-        paths.append(_write(device_h, dh))
-    generated_rel.extend(["user/ui_device_data_port.h", "user/ui_device_data_port.c"])
-
-    paths.append(_write(out / "CMakeLists.txt", emit_cmake(ir, font_sources)))
+    build = device_build(ir, font_sources)
+    paths.append(_write(out / "CMakeLists.txt", build.cmake(ir.project)))
     from codegen.v3.quality import write_quality_artifacts
     from codegen.v3.resources import write_migration_report
     from codegen.v3.preview_program import write_preview_program
     paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
     paths.append(preview_path)
-    quality_paths = write_quality_artifacts(out, ir, paths, resources=resources)
+    quality_paths = write_quality_artifacts(out, ir, sorted(set(paths).union(user_files)), resources=resources)
     paths.extend(quality_paths)
-    generated_rel.extend([
-        "CMakeLists.txt",
-        "user/v2_to_v3_migration_report.json",
-        "preview/preview_program.json",
-        "ui_warnings.json",
-        "ui_budget_report.json",
-        "ui_source_map.json",
-        "ui_manifest.json",
-    ])
-    paths.append(_write(out / "ui_manifest.json", emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict(), device=device)))
+    generated_rel = delivery_files(out, paths, user_files)
+    manifest = emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict(), device=device, build=build)
+    paths.append(_write(out / "ui_manifest.json", manifest))
     return paths

@@ -17,21 +17,23 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from application.design_review import DesignReview, compare_designs, instance_counts, review_appearance
 from application.editor_host import EditorHost
 from domain.display_profile import project_for_display
-from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target, unsupported_widget_setting
 from application.project_assets import legacy_candidates, migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
 from application.scenario_session import ScenarioRuntime, ScenarioSession
 from application.canvas_bridge import CanvasBridge, CanvasState
 from application.canvas_scene import build_scene
+from codegen.names import CNameRegistry
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2, parse_binding
 from application.data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
 from application.dsl_patch import diff_docs
-from infrastructure.project_assets import AssetConflict, ProjectAssets, iter_asset_refs, normalize_asset_name
+from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
 from infrastructure.paths import DEFAULT_GENERATED_DIR, PREVIEW_CACHE_DIR, PREVIEW_DIR
 from application.dummy_ui import (
@@ -48,6 +50,7 @@ from application.document_lifecycle import (
     RecoveryStore,
     atomic_write_text,
     canonical_dsl_text,
+    pick_open_file,
     pick_open_json_file,
     pick_save_json_file,
     spec_fingerprint,
@@ -86,6 +89,7 @@ from application.run_pipeline import RunController, RunStage
 from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
+    external_control_properties,
     is_project_spec,
     link_keyboard_and_textarea,
     normalize_project,
@@ -110,6 +114,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _LAYOUT_MISSING = object()
+_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review"}
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,8 @@ class EditorService:
         # mutations while retaining re-entrancy for command -> ui_state calls.
         self._command_lock = threading.RLock()
         self._document = ProjectDocument(empty_project())
+        self._document_open_revision = self._document.revision
+        self._design_review: tuple[str, int, str, DesignReview] | None = None
         self._preview_session = PreviewSession()
         self._canvas_bridge = CanvasBridge()
         self._canvas_bridge.on_intent = self._on_canvas_intent
@@ -247,6 +254,7 @@ class EditorService:
         self._subwindow_mode = "canvas"
         self._workspace_layout = {
             "layout_version": 2,
+            "theme": "dark",
             "left_width": 240,
             "right_width": 300,
             "left_collapsed": False,
@@ -373,7 +381,7 @@ class EditorService:
             with self._command_lock:
                 name = str(message.get("name") or "")
                 result = self.handle_command(message, for_host=True)
-                if name in {"request_code", "preflight_export"}:
+                if name in _RESULT_ONLY_COMMANDS:
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
                     return
                 state = result.get("state") or self.ui_state(include_scene=False, include_code=False)
@@ -671,8 +679,10 @@ class EditorService:
             widgets = [{
                 "id": widget.get("id"),
                 "type": widget.get("type"),
+                **({"component": widget["component"]} if widget.get("component") else {}),
                 "parent": widget_parent_id(widget),
                 "text": widget.get("text"),
+                **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
                 "visible": widget.get("visible", True) is not False,
                 "locked": bool(widget.get("locked")),
                 "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
@@ -693,6 +703,9 @@ class EditorService:
             style = selected.get("style") if isinstance(selected.get("style"), dict) else {}
             for key, value in style.items():
                 selected.setdefault(key, value)
+            if selected.get("type") == "button":
+                rules = self._pressed_background_rules(selected)
+                selected["pressed_bg_color"] = rules[-1]["props"]["bg_color"] if rules else ""
             events = selected.get("events") if isinstance(selected.get("events"), dict) else {}
             trigger = next(iter(events), "")
             event = events.get(trigger) if trigger else {}
@@ -709,6 +722,8 @@ class EditorService:
             property_sources = self._property_sources_for(selected)
             if selected.get("type") == "component":
                 selected["component_props"] = copy.deepcopy(selected.get("props") or {})
+                definition = next((item for item in spec.get("components", []) if item["name"] == selected.get("component")), {})
+                selected["component_prop_defaults"] = dict(definition.get("props") or {})
             layout = selected.get("layout") if isinstance(selected.get("layout"), dict) else {}
             selected["layout_type"] = str(layout.get("type") or "absolute")
             selected["layout"] = copy.deepcopy(layout) if layout else {"type": "absolute"}
@@ -733,7 +748,18 @@ class EditorService:
         event_capability: dict[str, Any] = {"supported": False, "events": [], "actions": []}
         if selected and selected.get("type"):
             type_name = str(selected.get("type"))
-            editable_props = sorted(editable_property_names(type_name, generator=generator))
+            common = editable_property_names(type_name, generator=generator)
+            if len(self.selected_ids) > 1:
+                targets = [self._active_widget_by_id[wid] for wid in self.selected_ids if wid in self._active_widget_by_id]
+                for other_type in {w["type"] for w in targets} - {type_name}:
+                    common.intersection_update(editable_property_names(other_type, generator=generator))
+                common.difference_update({"id", "parent", "asset", "image_align", "target"})
+                parents = (self._active_widget_by_id.get(widget_parent_id(w), {}) for w in targets)
+                if any((p.get("layout") or {}).get("type") in {"flex", "grid"} for p in parents):
+                    common.difference_update({"x", "y"})
+            elif selected["managed_by_layout"]:
+                common.difference_update({"x", "y"})
+            editable_props = sorted(common)
             widget_events = widget_capability(type_name)
             event_capability = {
                 "supported": bool(widget_events.get("events")),
@@ -749,6 +775,17 @@ class EditorService:
             }
             for name in sorted(field_names):
                 property_capabilities[name] = property_support(type_name, name, generator=generator)
+            if self._edit_scope:
+                owner = f"component_{self._edit_scope['name']}"
+            else:
+                owner = ("control_" if generator == "v2" else "page_") + self.current_page
+            ident = CNameRegistry().sanitize(selected["id"])
+            # Existing bindings take precedence over independent setters in both generators.
+            bound = selected.get("binding") or {}
+            selected["external_control_apis"] = {
+                prop: f"ui_{owner}_{ident}_set_{prop}" if generator != "v1" and prop not in bound else None
+                for prop in external_control_properties(type_name)
+            }
         screen = spec.get("screen") or {"width": 320, "height": 240}
         if self._ui_contract_cache is None or self._ui_contract_cache[0] is not spec:
             self._ui_contract_cache = spec, contract_projection(spec)
@@ -765,12 +802,14 @@ class EditorService:
             "selected_ids": list(self.selected_ids),
             "selected_widget": selected,
             "selection_summary": selection_summary,
+            "arrange_count": len(self._arrange_roots(self._active_widget_by_id)),
             "mixed_fields": mixed_fields,
             "property_sources": property_sources,
             "property_capabilities": property_capabilities,
             "event_capability": event_capability,
             "editable_properties": editable_props,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
+            "can_paste": bool(self._clipboard_widgets),
             "run_mode": self.run_mode,
             "layout_assist": self._layout_assist,
             "grid_enabled": self.grid_enabled.get(),
@@ -786,6 +825,7 @@ class EditorService:
             "options": self._canvas_options_payload(),
             "dirty": self._dirty,
             "document_path": str(self._document_path) if self._document_path else None,
+            "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
             "last_generated_dir": str(self.last_generated_dir) if self.last_generated_dir else None,
             "desktop_file_io": bool(self._desktop_file_io),
@@ -826,7 +866,8 @@ class EditorService:
             "widget_type_groups": [
                 {
                     "title": title,
-                    "types": [{"id": item, "label": WIDGET_TYPE_LABELS.get(item, item)} for item in types],
+                    "types": [{"id": item, "label": "视频（MP4）" if item == "video" else WIDGET_TYPE_LABELS[item]}
+                              for item in types],
                 }
                 for title, types in WIDGET_TYPE_GROUPS
             ],
@@ -1486,6 +1527,9 @@ class EditorService:
             "dismiss_recovery": lambda: self._command_dismiss_recovery(),
             "focus_issue": lambda: self._command_focus_issue(payload),
             "apply_layout": lambda: self._command_apply_layout(payload),
+            "preview_design_review": lambda: self._preview_design_review(payload),
+            "apply_design_review": lambda: self._apply_design_review(payload),
+            "discard_design_review": lambda: self._discard_design_review(payload),
             "validate": self.validate,
             "generate": lambda: self._start_generate_async(payload),
             "preflight_export": lambda: self._preflight_export(payload),
@@ -1530,6 +1574,7 @@ class EditorService:
                 property_sequence=payload.get("property_sequence"),
             ),
             "import_image": lambda: self._import_image(payload),
+            "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
@@ -1541,6 +1586,7 @@ class EditorService:
             "group": self._group_selected,
             "ungroup": self._ungroup_selected,
             "align": lambda: self.align_widgets(str(payload.get("mode") or "")),
+            "arrange_selection": lambda: self._arrange_selection(payload),
             "new_page": self._new_page,
             "rename_page": lambda: self._rename_page(str(payload.get("page") or ""), str(payload.get("name") or "")),
             "delete_page": lambda: self._delete_page(str(payload.get("page") or "")),
@@ -1579,7 +1625,7 @@ class EditorService:
             if result is None or result == "break":
                 result = {"ok": True}
             deferred = isinstance(result, dict) and bool(result.get("_defer_command_result"))
-            if name in {"request_code", "preflight_export"}:
+            if name in _RESULT_ONLY_COMMANDS:
                 result.update(command=name, request_id=request_id)
                 return {"ok": result.get("ok", False), "result": result}
             cmd_result = None
@@ -1712,6 +1758,45 @@ class EditorService:
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
 
+    def _preview_design_review(self, payload: dict) -> dict:
+        self._design_review = None
+        revision, token = self._document.revision, self._resources.token
+        if self.run_mode or (payload.get("revision"), payload.get("asset_context_token")) != (revision, token):
+            raise ValueError("编辑目标已改变，请在编辑模式下重新比较")
+        project = self._document.spec
+        if payload.get("appearance_source") is not None:
+            scope = ("components", self._edit_scope["name"]) if self._edit_scope else ("pages", self.current_page)
+            if list(scope) != payload.get("target_scope") or not self.selected_ids or self.selected_ids != payload.get("target_ids"):
+                raise ValueError("选区已改变，请重新选择外观目标")
+            review = review_appearance(project, payload["appearance_source"], scope, self.selected_ids)
+        else:
+            drafts = []
+            for key, label in (("original", "原稿"), ("updated", "新稿")):
+                try:
+                    drafts.append(self._parse_and_validate_project(payload[key]))
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"{label}需要有效的 LVGL 工程 JSON：{exc}") from exc
+            review = compare_designs(*drafts, project)
+        review_id = uuid.uuid4().hex
+        self._design_review = review_id, revision, token, review
+        return {"ok": True, "review_id": review_id, "revision": revision, "changes": copy.deepcopy(review.changes),
+                "skipped": list(review.skipped), "instances": instance_counts(project)}
+
+    def _discard_design_review(self, payload: dict) -> None:
+        if self._design_review and self._design_review[0] == payload.get("review_id"):
+            self._design_review = None
+
+    def _apply_design_review(self, payload: dict) -> dict:
+        expected = (payload.get("review_id"), self._document.revision, self._resources.token)
+        if self.run_mode or not self._design_review or self._design_review[:3] != expected:
+            raise ValueError("工程或改稿预览已改变，请重新比较")
+        selected = payload.get("selected")
+        candidate = self._design_review[3].candidate(self._document.spec, selected)
+        self._commit_project_setting(candidate)
+        self._design_review = None
+        self.status.configure(text=f"已应用 {len(selected)} 项外观改动，可一次撤销")
+        return {"ok": True, "applied": len(selected)}
+
     def _set_display_target(self, payload: dict) -> None:
         spec = self._settings_project(payload)
         if "lvgl_release" in payload:
@@ -1817,6 +1902,7 @@ class EditorService:
                     })
                     layout = migrated
                 self._workspace_layout.update({key: layout[key] for key in self._workspace_layout if key in layout})
+                self._workspace_layout["theme"] = "light" if layout.get("theme") == "light" else "dark"
                 self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
                     self._workspace_layout.get("page_panel_height", 260)
                 )
@@ -1853,6 +1939,8 @@ class EditorService:
         layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload
         if not isinstance(layout, dict):
             return
+        if layout.get("theme") in ("dark", "light"):
+            self._workspace_layout["theme"] = layout["theme"]
         if "page_panel_height" in layout:
             self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
                 layout["page_panel_height"], self._workspace_layout["page_panel_height"]
@@ -1940,6 +2028,7 @@ class EditorService:
         contract["points"] = points
         spec["data_contract"] = contract
         validate_spec(spec)
+        resolve_generation_target(spec)
         self._push_history()
         self._write_spec_to_editor(spec, change_set={
             "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
@@ -2204,6 +2293,11 @@ class EditorService:
         return ""
 
     def _preflight_data_binding(self, payload: dict[str, Any]) -> dict[str, Any]:
+        target = project_target(self._document.spec)
+        if target.max_generator_api < 3:
+            return {"ok": False, "can_apply": False, "errors": [
+                {"code": "binding.sdk", "message": f"LVGL {target.release} 不支持设备数据契约，请使用 LVGL 9"}
+            ]}
         request = dict(payload or {})
         request.setdefault("target_page", str(self.current_page or ""))
         request.setdefault("target_scope", self._binding_scope_name())
@@ -2242,6 +2336,7 @@ class EditorService:
         if int(raw_contract.get("version", 1) or 1) < 2:
             candidate = migrate_project_to_v2(candidate)
         validate_spec(candidate)
+        resolve_generation_target(candidate)
         self._push_history()
         self._write_spec_to_editor(
             candidate,
@@ -2568,6 +2663,12 @@ class EditorService:
     def _scenario_replay_stop(self) -> dict[str, Any]:
         return self._scenario_session.stop_replay()
 
+    @staticmethod
+    def _pressed_background_rules(widget: dict) -> list[dict]:
+        return [rule for rule in widget.get("styles") or []
+                if rule.get("part", "main") == "main" and rule.get("state") == "pressed"
+                and "bg_color" in rule.get("props", {})]
+
     def _apply_patch_to_widget(
         self,
         widget: dict[str, Any],
@@ -2627,6 +2728,24 @@ class EditorService:
                 widget.pop("style", None)
         elif "style" in patch:
             widget.pop("style", None)
+        if "pressed_bg_color" in patch:
+            if multi or widget.get("type") != "button":
+                raise ValueError("请单独选中一个按钮，再设置按下时的背景色")
+            color = patch["pressed_bg_color"]
+            rules = self._pressed_background_rules(widget)
+            if color != "":
+                if rules:
+                    rules[-1]["props"]["bg_color"] = color
+                else:
+                    widget.setdefault("styles", []).append({"part": "main", "state": "pressed", "props": {"bg_color": color}})
+            else:
+                # Remove all matching overrides so an older rule cannot reappear.
+                for rule in rules:
+                    del rule["props"]["bg_color"]
+                    if not rule["props"] and set(rule) <= {"part", "state", "props"}:
+                        widget["styles"].remove(rule)
+                if rules and not widget["styles"]:
+                    del widget["styles"]
         if "events" in patch and not multi:
             if patch["events"] is None:
                 widget.pop("events", None)
@@ -2690,6 +2809,69 @@ class EditorService:
                 widget["grid"] = cleaned if cleaned else None
                 if not widget.get("grid"):
                     widget.pop("grid", None)
+
+    def _import_video(self, payload: dict) -> dict:
+        if not self._desktop_file_io:
+            raise ValueError("请使用桌面编辑器选择本地 MP4 文件")
+        spec = self._settings_project(payload)
+        if spec.get("framework") != "lvgl":
+            raise ValueError("视频播放需要 LVGL 工程")
+        if self._edit_scope or payload.get("page", self.current_page) != self.current_page:
+            raise ValueError("请在当前页面中添加视频")
+        widgets = self._active_widgets(spec)
+        replace_id = payload.get("replace_id")
+        if replace_id:
+            video = next((w for w in widgets if w["id"] == replace_id and "native_mp4" in w), None)
+            if video is None or self.selected_ids != [replace_id]:
+                raise ValueError("请重新选中要更换的视频")
+        else:
+            if any("native_mp4" in w for w in widgets):
+                raise ValueError("每页只能添加一个视频；选中已有视频，在属性中点「更换视频」")
+            parent = self._nest_parent_id(spec)
+            if parent:
+                from domain.layout_engine import resolve_page_layout
+                geometry = resolve_page_layout(spec, self.current_page, copy_data=False).widgets[parent]
+                area_width, area_height = max(1, geometry.w), max(1, geometry.h)
+            else:
+                area_width, area_height = int(spec["screen"]["width"]), int(spec["screen"]["height"])
+            width = max(1, min(300, area_width, area_height * 16 // 9))
+            height = max(1, width * 9 // 16)
+            ids = {w["id"] for w in widgets}
+            name = "video"
+            index = 1
+            while name in ids:
+                index += 1
+                name = f"video_{index}"
+            video = {"id": name, "type": "container", "width": width, "height": height,
+                     "x": (area_width - width) // 2, "y": (area_height - height) // 2,
+                     "style": {"bg_color": "#000000", "border_width": 0, "pad_all": 0}}
+            if parent:
+                video["parent"] = parent
+            widgets.append(video)
+        target = project_target(spec)
+        if target.major == "8":
+            # A legacy V8 project without a pinned SDK otherwise defaults to
+            # generator v1; the V8 native driver needs the v2 page API.
+            spec.setdefault("lvgl_release", target.release)
+            for scope in [*spec["pages"], *spec.get("components", ())]:
+                for widget in scope.get("widgets", ()):
+                    unsupported = unsupported_widget_setting(target.major, widget)
+                    if unsupported:
+                        raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
+        resolve_generation_target(spec)
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        chosen = pick_open_file(title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
+                                filetypes=[("MP4 视频", "*.mp4")])
+        if chosen is None:
+            return {"ok": False, "cancelled": True}
+        video["native_mp4"] = import_project_mp4(self._resources.project_dir, chosen)
+        self.selected_widget = video["id"]
+        self.selected_ids = [video["id"]]
+        self.selected_image_widget = None
+        self._commit_project_setting(spec)
+        self.status.configure(text=f"视频：{chosen.name}。可调整播放区域，点「原生验证」播放。")
+        return {"ok": True}
 
     def _import_image(self, payload: dict) -> None:
         if "density" in payload:
@@ -2974,10 +3156,10 @@ class EditorService:
         data.setdefault("lvgl_version", project_target(data).major)
         if str(data["lvgl_version"]) == "8":
             data.setdefault("lvgl_release", project_target(data).release)
-        data.pop("qt_version", None)
         if data.get("pages") and not data.get("initial_page"):
             data["initial_page"] = str(data["pages"][0].get("name") or "main")
         project = normalize_project(data)
+        project.pop("qt_version", None)  # The shared legacy normalizer also serves Qt projects.
         for page in project.get("pages") or []:
             ensure_page_keyboard_links(list(page.get("widgets") or []))
         screen = project.get("screen", {"width": 320, "height": 240})
@@ -3002,6 +3184,8 @@ class EditorService:
             # Opening a file changes its identity without breaking revision
             # continuity on the existing connection.
             self._document = ProjectDocument(project, revision=self._document.revision + 1)
+            self._document_open_revision = self._document.revision
+            self._design_review = None
             self._last_transaction = None
         self._last_change_set = None
         self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
@@ -3167,7 +3351,7 @@ class EditorService:
             self._resources, image_dir=path.parent / "images", token=uuid.uuid4().hex,
         )
         try:
-            recover_publication(document=path, output=target.image_dir)
+            recover_publication(document=path, output=path.parent)
             expected = file_digest(path)
             if path == self._document_path and not payload.get("force_overwrite") and expected != self._disk_fingerprint:
                 self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
@@ -3176,7 +3360,7 @@ class EditorService:
             if path in files:
                 raise AssetConflict(f"工程路径与图片冲突: {path}")
             files[path] = (expected, data)
-            files.publish(document=path, output=target.image_dir)
+            files.publish(document=path, output=path.parent)
         except AssetConflict as exc:
             self.status.configure(text=f"保存失败: {exc}")
             return {"ok": False, "asset_conflict": True, "error": str(exc)}
@@ -4101,6 +4285,82 @@ class EditorService:
     def _image_align_key(self, label: str) -> str:
         return {"包含": "contain", "铺满": "stretch", "裁切": "cover", "居中": "center"}.get(label, label)
 
+    def _arrange_roots(self, by_id: dict[str, dict]) -> list[str]:
+        """Move selected ancestors as units; never move a locked or layout-managed root."""
+        if len(self.selected_ids) < 2 or self.run_mode:
+            return []
+        selected = set(self.selected_ids)
+        roots = []
+        for wid in self.selected_ids:
+            widget = by_id.get(wid)
+            if not widget or widget.get("locked"):
+                return []
+            parent = by_id.get(widget_parent_id(widget))
+            ancestor = parent
+            while ancestor and ancestor["id"] not in selected:
+                if ancestor.get("locked"):
+                    return []
+                ancestor = by_id.get(widget_parent_id(ancestor))
+            if ancestor:
+                continue
+            if parent and (parent.get("layout") or {}).get("type") in ("flex", "grid"):
+                return []
+            roots.append(wid)
+        return roots
+
+    def _arrange_selection(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        if (payload.get("target_ids") != self.selected_ids or payload.get("target_page") != self.current_page
+                or payload.get("target_scope") != (self._edit_scope or {}).get("name", "")):
+            raise ValueError("选区已改变，请重新选择对齐对象")
+        modes = {
+            "left": ("x", "w", 0), "hcenter": ("x", "w", .5), "right": ("x", "w", 1),
+            "top": ("y", "h", 0), "vcenter": ("y", "h", .5), "bottom": ("y", "h", 1),
+            "hspace": ("x", "w", None), "vspace": ("y", "h", None),
+        }
+        mode = payload.get("mode")
+        if mode not in modes:
+            raise ValueError("未识别的对齐方式")
+        axis, size, fraction = modes[mode]
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        roots = self._arrange_roots(by_id)
+        if len(roots) < (3 if fraction is None else 2):
+            raise ValueError("对齐需要两个可自由移动的控件，等距分布需要三个")
+        # The same resolved geometry as the canvas includes percentage/content
+        # sizes, positioned ancestors and the dimensions of a component definition.
+        scene = self.build_preview_scene(spec, include_program=False)
+        boxes = {node["id"]: node for node in scene["nodes"]}
+        if fraction is None:
+            roots.sort(key=lambda wid: boxes[wid][axis])
+            first, last = boxes[roots[0]], boxes[roots[-1]]
+            occupied = sum(boxes[wid][size] for wid in roots[:-1])
+            gap = (last[axis] - first[axis] - occupied) / (len(roots) - 1)
+            position = first[axis] + first[size] + gap
+            positions = {}
+            for wid in roots[1:-1]:
+                positions[wid] = round(position)
+                position += boxes[wid][size] + gap
+        else:
+            start = min(boxes[wid][axis] for wid in roots)
+            end = max(boxes[wid][axis] + boxes[wid][size] for wid in roots)
+            positions = {wid: round(start + fraction * (end - start - boxes[wid][size])) for wid in roots}
+        changed = False
+        for wid, position in positions.items():
+            if position != boxes[wid][axis]:
+                widget = by_id[wid]
+                offset = widget.get(axis, 0)
+                if isinstance(offset, str) and offset.endswith("%"):
+                    parent = boxes.get(widget_parent_id(widget))
+                    extent = parent[size] if parent else scene["screen"]["width" if axis == "x" else "height"]
+                    offset = round(extent * float(offset[:-1]) / 100)
+                # A free child can itself be inside a layout-positioned ancestor.
+                widget[axis] = int(offset) + position - boxes[wid][axis]
+                changed = True
+        if changed:
+            self._write_project_page_widgets(spec, widgets)
+            self._commit_project_setting(spec)
+
     def align_widgets(self, mode: str | None = None) -> None:
         if self.run_mode:
             return
@@ -4527,6 +4787,7 @@ class EditorService:
                 return
             spec = self.read_spec()
             resources = self._resources
+            document_dir = resources.project_dir
             self._validation_armed = True
             request = self._run_controller.request(spec, run_after_build=True, reason="validate")
             # Capture this request's token before a later stop/retry replaces it.
@@ -4562,7 +4823,7 @@ class EditorService:
                         self._emit_ui()
                     output = request.output_dir
                     output.mkdir(parents=True, exist_ok=True)
-                    project = create_project(spec, output, profile, resources=resources)
+                    project = create_project(spec, output, profile, resources=resources, document_dir=document_dir)
                     if not self._run_controller.is_current(request):
                         return
                     code, log = configure_and_build(
@@ -4599,6 +4860,9 @@ class EditorService:
                         self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
                         self._log(f"已启动模拟器: {exe}")
                         self._watch_simulator_process(self._simulator_process)
+                        if self._canvas_host is not None:
+                            self._canvas_host.post_json({"type": "host_control", "name": "show_simulator",
+                                                         "pid": self._simulator_process.pid})
                         self._emit_ui()
             except OperationCancelled:
                 # Stop already invalidated this request and published its state.
@@ -4694,19 +4958,19 @@ class EditorService:
         screen = spec.get("screen", {"width": 320, "height": 240})
         defaults = {
             "label": ("label", "新文本", 120, 28),
-            "button": ("button", "按钮", 120, 36),
-            "slider": ("slider", "", 160, 24),
-            "container": ("container", "", 160, 60),
-            "custom_container": ("custom_container", "", 180, 80),
+            "button": ("button", "按钮", 112, 36),
+            "slider": ("slider", "", 180, 10),
+            "container": ("container", "", 180, 100),
+            "custom_container": ("custom_container", "", 200, 100),
             "image": ("image", "", min(100, int(screen["width"])), min(80, int(screen["height"]))),
             "component": ("component", "", 120, 48),
-            "switch": ("switch", "", 56, 32), "checkbox": ("checkbox", "选项", 110, 28),
-            "bar": ("bar", "", 160, 16), "arc": ("arc", "", 72, 72),
-            "dropdown": ("dropdown", "选项\n项目 2", 120, 36), "roller": ("roller", "项目 1\n项目 2", 100, 80),
-            "textarea": ("textarea", "输入文本", 160, 56), "keyboard": ("keyboard", "", 240, 90),
+            "switch": ("switch", "", 50, 26), "checkbox": ("checkbox", "选项", 110, 26),
+            "bar": ("bar", "", 180, 10), "arc": ("arc", "", 108, 108),
+            "dropdown": ("dropdown", "选项\n项目 2", 120, 36), "roller": ("roller", "项目 1\n项目 2", 100, 84),
+            "textarea": ("textarea", "输入文本", 160, 44), "keyboard": ("keyboard", "", 240, 120),
             "list": ("list", "", 180, 120), "table": ("table", "", 180, 100), "tabview": ("tabview", "", 220, 140),
             "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 180, 110), "scale": ("scale", "", 160, 40),
-            "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 40, 40), "led": ("led", "", 24, 24),
+            "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 56, 56), "led": ("led", "", 24, 24),
         }
         if widget_type not in defaults:
             raise ValueError(f"未知控件类型: {widget_type}")
@@ -4816,6 +5080,12 @@ class EditorService:
             widget["asset"] = normalize_asset_name(asset or "")
         if widget_type == "component":
             widget["component"] = component or ""
+        if widget_type in {"slider", "bar", "arc"}:
+            widget["min_value"] = 0
+            widget["max_value"] = 100
+            widget["value"] = 65 if widget_type == "arc" else 50
+        if widget_type == "led":
+            widget["checked"] = True
         widgets.append(widget)
         link_keyboard_and_textarea(widgets, widget)
         self._write_project_page_widgets(spec, widgets)
@@ -6085,7 +6355,7 @@ class EditorService:
         # Direct clicks still need the fallback (including a native LED,
         # which is not checkable and does not emit VALUE_CHANGED on click).
         if event_name == "clicked" and not event:
-            if click_source == "direct" or (click_source == "wasm" and wtype == "led"):
+            if (click_source == "direct" and value is None) or (wtype == "led" and click_source != "toggle"):
                 changed = self._apply_run_toggle(widget) or changed
         action = str(event.get("action") or "")
         target_widget = None

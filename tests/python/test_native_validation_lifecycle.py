@@ -24,6 +24,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.app = EditorService.__new__(EditorService)
         self.app._command_lock = threading.RLock()
         self.app._resources = ProjectAssets(self.root / "images")
+        self.app._document_path = self.root / "page.json"
         self.app._simulator_build_lock = threading.Lock()
         self.app._run_controller = RunController(self.root)
         self.app._simulator_process = None
@@ -33,6 +34,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.app._log = mock.Mock()
         self.app._emit_ui = mock.Mock()
         self.app._watch_simulator_process = mock.Mock()
+        self.app._canvas_host = mock.Mock()
         self.app.read_spec = mock.Mock(return_value={
             "screen": {"width": 80, "height": 60},
             "pages": [{"name": "main", "widgets": []}],
@@ -147,6 +149,7 @@ class NativeValidationLifecycleTests(unittest.TestCase):
             self.assertEqual(self.app._run_controller.stage, RunStage.PREFLIGHT)
             self.app._log.assert_not_called()
             launch.assert_not_called()
+            self.app._canvas_host.post_json.assert_not_called()
             self.workers[1]()
         self.assertIs(tokens[0], first_token)
         self.assertIs(tokens[1], second_token)
@@ -154,6 +157,9 @@ class NativeValidationLifecycleTests(unittest.TestCase):
         self.assertFalse(second_token.is_set())
         self.app._preview_session.fail_current.assert_not_called()
         launch.assert_called_once()
+        self.app._canvas_host.post_json.assert_called_once_with({
+            "type": "host_control", "name": "show_simulator", "pid": launch.return_value.pid,
+        })
         if sys.platform == "win32":
             self.assertTrue(launch.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
         self.assertEqual(self.app._run_controller.stage, RunStage.RUNNING)

@@ -273,6 +273,29 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.app._on_canvas_intent_locked({"type": "click", "id": "enabled"})
         self.assertTrue(checked("enabled"), "a standalone synthetic click still toggles")
 
+    def test_native_and_dom_clicks_toggle_each_gallery_control_once(self) -> None:
+        self.app._load_text((ROOT / "examples/lvgl_control_gallery.json").read_text(encoding="utf-8"))
+        self.app.current_page = "basic"
+        self.app._set_run_mode(True)
+
+        def checked(widget_id):
+            scene = self.app.build_preview_scene(include_program=False)
+            return next(node["checked"] for node in scene["nodes"] if node["id"] == widget_id)
+
+        # LVGL switches and checkboxes report their new value before CLICKED.
+        for widget_id in ("enable", "accept"):
+            with self.subTest(native=widget_id):
+                for event in ("value_changed", "released", "clicked"):
+                    self.app._on_canvas_intent({"type": "event", "id": widget_id, "event": event, "value": 0})
+                self.assertFalse(checked(widget_id))
+        # A native LED reports its brightness but has no VALUE_CHANGED on click.
+        self.app._on_canvas_intent({"type": "event", "id": "panel_led", "event": "clicked", "value": 1})
+        self.assertFalse(checked("panel_led"))
+        for widget_id in ("enable", "accept", "panel_led"):
+            with self.subTest(dom=widget_id):
+                self.app._on_canvas_intent({"type": "toggle", "id": widget_id})
+                self.assertTrue(checked(widget_id))
+
     def test_runtime_state_layers_and_reset_do_not_edit_dsl(self) -> None:
         spec = {
             "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 120, "height": 80},

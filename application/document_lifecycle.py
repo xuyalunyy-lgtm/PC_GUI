@@ -196,8 +196,9 @@ class RecoveryStore:
         from infrastructure.project_assets import ProjectAssets
         from infrastructure.publication import file_digest, publish_files, recover_publication
 
-        source = ProjectAssets(self.asset_workspace(workspace, session_id=session_id))
-        target = ProjectAssets(destination)
+        # An unsaved project may have both images/ and videos/ under its own workspace.
+        source = ProjectAssets(self.asset_workspace(workspace, session_id=session_id).parent)
+        target = ProjectAssets(destination.parent)
         recover_publication(output=source.image_dir)
         intents = {}
         digests = {}
@@ -208,7 +209,7 @@ class RecoveryStore:
                 digests[dest] = file_digest(origin)
                 intents[dest] = (None, origin)
         if intents:
-            publish_files(intents, output=destination, source_digests=digests)
+            publish_files(intents, output=destination.parent, source_digests=digests)
 
     def mark_clean_shutdown(self) -> None:
         marker = self.session_dir / "clean_shutdown"
@@ -496,6 +497,10 @@ class RecoveryStore:
 
 
 def pick_open_json_file(*, title: str = "打开", initialdir: Path | str | None = None) -> Path | None:
+    return pick_open_file(title=title, initialdir=initialdir, filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+
+
+def pick_open_file(*, title: str, initialdir: Path | str | None, filetypes: list[tuple[str, str]]) -> Path | None:
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -513,7 +518,7 @@ def pick_open_json_file(*, title: str = "打开", initialdir: Path | str | None 
             parent=root,
             title=title,
             initialdir=str(initialdir) if initialdir else str(Path.home()),
-            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            filetypes=filetypes,
         )
     finally:
         try:

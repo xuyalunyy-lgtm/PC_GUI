@@ -404,6 +404,637 @@
       && rect.left < global.innerWidth && rect.top < global.innerHeight;
   }
 
+  async function verifyFeatureDiscovery() {
+    const byId = (id) => document.getElementById(id);
+    const palette = byId("command-palette");
+    const launcher = byId("btn-command-palette");
+    const search = palette.querySelector("input");
+    async function searchFor(query) {
+      if (palette.hidden) launcher.click();
+      await waitFor(() => !palette.hidden && document.activeElement === search, "visible feature search");
+      inputValue(search, query);
+    }
+    async function resultFor(query, id) {
+      await searchFor(query);
+      const row = palette.querySelector('[data-command-id="' + id + '"]');
+      requireWorkflow(row, "Missing search result: " + query + " / " + id);
+      return row;
+    }
+    async function choose(query, id) {
+      const row = await resultFor(query, id);
+      requireWorkflow(!row.disabled, "Feature is unexpectedly disabled: " + row.textContent);
+      row.click();
+      await waitFor(() => palette.hidden && !chrome.commands.get(id).busy, "feature destination: " + id);
+    }
+    const rect = launcher.getBoundingClientRect();
+    requireWorkflow(rect.width > 0 && launcher.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+      "Feature search is not clickable on the main toolbar");
+
+    const legacy = { project: "feature_discovery", framework: "lvgl", lvgl_version: "8",
+      screen: { width: 320, height: 240 }, initial_page: "main",
+      pages: [{ name: "main", widgets: [] }, { name: "settings", widgets: [] }] };
+    await command("open_text", { text: JSON.stringify(legacy), discard: true });
+    await waitFor(() => bridge.snapshot?.project === legacy.project && bridge.uiProjection.lvgl_release === "8.4.0", "legacy V8 draft");
+    await selectWidgets([]);
+    const beforeSearch = bridge.revision;
+    for (const [query, id, reason] of [["自动排列", "layout", "父容器"], ["scale", "add-scale", "添加仪表"], ["显示传感器数值", "bind-data", "9.5.0"]]) {
+      await searchFor(query);
+      requireWorkflow(!palette.querySelector(`[data-command-id="${id}"]`) && palette.querySelector(".command-guidance").textContent.includes(reason),
+        "Unavailable feature should be guidance, not an action: " + id);
+    }
+    keyboard(search, "Escape");
+    byId("btn-add-widget").click();
+    await waitFor(() => !byId("add-widget-popover").hidden, "V8 widget picker");
+    inputValue(byId("widget-type-search"), "scale");
+    requireWorkflow(!byId("type-bar").querySelector('[data-type="scale"]:not([hidden])'), "V8 picker offered Scale");
+    byId("btn-close-add").click();
+    requireWorkflow(bridge.snapshot.lvgl_version === "8" && bridge.revision === beforeSearch, "Search modified the loaded V8 draft");
+
+    await choose("添加容器", "add-container");
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "container", "new layout container");
+    const containerId = bridge.uiProjection.selected_widget.id;
+    const widget = (id) => bridge.snapshot.pages[0].widgets.find((item) => item.id === id);
+    const props = byId("props");
+    const group = (name) => props.querySelector(`[data-group="${name}"]`);
+    const absentField = (name) => props.elements[name].disabled && props.elements[name].closest(".color-field, label").hidden &&
+      !props.elements[name].getClientRects().length;
+    requireWorkflow(group("identity").hidden && group("data").hidden && byId("btn-binding-wizard").hidden, "Empty container groups are visible on V8");
+    await choose("Flex 自动排列", "layout");
+    const layoutType = byId("props").elements.layout_type;
+    requireWorkflow(document.activeElement === layoutType && layoutType.closest("details").open, "Layout field was not revealed");
+    layoutType.value = "flex";
+    layoutType.dispatchEvent(new Event("change", { bubbles: true }));
+    byId("btn-apply-layout").click();
+    await waitFor(() => widget(containerId)?.layout?.type === "flex", "applied Flex layout");
+
+    await choose("按钮按下变色", "add-button");
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "button", "new child button");
+    const buttonId = bridge.uiProjection.selected_widget.id;
+    requireWorkflow(widget(buttonId).parent === containerId, "Added button did not go into the selected container");
+    requireWorkflow(absentField("asset") && absentField("checked") && absentField("x") && absentField("y") &&
+      !props.elements.width.disabled && !props.elements.text.disabled, "Button or Flex child properties are incorrect");
+    await choose("按钮按下变色", "pressed-style");
+    const color = byId("props").elements.pressed_bg_color;
+    requireWorkflow(document.activeElement === color && color.closest("details").open, "Pressed-state field was not revealed");
+    const colorDialog = byId("color-palette");
+    const swatch = (name) => props.querySelector(`[data-field="${name}"] .color-swatch`);
+    async function openSwatch(name) {
+      swatch(name).click();
+      // Reopening immediately after Apply waits for the previous property acknowledgement.
+      await waitFor(() => colorDialog.open && colorDialog.dataset.field === name, name + " color palette");
+    }
+    await openSwatch("pressed_bg_color");
+    requireWorkflow(colorDialog.open && byId("color-default").hidden && byId("color-apply").disabled,
+      "Opening a theme default must not supply an override");
+    inputValue(byId("color-custom"), "#zz");
+    requireWorkflow(byId("color-apply").disabled && byId("color-custom").getAttribute("aria-invalid") === "true",
+      "Incomplete custom color can be applied");
+    inputValue(byId("color-custom"), "#19cc5a");
+    byId("color-apply").click();
+    await waitFor(() => widget(buttonId)?.styles?.some((rule) => rule.state === "pressed" && rule.props.bg_color === "#19CC5A"), "persisted pressed style");
+    await choose("跳转页面", "events");
+    const form = byId("props").elements;
+    requireWorkflow(document.activeElement === form.event_trigger, "Event editor did not receive focus");
+    form.event_trigger.value = "clicked";
+    form.event_trigger.dispatchEvent(new Event("change", { bubbles: true }));
+    form.event_action.value = "navigate";
+    form.event_action.dispatchEvent(new Event("change", { bubbles: true }));
+    requireWorkflow(form.event_page.getClientRects().length > 0 && absentField("event_target") && absentField("event_callback"),
+      "Navigate did not reveal just its destination");
+    form.event_page.value = "settings";
+    form.event_page.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => widget(buttonId)?.events?.clicked?.page === "settings", "configured navigation");
+
+    await choose("设备 SDK", "display-target");
+    requireWorkflow(byId("display-library").open && document.activeElement === byId("target-lvgl"), "SDK settings not reached");
+    byId("target-lvgl").value = "9.5.0";
+    byId("target-save").click();
+    await waitFor(() => !byId("display-library").open && bridge.uiProjection.lvgl_release === "9.5.0", "V9 device target");
+    requireWorkflow(!(await resultFor("scale", "add-scale")).disabled, "Scale remained unavailable on LVGL 9");
+    keyboard(search, "Escape");
+    await startWasmAcceptance();
+    byId("btn-run").click();
+    await waitFor(() => bridge.options.run_mode && global.CanvasApp.useWasmInput()
+      && hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot()), "interactive LVGL frame");
+    requireWorkflow(!props.getClientRects().length && !byId("btn-add-widget").getClientRects().length &&
+      byId("inspector-edit").getClientRects().length > 0, "Preview exposed design controls");
+    const button = sceneNode(buttonId);
+    const canvas = byId("lvgl-canvas");
+    const bounds = canvas.getBoundingClientRect();
+    const x = button.x + 12;
+    const y = button.y + 12;
+    const clientX = bounds.left + x * bounds.width / canvas.width;
+    const clientY = bounds.top + y * bounds.height / canvas.height;
+    const sample = () => Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
+    const resting = sample();
+    pointer(canvas, "pointerdown", clientX, clientY);
+    await waitFor(() => {
+      const [r, g, b] = sample();
+      return g > r + 50 && g > b + 30 && g > resting[1] + 10;
+    }, "custom pressed background in the LVGL framebuffer");
+    const pressed = sample();
+    pointer(global, "pointerup", clientX, clientY);
+    await waitFor(() => currentPage() === "settings", "click navigated to settings");
+    byId("btn-design").click();
+    await waitFor(() => !bridge.options.run_mode && !chrome.commands.get("design").busy, "edit after navigation");
+    await setSelectedPage("main", buttonId);
+    byId("btn-add-widget").click();
+    await waitFor(() => !byId("add-widget-popover").hidden, "add-widget search");
+    inputValue(byId("widget-type-search"), "电量");
+    const bar = byId("type-bar").querySelector('button[data-type="bar"]:not([hidden])');
+    requireWorkflow(bar && bar.getBoundingClientRect().width > 0, "Widget use search did not find a progress bar");
+    bar.click();
+    await waitFor(() => bridge.uiProjection.selected_widget?.type === "bar", "progress bar for the sensor");
+    byId("btn-close-add").click();
+    const barId = "value";  // A reserved generated C identifier; the DSL name stays unchanged.
+    await command("apply_properties", { target_page: "main", target_ids: [bridge.uiProjection.selected_widget.id], patch: { id: barId } });
+    await waitFor(() => bridge.uiProjection.selected_widget?.id === barId, "renamed sensor bar");
+    requireWorkflow(absentField("text") && absentField("font_size") && absentField("pressed_bg_color") && !form.value.disabled, "Range field filtering failed");
+    await choose("显示传感器数值", "bind-data");
+    requireWorkflow(!byId("binding-wizard").hidden && byId("binding-target-summary").textContent.includes(barId), "Wrong data binding target");
+    byId("binding-wizard-next").click();
+    byId("binding-new-id").closest("details").open = true;
+    inputValue(byId("binding-new-id"), "device.temperature");
+    inputValue(byId("binding-new-default"), "23");
+    byId("binding-wizard-next").click();
+    byId("binding-wizard-next").click();
+    await waitFor(() => !byId("binding-wizard-apply").disabled, "valid sensor binding preflight");
+    byId("binding-wizard-apply").click();
+    await waitFor(() => byId("binding-wizard").hidden && widget(barId)?.binding?.value?.point === "device.temperature", "persisted sensor binding");
+    await choose("用 C 更新控件", "external-api");
+    const external = byId("external-control-properties");
+    requireWorkflow(external.contains(document.activeElement), "External-control search did not focus a property");
+    const property = (name) => external.querySelector('[data-external-control-property="' + name + '"]');
+    requireWorkflow(!property("value"), "Bound property was offered as an independent setter");
+    property("visible").click();
+    await waitFor(() => widget(barId)?.external_control?.properties?.includes("visible"), "enabled firmware setter");
+    const api = "ui_page_main_value_widget_set_visible";
+    await waitFor(() => byId("external-control-api-preview").textContent.includes(api + "("), "generated setter in the Inspector");
+    const code = await command("request_code", {});
+    requireWorkflow(Object.entries(code.files).some(([name, contents]) => name.endsWith(".h") && contents.includes(api + "(")), "Advertised setter missing from generated headers");
+    await selectWidgets([barId, buttonId]);
+    requireWorkflow(absentField("value") && absentField("text") && group("event").hidden && group("external-control").hidden &&
+      byId("component-summary-name").hidden && !form.height.disabled, "Mixed selection exposed non-common properties");
+    props.requestSubmit();
+    const flushed = await chrome.flushPendingEdits();
+    requireWorkflow(flushed.ok && widget(barId).external_control.properties.includes("visible") &&
+      widget(buttonId).events.clicked.page === "settings" && !widget(buttonId).external_control,
+      "Submitting shared properties changed hidden settings");
+    await selectWidgets([buttonId]);
+    group("appearance").open = true;
+    await openSwatch("text_color");
+    byId("color-presets").querySelector('[data-color="#FFFFFF"]').click();
+    inputValue(byId("color-hue"), "240");
+    keyboard(byId("color-tone"), "End");
+    keyboard(byId("color-tone"), "ArrowDown", { shiftKey: true });
+    requireWorkflow(byId("color-custom").value === "#0000E6", "Hue, saturation and brightness did not yield the expected RGB value");
+    byId("color-apply").click();
+    await waitFor(() => widget(buttonId).style?.text_color === "#0000E6", "applied spectrum text color");
+    await openSwatch("pressed_bg_color");
+    byId("color-default").click();
+    byId("color-apply").click();
+    await waitFor(() => !widget(buttonId).styles?.some((rule) => rule.state === "pressed" && rule.props?.bg_color),
+      "restored button press feedback");
+    inputValue(form.border_color, "#123abc");
+    requireWorkflow(swatch("border_color").style.getPropertyValue("--swatch") === "#123ABC", "Typed hex did not update the swatch");
+    form.border_color.blur();
+    await waitFor(() => widget(buttonId).style?.border_color === "#123abc", "manual border color");
+    await selectWidgets([barId, buttonId]);
+    requireWorkflow(swatch("border_color").classList.contains("is-mixed") && !swatch("text_color").getClientRects().length,
+      "Mixed colors and inapplicable colors should look different");
+    const mixedRevision = bridge.revision;
+    const chooseBlack = async () => {
+      await openSwatch("border_color");
+      requireWorkflow(colorDialog.open && byId("color-palette-context").textContent.includes("混合值") && byId("color-apply").disabled,
+        "Mixed colors must start without a replacement value");
+      byId("color-presets").querySelector('[data-color="#000000"]').click();
+    };
+    await chooseBlack();
+    byId("color-cancel").click();
+    requireWorkflow(bridge.revision === mixedRevision && !widget(barId).style?.border_color &&
+      widget(buttonId).style.border_color === "#123abc", "Cancel changed the selection's colors");
+    await chooseBlack();
+    byId("color-apply").click();
+    await waitFor(() => [barId, buttonId].every((id) => widget(id).style?.border_color === "#000000"), "applied mixed border color");
+    requireWorkflow(bridge.revision === mixedRevision + 1, "One color selection should make one edit");
+    await openSwatch("border_color");
+    byId("color-default").click();
+    byId("color-apply").click();
+    await waitFor(() => [barId, buttonId].every((id) => !widget(id).style?.border_color), "removed color overrides");
+    await openSwatch("border_color");
+    await selectWidgets([barId]);
+    requireWorkflow(!colorDialog.open, "Changing the selection left a stale color dialog open");
+    return { ok: true, releases: ["8.4.0", "9.5.0"], container: containerId, pressed_button: buttonId,
+      resting_rgba: resting, pressed_rgba: pressed, navigated_to: "settings", bound_bar: barId, generated_setter: api,
+      contextual_inspector: true, color_palette: true };
+  }
+
+  async function verifyProjectColors() {
+    const byId = (id) => document.getElementById(id);
+    const list = byId("color-project-list");
+    const section = byId("color-project-section");
+    const more = byId("color-project-more");
+    const shown = () => Array.from(list.children, (button) => button.dataset.color);
+    const swatch = (color) => list.querySelector(`[data-color="${color}"]`);
+    const open = () => chrome.commands.execute("color-palette");
+    const first = { id: "paint", type: "label", text: "#BADBAD", width: 96, height: 24 };
+    const fixture = { project: "project_colors", framework: "lvgl", lvgl_version: "8",
+      screen: { width: 320, height: 240, bg_color: "#102030" }, initial_page: "main",
+      pages: [
+        { name: "main", style: { bg_color: "#204060" }, widgets: [first] },
+        { name: "other", widgets: [{ id: "range", type: "slider", width: 96, height: 24,
+          style: { bg_color: "#204060", border_color: "#984223", knob_color: "#ABCDEF", indicator_color: "#283849" },
+          styles: [{ part: "knob", state: "focused", props: { bg_color: "#abcdef" } }] }] },
+      ], components: [{ name: "card", width: 96, height: 24, widgets: [{ id: "action", type: "button", width: 96, height: 24,
+        style: { bg_color: "#543210", border_color: "#346789", text_color: "#56789A" },
+        styles: [{ state: "pressed", props: { bg_color: "#92ab86" } }] }] }] };
+    async function load(project) {
+      await command("open_text", { text: JSON.stringify(project), discard: true });
+      await selectWidgets(["paint"]);
+    }
+    await load(fixture);
+    const initial = bridge.revision;
+    const pressed = "#92AB86";
+    await open();
+    requireWorkflow(!section.hidden && shown().length === 8 && !more.hidden, "Project palette should start with one row");
+    more.click();
+    const expected = ["#102030", "#204060", "#984223", "#ABCDEF", "#283849", "#543210", "#346789", "#56789A", pressed];
+    requireWorkflow(shown().length === expected.length && expected.every(swatch), "Project palette omitted styles or included unrelated strings");
+    swatch(pressed).click();
+    for (const chip of document.querySelectorAll("#color-palette button[data-color]")) {
+      const channels = chip.dataset.color.slice(1).match(/../g).map((part) => parseInt(part, 16));
+      requireWorkflow(getComputedStyle(chip).backgroundColor === `rgb(${channels.join(", ")})`,
+        "Workbench styling changed the displayed swatch " + chip.dataset.color);
+    }
+    requireWorkflow(getComputedStyle(byId("color-sample")).backgroundColor === getComputedStyle(swatch(pressed)).backgroundColor,
+      "The selected project swatch and the color sample differ");
+    byId("color-cancel").click();
+    await open();
+    requireWorkflow(!swatch(pressed) && bridge.revision === initial && !bridge.uiProjection.dirty, "Cancel changed the old V8 draft or its recent colors");
+    more.click();
+    swatch(pressed).click();
+    byId("color-apply").click();
+    await chrome.flushPendingEdits();
+    await waitFor(() => bridge.snapshot.pages[0].widgets[0].style?.bg_color === pressed, "component state color reused on page");
+    await open();
+    requireWorkflow(shown()[0] === pressed && bridge.revision === initial + 1, "Applied project color was not promoted in one edit");
+    byId("color-cancel").click();
+
+    const border = byId("props").elements.border_color;
+    inputValue(border, "#31415a");
+    await open();
+    requireWorkflow(bridge.snapshot.pages[0].widgets[0].style?.border_color === "#31415a" &&
+      shown()[0] === "#31415A" && shown()[1] === pressed, "Opening immediately after typing did not use the confirmed color");
+    byId("color-cancel").click();
+    await command("undo", {});
+    await selectWidgets(["paint"]);
+    await open();
+    more.click();
+    requireWorkflow(!swatch("#31415A") && shown()[0] === pressed, "Undo left an unused recent color in the project palette");
+    byId("color-cancel").click();
+
+    const other = { ...fixture, components: [], pages: [{ name: "main", widgets: [{ ...first, style: { text_color: pressed } }] }] };
+    await load(other);
+    await open();
+    requireWorkflow(shown().join() === ["#102030", pressed].join() && more.hidden, "A same-named project inherited swatches or recent order");
+    byId("color-cancel").click();
+    await load({ ...other, screen: { width: 320, height: 240 }, pages: [{ name: "main", widgets: [first] }] });
+    await open();
+    requireWorkflow(section.hidden && !list.children.length && !byId("color-presets").hidden, "An empty project should only offer built-in colors");
+    byId("color-cancel").click();
+    return { ok: true, unique: expected.length, component_state_color: pressed };
+  }
+
+  async function verifyDesignReview() {
+    const $ = id => document.getElementById(id);
+    const start = { id: "start", type: "button", text: "Start", x: 8, y: 12, width: 90, height: 32,
+      events: {clicked: {action: "navigate", page: "other"}}, external_control: {properties: ["text"]} };
+    const original = {project: "design_review", framework: "lvgl", lvgl_version: "9", screen: {width: 320, height: 240},
+      initial_page: "main", pages: [{name: "main", widgets: [start, ...["left", "right"].map((id, i) => (
+        { id, type: "component", component: "card", x: 110 + i * 95, width: 90, height: 32 }))]}, {name: "other", widgets: []}],
+      components: [{name: "card", width: 90, height: 32, widgets: [{id: "face", type: "button", width: 90, height: 32,
+        style: {bg_color: "#124433", radius: 3}, styles: [{state: "pressed", props: {bg_color: "#448866"}}]}]}]};
+    function attach(id, file) {
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      $(id).files = transfer.files;
+      $(id).dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    const png = canvas => new Promise(resolve => canvas.toBlob(blob => resolve(new File([blob], "设计稿.png", {type: "image/png"}))));
+    const open = async () => {
+      $("design-review-open").click();
+      await waitFor(() => $("design-review").open, "design review dialog");
+    };
+    const button = () => bridge.snapshot.pages[0].widgets[0];
+    await command("open_text", {text: JSON.stringify(original), discard: true});
+    await waitFor(() => bridge.snapshot?.project === original.project, "review document");
+    await selectWidgets(["start"]);
+    await startWasmAcceptance();
+    const initial = bridge.revision;
+    const image = await png($("lvgl-canvas"));
+    await open();
+    attach("reference-file", image);
+    await waitFor(() => !$("design-reference-layer").hidden, "reference overlay");
+    requireWorkflow(getComputedStyle($("design-reference-layer")).pointerEvents === "none", "Reference intercepted editing");
+    $("reference-pixels").open = true;
+    await waitFor(() => $("reference-map").width === 320, "reference pixels");
+    $("reference-frame").click();
+    requireWorkflow($("reference-diff").textContent.includes("：0 / 76800"), "WASM reference comparison: " + $("reference-diff").textContent);
+    const capture = document.createElement("canvas");
+    capture.width = 320; capture.height = 240;
+    const ctx = capture.getContext("2d");
+    ctx.drawImage($("lvgl-canvas"), 0, 0);
+    const pixel = ctx.getImageData(20, 20, 1, 1);
+    pixel.data[0] ^= 255;
+    ctx.putImageData(pixel, 20, 20);
+    attach("reference-capture", await png(capture));
+    await waitFor(() => $("reference-diff").textContent.includes("：1 / 76800") && $("reference-diff").textContent.includes("(20, 20)–(20, 20)"), "single-pixel native screenshot difference");
+    $("review-files").open = true;
+    $("review-baseline").click();
+    $("review-close").click();
+    requireWorkflow(bridge.revision === initial && !bridge.uiProjection.dirty, "Importing the reference or baseline edited the document");
+    await command("set_page", {page: "other"});
+    await waitFor(() => $("design-reference-layer").hidden, "per-page reference isolation");
+    await setSelectedPage("main", "start");
+    requireWorkflow(!$("design-reference-layer").hidden, "Returning to the page lost the reference");
+    await command("set_run_mode", {run: true});
+    await waitFor(() => $("design-reference-layer").hidden, "reference hidden during interaction");
+    await command("set_run_mode", {run: false});
+    await selectWidgets(["start"]);
+    await command("apply_properties", {patch: {y: 20}});
+    await waitFor(() => button().y === 20, "local position edit");
+    const local = bridge.revision;
+    const updated = JSON.parse(JSON.stringify(original));
+    Object.assign(updated.pages[0].widgets[0], {y: 24, width: 140, events: {}});
+    updated.components[0].widgets[0].style.radius = 8;
+    await open();
+    attach("review-updated", new File([JSON.stringify(updated)], "新版.json", {type: "application/json"}));
+    $("review-compare").click();
+    await waitFor(() => $("review-rows").children.length === 3, "visual three-way review");
+    requireWorkflow(bridge.revision === local && !$("review-rows").querySelector('[data-conflict="true"] input').checked &&
+      $("review-rows").textContent.includes("2 个实例"), "Conflicts or shared component impact were not shown");
+    $("review-none").click();
+    requireWorkflow($("review-apply").disabled, "An empty review was applicable");
+    $("review-safe").click();
+    $("review-apply").click();
+    await waitFor(() => !$("design-review").open && button().width === 140, "review confirmation");
+    requireWorkflow(bridge.revision === local + 1 && button().y === 20 && button().events.clicked.page === "other" &&
+      button().external_control.properties[0] === "text" && bridge.snapshot.components[0].widgets[0].style.radius === 8,
+      "Selective merge lost the local edit, callback, setter or component");
+    await command("undo");
+    await waitFor(() => button().width === 90 && bridge.snapshot.components[0].widgets[0].style.radius === 3, "single undo for design review");
+    await open();
+    $("review-appearance").open = true;
+    $("review-copy").click();
+    await waitFor(() => $("review-rows").children.length === 3, "reuse component appearance");
+    $("review-cancel").click();
+    requireWorkflow(!button().style && $("review-results").hidden, "Cancelling copied a style");
+    $("review-copy").click();
+    await waitFor(() => !$("review-apply").disabled, "appearance confirmation");
+    $("review-apply").click();
+    await waitFor(() => button().styles?.[0]?.props.bg_color === "#448866", "copied pressed style");
+    requireWorkflow(button().y === 20 && button().text === "Start", "Style reuse changed layout or text");
+    await command("open_text", {text: JSON.stringify({...original, lvgl_version: "8"}), discard: true});
+    await waitFor(() => bridge.uiProjection.lvgl_release === "8.4.0" && $("design-reference-layer").hidden, "V8 design document");
+    await open();
+    requireWorkflow($("reference-frame").hidden && !$("review-baseline-label").textContent &&
+      !$("review-updated").files.length, "New document inherited a draft or V8 offered a DOM pixel comparison");
+    $("reference-section").open = true;
+    attach("reference-file", image);
+    await waitFor(() => !$("design-reference-layer").hidden, "V8 reference overlay");
+    $("reference-pixels").open = true;
+    attach("reference-capture", await png(capture));
+    await waitFor(() => $("reference-diff").textContent.includes("：1 / 76800"), "V8 comparison uses supplied PNG");
+    $("review-close").click();
+    return {ok: true, native_png_changed_pixels: 1, shared_instances: 2};
+  }
+
+  async function verifyWorkbenchColors() {
+    const main = { name: "main", widgets: [
+      { id: "picture", type: "image", asset: "missing-palette-fixture.png", width: 32, height: 32 },
+    ] };
+    const project = { project: "issue_colors", framework: "lvgl", lvgl_version: "8", screen: { width: 320, height: 240 },
+      initial_page: "main", pages: [main, { name: "unused", widgets: [] }] };
+    await command("open_text", { text: JSON.stringify(project), discard: true });
+    await selectWidgets(["picture"]);
+
+    const ratios = {};
+    // Read the result of the CSS cascade. Translucent ink or surfaces would need compositing first.
+    function luminance(rgb) {
+      const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(rgb);
+      requireWorkflow(match, "Expected an opaque sRGB color, got " + rgb);
+      const linear = match.slice(1).map((channel) => {
+        const value = Number(channel) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    }
+    function checkContrast(name, ink, background, minimum = 4.5) {
+      const [dark, light] = [luminance(ink), luminance(background)].sort((a, b) => a - b);
+      const ratio = (light + 0.05) / (dark + 0.05);
+      requireWorkflow(ratio >= minimum, `${name} contrast ${ratio.toFixed(2)} is below ${minimum}:1`);
+      ratios[name] = Number(ratio.toFixed(2));
+    }
+    const style = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+    const theme = document.getElementById("workspace-theme");
+    const revision = bridge.revision;
+    const originalTheme = theme.value;
+    async function chooseTheme(value) {
+      theme.value = value;
+      theme.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => bridge.uiProjection.workspace_layout?.theme === value && style("#left").colorScheme === value, "workspace theme " + value);
+      requireWorkflow(bridge.revision === revision && style("#screen").colorScheme === "dark", "Workspace theme changed the device or document");
+    }
+    await chooseTheme(originalTheme === "light" ? "dark" : "light");
+    await chooseTheme(originalTheme);
+    requireWorkflow(style("#left").colorScheme === originalTheme && style("#screen").colorScheme === "dark",
+      "The editor color scheme leaked into the legacy device preview");
+    requireWorkflow(style("#screen").boxShadow !== "none", "The DOM device lost the paint layer used for Windows text antialiasing");
+    const generate = style('#toolbar [data-cmd="generate"]');
+    checkContrast("primary", generate.color, generate.backgroundColor);
+    const mode = style("#toolbar .mode-switch button.on");
+    checkContrast("active_mode", mode.color, mode.backgroundColor);
+    checkContrast("selected_detail", style(".widget-tree-row.active .tree-detail").color, style(".widget-tree-row.active").backgroundColor);
+    for (const search of document.querySelectorAll("#left .nav-search")) {
+      const input = search.querySelector("input").getBoundingClientRect();
+      const icon = search.querySelector("svg").getBoundingClientRect();
+      requireWorkflow(icon.width > 0 && icon.left >= input.left && icon.right <= input.right &&
+        Math.abs((icon.top + icon.bottom - input.top - input.bottom) / 2) <= 1,
+        "Navigation search icon is outside the field or not centered: " + search.querySelector("input").id);
+    }
+    checkContrast("placeholder", style("#page-search", "::placeholder").color, style("#page-search").backgroundColor);
+    checkContrast("field_edge", style("#page-search").borderTopColor, style("#left").backgroundColor, 3);
+    document.getElementById("page-search").focus();
+    const focused = style("#page-search");
+    requireWorkflow(focused.outlineStyle !== "none" && parseFloat(focused.outlineWidth) >= 2, "Search lost its focus ring");
+    checkContrast("focus_ring", focused.outlineColor, style("#left").backgroundColor, 3);
+
+    const badges = ["issue-count-total", "drawer-issue-count"].map((id) => document.getElementById(id));
+    async function issueTone(severity, total) {
+      await waitFor(() => badges.every((badge) => badge.dataset.severity === severity && badge.textContent === String(total)),
+        `both issue counts showing ${total} (${severity})`);
+      const [top, drawer] = badges.map((badge) => getComputedStyle(badge));
+      requireWorkflow(top.color === drawer.color && top.backgroundColor === drawer.backgroundColor, "Issue colors disagree across panels");
+      checkContrast("issues_" + severity, top.color, top.backgroundColor);
+      return top.color;
+    }
+    const error = await issueTone("error", 2); // Missing image plus unreachable page.
+    await command("delete", {});
+    const warning = await issueTone("warning", 1);
+    await command("delete_page", { page: "unused" });
+    const quiet = await issueTone("info", 0);
+    requireWorkflow(new Set([error, warning, quiet]).size === 3, "Issue severity colors remained stale after fixes");
+    return { ok: true, contrast: ratios };
+  }
+
+  async function verifySelectionTools() {
+    const item = (id, x, y, width, height, extra = {}) => ({ id, type: "label", x, y, width, height, ...extra });
+    const fixture = { project: "selection_tools", framework: "lvgl", lvgl_version: "8", initial_page: "main",
+      screen: { width: 320, height: 240 }, pages: [{ name: "main", widgets: [
+        item("a", 10, 8, 30, 10), item("b", 50, 27, 20, 20), item("c", 170, 70, 20, 10),
+        item("frame", 35, 100, 140, 70, { type: "container" }), item("child", 7, 4, "50%", 14, { parent: "frame" }),
+        item("fixed", 120, 80, 30, 10, { locked: true }),
+        item("row", 0, 170, 200, 40, { type: "container", layout: { type: "flex", flow: "row" } }),
+        item("managed", 35, 8, 100, 32, { type: "container", parent: "row" }),
+        item("free", "10%", 0, 12, 12, { parent: "managed" }),
+      ] }] };
+    await command("open_text", { text: JSON.stringify(fixture), discard: true });
+    const widget = (id) => bridge.snapshot.pages[0].widgets.find((entry) => entry.id === id);
+    const action = (mode) => document.querySelector(`#selection-arrange [data-arrange="${mode}"]`);
+    for (const [mode, axis, expected] of [
+      ["left", "x", 10], ["hcenter", "x", 90], ["right", "x", 170], ["hspace", "x", 95],
+      ["top", "y", 8], ["vcenter", "y", 34], ["bottom", "y", 60], ["vspace", "y", 34],
+    ]) {
+      await selectWidgets(["a", "b", "c"]);
+      await waitFor(() => !action(mode).disabled, "available " + mode);
+      action(mode).click();
+      await waitFor(() => widget("b")[axis] === expected, "selection arrangement: " + mode);
+      await command("undo");
+      await waitFor(() => widget("b").x === 50 && widget("b").y === 27, "one-step arrangement undo");
+    }
+    await selectWidgets(["a", "frame", "child"]);
+    requireWorkflow(!action("left").disabled && action("hspace").disabled, "A selected descendant counted twice");
+    await selectWidgets(["a", "fixed"]);
+    requireWorkflow(action("right").disabled, "Cannot arrange locked selections");
+    await selectWidgets(["a", "managed"]);
+    requireWorkflow(action("top").disabled, "Cannot overwrite a Flex position");
+    await selectWidgets(["a", "free"]);
+    action("left").click();
+    await waitFor(() => sceneNode("free")?.x === 10, "alignment within a positioned ancestor");
+    await command("undo");
+    await selectWidgets(["child"]);
+    const form = document.getElementById("props");
+    form.querySelector('[data-group="geometry"]').open = true;
+    const prefix = (name) => form.elements[name].closest("label").querySelector(".scrub-prefix");
+    const x = prefix("x");
+    const revision = bridge.revision;
+    pointer(x, "pointerdown", 90, 10);
+    pointer(x, "pointermove", 99, 10);
+    await waitFor(() => sceneNode("child")?.x === 51, "relative child scrub on the canvas");
+    keyboard(form.elements.x, "Escape");
+    requireWorkflow(widget("child").x === 7 && form.elements.x.value === "7" && sceneNode("child").x === 42 &&
+      bridge.revision === revision, "Cancelling a scrub changed the child or its history");
+    const width = prefix("width");
+    pointer(width, "pointerdown", 50, 10);
+    pointer(width, "pointermove", 60, 10);
+    await waitFor(() => form.elements.width.value === "60%" && sceneNode("child").w === 84, "proportional width scrub");
+    pointer(width, "pointerup", 60, 10);
+    await waitFor(() => widget("child").width === "60%", "committed scrub preserving percent units");
+    await command("undo");
+    await waitFor(() => widget("child").width === "50%", "one-step scrub undo");
+    return { ok: true, alignments: 6, distributions: 2, percent_scrub: true };
+  }
+
+  async function verifyWorkbenchChrome() {
+    const byId = (id) => document.getElementById(id);
+    const toolbar = byId("toolbar");
+    const trigger = byId("btn-add-widget");
+    const picker = byId("add-widget-popover");
+    const summary = toolbar.querySelector(".toolbar-more summary");
+    summary.click();
+    requireWorkflow(byId("language").getClientRects().length && byId("language").labels.length,
+      "The workspace menu did not expose its language control");
+    keyboard(summary, "Escape");
+    requireWorkflow(!summary.parentElement.open && document.activeElement === summary, "Esc lost focus from the workspace menu");
+
+    trigger.click();
+    await waitFor(() => !picker.hidden, "anchored widget picker");
+    const anchor = trigger.getBoundingClientRect();
+    const box = picker.getBoundingClientRect();
+    requireWorkflow(getComputedStyle(picker.querySelector(".chips")).gridTemplateColumns.split(" ").length === 3,
+      "Widget cards are not a three-column grid");
+    requireWorkflow(box.top >= anchor.bottom && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+      trigger.getAttribute("aria-expanded") === "true" && document.activeElement === byId("widget-type-search"),
+      "The widget picker is clipped, covers its trigger or failed to focus search");
+    keyboard(document.activeElement, "Escape");
+    requireWorkflow(picker.hidden && trigger.getAttribute("aria-expanded") === "false" && document.activeElement === trigger,
+      "Esc did not return to the Add widget action");
+    const currentPage = document.querySelector('#page-list button[aria-current="page"]');
+    const selectedRow = document.querySelector('#widget-tree [aria-selected="true"]');
+    requireWorkflow(currentPage?.closest("li").dataset.page === bridge.uiProjection.current_page &&
+      selectedRow?.dataset.widget === bridge.uiProjection.selected_ids[0], "Navigation does not identify the active page and widget");
+    const screen = bridge.snapshot.screen;
+    requireWorkflow(byId("status-target").textContent === `LVGL ${bridge.uiProjection.lvgl_release} · ${screen.width} × ${screen.height}` &&
+      byId("status-bar").contains(byId("preview-mode")), "Footer does not identify the current project and preview backend");
+    const caption = byId("artboard-name").parentElement.getBoundingClientRect();
+    requireWorkflow(byId("artboard-name").textContent === bridge.uiProjection.current_page &&
+      byId("artboard-size").textContent === `${screen.width} × ${screen.height}` &&
+      caption.top >= byId("canvas-toolbar").getBoundingClientRect().bottom && caption.bottom <= byId("screen").getBoundingClientRect().top,
+      "Artboard caption is stale or overlaps the toolbar or device pixels");
+    return { ok: true };
+  }
+
+  async function verifyComponentInspector() {
+    const byId = (id) => document.getElementById(id);
+    const fixture = {project: "contextual_components", framework: "lvgl", lvgl_release: "8.4.0", lvgl_version: "8",
+      screen: {width: 320, height: 240}, initial_page: "main",
+      components: [
+        {name: "plain", width: 80, height: 32, widgets: [{id: "light", type: "led", width: 20, height: 20}]},
+        {name: "captioned", width: 80, height: 32, props: {caption: "Ready"}, widgets: [
+          {id: "action", type: "button", text: "{{caption}}", width: 80, height: 32},
+        ]},
+      ], pages: [{name: "main", widgets: [
+        {id: "first", type: "component", component: "plain", width: 80, height: 32},
+        {id: "second", type: "component", component: "captioned", x: 90, width: 80, height: 32},
+        {id: "picture", type: "image", asset: "placeholder.png", width: 40, height: 40},
+      ]}]};
+    await command("open_text", {text: JSON.stringify(fixture), discard: true});
+    await waitFor(() => bridge.snapshot?.project === fixture.project, "component Inspector fixture");
+    await selectWidgets(["first"]);
+    requireWorkflow(byId("component-props").hidden && !byId("props").elements.prop__title, "Inspector invented a component property");
+    await selectWidgets(["second"]);
+    const caption = byId("props").elements.prop__caption;
+    requireWorkflow(!byId("component-props").hidden && caption.placeholder === "Ready", "Declared component defaults not available");
+    byId("component-props").open = true;
+    inputValue(caption, "Start");
+    caption.blur();
+    await waitFor(() => bridge.snapshot.pages[0].widgets[1].props?.caption === "Start", "instance override committed");
+    await selectWidgets(["picture"]);
+    const align = byId("props").elements.image_align;
+    requireWorkflow(!align.closest("label").hidden && align.querySelector('[value="stretch"]').disabled &&
+      align.querySelector('[value="stretch"]').hidden, "V8 offered unsupported image stretching");
+    byId("display-library-open").click();
+    await waitFor(() => byId("display-library").open, "image variant settings");
+    requireWorkflow(!byId("image-variants").hidden && byId("variant-remove").hidden, "Image variants did not reflect the asset");
+    byId("display-library-close").click();
+    await selectWidgets(["second"]);
+    await command("enter_component", {id: "second"});
+    await selectWidgets(["action"]);
+    requireWorkflow(byId("props").querySelector('[data-group="event"]').hidden &&
+      byId("btn-binding-wizard").hidden, "V8 component definition offered unavailable editing actions");
+    byId("display-library-open").click();
+    await waitFor(() => byId("display-library").open, "component library in definition scope");
+    requireWorkflow(byId("image-variants").hidden && byId("shared-insert").hidden, "Library actions ignored scope or selection");
+    byId("display-library-close").click();
+    const back = byId("scope-breadcrumb");
+    requireWorkflow(!back.disabled && back.getClientRects().length, "Component return action is inaccessible");
+    requireWorkflow(byId("artboard-name").textContent === "captioned", "Artboard still identifies the page inside a component");
+    back.click();
+    await waitFor(() => !bridge.options.edit_scope && back.disabled, "returned from component to page");
+    requireWorkflow(byId("artboard-name").textContent === "main", "Artboard still identifies the component after returning");
+    return {ok: true, declared_override: "caption", sdk: "8.4.0"};
+  }
+
   async function runEditorWorkflow(scenario) {
     const started = now();
     const checks = {};
@@ -454,6 +1085,13 @@
       bridge.ready();
       bridge.requestFullSync();
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
+      postAutomationProgress("workflow_feature_discovery");
+      checks.feature_discovery = await verifyFeatureDiscovery();
+      checks.component_inspector = await verifyComponentInspector();
+      checks.project_colors = await verifyProjectColors();
+      checks.workbench_colors = await verifyWorkbenchColors();
+      checks.selection_tools = await verifySelectionTools();
+      checks.design_review = await verifyDesignReview();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {
@@ -469,6 +1107,7 @@
           && currentPage() === firstPage && sceneNode(firstId);
       }, "workflow fixture");
       await setSelectedPage(firstPage, firstId);
+      checks.workbench_chrome = await verifyWorkbenchChrome();
       await startWasmAcceptance();
       // Last five commands of the R0 trace. Observe the actual LVGL pixels
       // and the program that painted them, not an optimistic Inspector value.
@@ -477,7 +1116,15 @@
       const sample = () => Array.from(canvas.getContext("2d").getImageData(node.x + 12, node.y + 10, 1, 1).data);
       const originalPixel = sample();
       const base = bridge.revision;
-      await command("apply_properties", { target_page: firstPage, target_ids: [firstId], patch: { bg_color: "#cc2244" } });
+      await chrome.commands.execute("color-palette");
+      requireWorkflow(document.getElementById("color-palette").open, "Color palette command did not open the dialog");
+      const existing = document.querySelector('#color-project-list [data-color="#CC2244"]');
+      if (scenario.project_color) {
+        requireWorkflow(existing, "Color from the other page is missing in the project palette");
+        existing.click();
+      } else inputValue(document.getElementById("color-custom"), "#cc2244");
+      document.getElementById("color-apply").click();
+      await waitFor(() => bridge.snapshot.pages[0].widgets[0].style?.bg_color === "#CC2244", "applied custom color");
       await command("undo", {});
       await command("redo", {});
       requireWorkflow(bridge.revision === base + 3, "Edit/undo/redo did not commit three revisions");

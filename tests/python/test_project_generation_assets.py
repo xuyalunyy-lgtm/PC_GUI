@@ -343,6 +343,31 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
                 self.assertIn("dependencies/lvgl_assets/ui_img___.c", (out / "CMakeLists.txt").read_text(encoding="utf-8"))
                 self.assertEqual(len(paths), len(set(paths)))
 
+    def test_device_build_lists_only_firmware_inputs_and_inventories_the_entire_export(self) -> None:
+        for api in (2, 3, 4):
+            with self.subTest(api=api):
+                spec = project(api)
+                spec["translations"] = {"en": {"title": "Settings"}}
+                out = self.root / f"board UI {api}"
+                generate(spec, out, resources=self.resources)
+                manifest = json.loads((out / "ui_manifest.json").read_bytes())
+                build = manifest["build"]
+                self.assertEqual(build["target"], "ui_generated")
+                self.assertTrue((out / build["entry_header"]).is_file())
+                expected = {"pages/ui_page_home.c", "components/ui_component_card.c", "router/ui_router.c",
+                            "user/ui_user_hooks.c", "dependencies/lvgl_assets/ui_img_placeholder.c",
+                            "dependencies/lvgl_assets/ui_img___.c"}
+                includes = {".", "pages", "components", "router", "user"}
+                if api >= 3:
+                    expected.update(("data/ui_data_bindings.c", "user/ui_device_data_port.c", "user/ui_data_port_v2_compat.c"))
+                    includes.add("data")
+                self.assertCountEqual(build["sources"], expected)
+                self.assertCountEqual(build["include_dirs"], includes)
+                inventory = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+                self.assertCountEqual(manifest["generated_files"], inventory)
+                cmake = (out / "CMakeLists.txt").read_text("utf-8")
+                self.assertEqual({line.strip().strip('"') for line in cmake.splitlines() if line.endswith('.c"')}, expected)
+
     def test_diagnostics_incremental_and_quality_use_explicit_roots(self) -> None:
         spec = project()
         issues = diagnose_project(spec, resources=self.resources, revision=1)
@@ -395,8 +420,17 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
                 else:
                     self.assertNotIn("generated/pages/page_home.c", cmake)
         (native.generated_dir / "dependencies/lvgl_assets/ui_img_stale.c").touch()
+        font_dir = native.generated_dir / "dependencies/fonts"
+        (font_dir / "unused.c").write_text("/* ui_project_font_99 */", encoding="utf-8")
+        (native.generated_dir / "user/unrelated.c").write_text("/* ui_project_font_88 */", encoding="utf-8")
         create_project(spec, output, profile, resources=self.resources)
-        self.assertNotIn("ui_img_stale", (native.root / "CMakeLists.txt").read_text(encoding="utf-8"))
+        cmake = (native.root / "CMakeLists.txt").read_text(encoding="utf-8")
+        build = json.loads((native.generated_dir / "ui_manifest.json").read_bytes())["build"]
+        self.assertCountEqual([line.strip().strip('"') for line in cmake.splitlines() if line.endswith('.c"')],
+                              ["generated/" + source for source in build["sources"]])
+        font_header = (font_dir / "ui_project_font.h").read_text(encoding="utf-8")
+        self.assertNotIn("ui_project_font_99", font_header)
+        self.assertNotIn("ui_project_font_88", font_header)
         (self.images / "图标/徽章.png").unlink()
         new_output = self.root / "failed-native"
         with self.assertRaisesRegex(ValueError, r"component:card\.indicator\.asset"):

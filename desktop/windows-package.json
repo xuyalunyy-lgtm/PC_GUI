@@ -6,6 +6,7 @@
     "preview_wasm/dist",
     "preview_wasm/js",
     "desktop/canvas_webview_host.cs",
+    "infrastructure/simulator_mp4.cpp",
     "LICENSE"
   ],
   "collect_submodules": ["codegen"]

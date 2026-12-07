@@ -19,18 +19,22 @@
     function get(id) {
       const entry = entries.get(id);
       if (!entry) return null;
+      const reason = entry.unavailable ? entry.unavailable() : "";
       return {
         id: id,
         label: typeof entry.label === "function" ? entry.label() : entry.label,
+        description: typeof entry.description === "function" ? entry.description() : entry.description || "",
         shortcut: (entry.shortcuts || []).join(" / "),
         keywords: entry.keywords || "",
         busy: pending.has(id),
-        enabled: (!!entry.repeatable || !pending.has(id)) && (!entry.enabled || !!entry.enabled()),
+        enabled: !reason && (entry.repeatable || !pending.has(id)) && (!entry.enabled || !!entry.enabled()),
+        reason: reason,
       };
     }
     const registry = {
       get: get,
       list: () => definitions.filter((entry) => entry.palette !== false).map((entry) => get(entry.id)),
+      search: (query) => searchEntries(registry.list(), query),
       refresh: notify,
       subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
       matchKey: function (event) {
@@ -63,19 +67,50 @@
     return registry;
   }
 
+  const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
+  const questionWords = new Set(["怎么", "如何", "让", "把", "给", "在", "的", "时", "后", "我", "想", "要", "一个", "可以", "吗"]);
+
+  function searchEntries(entries, query) {
+    const normalize = (text) => String(text || "").normalize("NFKC").toLowerCase().trim();
+    const phrase = normalize(query);
+    if (!phrase) return entries;
+    const words = phrase.split(/\s+/);
+    const chineseWords = segmenter && /\p{Script=Han}/u.test(phrase)
+      ? Array.from(segmenter.segment(phrase)).filter((word) => word.isWordLike && !questionWords.has(word.segment)).map((word) => word.segment)
+      : [];
+    const matches = [];
+    for (const entry of entries) {
+      const label = normalize(entry.label);
+      const aliases = normalize([entry.id, entry.keywords, entry.shortcut].join(" "));
+      const text = [label, aliases, normalize(entry.description)].join(" ");
+      let rank = 3;
+      if (!words.every((word) => text.includes(word))) {
+        if (chineseWords.length < 2 || !chineseWords.every((word) => text.includes(word))) continue;
+        rank = chineseWords.every((word) => label.includes(word)) ? 3 : 4;
+      }
+      if (label === phrase || entry.id === phrase) rank = 0;
+      else if (label.includes(phrase)) rank = 1;
+      else if (aliases.includes(phrase)) rank = 2;
+      matches.push({ entry, rank });
+    }
+    return matches.sort((a, b) => a.rank - b.rank).map((match) => match.entry);
+  }
+
   function bindPalette(palette, registry) {
     const input = palette.querySelector("input");
     const host = palette.querySelector(".command-items");
+    const guidance = palette.querySelector(".command-guidance");
     const doc = palette.ownerDocument;
     let active = 0;
     let previousFocus = null;
     let rows = [];
+    let previousResults = "";
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
     input.setAttribute("aria-controls", "command-palette-items");
     host.id = "command-palette-items";
     host.setAttribute("role", "listbox");
-    host.setAttribute("aria-label", "编辑器命令");
+    host.setAttribute("aria-label", "功能、控件与命令");
 
     function select(index) {
       if (!rows.length) { input.removeAttribute("aria-activedescendant"); return; }
@@ -88,19 +123,23 @@
       rows[active].scrollIntoView({ block: "nearest" });
     }
 
-    function close() {
+    function close(restoreFocus = true) {
       palette.hidden = true;
       input.setAttribute("aria-expanded", "false");
-      if (previousFocus && previousFocus.isConnected && previousFocus.focus) previousFocus.focus();
+      if (restoreFocus && previousFocus?.isConnected) previousFocus.focus();
     }
 
-    function render() {
+    function render(reset = false) {
+      const entries = registry.search(input.value);
+      const signature = JSON.stringify(entries);
+      if (!reset && previousResults === signature) return;
+      previousResults = signature;
       const selectedId = rows[active] && rows[active].dataset.commandId;
-      const query = String(input.value || "").trim().toLowerCase();
       host.replaceChildren();
-      rows = registry.list().filter((entry) =>
-        !query || (entry.label + " " + entry.id + " " + entry.keywords).toLowerCase().includes(query)
-      ).map((entry) => {
+      const first = entries[0];
+      guidance.textContent = input.value.trim() && first?.reason ? first.label + "：" + first.reason : "";
+      guidance.hidden = !guidance.textContent;
+      rows = entries.filter((entry) => entry.enabled || entry.busy).map((entry) => {
         const button = doc.createElement("button");
         button.type = "button";
         button.id = "command-option-" + entry.id;
@@ -113,23 +152,33 @@
         const shortcut = doc.createElement("kbd");
         shortcut.textContent = entry.shortcut;
         button.append(name, shortcut);
+        if (entry.description) {
+          const detail = doc.createElement("small");
+          detail.textContent = entry.description;
+          button.appendChild(detail);
+        }
         button.addEventListener("click", () => { close(); void registry.execute(entry.id); });
         host.appendChild(button);
         return button;
       });
-      if (!rows.length) {
+      if (!rows.length && guidance.hidden) {
         const empty = doc.createElement("p");
         empty.className = "command-empty";
-        empty.textContent = "没有匹配的命令";
+        empty.textContent = "没有找到相关功能。试试「自动排列」「跳转页面」或控件名；查页面名或控件 ID 请用左侧搜索。";
         host.appendChild(empty);
       }
       const index = rows.findIndex((row) => row.dataset.commandId === selectedId);
       select(index < 0 ? 0 : index);
     }
 
-    input.addEventListener("input", () => { active = 0; rows = []; render(); });
+    function resetResults() { active = 0; rows = []; render(true); }
+    input.addEventListener("input", resetResults);
+    palette.addEventListener("focusout", (event) => {
+      if (!palette.hidden && event.relatedTarget && !palette.contains(event.relatedTarget)) close(false);
+    });
     palette.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" && event.target !== input) return;
       if (!["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -143,11 +192,9 @@
       open: function () {
         if (palette.hidden) previousFocus = doc.activeElement;
         input.value = "";
-        active = 0;
-        rows = [];
         palette.hidden = false;
         input.setAttribute("aria-expanded", "true");
-        render();
+        resetResults();
         input.focus();
       },
       close: close,

@@ -55,6 +55,126 @@ class PortableProjectTests(unittest.TestCase):
         with patch('application.editor_service.pick_save_json_file', return_value=path):
             return self.editor._command_save({}, save_as=True)
 
+    def test_picked_video_from_blank_project_survives_save_as_and_reopen(self):
+        from codegen.c_support import c_utf8_string
+        from infrastructure.simulator_video import interlude_dispatch
+
+        original = self.root / '测试.mp4'
+        original.write_bytes(b'original video bytes')
+        with patch('application.editor_service.pick_open_file', return_value=original) as picker:
+            self.assertTrue(self.editor._import_video({})['ok'])
+            picker.assert_called_once()
+        spec = self.editor.read_spec()
+        self.assertEqual(spec['lvgl_version'], '9')
+        video, = spec['pages'][0]['widgets']
+        self.assertEqual((video['type'], video['native_mp4']), ('container', 'videos/测试.mp4'))
+        self.assertIn('ui_router_page_main(router)->video', interlude_dispatch(spec, self.editor._resources.project_dir, 2))
+        with self.assertRaisesRegex(ValueError, '每页只能'):
+            self.editor._import_video({})
+        self.editor._undo_edit()
+        self.assertEqual(self.editor.read_spec()['lvgl_version'], '9')
+        self.assertFalse(self.editor.read_spec()['pages'][0]['widgets'])
+        self.editor._redo_edit()
+        first = self.root / '工程' / 'project.json'
+        second = self.root / '副本' / 'project.json'
+        original.unlink()
+        for path in (first, second):
+            self.assertTrue(self._save_as(path)['ok'])
+            self.assertEqual((path.parent / video['native_mp4']).read_bytes(), b'original video bytes')
+        first.parent.rename(self.root / 'moved')
+        self.assertTrue(self.editor._command_open_file({'path': str(second)})['ok'])
+        expected = c_utf8_string((second.parent / video['native_mp4']).as_posix())
+        self.assertIn(expected, interlude_dispatch(self.editor.read_spec(), self.editor._resources.project_dir, 2))
+
+    def test_video_placement_uses_resolved_nested_container_dimensions(self):
+        project = empty_project()
+        project['screen'].update(width=480, height=240)
+        project['pages'][0]['widgets'] = [
+            {'id': 'outer', 'type': 'container', 'width': '75%', 'height': '100%'},
+            {'id': 'inner', 'type': 'container', 'parent': 'outer', 'width': '50%', 'height': 'content'},
+        ]
+        self._open(project)
+        self.editor.selected_widget = 'inner'
+        self.editor.selected_ids = ['inner']
+        clip = self.root / 'clip.mp4'
+        clip.write_bytes(b'video')
+        with patch('application.editor_service.pick_open_file', return_value=clip):
+            self.assertTrue(self.editor._import_video({})['ok'])
+        outer, inner, video = self.editor.read_spec()['pages'][0]['widgets']
+        self.assertEqual((outer['width'], inner['width'], inner['height']), ('75%', '50%', 'content'))
+        # The resolved 180 x 80 parent fits a 142 x 79 video.
+        self.assertEqual((video['parent'], video['x'], video['y'], video['width'], video['height']),
+                         ('inner', 19, 0, 142, 79))
+
+    def test_legacy_v8_import_keeps_its_sdk_and_uses_the_v8_native_generator(self):
+        from domain.generation import resolve_generation_target
+
+        project = empty_project()
+        project['lvgl_version'] = '8'
+        self._open(project)
+        movie = self.root / 'clip.mp4'
+        movie.write_bytes(b'v8 clip')
+        with patch('application.editor_service.pick_open_file', return_value=movie):
+            self.assertTrue(self.editor._import_video({})['ok'])
+        spec = self.editor.read_spec()
+        self.assertEqual(spec['lvgl_release'], '8.4.0')
+        self.assertEqual(resolve_generation_target(spec), 2)
+
+    def test_recovered_unpinned_v8_changes_generator_only_after_choosing_a_video(self):
+        from domain.generation import resolve_generation_target
+
+        draft = RecoveryStore(session_id='old-v8', root=self.recovery)
+        draft.schedule(document={**empty_project(), 'lvgl_version': '8'}, current_page='main',
+                       document_path=None, dsl_draft=None, dirty=True, saved_fingerprint=None)
+        self.assertTrue(draft.flush_now())
+        self.assertTrue(self.editor._command_restore_recovery({'session_id': draft.session_id})['ok'])
+        before = self.editor.read_spec()
+        self.assertNotIn('lvgl_release', before)
+        self.assertEqual(resolve_generation_target(before), 1)
+        with patch('application.editor_service.pick_open_file', return_value=None):
+            self.assertTrue(self.editor._import_video({})['cancelled'])
+        self.assertEqual(self.editor.read_spec(), before)
+
+        clip = self.root / 'clip.mp4'
+        clip.write_bytes(b'original v8 clip')
+        with patch('application.editor_service.pick_open_file', return_value=clip):
+            self.assertTrue(self.editor._import_video({})['ok'])
+        project = self.editor.read_spec()
+        self.assertEqual(project.get('lvgl_release'), '8.4.0')
+        self.assertEqual(resolve_generation_target(project), 2)
+        destination = self.root / 'transfer' / 'project.json'
+        self.assertTrue(self._save_as(destination)['ok'])
+        self.assertTrue(self.editor._command_open_file({'path': str(destination)})['ok'])
+        reopened = self.editor.read_spec()
+        self.assertEqual(reopened, project)
+        video, = reopened['pages'][0]['widgets']
+        self.assertEqual((destination.parent / video['native_mp4']).read_bytes(), clip.read_bytes())
+
+    def test_cancel_or_replace_video_leaves_existing_file_and_geometry_intact(self):
+        before = self.editor.read_spec()
+        with patch('application.editor_service.pick_open_file', return_value=None):
+            self.assertTrue(self.editor._import_video({})['cancelled'])
+        self.assertEqual(self.editor.read_spec(), before)
+        original = self.root / '片段.mp4'
+        original.write_bytes(b'first')
+        with patch('application.editor_service.pick_open_file', return_value=original):
+            self.editor._import_video({})
+            self.editor.apply_widget_patch({'x': 4, 'width': 230})
+            video, = self.editor.read_spec()['pages'][0]['widgets']
+            original.write_bytes(b'second')
+            self.editor._import_video({'replace_id': video['id']})
+        updated, = self.editor.read_spec()['pages'][0]['widgets']
+        self.assertEqual({**updated, 'native_mp4': video['native_mp4']}, video)
+        self.assertEqual((self.editor._resources.project_dir / video['native_mp4']).read_bytes(), b'first')
+        self.assertEqual((self.editor._resources.project_dir / updated['native_mp4']).read_bytes(), b'second')
+        target = self.root / '交付' / 'ui.json'
+        clash = target.parent / updated['native_mp4']
+        clash.parent.mkdir(parents=True)
+        clash.write_bytes(b'different project')
+        self.assertTrue(self._save_as(target)['asset_conflict'])
+        self.assertFalse(target.exists())
+        self.assertEqual(clash.read_bytes(), b'different project')
+
     def test_save_as_copies_only_references_then_survives_removing_old_directory(self):
         document = self._open(self._project(component_image=True))
         images = document.parent / 'images'
@@ -103,6 +223,10 @@ class PortableProjectTests(unittest.TestCase):
 
     def test_first_save_after_recovery_preserves_unsaved_import_bytes(self):
         self.editor._import_image({'filename': '导入图.png', 'data': b'unsaved original'})
+        movie = self.root / '恢复验证.mp4'
+        movie.write_bytes(b'unsaved MP4')
+        with patch('application.editor_service.pick_open_file', return_value=movie):
+            self.editor._import_video({})
         ref, = [name for _, _, name in iter_asset_refs(self.editor._document.spec)]
         source = self.editor._resources.resolve(ref)
         self.assertTrue(source.is_relative_to(self.editor._recovery.session_dir))
@@ -115,6 +239,7 @@ class PortableProjectTests(unittest.TestCase):
         result = recovered._command_restore_recovery({'session_id': old_session})
         self.assertTrue(result['ok'], result)
         self.assertEqual(recovered._resources.resolve(ref).read_bytes(), b'unsaved original')
+        self.assertEqual((recovered._resources.project_dir / 'videos/恢复验证.mp4').read_bytes(), b'unsaved MP4')
         destination = self.root / '首次保存' / 'doc.json'
         with patch('application.editor_service.pick_save_json_file', return_value=destination):
             saved = recovered._command_save({}, save_as=False)

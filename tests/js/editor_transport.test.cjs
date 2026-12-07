@@ -105,15 +105,15 @@ function harness(adapter = {}) {
     });
     vm.runInContext(fs.readFileSync(path.join(web, "command_registry.js"), "utf8"), sandbox);
     const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-    const actions = source.slice(source.indexOf("  let desiredPreviewMode"), source.indexOf("  function openAddWidget("));
-    const commands = source.slice(source.indexOf("  function createEditorCommands("), source.indexOf("  window.EditorChrome ="));
+    const commands = source.slice(source.indexOf("  let desiredPreviewMode"), source.indexOf("  window.EditorChrome ="));
     vm.runInContext(`
       const desktopFileIo = false;
+      const lastUiState = null, WIDGET_USES = {};
       const noop = () => {};
       const saveProject = noop, openProject = noop, newProject = noop, loadExample = noop;
-      const openAddWidget = noop, generateProject = noop, validateProject = noop, showProperties = noop;
+      const openBindingWizard = noop, generateProject = noop, showProperties = noop;
       const fitCanvas = noop, openCommandPalette = noop;
-      ${actions} ${commands}
+      ${commands}
       window.modeCommands = editorCommands;
     `, sandbox);
     return { registry: sandbox.modeCommands, feedback };

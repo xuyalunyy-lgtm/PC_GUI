@@ -58,6 +58,29 @@ class PortablePackagePlanTests(unittest.TestCase):
             self.assertEqual(copied, {"runtime/compiler/bin/clang.exe", "runtime/compiler/lib/builtin.a",
                                       "runtime/compiler/lib/manual/header.h"})
 
+    def test_offline_package_keeps_both_sdks_and_lvgl8_cmake_inputs(self) -> None:
+        entries = {entry.destination.as_posix(): entry for entry in package.runtime_copies()}
+        self.assertIn("runtime/lvgl-9.5.0", entries)
+        self.assertFalse({"examples", "demos"} & entries["runtime/lvgl-8.4.0"].exclude_paths)
+
+    def test_slim_copy_plan_keeps_windows_libraries_and_demo_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(package, "ROOT", root):
+                entries = package.runtime_copies()
+            for entry, keep, omit in (
+                (next(e for e in entries if "llvm-mingw" in e.destination.name),
+                 "lib/clang/22/lib/windows/clang_rt.builtins.a", "lib/clang/22/lib/linux/clang_rt.asan.a"),
+                (next(e for e in entries if e.destination.name == "lvgl-8.4.0"),
+                 "demos/music/assets/cover.c", "demos/music/screenshot1.gif"),
+            ):
+                for name in (keep, omit, "LICENSE.txt"):
+                    path = entry.source / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"data")
+                files = {path.relative_to(entry.source).as_posix() for path, _ in package.runtime_files(entry)}
+                self.assertEqual(files, {keep, "LICENSE.txt"})
+
     def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -85,6 +108,28 @@ class PortablePackagePlanTests(unittest.TestCase):
                 package._claim_build_directory(candidate)
                 self.assertEqual(user_file.read_text(encoding="utf-8"), "user content")
                 self.assertFalse((build / "dist").exists())
+
+    def test_publish_failure_restores_executable_zip_and_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            stage = output / ".stage"
+            for folder, version in ((output, "old"), (stage, "new")):
+                app = folder / "dist" / package.APP_NAME
+                app.mkdir(parents=True)
+                (app / "LVGLGui.exe").write_text(version)
+                (folder / package.ZIP_NAME).write_text(version)
+            checksum = package.ZIP_NAME + ".sha256"
+            (output / checksum).write_text("old")
+            with self.assertRaises(FileNotFoundError):
+                package._publish_package(stage, output)
+            for folder, version in ((output, "old"), (stage, "new")):
+                self.assertEqual((folder / "dist" / "LVGLGui" / "LVGLGui.exe").read_text(), version)
+                self.assertEqual((folder / package.ZIP_NAME).read_text(), version)
+            self.assertEqual((output / checksum).read_text(), "old")
+            (stage / checksum).write_text("new")
+            package._publish_package(stage, output)
+            self.assertEqual((output / checksum).read_text(), "new")
+            self.assertFalse((output / ".publish-previous").exists())
 
 
 if __name__ == "__main__":

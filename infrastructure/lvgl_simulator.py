@@ -21,10 +21,12 @@ from domain.generation import resolve_generation_target
 from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
+from infrastructure import lvgl8_simulator
 from infrastructure.assets import resolve_dependencies
-from infrastructure.paths import APP_ROOT, FONT_DIR, RUNTIME_DIR, runtime_search_roots
+from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR, runtime_search_roots
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
+from infrastructure.simulator_video import interlude_dispatch
 from ui_productivity import generate
 
 
@@ -400,12 +402,13 @@ def find_font_converter() -> dict[str, str]:
     return {}
 
 
-def prepare_target_sdk(destination: Path, release: str, *, cancel_event=None, progress_callback=None) -> Path:
+def prepare_target_sdk(destination: Path, release: str, *, reuse_installed: bool = True,
+                       cancel_event=None, progress_callback=None) -> Path:
     """Find the pinned sources or publish a completed download into the user cache."""
     if release not in TARGETS:
         raise ValueError(f"未注册的 LVGL SDK：{release}")
     name = f"lvgl-{release}"
-    for root in (*runtime_search_roots(), destination):
+    for root in (destination, *(runtime_search_roots() if reuse_installed else ())):
         if (root / name / "lvgl.h").is_file():
             return root / name
     destination.mkdir(parents=True, exist_ok=True)
@@ -818,11 +821,12 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
 
 
-def referenced_project_font_sizes(generated_dir: Path) -> list[int]:
+def referenced_project_font_sizes(generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
     sizes: set[int] = set()
     if not generated_dir.is_dir():
         return []
-    for path in generated_dir.rglob("*.c"):
+    candidates = sources if sources is not None else generated_dir.rglob("*.c")
+    for path in candidates:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
@@ -832,9 +836,9 @@ def referenced_project_font_sizes(generated_dir: Path) -> list[int]:
     return sorted(sizes)
 
 
-def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path) -> list[int]:
+def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
     sizes = set(project_font_sizes(spec))
-    sizes.update(referenced_project_font_sizes(generated_dir))
+    sizes.update(referenced_project_font_sizes(generated_dir, sources=sources))
     return sorted(sizes)
 
 
@@ -988,6 +992,7 @@ def preflight(
     *,
     check_assets: bool = True,
     resources: ProjectAssets | None = None,
+    document_dir: Path | None = None,
 ) -> list[PreflightFinding]:
     """Check only local prerequisites; this function never changes files."""
     findings: list[PreflightFinding] = []
@@ -1005,7 +1010,8 @@ def preflight(
         findings.append(PreflightFinding("错误", "LVGL 8 原生模拟器需要 SDL2 和生成器 API v2，请选择设备 SDK"))
     if backend not in {PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS}:
         findings.append(PreflightFinding("错误", f"未知预览后端: {backend}（支持 sdl 或 windows_legacy）"))
-    if backend == PREVIEW_BACKEND_SDL:
+    has_video = any("native_mp4" in widget for page in project["pages"] for widget in page.get("widgets", ()))
+    if backend == PREVIEW_BACKEND_SDL or has_video:
         header = Path(str(profile.get("sdl_include", ""))) / "SDL2" / "SDL.h"
         import_lib = Path(str(profile.get("sdl_import", "")))
         dll = Path(str(profile.get("sdl_dll", "")))
@@ -1035,6 +1041,7 @@ def preflight(
     if check_assets:
         try:
             resolve_dependencies(project_for_display(project), resources or ProjectAssets())
+            interlude_dispatch(project, document_dir, api)
         except (ValueError, OSError) as exc:
             findings.append(PreflightFinding("错误", str(exc)))
     if not findings:
@@ -1043,43 +1050,56 @@ def preflight(
     return findings
 
 
-def _cmake_text(project: SimulatorProject, profile: dict[str, Any], generated_sources: list[Path], asset_sources: list[Path]) -> str:
+def _cmake_text(project: SimulatorProject, profile: dict[str, Any], sources: list[Path], include_dirs: list[Path],
+                *, interlude: bool = False) -> str:
     lvgl_root = Path(str(profile["lvgl_root"])).as_posix()
     compiler_line = f'set(CMAKE_C_COMPILER "{Path(str(profile["compiler"])).as_posix()}")\n' if profile.get("compiler") and Path(str(profile["compiler"])).exists() else ""
-    # Generators return the files produced by this revision. Preserved user
-    # hooks stay in the target while stale files from a previous API do not.
-    font_dir = project.generated_dir / "dependencies" / "fonts"
-    if font_dir.is_dir():
-        generated_sources.extend(font_dir.glob("*.c"))
-    source_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(set(generated_sources)))
-    asset_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sorted(asset_sources))
-    assets_set = f"set(UI_ASSET_SOURCES\n    {asset_lines}\n)" if asset_lines else "set(UI_ASSET_SOURCES)"
+    source_lines = "\n    ".join(f'"{path.relative_to(project.root).as_posix()}"' for path in sources)
+    include_lines = "\n    ".join(f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{path.relative_to(project.root).as_posix()}"'
+                                  for path in include_dirs)
     backend = normalize_preview_backend(str(profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
     extra_includes = ""
     extra_defs = "UI_LIVE_PREVIEW=1"
     extra_libs = "lvgl ws2_32 user32"
     post_build = ""
-    if backend == PREVIEW_BACKEND_SDL:
+    if backend == PREVIEW_BACKEND_SDL or interlude:
         include = Path(str(profile.get("sdl_include", ""))).as_posix()
         import_lib = Path(str(profile.get("sdl_import", ""))).as_posix()
         dll = Path(str(profile.get("sdl_dll", ""))).as_posix()
         extra_includes = f'\n    "{include}"'
-        # LVGL itself compiles src/drivers/sdl/*.c when LV_USE_SDL=1; those
-        # objects belong to the lvgl target, not ui_lvgl_simulator.
-        lvgl_sdl_includes = f'target_include_directories(lvgl PUBLIC "{include}")\n'
-        extra_defs += " SDL_MAIN_HANDLED=1 UI_PREVIEW_SDL=1"
         extra_libs = f'lvgl "{import_lib}" ws2_32 user32'
         post_build = f'''
 add_custom_command(TARGET {project.executable_name[:-4]} POST_BUILD
     COMMAND ${{CMAKE_COMMAND}} -E copy_if_different "{dll}" "$<TARGET_FILE_DIR:{project.executable_name[:-4]}>")
 '''
+    if backend == PREVIEW_BACKEND_SDL:
+        # The display driver belongs to lvgl; the video scaler only needs SDL
+        # in the simulator executable, including with the legacy Windows driver.
+        lvgl_sdl_includes = f'target_include_directories(lvgl PUBLIC "{include}")\n'
+        extra_defs += " SDL_MAIN_HANDLED=1 UI_PREVIEW_SDL=1"
     else:
         lvgl_sdl_includes = ""
         extra_defs += " UI_PREVIEW_WINDOWS=1"
     v8 = profile.get("lvgl_major") == "8"
+    languages = "C"
+    video_source = ""
+    if interlude:
+        languages = "C CXX"
+        compiler = Path(str(profile.get("compiler") or "clang"))
+        if compiler.name == "clang.exe" and compiler.with_name("clang++.exe").is_file():
+            compiler_line += f'set(CMAKE_CXX_COMPILER "{compiler.with_name("clang++.exe").as_posix()}")\n'
+        video_source = " simulator_mp4.cpp"
+        extra_defs += " UI_PREVIEW_MP4=1"
+        extra_libs += " mfreadwrite mfplat mfuuid ole32"
+        post_build += f'''
+target_compile_features({project.executable_name[:-4]} PRIVATE cxx_std_17)
+if(MINGW)
+    target_link_options({project.executable_name[:-4]} PRIVATE -static)
+endif()
+'''
     config = 'set(LV_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)' if v8 else ""
     return f'''cmake_minimum_required(VERSION 3.20)
-{compiler_line}project(ui_lvgl_simulator C)
+{compiler_line}project(ui_lvgl_simulator {languages})
 {config}
 set(LV_BUILD_CONF_PATH "${{CMAKE_CURRENT_SOURCE_DIR}}/lv_conf.h")
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Simulator does not build LVGL demos" FORCE)
@@ -1088,17 +1108,9 @@ add_subdirectory("{lvgl_root}" lvgl_build EXCLUDE_FROM_ALL)
 {lvgl_sdl_includes}set(UI_GENERATED_SOURCES
     {source_lines}
 )
-{assets_set}
-add_executable({project.executable_name[:-4]} simulator_main.c ${{UI_GENERATED_SOURCES}} ${{UI_ASSET_SOURCES}})
+add_executable({project.executable_name[:-4]} simulator_main.c{video_source} ${{UI_GENERATED_SOURCES}})
 target_include_directories({project.executable_name[:-4]} PRIVATE
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/pages"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/components"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/data"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/router"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/user"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/dependencies/fonts"
-    {extra_includes})
+    {include_lines}{extra_includes})
 target_compile_definitions({project.executable_name[:-4]} PRIVATE {extra_defs})
 target_link_libraries({project.executable_name[:-4]} PRIVATE {extra_libs})
 {post_build}'''
@@ -1196,6 +1208,9 @@ def _main_text(project: dict[str, Any], backend: str = DEFAULT_PREVIEW_BACKEND) 
 #include "lvgl.h"
 {includes}
 #include "ui_project_font.h"
+#ifdef UI_PREVIEW_MP4
+#include "video_target.h"
+#endif
 
 #define UI_LIVE_MAX_OBJECTS 128
 #define UI_FRAME_MAGIC 0x55494652U
@@ -1568,6 +1583,21 @@ static void ui_live_recv_enqueue(void) {{
     }}
 }}
 
+static void ui_show_simulator(lv_display_t *display) {{
+#ifdef UI_PREVIEW_SDL
+    SDL_Window *window = lv_sdl_window_get_window(display);
+    if (!window) return;
+    SDL_RestoreWindow(window);
+    SDL_ShowWindow(window);
+    SDL_RaiseWindow(window);
+#else
+    HWND hwnd = lv_windows_get_display_window_handle(display);
+    if (!hwnd) return;
+    ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+#endif
+}}
+
 static bool ui_live_apply_job(ui_ipc_job_t *job) {{
     char history[192];
     _snprintf_s(history, sizeof(history), _TRUNCATE, "#%s %s %s %s", job->sequence, job->op, job->id, job->args);
@@ -1596,18 +1626,18 @@ static bool ui_live_apply_job(ui_ipc_job_t *job) {{
         return true;
     }}
     if (strcmp(job->op, "WINDOW") == 0) {{
+        lv_display_t *display = lv_display_get_default();
+        if (!display) return false;
+        if (strcmp(job->id, "show") == 0) {{
+            ui_show_simulator(display);
+        }} else {{
 #ifdef UI_PREVIEW_SDL
-        SDL_Window *window = lv_sdl_window_get_window(lv_display_get_default());
-        if (!window) return false;
-        if (strcmp(job->id, "show") == 0) {{ SDL_RestoreWindow(window); SDL_ShowWindow(window); SDL_RaiseWindow(window); }}
-        else {{ SDL_HideWindow(window); }}
-        return true;
+            SDL_HideWindow(lv_sdl_window_get_window(display));
 #else
-        HWND hwnd = lv_windows_get_display_window_handle(lv_display_get_default());
-        if (!hwnd) return false;
-        ShowWindow(hwnd, strcmp(job->id, "show") == 0 ? SW_SHOW : SW_HIDE);
-        return true;
+            ShowWindow(lv_windows_get_display_window_handle(display), SW_HIDE);
 #endif
+        }}
+        return true;
     }}
     lv_obj_t *obj = job->id[0] ? ui_live_find(job->id) : NULL;
     if (!obj || !ui_live_allows(obj, job->op)) return false;
@@ -1697,17 +1727,14 @@ int main(int argc, char **argv) {{
         else if (strcmp(argv[index], "--frame-map") == 0) frame_map_name = argv[++index];
     }}
     SetUnhandledExceptionFilter(ui_crash_filter);
+    const bool background = ipc_port != 0 || frame_map_name != NULL;
     lv_init();
 #ifdef UI_PREVIEW_SDL
     lv_display_t *display = lv_sdl_window_create({width}, {height});
     if (!display) return 2;
     lv_sdl_window_set_title(display, "UI Productivity LVGL Simulator ({width}x{height})");
     lv_sdl_window_set_resizeable(display, false);
-    SDL_Window *sdl_window = lv_sdl_window_get_window(display);
-    if (sdl_window) {{
-        SDL_HideWindow(sdl_window);
-        SDL_MinimizeWindow(sdl_window);
-    }}
+    if (background) SDL_HideWindow(lv_sdl_window_get_window(display));
     lv_lock();
     lv_display_set_default(display);
     lv_indev_t *pointer = lv_sdl_mouse_create();
@@ -1720,7 +1747,8 @@ int main(int argc, char **argv) {{
     if (hwnd) {{
         LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
         SetWindowLongPtr(hwnd, GWL_STYLE, style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (background) ShowWindow(hwnd, SW_HIDE);
     }}
     lv_lock();
     lv_display_set_default(display);
@@ -1743,6 +1771,7 @@ int main(int argc, char **argv) {{
     }}
     lv_unlock();
     if (!router) return 4;
+    if (!background) ui_show_simulator(display);
     ui_frame_open(frame_map_name);
     ui_live_open(ipc_port);
     uint32_t frame_tick = lv_tick_get();
@@ -1752,6 +1781,17 @@ int main(int argc, char **argv) {{
         ui_live_run_queue();
         lv_unlock();
         uint32_t delay = lv_timer_handler();
+#ifdef UI_PREVIEW_MP4
+        lv_lock();
+        if (!lv_display_get_default()) {{
+            lv_unlock();
+            break;
+        }}
+        const char *file = NULL;
+        lv_obj_t *box = video_target(router, &file);
+        if (ui_video_tick(box, file, &delay)) ui_router_back(router);
+        lv_unlock();
+#endif
         if (lv_tick_elaps(frame_tick) >= 80) {{
             lv_lock();
             ui_live_fix_dropdown_fonts(lv_screen_active());
@@ -1767,18 +1807,31 @@ int main(int argc, char **argv) {{
         Sleep(delay);
 #endif
     }}
+    return 0;
 }}
 '''
 
 
+def _native_ui_inputs(generated: Path, api: int, emitted: list[Path]) -> tuple[list[Path], list[Path]]:
+    if api >= 2:
+        # Read the manifest generate() just wrote, including preserved user modules.
+        build = json.loads((generated / "ui_manifest.json").read_bytes())["build"]
+        return [generated / name for name in build["sources"]], [generated / name for name in build["include_dirs"]]
+    # V1's public delivery format predates the build inventory.
+    includes = [generated / name for name in (".", "pages", "components", "data", "router", "user")]
+    source_dirs = {*includes, generated / "dependencies/lvgl_assets"}
+    return [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs], includes
+
+
 def create_project(
     spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
+    document_dir: Path | None = None,
 ) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
     api = resolve_generation_target(spec)
     spec = project_for_display(spec)
     resources = resources or ProjectAssets()
-    findings = preflight(spec, profile, resources=resources)
+    findings = preflight(spec, profile, resources=resources, document_dir=document_dir)
     errors = [item.message for item in findings if item.level == "错误"]
     if errors:
         raise ValueError("\n".join(errors))
@@ -1789,29 +1842,36 @@ def create_project(
     project_spec = normalize_project(spec)
     project_spec["generator_api_version"] = api
     v8 = project_target(project_spec).major == "8"
+    interlude = interlude_dispatch(project_spec, document_dir, api)
     root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
     emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources)
+    sources, includes = _native_ui_inputs(generated_dir, api, emitted)
+    dependencies = generated_dir / "dependencies"
+    font_dir = dependencies / "fonts"
+    ui_sources = [path for path in sources if dependencies not in path.parents]
+    sizes = _generation_font_sizes(project_spec, generated_dir, sources=ui_sources)
     font_profile = {**find_font_converter(), **profile}
-    generate_project_font(project_spec, generated_dir, font_profile)
+    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes)
+    sources = [path for path in sources if path.parent != font_dir]
+    if font is not None:
+        sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)
+    if font_dir not in includes:
+        includes.append(font_dir)  # Even a preview using LVGL's default font has a generated alias header.
     project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
     delivery_profile = dict(profile)
     delivery_profile["lvgl_major"] = project_target(project_spec).major
-    assets_dir = generated_dir / "dependencies" / "lvgl_assets"
-    asset_sources = [path for path in emitted if path.parent == assets_dir and path.suffix == ".c"]
-    source_dirs = {generated_dir / name for name in ("pages", "components", "data", "router", "user")}
-    generated_sources = [path for path in emitted if path.suffix == ".c" and path.parent in source_dirs]
-    for name, minimum in (("ui_user_hooks.c", 2), ("ui_device_data_port.c", 3)):
-        path = generated_dir / "user" / name
-        if api >= minimum and path.is_file():
-            generated_sources.append(path)
-    delivery_profile["assets_dir"] = str(assets_dir)
+    delivery_profile["assets_dir"] = str(dependencies / "lvgl_assets")
     delivery_profile["backend"] = normalize_preview_backend(str(delivery_profile.get("backend", DEFAULT_PREVIEW_BACKEND)))
-    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, generated_sources, asset_sources))
+    if interlude:
+        _write_text_if_changed(root / "video_target.h", interlude)
+        source = RESOURCE_ROOT / "infrastructure" / "simulator_mp4.cpp"
+        _write_text_if_changed(root / source.name, source.read_text(encoding="utf-8"))
+    _write_text_if_changed(root / "CMakeLists.txt", _cmake_text(project, delivery_profile, sources, includes,
+                                                               interlude=bool(interlude)))
     width, height = int(project_spec["screen"]["width"]), int(project_spec["screen"]["height"])
     if v8:
-        from infrastructure import lvgl8_simulator
         config = lvgl8_simulator.config(width, height, simulator_memory_budget(width, height))
         main = lvgl8_simulator.MAIN
     else:

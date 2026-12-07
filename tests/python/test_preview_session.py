@@ -188,6 +188,56 @@ class PreviewSessionTests(unittest.TestCase):
             self.assertNotIn("--ipc-port", text)
             self.assertNotIn("GEOMETRY", text)
 
+    def test_lvgl8_interlude_uses_project_relative_mp4_only_in_its_native_build(self):
+        from codegen.c_support import c_utf8_string
+        widget = {"id": "view", "type": "container", "x": 0, "y": 0, "width": 80, "height": 60,
+                  "native_mp4": "素材/测试.mp4"}
+        spec = {"page": "clip", "framework": "lvgl", "lvgl_version": "8", "generator_api_version": 2,
+                "screen": {"width": 80, "height": 60}, "widgets": [widget]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            media = root / "document" / "素材" / "测试.mp4"
+            media.parent.mkdir(parents=True)
+            media.write_bytes(b"media")
+            sdk = root / "sdk"
+            sdk.mkdir()
+            (sdk / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 8\n#define LVGL_VERSION_MINOR 4\n#define LVGL_VERSION_PATCH 0\n")
+            profile = {**_dummy_sdl_profile(root / "sdl"), "lvgl_root": str(sdk), "cmake": sys.executable}
+            with patch("infrastructure.lvgl_simulator.generate_project_font"):
+                project = create_project(spec, root / "preview", profile, document_dir=root / "document")
+                target = (project.root / "video_target.h").read_text(encoding="utf-8")
+                self.assertIn(c_utf8_string(media.as_posix()), target)
+                self.assertIn("->view_widget", target)
+                self.assertIn("simulator_mp4.cpp", (project.root / "CMakeLists.txt").read_text())
+                for invalid in ("missing.mp4", "../素材/测试.mp4", media.as_posix(), "player.exe"):
+                    widget["native_mp4"] = invalid
+                    with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                        create_project(spec, root / "preview", profile, document_dir=root / "document")
+                del widget["native_mp4"]
+                create_project(spec, root / "preview", profile)
+                self.assertNotIn("mfreadwrite", (project.root / "CMakeLists.txt").read_text())
+
+    def test_v9_native_mp4_targets_the_generated_page_for_each_api(self):
+        widget = {"id": "view", "type": "container", "width": 80, "height": 60, "native_mp4": "movie.mp4"}
+        spec = {"page": "clip", "framework": "lvgl", "lvgl_version": "9",
+                "screen": {"width": 80, "height": 60}, "widgets": [widget]}
+        with tempfile.TemporaryDirectory() as folder, patch("infrastructure.lvgl_simulator.generate_project_font"):
+            root = Path(folder)
+            (root / "movie.mp4").write_bytes(b"media")
+            (root / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
+            profile = {**_dummy_sdl_profile(root / "sdl"), "lvgl_root": str(root), "cmake": sys.executable}
+            for api, getter in [(1, "page_clip_preview_video()"), (2, "->view_widget"),
+                                (3, "->widgets.view_widget"), (4, "->widgets.view_widget")]:
+                with self.subTest(api=api):
+                    project = create_project({**spec, "generator_api_version": api}, root / str(api), profile, document_dir=root)
+                    self.assertIn(getter, (project.root / "video_target.h").read_text())
+                    self.assertIn("ui_video_tick(box, file, &delay)", (project.root / "simulator_main.c").read_text())
+            project = create_project(spec, root / "win", {**profile, "backend": "windows_legacy"}, document_dir=root)
+            cmake = (project.root / "CMakeLists.txt").read_text()
+            self.assertIn("UI_PREVIEW_WINDOWS=1", cmake)
+            self.assertIn("mfreadwrite", cmake)
+            self.assertIn("SDL2.dll", cmake)
+
     def test_prepare_sdl2_reuses_cache_without_download(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -254,6 +304,61 @@ class PreviewSessionTests(unittest.TestCase):
         spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "A"}]}
         changed = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "B"}]}
         self.assertEqual(dsl_ipc_fingerprint(spec), dsl_ipc_fingerprint(changed))
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows Media Foundation")
+class NativeVideoTests(unittest.TestCase):
+    TEST_SUITE = "e2e"
+
+    def test_eof_releases_the_mp4_and_keeps_the_last_frame_on_a_single_page(self):
+        import _winapi
+        import mmap
+        import shutil
+        import struct
+        import subprocess
+        import time
+        from infrastructure.lvgl_simulator import configure_and_build, find_embedded_runtime, find_executable
+
+        profile = find_embedded_runtime("9.5.0")
+        if not profile:
+            self.skipTest("LVGL 9.5.0 native toolchain not installed")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # Six progressively lighter solid gray frames, encoded locally with Media Foundation.
+            media = root / "video.mp4"
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "fixtures/video-eof.mp4", media)
+            spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 64, "height": 64},
+                    "widgets": [{"id": "clip", "type": "container", "width": 48, "height": 48,
+                                 "native_mp4": media.name, "style": {"pad_all": 0, "border_width": 0}}]}
+            project = create_project(spec, root, profile, document_dir=root)
+            code, output = configure_and_build(project, profile)
+            self.assertEqual(code, 0, output[-3000:])
+            name = "lvgl-eof-" + root.name
+            log = root / "video.log"
+            header = struct.Struct("<6I")
+            with mmap.mmap(-1, header.size + 64 * 64 * 4, tagname=name) as frame, log.open("wb") as stream:
+                proc = subprocess.Popen([str(find_executable(project)), "--frame-map", name], cwd=root,
+                                        stdout=stream, stderr=stream, creationflags=subprocess.CREATE_NO_WINDOW)
+                try:
+                    deadline = time.monotonic() + 12
+                    while b"MP4 end:" not in log.read_bytes() and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.05)
+                    self.assertIn(b"MP4 end: frames=6 ", log.read_bytes())
+                    handle = _winapi.CreateFile(str(media), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+                    _winapi.CloseHandle(handle)
+                    sequence = header.unpack_from(frame)[4]
+                    deadline = time.monotonic() + 3
+                    while header.unpack_from(frame)[4] == sequence and time.monotonic() < deadline:
+                        time.sleep(.05)
+                    _, width, height, stride, refreshed, _ = header.unpack_from(frame)
+                    self.assertEqual((width, height), (64, 64))
+                    self.assertGreater(refreshed, sequence)
+                    pixel = header.size + 24 * stride + 24 * 4
+                    self.assertTrue(all(170 <= value <= 220 for value in frame[pixel:pixel+3]))
+                    self.assertIsNone(proc.poll())
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=10)
 
 
 if __name__ == "__main__":

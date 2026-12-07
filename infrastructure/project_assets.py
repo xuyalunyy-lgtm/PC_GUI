@@ -146,6 +146,48 @@ def _checked_path(root: Path, name: str) -> tuple[Path, bool]:
     return target, True
 
 
+def project_mp4_path(directory: Path | None, filename: str, *, must_exist: bool = True) -> Path:
+    """Resolve a video sidecar only inside the opened project's directory."""
+    try:
+        name = normalize_asset_name(filename)
+    except ValueError as exc:
+        raise ValueError(f"无效的 MP4 相对路径: {filename!r}") from exc
+    if not name.lower().endswith(".mp4"):
+        raise ValueError(f"视频插播需要工程目录中的 .mp4 文件: {name}")
+    if directory is None:
+        raise ValueError("请先打开或保存工程 JSON，以定位旁边的 MP4 文件")
+    path, exists = _checked_path(directory.absolute(), name)
+    if must_exist and not exists:
+        raise ValueError(f"找不到工程视频: {path}")
+    return path
+
+
+def import_project_mp4(directory: Path, source: Path) -> str:
+    """Copy the picked original without going through WebView or replacing another clip."""
+    if source.suffix.lower() != ".mp4" or not source.is_file() or not source.stat().st_size:
+        raise ValueError("请选择非空的 .mp4 视频文件")
+    if source.is_relative_to(directory):
+        name = source.relative_to(directory).as_posix()
+        project_mp4_path(directory, name)
+        return name
+    digest = file_digest(source)
+    if digest is None:
+        raise ValueError(f"找不到所选视频: {source}")
+    name = f"videos/{source.name}"
+    index = 1
+    while True:
+        destination = project_mp4_path(directory, name, must_exist=False)
+        old = file_digest(destination)
+        if old == digest:
+            return name
+        if old is None:
+            publish_files({destination: (None, source)}, output=destination.parent,
+                          source_digests={destination: digest})
+            return name
+        index += 1
+        name = f"videos/{source.stem}_{index}{source.suffix}"
+
+
 @dataclass(frozen=True)
 class ProjectAssets:
     image_dir: Path | None = None
@@ -171,6 +213,10 @@ class ProjectAssets:
         if len(names) != len({name.casefold() for name in names}):
             raise AssetConflict("内置图片资源清单存在大小写冲突")
         object.__setattr__(self, "builtin_names", names)
+
+    @property
+    def project_dir(self) -> Path | None:
+        return self.image_dir.parent if self.image_dir is not None else None
 
     def _builtin(self, name: str) -> Path | None:
         if self.bundled_dir is None or name not in self.builtin_names:

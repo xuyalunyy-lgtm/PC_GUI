@@ -20,7 +20,7 @@
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
   // debounced, optimistic property commit as the rest of the Inspector.
-  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target"]);
+  const DEFERRED_PROPERTY_FIELDS = new Set(["parent", "image_align", "target", "pressed_bg_color"]);
   // IDs are referential names.  Commit them on blur/Enter rather than for
   // every keystroke so partially typed IDs never rewrite references.
   const BLUR_COMMIT_FIELDS = new Set(["id"]);
@@ -124,7 +124,65 @@
     custom_container: "自定义容器", component: "组件", switch: "开关", checkbox: "复选框",
     bar: "进度条", arc: "圆弧", dropdown: "下拉框", roller: "滚轮", textarea: "文本输入",
     keyboard: "键盘", list: "列表", table: "表格", tabview: "标签页", tileview: "平铺视图",
-    chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯",
+    chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯", video: "视频（MP4）",
+  };
+  const WIDGET_ICONS = {
+    label: "text", textarea: "input", keyboard: "keyboard",
+    button: "button", checkbox: "check", switch: "switch", dropdown: "dropdown", roller: "roller",
+    bar: "range", slider: "slider", arc: "dial", scale: "ruler", meter: "dial", chart: "chart",
+    led: "light", spinner: "spin", image: "media", video: "play", component: "pages",
+    container: "frame", list: "list", table: "table", tabview: "pages", tileview: "widget",
+  };
+  const WIDGET_CATEGORIES = {
+    label: "basic", button: "basic",
+    slider: "input", switch: "input", checkbox: "input", dropdown: "input", roller: "input", textarea: "input", keyboard: "input",
+    image: "media", video: "media",
+    bar: "data", arc: "data", scale: "data", meter: "data", chart: "data", led: "data", spinner: "data",
+    container: "layout", custom_container: "layout", list: "layout", table: "layout", tabview: "layout", tileview: "layout", component: "layout",
+  };
+  function widgetCategory(typeOrWidget) {
+    if (typeOrWidget && typeof typeOrWidget === "object") {
+      return WIDGET_CATEGORIES[typeOrWidget.native_mp4 ? "video" : typeOrWidget.type] || "basic";
+    }
+    return WIDGET_CATEGORIES[typeOrWidget] || "basic";
+  }
+
+  function workbenchIcon(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const use = document.createElementNS(ns, "use");
+    svg.setAttribute("class", "ui-icon");
+    svg.setAttribute("aria-hidden", "true");
+    use.setAttribute("href", "#icon-" + name);
+    svg.append(use);
+    return svg;
+  }
+  const WIDGET_USES = {
+    label: "显示标题、单位或一行说明文字。",
+    button: "响应点击；可以设置按钮按下变色，或用点击事件跳转页面。",
+    container: "把子控件放在一起，用 Flex / Grid 自动排列。",
+    custom_container: "为一组子控件建立可单独设置外观和布局的区域。",
+    image: "显示图标、照片或 GIF；可选择资源和适配方式。",
+    video: "选择本地 MP4 原片，每页一个；Windows 原生验证播放，设备端需自接解码器。",
+    slider: "拖动调节亮度、音量等连续数值。",
+    switch: "切换开关，例如启用或停用某项设置。",
+    checkbox: "勾选或取消一个选项，适合多选设置。",
+    dropdown: "从下拉列表中选择一项，节省屏幕空间。",
+    roller: "用滚轮上下滚动选择档位或选项。",
+    textarea: "输入或修改文字，可连接屏幕键盘。",
+    keyboard: "用屏幕软键盘向文本输入框录入文字。",
+    bar: "用进度条显示电量或任务完成比例；在 LVGL 9 工程中可绑定数据点显示传感器数值。",
+    arc: "用圆弧显示或调节数值，适合环形仪表。",
+    list: "把菜单项放在可滚动的列表中。",
+    table: "用表格呈现行列数据；单元格内容可在设备代码中设置。",
+    tabview: "用标签页组织不同内容区域。",
+    tileview: "用可滑动的平铺页组织相邻视图。",
+    chart: "为趋势曲线预留图表区域；数据序列可在设备代码中设置。",
+    scale: "在仪表上显示刻度尺，使用 LVGL 9 的 Scale 控件。",
+    meter: "显示仪表刻度；LVGL 8 使用 Meter，LVGL 9 使用 Scale。",
+    spinner: "显示旋转等待动画，适合没有确定进度的加载过程。",
+    led: "用指示灯表示设备状态。",
+    component: "插入已有公共组件的实例，复用同一套界面。",
   };
   const EVENT_LABELS = {
     clicked: "点击",
@@ -148,11 +206,15 @@
   function widgetMatchesFilter(widget, query) {
     if (!query) return true;
     const type = String(widget.type || "");
-    const typeLabel = WIDGET_TYPE_LABELS[type] || "";
-    const hay = [widget.id, type, typeLabel, widget.text]
+    const hay = [widget.id, type, widgetTypeLabel(widget), widget.text, widget.native_mp4]
       .map((v) => String(v || "").toLowerCase())
       .join(" ");
     return hay.indexOf(query) >= 0;
+  }
+
+  function widgetTypeLabel(widget) {
+    if (widget?.native_mp4) return "视频（MP4）";
+    return WIDGET_TYPE_LABELS[widget?.type] || widget?.type || "";
   }
 
   function setHighlightedText(host, text, query) {
@@ -224,6 +286,7 @@
       widget.type || "",
       widget.parent || "",
       widget.text || "",
+      widget.native_mp4 || "",
       widget.visible === false ? "0" : "1",
       widget.locked ? "1" : "0",
       widget.data_bound ? "1" : "0",
@@ -249,7 +312,9 @@
     }
     const selected = new Set(selectedIds || []);
     host.querySelectorAll(".widget-tree-row").forEach((row) => {
-      row.classList.toggle("active", selected.has(row.dataset.widget));
+      const active = selected.has(row.dataset.widget);
+      row.classList.toggle("active", active);
+      row.setAttribute("aria-selected", String(active));
     });
     const active = host.querySelector(".widget-tree-row.active");
     if (active && typeof active.scrollIntoView === "function") {
@@ -325,6 +390,11 @@
     }
     lastTreeWidgets = next.widgets || [];
     const forest = buildWidgetForest(lastTreeWidgets);
+    $("tree-count").textContent = String(lastTreeWidgets.length);
+    const hasBranches = lastTreeWidgets.some((item) => item.parent);
+    host.classList.toggle("has-branches", hasBranches);
+    $("widget-tree-expand").hidden = !hasBranches;
+    $("widget-tree-collapse").hidden = !hasBranches;
     const filter = String(treeFilter || "").trim().toLowerCase();
     if (filter && treeExpandedBackup == null) treeExpandedBackup = Object.assign({}, treeExpanded);
     if (!filter && treeExpandedBackup) {
@@ -368,14 +438,19 @@
       if (widget.visible === false) row.classList.add("is-hidden-node");
       row.dataset.widget = widget.id;
       row.tabIndex = 0;
-      row.style.paddingLeft = (4 + depth * 14) + "px";
+      row.style.paddingLeft = (8 + depth * 14) + "px";
+      if (depth) row.style.setProperty("--tree-indent", depth * 14 + "px");
       row.setAttribute("role", "treeitem");
+      row.setAttribute("aria-level", String(depth + 1));
+      row.setAttribute("aria-selected", String(treeSelection.has(widget.id)));
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = "widget-tree-toggle";
       if (kids.length) {
         const open = expanded[widget.id] !== false;
         toggle.textContent = open ? "▾" : "▸";
+        row.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute("aria-label", (open ? "折叠 " : "展开 ") + widget.id);
         toggle.addEventListener("click", (ev) => {
           ev.stopPropagation();
           treeExpanded[widget.id] = !(expanded[widget.id] !== false);
@@ -383,23 +458,29 @@
           renderWidgetTree(lastUiState || next);
         });
       } else {
-        toggle.textContent = "·";
+        toggle.hidden = true;
         toggle.disabled = true;
       }
       const label = document.createElement("span");
       label.className = "widget-tree-label";
       if (widget.data_bound) label.dataset.dataBound = "true";
-      const typeLabel = WIDGET_TYPE_LABELS[widget.type] || widget.type || "";
+      const typeLabel = widgetTypeLabel(widget);
       const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
-      const labelText = (widget.id || "") + " · " + typeLabel + textBit;
-      setHighlightedText(label, labelText, filter);
+      const identity = document.createElement("span");
+      identity.className = "tree-identity";
+      setHighlightedText(identity, widget.id, filter);
+      const detail = document.createElement("span");
+      detail.className = "tree-detail";
+      setHighlightedText(detail, " · " + typeLabel + textBit, filter);
+      label.append(identity, detail);
       label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
       const actions = document.createElement("span");
       actions.className = "widget-tree-actions";
       const visBtn = document.createElement("button");
       visBtn.type = "button";
-      visBtn.textContent = widget.visible === false ? "隐" : "显";
-      visBtn.title = "切换可见";
+      visBtn.append(workbenchIcon(widget.visible === false ? "eye-off" : "eye"));
+      visBtn.title = (widget.visible === false ? "显示 " : "隐藏 ") + widget.id;
+      visBtn.setAttribute("aria-label", visBtn.title);
       visBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const flushed = await flushPendingEdits();
@@ -410,8 +491,9 @@
       });
       const lockBtn = document.createElement("button");
       lockBtn.type = "button";
-      lockBtn.textContent = widget.locked ? "锁" : "编";
-      lockBtn.title = "切换锁定";
+      lockBtn.append(workbenchIcon(widget.locked ? "lock" : "unlock"));
+      lockBtn.title = (widget.locked ? "解锁 " : "锁定 ") + widget.id;
+      lockBtn.setAttribute("aria-label", lockBtn.title);
       lockBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const flushed = await flushPendingEdits();
@@ -422,9 +504,8 @@
       });
       actions.appendChild(visBtn);
       actions.appendChild(lockBtn);
-      row.appendChild(toggle);
-      row.appendChild(label);
-      row.appendChild(actions);
+      row.dataset.category = widgetCategory(widget);
+      row.append(toggle, workbenchIcon(WIDGET_ICONS[widget.native_mp4 ? "video" : widget.type] || "widget"), label, actions);
       row.addEventListener("click", (ev) => {
         const ids = treeSelectedIds;
         if (ev.ctrlKey || ev.metaKey) {
@@ -452,7 +533,7 @@
       });
       row.addEventListener("dblclick", (ev) => {
         ev.preventDefault();
-        renameWidget(widget.id);
+        if (!lastUiState.run_mode) renameWidget(widget.id);
       });
       row.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
@@ -513,7 +594,10 @@
     const type = widget && widget.type;
     const isContainer = !!(type && CONTAINER_TYPES.has(type)) && !multi;
     const managed = !!(widget && widget.managed_by_layout);
-    panel.hidden = !widget || multi;
+    panel.hidden = multi || (!isContainer && !managed);
+    panel.querySelector(".layout-hint").hidden = !isContainer;
+    $("layout-child-hint").hidden = !managed;
+    $("btn-apply-layout").hidden = !isContainer && widget?.parent_layout_type !== "grid";
     const flexBox = panel.querySelector('[data-role="flex-layout"]');
     const gridBox = panel.querySelector('[data-role="grid-layout"]');
     const gridChild = panel.querySelector('[data-role="grid-child"]');
@@ -538,6 +622,7 @@
       form.elements.grid_rows.value = Array.isArray(layout.rows) ? layout.rows.join(",") : "40,1fr";
     }
     const grid = (widget && widget.grid) || {};
+    updateGridTrackActions();
     ["grid_column", "grid_row", "grid_column_span", "grid_row_span", "grid_x_align", "grid_y_align"].forEach((name) => {
       const key = name.replace(/^grid_/, "");
       if (!form.elements[name]) return;
@@ -548,20 +633,13 @@
       else if (key === "x_align") form.elements[name].value = grid.x_align || "stretch";
       else if (key === "y_align") form.elements[name].value = grid.y_align || "stretch";
     });
-    // 布局管理下的子项 X/Y 显示计算位置，禁止误写绝对坐标。
-    ["x", "y"].forEach((name) => {
-      const input = form.elements[name];
-      if (!input) return;
-      if (managed) {
-        const computed = name === "x" ? widget.computed_x : widget.computed_y;
-        if (computed != null) input.value = computed;
-        input.readOnly = true;
-        input.title = "由 Flex/Grid 计算，不能写入绝对坐标";
-      } else {
-        input.readOnly = false;
-        input.title = "";
-      }
-    });
+  }
+
+  function updateGridTrackActions() {
+    const form = $("props");
+    for (const [cmd, name] of [["del-col", "grid_columns"], ["del-row", "grid_rows"]]) {
+      form.querySelector(`[data-layout-cmd="${cmd}"]`).hidden = parseTrackList(form.elements[name].value, []).length < 2;
+    }
   }
 
   function commitLayoutPanel() {
@@ -727,8 +805,14 @@
       if ($("issue-count-warning")) $("issue-count-warning").textContent = String(counts.warning);
       if ($("issue-count-info")) $("issue-count-info").textContent = String(counts.info);
       const total = counts.error + counts.warning + counts.info;
-      if ($("issue-count-total")) $("issue-count-total").textContent = String(total);
-      if ($("drawer-issue-count")) $("drawer-issue-count").textContent = String(total);
+      const severity = counts.error ? "error" : counts.warning ? "warning" : "info";
+      const breakdown = `错误 ${counts.error}，警告 ${counts.warning}，信息 ${counts.info}`;
+      for (const badge of document.querySelectorAll(".issue-count")) {
+        badge.textContent = String(total);
+        badge.dataset.severity = severity;
+        badge.title = breakdown;
+        badge.parentElement.setAttribute("aria-label", `问题 ${total}：${breakdown}`);
+      }
       const drawer = $("bottom-drawer");
       if (!host || (drawer && drawer.hidden)) return;
       host.innerHTML = "";
@@ -1163,9 +1247,86 @@
     };
   }
 
+  const colorPalette = $("color-palette");
+  const hexColor = /^#[0-9a-f]{6}$/i;
+  let recentProjectColors = [];
+
+  function rememberProjectColor(history, value) {
+    const color = value.toUpperCase();
+    const index = history.indexOf(color);
+    if (index !== -1) history.splice(index, 1);
+    history.unshift(color);
+    if (history.length > 16) history.pop();
+  }
+
+  function selectionContextKey(state) {
+    return JSON.stringify([state.asset_context_token, state.current_page || state.page, state.edit_scope?.name,
+      state.selected_ids, !!state.run_mode]);
+  }
+
+  function describeColor(input) {
+    const value = input.value.trim();
+    if (value) return hexColor.test(value) ? value.toUpperCase() : "色值无效";
+    return input.closest(".is-mixed") ? "混合值" : "主题默认";
+  }
+
+  function syncColorSwatch(input) {
+    const swatch = input.parentElement.querySelector(".color-swatch");
+    const color = describeColor(input);
+    if (hexColor.test(color)) swatch.style.setProperty("--swatch", color);
+    else swatch.style.removeProperty("--swatch");
+    swatch.classList.toggle("is-mixed", color === "混合值");
+    swatch.title = input.labels[0].textContent + "：" + color + " · 打开色盘";
+    swatch.setAttribute("aria-label", swatch.title);
+  }
+
+  async function openColorPalette(input) {
+    if (input.disabled || input.form.hidden || colorPalette.open) return;
+    const selection = selectionContextKey(lastUiState);
+    // A click can blur a manually typed color before its acknowledgement.
+    if (pendingPropertyPatch || propertyInflight.length) {
+      await flushPendingEdits();
+      if (input.disabled || input.form.hidden || colorPalette.open || selection !== selectionContextKey(window.CanvasBridgeClient.options)) return;
+    }
+    const current = describeColor(input);
+    const ids = lastUiState.selected_ids;
+    colorPalette.dataset.field = input.name;
+    colorPalette.dataset.selection = selection;
+    window.EditorColorPalette.open({
+      title: input.labels[0].textContent,
+      context: ids.length === 1 ? ids[0] : `已选 ${ids.length} 个控件`,
+      current,
+      color: hexColor.test(current) ? current : null,
+      project: window.CanvasBridgeClient.snapshot,
+      recentColors: recentProjectColors,
+    }, (color) => {
+      if (input.disabled || input.form.hidden || selection !== selectionContextKey(window.CanvasBridgeClient.options)) return;
+      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) {
+        if (color) rememberProjectColor(recentProjectColors, color);
+        return;
+      }
+      input.closest(".color-field").classList.remove("is-mixed");
+      input.placeholder = input.dataset.placeholder;
+      input.value = color;
+      propertyInteraction = "color-" + (++propertyInteractionCounter);
+      pendingPropertyTarget = capturePropertyTarget(ids[0]);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      commitPendingProperty();
+    });
+  }
+
+  $("props").querySelectorAll(".color-entry").forEach((row) => {
+    const input = row.querySelector("input");
+    const button = row.querySelector("button");
+    button.setAttribute("aria-controls", colorPalette.id);
+    button.addEventListener("click", () => openColorPalette(input));
+    input.addEventListener("input", () => syncColorSwatch(input));
+  });
+
   function parseLiveProperty(input) {
     const name = input.name;
     const raw = String(input.value == null ? "" : input.value).trim();
+    if ((name === "x" || name === "y") && /^-?\d+(\.\d+)?%$/.test(raw)) return { ok: true, value: raw };
     if (["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].includes(name)) {
       const value = Number(raw);
       return raw !== "" && Number.isFinite(value) && input.checkValidity()
@@ -1177,7 +1338,7 @@
       if (/^\d+(\.\d+)?%$/.test(raw) || raw === "content" || raw === "auto") return { ok: true, value: raw };
       return { ok: false };
     }
-    if (/_color$/.test(name)) return /^#[0-9a-fA-F]{6}$/.test(raw) ? { ok: true, value: raw } : { ok: false };
+    if (/_color$/.test(name)) return raw === "" || hexColor.test(raw) ? { ok: true, value: raw } : { ok: false };
     if (["checked", "visible", "locked"].includes(name)) return { ok: true, value: raw === "true" };
     return { ok: true, value: input.value };
   }
@@ -1204,6 +1365,12 @@
     pendingPropertyPatch = null;
     if (!patch || !Object.keys(patch).length) return null;
     const target = pendingPropertyTarget || capturePropertyTarget($("props") && $("props").elements.id ? $("props").elements.id.value : "");
+    // A full form submit also sends unedited values. Promote only the colors
+    // actually changed, after the edit succeeds, in its original document.
+    const colorHistory = recentProjectColors;
+    const changedColors = Object.entries(patch).filter(([name, value]) =>
+      name.endsWith("_color") && typeof value === "string" && hexColor.test(value) &&
+      (lastUiState?.mixed_fields?.includes(name) || String(lastUiState?.selected_widget?.[name] || "").toUpperCase() !== value.toUpperCase()));
     const sequence = ++propertySequence;
     pendingPropertyTarget = null;
     const tracked = trackPropertyCommit(
@@ -1217,7 +1384,10 @@
           pendingPropertyPatch = Object.assign({}, patch, pendingPropertyPatch || {});
           pendingPropertyTarget = target;
           $("status").textContent = propertyFailure.error || "属性提交失败";
-        } else propertyFailure = null;
+        } else {
+          propertyFailure = null;
+          for (const [, color] of changedColors) rememberProjectColor(colorHistory, color);
+        }
         return result;
       })
     );
@@ -1232,8 +1402,8 @@
     return editSession.flushPendingEdits();
   }
 
-  function previewAndQueueProperty(input) {
-    if (!input || input.disabled || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
+  function previewAndQueueProperty(input, preview = true) {
+    if (!input || input.disabled || input.form?.hidden || !LIVE_PROPERTY_FIELDS.has(input.name)) return;
     if (composingProperty) return;
     if (input.placeholder === "混合值" && String(input.value || "").trim() === "") return;
     const parsed = parseLiveProperty(input);
@@ -1250,7 +1420,7 @@
     patch[input.name] = parsed.value;
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, patch);
     pendingPropertyTarget = pendingPropertyTarget || capturePropertyTarget(id);
-    if (id) queuePropertyPreview(id, patch);
+    if (preview && id && !(input.name.endsWith("_color") && parsed.value === "")) queuePropertyPreview(id, patch);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
   }
@@ -1276,9 +1446,6 @@
     };
     Object.entries(visibility).forEach(([name, shown]) => {
       setFieldEnabled(form, name, supported && shown);
-      const input = form.elements[name];
-      const label = input && input.closest("label");
-      if (label) label.hidden = !shown;
     });
     const valueInput = form.elements.event_value;
     const property = String((form.elements.event_property && form.elements.event_property.value) || "value");
@@ -1343,7 +1510,8 @@
   }
 
   function queueEventBinding(form) {
-    if (!form || composingProperty) return;
+    if (!form || form.hidden || composingProperty) return;
+    setEventDependentFields(form);
     const result = eventBindingPatch(form);
     if (result.skip) return;
     const discardPendingEvent = () => {
@@ -1399,12 +1567,8 @@
   });
 
   function dataBindingProperties(type) {
-    const newType = $("binding-new-type");
-    if (newType && !newType.querySelector('option[value="color"]')) {
-      const option = document.createElement("option"); option.value = "color"; option.textContent = "color"; newType.appendChild(option);
-    }
     const entries = [];
-    if (["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type)) entries.push("text");
+    if (["label", "button", "checkbox", "dropdown", "roller", "textarea"].includes(type)) entries.push("text");
     if (["dropdown", "roller"].includes(type)) entries.push("options");
     if (["slider", "bar", "arc"].includes(type)) entries.push("value");
     if (["switch", "checkbox"].includes(type)) entries.push("checked");
@@ -1414,139 +1578,155 @@
     return entries.map((property) => [property, BINDING_LABELS[property]]);
   }
 
-  function externalControlProperties(type) {
-    const labels = {
-      text: "文字", options: "选项", value: "数值", checked: "选中状态",
-      visible: "可见性", enabled: "可用状态", asset: "图片资源",
-      bg_color: "背景颜色", text_color: "文字颜色",
-    };
-    const names = ["visible", "enabled", "bg_color", "text_color"];
-    if (["label", "button", "checkbox", "textarea"].includes(type)) names.push("text");
-    if (["dropdown", "roller"].includes(type)) names.push("options");
-    if (["slider", "bar", "arc"].includes(type)) names.push("value");
-    if (["switch", "checkbox"].includes(type)) names.push("checked");
-    if (type === "image") names.push("asset");
-    return names.map((name) => [name, labels[name] || name]);
-  }
-
   function renderExternalControl(widget, next) {
     const form = $("props");
     const group = $("external-control-group");
     if (!form || !group) return;
-    const apiSelectedIds = ((next && next.selected_ids) || []);
-    const apiMulti = apiSelectedIds.length > 1;
-    group.hidden = !widget || apiMulti;
-    if (!widget || apiMulti) return;
-    const entries = externalControlProperties(widget.type || "");
+    const entries = externalControlEntries(widget, next);
+    group.hidden = next.selected_ids.length !== 1 || !entries.length;
+    if (group.hidden) return;
     const selected = new Set(widget.external_control && typeof widget.external_control === "object"
       && Array.isArray(widget.external_control.properties) ? widget.external_control.properties : []);
     const propertyHost = $("external-control-properties");
     const apiPreview = $("external-control-api-preview");
-    if (propertyHost) {
-      propertyHost.innerHTML = "";
-      entries.forEach(([name, label]) => {
+    const names = entries.map(([name]) => name);
+    const fields = names.join(" ");
+    if (propertyHost.dataset.fields !== fields) {
+      const focused = propertyHost.contains(document.activeElement) ? document.activeElement.dataset.externalControlProperty : "";
+      propertyHost.replaceChildren(...names.map((name) => {
         const row = document.createElement("label");
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.dataset.externalControlProperty = name;
-        checkbox.checked = selected.has(name);
-        checkbox.disabled = !!next.run_mode;
-        row.appendChild(checkbox);
-        row.appendChild(document.createTextNode(label));
-        propertyHost.appendChild(row);
-      });
+        row.append(checkbox, BINDING_LABELS[name] || name);
+        return row;
+      }));
+      propertyHost.dataset.fields = fields;
+      if (focused) (propertyHost.querySelector(`[data-external-control-property="${focused}"]`) || propertyHost.querySelector("input"))?.focus();
     }
+    propertyHost.querySelectorAll("input").forEach((input) => { input.checked = selected.has(input.dataset.externalControlProperty); });
     if (apiPreview) {
-      const pageName = String((next && next.current_page) || "page");
-      const widgetName = String(widget.id || "widget");
-      const apis = entries.filter((entry) => selected.has(entry[0]))
-        .map((entry) => "ui_control_" + pageName + "_" + widgetName + "_set_" + entry[0] + "(...)");
-      apiPreview.textContent = apis.length ? apis.join("\n") : "尚未选择属性，不会生成外部控制 API";
+      const apis = entries.filter(([name, api]) => api && selected.has(name)).map(([, api]) => api + "(...)");
+      if (next.generator === "v1") {
+        apiPreview.textContent = "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。";
+      } else {
+        apiPreview.textContent = apis.join("\n");
+      }
+      apiPreview.hidden = !apiPreview.textContent;
     }
-    if ($("btn-external-control-all")) $("btn-external-control-all").disabled = !!next.run_mode;
-    if ($("btn-external-control-none")) $("btn-external-control-none").disabled = !!next.run_mode;
+    const count = entries.filter(([name]) => selected.has(name)).length;
+    $("btn-external-control-all").hidden = count === entries.length;
+    $("btn-external-control-none").hidden = count === 0;
     const apiHint = $("external-control-hint");
-    if (apiHint) apiHint.textContent = selected.size
-      ? "已选择 " + selected.size + " / " + entries.length + " 项；仅生成上方列出的 API。"
-      : "勾选属性即可生成 API；不会创建数据点、订阅或设备依赖。";
-    group.open = selected.size > 0 || group.open;
+    apiHint.textContent = count ? `已选择 ${count} / ${entries.length} 项。` : "勾选需要从固件更新的属性。";
+    if (entries.length < Object.keys(widget.external_control_apis).length) apiHint.textContent += " 已接线的属性沿用数据绑定。";
+  }
+
+  function externalControlEntries(widget, next) {
+    if (window.CanvasBridgeClient.snapshot?.framework !== "lvgl") return [];
+    return Object.entries(widget?.external_control_apis || {}).filter(([, api]) => api || next.generator === "v1");
   }
 
   function queueExternalControlSelection(form) {
     if (!form || composingProperty) return;
-    const selected = Array.from(form.querySelectorAll("[data-external-control-property]:checked"))
-      .map((input) => input.dataset.externalControlProperty).filter(Boolean);
+    if ($("external-control-group").hidden || form.hidden) return;
+    const widget = lastUiState.selected_widget;
+    // Preserve flags from old drafts for properties currently supplied by a binding.
+    const selected = new Set(widget.external_control?.properties || []);
+    form.querySelectorAll("[data-external-control-property]").forEach((input) => {
+      const name = input.dataset.externalControlProperty;
+      if (input.checked) selected.add(name);
+      else selected.delete(name);
+    });
     const id = form.elements.id ? form.elements.id.value : "";
     propertyInteraction = "property-" + (++propertyInteractionCounter);
     pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, {
-      external_control: selected.length ? { properties: selected } : false,
+      external_control: selected.size ? { properties: Array.from(selected) } : false,
     });
     pendingPropertyTarget = capturePropertyTarget((window.CanvasBridgeClient.options.selected_ids || [])[0] || id);
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = window.setTimeout(() => { commitPendingProperty(); }, 150);
-    if (lastUiState && lastUiState.selected_widget) {
-      lastUiState.selected_widget.external_control = selected.length ? { properties: selected } : false;
-      renderExternalControl(lastUiState.selected_widget, lastUiState);
-    }
+    renderExternalControl({ ...widget, external_control: pendingPropertyPatch.external_control }, lastUiState);
   }
 
   function selectedBindingProperties(next) {
-    const ids = (next && next.selected_ids) || [];
-    const types = ids.map((id) => ((next.widgets || []).find((row) => row.id === id) || {}).type).filter(Boolean);
-    if (!types.length && next && next.selected_widget) types.push(next.selected_widget.type);
-    if (types.length === 1 && types[0] === "component" && next && next.selected_widget) {
-      const component = ((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component);
-      return (component && component.ports || []).map((port) => String(port.id || "")).filter(Boolean);
-    }
-    const sets = types.map((type) => new Set(dataBindingProperties(type).map((row) => row[0])));
-    return sets.length ? Array.from(sets[0]).filter((name) => sets.every((set) => set.has(name))) : [];
+    const ids = new Set(next.selected_ids);
+    const widgets = ids.size === 1 && next.selected_widget ? [next.selected_widget] : next.widgets.filter((row) => ids.has(row.id));
+    const common = new Map();
+    widgets.forEach((widget, index) => {
+      let ports;
+      if (widget.type === "component") {
+        const definition = next.data_contract?.component_ports?.find((row) => row.component === widget.component);
+        ports = definition?.ports || [];
+      } else {
+        ports = dataBindingProperties(widget.type).map(([id]) => {
+          const writable = (id === "value" && ["slider", "bar", "arc"].includes(widget.type)) ||
+            (id === "checked" && ["switch", "checkbox"].includes(widget.type)) || (id === "text" && widget.type === "textarea");
+          return { id, type: BINDING_TYPES[id], direction: writable ? "inout" : "in" };
+        });
+      }
+      if (index === 0) {
+        for (const port of ports) common.set(port.id, { type: port.type, read: port.direction !== "out", write: port.direction !== "in" });
+      } else {
+        for (const [id, access] of common) {
+          const port = ports.find((item) => item.id === id && item.type === access.type);
+          if (!port) { common.delete(id); continue; }
+          access.read &&= port.direction !== "out";
+          access.write &&= port.direction !== "in";
+          if (!access.read && !access.write) common.delete(id);
+        }
+      }
+    });
+    return common;
   }
 
-  function bindingModeCompatible(point, mode, property, next) {
-    if (!point) return false;
-    const canRead = ["read", "read_write"].includes(point.access);
-    const canWritePoint = ["write", "read_write"].includes(point.access);
-    const selected = (next.selected_ids || []).map((id) => (next.widgets || []).find((row) => row.id === id)).filter(Boolean);
-    const componentPort = next && next.selected_widget && next.selected_widget.type === "component"
-      ? ((((next.data_contract || {}).component_ports || []).find((row) => row && row.component === next.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(property || ""))
-      : null;
-    const canWriteWidget = componentPort
-      ? ["out", "inout"].includes(String(componentPort.direction || "inout"))
-      : selected.every((widget) => (property === "value" && ["slider", "bar", "arc"].includes(widget.type)) || (property === "checked" && ["switch", "checkbox"].includes(widget.type)) || (property === "text" && widget.type === "textarea"));
-    return mode === "read" ? canRead : mode === "write" ? (canWritePoint && canWriteWidget) : (canRead && canWritePoint && canWriteWidget);
+  function bindingModeCompatible(point, mode, property) {
+    const read = property.read && ["read", "read_write"].includes(point.access);
+    const write = property.write && ["write", "read_write"].includes(point.access);
+    return mode === "read" ? read : mode === "write" ? write : read && write;
   }
 
   function closeBindingWizard() {
-    if ($("binding-wizard")) $("binding-wizard").hidden = true;
+    $("binding-wizard").hidden = true;
+    $("app").inert = false;
+    bindingWizardState?.opener?.focus();
     bindingWizardState = null;
   }
 
-  function openBindingWizard() {
-    if (!lastUiState || !(lastUiState.selected_ids || []).length) return;
+  async function openBindingWizard() {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const reason = bindingUnavailable();
+    if (reason) return { ok: false, error: reason };
     const properties = selectedBindingProperties(lastUiState);
-    if (!properties.length) return;
     bindingWizardState = {
-      step: 1, operation: "bind", property: properties[0], point: "", mode: "read",
-      ownership: "external", excluded: new Set(), preflight: null,
+      step: 1, operation: "bind", properties, property: properties.keys().next().value, point: "", mode: "read",
+      ownership: "external", excluded: new Set(), preflight: null, opener: document.activeElement,
     };
+    const wizard = $("binding-wizard");
+    wizard.querySelectorAll("input").forEach((input) => {
+      input.value = input.defaultValue;
+      input.checked = input.defaultChecked;
+    });
+    wizard.querySelectorAll("select").forEach((select) => { select.selectedIndex = 0; });
+    wizard.querySelectorAll("details").forEach((details) => { details.open = false; });
+    $("app").inert = true;
     $("binding-wizard").hidden = false;
     renderBindingWizard();
+    $("binding-property-options").querySelector(".selected")?.focus();
   }
 
   function bindingWizardRequest() {
     const state = bindingWizardState;
     const target = capturePropertyTarget((lastUiState.selected_ids || [])[0]);
-    const newId = String($("binding-new-id").value || "").trim();
+    const newId = state.operation === "bind" ? $("binding-new-id").value.trim() : "";
     let defaultValue = $("binding-new-default").value;
-    const portMeta = lastUiState && lastUiState.selected_widget && lastUiState.selected_widget.type === "component"
-      ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === lastUiState.selected_widget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
-      : null;
-    const newType = portMeta && portMeta.type ? String(portMeta.type) : $("binding-new-type").value;
+    const newType = $("binding-new-type").value;
     if (newType === "number" && defaultValue !== "") defaultValue = Number(defaultValue);
     if (newType === "boolean" && defaultValue !== "") defaultValue = /^(true|1|yes|是)$/i.test(defaultValue);
     const newPoint = newId ? { id: newId, type: newType, access: $("binding-new-access").value } : undefined;
     if (newPoint && defaultValue !== "") newPoint.default = defaultValue;
-    const transformOp = String($("binding-transform-op") && $("binding-transform-op").value || "identity");
+    const transformOp = state.operation === "bind" ? $("binding-transform-op").value : "identity";
     let transform = "identity";
     if (transformOp === "scale") transform = { read: [{ op: "scale", factor: Number($("binding-transform-factor").value || 1), offset: Number($("binding-transform-offset").value || 0) }] };
     else if (transformOp === "clamp") transform = { read: [{ op: "clamp", min: Number($("binding-transform-min").value), max: Number($("binding-transform-max").value) }] };
@@ -1570,10 +1750,15 @@
   }
 
   async function refreshBindingPreflight() {
-    if (!bindingWizardState) return;
-    const result = await commandAsync("preflight_data_binding", bindingWizardRequest());
-    if (!bindingWizardState) return;
-    bindingWizardState.preflight = result;
+    const state = bindingWizardState;
+    if (state?.step !== 4) return;
+    state.preflight = null;
+    $("binding-wizard-apply").disabled = true;
+    const request = bindingWizardRequest();
+    state.latestRequest = request;
+    const result = await commandAsync("preflight_data_binding", request);
+    if (bindingWizardState !== state || state.step !== 4 || state.latestRequest !== request) return;
+    state.preflight = result;
     renderBindingWizardReview();
   }
 
@@ -1590,35 +1775,54 @@
     return button;
   }
 
+  function updateTransformFields() {
+    const op = $("binding-transform-op").value;
+    for (const [field, visible] of [
+      ["factor", op === "scale" || op === "round"], ["offset", op === "scale"],
+      ["min", op === "clamp"], ["max", op === "clamp"], ["template", op === "format"],
+    ]) {
+      const input = $("binding-transform-" + field);
+      input.closest("label").hidden = input.disabled = !visible;
+    }
+  }
+
   function renderBindingWizard() {
     const state = bindingWizardState;
     if (!state) return;
     $("binding-wizard-step-label").textContent = "步骤 " + state.step + " / 4";
     document.querySelectorAll(".binding-wizard-steps li").forEach((row) => row.classList.toggle("active", Number(row.dataset.step) === state.step));
     document.querySelectorAll(".binding-step").forEach((row) => { row.hidden = Number(row.dataset.step) !== state.step; });
-    $("binding-wizard-back").disabled = state.step === 1;
+    $("binding-wizard-back").hidden = state.step === 1;
     $("binding-wizard-next").hidden = state.step === 4;
     $("binding-wizard-apply").hidden = state.step !== 4;
     $("binding-target-summary").textContent = (lastUiState.selected_ids || []).length > 1 ? "将预检查当前选中的 " + lastUiState.selected_ids.length + " 个控件；不兼容项不会被静默跳过。" : "为 " + (lastUiState.selected_ids || [""])[0] + " 连接数据。";
     if (state.step === 1) {
       $("binding-operation").value = state.operation;
       const host = $("binding-property-options"); host.replaceChildren();
-      selectedBindingProperties(lastUiState).forEach((property) => host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + BINDING_TYPES[property] + " 数据", state.property === property, false, () => { state.property = property; state.point = ""; renderBindingWizard(); })));
+      state.properties.forEach(({ type }, property) => {
+        host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + type + " 数据", state.property === property, false, () => {
+          state.property = property; state.point = ""; renderBindingWizard();
+        }));
+      });
     } else if (state.step === 2) {
       const host = $("binding-point-options"); host.replaceChildren();
+      $("binding-create-point").hidden = state.operation !== "bind";
       const query = String($("binding-point-search").value || "").toLowerCase();
       const showBad = $("binding-show-incompatible").checked;
-      const selectedWidget = lastUiState && lastUiState.selected_widget;
-      const componentMeta = selectedWidget && selectedWidget.type === "component"
-        ? ((((lastUiState.data_contract || {}).component_ports || []).find((row) => row && row.component === selectedWidget.component) || {}).ports || []).find((port) => String(port.id || "") === String(state.property || ""))
-        : null;
-      const expectedType = (componentMeta && componentMeta.type) || BINDING_TYPES[state.property];
+      const property = state.properties.get(state.property);
+      const expectedType = property.type;
       ((lastUiState.data_contract || {}).points || []).forEach((point) => {
         const typeOk = state.operation === "set_ownership" || point.type === expectedType;
         const visible = String(point.id || "").toLowerCase().includes(query);
-        if (!visible || (!typeOk && !showBad)) return;
-        const reason = typeOk ? (point.type + " · " + point.access) : ("类型为 " + point.type + "，需要 " + BINDING_TYPES[state.property]);
-        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !typeOk, () => { state.point = point.id; renderBindingWizard(); }));
+        const directionOk = state.operation !== "bind" || ["read", "write"].some((mode) => bindingModeCompatible(point, mode, property));
+        const compatible = typeOk && directionOk;
+        if (!visible || (!compatible && !showBad)) return;
+        let reason = point.type + " · " + point.access;
+        if (!typeOk) reason = "类型为 " + point.type + "，需要 " + expectedType;
+        else if (!directionOk) reason += "（读写方向不兼容）";
+        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !compatible, () => {
+          state.point = point.id; $("binding-new-id").value = ""; renderBindingWizard();
+        }));
       });
       $("binding-new-type").value = expectedType || "string";
     } else if (state.step === 3) {
@@ -1626,13 +1830,23 @@
       const ownershipRow = $("binding-ownership-row"); ownershipRow.hidden = state.operation !== "set_ownership";
       $("binding-ownership").value = state.ownership;
       const point = ((lastUiState.data_contract || {}).points || []).find((row) => row.id === state.point) || { access: $("binding-new-access").value };
-      if (state.operation === "unbind") host.appendChild(makeBindingChoice("解除连接", "只移除所选控件共同属性的绑定", true, false, () => {}));
-      else if (state.operation === "set_ownership") host.appendChild(makeBindingChoice("修改全工程归属", "预检查会列出该数据点的所有读写位置", true, false, () => {}));
-      else [["read", "只接收", "设备更新控件"], ["write", "只写出", "控件操作写入设备"], ["two_way", "双向", "设备与控件互相同步"]].forEach(([mode, label, hint]) => {
-        const compatible = bindingModeCompatible(point, mode, state.property, lastUiState);
-        host.appendChild(makeBindingChoice(label, compatible ? hint : hint + "（权限或控件能力不支持）", state.mode === mode, !compatible, () => { state.mode = mode; renderBindingWizard(); }));
-      });
+      if (state.operation === "unbind") host.textContent = "只移除所选属性的绑定。";
+      else if (state.operation === "set_ownership") host.textContent = "预检查会列出该数据点的所有读写位置。";
+      else {
+        const modes = [["read", "只接收", "设备更新控件"], ["write", "只写出", "控件操作写入设备"], ["two_way", "双向", "设备与控件互相同步"]]
+          .filter(([mode]) => bindingModeCompatible(point, mode, state.properties.get(state.property)));
+        if (!modes.some(([mode]) => mode === state.mode)) state.mode = modes[0]?.[0] || "";
+        modes.forEach(([mode, label, hint]) => {
+          host.appendChild(makeBindingChoice(label, hint, state.mode === mode, false, () => { state.mode = mode; renderBindingWizard(); }));
+        });
+        if (!modes.length) {
+          host.textContent = "这个数据点的读写权限不适合所选属性。请返回选择其他数据点。";
+          $("binding-wizard-next").hidden = true;
+        }
+      }
     } else if (state.step === 4) {
+      $("binding-transform-op").closest("details").hidden = state.operation !== "bind";
+      updateTransformFields();
       refreshBindingPreflight();
     }
   }
@@ -1702,9 +1916,17 @@
   }
 
   function queueDeferredProperty(input, allowBlurCommit) {
-    if (!input || input.disabled ||
+    if (!input || input.disabled || input.form?.hidden ||
         (!DEFERRED_PROPERTY_FIELDS.has(input.name) && !(allowBlurCommit && BLUR_COMMIT_FIELDS.has(input.name))) ||
         composingProperty) return;
+    if (input.name === "pressed_bg_color") {
+      const valid = input.checkValidity();
+      input.classList.toggle("is-invalid", !valid);
+      input.setAttribute("aria-invalid", String(!valid));
+      if (!valid) return;
+      if (input.value === (lastUiState?.selected_widget?.pressed_bg_color || "") &&
+          !pendingPropertyPatch && !propertyInflight.length) return;
+    }
     const form = input.form;
     const id = form && form.elements.id ? form.elements.id.value : "";
     propertyInteraction = "property-" + (++propertyInteractionCounter);
@@ -1734,6 +1956,7 @@
     if (!next || next.type !== "ui_state") return;
     const previous = lastUiState;
     lastUiState = next;
+    if (previous?.document_open_revision !== next.document_open_revision) recentProjectColors = [];
     try {
       if (typeof next.revision === "number") latestRevision = next.revision;
       if (next.command_result) {
@@ -1746,6 +1969,7 @@
         }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      window.DesignReview.sync(next, previous);
       updateFileTitle(next);
       if (!previous || next.legacy_assets !== previous.legacy_assets
           || next.desktop_file_io !== previous.desktop_file_io || next.asset_context_token !== previous.asset_context_token) {
@@ -1767,12 +1991,16 @@
         $("screen-h").value = height;
         if ($("page-screen-w")) $("page-screen-w").value = width;
         if ($("page-screen-h")) $("page-screen-h").value = height;
+        $("status-target").textContent = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
       }
       const scopeBreadcrumb = $("scope-breadcrumb");
       if (scopeBreadcrumb) {
         const scope = next.edit_scope;
+        $("artboard-name").textContent = scope ? (scope.name || scope.label) : next.current_page;
+        $("artboard-sdk").textContent = next.lvgl_release ? "LVGL " + next.lvgl_release : "";
         scopeBreadcrumb.textContent = scope ? (scope.label || ("组件 / " + (scope.name || ""))) : ("页面 / " + (next.current_page || "main"));
-        scopeBreadcrumb.title = scope ? "点击退出组件编辑" : "当前页面编辑范围";
+        scopeBreadcrumb.disabled = !scope;
+        scopeBreadcrumb.title = scope ? scopeBreadcrumb.textContent + " · 返回页面" : scopeBreadcrumb.textContent;
         scopeBreadcrumb.classList.toggle("is-component", !!scope);
       }
       if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
@@ -1781,6 +2009,11 @@
       if ("run_mode" in next) {
         $("btn-design").classList.toggle("on", !next.run_mode);
         $("btn-run").classList.toggle("on", !!next.run_mode);
+        $("btn-design").setAttribute("aria-pressed", String(!next.run_mode));
+        $("btn-run").setAttribute("aria-pressed", String(!!next.run_mode));
+        document.body.classList.toggle("is-previewing", !!next.run_mode);
+        $("display-library-open").hidden = !!next.run_mode;
+        if (next.run_mode) closeAddWidget();
       }
       if ("simulator_running" in next) {
         $("btn-sim").classList.toggle("on", !!next.simulator_running);
@@ -1788,10 +2021,12 @@
         $("btn-sim").textContent = next.simulator_running ? "停止原生验证" : "原生验证";
       }
       updatePreviewOperation(next);
+      if (!$("command-palette").hidden) updateCommandContext();
       editorCommands.refresh();
       renderLists(next, previous);
       if (fieldsChanged(previous, next, "selected_widget", "selected_ids", "mixed_fields", "property_sources",
-          "property_capabilities", "event_capability", "widgets", "pages", "current_page", "edit_scope", "run_mode")) {
+          "editable_properties", "event_capability", "widgets", "pages", "parent_options", "current_page", "edit_scope",
+          "lvgl_release", "generator", "desktop_file_io", "data_contract", "asset_context_token", "run_mode")) {
         renderProps(next.selected_widget, next);
       }
       if (fieldsChanged(previous, next, "scenario")) renderScenarioStatus(next.scenario);
@@ -1833,7 +2068,7 @@
     form.elements.ownership.value = "external";
     if (form.elements.subscription) form.elements.subscription.value = "session";
     if (form.elements.interval_ms) form.elements.interval_ms.value = "1000";
-    if ($("btn-data-delete")) $("btn-data-delete").disabled = true;
+    $("btn-data-delete").hidden = true;
   }
 
   function editDataPoint(point) {
@@ -1844,7 +2079,7 @@
       if (form.elements[name]) form.elements[name].value = point[name] == null ? "" : String(point[name]);
     });
     form.elements.default.value = point.default == null ? "" : String(point.default);
-    if ($("btn-data-delete")) $("btn-data-delete").disabled = false;
+    $("btn-data-delete").hidden = false;
   }
 
   function renderRuntimeState(next) {
@@ -1890,6 +2125,10 @@
     // Keep the data-center DOM cold while its panel is hidden.  The next
     // explicit panel open renders from the latest cached ui_state.
     if ((dataDrawer && dataDrawer.hidden) || (dataPanel && !dataPanel.classList.contains("is-open"))) return;
+    const sdkReason = dataSdkReason(next);
+    $("data-sdk-hint").textContent = sdkReason || "设备接口与模拟数据共用一份契约。";
+    $("btn-data-new").hidden = !!sdkReason || !!next.run_mode;
+    form.hidden = !!sdkReason || !!next.run_mode;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
     const incomingRuntime = (next && next.runtime_data) || { points: [], log: [] };
     const incomingPoints = Array.isArray(incomingRuntime.points) ? incomingRuntime.points : [];
@@ -2196,6 +2435,11 @@
       selector.value = runtimeDataPointId;
     }
     const activeRuntime = runtimeById.get(runtimeDataPointId);
+    $("runtime-data-panel").hidden = !points.length || !!sdkReason;
+    $("btn-runtime-data-connect").hidden = !activeRuntime || activeRuntime.connected;
+    $("btn-runtime-data-disconnect").hidden = !activeRuntime?.connected;
+    $("btn-runtime-data-release").hidden = !(activeRuntime?.has_ui_override || activeRuntime?.pending);
+    $("btn-runtime-data-retry").hidden = activeRuntime?.failed_value == null;
     const valueInput = $("runtime-data-value");
     if (valueInput && document.activeElement !== valueInput && activeRuntime) {
       valueInput.value = activeRuntime.data_value == null ? "" : String(activeRuntime.data_value);
@@ -2221,6 +2465,7 @@
       if (Array.isArray(next.pages) && fieldsChanged(previous, next, "pages")) {
         knownPages = next.pages.slice();
         const pages = $("page-list");
+        const focusedPage = document.activeElement.closest("#page-list li")?.dataset.page;
         pages.innerHTML = "";
         const pageSelect = $("page-current-select");
         if (pageSelect) {
@@ -2233,13 +2478,25 @@
           });
           pageSelect.value = next.current_page || (next.pages[0] && next.pages[0].name) || "";
         }
-        const currentPage = next.pages.find((page) => page.name === next.current_page);
-        if ($("page-current-badge")) $("page-current-badge").textContent = currentPage && currentPage.initial ? "初始页" : "";
-        next.pages.forEach((page) => {
-          const li = document.createElement("li");
-          li.textContent = page.name + (page.initial ? " (初始)" : "");
-          li.className = page.name === next.current_page ? "active" : "";
+         next.pages.forEach((page) => {
+           const li = document.createElement("li");
+          const active = page.name === next.current_page;
+          li.className = active ? "active" : "";
           li.dataset.page = page.name;
+          const link = document.createElement("button");
+          link.type = "button";
+          link.className = "page-link";
+          link.title = page.name;
+          link.setAttribute("aria-current", active ? "page" : "false");
+          const name = document.createElement("span");
+          name.textContent = page.name;
+          link.append(workbenchIcon("page"), name);
+          if (page.initial) {
+            const badge = document.createElement("small");
+            badge.textContent = "初始";
+            link.appendChild(badge);
+          }
+          li.appendChild(link);
           li.addEventListener("click", () => command("set_page", { page: page.name }));
           li.addEventListener("dblclick", (ev) => {
             ev.preventDefault();
@@ -2257,22 +2514,26 @@
           li.hidden = !!pageFilter && String(page.name || "").toLowerCase().indexOf(pageFilter) < 0;
           pages.appendChild(li);
         });
+        if (focusedPage) {
+          const row = pages.querySelector(`[data-page="${CSS.escape(focusedPage)}"]:not([hidden])`) || pages.querySelector("li.active:not([hidden])");
+          row?.firstElementChild.focus({ preventScroll: true });
+        }
       } else if (next.current_page && fieldsChanged(previous, next, "current_page")) {
         const pages = $("page-list");
         if (pages) {
           pages.querySelectorAll("li").forEach((li) => {
-            li.classList.toggle("active", li.dataset.page === next.current_page);
+            const active = li.dataset.page === next.current_page;
+            li.classList.toggle("active", active);
+            li.firstElementChild.setAttribute("aria-current", active ? "page" : "false");
           });
         }
         const pageSelect = $("page-current-select");
         if (pageSelect) pageSelect.value = next.current_page;
-        const page = knownPages.find((item) => item.name === next.current_page);
-        if ($("page-current-badge")) $("page-current-badge").textContent = page && page.initial ? "初始页" : "";
       }
       const widgets = $("widget-tree");
       if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) renderWidgetTree(next);
       if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues")) renderIssues(next.issues);
-      if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands")) renderDataCenter(next);
+      if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands", "lvgl_release", "run_mode")) renderDataCenter(next);
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
       if (!bar.dataset.ready) {
@@ -2281,17 +2542,13 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.dataset.type = typeId;
-          btn.textContent = label || typeId;
-          btn.title = "点击添加；选中容器则为子控件；Shift+点击后在画布放置";
+          btn.dataset.category = widgetCategory(typeId);
+          btn.append(workbenchIcon(WIDGET_ICONS[typeId] || "widget"), label || typeId);
+          btn.title = WIDGET_USES[typeId] || label || typeId;
+          btn.setAttribute("aria-description", btn.title);
           btn.addEventListener("click", (ev) => {
-            recentWidgetTypes = [typeId].concat(recentWidgetTypes.filter((item) => item !== typeId)).slice(0, 8);
-            try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* ignore */ }
-            if (typeId === "image" && !ev.shiftKey) {
-              pickImage(false);
-              return;
-            }
-            if (ev.shiftKey) command("arm_place", { widget_type: typeId });
-            else command("add_widget", { widget_type: typeId });
+            if (ev.shiftKey && typeId !== "video") void chooseWidgetType(typeId, true);
+            else void editorCommands.execute("add-" + typeId);
           });
           host.appendChild(btn);
         };
@@ -2326,15 +2583,17 @@
         }
       }
       const placing = next.place_tool && next.place_tool.type;
-      if (bar.dataset.ready) {
+      if (bar.dataset.ready && fieldsChanged(previous, next, "place_tool")) {
         bar.querySelectorAll("button[data-type]").forEach((btn) => {
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
         });
       }
       const addContext = $("add-widget-context");
       if (addContext) {
-        const selected = next.selected_widget || ((next.selected_ids || []).length ? (next.selected_ids || []).join(", ") : "");
-        addContext.textContent = selected ? "将添加到控件：" + selected : "将添加到当前页面";
+        const widget = next.selected_widget;
+        const parent = CONTAINER_TYPES.has(widget?.type) ? widget.id : widget?.parent;
+        addContext.textContent = parent ? "普通控件将添加到容器：" + parent
+          : next.edit_scope ? "将添加到组件定义：" + next.edit_scope.name : "将添加到页面：" + next.current_page;
       }
       document.body.classList.toggle("is-placing", !!placing);
     } catch (err) {
@@ -2347,15 +2606,20 @@
     const input = form.elements[name];
     if (!input) return;
     input.disabled = !enabled;
-    const label = input.closest("label");
-    if (label) label.classList.toggle("is-disabled", !enabled);
+    const label = input.closest(".color-field, label");
+    if (label) label.hidden = !enabled;
+    if (!enabled && input.hasAttribute("aria-invalid")) {
+      input.removeAttribute("aria-invalid");
+      input.classList.remove("is-invalid");
+    }
   }
 
   function renderComponentSummary(widget, next, mixed, hasSelection) {
     const summary = $("component-summary");
     if (!summary) return;
-    summary.hidden = !hasSelection;
-    if (!hasSelection) return;
+    summary.hidden = !hasSelection || !!next.run_mode;
+    document.querySelector(".component-summary-actions").hidden = summary.hidden;
+    if (summary.hidden) return;
     const ids = (next && next.selected_ids) || [];
     const multi = ids.length > 1;
     const type = $("component-summary-type");
@@ -2367,8 +2631,20 @@
     const copy = $("component-summary-copy");
     const remove = $("component-summary-delete");
     const readOnly = !!(next && next.run_mode) || summaryCommandInflight;
+    const arrange = $("selection-arrange");
+    arrange.hidden = !multi;
+    if (multi) {
+      for (const button of arrange.children) {
+        const needed = button.dataset.arrange.endsWith("space") ? 3 : 2;
+        button.disabled = readOnly || next.arrange_count < needed;
+        button.title = next.arrange_count < needed ? `需要 ${needed} 个独立、未锁定且可自由定位的控件` : button.getAttribute("aria-label");
+      }
+    }
     summary.classList.toggle("is-multi", multi);
-    if (type) type.textContent = multi ? "多选" : (WIDGET_TYPE_LABELS[(widget && widget.type) || ""] || (widget && widget.type) || "控件");
+    summary.dataset.category = multi ? "layout" : widgetCategory(widget);
+    const icon = multi ? "pages" : WIDGET_ICONS[widget?.native_mp4 ? "video" : widget?.type] || "widget";
+    $("component-summary-icon").setAttribute("href", "#icon-" + icon);
+    if (type) type.textContent = multi ? "多选" : (widgetTypeLabel(widget) || "控件");
     if (context) {
       const scope = next && next.edit_scope;
       context.textContent = scope ? ("组件 / " + (scope.label || scope.name || "定义")) : ("页面 / " + ((next && next.current_page) || ""));
@@ -2378,6 +2654,7 @@
       count.textContent = multi ? (ids.length + " 个") : "";
     }
     if (name) {
+      name.hidden = multi;
       name.disabled = multi || readOnly || !widget;
       if (multi) {
         name.value = "";
@@ -2392,14 +2669,18 @@
     const visibleMixed = mixed && mixed.has("visible");
     const lockedMixed = mixed && mixed.has("locked");
     if (visible) {
+      visible.hidden = multi && visibleMixed;
       visible.disabled = readOnly || multi && visibleMixed || !widget;
-      visible.textContent = visibleMixed ? "可见 · 混合" : (widget && widget.visible === false ? "显示" : "隐藏");
+      visible.querySelector("use").setAttribute("href", widget?.visible === false ? "#icon-eye-off" : "#icon-eye");
       visible.title = visibleMixed ? "多选控件的可见性不一致" : (widget && widget.visible === false ? "显示所选控件" : "隐藏所选控件");
+      visible.setAttribute("aria-label", visible.title);
     }
     if (lock) {
+      lock.hidden = multi && lockedMixed;
       lock.disabled = readOnly || multi && lockedMixed || !widget;
-      lock.textContent = lockedMixed ? "锁定 · 混合" : (widget && widget.locked ? "解锁" : "锁定");
+      lock.querySelector("use").setAttribute("href", widget?.locked ? "#icon-lock" : "#icon-unlock");
       lock.title = lockedMixed ? "多选控件的锁定状态不一致" : (widget && widget.locked ? "解锁所选控件" : "锁定所选控件");
+      lock.setAttribute("aria-label", lock.title);
     }
     if (copy) copy.disabled = readOnly || !ids.length;
     if (remove) remove.disabled = readOnly || !ids.length;
@@ -2407,54 +2688,68 @@
 
   function renderProps(widget, next) {
     const form = $("props");
-    const summaryName = $("component-summary-name");
-    if (form.dataset.selectionKey === JSON.stringify(next.selected_ids || []) &&
-        (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || form.contains(document.activeElement) || summaryName === document.activeElement)) return;
     const propsPane = $("props-pane");
     const pagePane = $("page-settings-pane");
-    const heading = document.querySelector("#props-pane > h2");
+    const heading = document.querySelector(".inspector-heading h2");
     const mixed = new Set((next && next.mixed_fields) || []);
     const sources = (next && next.property_sources) || {};
     const multiCount = (next && next.selected_ids && next.selected_ids.length) || 0;
     const hasSelection = !!widget || multiCount > 0;
-    if (propsPane) propsPane.hidden = !hasSelection;
-    if (pagePane) pagePane.hidden = hasSelection;
+    const multi = multiCount > 1;
+    propsPane.hidden = !hasSelection && !next.run_mode;
+    pagePane.hidden = hasSelection || next.run_mode;
+    form.hidden = !hasSelection || next.run_mode;
+    $("inspector-preview").hidden = !next.run_mode;
+    pagePane.querySelector(".prop-grid").hidden = !!next.edit_scope;
+    pagePane.querySelector("h2").textContent = next.edit_scope ? "组件定义" : "页面尺寸";
+    $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
     renderComponentSummary(widget, next, mixed, hasSelection);
-    if (!hasSelection) {
-      form.dataset.selectionKey = "[]";
+    const selectionKey = JSON.stringify(next.selected_ids || []);
+    if (colorPalette.open && colorPalette.dataset.selection !== selectionContextKey(next)) colorPalette.close();
+    if (form.hidden) {
+      form.dataset.selectionKey = selectionKey;
+      delete form.dataset.contextKey;
+      heading.textContent = "交互预览";
       return;
     }
-    if (heading) {
-      if (next && next.edit_scope) {
-        heading.textContent = "属性 · " + (next.edit_scope.label || "组件定义");
-      } else if (multiCount > 1) {
-        heading.textContent = "属性 · 多选 " + multiCount;
-      } else {
-        heading.textContent = "属性";
-      }
-    }
-    const type = widget && widget.type;
-    const hasText = ["label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview"].includes(type);
-    const hasRange = ["slider", "bar", "arc"].includes(type);
-    const hasTarget = type === "keyboard";
-    const hasImage = type === "image";
+    heading.textContent = multi ? "共同属性" : "控件属性";
+    const type = widget?.type;
+    const editable = new Set(next.editable_properties);
+    const canBind = !bindingUnavailable();
+    const eventsSupported = !!next.event_capability?.supported && !editorCommands.get("events").reason;
+    const hasParentChoice = (next.parent_options?.length || 0) > 1;
+    const hasKeyboardTarget = type === "keyboard" && next.widgets.some((item) => item.type === "textarea");
+    const contextKey = JSON.stringify([next.asset_context_token, next.current_page, next.edit_scope?.name, type,
+      next.lvgl_release, next.generator, next.editable_properties, widget?.layout_type, widget?.parent_layout_type,
+      widget?.component_prop_defaults, widget?.external_control_apis, mixed.has("visible"), mixed.has("locked"),
+      canBind, eventsSupported, hasParentChoice, hasKeyboardTarget]);
+    const sameContext = form.dataset.contextKey === contextKey && form.dataset.selectionKey === selectionKey;
+    if (!sameContext || (!pendingPropertyPatch && !propertyInflight.length)) renderExternalControl(widget, next);
+    if (sameContext && (pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty ||
+        colorPalette.open ||
+        (form.contains(document.activeElement) && !document.activeElement.matches(".color-swatch")) ||
+        $("component-summary-name") === document.activeElement)) return;
+    form.dataset.contextKey = contextKey;
+    const hasVideo = !!widget?.native_mp4 && !multi;
+    $("video-properties").hidden = !hasVideo;
+    $("video-filename").value = hasVideo ? widget.native_mp4 : "";
+    $("btn-replace-video").hidden = !hasVideo || !desktopFileIo;
     const fields = [
-      "id", "type", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
-      "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
+      "id", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
+      "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
       "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
     ];
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
-      const label = input.closest("label");
-      if ((document.activeElement === input || pendingPropertyPatch || propertyInflight.length || propertyFailure) && form.dataset.selectionKey === JSON.stringify(next.selected_ids || [])) return;
+      const label = input.closest(".color-field, label");
       if (mixed.has(name)) {
         input.value = "";
         input.placeholder = "混合值";
         if (label) label.classList.add("is-mixed");
       } else {
-        input.placeholder = input.getAttribute("data-placeholder") || input.placeholder || "";
+        if (input.placeholder === "混合值") input.placeholder = input.dataset.placeholder || "";
         if (label) label.classList.remove("is-mixed");
         if (["checked", "visible", "locked"].includes(name)) {
           const fallback = name === "visible" ? true : false;
@@ -2464,10 +2759,22 @@
         }
       }
       if (label) {
-        const source = sources[name];
-        if (source) label.dataset.valueSource = source;
-        else delete label.dataset.valueSource;
+        if (label.classList.contains("color-field")) syncColorSwatch(input);
+        const binding = !multi && widget?.binding?.[name];
+        const source = sources[name] || (name === "pressed_bg_color" && widget?.pressed_bg_color ? "按下态 style" : "默认");
+        label.dataset.valueSource = source;
+        if (binding) label.dataset.sourceMark = "bound";
+        else if (source !== "默认" && !mixed.has(name)) label.dataset.sourceMark = "set";
+        else delete label.dataset.sourceMark;
+        label.title = (binding ? "数据绑定 · " : "") + "值来源：" + (mixed.has(name) ? "混合值" : source) + " · 预览：" + label.dataset.updateKind;
       }
+    });
+    updateOpacityPercent(form.elements.opa);
+    form.querySelectorAll(".dimension").forEach((label) => {
+      const input = label.control;
+      const allowed = editable.has(input.name) && !mixed.has(input.name) && scrubValue(input) !== null;
+      label.classList.toggle("can-scrub", allowed);
+      label.querySelector(".scrub-prefix").title = allowed ? "左右拖动微调，Esc 取消" : "请直接输入尺寸或位置";
     });
     const parentSelect = form.elements.parent;
     if (parentSelect) {
@@ -2513,122 +2820,65 @@
     const supportedEvents = eventCapability && Array.isArray(eventCapability.events)
       ? eventCapability.events
       : Array.from((form.elements.event_trigger && form.elements.event_trigger.options) || []).map((option) => option.value);
-    const eventsSupported = !!widget && multiCount <= 1 && (!eventCapability || eventCapability.supported !== false) && supportedEvents.length > 0;
     const triggerSelect = form.elements.event_trigger;
     if (triggerSelect && eventCapability) {
       const requested = (widget && widget.event_trigger) || triggerSelect.value;
       triggerSelect.replaceChildren(...supportedEvents.map((eventName) => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
       triggerSelect.value = supportedEvents.includes(requested) ? requested : (supportedEvents[0] || "");
     }
-    const multi = multiCount > 1;
-    const caps = (next && next.property_capabilities) || {};
-    function enableByCapability(name, baseEnabled) {
-      const cap = caps[name];
-      const editable = !cap || cap.editable || cap.editor_only;
-      const enabled = !!baseEnabled && (cap ? !!cap.editable || !!cap.editor_only : true);
-      setFieldEnabled(form, name, enabled);
-      const input = form.elements[name];
-      const label = input && input.closest("label");
-      if (!label) return;
-      if (cap && !cap.editable && widget && widget[name] != null && widget[name] !== "") {
-        label.classList.add("is-readonly-capability");
-        label.dataset.capabilityReason = cap.reason || "当前后端只读保留";
-        input.readOnly = true;
-        input.disabled = false;
-      } else {
-        label.classList.remove("is-readonly-capability");
-        delete label.dataset.capabilityReason;
-        if (name !== "type" && name !== "asset") input.readOnly = false;
-      }
-      void editable;
+    for (const name of ["id", ...LIVE_PROPERTY_FIELDS, "asset", "image_align"]) {
+      setFieldEnabled(form, name, editable.has(name));
     }
-    enableByCapability("id", !!widget && !multi);
-    setFieldEnabled(form, "type", !!widget);
-    enableByCapability("text", !!hasText || (multi && !type));
-    enableByCapability("text_color", !!hasText || (multi && !type));
-    enableByCapability("font_size", !!hasText || (multi && !type));
-    enableByCapability("font_family", !!hasText || (multi && !type));
-    enableByCapability("min_value", !!hasRange || (multi && !type));
-    enableByCapability("max_value", !!hasRange || (multi && !type));
-    enableByCapability("value", !!hasRange || (multi && !type));
-    enableByCapability("target", !!hasTarget && !multi);
-    enableByCapability("asset", !!hasImage && !multi);
-    enableByCapability("image_align", !!hasImage && !multi);
-    enableByCapability("checked", ["switch", "checkbox", "led"].includes(type) || (multi && !type));
-    enableByCapability("visible", !!widget);
-    enableByCapability("locked", !!widget);
-    enableByCapability("parent", !!widget && !multi);
-    // Event bindings are represented by `events` in the DSL, not by a field
-    // in property_capabilities.  Their support must therefore come from the
-    // widget's event capability, otherwise every event control is disabled.
-    ["event_trigger", "event_action", "event_page", "event_target"].forEach((name) => {
-      const input = form.elements[name];
-      const label = input && input.closest("label");
-      if (label) {
-        label.classList.remove("is-readonly-capability");
-        delete label.dataset.capabilityReason;
-      }
-    });
+    // The summary already has single-click visibility and lock actions. For a
+    // mixed selection, offer an explicit destination state rather than a toggle.
+    for (const name of ["visible", "locked"]) setFieldEnabled(form, name, editable.has(name) && mixed.has(name));
+    setFieldEnabled(form, "target", editable.has("target") && hasKeyboardTarget);
+    const align = form.elements.image_align;
+    const stretch = align.querySelector('[value="stretch"]');
+    stretch.hidden = stretch.disabled = next.lvgl_release === "8.4.0";
+    if (stretch.disabled && align.value === "stretch") align.selectedIndex = -1;
+    setFieldEnabled(form, "parent", editable.has("parent") && hasParentChoice);
+    setFieldEnabled(form, "pressed_bg_color", !editorCommands.get("pressed-style").reason);
+    if (colorPalette.open && form.elements[colorPalette.dataset.field].disabled) colorPalette.close();
+    form.querySelector('[data-group="identity"]').hidden = !form.querySelector('[data-group="identity"] label:not([hidden])');
+    form.querySelector('[data-group="event"]').hidden = !eventsSupported;
     setFieldEnabled(form, "event_trigger", eventsSupported);
     setFieldEnabled(form, "event_action", eventsSupported);
     form.dataset.eventsSupported = eventsSupported ? "true" : "false";
     form.dataset.eventSourceTrigger = (widget && widget.event_trigger) || "";
     setEventDependentFields(form);
-    const eventHint = $("event-capability-hint");
-    if (eventHint) {
-      eventHint.hidden = eventsSupported;
-      eventHint.textContent = multi
-        ? "多选时不修改事件，避免意外覆盖每个控件的现有逻辑。"
-        : "当前控件没有可生成的事件绑定。";
-    }
-    ["x", "y", "width", "height", "bg_color", "border_color", "border_width", "radius", "opa"].forEach((name) => {
-      enableByCapability(name, !!widget);
-    });
-    const pick = $("btn-pick-image");
-    if (pick) pick.disabled = !hasImage || multi;
+    $("btn-pick-image").disabled = !editable.has("asset");
+    $("btn-binding-wizard").hidden = !canBind;
+    $("binding-entry-hint").hidden = !canBind;
+    form.querySelector('[data-group="data"]').hidden = !canBind && !editable.has("value");
     renderComponentProps(widget, next, sources);
     renderLayoutPanel(widget, next);
-    renderExternalControl(widget, next);
-    form.dataset.selectionKey = JSON.stringify(next.selected_ids || []);
+    form.dataset.selectionKey = selectionKey;
   }
 
   function renderComponentProps(widget, next, sources) {
-    let host = $("component-props");
-    if (!host) {
-      host = document.createElement("details");
-      host.id = "component-props";
-      host.className = "prop-group";
-      host.innerHTML = "<summary>实例覆盖</summary><div class=\"prop-grid\" data-role=\"component-props\"></div>";
-      const form = $("props");
-      const submit = form && form.querySelector('button[type="submit"]');
-      if (form && submit) form.insertBefore(host, submit);
-      else if (form) form.appendChild(host);
-    }
+    const host = $("component-props");
     const grid = host.querySelector("[data-role='component-props']");
-    const isInstance = widget && widget.type === "component" && !(next && next.edit_scope);
-    host.hidden = !isInstance;
-    if (!isInstance || !grid) {
-      if (grid) grid.innerHTML = "";
-      return;
-    }
-    host.open = true;
-    const props = (widget.component_props || widget.props || {});
-    const keys = Object.keys(props);
-    if (!keys.length) keys.push("title");
-    grid.innerHTML = "";
-    keys.forEach((key) => {
+    const defaults = widget?.component_prop_defaults || {};
+    host.hidden = widget?.type !== "component" || next.selected_ids.length !== 1 || !Object.keys(defaults).length;
+    grid.replaceChildren();
+    if (host.hidden) return;
+    const props = widget.component_props || {};
+    Object.entries(defaults).forEach(([key, defaultValue]) => {
       const label = document.createElement("label");
       label.className = "span-2";
-      label.dataset.valueSource = (sources && sources["prop:" + key]) || "组件覆盖";
-      label.dataset.updateKind = "热更新";
+      label.dataset.valueSource = sources["prop:" + key] || "组件默认";
+      if (label.dataset.valueSource !== "组件默认") label.dataset.sourceMark = "set";
+      label.title = "值来源：" + label.dataset.valueSource + " · 预览：重建 · 留空使用组件默认值";
       const input = document.createElement("input");
       input.name = "prop__" + key;
       input.value = props[key] != null ? props[key] : "";
-      input.placeholder = key;
+      input.placeholder = String(defaultValue ?? "") || "使用组件默认值";
       label.appendChild(document.createTextNode(key + " "));
       label.appendChild(input);
       grid.appendChild(label);
       input.addEventListener("input", () => {
+        pendingPropertyTarget = capturePropertyTarget(widget.id);
         pendingPropertyPatch = Object.assign(pendingPropertyPatch || {}, {
           props: Object.assign({}, (pendingPropertyPatch && pendingPropertyPatch.props) || {}, { [key]: input.value }),
         });
@@ -2642,24 +2892,29 @@
   let settingsResourceToken = null;
   function openDisplayLibrary() {
     const project = window.CanvasBridgeClient.snapshot;
-    if (!project) return;
+    if (!project || lastUiState.run_mode) return;
     const target = project.display_target || project.screen;
     settingsRevision = window.CanvasBridgeClient.revision;
     settingsResourceToken = lastUiState?.asset_context_token;
     $("target-lvgl").replaceChildren(...sdkOptions());
     $("target-lvgl").value = lastUiState?.lvgl_release || "";
     $("target-fit").checked = !!project.display_target;
+    $("target-dimensions").hidden = !$("target-fit").checked;
     $("target-width").value = target.width;
     $("target-height").value = target.height;
-    const base = lastUiState?.selected_widget?.asset;
+    const widget = lastUiState.selected_ids.length === 1 ? lastUiState.selected_widget : null;
+    const base = widget?.type === "image" ? widget.asset : "";
     const versions = project.image_variants?.[base] || {};
-    $("variant-description").textContent = base
-      ? [base + " (1×)", ...Object.entries(versions).map(([d, file]) => `${file} (${d}×)`)].join(" · ")
-      : "请先选择图片控件。";
+    $("image-variants").hidden = !base;
+    $("variant-description").textContent = [base + " (1×)", ...Object.entries(versions).map(([d, file]) => `${file} (${d}×)`)].join(" · ");
     $("variant-file").value = "";
+    updateVariantActions();
     const definitions = project.components || [];
     $("shared-definitions").replaceChildren(...definitions.map(c => new Option(c.name, c.name)));
-    $("display-library-feedback").textContent = lastUiState?.run_mode ? "设置为只读，请返回编辑后修改。" : "";
+    $("library-definitions").hidden = !definitions.length;
+    $("shared-insert").hidden = !!lastUiState.edit_scope;
+    $("shared-extract").hidden = !widget || widget.type === "component";
+    $("display-library-feedback").textContent = "";
     $("display-library").showModal();
   }
 
@@ -2672,11 +2927,23 @@
       $("display-library-feedback").textContent = err.message;
     }
   }
-  $("display-library-open")?.addEventListener("click", async () => {
+  async function showDisplayLibrary(field) {
     const flushed = await flushPendingEdits();
-    if (flushed.ok) openDisplayLibrary();
-  });
+    if (!flushed.ok) return flushed;
+    openDisplayLibrary();
+    if (field) $(field).focus();
+  }
+  $("display-library-open")?.addEventListener("click", () => showDisplayLibrary());
   $("display-library-close")?.addEventListener("click", () => $("display-library").close());
+  $("target-fit").addEventListener("change", () => { $("target-dimensions").hidden = !$("target-fit").checked; });
+  function updateVariantActions() {
+    const base = lastUiState.selected_widget?.asset;
+    const versions = window.CanvasBridgeClient.snapshot.image_variants?.[base];
+    $("variant-remove").hidden = !versions?.[$("variant-density").value];
+    $("variant-save").hidden = !$("variant-file").files.length;
+  }
+  $("variant-density").addEventListener("change", updateVariantActions);
+  $("variant-file").addEventListener("change", updateVariantActions);
   $("target-save")?.addEventListener("click", () => saveLibrarySetting("set_display_target", {
     lvgl_release: $("target-lvgl").value,
     target: $("target-fit").checked ? { width: Number($("target-width").value), height: Number($("target-height").value) } : null,
@@ -2712,6 +2979,19 @@
       saveLibrarySetting("save_component_definition", { definition });
     } catch (err) { $("display-library-feedback").textContent = err.message; }
   });
+
+  async function pickVideo(replaceId) {
+    closeAddWidget();
+    const prepared = await preparePreviewEdits();
+    if (!prepared.ok) { reportEditFailure(prepared); return; }
+    const payload = { page: lastUiState.current_page, revision: lastUiState.revision,
+      asset_context_token: lastUiState.asset_context_token, replace_id: replaceId };
+    const result = await commandAsync("import_video", payload);
+    if (result.cancelled) return;
+    if (!result.ok) { showPreviewFeedback("error", result.error || "未能添加视频"); return; }
+    showProperties();
+    showPreviewFeedback("success", "视频已就绪 · 点「原生验证」播放");
+  }
 
   function pickImage(replace) {
     const input = $("file-image");
@@ -2861,6 +3141,27 @@
   }
 
   function bindComponentSummary() {
+    for (const [mode, label, icon, angle] of [
+      ["left", "左对齐", "align-start", 0], ["hcenter", "水平居中", "align-center", 0], ["right", "右对齐", "align-start", 180],
+      ["top", "顶对齐", "align-start", 90], ["vcenter", "垂直居中", "align-center", 90], ["bottom", "底对齐", "align-start", 270],
+      ["hspace", "水平等距分布", "distribute", 0], ["vspace", "垂直等距分布", "distribute", 90],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.arrange = mode;
+      button.setAttribute("aria-label", label);
+      const glyph = workbenchIcon(icon);
+      glyph.style.transform = `rotate(${angle}deg)`;
+      button.append(glyph);
+      button.addEventListener("click", () => {
+        const state = lastUiState;
+        void runSummaryCommand("arrange_selection", {
+          mode, target_ids: state.selected_ids.slice(), target_page: state.current_page,
+          target_scope: state.edit_scope?.name || "", asset_context_token: state.asset_context_token,
+        }, "已" + label);
+      });
+      $("selection-arrange").append(button);
+    }
     const name = $("component-summary-name");
     const visible = $("component-summary-visible");
     const lock = $("component-summary-lock");
@@ -2970,7 +3271,7 @@
   }
 
   function showWidgetContextMenu(x, y, widget, selectedIds) {
-    if (!widget) return;
+    if (!widget || lastUiState?.run_mode) return;
     const ids = contextTargetIds(widget.id, selectedIds);
     // Give immediate visual feedback, while each action still awaits selection
     // and pending Inspector input before modifying the document.
@@ -2979,17 +3280,17 @@
     const isVisible = widget.visible !== false;
     const isLocked = !!widget.locked;
     const items = [];
-    if (widget.type === "component") {
+    if (!multi && widget.type === "component") {
       items.push({ label: "进入组件定义", run: () => command("enter_component", { id: widget.id }) });
     }
     items.push({ label: "在属性面板编辑", run: openContextInspector });
     items.push({ separator: true });
-    items.push({ label: "重命名", run: async () => {
+    items.push({ label: "重命名", disabled: multi, run: async () => {
       const prepared = await prepareContextSelection(widget.id, ids);
       if (prepared) renameWidget(widget.id);
     } });
     items.push({ label: "复制", run: () => runWidgetContextCommand(widget, ids, "copy", {}, "已复制所选控件；右键可粘贴") });
-    items.push({ label: "粘贴为新控件", run: () => runWidgetContextCommand(widget, ids, "paste") });
+    items.push({ label: "粘贴为新控件", disabled: !lastUiState.can_paste, run: () => runWidgetContextCommand(widget, ids, "paste") });
     items.push({ separator: true });
     items.push({
       label: isVisible ? (multi ? "隐藏所选控件" : "隐藏控件") : (multi ? "显示所选控件" : "显示控件"),
@@ -3000,13 +3301,25 @@
       run: () => patchWidgetFromContext(widget, ids, { locked: !isLocked }, !isLocked ? "已解锁所选控件" : "已锁定所选控件"),
     });
     if (multi) {
-      items.push({ separator: true });
-      items.push({ label: "组合为容器", run: () => runWidgetContextCommand(widget, ids, "group", {}, "已组合所选控件") });
-      items.push({ label: "左对齐", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "left" }, "已左对齐所选控件") });
-      items.push({ label: "水平居中", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "hcenter" }, "已水平居中所选控件") });
-      items.push({ label: "顶对齐", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "top" }, "已顶对齐所选控件") });
-      items.push({ label: "垂直居中", run: () => runWidgetContextCommand(widget, ids, "align", { mode: "vcenter" }, "已垂直居中所选控件") });
-    } else if (widget.type === "container") {
+      const byId = new Map(lastUiState.widgets.map((row) => [row.id, row]));
+      const selected = new Set(ids);
+      const rows = ids.map((id) => byId.get(id)).filter(Boolean);
+      const rootParents = new Set();
+      for (const row of rows) {
+        let parent = row.parent;
+        while (parent && !selected.has(parent)) parent = byId.get(parent)?.parent;
+        if (!parent) rootParents.add(row.parent);
+      }
+      const canGroup = rootParents.size === 1;
+      const canAlign = rows.every((row) => !["flex", "grid"].includes(byId.get(row.parent)?.layout_type));
+      if (canAlign || canGroup) items.push({ separator: true });
+      if (canGroup) items.push({ label: "组合为容器", run: () => runWidgetContextCommand(widget, ids, "group", {}, "已组合所选控件") });
+      if (canAlign) {
+        for (const [label, mode] of [["左对齐", "left"], ["水平居中", "hcenter"], ["顶对齐", "top"], ["垂直居中", "vcenter"]]) {
+          items.push({ label, run: () => runWidgetContextCommand(widget, ids, "align", { mode }, "已" + label + "所选控件") });
+        }
+      }
+    } else if (widget.type === "container" && lastUiState.widgets.some((item) => item.parent === widget.id)) {
       items.push({ separator: true });
       items.push({ label: "解散容器", run: () => runWidgetContextCommand(widget, ids, "ungroup", {}, "已解散容器") });
     }
@@ -3035,14 +3348,14 @@
         menu.appendChild(divider);
         return;
       }
+      if (item.disabled) return;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = item.label;
-      btn.disabled = !!item.disabled;
       btn.classList.toggle("danger", !!item.danger);
       btn.addEventListener("click", () => {
         hideContextMenu();
-        if (!item.disabled && item.run) item.run();
+        if (item.run) item.run();
       });
       menu.appendChild(btn);
     });
@@ -3201,12 +3514,83 @@
     }
   }
 
+  function positionWidgetPicker() {
+    const picker = $("add-widget-popover");
+    if (picker.hidden) return;
+    const anchor = $("btn-add-widget").getBoundingClientRect();
+    const left = Math.min(anchor.left, window.innerWidth - picker.offsetWidth - 8);
+    picker.style.left = Math.max(8, left) + "px";
+    picker.style.setProperty("--popover-top", anchor.bottom + 6 + "px");
+  }
+
+  function closeAddWidget(restoreFocus = false) {
+    const picker = $("add-widget-popover");
+    if (picker.hidden) return;
+    picker.hidden = true;
+    const trigger = $("btn-add-widget");
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  }
+
   function openAddWidget() {
+    $("btn-add-widget").setAttribute("aria-expanded", "true");
     $("add-widget-popover").hidden = false;
+    positionWidgetPicker();
     const input = $("widget-type-search");
     input.value = "";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.focus();
+  }
+
+  function editUnavailable() {
+    if (!lastUiState) return "正在载入工程。";
+    return lastUiState.run_mode ? "请先点「编辑」退出交互预览。" : "";
+  }
+
+  function widgetUnavailable(type) {
+    const reason = editUnavailable();
+    if (reason) return reason;
+    if (type === "scale" && lastUiState.lvgl_release === "8.4.0") return "LVGL 8.4.0 没有 Scale，请搜索「添加仪表」。";
+    if (type === "component" && lastUiState.edit_scope) return "请退出组件定义，再向页面插入实例。";
+    if (type === "component" && !window.CanvasBridgeClient.snapshot?.components?.length) {
+      return "工程还没有公共组件，请先通过「复用公共组件」创建或导入定义。";
+    }
+    if (type === "video") {
+      if (!desktopFileIo || lastUiState.edit_scope) return "请在桌面编辑器的页面编辑模式下添加视频。";
+      if (lastUiState.widgets?.some((widget) => widget.native_mp4)) return "每页限一个视频；选中已有视频，在属性中点「更换视频」。";
+    }
+    return "";
+  }
+
+  async function chooseWidgetType(type, place = false) {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const reason = widgetUnavailable(type);
+    if (reason) return { ok: false, error: reason };
+    recentWidgetTypes = [type, ...recentWidgetTypes.filter((item) => item !== type)].slice(0, 8);
+    try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* optional history */ }
+    if (type === "video") return pickVideo();
+    if (type === "image" && !place) return pickImage(false);
+    return commandAsync(place ? "arm_place" : "add_widget", { widget_type: type });
+  }
+
+  function singleWidgetUnavailable(matches, hint) {
+    const reason = editUnavailable();
+    if (reason) return reason;
+    const widget = lastUiState.selected_widget;
+    return lastUiState.selected_ids?.length === 1 && widget && matches(widget) ? "" : hint;
+  }
+
+  function dataSdkReason(state) {
+    return state?.lvgl_release === "8.4.0" ? "设备数据契约需要 LVGL 9.5.0（生成 API v3/v4）。可在「屏幕适配与设备 SDK」查看目标。" : "";
+  }
+
+  function bindingUnavailable() {
+    const reason = editUnavailable() || dataSdkReason(lastUiState);
+    if (reason) return reason;
+    if (lastUiState.edit_scope) return "组件定义通过公开端口取值。请退出定义，选中页面上的实例接线。";
+    if (!lastUiState.selected_ids?.length) return "先选中要显示数据的控件，例如进度条或圆弧。";
+    return selectedBindingProperties(lastUiState).size ? "" : "所选控件没有可连接的共同属性或公开端口。";
   }
 
   async function validateProject() {
@@ -3218,31 +3602,90 @@
   }
 
   function createEditorCommands() {
-    const desktop = () => desktopFileIo;
     const canSwitchMode = () => !nativePreviewActionPending;
+    const desktopOnly = () => desktopFileIo ? "" : "此操作需要桌面编辑器。";
     const definitions = [
+      { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"],
+        description: "按用途挑选文本、输入控件或仪表。先选容器，再添加的普通控件会放入其中。", unavailable: editUnavailable, run: openAddWidget },
+      { id: "layout", label: "自动排列子控件 · Flex / Grid", keywords: "自动布局 弹性布局 自动换行 横排 竖排 网格布局 对齐 间距",
+        description: "在容器的「位置与尺寸」中，用 Flex 按行列排布，或用 Grid 指定网格位置。",
+        unavailable: () => singleWidgetUnavailable((w) => CONTAINER_TYPES.has(w.type), "请单选要排列子项的父容器；也可以搜索「添加容器」。"),
+        run: () => showProperties("layout_type") },
+      { id: "color-palette", label: "背景色 · 打开色盘", keywords: "本工程用色 复用颜色 最近颜色 调色板 配色 选颜色 自定义颜色 自选颜色 拾色器 color picker",
+        description: "复用其他页面或组件的颜色，也可从常用色和色谱中选择。文字、边框和按钮按下色也可在「外观」中点色块设置。",
+        unavailable: () => editUnavailable() || (lastUiState.editable_properties?.includes("bg_color") ? "" : "请先选中要配色的控件。"),
+        run: () => {
+          const swatch = $("props").querySelector('[data-field="bg_color"] .color-swatch');
+          showProperties(swatch);
+          return openColorPalette($("props").elements.bg_color);
+        } },
+      { id: "pressed-style", label: "按钮按下变色 · 状态样式", keywords: "按钮按下后变色 按下反馈 按钮按压颜色 按钮反馈 pressed state style",
+        description: () => "在「外观」设置按住按钮时的背景色，松开恢复常态。" +
+          (lastUiState?.lvgl_release === "8.4.0" ? "用「原生验证」查看 LVGL 8 的效果。" : "在「交互预览」中按住按钮试色。"),
+        unavailable: () => singleWidgetUnavailable((w) => w.type === "button" && window.CanvasBridgeClient.snapshot?.framework === "lvgl",
+          "请在 LVGL 工程中单选一个按钮；也可以搜索「添加按钮」。"),
+        run: () => showProperties("pressed_bg_color") },
+      { id: "events", label: "跳转页面与控件联动 · 事件", keywords: "点击跳转 点击按钮切换页面 返回上一页 点击事件 显示隐藏 用户回调 callback navigate",
+        description: "在「事件」选择触发条件和动作，例如点击后打开设置页、隐藏控件或调用 C 回调。",
+        unavailable: () => singleWidgetUnavailable(() => lastUiState.event_capability?.events?.length,
+          "请单选一个支持事件的控件，例如按钮或开关。") ||
+          (lastUiState.edit_scope && lastUiState.lvgl_release === "8.4.0" ? "LVGL 8 设备目标不生成组件内部事件，请在页面中配置。" : ""),
+        run: () => showProperties("event_trigger") },
+      { id: "bind-data", label: "显示传感器数值 · 设备数据绑定", keywords: "数据接线 显示温度 设备数据点 读写 同步 双向绑定 传感器数据 sensor binding",
+        description: "把进度条的数值等属性连接到设备数据点，可先用模拟值验证，再接入设备。",
+        unavailable: bindingUnavailable, run: openBindingWizard },
+      { id: "display-target", label: "屏幕适配与设备 SDK", keywords: "分辨率 屏幕缩放 更换版本 切换版本 LVGL 8.4.0 9.5.0 display target",
+        description: "保留设计尺寸，为目标屏幕等比缩放、居中留边，或切换工程使用的 LVGL 版本。",
+        unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
+      { id: "design-review", label: "设计校对 · 参考图与局部改稿", keywords: "设计图 还原 叠图 对照 取色 测距 像素差异 复用外观 第二版 改稿 冲突",
+        description: "叠加本页参考 PNG、比较渲染像素，或按控件 ID 审阅两版工程的外观变化。",
+        unavailable: editUnavailable, run: async () => {
+          const prepared = await preparePreviewEdits();
+          if (!prepared.ok) return prepared;
+          window.DesignReview.open();
+        } },
+      { id: "shared-components", label: "复用公共组件", keywords: "组件库 重复使用 控件模板 复用卡片 跨页面复用 component",
+        description: "把控件树存为定义，再插入多个实例；修改定义会一起更新。含事件的公共组件需要 LVGL 9 / API v4。",
+        unavailable: editUnavailable, run: () => showDisplayLibrary("shared-name") },
+      { id: "range", label: "设置数值范围与初始值", keywords: "上限 下限 最大值 最小值 进度 百分比 range",
+        description: "在「数据」设置滑块、进度条或圆弧的范围和当前值。",
+        unavailable: () => singleWidgetUnavailable((w) => ["slider", "bar", "arc"].includes(w.type), "请单选一个滑块、进度条或圆弧。"),
+        run: () => showProperties("min_value") },
+      { id: "external-api", label: "用 C 更新控件 · 外部控制", keywords: "固件刷新 设备代码 设置属性 setter API",
+        description: "在「外部控制」勾选要从固件更新的属性，生成 C 接口，无需建立数据点。需要生成 API v2 或更高版本。",
+        unavailable: () => singleWidgetUnavailable((w) => externalControlEntries(w, lastUiState).length, "请单选有独立 C 属性接口的 LVGL 控件；已接线的属性沿用数据绑定。"),
+        run: () => showProperties($("external-control-properties").querySelector("input")) },
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
-      { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, enabled: desktop, run: () => saveProject(true) },
+      { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, unavailable: desktopOnly, run: () => saveProject(true) },
       { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
       { id: "new", label: "新建空白工程", shortcuts: ["Ctrl+N"], run: newProject },
-      { id: "example", label: "加载示例", run: loadExample },
+      { id: "example", label: "加载示例", description: "打开自带的控件示例工程，查看控件组合和属性设置。", run: loadExample },
       { id: "undo", label: "撤销", shortcuts: ["Ctrl+Z"], run: () => commandAsync("undo") },
       { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
-      { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"], run: openAddWidget },
       { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("design") },
-      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("run") },
-      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证", enabled: () => desktop() && canSwitchMode() && !previewModeAction, run: () => performPreviewAction("native") },
-      { id: "generate", label: "生成 LVGL 源文件", shortcuts: ["Ctrl+Shift+G"], allowInInput: true, enabled: desktop, run: generateProject },
+      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode,
+        description: () => lastUiState?.lvgl_release === "8.4.0" ? "LVGL 8 使用近似画布预览；精确外观请用「原生验证」。" : "在画布上操作控件，试验事件与页面跳转。", run: () => performPreviewAction("run") },
+      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证",
+        keywords: "模拟器 运行原片 播放视频 simulator", description: "用当前 SDK 在 Windows 编译运行；MP4 原片在这里播放。",
+        unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeAction, run: () => performPreviewAction("native") },
+      { id: "generate", label: "生成 LVGL 源文件", keywords: "导出 C代码 固件 移植 CMake", description: "选择目标 SDK，检查兼容性后导出可编译的 C 工程。",
+        shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
       { id: "validate", label: "校验工程", run: validateProject },
       { id: "properties", label: "打开属性", run: showProperties },
       { id: "fit", label: "适应页面", run: fitCanvas },
-      { id: "focus", label: "定位选中", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
-      ...[["issues", "问题"], ["code", "代码"], ["data", "数据"], ["dsl", "DSL"], ["log", "日志"]].map(([id, label]) =>
-        ({ id: id, label: "打开" + label, run: () => openBottomDrawer(id) })),
+      { id: "focus", label: "定位选中", unavailable: () => lastUiState?.selected_ids?.length ? "" : "请先选中控件。", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
+      ...[["issues", "问题", "定位工程校验发现的错误和警告。"], ["code", "代码", "查看当前工程生成的 C 源文件。"],
+        ["data", "数据", "在数据中心管理数据点，注入模拟值、查看读写状态或重放调试场景。"],
+        ["dsl", "DSL", "编辑工程的 JSON 描述，校验后应用到画布。"], ["log", "日志", "查看编辑器和原生验证的运行日志。"]]
+        .map(([id, label, description]) => ({ id, label: "打开" + label, description, run: () => openBottomDrawer(id) })),
       { id: "reset-page", label: "重置当前页运行态", run: () => commandAsync("reset_runtime_state", { layer: "page" }) },
       { id: "reset-all", label: "重置全部运行态", run: () => commandAsync("reset_runtime_state", { layer: "all" }) },
-      { id: "repair", label: "修复 WebView2", enabled: desktop, run: () => command("repair_webview2") },
-      { id: "palette", label: "命令面板", shortcuts: ["Ctrl+K"], allowInInput: true, palette: false, run: openCommandPalette },
+      { id: "repair", label: "修复 WebView2", unavailable: desktopOnly, run: () => command("repair_webview2") },
+      ...Object.entries(WIDGET_USES).map(([type, description]) => ({
+        id: "add-" + type, label: "添加" + WIDGET_TYPE_LABELS[type], description,
+        unavailable: () => widgetUnavailable(type), run: () => chooseWidgetType(type),
+      })),
+      { id: "palette", label: "功能搜索", shortcuts: ["Ctrl+K"], allowInInput: true, palette: false, run: openCommandPalette },
     ];
     return window.CommandRegistry.create(definitions, { onResult: (result) => {
       if (result && result.ok === false && result.error && !result.cancelled) reportEditFailure(result);
@@ -3290,9 +3733,13 @@
     const menu = $("ctx-menu");
     if (menu && !menu.hidden && !menu.contains(ev.target)) hideContextMenu();
     const popover = $("add-widget-popover");
-    if (popover && !popover.hidden && !popover.contains(ev.target) && ev.target !== $("btn-add-widget")) popover.hidden = true;
+    if (!popover.hidden && !popover.contains(ev.target) && !$("btn-add-widget").contains(ev.target)) closeAddWidget();
     const diagnostic = $("status-diagnostics-popover");
     if (diagnostic && !diagnostic.hidden && !diagnostic.contains(ev.target) && ev.target !== $("status-diagnostics")) diagnostic.hidden = true;
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    const palette = $("command-palette");
+    if (!palette.hidden && !palette.contains(ev.target) && !$("btn-command-palette").contains(ev.target)) commandPaletteController.close();
   });
   window.addEventListener("blur", hideContextMenu);
   window.addEventListener("resize", hideContextMenu);
@@ -3328,6 +3775,7 @@
   }
   relocateTypeBar();
 
+  $("btn-replace-video").addEventListener("click", () => { void pickVideo(lastUiState.selected_widget.id); });
   $("btn-pick-image").addEventListener("click", (ev) => {
     ev.preventDefault();
     pickImage(true);
@@ -3346,27 +3794,24 @@
   if ($("btn-external-control-none")) $("btn-external-control-none").addEventListener("click", () => {
     setAllExternalControlProperties(false);
   });
-  $("props").elements.event_action.addEventListener("change", () => {
-    const form = $("props");
-    const action = form.elements.event_action.value;
-    const hasWidget = !!(form.elements.id && form.elements.id.value);
-    setFieldEnabled(form, "event_page", hasWidget && action === "navigate");
-    setFieldEnabled(form, "event_target", hasWidget && ["toggle", "show", "hide"].includes(action));
-  });
-
   const actionButtons = {
-    "btn-design": "design", "btn-run": "run", "btn-sim": "native", "btn-repair": "repair",
+    "btn-design": "design", "inspector-edit": "design", "btn-run": "run", "btn-sim": "native", "btn-repair": "repair",
     "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
-    "btn-fit-canvas": "fit", "btn-focus-selection": "focus",
+    "btn-fit-canvas": "fit", "btn-focus-selection": "focus", "btn-binding-wizard": "bind-data",
   };
   function refreshActionButtons() {
     document.querySelectorAll("[data-editor-command]").forEach((button) => {
       const entry = editorCommands.get(button.dataset.editorCommand);
       if (!entry) return;
       button.disabled = !entry.enabled;
+      if (entry.id === "add-widget" || entry.id === "focus") button.hidden = !!entry.reason;
       button.setAttribute("aria-busy", String(entry.busy));
-      if (entry.shortcut) button.title = entry.label + " (" + entry.shortcut + ")";
+      if (entry.reason || entry.description || entry.shortcut) {
+        button.title = entry.reason || (entry.description || entry.label) + (entry.shortcut ? " (" + entry.shortcut + ")" : "");
+      }
+      if (entry.id === "bind-data") $("binding-entry-hint").textContent = entry.reason || entry.description;
     });
+    if (!$("add-widget-popover").hidden) filterWidgetTypes();
   }
   function bindActionButton(button, id) {
     if (!button) return;
@@ -3390,6 +3835,15 @@
     command("set_screen", { width: Number($("page-screen-w").value), height: Number($("page-screen-h").value) });
   });
   $("page-current-select").addEventListener("change", (ev) => command("set_page", { page: ev.target.value }));
+  $("page-actions").addEventListener("beforetoggle", (ev) => {
+    if (ev.newState !== "open") return;
+    const rect = $("page-actions-open").getBoundingClientRect();
+    $("page-actions").style.left = Math.max(4, rect.right - 144) + "px";
+    $("page-actions").style.top = rect.bottom + 4 + "px";
+  });
+  $("page-actions").addEventListener("click", (ev) => {
+    if (ev.target.closest("button")) $("page-actions").hidePopover();
+  });
   $("page-search").addEventListener("input", (ev) => {
     pageFilter = String(ev.target.value || "").trim().toLowerCase();
     const list = $("page-list");
@@ -3403,7 +3857,7 @@
   });
   $("btn-open-drawer").addEventListener("click", () => openBottomDrawer($("btn-open-drawer").dataset.drawerPanel || "issues"));
   $("btn-close-drawer").addEventListener("click", closeBottomDrawer);
-  $("btn-close-add").addEventListener("click", () => { $("add-widget-popover").hidden = true; });
+  $("btn-close-add").addEventListener("click", () => closeAddWidget(true));
   $("status-diagnostics").addEventListener("click", () => {
     let panel = $("status-diagnostics-popover");
     if (!panel) {
@@ -3418,21 +3872,21 @@
       : "当前暂无性能采样";
     panel.hidden = !panel.hidden;
   });
-  $("widget-type-search").addEventListener("input", (ev) => {
-    const query = String(ev.target.value || "").trim().toLowerCase();
+  function filterWidgetTypes() {
+    const results = new Map(editorCommands.search($("widget-type-search").value).map((entry) => [entry.id, entry]));
+    let anyVisible = false;
+    $("type-bar").querySelectorAll("button[data-type]").forEach((button) => {
+      const entry = results.get("add-" + button.dataset.type);
+      button.disabled = !entry?.enabled;
+      button.hidden = !entry || !!entry.reason;
+      if (!button.hidden) anyVisible = true;
+    });
     $("type-bar").querySelectorAll(".type-group").forEach((group) => {
-      let visible = false;
-      group.querySelectorAll("button[data-type]").forEach((button) => {
-        const hit = !query || (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) >= 0;
-        button.hidden = !hit;
-        visible = visible || hit;
-      });
-      group.hidden = !visible;
+      group.hidden = !group.querySelector("button[data-type]:not([hidden])");
     });
-    $("type-bar").querySelectorAll(":scope > button[data-type]").forEach((button) => {
-      button.hidden = !!query && (button.textContent + " " + button.dataset.type).toLowerCase().indexOf(query) < 0;
-    });
-  });
+    $("widget-type-empty").hidden = anyVisible;
+  }
+  $("widget-type-search").addEventListener("input", filterWidgetTypes);
 
   document.querySelectorAll("[data-cmd]").forEach((btn) => {
     const action = btn.getAttribute("data-cmd");
@@ -3552,28 +4006,25 @@
       if (cmd === "del-row" && rows.length > 1) rows.pop();
       form.elements.grid_columns.value = cols.join(",");
       form.elements.grid_rows.value = rows.join(",");
+      updateGridTrackActions();
     });
   });
   if ($("props") && $("props").elements.layout_type) {
     $("props").elements.layout_type.addEventListener("change", () => {
-      const fakeWidget = {
-        type: $("props").elements.type.value,
-        layout_type: $("props").elements.layout_type.value,
-        layout: { type: $("props").elements.layout_type.value },
-        managed_by_layout: false,
-        parent_layout_type: "absolute",
-      };
-      renderLayoutPanel(fakeWidget, { selected_ids: ["x"] });
+      const type = $("props").elements.layout_type.value;
+      const panel = $("layout-panel");
+      panel.querySelector('[data-role="flex-layout"]').hidden = type !== "flex";
+      panel.querySelector('[data-role="grid-layout"]').hidden = type !== "grid";
     });
   }
 
   $("props").addEventListener("submit", (ev) => {
     ev.preventDefault();
-    pendingPropertyPatch = null;
+    const form = ev.target;
+    if (form.hidden) return;
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = 0;
-    const form = ev.target;
-    const patch = {};
+    const patch = { ...pendingPropertyPatch };
     ["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
@@ -3592,20 +4043,17 @@
       if (/^-?\d+(\.\d+)?$/.test(raw)) patch[name] = Number(raw);
       else patch[name] = raw;
     });
-    if (form.elements.text && !form.elements.text.disabled) patch.text = form.elements.text.value;
-    ["bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent", "id"].forEach((name) => {
+    ["text", "bg_color", "pressed_bg_color", "text_color", "border_color", "font_family", "target", "asset", "image_align", "parent"].forEach((name) => {
       const input = form.elements[name];
-      if (!input || input.disabled) return;
+      if (!input || input.disabled || (!input.value && input.closest(".is-mixed"))) return;
+      if (name === "image_align" && input.selectedIndex < 0) return;
       patch[name] = input.value;
     });
     ["checked", "visible", "locked"].forEach((name) => {
       const input = form.elements[name];
-      if (!input || input.disabled) return;
+      if (!input || input.disabled || input.value === "") return;
       patch[name] = input.value === "true";
     });
-    const properties = Array.from(form.querySelectorAll("[data-external-control-property]:checked"))
-      .map((input) => input.dataset.externalControlProperty).filter(Boolean);
-    patch.external_control = properties.length ? { properties: properties } : false;
     if (form.elements.event_action && !form.elements.event_action.disabled) {
       const eventPatch = eventBindingPatch(form);
       if (!eventPatch.ok) {
@@ -3639,8 +4087,104 @@
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
   });
+  function scrubValue(input) {
+    if (!input.value && ["x", "y"].includes(input.name)) return 0;
+    const parsed = parseLiveProperty(input);
+    if (!parsed.ok || ["content", "auto"].includes(parsed.value)) return null;
+    return parseFloat(parsed.value);
+  }
+
+  function bindDimensionScrub(form) {
+    let drag = null;
+    let frame = 0;
+    function sameTarget() {
+      return drag && !drag.input.disabled && drag.context === selectionContextKey(window.CanvasBridgeClient.options);
+    }
+    function paint() {
+      frame = 0;
+      if (!sameTarget() || !drag.box) return;
+      const { input, box, initial, value, percent, extent } = drag;
+      const position = input.name === "x" || input.name === "y";
+      const currentPixels = percent ? Math.round(value * extent / 100) : value;
+      const initialPixels = percent ? Math.round(initial * extent / 100) : initial;
+      const pixels = position ? box[input.name] + currentPixels - initialPixels : currentPixels;
+      window.CanvasApp.previewPropertyPatch(box.id, { [input.name]: pixels }, box);
+    }
+    function finish(commit) {
+      if (!drag) return;
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = 0;
+      const { input, prefix, pointerId, original, box } = drag;
+      if (sameTarget()) {
+        if (commit && drag.value !== drag.initial) {
+          paint();
+          propertyInteraction = "scrub-" + (++propertyInteractionCounter);
+          pendingPropertyTarget = capturePropertyTarget(lastUiState.selected_ids[0]);
+          previewAndQueueProperty(input, false);
+          commitPendingProperty();
+        } else {
+          input.value = original;
+          if (box && drag.moved) {
+            const axis = { width: "w", height: "h" }[input.name] || input.name;
+            window.CanvasApp.previewPropertyPatch(box.id, { [input.name]: box[axis] }, box);
+            window.CanvasApp.rollbackTransientEdit(box.id);
+          }
+        }
+      }
+      drag = null;
+      if (prefix.hasPointerCapture(pointerId)) prefix.releasePointerCapture(pointerId);
+    }
+    form.addEventListener("pointerdown", (event) => {
+      const prefix = event.target.closest(".can-scrub .scrub-prefix");
+      if (!prefix || drag || event.button !== 0 || !event.isPrimary) return;
+      const input = prefix.closest("label").control;
+      const initial = scrubValue(input);
+      if (initial === null || input.disabled) return;
+      event.preventDefault();
+      input.focus();
+      const state = lastUiState;
+      const nodes = state.selected_ids.length === 1 ? window.CanvasApp.getSceneSnapshot()?.nodes : null;
+      const box = nodes?.find((node) => node.id === state.selected_ids[0]);
+      const parent = box && nodes.find((node) => node.id === state.selected_widget.parent);
+      const horizontal = input.name === "width" || input.name === "x";
+      const extent = parent ? parent[horizontal ? "w" : "h"] : parseFloat($("screen").style[horizontal ? "width" : "height"]);
+      drag = { input, prefix, box, extent, original: input.value, initial, value: initial, percent: input.value.endsWith("%"),
+        pointerId: event.pointerId, start: event.clientX, moved: false, context: selectionContextKey(state) };
+      if (event.isTrusted) prefix.setPointerCapture(event.pointerId);
+    });
+    form.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.pointerId || !sameTarget()) return;
+      const delta = Math.round(event.clientX - drag.start);
+      const dimension = ["width", "height"].includes(drag.input.name);
+      const next = dimension ? Math.max(0, drag.initial + delta) : drag.initial + delta;
+      if (next === drag.value) return;
+      drag.moved = true;
+      drag.value = next;
+      drag.input.value = String(next) + (drag.percent ? "%" : "");
+      if (!frame) frame = window.requestAnimationFrame(paint);
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) form.addEventListener(type, (event) => {
+      if (drag && event.pointerId === drag.pointerId) finish(type === "pointerup");
+    });
+    form.addEventListener("keydown", (event) => {
+      if (drag && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+      }
+    });
+    window.addEventListener("blur", () => finish(false));
+  }
+  bindDimensionScrub($("props"));
+
+  function updateOpacityPercent(input) {
+    const value = input.valueAsNumber;
+    $("opacity-percent").textContent = Number.isFinite(value) && input.validity.valid ? Math.round(value * 100 / 255) + "%" : "";
+  }
   $("props").addEventListener("input", (ev) => {
-    if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
+    if (ev.target.name === "opa") updateOpacityPercent(ev.target);
+    if (["grid_columns", "grid_rows"].includes(ev.target.name)) updateGridTrackActions();
+    else if (ev.target && ev.target.name === "event_trigger") selectEventTrigger(ev.target.form);
     else if (EVENT_BINDING_FIELDS.has(ev.target && ev.target.name)) queueEventBinding(ev.target.form);
     else if (DEFERRED_PROPERTY_FIELDS.has(ev.target && ev.target.name)) queueDeferredProperty(ev.target);
     else previewAndQueueProperty(ev.target);
@@ -3686,13 +4230,20 @@
   if ($("btn-data-center")) {
     $("btn-data-center").addEventListener("click", () => openBottomDrawer("data"));
   }
-  if ($("btn-binding-wizard")) $("btn-binding-wizard").addEventListener("click", openBindingWizard);
   ["binding-wizard-close", "binding-wizard-cancel"].forEach((id) => { if ($(id)) $(id).addEventListener("click", closeBindingWizard); });
-  if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => { if (!bindingWizardState) return; bindingWizardState.step = Math.max(1, bindingWizardState.step - 1); renderBindingWizard(); });
+  if ($("binding-wizard-back")) $("binding-wizard-back").addEventListener("click", () => {
+    if (!bindingWizardState) return;
+    bindingWizardState.step = bindingWizardState.operation === "unbind" ? 1 : Math.max(1, bindingWizardState.step - 1);
+    renderBindingWizard();
+  });
   if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
     if (!bindingWizardState) return;
-    if (bindingWizardState.step === 2 && bindingWizardState.operation !== "unbind" && !bindingWizardState.point && !String($("binding-new-id").value || "").trim()) { $("status").textContent = "请选择或新建数据点"; return; }
-    bindingWizardState.step = Math.min(4, bindingWizardState.step + 1); renderBindingWizard();
+    if (bindingWizardState.step === 2 && !bindingWizardState.point &&
+        !(bindingWizardState.operation === "bind" && $("binding-new-id").value.trim())) {
+      $("status").textContent = "请先选择数据点"; return;
+    }
+    bindingWizardState.step = bindingWizardState.operation === "unbind" ? 4 : Math.min(4, bindingWizardState.step + 1);
+    renderBindingWizard();
   });
   if ($("binding-wizard-apply")) $("binding-wizard-apply").addEventListener("click", async () => {
     if (!bindingWizardState || !bindingWizardState.preflight || !bindingWizardState.preflight.can_apply) return;
@@ -3701,6 +4252,10 @@
     closeBindingWizard();
   });
   if ($("binding-point-search")) $("binding-point-search").addEventListener("input", renderBindingWizard);
+  $("binding-wizard").querySelector(".binding-transform").addEventListener("input", () => {
+    updateTransformFields();
+    refreshBindingPreflight();
+  });
   if ($("binding-show-incompatible")) $("binding-show-incompatible").addEventListener("change", renderBindingWizard);
   if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => { if (!bindingWizardState) return; bindingWizardState.operation = ev.target.value; bindingWizardState.point = ""; renderBindingWizard(); });
   if ($("binding-ownership")) $("binding-ownership").addEventListener("change", (ev) => { if (bindingWizardState) bindingWizardState.ownership = ev.target.value; });
@@ -3920,8 +4475,9 @@
     }, { passive: false, capture: true });
   }
   $("props").querySelectorAll("[name]").forEach((input) => {
-    const label = input.closest("label");
+    const label = input.closest(".color-field, label");
     if (!label) return;
+    input.dataset.placeholder = input.placeholder || "";
     let kind = "重建";
     if (LIVE_PROPERTY_FIELDS.has(input.name)) kind = ["width", "height"].includes(input.name) ? "布局" : "热更新";
     if (["asset", "font_family"].includes(input.name)) kind = "资源";
@@ -3967,6 +4523,16 @@
       }
       return;
     }
+    if (bindingWizardState || document.querySelector("dialog[open]")) {
+      if (ev.key === "Escape" && bindingWizardState) { ev.preventDefault(); closeBindingWizard(); }
+      if (ev.key === "F5" || (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") ev.preventDefault();
+      return;
+    }
+    if (!$("command-palette").hidden) {
+      if (ev.key === "Escape") { ev.preventDefault(); commandPaletteController.close(); }
+      if (ev.key === "F5") ev.preventDefault();
+      return;
+    }
     const shortcut = editorCommands.matchKey(ev);
     if (shortcut) {
       ev.preventDefault();
@@ -3983,6 +4549,7 @@
         if (overlay && !overlay.hidden) {
           if (id === "bottom-drawer") closeBottomDrawer();
           else if (id === "binding-wizard") closeBindingWizard();
+          else if (id === "add-widget-popover") closeAddWidget(true);
           else if (id === "command-palette" && commandPaletteController) commandPaletteController.close();
           else overlay.hidden = true;
           ev.preventDefault(); return;
@@ -4001,7 +4568,6 @@
       hideContextMenu();
       if ($("command-palette") && !$("command-palette").hidden) { $("command-palette").hidden = true; ev.preventDefault(); return; }
       if ($("status-diagnostics-popover") && !$("status-diagnostics-popover").hidden) { $("status-diagnostics-popover").hidden = true; ev.preventDefault(); return; }
-      if ($("add-widget-popover") && !$("add-widget-popover").hidden) { $("add-widget-popover").hidden = true; ev.preventDefault(); return; }
       if ($("value-source-popover") && !$("value-source-popover").hidden) { $("value-source-popover").hidden = true; ev.preventDefault(); return; }
       if ($("binding-wizard") && !$("binding-wizard").hidden) { closeBindingWizard(); ev.preventDefault(); return; }
       if ($("bottom-drawer") && !$("bottom-drawer").hidden) { closeBottomDrawer(); ev.preventDefault(); return; }
@@ -4012,14 +4578,22 @@
     }
     const treeRow = ev.target && ev.target.closest && ev.target.closest(".widget-tree-row");
     if (treeRow && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "F2"].includes(ev.key)) {
+      if (ev.key === "Enter" && ev.target.closest("button")) return;
       const virtual = $("widget-tree").__virtualTree;
       const rows = virtual ? virtual.rows : Array.from($("widget-tree").querySelectorAll(".widget-tree-row"));
-      const index = rows.indexOf(treeRow);
       if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
-        const nextRow = rows[Math.max(0, Math.min(rows.length - 1, index + (ev.key === "ArrowUp" ? -1 : 1)))];
-        if (nextRow) {
-          if (virtual) { $("widget-tree").scrollTop = rows.indexOf(nextRow) * virtual.rowHeight; virtual.mount(); }
-          nextRow.focus();
+        const index = virtual ? rows.findIndex(({widget}) => widget.id === treeRow.dataset.widget) : rows.indexOf(treeRow);
+        const nextIndex = Math.max(0, Math.min(rows.length - 1, index + (ev.key === "ArrowUp" ? -1 : 1)));
+        if (virtual) {
+          const tree = $("widget-tree");
+          const selector = `[data-widget="${CSS.escape(rows[nextIndex].widget.id)}"]`;
+          if (!tree.querySelector(selector)) {
+            tree.scrollTop = nextIndex * virtual.rowHeight;
+            virtual.mount();
+          }
+          tree.querySelector(selector)?.focus();
+        } else {
+          rows[nextIndex].focus();
         }
       } else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
         const toggle = treeRow.querySelector(".widget-tree-toggle:not(:disabled)");
@@ -4040,6 +4614,7 @@
   const workspace = $("workspace");
   let workspaceLayout = {
     layout_version: 2,
+    theme: "dark",
     left_width: 240,
     right_width: 300,
     left_collapsed: false,
@@ -4083,6 +4658,12 @@
     const pagePanelChanged = !pagePanelApplied || workspaceLayout.page_panel_height !== layout.page_panel_height ||
       workspaceLayout.page_panel_collapsed !== layout.page_panel_collapsed;
     workspaceLayout = Object.assign(workspaceLayout, layout);
+    const theme = workspaceLayout.theme === "light" ? "light" : "dark";
+    if (document.documentElement.dataset.theme !== theme) {
+      document.documentElement.dataset.theme = theme;
+      $("workspace-theme").value = theme;
+      window.chrome?.webview?.postMessage({ type: "host_control", name: "workspace_theme", theme });
+    }
     workspaceLayout.layout_version = 2;
     workspaceLayout.left_width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240));
     workspaceLayout.right_width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300));
@@ -4102,6 +4683,7 @@
     if (zoomPct) {
       zoomPct.value = String(workspaceLayout.zoom || 100);
       zoomPct.disabled = (workspaceLayout.zoom_mode || "fit") === "fit";
+      $("manual-zoom").hidden = zoomPct.disabled;
     }
     if (incomingVersion < 2) persistWorkspaceLayout();
     if (window.CanvasRenderer && typeof window.CanvasRenderer.setZoom === "function") {
@@ -4137,6 +4719,11 @@
     }, 150);
   }
   window.__persistWorkspaceLayout = persistWorkspaceLayout;
+  $("workspace-theme").addEventListener("change", (event) => {
+    workspaceLayout.theme = event.target.value;
+    applyWorkspaceLayout(workspaceLayout);
+    persistWorkspaceLayout();
+  });
 
   function bindSplitter(el, side) {
     if (!el) return;
@@ -4196,8 +4783,19 @@
     const veryNarrow = window.innerWidth <= 959;
     workspace.classList.toggle("auto-narrow", narrow);
     workspace.classList.toggle("auto-narrow-right", veryNarrow);
-    if (!narrow) {
-      workspace.classList.remove("drawer-left-open", "drawer-right-open");
+    $("drawer-left").hidden = !narrow;
+    $("drawer-right").hidden = !veryNarrow;
+    $("btn-properties").hidden = veryNarrow;
+    $("btn-toggle-left").hidden = narrow;
+    $("btn-toggle-right").hidden = veryNarrow;
+    if (!narrow) workspace.classList.remove("drawer-left-open");
+    if (!veryNarrow) workspace.classList.remove("drawer-right-open");
+    syncDrawerButtons();
+    positionWidgetPicker();
+  }
+  function syncDrawerButtons() {
+    for (const side of ["left", "right"]) {
+      $("drawer-" + side).setAttribute("aria-expanded", String(workspace.classList.contains("drawer-" + side + "-open")));
     }
   }
   window.addEventListener("resize", updateNarrowMode);
@@ -4218,23 +4816,34 @@
       persistWorkspaceLayout();
     });
   }
-  function showProperties() {
+  function showProperties(field) {
       workspaceLayout.right_collapsed = false;
       applyWorkspaceLayout(workspaceLayout);
       // On narrow screens the inspector is a mutually-exclusive drawer.
       if (workspace.classList.contains("auto-narrow-right")) {
         workspace.classList.remove("drawer-left-open");
         workspace.classList.add("drawer-right-open");
+        syncDrawerButtons();
       }
       persistWorkspaceLayout();
       const props = $("props-pane");
-      if (props && !props.hidden) props.querySelector("input, select, textarea, button")?.focus();
+      if (props && !props.hidden) {
+        const defaultFocus = lastUiState?.run_mode ? "inspector-edit" :
+          $("component-summary-name").hidden ? "component-summary-copy" : "component-summary-name";
+        const target = typeof field === "string" ? $("props").elements[field] : field || $(defaultFocus);
+        if (field && target) {
+          target.closest("details").open = true;
+          target.scrollIntoView({ block: "nearest" });
+        }
+        target?.focus();
+      }
   }
   if ($("drawer-left")) {
     $("drawer-left").addEventListener("click", () => {
       const open = !workspace.classList.contains("drawer-left-open");
       workspace.classList.toggle("drawer-left-open", open);
       if (open) workspace.classList.remove("drawer-right-open");
+      syncDrawerButtons();
     });
   }
   if ($("drawer-right")) {
@@ -4242,6 +4851,7 @@
       const open = !workspace.classList.contains("drawer-right-open");
       workspace.classList.toggle("drawer-right-open", open);
       if (open) workspace.classList.remove("drawer-left-open");
+      syncDrawerButtons();
     });
   }
   if ($("zoom-mode")) {
@@ -4262,20 +4872,28 @@
     });
   }
 
+  function updateCommandContext() {
+    const state = lastUiState;
+    const count = state?.selected_ids?.length || 0;
+    const selection = count > 1 ? "已选 " + count + " 个控件" : count ? widgetTypeLabel(state.selected_widget) + " · " + state.selected_ids[0] : "未选中控件";
+    $("command-context").textContent = state ? `LVGL ${state.lvgl_release}　/　${state.run_mode ? "交互预览" : "编辑"}　/　${selection}` : "正在载入工程…";
+  }
+
   function openCommandPalette() {
-    let palette = $("command-palette");
-    if (!palette) {
-      palette = document.createElement("div");
-      palette.id = "command-palette";
-      palette.hidden = true;
-      palette.setAttribute("role", "dialog");
-      palette.setAttribute("aria-label", "命令面板");
-      palette.innerHTML = '<input type="search" placeholder="输入命令…" aria-label="命令搜索"><div class="command-items"></div>';
-      document.body.appendChild(palette);
-    }
+    const palette = $("command-palette");
     if (!commandPaletteController) commandPaletteController = window.CommandRegistry.bindPalette(palette, editorCommands);
+    updateCommandContext();
     commandPaletteController.open();
   }
+  $("command-close").addEventListener("click", () => commandPaletteController.close());
+  $("command-palette").querySelectorAll("[data-query]").forEach((example) => {
+    example.addEventListener("click", () => {
+      const input = $("command-palette").querySelector("input");
+      input.value = example.dataset.query;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+    });
+  });
 
   window.CanvasBridgeClient.onUiState = function (next) {
     if (next && next.workspace_layout && fieldsChanged(lastUiState, next, "workspace_layout")) {

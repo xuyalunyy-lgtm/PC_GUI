@@ -44,8 +44,8 @@ def run_self_test(report_path: Path) -> int:
 
         def resources():
             required = [
-                "canvas_web/index.html", "canvas_web/editor.js", "canvas_web/edit_session.js",
-                "canvas_web/command_client.js", "examples/lvgl_control_gallery.json",
+                "canvas_web/index.html", "canvas_web/editor.js", "canvas_web/color_palette.js", "canvas_web/edit_session.js",
+                "canvas_web/command_client.js", "canvas_web/design_review.js", "examples/lvgl_control_gallery.json",
                 "fonts/SourceHanSansSC-Regular.otf", "preview_wasm/dist/lvgl_preview.js",
                 "preview_wasm/dist/lvgl_preview.wasm", "preview_wasm/dist/lvgl_preview_runtime.js",
             ]

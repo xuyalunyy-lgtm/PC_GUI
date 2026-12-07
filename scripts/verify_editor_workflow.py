@@ -30,7 +30,8 @@ from scripts.automation.webview2_automation import _browser_report, _read_report
 
 
 REQUIRED_CHECKS = (
-    "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
+    "workbench_chrome", "workbench_colors", "selection_tools", "design_review",
+    "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation",
     "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
@@ -121,9 +122,11 @@ def build_scenario(*, native_validation: bool = False) -> dict:
         "id": "workflow_switch", "type": "switch", "checked": False,
         "x": 300, "y": 24, "width": 56, "height": 28,
     })
+    project["pages"][1]["widgets"][0]["style"] = {"bg_color": "#cc2244"}
     return {
         "schema": "agent-gui-webview2-automation-v1", "kind": "editor-workflow",
         "native_validation": native_validation,
+        "project_color": True,
         "run_id": uuid.uuid4().hex,
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
         "project": project,
@@ -184,6 +187,10 @@ def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str
         return ["Saved project does not contain the edit acknowledged by WebView2"]
     delivery = run_dir / "delivery"
     generated = (delivery / "pages" / f"ui_page_{page}.c").read_text(encoding="utf-8")
+    if not any(w.get("id") == widget and w.get("style", {}).get("bg_color") == "#CC2244" for w in widgets):
+        return ["Saved project does not contain the color applied from the palette"]
+    if "LV_COLOR_MAKE(0xCC, 0x22, 0x44)" not in generated:
+        return ["Published C page does not contain the saved palette color"]
     # LVGL code can express Unicode as a literal or as explicit UTF-8 bytes.
     if target not in generated and c_utf8_string(target) not in generated:
         return ["Published C page does not contain the saved button text"]

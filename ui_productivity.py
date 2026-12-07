@@ -676,6 +676,13 @@ def _lvgl_code(
             if default_ta is not None:
                 lines.append(f"    lv_keyboard_set_textarea({object_name(kb)}, {object_name(default_ta)});")
     generated = "\n".join(lines)
+    preview_video_getter = ""
+    if live_preview and with_router and lvgl_version == "9":
+        video = next((w for w in spec["widgets"] if "native_mp4" in w), None)
+        if video is not None:
+            box = object_name(video)
+            generated += f"\n    lv_obj_null_on_delete(&{box});"
+            preview_video_getter = f"\nlv_obj_t *{page}_preview_video(void) {{ return {box}; }}\n"
     lifecycle_declaration = f"UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase);" if with_router else ""
     lifecycle_source = f'''UI_EXPORT void {page}_lifecycle(lv_obj_t *page, ui_router_t *router, uint8_t phase) {{
     (void)page;
@@ -760,7 +767,7 @@ static void ui_init_shared_styles(void) {{
 
 {live_prototype}{chr(10).join(image_declarations)}
 
-{widget_statics}
+{widget_statics}{preview_video_getter}
 
 {chr(10).join(router_callbacks)}
 

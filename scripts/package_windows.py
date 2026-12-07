@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from domain.lvgl_targets import TARGETS
 from infrastructure.project_assets import ProjectAssets, builtin_asset_names
-from infrastructure.lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
+from infrastructure.lvgl_simulator import FONT_CONVERTER, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
 from scripts.check_dist import validate_dist
 
 
@@ -38,7 +40,7 @@ ARCHIVE_SUFFIXES = (".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".nupkg", ".pyc", 
 class RuntimeCopy:
     source: Path
     destination: Path
-    exclude: frozenset[str] = frozenset()  # Paths or globs relative to source.
+    exclude_paths: frozenset[str] = frozenset()  # Paths or globs relative to source.
 
 
 def _workspace_path(relative: str) -> Path:
@@ -48,25 +50,42 @@ def _workspace_path(relative: str) -> Path:
     return path
 
 
-def _managed_path(path: Path) -> Path:
+def _managed_path(path: Path, base: Path | None = None) -> Path:
     resolved = path.resolve()
-    if not resolved.is_relative_to(BUILD_ROOT):
+    if not resolved.is_relative_to(base or BUILD_ROOT):
         raise ValueError(f"Build output escapes build/windows: {path}")
     return resolved
 
 
+def _primary_checkout() -> Path:
+    if not (ROOT / ".git").is_file():
+        return ROOT
+    listing = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"], cwd=ROOT)
+    first = listing.split(b"\0\0", 1)[0].split(b"\0")
+    if b"bare" in first:
+        return ROOT
+    return Path(os.fsdecode(first[0].removeprefix(b"worktree "))).resolve()
+
+
 def runtime_copies() -> list[RuntimeCopy]:
-    """Bundle the Windows x64 simulator toolchain, not the upstream SDKs in full."""
+    """Bundle the Windows x64 simulator toolchain and both offline LVGL SDKs."""
     entries: list[RuntimeCopy] = []
 
     def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
         entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
 
-    lvgl = f"runtime/lvgl-{LVGL9_SIMULATOR_TAG.removeprefix('v')}"
-    add(lvgl, ("docs", "tests", "demos", "examples", ".github", ".devcontainer",
-               "env_support/cmsis-pack", "scripts/built_in_font"))
-    # The compiled LVGL fonts remain in src/ and retain their upstream notices.
-    add(f"{lvgl}/scripts/built_in_font/font_license")
+    for target in TARGETS.values():
+        lvgl = f"runtime/lvgl-{target.release}"
+        exclude = ("docs", "tests", ".github", ".devcontainer", "build", "CMakeFiles",
+                   "CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log", "cmake_install.cmake",
+                   "scripts/built_in_font")
+        # LVGL 8's CMake unconditionally declares both targets from their sources.
+        if target.major == "8":
+            exclude += ("env_support/cmsis-pack/*.pack", "demos/*/screenshot*.gif")
+        else:
+            exclude += ("demos", "examples", "env_support/cmsis-pack")
+            add(f"{lvgl}/scripts/built_in_font/font_license")
+        add(lvgl, exclude)
     for name, tool in PORTABLE_TOOLCHAIN.items():
         relative = f"runtime/toolchain/{tool['directory']}"
         if name == "cmake":
@@ -75,7 +94,7 @@ def runtime_copies() -> list[RuntimeCopy]:
             add(f"{relative}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
         elif name == "compiler":
             foreign_arches = ("aarch64", "arm64ec", "armv7", "i686")
-            add(relative, ("python", "bin/libpython3*.dll", "bin/liblldb.dll", "bin/lldb*.exe",
+            add(relative, ("lib/clang/*/lib/linux", "python", "bin/libpython3*.dll", "bin/liblldb.dll", "bin/lldb*.exe",
                            "bin/clangd.exe", "bin/clang-format.exe", "bin/clang-tidy.exe",
                            *(f"{arch}-w64-mingw32" for arch in foreign_arches),
                            *(f"bin/{arch}-*" for arch in foreign_arches)))
@@ -101,7 +120,7 @@ def runtime_files(entry: RuntimeCopy):
         return
     if not entry.source.is_dir():
         raise FileNotFoundError(f"Missing runtime input: {entry.source}")
-    excluded = {path for pattern in entry.exclude for path in entry.source.glob(pattern)}
+    excluded = {path for pattern in entry.exclude_paths for path in entry.source.glob(pattern)}
     for current, directories, filenames in os.walk(entry.source):
         folder = Path(current)
         rel = folder.relative_to(entry.source)
@@ -148,31 +167,34 @@ def build_plan() -> tuple[dict, list[tuple[Path, Path]], list[Path]]:
     return config, files, assets
 
 
-def _claim_build_directory(output: Path) -> None:
+def _claim_build_directory(output: Path, checkout: Path | None = None) -> None:
     """Permit PyInstaller to replace only this script's previously owned output."""
     package_root = output / "dist" / APP_NAME
     zip_path = output / ZIP_NAME
     owner_file = output / "package-owner.json"
     for path in (output, output / "dist", package_root, output / "pyinstaller", output / "spec",
                  output / "cache", owner_file, zip_path, zip_path.with_suffix(".zip.sha256")):
-        _managed_path(path)
-    owner = {"schema": 1, "project_root": str(ROOT), "package_root": str(package_root)}
+        _managed_path(path, (checkout or ROOT) / "build/windows")
+    owner = {"schema": 1, "project_root": str(checkout or ROOT), "package_root": str(package_root)}
     if owner_file.exists():
         if json.loads(owner_file.read_text(encoding="utf-8")) != owner:
             raise RuntimeError(f"Build directory belongs to another configuration: {owner_file}")
-    elif package_root.exists() or zip_path.exists():
+    elif package_root.exists() or zip_path.exists() or zip_path.with_suffix(".zip.sha256").exists():
         raise RuntimeError("Existing unowned package output found; move it aside before building. Nothing was deleted.")
     output.mkdir(parents=True, exist_ok=True)
-    owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
+    if not owner_file.exists():
+        owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
 
 
 def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
-    profile = runtime_profile_at(package_root / "runtime")
     required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
-    if required - profile.keys():
-        raise RuntimeError(f"Incomplete portable runtime: missing {sorted(required - profile.keys())}")
+    for release in TARGETS:
+        profile = runtime_profile_at(package_root / "runtime", release)
+        if required - profile.keys():
+            raise RuntimeError(f"Incomplete LVGL {release} portable runtime: missing {sorted(required - profile.keys())}")
     for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
-                     "_internal/desktop/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
+                     "_internal/desktop/canvas_webview_host.cs", "_internal/infrastructure/simulator_mp4.cpp",
+                     "runtime/webview2/sdk/CanvasWebViewHost.exe"):
         if not (package_root / relative).is_file():
             raise RuntimeError(f"Missing package output: {relative}")
     preview = package_root / "_internal" / "preview_wasm"
@@ -240,7 +262,7 @@ def _write_user_documentation(package_root: Path) -> None:
     (notice_root / "INDEX.txt").write_text("Third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
 
 
-def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path) -> None:
+def _build_staged(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], output: Path) -> None:
     if sys.platform != "win32" or struct.calcsize("P") != 8:
         raise RuntimeError("Build with 64-bit Python on Windows")
     if not ENTRY_POINT.is_file():
@@ -251,7 +273,6 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
     source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
     source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
     wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
-    _claim_build_directory(output)
     dist = output / "dist"
     package_root = dist / APP_NAME
     zip_path = output / ZIP_NAME
@@ -273,7 +294,7 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
                        PYINSTALLER_CONFIG_DIR=str(output / "cache" / "pyinstaller"))
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     for source, relative in runtime:
-        destination = _managed_path(package_root / relative)
+        destination = _managed_path(package_root / relative, package_root)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
     _verify_package(package_root, wasm_sha256)
@@ -301,19 +322,60 @@ def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *,
     print(f"Built {zip_path} ({zip_path.stat().st_size / 1048576:.1f} MiB)", flush=True)
 
 
+def _publish_package(stage: Path, output: Path) -> None:
+    paths = (Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256"))
+    (output / "dist").mkdir(exist_ok=True)
+    previous = output / ".publish-previous"
+    # Also serializes publishers. After a process crash leave the backup for recovery.
+    previous.mkdir(exist_ok=False)
+    saved: list[Path] = []
+    installed: list[Path] = []
+    try:
+        for path in paths:
+            if (output / path).exists():
+                (output / path).rename(previous / path.name)
+                saved.append(path)
+        for path in paths:
+            (stage / path).rename(output / path)
+            installed.append(path)
+    except BaseException:
+        for path in reversed(installed):
+            (output / path).rename(stage / path)
+        for path in reversed(saved):
+            (previous / path.name).rename(output / path)
+        previous.rmdir()
+        raise
+    shutil.rmtree(previous)
+
+
+def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path,
+          checkout: Path | None = None) -> None:
+    _claim_build_directory(output, checkout)
+    with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as stage:
+        _build_staged(config, runtime, assets, Path(stage))
+        _publish_package(Path(stage), output)
+    print(f"Published {output / ZIP_NAME}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="Validate inputs and show the copy plan without writing output")
-    parser.add_argument("--output", type=Path, default=BUILD_ROOT, help="Build directory (default: build/windows; or name a separate child directory)")
+    parser.add_argument("--output", type=Path, help="Default: the primary worktree's build/windows; a named child of the current checkout's build/windows is an isolated candidate")
     args = parser.parse_args(argv)
-    output = _managed_path(args.output)
-    if output != BUILD_ROOT and (output.parent != BUILD_ROOT or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}):
-        parser.error("--output must be build/windows or a separate child directory of it")
+    checkout = _primary_checkout()
+    official = checkout / "build/windows"
+    if args.output is None or args.output.absolute() in (BUILD_ROOT, official):
+        output = _managed_path(official, official)
+    else:
+        checkout = ROOT
+        output = _managed_path(args.output)
+        if output.parent != BUILD_ROOT or output.name.startswith(".") or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}:
+            parser.error("--output must be build/windows or a separate child directory of it")
     config, runtime, assets = build_plan()
     print(f"Portable directory: {output / 'dist' / APP_NAME}", flush=True)
     print(f"ZIP: {output / ZIP_NAME}", flush=True)
     if not args.plan:
-        build(config, runtime, assets, output=output)
+        build(config, runtime, assets, output=output, checkout=checkout)
     return 0
 
 

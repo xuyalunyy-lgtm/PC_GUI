@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -48,20 +49,49 @@ internal static class Program
         catch { return null; }
     }
 
-    private static System.Collections.Generic.IDictionary<string, object> EnvelopeMessage(string json, string type, string name)
+    private static IEnumerable<IDictionary<string, object>> HostControls(string json)
     {
         var envelope = ParseMessage(json);
         object raw;
-        if (envelope == null || !envelope.TryGetValue("messages", out raw)) return null;
+        if (envelope == null || !envelope.TryGetValue("messages", out raw)) yield break;
         var messages = raw as object[];
-        if (messages == null) return null;
+        if (messages == null) yield break;
         foreach (var item in messages)
         {
-            var message = item as System.Collections.Generic.IDictionary<string, object>;
-            if (MessageString(message, "type") == type && (String.IsNullOrEmpty(name) || MessageString(message, "name") == name)) return message;
+            var message = item as IDictionary<string, object>;
+            if (MessageString(message, "type") == "host_control") yield return message;
         }
-        return null;
     }
+
+    // The host owns the foreground, and input during compilation can revoke
+    // a grant made at click time. Activate the visible window once, from here.
+    private static async Task FocusSimulatorAsync(Form editor, int pid)
+    {
+        try
+        {
+            using (var simulator = Process.GetProcessById(pid))
+            {
+                if (!String.Equals(simulator.ProcessName, "ui_lvgl_simulator", StringComparison.OrdinalIgnoreCase)) return;
+                var startup = Stopwatch.StartNew();
+                while (!editor.IsDisposed && GetForegroundWindow() == editor.Handle
+                       && !simulator.HasExited && startup.ElapsedMilliseconds < 10000)
+                {
+                    simulator.Refresh();
+                    var window = simulator.MainWindowHandle;
+                    if (window != IntPtr.Zero)
+                    {
+                        SetForegroundWindow(window);
+                        return;
+                    }
+                    await Task.Delay(40);
+                }
+            }
+        }
+        catch (ArgumentException) { /* Stopped before the launch message arrived. */ }
+        catch (InvalidOperationException) { /* Exited while resolving its main window. */ }
+        catch (System.ComponentModel.Win32Exception) { /* The process is no longer accessible. */ }
+    }
+
     [DllImport("user32.dll")]
     private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
@@ -70,6 +100,23 @@ internal static class Program
 
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private static void SetTitleBarTheme(IntPtr window, bool dark)
+    {
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        int enabled = dark ? 1 : 0;
+        // Older Windows versions simply reject the unsupported attribute.
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, ref enabled, sizeof(int));
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -174,11 +221,13 @@ internal static class Program
             Location = new Point(0, 0),
             Size = new Size(1440, 900),
             MinimumSize = new Size(960, 640),
-            BackColor = Color.FromArgb(23, 27, 34),
+            BackColor = Color.FromArgb(22, 24, 29),
             Text = automation ? "LVGL GUI Automation" : "LVGL GUI",
         };
 
-        var web = new WebView2 { Dock = DockStyle.Fill };
+        if (parent == IntPtr.Zero)
+            form.HandleCreated += (sender, e) => SetTitleBarTheme(form.Handle, true);
+        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = form.BackColor };
         form.Controls.Add(web);
 
         bool allowClose = false;
@@ -275,6 +324,14 @@ internal static class Program
                         var parsed = ParseMessage(json);
                         var messageType = MessageString(parsed, "type");
                         var messageName = MessageString(parsed, "name");
+                        if (messageType == "host_control" && messageName == "workspace_theme")
+                        {
+                            bool dark = MessageString(parsed, "theme") != "light";
+                            form.BackColor = dark ? Color.FromArgb(22, 24, 29) : Color.White;
+                            web.DefaultBackgroundColor = form.BackColor;
+                            if (parent == IntPtr.Zero) SetTitleBarTheme(form.Handle, dark);
+                            return;
+                        }
                         if (automation && messageType == "automation_result")
                         {
                             string result = ExtractAutomationResult(json);
@@ -424,7 +481,7 @@ internal static class Program
                         {
                             if (!form.IsDisposed) form.Close();
                         }));
-                    });
+                    }, async pid => await FocusSimulatorAsync(form, pid));
                 };
                 core.Navigate(editorUri.AbsoluteUri);
                 if (automation) AutomationTrace(automationResult, "navigation requested: " + editorDocument);
@@ -470,7 +527,8 @@ internal static class Program
         HttpClient client,
         System.Threading.CancellationToken cancel,
         string automationResult,
-        Action<string> onAllowClose)
+        Action<string> onAllowClose,
+        Action<int> onShowSimulator)
     {
         while (!cancel.IsCancellationRequested)
         {
@@ -479,12 +537,17 @@ internal static class Program
             {
                 var json = await client.GetStringAsync("api/pull?wait=20");
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
-                // Ordinary scene/program envelopes need no interpretation
-                // by the native host. Only close control crosses that boundary.
+                // Ordinary scene/program envelopes need no interpretation by the native host.
                 if (json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0)
                 {
-                    var close = EnvelopeMessage(json, "host_control", "allow_close");
-                    if (close != null) onAllowClose(MessageString(close, "request_id"));
+                    foreach (var control in HostControls(json))
+                    {
+                        var name = MessageString(control, "name");
+                        int pid;
+                        if (name == "allow_close") onAllowClose(MessageString(control, "request_id"));
+                        else if (name == "show_simulator" && int.TryParse(MessageString(control, "pid"), out pid) && pid > 0)
+                            onShowSimulator(pid);
+                    }
                 }
                 web.BeginInvoke(new Action(() =>
                 {

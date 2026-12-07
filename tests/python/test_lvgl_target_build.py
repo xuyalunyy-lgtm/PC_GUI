@@ -130,18 +130,19 @@ target_link_libraries(navigation PRIVATE ui_generated)
                 out = Path(tmp)
                 spec = {**source, "lvgl_release": target.release, "lvgl_version": target.major,
                         "display_target": {"width": 800, "height": 480}}
-                files = generate(spec, out, resources=ProjectAssets(ROOT / "images"))
+                generate(spec, out, resources=ProjectAssets(ROOT / "images"))
                 manifest = json.loads((out / "ui_manifest.json").read_text("utf-8"))
                 self.assertEqual(manifest["lvgl_release"], target.release)
                 macros = manifest["required_lvgl_config"]
                 self.assertIn("LV_USE_IMG" if target.major == "8" else "LV_USE_IMAGE", macros)
                 self.assertIn("LV_USE_GIF", macros)
-                includes = {p.parent for p in files if p.suffix == ".h"} | {out, Path(profile["lvgl_root"])}
+                build = manifest["build"]
+                includes = [Path(profile["lvgl_root"]), *(out / name for name in build["include_dirs"])]
                 config = (["-DLV_CONF_INCLUDE_SIMPLE", f"-I{ROOT / 'preview_wasm'}"]
                           if target.major == "9" else ["-DLV_CONF_SKIP", "-DLV_USE_GIF=1"])
                 result = subprocess.run(
                     [profile["compiler"], "-std=c11", "-Werror", "-fsyntax-only", *config,
-                     *(f"-I{p}" for p in sorted(includes)), *(p for p in files if p.suffix == ".c")],
+                     *(f"-I{p}" for p in includes), *(out / name for name in build["sources"])],
                     capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)

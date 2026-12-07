@@ -444,6 +444,42 @@ class RecoveryStoreTimingTests(unittest.TestCase):
             draft = store.load_draft("broken")
             self.assertEqual(draft.document.get("project"), "from-prev")
 
+    def test_unreadable_recovery_entry_is_skipped_on_permission_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = RecoveryStore(root=root, session_id="viewer")
+            locked = root / "locked"
+            locked.mkdir(parents=True)
+            locked_draft = locked / "draft.json"
+            locked_draft.write_text("{}", encoding="utf-8")
+
+            good_dir = root / "good"
+            good_dir.mkdir(parents=True)
+            good_doc = empty_project()
+            good_doc["project"] = "readable"
+            (good_dir / "draft.json").write_text(json.dumps({
+                "format_version": 1,
+                "session_id": "good",
+                "document_path": None,
+                "content_fingerprint": "ok",
+                "document": good_doc,
+                "dsl_draft": None,
+                "current_page": "main",
+                "timestamp": time.time(),
+                "dirty": True,
+            }), encoding="utf-8")
+
+            orig_is_file = Path.is_file
+
+            def guarded_is_file(self_path: Path) -> bool:
+                if self_path == locked_draft:
+                    raise PermissionError(13, "Access is denied", str(self_path))
+                return orig_is_file(self_path)
+
+            with mock.patch.object(Path, "is_file", guarded_is_file):
+                sessions = store.list_recoverable_sessions()
+            self.assertEqual([item["session_id"] for item in sessions], ["good"])
+
     def test_malformed_recovery_metadata_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

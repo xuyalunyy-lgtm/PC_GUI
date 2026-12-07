@@ -21,7 +21,7 @@ function harness() {
         contains: (name) => classes.has(name),
         toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
       };
-      this.style = new Proxy({}, {
+      this.style = new Proxy({ setProperty(key, value) { this[key] = value; } }, {
         set: (properties, key, value) => {
           writes.push([this, key]);
           properties[key] = value;
@@ -128,6 +128,16 @@ function updateScene(h, next, options) {
   h.send({ type: "scene", revision: 1, options, scene: next });
 }
 
+test("replacing an MP4 updates its caption without changing the playback area", () => {
+  const h = harness();
+  const box = widget("video", { type: "container", native_mp4: "测试.mp4" });
+  load(h, scene([box]));
+  assert.match(h.screen.firstChild.textContent, /测试\.mp4/);
+  updateScene(h, scene([{ ...box, native_mp4: "videos/新片.mp4" }]));
+  assert.equal(h.screen.firstChild.textContent, "▶  新片.mp4");
+  assert.equal(h.interact.hitTest(2, 3).id, "video");
+});
+
 test("canvas reconciliation keeps stable elements and paints authoritative z-order", () => {
   const h = harness();
   load(h, scene([widget("a"), widget("b"), widget("c")]));
@@ -173,6 +183,21 @@ test("selection uses shared scene state without repainting widgets or the assist
   updateScene(h, scene([widget("b")], ["b"]), { run_mode: false });
   assert.deepEqual(ids(h.selection), ["b"]);
   assert.notEqual(h.screen.firstChild.style.display, "none");
+});
+
+test("deferred widget layers keep hit testing current without writing hidden DOM", () => {
+  const h = harness();
+  load(h, scene([widget("before")]));
+  const after = scene([widget("after", { x: 40 })]);
+  h.writes.length = 0;
+  h.interact.setScene(after);
+  h.renderer.paintScene(after, h.roots, true);
+  assert.deepEqual(h.writes, []);
+  assert.equal(h.interact.hitTest(2, 3), null);
+  assert.equal(h.interact.hitTest(41, 3).id, "after");
+  assert.deepEqual(ids(h.screen), ["before"]);
+  h.renderer.paintScene(after, h.roots);
+  assert.deepEqual(ids(h.screen), ["after"]);
 });
 
 test("a drag can commit back to its original geometry and hot patches override optimistic edits", () => {

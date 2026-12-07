@@ -40,7 +40,7 @@ function valueSourceHarness() {
   // unrelated editor panels. Containers come from the shipped HTML shell.
   const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
   const metadataStart = source.indexOf("  const BINDING_LABELS =");
-  const metadataEnd = source.indexOf("  function externalControlProperties(", metadataStart);
+  const metadataEnd = source.indexOf("  function renderExternalControl(", metadataStart);
   assert.ok(metadataStart >= 0 && metadataEnd > metadataStart, "binding metadata must be declared by the production editor");
   vm.runInContext(source.slice(metadataStart, metadataEnd), sandbox);
   const start = source.indexOf("  function showValueSourceDetail(");
@@ -89,6 +89,7 @@ test("a missing inspector container does not abort the canvas value-source badge
 
 test("binding wizard uses production property labels and filters by the declared data type", () => {
   const h = valueSourceHarness();
+  assert.ok(!h.sandbox.dataBindingProperties("tabview").some(([prop]) => prop === "text"));
   h.sandbox.lastUiState = {
     selected_ids: ["bound"], selected_widget: { id: "bound", type: "textarea" },
     widgets: [{ id: "bound", type: "textarea" }],
@@ -97,7 +98,8 @@ test("binding wizard uses production property labels and filters by the declared
       { id: "number-point", type: "number", access: "read" },
     ] },
   };
-  h.sandbox.bindingWizardState = { step: 1, operation: "bind", property: "text", point: "" };
+  const properties = h.sandbox.selectedBindingProperties(h.sandbox.lastUiState);
+  h.sandbox.bindingWizardState = { step: 1, operation: "bind", properties, property: "text", point: "" };
   h.sandbox.renderBindingWizard();
   const choices = h.elements.get("binding-property-options").children;
   assert.equal(choices[0].children[1].textContent, "文字");
@@ -114,6 +116,21 @@ test("binding wizard uses production property labels and filters by the declared
   points = h.elements.get("binding-point-options").children;
   assert.equal(points[1].disabled, true);
   assert.equal(points[1].children[2].textContent, "类型为 number，需要 string");
+});
+
+test("multi-selection only offers shared port types and compatible directions", () => {
+  const { sandbox } = valueSourceHarness();
+  const selection = {
+    selected_ids: ["slider", "card"],
+    widgets: [{ id: "slider", type: "slider" }, { id: "card", type: "component", component: "panel" }],
+    data_contract: { component_ports: [{ component: "panel", ports: [
+      { id: "value", type: "number", direction: "out" }, { id: "visible", type: "string", direction: "in" },
+    ] }] },
+  };
+  const properties = sandbox.selectedBindingProperties(selection);
+  assert.deepEqual([...properties.keys()], ["value"]);
+  assert.equal(sandbox.bindingModeCompatible({ access: "read_write" }, "read", properties.get("value")), false);
+  assert.equal(sandbox.bindingModeCompatible({ access: "read_write" }, "write", properties.get("value")), true);
 });
 
 test("automation waits for selection projection and the matching deferred source renderer", async () => {

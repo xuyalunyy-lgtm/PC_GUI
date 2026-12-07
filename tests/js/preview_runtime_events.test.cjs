@@ -12,7 +12,7 @@ const Runtime = globalThis.LvglPreviewRuntime;
 function eventDispatchHarness(runtime, runMode) {
   const sent = [];
   const bridge = { options: { run_mode: runMode }, intent: (intent) => sent.push(intent) };
-  const sandbox = { runInputSequence: 0, runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
+  const sandbox = { runPointer: null, runInputSequence: 0, runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
   vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
   const start = source.indexOf("  function dispatchWasmEvents(");
@@ -138,6 +138,46 @@ test("dirty redraw keeps other pixels and restores removed styles", async () => 
   } finally { runtime.destroy(); }
 });
 
+test("resizing and recoloring one of 500 controls stays within its dirty region", async (t) => {
+  const h = previewHarness();
+  const screen = { width: 800, height: 480 };
+  const ops = [{ op: "reset" }];
+  for (let n = 0; n < 500; n++) {
+    const handle = n + 1;
+    ops.push({ op: "create", kind: "button", object_id: `b${n}`, handle }, { op: "attach", handle, parent: 0 },
+      { op: "set_geometry", handle, x: 8 + (n % 25) * 30, y: 8 + Math.floor(n / 25) * 22, w: 16, h: 12 });
+  }
+  ops.push({ op: "commit" });
+  try {
+    h.send(loadPreview("large", 1, 0));
+    h.send({ type: "preview_program", page: "main", document_revision: 1, runtime_revision: 0,
+      program: { version: 2, generation: 1, resource_scope: "large", screen, initial_page: "main", ops } });
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    const runtime = h.runtime();
+    assert.equal(runtime.beginTransientEdit("b260"), true);
+    const samples = [];
+    let maxArea = 0;
+    for (let i = 0; i < 40; i++) {
+      const count = h.blits.length;
+      const start = performance.now();
+      const ok = i % 2 === 0 ? runtime.setTransientGeometry("b260", { width: 17 + (i % 7) })
+        : runtime.setTransientProperty("b260", "bg_color", i % 4 === 1 ? "#0077bb" : "#c85a22");
+      samples.push(performance.now() - start);
+      assert.ok(ok);
+      assert.equal(h.blits.length, count + 1);
+      const [left, top, w, height] = h.blits.at(-1);
+      assert.ok(w > 0 && height > 0 && left >= 280 && top >= 200 && left + w <= 360 && top + height <= 265,
+        `unexpected dirty rect at edit ${i}: ${left},${top} ${w}×${height}`);
+      maxArea = Math.max(maxArea, w * height);
+    }
+    assert.equal(runtime.commitTransientEdit("b260"), true);
+    samples.sort((a, b) => a - b);
+    t.diagnostic(`500 controls, ${samples.length} edits: p95 ${samples[37].toFixed(2)} ms; max dirty area ${maxArea}/${screen.width * screen.height} px`);
+  } finally { h.destroy(); }
+});
+
 test("a banded rebuild publishes only a complete, current framebuffer", { timeout: 5000 }, async () => {
   const dist = path.join(root, "preview_wasm/dist");
   const createModule = require(path.join(dist, "lvgl_preview.js"));
@@ -221,6 +261,53 @@ test("design-mode dispatch drops construction events without reading values or r
   assert.equal(textReads, 1, "an uninitialized mode must be treated as design mode");
 });
 
+test("a real slider drag sends only its final value and waits for the matching program", async () => {
+  const h = previewHarness();
+  const slider = (generation, sequence, value) => {
+    const message = switchProgram(generation, generation, false, sequence);
+    const ops = message.program.ops;
+    ops[1].kind = "slider";
+    ops[1].object_id = "volume";
+    ops[3] = { op: "set_geometry", handle: 1, x: 5, y: 15, w: 65, h: 10 };
+    ops[4] = { op: "set_value", handle: 1, min: 0, max: 100, value };
+    return message;
+  };
+  const values = () => h.intents.flatMap((intent) => intent.events.filter((row) => row.event === "value_changed"));
+  try {
+    const initial = loadPreview("project", 12, 1);
+    Object.assign(initial.options, { run_mode: true, run_epoch: 3 });
+    h.send(initial);
+    h.send(slider(1, 0, 0));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    h.pointer("down", 8);
+    h.send(slider(2, h.intents.at(-1).sequence, 0));
+    for (const x of [20, 32, 44, 56]) {
+      h.pointer("move", x);
+      h.tick();
+    }
+    const intermediate = h.value("volume");
+    assert.ok(intermediate > 0);
+    assert.deepEqual(values(), []);
+    // The final move arrives just before release, without another rAF.
+    h.pointer("move", 65);
+    h.pointer("up", 65);
+    await h.waitForApply();
+    const final = h.value("volume");
+    assert.ok(final > intermediate);
+    assert.deepEqual(values(), [{ id: "volume", event: "value_changed", value: final }]);
+    const release = h.intents.at(-1);
+    assert.equal(release.events[0].event, "value_changed");
+    assert.ok(release.events.some((row) => row.event === "released"));
+    assert.equal(h.snapshot().painted_generation, 1);
+    h.send(slider(3, release.sequence, final));
+    await h.waitForApply();
+    assert.equal(h.value("volume"), final);
+    assert.equal(h.accepted(), true);
+  } finally { h.destroy(); }
+});
+
 function panHarness(captureError) {
   const handlers = {};
   const classes = new Set();
@@ -282,8 +369,11 @@ function previewHarness() {
     dataset: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }),
     addEventListener: (name, handle) => stageEvents.set(name, handle),
   };
+  const domScenes = [];
+  const blits = [];
   const raf = new Map();
   let nextRaf = 0;
+  let frameTime = 0;
   let rgba = [0, 0, 0, 0];
   let width = 80;
   let height = 60;
@@ -296,6 +386,7 @@ function previewHarness() {
     getContext() {
       return {
         putImageData(imageData, _x, _y, left = 0, top = 0, w = width, h = height) {
+          blits.push([left, top, w, h]);
           if (10 >= left && 10 < left + w && 10 >= top && 10 < top + h) {
             const offset = (10 * imageData.width + 10) * 4;
             rgba = Array.from(imageData.data.subarray(offset, offset + 4));
@@ -318,7 +409,9 @@ function previewHarness() {
     cancelAnimationFrame(id) { raf.delete(id); },
     // The harness renders real WASM pixels; there is no DOM selection layer.
     CanvasRenderer: {
-      paintScene() {},
+      paintScene(scene, _roots, deferred) {
+        if (!deferred) domScenes.push(scene.nodes.map(node => node.id));
+      },
       updateSelectionOnly(scene) { assert.deepEqual(Array.from(scene.selected_ids || []), []); },
       buildSceneFromSnapshot(_snapshot, options) { return overlay(0, options.page); },
     },
@@ -352,20 +445,22 @@ function previewHarness() {
   const predicate = automation.slice(automation.indexOf("  function hasCurrentPreviewFrame("), automation.indexOf("  async function startWasmAcceptance("));
   vm.runInContext("const bridge = CanvasBridgeClient;\n" + predicate, sandbox);
   return {
-    send: (message) => bridge.handleInbound(message), pixel: () => rgba, paints, canvas, load,
+    send: (message) => bridge.handleInbound(message), pixel: () => rgba, paints, canvas, load, domScenes, blits,
     intents,
-    pointer(phase) {
-      const event = { pointerId: 1, button: 0, clientX: 25, clientY: 20, target: stage, preventDefault() {} };
+    pointer(phase, clientX = 25) {
+      const event = { pointerId: 1, button: 0, clientX, clientY: 20, target: stage, preventDefault() {} };
       if (phase === "down") stageEvents.get("pointerdown")(event);
       else for (const handler of windowEvents.get(`pointer${phase}`)) handler(event);
     },
     value: (id = "enabled") => sandbox.CanvasApp.inspectPreview(0, 0, id)?.value,
     setTransientProperty: (id, name, value, meta) => runtime.setTransientProperty(id, name, value, meta),
+    runtime: () => runtime,
     start: sandbox.CanvasApp.startWasmPreview, snapshot: sandbox.CanvasApp.getPerformanceSnapshot,
     accepted: () => sandbox.hasCurrentPreviewFrame(sandbox.CanvasApp.getPerformanceSnapshot()),
     waitForApply: async () => { await runtime._applyTail; await Promise.resolve(); },
     tick() {
-      for (const [id, callback] of [...raf]) { raf.delete(id); callback(16); }
+      frameTime += 16;
+      for (const [id, callback] of [...raf]) { raf.delete(id); callback(frameTime); }
     },
     delayAsset(scope, file = "tile.png") {
       const request = { started: deferred(), bytes: deferred() };
@@ -380,6 +475,92 @@ const bluePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEEl
 const greenPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNg+M+AHQ0tCQDpMD/B9YBzjgAAAABJRU5ErkJggg==", "base64");
 const bluePixel = [0, 0, 255, 255];
 const greenPixel = [0, 255, 0, 255];
+
+test("a running WASM overlay defers DOM widgets and restores the latest scene on edit or fallback", async () => {
+  const h = previewHarness();
+  try {
+    h.delayAsset("design").bytes.resolve(bluePng);
+    h.send(loadPreview("design", 1, 0));
+    h.send(imageProgram("design", 1, 1, 0));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    h.send({ type: "options", options: { run_mode: true } });
+    h.domScenes.length = 0;
+    h.send({ type: "patch", revision: 2, base_revision: 1, operations: [],
+      scene_delta: { kind: "incremental", upsert_nodes: [{ id: "added" }] } });
+    assert.deepEqual(h.domScenes, []);
+    h.send({ type: "options", options: { run_mode: false } });
+    assert.deepEqual(Array.from(h.domScenes.at(-1)), ["added"]);
+    h.send({ type: "scene", revision: 2, options: { run_mode: true },
+      scene: { ...overlay(1), nodes: [{ id: "new" }] } });
+    assert.equal(h.domScenes.length, 1);
+    h.send({ type: "options", options: { wasm_preview: false } });
+    assert.ok(h.canvas.hidden);
+    assert.deepEqual(Array.from(h.domScenes.at(-1)), ["new"]);
+  } finally { h.destroy(); }
+});
+
+test("matching native switch and checkbox echoes advance the frame without forcing a refresh", async () => {
+  const h = previewHarness();
+  const program = (generation, states) => ({
+    version: 2, generation, resource_scope: "design", screen: { width: 80, height: 60 }, initial_page: "main",
+    ops: [{ op: "reset" }, ...["switch", "checkbox"].flatMap((kind, index) => [
+      { op: "create", kind, handle: index + 1, object_id: kind }, { op: "attach", handle: index + 1, parent: 0 },
+      { op: "set_geometry", handle: index + 1, x: 4 + 38 * index, y: 6, w: 34, h: 24 },
+      { op: "set_state", handle: index + 1, checked: states[index] },
+    ]), { op: "commit" }],
+  });
+  function send(generation, states, delta, style) {
+    const full = program(generation, states);
+    if (style) full.ops.splice(-1, 0, style);
+    h.send({ type: "preview_program", page: "main", document_revision: 1, runtime_revision: generation,
+      program: full, preview_delta: delta });
+  }
+  try {
+    h.send(loadPreview("design", 1, 0));
+    h.send({ type: "options", options: { run_mode: true } });
+    send(1, [false, false]);
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    const runtime = h.runtime();
+    const m = runtime.module;
+    for (const [handle, x] of [[1, 16], [2, 50]]) {
+      runtime.setPointer(x, 16, true);
+      m._js_preview_host_tick(runtime.host, 32);
+      runtime.setPointer(x, 16, false);
+      m._js_preview_host_tick(runtime.host, 32);
+      assert.equal(m._js_preview_host_get_value(runtime.host, handle), 1);
+    }
+    let commits = 0;
+    const commit = m._js_preview_host_commit;
+    m._js_preview_host_commit = (...args) => { commits++; return commit(...args); };
+    const changes = [1, 2].map(handle => ({ op: "set_state", handle, checked: true }));
+    send(2, [true, true], { kind: "hot", base_generation: 1, generation: 2, ops: changes });
+    await h.waitForApply();
+    assert.equal(commits, 0);
+    assert.equal(runtime.getDiagnostics().applied_ops, 0);
+    assert.equal(h.snapshot().painted_generation, 2);
+    assert.equal(h.snapshot().frame_current, true);
+    send(3, [false, true], { kind: "hot", base_generation: 2, generation: 3,
+      ops: [{ op: "set_state", handle: 1, checked: false }] });
+    await h.waitForApply();
+    assert.ok(commits > 0, "a backend override must still reach LVGL");
+    assert.equal(m._js_preview_host_get_value(runtime.host, 1), 0);
+    const style = { op: "apply_style", handle: 1, name: "bg_color", value: { kind: "color", rgb: 0x116688 } };
+    commits = 0;
+    send(4, [false, true], { kind: "hot", base_generation: 3, generation: 4, ops: [changes[1], style] }, style);
+    await h.waitForApply();
+    assert.ok(commits > 0, "a matching toggle cannot suppress a style edit");
+    // Relative to generation 1, only the checkbox changed. Relative to the
+    // current frame the style must also be removed.
+    send(5, [false, true], { kind: "hot", base_generation: 1, generation: 5, ops: [changes[1]] });
+    await h.waitForApply();
+    assert.equal(runtime.getDiagnostics().last_apply_mode, "full");
+    assert.equal(h.snapshot().painted_generation, 5);
+  } finally { h.destroy(); }
+});
 
 function overlay(runtimeRevision, page = "main") {
   return { page, runtime_revision: runtimeRevision, screen: { width: 80, height: 60 }, nodes: [] };

@@ -16,7 +16,7 @@ python -m venv build/package-venv
 
 按 `bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 准备本机运行时即可打包；不必安装 emsdk，但 `preview_wasm/dist/` 必须通过校验。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
 
-输出位置：
+默认输出在 Git 主工作树的 `build/windows/`，即使从关联工作树打包也使用同一个出口。源码、网页、SDK 和 `source_commit` 均来自执行打包的工作树。脚本打印最终的绝对路径：
 
 - `build/windows/dist/LVGLGui/`：可直接运行的完整目录。
 - `build/windows/LVGLGui-windows-x64.zip`：便携分发包。
@@ -24,8 +24,8 @@ python -m venv build/package-venv
 - `build/windows/dist/LVGLGui/package-manifest.json`：包括 `source_commit`、`source_dirty`、`preview_wasm_sha256`、图片和运行环境文件清单。`source_dirty: true` 表示打的是该提交之上的工作区，不是该提交的原样产物；保留工作区改动以便复现。
 - `build/windows/dist/LVGLGui/README.txt`：Windows 用户使用说明；`licenses/INDEX.txt` 索引随附许可证。
 
-脚本将 PyInstaller 中间文件、spec 和缓存都限制在 `build/windows/`。仅当所有者记录匹配本仓库时，才允许 PyInstaller 替换它之前产生的应用目录；遇到未知的已有应用目录或 ZIP 会停止，不递归清理未知目录。重复构建会覆盖此脚本管理的便携包，运行前应关闭其中的程序。
-使用 `--output build/windows/<候选目录>` 可另打一个候选包，保留已有目录和 ZIP。
+PyInstaller、中间文件和待发布的包在输出目录内的临时目录构建。构建和文件校验成功后才一起替换应用、ZIP 和校验和；遇到未认领的输出会停止，替换失败则恢复原包。发布前请关闭正在运行的便携程序。若发布进程异常退出，`.publish-previous` 中可能保有上次发布，检查并恢复后再重试。
+日常打包无需 `--output`。只有需要隔离验收时才指定当前工作树下的 `--output build/windows/<候选目录>`。
 
 ## 包含内容
 
@@ -35,7 +35,13 @@ python -m venv build/package-venv
 
 `runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM-MinGW 随包保留 Windows x64 模拟器所需的编译器、库和 sysroot；不提供其他目标架构的交叉编译环境，不影响导出源码供板卡工具链使用。
 
-打包时排除 emsdk、旧预览构建、缓存、LVGL 文档/测试/示例/演示和 CMSIS 安装包、内置字体生成输入（保留编译后的字体源和许可证）、CMake GUI/打包/测试工具、LLVM 调试器及其 Python、外部架构 sysroot、SDL2 测试和静态库、Node 的 npm/corepack。SDL2 的 x64 导入库和 DLL 保留。裁剪仅作用于分发包，不改本机 `runtime/`。
+两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；不打包演示用的截图 GIF。9.5.0 不打包 examples 和 demos。两个版本均排除重复的 CMSIS 包及内置字体制作素材，保留编译用的字体源和随附许可证。
+
+分发包还排除 emsdk、下载压缩包、构建中间件、缓存、LVGL 文档及测试、CMake 文档和 GUI／打包／测试工具、LLVM 调试器及其 Python、Clang 的 Linux 运行库、非 x64 sysroot、SDL2 测试和静态库，以及 Node 的 npm/corepack。SDL2 的 x64 导入库和 DLL 保留。裁剪不改本机 `runtime/`。
+
+LVGL 9.5.0 和 8.4.0 工程都可直接点「添加控件 → 基础 → 视频（MP4）」选择本地原片。画布上可拖动和调整播放区域；选中后可在右侧属性中更换视频。点「原生验证」，进入该页即播放原片；有上一页时，片尾自动返回。每页支持一个视频。
+
+工程仍以 `container` 的 `native_mp4` 相对路径引用原片。工程外选入的视频保存在 `videos/` 下，首次保存和另存为都会携带引用的视频；手动移动时请一起移动工程目录。Windows 使用 Media Foundation 解码视频轨，设备端生成的 C 不链接 Windows 解码器。
 
 ## 系统前置与验证
 

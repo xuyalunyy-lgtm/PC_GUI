@@ -25,7 +25,8 @@ _RECEIPT = ".agent-gui/export-ownership.json"
 _RECEIPT_SCHEMA = "agent-gui.export-ownership.v1"
 _MANIFEST = "ui_manifest.json"
 _USER = ("user/ui_user_hooks.h", "user/ui_user_hooks.c",
-         "user/ui_device_data_port.h", "user/ui_device_data_port.c")
+         "user/ui_device_data_port.h", "user/ui_device_data_port.c",
+         "user/ui_data_port_v2_compat.h", "user/ui_data_port_v2_compat.c", "user/v2_to_v3_migration_report.json")
 _CODE = {".c", ".cpp", ".h"}
 _LAYOUT = (".agent-gui", "pages", "components", "router", "dependencies", "dependencies/images",
            "dependencies/lvgl_assets", "dependencies/fonts", "data", "preview", "test_support", "user", "user/legacy_slots")
@@ -227,7 +228,10 @@ def _manifest(baseline: _Baseline) -> tuple[dict, set[str], bool]:
         if _reserved(name) or name.casefold() in seen or (not _is_user(name) and not _MODERN_FILE.fullmatch(name)):
             raise PublicationConflict(f"Invalid delivery manifest entry: {name!r}")
         seen.add(name.casefold())
-        if not _is_user(name):
+        # Localizers may edit delivered strings before the first tracked export.
+        # Their inventory entry is not proof of ownership; use the receipt or
+        # compare the pre-export bytes with the freshly generated strings below.
+        if not _is_user(name) and name != "ui_strings.json":
             owned.add(name)
     if _MANIFEST not in owned:
         raise PublicationConflict(f"Delivery manifest does not identify itself: {baseline.root / _MANIFEST}")
@@ -531,7 +535,7 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
     project = normalize_project(spec, copy_data=False)
     legacy_strings = (
         baseline.digest("ui_strings.json")
-        if project.get("translations") and baseline.digests[_RECEIPT] is None and "ui_strings.json" not in owned
+        if project.get("translations") and baseline.digests[_RECEIPT] is None
         and baseline.entries.get("ui_strings.json") == [("ui_strings.json", "file")]
         else None
     )
@@ -565,24 +569,13 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
                       if kind == "file" and name.startswith("user/legacy_slots/") and name.endswith((".txt", ".original", "/migration_report.json"))}
     user_names = _USER[:2] if api == 2 else _USER if api >= 3 else ()
     users = {name: raw for name in user_names if (raw := baseline.read(name)) is not None}
-    # Modern emitters also write these user-side migration aids unconditionally.
-    if api >= 3:
-        for name in ("user/ui_data_port_v2_compat.h", "user/ui_data_port_v2_compat.c",
-                     "user/v2_to_v3_migration_report.json"):
-            if (raw := baseline.read(name)) is not None:
-                users[name] = raw
-
     with TemporaryDirectory(prefix="agent-gui-export-") as temporary:
         stage = Path(temporary) / "package"
         stage.mkdir()
-        for name in user_names:
-            # V3/V4 skip both hook stubs when the C file is present. Let them
-            # generate a missing header, then restore the existing C verbatim.
-            if name not in users or (api >= 3 and name == _USER[1] and _USER[0] not in users):
-                continue
+        for name, raw in users.items():
             path = stage / name
             path.parent.mkdir(exist_ok=True)
-            path.write_bytes(users[name])
+            path.write_bytes(raw)
         returned = emit(stage)
         staged = _stage_files(stage)
         relative_paths = []
@@ -618,8 +611,7 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
                 assert digest is not None
                 managed[name] = digest
             if old_path is not None and name not in owned:
-                # Older manifests may name languages but not their strings
-                # file. Take over an unlisted file only on exact byte proof.
+                # Adopt pre-receipt translations only on exact byte proof.
                 if name != "ui_strings.json" or legacy_strings != managed[name]:
                     raise PublicationConflict(f"Generated file would overwrite an unowned file: {old_path}")
             managed_old = legacy.get(name)

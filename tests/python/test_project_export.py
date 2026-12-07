@@ -104,6 +104,12 @@ class ProjectExportTests(unittest.TestCase):
         previous = _project()
         previous["translations"] = {"en": {"hello": "Hello"}}
         generate(previous, self.out)
+        # Older v2 deliveries did not include their translations in the inventory.
+        manifest_path = self.out / "ui_manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["generated_files"].remove("ui_strings.json")
+        manifest.pop("build")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         strings = self.out / "ui_strings.json"
         expected = file_digest(strings)
         self._publish(previous)
@@ -159,6 +165,35 @@ class ProjectExportTests(unittest.TestCase):
                     self.assertEqual(prepared.files[hook], (file_digest(hook), hook.read_bytes()))
                     self.assertNotIn(hook.name, verify)
                     self.assertIn("ui_page_basic.c", verify)
+
+    def test_direct_regeneration_repairs_partial_user_modules_without_rebuilding_unchanged_pages(self):
+        for api in (2, 3, 4):
+            with self.subTest(api=api):
+                self.out = self.root / f"direct-{api}"
+                spec = _project(api)
+                keep = {"user/ui_user_hooks.c": b"/* User callbacks */\r\n"}
+                if api >= 3:
+                    keep.update({"user/ui_device_data_port.h": b"/* Board declarations */\r\n",
+                                 "user/ui_data_port_v2_compat.c": b"/* Board adapter */\r\n"})
+                for name, content in keep.items():
+                    self._put(name, content)
+                emitted = generate(spec, self.out)
+                for name, content in keep.items():
+                    path = self.out / name
+                    self.assertEqual(path.read_bytes(), content)
+                    self.assertNotIn(path, emitted)
+                    self.assertIn(path.with_suffix(".h" if path.suffix == ".c" else ".c"), emitted)
+                manifest = json.loads((self.out / "ui_manifest.json").read_bytes())
+                inventory = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*") if p.is_file()}
+                self.assertCountEqual(manifest["generated_files"], inventory)
+                page = self.out / "pages/ui_page_basic.c"
+                os.utime(page, (1_000_000_000, 1_000_000_000))
+                original_time = page.stat().st_mtime_ns
+                self.assertIn(page, generate(spec, self.out))
+                self.assertEqual(page.stat().st_mtime_ns, original_time)
+                spec["pages"][0]["widgets"][0]["width"] = 120
+                generate(spec, self.out)
+                self.assertNotEqual(page.stat().st_mtime_ns, original_time)
 
     def test_emitter_mutation_of_existing_owned_file_conflicts_at_publication(self):
         spec = _project()

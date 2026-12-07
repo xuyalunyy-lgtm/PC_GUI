@@ -42,26 +42,11 @@ def verify_all_widgets(*, threshold: float = 0.98) -> dict:
     gen_c = HERE / "tests" / "all_widgets_capture.gen.c"
     gen_c.write_text(emit_native_capture_c(program), encoding="utf-8", newline="\n")
 
-    # Extend native test target via a one-off CMake build dir.
+    # Pass the selected SDK to the portable native capture target.
     build = HERE / "native-build-all-widgets"
-    cmake_lists = build / "CMakeLists.txt"
-    build.mkdir(parents=True, exist_ok=True)
-    cmake_lists.write_text(
-        f'''cmake_minimum_required(VERSION 3.20)
-project(lvgl_preview_all_widgets C)
-set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
-set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(LV_BUILD_CONF_PATH "{(HERE / "lv_conf.h").as_posix()}" CACHE STRING "" FORCE)
-add_subdirectory("{Path(lvgl).as_posix()}" "${{CMAKE_BINARY_DIR}}/lvgl")
-add_executable(preview_all_widgets_capture "{gen_c.as_posix()}" "{(HERE / "kernel" / "preview_host.c").as_posix()}")
-target_link_libraries(preview_all_widgets_capture PRIVATE lvgl)
-target_include_directories(preview_all_widgets_capture PRIVATE "{(HERE / "kernel").as_posix()}" "{Path(lvgl).as_posix()}" "{(Path(lvgl) / "src").as_posix()}")
-''',
-        encoding="utf-8",
-        newline="\n",
-    )
     subprocess.check_call([
         cmake, "-S", str(build), "-B", str(build / "out"), "-G", "Ninja",
+        f"-DLVGL_DIR={Path(lvgl).as_posix()}",
         f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
         f"-DCMAKE_C_COMPILER={Path(compiler).as_posix()}",
         "-DCMAKE_BUILD_TYPE=Release",

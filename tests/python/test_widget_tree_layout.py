@@ -95,6 +95,41 @@ class LayoutPanelTests(unittest.TestCase):
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertEqual(widget["events"], {"pressed": {"action": "back"}})
 
+    def test_v8_data_entry_points_explain_sdk_limit_before_mutating_the_project(self) -> None:
+        self.service._set_display_target({"lvgl_release": "8.4.0"})
+        original = self.service._document.spec
+        self.assertFalse(self.service._preflight_data_binding({})["can_apply"])
+        result = self.service.handle_command({"name": "upsert_data_point", "payload": {
+            "point": {"id": "temperature", "type": "number", "access": "read"},
+        }})["result"]
+        self.assertFalse(result["ok"])
+        self.assertIn("LVGL 9", result["error"])
+        self.assertIs(self.service._document.spec, original)
+
+    def test_pressed_button_color_preserves_other_rules_and_can_restore_the_theme(self) -> None:
+        spec = self.service.read_spec()
+        rules = [
+            {"state": "pressed", "props": {"bg_color": "#112233", "border_width": 2}},
+            {"state": "focused", "props": {"bg_color": "#334455"}},
+            {"part": "main", "state": "pressed", "props": {"bg_color": "#556677"}},
+        ]
+        spec["pages"][0]["widgets"][1]["styles"] = rules
+        self.service._load_text(json.dumps(spec), mark_saved=True)
+        self.service._select_ids(["a"])
+
+        def selected():
+            return self.service.ui_state(lean=True)["selected_widget"]
+
+        self.assertEqual(selected()["pressed_bg_color"], "#556677")
+        self.service.apply_widget_patch({"pressed_bg_color": "#203040"})
+        self.assertEqual(selected()["styles"][:2], rules[:2])
+        self.assertEqual(selected()["pressed_bg_color"], "#203040")
+        self.service.apply_widget_patch({"pressed_bg_color": ""})
+        self.assertEqual(selected()["styles"], [{"state": "pressed", "props": {"border_width": 2}}, rules[1]])
+        self.assertEqual(selected()["pressed_bg_color"], "")
+        self.service.handle_command({"name": "undo"})
+        self.assertEqual(selected()["pressed_bg_color"], "#203040")
+
     def test_copy_container_remaps_event_target_even_if_original_target_exists(self) -> None:
         self.service._select_ids(["a"])
         self.service.apply_widget_patch({"events": {"clicked": {"action": "hide", "target": "b"}}})
@@ -165,6 +200,14 @@ class LayoutPanelTests(unittest.TestCase):
         self.assertTrue(disabled["ok"])
         widget = next(item for item in self.service._document.spec["pages"][0]["widgets"] if item["id"] == "a")
         self.assertNotIn("external_control", widget)
+
+    def test_external_control_hint_uses_the_name_in_the_generated_v2_header(self) -> None:
+        self.service._select_ids(["a"])
+        self.service.apply_widget_patch({"id": "value", "external_control": {"properties": ["visible"]}})
+        offered = self.service.ui_state(include_scene=False)["selected_widget"]["external_control_apis"]["visible"]
+        self.assertEqual(offered, "ui_control_main_value_widget_set_visible")
+        headers = [text for path, text in self.service._request_code()["files"].items() if path.endswith(".h")]
+        self.assertTrue(any(offered + "(" in text for text in headers))
 
     def test_runtime_uses_the_actual_event_trigger(self) -> None:
         """A configured press action must not wait for a synthetic click event."""
