@@ -209,6 +209,56 @@ class PreviewProgramEmitter:
             handles={key: int(value) for key, value in self._handles.items()},
         )
 
+    def _emit_page_backdrop(self, page: PageIR) -> None:
+        if page.bg_color is None:
+            return
+        handle = self._next_handle
+        self._next_handle += 1
+        dsl_path = f"{page.dsl_path}/style/bg_color"
+        self.ops.append({
+            "op": PreviewOpcode.CREATE.value,
+            "handle": handle,
+            "kind": WidgetKind.CUSTOM_CONTAINER.value,
+            "object_id": "",
+            "dsl_path": dsl_path,
+        })
+        self.ops.append({
+            "op": PreviewOpcode.ATTACH.value,
+            "handle": handle,
+            "parent": 0,
+            "dsl_path": dsl_path,
+        })
+        self.ops.append({
+            "op": PreviewOpcode.SET_GEOMETRY.value,
+            "handle": handle,
+            "x": {"kind": "px", "value": 0},
+            "y": {"kind": "px", "value": 0},
+            "w": {"kind": "px", "value": self.project.screen_width},
+            "h": {"kind": "px", "value": self.project.screen_height},
+            "dsl_path": dsl_path,
+        })
+        self.ops.append({
+            "op": "set_scrollable",
+            "handle": handle,
+            "scrollable": False,
+            "dsl_path": dsl_path,
+        })
+        for name, value in (
+            ("bg_color", {"kind": "color", "rgb": page.bg_color.rgb}),
+            ("border_width", 0),
+            ("radius", 0),
+            ("pad_all", 0),
+        ):
+            self.ops.append({
+                "op": PreviewOpcode.APPLY_STYLE.value,
+                "handle": handle,
+                "name": name,
+                "value": value,
+                "part": "main",
+                "state": "default",
+                "dsl_path": dsl_path,
+            })
+
     def _emit_page(self, page: PageIR) -> None:
         self._handles.clear()
         self.ops.append({
@@ -216,6 +266,7 @@ class PreviewProgramEmitter:
             "page": page.name,
             "generation": self.generation,
         })
+        self._emit_page_backdrop(page)
         for widget in page.widgets:
             self._emit_widget(widget, scope="", root_parent=0, component_values={})
         self.ops.append({"op": "end_page", "page": page.name})

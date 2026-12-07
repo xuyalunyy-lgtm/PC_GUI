@@ -308,9 +308,10 @@
       const box = document.createElement("span");
       box.style.width = "14px";
       box.style.height = "14px";
-      box.style.border = "2px solid #3478C9";
+      const cbAccent = (node.style && node.style.indicator_color) || "#2196F3";
+      box.style.border = "2px solid " + cbAccent;
       box.style.borderRadius = "3px";
-      box.style.background = node.checked ? "#3478C9" : "#fff";
+      box.style.background = node.checked ? cbAccent : ((node.style && node.style.bg_color) || "#fff");
       box.style.flex = "0 0 14px";
       el.appendChild(box);
       el.appendChild(document.createTextNode(node.text || ""));
@@ -318,19 +319,23 @@
       if (!(node.style && node.style.bg_color)) el.style.background = "#ffffff";
       el.style.justifyContent = "space-between";
       el.style.padding = "0 8px";
-      el.style.border = "1px solid #d7dee9";
-      el.textContent = (node.text || "").split("\n")[0] || node.id;
+      if (!(node.style && node.style.border_width)) el.style.border = "1px solid " + ((node.style && node.style.border_color) || "#d7dee9");
+      const opts = (node.text || "").split("\n").filter(Boolean);
+      const selected = Math.max(0, Math.min(opts.length - 1, Number(node.value) || 0));
+      el.textContent = opts[selected] || node.id;
       const caret = document.createElement("span");
       caret.textContent = "▾";
       el.appendChild(caret);
     } else if (t === "roller") {
-      el.style.background = "#ffffff";
+      if (!(node.style && node.style.bg_color)) el.style.background = "#ffffff";
+      if (!(node.style && node.style.border_width)) el.style.border = "1px solid " + ((node.style && node.style.border_color) || "#d7dee9");
       el.style.flexDirection = "column";
       const items = (node.text || "").split("\n").filter(Boolean);
+      const selected = Math.max(0, Math.min(items.length - 1, Number(node.value) || 0));
       items.slice(0, 3).forEach((item, index) => {
         const row = document.createElement("div");
         row.textContent = item;
-        row.style.opacity = index === 1 || items.length === 1 ? "1" : "0.45";
+        row.style.opacity = index === Math.min(selected, 2) || items.length === 1 ? "1" : "0.45";
         el.appendChild(row);
       });
     } else if (t === "textarea") {
@@ -370,18 +375,23 @@
         el.appendChild(key);
       });
     } else if (t === "chart") {
+      const chartBg = (node.style && node.style.bg_color) || "#ffffff";
+      const chartLine = (node.style && node.style.indicator_color) || "#2196F3";
+      const chartGrid = (node.style && node.style.border_color) || "#d7dee9";
       el.innerHTML = `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
-        <rect width="100%" height="100%" fill="#fff"/>
-        <polyline fill="none" stroke="#3478C9" stroke-width="2" points="4,${node.h - 8} ${node.w * 0.3},${node.h * 0.4} ${node.w * 0.6},${node.h * 0.55} ${node.w - 4},8"/>
+        <rect width="100%" height="100%" fill="${chartBg}"/>
+        <line x1="0" y1="${node.h * 0.33}" x2="${node.w}" y2="${node.h * 0.33}" stroke="${chartGrid}" stroke-opacity="0.45" stroke-width="1"/>
+        <line x1="0" y1="${node.h * 0.66}" x2="${node.w}" y2="${node.h * 0.66}" stroke="${chartGrid}" stroke-opacity="0.45" stroke-width="1"/>
+        <polyline fill="none" stroke="${chartLine}" stroke-width="2" points="6,${node.h - 10} ${node.w * 0.32},${node.h * 0.42} ${node.w * 0.62},${node.h * 0.58} ${node.w - 6},10"/>
       </svg>`;
     } else if (t === "spinner") {
-      el.style.border = "3px solid #d7dee9";
-      el.style.borderTopColor = "#3478C9";
+      el.style.border = "3px solid " + ((node.style && node.style.bg_color) || "#d7dee9");
+      el.style.borderTopColor = (node.style && node.style.indicator_color) || "#2196F3";
       el.style.borderRadius = "50%";
       el.style.background = "transparent";
     } else if (t === "meter" || t === "scale") {
-      el.style.background = "#ffffff";
-      el.style.border = "1px solid #d7dee9";
+      if (!(node.style && node.style.bg_color)) el.style.background = "#ffffff";
+      if (!(node.style && node.style.border_width)) el.style.border = "1px solid " + ((node.style && node.style.border_color) || "#d7dee9");
       el.textContent = node.text || t;
     } else if (t === "container" && node.native_mp4) {
       el.classList.add("video-placeholder");
@@ -392,7 +402,8 @@
       if (!(node.style && node.style.border_width)) {
         el.style.border = "1px dashed #c5cedb";
       }
-      if (t === "tabview") el.textContent = node.text || "Tab";
+      if (t === "tabview") el.textContent = node.text || "概览";
+      if (t === "table" && node.text) el.textContent = node.text;
       if (t === "list") el.style.justifyContent = "flex-start";
     } else if (t === "image" && node.asset_url) {
       const img = document.createElement("img");

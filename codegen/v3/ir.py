@@ -96,6 +96,7 @@ class PageIR:
     c_ident: str
     widgets: tuple[WidgetIR, ...]
     callback_names: tuple[str, ...]
+    bg_color: Color | None = None
 
 
 @dataclass(frozen=True)

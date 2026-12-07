@@ -278,8 +278,18 @@ def validate_project(data: dict[str, Any]) -> None:
     for key in ("width", "height"):
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
+    screen_bg = data.get("screen", {}).get("bg_color")
+    if screen_bg is not None and (not isinstance(screen_bg, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", screen_bg)):
+        raise ValueError("screen.bg_color must be a #RRGGBB color")
     page_names = set()
     for page in data["pages"]:
+        if isinstance(page, dict) and page.get("style") is not None:
+            pstyle = page.get("style")
+            if not isinstance(pstyle, dict):
+                raise ValueError("page.style must be an object")
+            pbg = pstyle.get("bg_color")
+            if pbg is not None and (not isinstance(pbg, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", pbg)):
+                raise ValueError("page.style.bg_color must be a #RRGGBB color")
         name = page.get("name") if isinstance(page, dict) else None
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError("each page name must be a valid identifier")
@@ -373,6 +383,8 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             raise ValueError(f"screen.{key} must be a positive number")
     if "font_size" in screen:
         _normalize_font_size(screen.get("font_size"), "screen.font_size")
+    if screen.get("bg_color") is not None and (not isinstance(screen.get("bg_color"), str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", screen["bg_color"])):
+        raise ValueError("screen.bg_color must be a #RRGGBB color")
     allowed = WIDGET_TYPES
     ids = set()
     image_symbols: dict[str, tuple[str, str]] = {}

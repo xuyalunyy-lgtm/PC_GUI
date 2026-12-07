@@ -479,6 +479,8 @@ def lower_project(
     caps = registry or DEFAULT_REGISTRY
     warnings: list[str] = []
     name_registry = CNameRegistry()
+    screen_dict = project.get("screen") if isinstance(project.get("screen"), dict) else {}
+    project_style = project.get("style") if isinstance(project.get("style"), dict) else {}
     pages: list[PageIR] = []
     for page_index, page in enumerate(project.get("pages") or []):
         name = str(page.get("name"))
@@ -494,12 +496,16 @@ def lower_project(
             for event in widget.events
             if event.action == EventAction.CALLBACK and isinstance(event.payload, EventActionCallback)
         })
+        page_style = page.get("style") if isinstance(page.get("style"), dict) else {}
+        raw_bg = page_style.get("bg_color") or project_style.get("bg_color") or screen_dict.get("bg_color")
+        bg_color = Color.parse(str(raw_bg), dsl_path=f"{dsl_path}/style/bg_color") if raw_bg else None
         pages.append(PageIR(
             dsl_path=dsl_path,
             name=name,
             c_ident=page_ident,
             widgets=widgets,
             callback_names=tuple(callbacks),
+            bg_color=bg_color,
         ))
     components: list[ComponentIR] = []
     for comp_index, component in enumerate(project.get("components") or []):

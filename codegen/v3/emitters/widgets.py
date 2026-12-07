@@ -170,6 +170,14 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
         }
         extra = ", LV_ROLLER_MODE_NORMAL" if widget.kind == WidgetKind.ROLLER else ""
         source.line(f"{setters[widget.kind]}({obj}, {c_utf8_string(widget.text)}{extra});")
+    if widget.kind == WidgetKind.DROPDOWN and widget.value is not None:
+        source.line(f"lv_dropdown_set_selected({obj}, {max(0, int(widget.value))});")
+    if widget.kind == WidgetKind.ROLLER and widget.value is not None:
+        source.line(f"lv_roller_set_selected({obj}, {max(0, int(widget.value))}, LV_ANIM_OFF);")
+    if widget.kind == WidgetKind.TABVIEW and widget.text:
+        source.line(f"lv_tabview_add_tab({obj}, {c_utf8_string(widget.text)});")
+    if widget.kind == WidgetKind.TABLE and widget.text:
+        source.line(f"lv_table_set_cell_value({obj}, 0, 0, {c_utf8_string(widget.text)});")
     if widget.kind == WidgetKind.TEXTAREA:
         height_px = widget.height.value if isinstance(widget.height, PixelSize) else 0
         if height_px and height_px <= 56:

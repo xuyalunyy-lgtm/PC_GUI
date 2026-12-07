@@ -86,6 +86,15 @@ from application.runtime_data import RuntimeDataSession
 from application.runtime_commands import RuntimeCommandSession
 from infrastructure.lvgl_simulator import lvgl_structure_key
 from application.run_pipeline import RunController, RunStage
+from domain.lvgl_themes import (
+    active_theme_id,
+    apply_theme_to_spec,
+    apply_theme_to_widget,
+    build_composite_template,
+    composite_templates_catalog,
+    get_theme_preset,
+    theme_presets_catalog,
+)
 from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
@@ -845,6 +854,7 @@ class EditorService:
             "data_contract": data_contract,
             "selected_value_sources": value_sources,
             "scenario": self._scenario_status(),
+            "active_theme": active_theme_id(spec, self.current_page),
         }
         if include_catalog:
             state["capability_catalog"] = get_capability_catalog()
@@ -862,6 +872,8 @@ class EditorService:
             **({"code": code} if include_analysis and include_code else {}),
             **({"issues": issues} if include_analysis else {}),
             "generated": self.generation_view.get(),
+            "theme_presets": theme_presets_catalog(),
+            "composite_templates": composite_templates_catalog(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
             "widget_type_groups": [
                 {
@@ -1576,6 +1588,8 @@ class EditorService:
             "import_image": lambda: self._import_image(payload),
             "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
+            "apply_theme": lambda: self._command_apply_theme(payload),
+            "insert_template": lambda: self._command_insert_template(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
             "cancel_place": lambda: self._cancel_widget_placement(silent=False),
@@ -4966,10 +4980,10 @@ class EditorService:
             "component": ("component", "", 120, 48),
             "switch": ("switch", "", 50, 26), "checkbox": ("checkbox", "选项", 110, 26),
             "bar": ("bar", "", 180, 10), "arc": ("arc", "", 108, 108),
-            "dropdown": ("dropdown", "选项\n项目 2", 120, 36), "roller": ("roller", "项目 1\n项目 2", 100, 84),
+            "dropdown": ("dropdown", "标准模式\n节能模式\n性能模式", 140, 36), "roller": ("roller", "低速\n中速\n高速\n自动", 112, 96),
             "textarea": ("textarea", "输入文本", 160, 44), "keyboard": ("keyboard", "", 240, 120),
-            "list": ("list", "", 180, 120), "table": ("table", "", 180, 100), "tabview": ("tabview", "", 220, 140),
-            "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 180, 110), "scale": ("scale", "", 160, 40),
+            "list": ("list", "", 180, 120), "table": ("table", "参数名称", 200, 112), "tabview": ("tabview", "概览", 240, 150),
+            "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 200, 120), "scale": ("scale", "", 160, 40),
             "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 56, 56), "led": ("led", "", 24, 24),
         }
         if widget_type not in defaults:
@@ -4983,6 +4997,69 @@ class EditorService:
 
     def _widget_type_caption(self, widget_type: str) -> str:
         return WIDGET_TYPE_LABELS.get(widget_type, widget_type)
+
+    def _command_apply_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            message = "运行模式为只读，请切换到设计模式"
+            self.status.configure(text=message)
+            return {"ok": False, "error": message}
+        theme_id = str(payload.get("theme_id") or "").strip()
+        scope = str(payload.get("scope") or "page").strip()
+        spec = self.read_spec()
+        theme, pages_updated, widgets_updated = apply_theme_to_spec(
+            spec,
+            theme_id,
+            scope=scope,
+            page_name=self.current_page,
+        )
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        scope_label = f"全工程（{pages_updated} 页）" if scope == "project" else f"当前页（{self.current_page}）"
+        self.status.configure(text=f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件")
+        return {"ok": True, "theme_id": theme.id, "scope": scope, "pages": pages_updated, "widgets": widgets_updated}
+
+    def _command_insert_template(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            message = "运行模式为只读，请切换到设计模式"
+            self.status.configure(text=message)
+            return {"ok": False, "error": message}
+        template_id = str(payload.get("template_id") or "").strip()
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        screen = spec.get("screen") or {"width": 320, "height": 240}
+        existing_ids = {str(item.get("id")) for item in widgets}
+        parent = None if template_id == "top_nav" else self._nest_parent_id(spec)
+        parent_w = None
+        parent_h = None
+        if parent:
+            host = widgets_by_id(widgets).get(parent) or {}
+            parent_w = int(host.get("width") or 0) or None
+            parent_h = int(host.get("height") or 0) or None
+        same_prefix = sum(1 for item in widgets if str(item.get("id") or "").startswith(template_id))
+        root_id, created = build_composite_template(
+            template_id,
+            existing_ids,
+            int(screen.get("width") or 320),
+            int(screen.get("height") or 240),
+            parent=parent,
+            parent_width=parent_w,
+            parent_height=parent_h,
+            theme_id=active_theme_id(spec, self.current_page) or None,
+            offset_index=same_prefix,
+        )
+        widgets.extend(created)
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        self._push_history()
+        self.selected_widget = root_id
+        self.selected_ids = [root_id]
+        self.selected_image_widget = None
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        self.status.configure(text=f"已插入组合模板（{len(created)} 个控件），可直接拖动整体位置")
+        return {"ok": True, "template_id": template_id, "root_id": root_id, "count": len(created)}
 
     def _add_standard_widget(self, widget_type: str) -> None:
         if self.run_mode:
@@ -5084,8 +5161,15 @@ class EditorService:
             widget["min_value"] = 0
             widget["max_value"] = 100
             widget["value"] = 65 if widget_type == "arc" else 50
+        if widget_type == "dropdown":
+            widget["value"] = 0
+        if widget_type == "roller":
+            widget["value"] = 1
         if widget_type == "led":
             widget["checked"] = True
+        active_theme = get_theme_preset(active_theme_id(spec, self.current_page))
+        if active_theme is not None:
+            apply_theme_to_widget(widget, active_theme, screen_width=int(spec.get("screen", {}).get("width") or 320))
         widgets.append(widget)
         link_keyboard_and_textarea(widgets, widget)
         self._write_project_page_widgets(spec, widgets)

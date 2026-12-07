@@ -2013,6 +2013,7 @@
         $("btn-run").setAttribute("aria-pressed", String(!!next.run_mode));
         document.body.classList.toggle("is-previewing", !!next.run_mode);
         $("display-library-open").hidden = !!next.run_mode;
+        if ($("theme-presets-open")) $("theme-presets-open").hidden = !!next.run_mode || !!next.edit_scope;
         if (next.run_mode) closeAddWidget();
       }
       if ("simulator_running" in next) {
@@ -2588,6 +2589,8 @@
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
         });
       }
+      renderCompositeTemplates(next);
+      renderThemePresets(next);
       const addContext = $("add-widget-context");
       if (addContext) {
         const widget = next.selected_widget;
@@ -2701,6 +2704,7 @@
     form.hidden = !hasSelection || next.run_mode;
     $("inspector-preview").hidden = !next.run_mode;
     pagePane.querySelector(".prop-grid").hidden = !!next.edit_scope;
+    if ($("page-theme-section")) $("page-theme-section").hidden = !!next.edit_scope;
     pagePane.querySelector("h2").textContent = next.edit_scope ? "组件定义" : "页面尺寸";
     $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
     renderComponentSummary(widget, next, mixed, hasSelection);
@@ -2935,6 +2939,127 @@
   }
   $("display-library-open")?.addEventListener("click", () => showDisplayLibrary());
   $("display-library-close")?.addEventListener("click", () => $("display-library").close());
+
+  let themeApplyScope = "page";
+  let cachedThemePresets = [];
+  let cachedCompositeTemplates = [];
+
+  function setThemeApplyScope(scope) {
+    themeApplyScope = scope === "project" ? "project" : "page";
+    document.querySelectorAll("[data-theme-scope]").forEach((btn) => {
+      const active = btn.dataset.themeScope === themeApplyScope;
+      btn.classList.toggle("on", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  async function applyLvglTheme(themeId, scope) {
+    const targetScope = scope || themeApplyScope;
+    const prepared = await preparePreviewEdits();
+    if (!prepared.ok) return prepared;
+    return commandAsync("apply_theme", { theme_id: themeId, scope: targetScope });
+  }
+
+  async function insertCompositeTemplate(templateId) {
+    const prepared = await preparePreviewEdits();
+    if (!prepared.ok) return prepared;
+    closeAddWidget(false);
+    return commandAsync("insert_template", { template_id: templateId });
+  }
+
+  function renderThemePresets(next) {
+    if (Array.isArray(next.theme_presets) && next.theme_presets.length) {
+      cachedThemePresets = next.theme_presets;
+    }
+    const activeId = String(next.active_theme || "");
+    const hosts = [$("page-theme-list"), $("theme-presets-dialog-list")].filter(Boolean);
+    hosts.forEach((host) => {
+      if (!host.dataset.ready && cachedThemePresets.length) {
+        host.textContent = "";
+        cachedThemePresets.forEach((preset) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "theme-card";
+          btn.dataset.themeId = preset.id;
+          const swatches = document.createElement("span");
+          swatches.className = "theme-swatches";
+          swatches.setAttribute("aria-hidden", "true");
+          (preset.swatches || []).forEach((hex) => {
+            const dot = document.createElement("i");
+            dot.style.background = hex;
+            swatches.appendChild(dot);
+          });
+          const body = document.createElement("span");
+          body.className = "theme-card-body";
+          const title = document.createElement("strong");
+          title.textContent = preset.name;
+          const desc = document.createElement("small");
+          desc.textContent = preset.summary;
+          body.append(title, desc);
+          btn.append(swatches, body);
+          btn.addEventListener("click", () => { void applyLvglTheme(preset.id); });
+          host.appendChild(btn);
+        });
+        host.dataset.ready = "1";
+      }
+      host.querySelectorAll("button.theme-card").forEach((btn) => {
+        const isActive = !!activeId && btn.dataset.themeId === activeId;
+        btn.classList.toggle("is-active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      });
+    });
+  }
+
+  function renderCompositeTemplates(next) {
+    if (Array.isArray(next.composite_templates) && next.composite_templates.length) {
+      cachedCompositeTemplates = next.composite_templates;
+    }
+    const host = $("template-bar");
+    if (!host || host.dataset.ready || !cachedCompositeTemplates.length) return;
+    host.textContent = "";
+    const group = document.createElement("div");
+    group.className = "type-group template-group";
+    const heading = document.createElement("h3");
+    heading.textContent = "组合模板";
+    group.appendChild(heading);
+    const chips = document.createElement("div");
+    chips.className = "template-chips";
+    cachedCompositeTemplates.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.template = item.id;
+      btn.dataset.category = item.category || "layout";
+      btn.title = item.summary || item.name;
+      btn.append(workbenchIcon(WIDGET_ICONS[item.icon] || "container"));
+      const textWrap = document.createElement("span");
+      textWrap.className = "template-chip-text";
+      const label = document.createElement("strong");
+      label.textContent = item.name;
+      const summary = document.createElement("small");
+      summary.textContent = item.summary;
+      textWrap.append(label, summary);
+      btn.appendChild(textWrap);
+      btn.addEventListener("click", () => { void insertCompositeTemplate(item.id); });
+      chips.appendChild(btn);
+    });
+    group.appendChild(chips);
+    host.appendChild(group);
+    host.dataset.ready = "1";
+  }
+
+  function openThemePresetsDialog() {
+    const dialog = $("theme-presets-dialog");
+    if (!dialog) return;
+    renderThemePresets(lastUiState || {});
+    if (!dialog.open) dialog.showModal();
+  }
+
+  document.querySelectorAll("[data-theme-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => setThemeApplyScope(btn.dataset.themeScope));
+  });
+  $("theme-presets-open")?.addEventListener("click", () => openThemePresetsDialog());
+  $("theme-presets-close")?.addEventListener("click", () => $("theme-presets-dialog")?.close());
+  $("theme-presets-done")?.addEventListener("click", () => $("theme-presets-dialog")?.close());
   $("target-fit").addEventListener("change", () => { $("target-dimensions").hidden = !$("target-fit").checked; });
   function updateVariantActions() {
     const base = lastUiState.selected_widget?.asset;
@@ -3644,6 +3769,31 @@
           if (!prepared.ok) return prepared;
           window.DesignReview.open();
         } },
+      { id: "theme-presets", label: "LVGL 主题预设 · 一键换肤", keywords: "主题 皮肤 配色 深色 浅色 工业 车载 极简 theme preset",
+        description: "选择 LVGL 9 默认浅色、工业深色仪表、极简浅灰或车载深蓝，一键套用当前页或全工程。",
+        unavailable: () => editUnavailable() || (lastUiState.edit_scope ? "请在页面编辑模式下套用主题预设。" : ""),
+        run: () => openThemePresetsDialog() },
+      ...[
+        ["lvgl9_light", "LVGL 9 默认浅色", "浅色 明亮 蓝白 官方 light"],
+        ["industrial_dark", "工业深色仪表", "深色 工业 仪表 工控 dark"],
+        ["minimal_gray", "极简浅灰", "极简 浅灰 医疗 白电 minimal"],
+        ["automotive_navy", "车载深蓝", "车载 座舱 深蓝 中控 navy"],
+      ].map(([id, name, keywords]) => ({
+        id: "theme-" + id, label: "套用主题 · " + name, keywords: "主题 换肤 theme " + keywords,
+        description: "将「" + name + "」套用到当前页，WASM 预览与生成的 C 代码视觉一致。",
+        unavailable: () => editUnavailable() || (lastUiState.edit_scope ? "请在页面编辑模式下套用主题预设。" : ""),
+        run: () => applyLvglTheme(id, "page"),
+      })),
+      ...[
+        ["top_nav", "顶部导航栏", "返回按钮 + 页面标题 + 操作按钮", "导航 标题栏 header navbar"],
+        ["data_card", "数据卡片", "指标标题 + 大字读数 + 进度条 + 状态灯", "卡片 数值 传感器 监控 kpi card"],
+        ["slider_row", "参数滑块行", "参数名称 + 数值读数 + 滑动条", "滑块 亮度 音量 参数 调节 slider"],
+        ["switch_row", "开关设置行", "设置标题 + 说明副标题 + 开关", "开关 设置 选项 switch toggle"],
+      ].map(([id, name, description, keywords]) => ({
+        id: "template-" + id, label: "插入模板 · " + name, description, keywords: "组合模板 模板 " + keywords,
+        unavailable: editUnavailable,
+        run: () => insertCompositeTemplate(id),
+      })),
       { id: "shared-components", label: "复用公共组件", keywords: "组件库 重复使用 控件模板 复用卡片 跨页面复用 component",
         description: "把控件树存为定义，再插入多个实例；修改定义会一起更新。含事件的公共组件需要 LVGL 9 / API v4。",
         unavailable: editUnavailable, run: () => showDisplayLibrary("shared-name") },
@@ -3884,6 +4034,16 @@
     $("type-bar").querySelectorAll(".type-group").forEach((group) => {
       group.hidden = !group.querySelector("button[data-type]:not([hidden])");
     });
+    const templateBar = $("template-bar");
+    if (templateBar) {
+      templateBar.querySelectorAll("button[data-template]").forEach((button) => {
+        const entry = results.get("template-" + button.dataset.template);
+        button.disabled = !entry?.enabled;
+        button.hidden = !entry || !!entry.reason;
+        if (!button.hidden) anyVisible = true;
+      });
+      templateBar.hidden = !templateBar.querySelector("button[data-template]:not([hidden])");
+    }
     $("widget-type-empty").hidden = anyVisible;
   }
   $("widget-type-search").addEventListener("input", filterWidgetTypes);

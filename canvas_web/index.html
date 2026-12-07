@@ -621,6 +621,7 @@
           <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
           <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
+          <button type="button" id="theme-presets-open" title="套用 LVGL 界面主题预设" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>主题</button>
           <button type="button" id="display-library-open">适配与组件</button>
           <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对</button>
           <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
@@ -734,6 +735,24 @@
         <footer class="dialog-actions"><p id="display-library-feedback" role="status"></p>
         <button type="button" id="display-library-close">完成</button></footer>
       </dialog>
+      <dialog id="theme-presets-dialog" aria-labelledby="theme-presets-title">
+        <header class="popover-head">
+          <div class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg><h2 id="theme-presets-title">LVGL 主题预设</h2></div>
+          <button type="button" id="theme-presets-close">关闭</button>
+        </header>
+        <div class="theme-dialog-bar">
+          <span class="panel-hint">选择嵌入式视觉风格，一键统一配色、圆角与背景；WASM 预览与生成的 C 代码保持一致。</span>
+          <div class="theme-scope-toggle" role="group" aria-label="主题套用范围">
+            <button type="button" data-theme-scope="page" class="on" aria-pressed="true">当前页</button>
+            <button type="button" data-theme-scope="project" aria-pressed="false">全工程</button>
+          </div>
+        </div>
+        <div id="theme-presets-dialog-list" class="theme-preset-grid is-dialog"></div>
+        <footer class="dialog-actions">
+          <span class="panel-hint">套用后支持 Ctrl+Z 撤销；新建控件会自动继承当前主题。</span>
+          <button type="button" id="theme-presets-done">完成</button>
+        </footer>
+      </dialog>
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical"></div>
       <aside id="right">
         <section id="page-settings-pane" class="page-settings-pane" hidden>
@@ -743,6 +762,16 @@
             <label>高 <input id="page-screen-h" type="number" min="1" /></label>
             <input id="screen-w" type="number" hidden aria-hidden="true" />
             <input id="screen-h" type="number" hidden aria-hidden="true" />
+          </div>
+          <div id="page-theme-section" class="page-theme-section">
+            <div class="page-theme-head">
+              <h3>LVGL 主题预设</h3>
+              <div class="theme-scope-toggle" role="group" aria-label="主题套用范围">
+                <button type="button" data-theme-scope="page" class="on" aria-pressed="true">当前页</button>
+                <button type="button" data-theme-scope="project" aria-pressed="false">全工程</button>
+              </div>
+            </div>
+            <div id="page-theme-list" class="theme-preset-grid"></div>
           </div>
           <p id="page-settings-hint" class="panel-hint">点选画布或左侧树中的控件，即可编辑它的属性。</p>
         </section>
@@ -884,6 +913,7 @@
       <div class="popover-head"><strong id="add-widget-title">添加控件</strong><button type="button" id="btn-close-add" aria-label="关闭添加控件">关闭</button></div>
       <input id="widget-type-search" type="search" aria-label="搜索可添加的控件" placeholder="按控件名或用途查找，例如：进度、电量" spellcheck="false" />
       <p id="add-widget-context" class="panel-hint"></p>
+      <div id="template-bar" class="template-bar"></div>
       <p id="widget-type-empty" class="panel-hint" hidden>没有匹配的控件。要查布局、样式或事件，请打开「功能搜索」。</p>
     </div>
     <footer id="status-bar">

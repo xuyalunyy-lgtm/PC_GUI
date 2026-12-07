@@ -451,6 +451,10 @@ def emit_page_files(
     source.line("lv_obj_set_size(page->root, LV_PCT(100), LV_PCT(100));")
     source.line("lv_obj_set_pos(page->root, 0, 0);")
     source.line("lv_obj_remove_flag(page->root, LV_OBJ_FLAG_SCROLLABLE);")
+    if page.bg_color:
+        hex_code = str(page.bg_color).strip().lstrip("#").upper()
+        source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex(0x{hex_code}), LV_PART_MAIN);")
+        source.line("lv_obj_set_style_bg_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     if embed_font:
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
         source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
@@ -541,6 +545,14 @@ def emit_page_files(
             }
             extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
             source.line(f"{setters[widget.type]}(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))}{extra});")
+        if widget.type == "dropdown" and widget.props.get("value") is not None:
+            source.line(f"lv_dropdown_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))});")
+        if widget.type == "roller" and widget.props.get("value") is not None:
+            source.line(f"lv_roller_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))}, LV_ANIM_OFF);")
+        if widget.type == "tabview" and widget.props.get("text"):
+            source.line(f"lv_tabview_add_tab(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))});")
+        if widget.type == "table" and widget.props.get("text"):
+            source.line(f"lv_table_set_cell_value(page->{widget.c_ident}, 0, 0, {c_utf8_string(str(widget.props['text']))});")
         if widget.type == "textarea":
             height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
             if height_px and height_px <= 56:

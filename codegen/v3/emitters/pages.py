@@ -208,6 +208,9 @@ def emit_page_source(
     source.line("lv_obj_set_pos(page->root, 0, 0);")
     source.line("lv_obj_remove_flag(page->root, LV_OBJ_FLAG_SCROLLABLE);")
     source.line("lv_obj_add_flag(page->root, LV_OBJ_FLAG_HIDDEN);")
+    if page.bg_color is not None:
+        source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex({page.bg_color.as_hex_c()}), LV_PART_MAIN);")
+        source.line("lv_obj_set_style_bg_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     if embed_font:
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
         source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")

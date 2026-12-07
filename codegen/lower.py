@@ -176,12 +176,17 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
             for event in widget.events
             if event.action == "callback" and event.payload.get("name")
         })
+        page_style = page.get("style") if isinstance(page.get("style"), dict) else {}
+        project_style = project.get("style") if isinstance(project.get("style"), dict) else {}
+        screen_dict = project.get("screen") if isinstance(project.get("screen"), dict) else {}
+        raw_bg = page_style.get("bg_color") or project_style.get("bg_color") or screen_dict.get("bg_color")
         pages.append(PageIR(
             dsl_path=dsl_path,
             name=name,
             c_ident=page_ident,
             widgets=widgets,
             callback_names=tuple(callbacks),
+            bg_color=str(raw_bg) if raw_bg else None,
         ))
     components: list[ComponentIR] = []
     for comp_index, component in enumerate(project.get("components") or []):
