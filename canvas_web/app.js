@@ -475,6 +475,29 @@
         const text = previewRuntime.getText(id);
         if (text != null) value = text;
       }
+      if (eventName === "value_changed" && typeof value === "number" && window.__runPointerActive) {
+        const pending = window.__pendingRunValues || (window.__pendingRunValues = Object.create(null));
+        pending[id] = { type: "event", id: id, event: eventName, value: value };
+        if (!window.__pendingRunValuesTimer && typeof setTimeout === "function") {
+          window.__pendingRunValuesTimer = setTimeout(() => {
+            window.__pendingRunValuesTimer = 0;
+            const queued = window.__pendingRunValues;
+            window.__pendingRunValues = null;
+            if (!queued) return;
+            for (const key of Object.keys(queued)) bridge.intent(queued[key]);
+          }, 120);
+        }
+        continue;
+      }
+      if (window.__pendingRunValues && (eventName === "released" || eventName === "clicked")) {
+        if (window.__pendingRunValuesTimer && typeof clearTimeout === "function") {
+          clearTimeout(window.__pendingRunValuesTimer);
+          window.__pendingRunValuesTimer = 0;
+        }
+        const queued = window.__pendingRunValues;
+        window.__pendingRunValues = null;
+        for (const key of Object.keys(queued)) bridge.intent(queued[key]);
+      }
       bridge.intent({
         type: "event",
         id: id,
@@ -529,16 +552,30 @@
     },
     forwardRunPointer: function (_ev, phase, pt) {
       // A press can trigger a new runtime revision before its release.
-      if (phase === "up" && canEditWasmFrame() && previewRuntime?.host) {
-        previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), false);
-        if (window.CanvasApp.useWasmInput()) flushWasmPointer(phase);
+      if (phase === "up") {
+        window.__runPointerActive = false;
+        if (window.__pendingRunValuesTimer) {
+          clearTimeout(window.__pendingRunValuesTimer);
+          window.__pendingRunValuesTimer = 0;
+        }
+        const queued = window.__pendingRunValues;
+        window.__pendingRunValues = null;
+        if (queued && window.CanvasBridgeClient) {
+          for (const key of Object.keys(queued)) window.CanvasBridgeClient.intent(queued[key]);
+        }
+        if (canEditWasmFrame() && previewRuntime?.host) {
+          previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), false);
+          if (window.CanvasApp.useWasmInput()) flushWasmPointer(phase);
+        }
         return;
       }
       if (!window.CanvasApp.useWasmInput()) return;
       const x = Math.round(pt.x);
       const y = Math.round(pt.y);
+      window.__runPointerActive = true;
       previewRuntime.setPointer(x, y, true);
-      flushWasmPointer(phase);
+      /* 拖动期间交由 rAF 主循环按屏幕刷新率统一 tick，避免高频 pointermove 同步阻塞主线程。 */
+      if (phase === "down") flushWasmPointer(phase);
     },
     beginTransientEdit: function (id) {
       if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.beginTransientEdit) return false;

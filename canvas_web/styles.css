@@ -63,7 +63,10 @@ html, body {
   height: 100%;
   z-index: 1;
   image-rendering: pixelated;
+  contain: strict;
+  will-change: contents;
 }
+body.is-previewing #assist { display: none; }
 
 /* WASM 已接管绘制时，screen 只保留命中区域和编辑辅助层。 */
 #screen[data-preview-fallback="overlay"] {
@@ -162,7 +165,8 @@ html, body {
 .sel-handle.handle-w { left: 0; top: 50%; cursor: ew-resize; }
 .assist-bounds {
   position: absolute;
-  border: 1px dashed rgb(var(--guide-rgb) / 45%);
+  border: 1px dashed rgb(var(--guide-rgb) / 16%);
+  border-radius: 3px;
 }
 .layout-guide {
   position: absolute;
@@ -218,8 +222,8 @@ html, body {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(to right, rgb(var(--guide-rgb) / 14%) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(var(--guide-rgb) / 14%) 1px, transparent 1px);
+    linear-gradient(to right, rgb(var(--guide-rgb) / 7%) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--guide-rgb) / 7%) 1px, transparent 1px);
 }
 .selection-marquee {
   position: absolute;

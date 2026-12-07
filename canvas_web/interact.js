@@ -624,6 +624,9 @@
       this.updateHud(null, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateMarquee) global.CanvasRenderer.updateMarquee(this.roots, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateLayoutTarget) global.CanvasRenderer.updateLayoutTarget(this.roots, null);
+      if (this.drag && this.drag.mode === "wasm_pointer" && global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
+        global.CanvasApp.forwardRunPointer(null, "up", { x: 0, y: 0 });
+      }
       if (this.drag && this.drag.id && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
         (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
       }
