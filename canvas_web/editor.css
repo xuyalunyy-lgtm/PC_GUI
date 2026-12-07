@@ -301,7 +301,8 @@ html, body.editor-shell {
 
 #preview-mode {
   font-size: 11px;
-  padding: 4px 8px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
   border-radius: 999px;
   background: var(--ui-surface);
   color: var(--ui-muted);
@@ -1458,8 +1459,8 @@ body.is-placing #workspace #stage-wrap {
 #bottom-drawer .side-tabs button.on { color: var(--ui-primary); background: var(--ui-primary-soft); box-shadow: inset 0 -2px var(--ui-primary); border-radius: 5px 5px 0 0; font-weight: 600; }
 #bottom-drawer .side-tabs button[data-panel="data"].on { color: var(--ui-accent); background: var(--ui-accent-soft); box-shadow: inset 0 -2px var(--ui-accent); }
 #props-pane[hidden], #page-settings-pane[hidden] { display: none !important; }
-#status-bar { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 12px; font-size: 12px; background: var(--ui-panel); border-top: 1px solid var(--ui-divider); flex-shrink: 0; }
-#status-bar #status { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 0; border: 0; background: transparent; }
+#status-bar { display: flex; align-items: center; gap: 8px; height: 32px; min-height: 32px; padding: 3px 12px; overflow: hidden; font-size: 12px; background: var(--ui-panel); border-top: 1px solid var(--ui-divider); flex-shrink: 0; }
+#status-bar #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; }
 #status-target { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--ui-surface); color: var(--ui-muted); border: 1px solid var(--ui-divider); font-size: 11px; font-variant-numeric: tabular-nums; }
 #preview-operation-status { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 #preview-operation-status[data-state="pending"] { color: var(--ui-muted); }

@@ -410,6 +410,13 @@
     onMove(ev) {
       if (!this.drag || !this.scene) return;
       const pt = this.localPoint(ev);
+      if (this.drag.mode === "wasm_pointer") {
+        // 直接写入 WASM 指针坐标（无渲染开销），避免与 LVGL rAF 主循环错帧抖动。
+        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
+          global.CanvasApp.forwardRunPointer(null, "move", pt);
+        }
+        return;
+      }
       this.pendingPoint = pt;
       if (this.moveRaf) return;
       this.moveRaf = global.requestAnimationFrame(() => {
@@ -532,13 +539,13 @@
         global.cancelAnimationFrame(this.moveRaf);
         this.moveRaf = 0;
       }
-      const pending = this.pendingPoint || this.localPoint(ev);
-      this.pendingPoint = null;
-      this.applyMove(pending);
       const mode = this.drag.mode;
+      const point = this.pendingPoint || this.localPoint(ev);
+      this.pendingPoint = null;
+      if (mode !== "wasm_pointer") this.applyMove(point);
       this.updateHud(null, null);
       if (mode === "marquee") {
-        const rect = this.drag.rect || { x: pending.x, y: pending.y, w: 0, h: 0 };
+        const rect = this.drag.rect || { x: point.x, y: point.y, w: 0, h: 0 };
         const ids = (this.scene.nodes || []).filter((node) => {
           if (node.locked || node.hidden) return false;
           return node.x < rect.x + rect.w && node.x + node.w > rect.x
@@ -552,12 +559,11 @@
         return;
       }
       if (mode === "wasm_pointer") {
-        const pt = this.localPoint(ev);
         if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
-          global.CanvasApp.forwardRunPointer(ev, "up", pt);
+          global.CanvasApp.forwardRunPointer(ev, "up", point);
         }
         /* WASM 未产出点击时，用场景命中兜底页面跳转；开关类交给 WASM，避免双触发。 */
-        const node = this.hitTest(pt.x, pt.y);
+        const node = this.hitTest(point.x, point.y);
         if (node) {
           const t = node.type;
           if (t !== "switch" && t !== "checkbox" && t !== "led"

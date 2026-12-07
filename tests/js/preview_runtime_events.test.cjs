@@ -19,7 +19,7 @@ function eventDispatchHarness(runtime, runMode) {
   const end = source.indexOf("  function mapDomKeyToLvgl(", start);
   assert.ok(start >= 0 && end > start);
   vm.runInContext(source.slice(start, end), sandbox);
-  return { dispatch: sandbox.dispatchWasmEvents, bridge, sent };
+  return { dispatch: sandbox.dispatchWasmEvents, bridge, sent, window: sandbox.window };
 }
 
 test("events use the exported signed heap, retain uint32 IDs, and survive memory growth", () => {
@@ -213,6 +213,25 @@ test("design-mode dispatch drops construction events without reading values or r
   h.bridge.options = null;
   h.dispatch(events);
   assert.equal(textReads, 1, "an uninitialized mode must be treated as design mode");
+});
+
+test("run-mode pointer drag coalesces numeric value_changed until release without mid-drag echo", () => {
+  const h = eventDispatchHarness({ getText() { return null; } }, true);
+  h.window.__runPointerActive = true;
+  h.dispatch([
+    { id: "vol", code: Runtime.LV_EVENT.VALUE_CHANGED, value: 18 },
+    { id: "vol", code: Runtime.LV_EVENT.VALUE_CHANGED, value: 52 },
+    { id: "vol", code: Runtime.LV_EVENT.VALUE_CHANGED, value: 87 },
+  ]);
+  assert.equal(h.sent.length, 0, "mid-drag numeric value_changed must stay buffered to avoid Python echo snap-back");
+  h.window.__runPointerActive = false;
+  h.dispatch([
+    { id: "vol", code: Runtime.LV_EVENT.RELEASED, value: 87 },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.sent)), [
+    { type: "event", id: "vol", event: "value_changed", value: 87 },
+    { type: "event", id: "vol", event: "released", value: 87 },
+  ]);
 });
 
 function panHarness(captureError) {

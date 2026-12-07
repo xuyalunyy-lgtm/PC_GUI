@@ -159,6 +159,7 @@
   let requestedFrame = null;
   let paintedFrame = null;
   let fontRetryTimer = 0;
+  let deferredApplyTimer = 0;
 
   function canvasPage(options, page) {
     const scope = options.edit_scope;
@@ -232,7 +233,11 @@
       setPreviewMode("DOM 近似预览（编辑组件）", "dom");
     } else if (wasmReady) {
       previewRuntime.cancelPendingApply();
-      setPreviewMode("正在同步预览…", "syncing");
+      if (!(options.run_mode && hasPaintedWasmFrame())) {
+        setPreviewMode("正在同步预览…", "syncing");
+      } else {
+        syncPreviewChrome();
+      }
     } else {
       syncPreviewChrome();
     }
@@ -339,7 +344,9 @@
       canvas: roots.canvas,
       scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
       onEvents: function (events) {
-        if (hasCurrentWasmFrame()) dispatchWasmEvents(events);
+        if (hasCurrentWasmFrame() || (window.__runPointerActive && canEditWasmFrame())) {
+          dispatchWasmEvents(events);
+        }
       },
       onAssets: updateAssetTelemetry,
       onStatus: function (status) {
@@ -378,15 +385,33 @@
       clearTimeout(fontRetryTimer);
       fontRetryTimer = 0;
     }
+    if (deferredApplyTimer) {
+      clearTimeout(deferredApplyTimer);
+      deferredApplyTimer = 0;
+    }
     requestedFrame = { target: previewTarget, generation, program, delta, settled: false, failed: false };
-    if (wasmReady) applyWasmProgram(requestedFrame, false);
+    // 交互拖动期间不回写旧状态到正在拖动的 LVGL 控件，松手后再对齐最新帧，彻底避免滑块/圆弧回弹抖动。
+    const deferMidDrag = !!(
+      window.__runPointerActive
+      && window.CanvasBridgeClient.options.run_mode
+      && hasPaintedWasmFrame()
+      && paintedFrame.target.page === previewTarget.page
+    );
+    if (wasmReady && !deferMidDrag) applyWasmProgram(requestedFrame, false);
   }
 
   async function applyWasmProgram(frame, fontRetry) {
     if (!isCurrentRequest(frame)) return;
     const delta = frame.delta;
     const applyStarted = performance.now();
-    setPreviewMode("正在同步预览…", "syncing");
+    const quietHotSync = !!(
+      window.CanvasBridgeClient.options.run_mode
+      && hasPaintedWasmFrame()
+      && !fontRetry
+      && delta
+      && delta.kind === "hot"
+    );
+    if (!quietHotSync) setPreviewMode("正在同步预览…", "syncing");
     try {
       const options = {
         isCurrent: () => isCurrentRequest(frame),
@@ -478,26 +503,20 @@
       if (eventName === "value_changed" && typeof value === "number" && window.__runPointerActive) {
         const pending = window.__pendingRunValues || (window.__pendingRunValues = Object.create(null));
         pending[id] = { type: "event", id: id, event: eventName, value: value };
-        if (!window.__pendingRunValuesTimer && typeof setTimeout === "function") {
-          window.__pendingRunValuesTimer = setTimeout(() => {
-            window.__pendingRunValuesTimer = 0;
-            const queued = window.__pendingRunValues;
-            window.__pendingRunValues = null;
-            if (!queued) return;
-            for (const key of Object.keys(queued)) bridge.intent(queued[key]);
-          }, 120);
-        }
         continue;
       }
+      if (eventName === "value_changed" && window.__pendingRunValues && window.__pendingRunValues[id]) {
+        delete window.__pendingRunValues[id];
+      }
       if (window.__pendingRunValues && (eventName === "released" || eventName === "clicked")) {
-        if (window.__pendingRunValuesTimer && typeof clearTimeout === "function") {
-          clearTimeout(window.__pendingRunValuesTimer);
-          window.__pendingRunValuesTimer = 0;
-        }
         const queued = window.__pendingRunValues;
         window.__pendingRunValues = null;
-        for (const key of Object.keys(queued)) bridge.intent(queued[key]);
+        for (const key of Object.keys(queued)) {
+          window.__runDispatchedValue = true;
+          bridge.intent(queued[key]);
+        }
       }
+      if (eventName === "value_changed") window.__runDispatchedValue = true;
       bridge.intent({
         type: "event",
         id: id,
@@ -551,25 +570,55 @@
       );
     },
     forwardRunPointer: function (_ev, phase, pt) {
+      const canPointer = !!(
+        previewRuntime
+        && previewRuntime.host
+        && typeof previewRuntime.setPointer === "function"
+        && typeof previewRuntime.module._js_preview_host_set_pointer === "function"
+        && canEditWasmFrame()
+      );
       // A press can trigger a new runtime revision before its release.
       if (phase === "up") {
         window.__runPointerActive = false;
-        if (window.__pendingRunValuesTimer) {
-          clearTimeout(window.__pendingRunValuesTimer);
-          window.__pendingRunValuesTimer = 0;
+        window.__runDispatchedValue = false;
+        if (canPointer) {
+          previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), false);
+          flushWasmPointer(phase);
         }
         const queued = window.__pendingRunValues;
         window.__pendingRunValues = null;
+        let sentValue = !!window.__runDispatchedValue;
+        window.__runDispatchedValue = false;
         if (queued && window.CanvasBridgeClient) {
-          for (const key of Object.keys(queued)) window.CanvasBridgeClient.intent(queued[key]);
+          for (const key of Object.keys(queued)) {
+            sentValue = true;
+            window.CanvasBridgeClient.intent(queued[key]);
+          }
         }
-        if (canEditWasmFrame() && previewRuntime?.host) {
-          previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), false);
-          if (window.CanvasApp.useWasmInput()) flushWasmPointer(phase);
+        if (wasmReady && requestedFrame && isCurrentRequest(requestedFrame)
+            && !requestedFrame.settled && requestedFrame !== paintedFrame) {
+          const pendingFrame = requestedFrame;
+          if (sentValue) {
+            // 等待 Python 携带松手后的最终值返回；若 250ms 内无新帧再回退应用，避免旧值闪回。
+            if (deferredApplyTimer) clearTimeout(deferredApplyTimer);
+            deferredApplyTimer = setTimeout(function () {
+              deferredApplyTimer = 0;
+              if (wasmReady && !window.__runPointerActive && isCurrentRequest(pendingFrame)
+                  && !pendingFrame.settled && pendingFrame !== paintedFrame) {
+                applyWasmProgram(pendingFrame, false);
+              }
+            }, 250);
+          } else {
+            applyWasmProgram(pendingFrame, false);
+          }
         }
         return;
       }
-      if (!window.CanvasApp.useWasmInput()) return;
+      if (phase === "down") {
+        if (!window.CanvasApp.useWasmInput()) return;
+      } else if (!canPointer) {
+        return;
+      }
       const x = Math.round(pt.x);
       const y = Math.round(pt.y);
       window.__runPointerActive = true;
