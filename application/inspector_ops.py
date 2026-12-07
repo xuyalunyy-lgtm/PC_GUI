@@ -1,0 +1,678 @@
+"""Read and apply Inspector properties on the editor's current selection."""
+from __future__ import annotations
+
+import copy
+import json
+import time
+from typing import Any
+
+from application.dsl_patch import diff_docs
+from application.editor_core import PAGE_PARENT_LABEL, WIDGET_TYPE_LABELS
+from application.project_changes import apply_change, plan_prevalidated_change
+from domain.data_binding_graph import apply_transform, iter_binding_routes
+from domain.data_contract import migrate_project_to_v2, parse_binding
+from domain.project import (
+    CONTAINER_TYPES,
+    descendant_ids,
+    validate_editable_widget_values,
+    validate_spec,
+    widget_parent_id,
+    widgets_by_id,
+)
+
+
+_LAYOUT_MISSING = object()
+
+
+class InspectorOps:
+    def _apply_hot_widget_patch_cow(
+        self,
+        patch: dict[str, Any],
+        targets: list[str],
+        *,
+        record_history: bool,
+    ) -> dict[str, Any] | None:
+        """Apply scalar/style edits with path-level COW.
+
+        Returns ``None`` for legacy/structural patches.  Browser editing uses
+        this path for text, geometry, value and style changes; parent/layout,
+        event, ID and component edits retain the validated legacy path.
+        """
+        if self._on_ui is None:
+            return None
+        allowed = {
+            "x", "y", "width", "height", "text", "image_align",
+            "min_value", "max_value", "value", "checked", "visible", "locked",
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+            "font_size", "font_family", "indicator_color", "knob_color", "style",
+        }
+        if not patch or any(key not in allowed for key in patch):
+            return None
+        if "style" in patch and not isinstance(patch.get("style"), dict):
+            return None
+        spec = self._document.spec
+        widgets = self._active_widgets(spec)
+        by_id = {str(item.get("id")): (index, item) for index, item in enumerate(widgets) if item.get("id")}
+        if not by_id:
+            return {"ok": True, "skipped": True}
+
+        # Locate the active page/component array once; JSON Pointer operations
+        # then copy only the page, widget list and touched widget containers.
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        collection_path: list[str | int] | None = None
+        if scope and scope.get("kind") == "component":
+            name = str(scope.get("name") or "")
+            for component_index, component in enumerate(spec.get("components") or []):
+                if isinstance(component, dict) and str(component.get("name") or "") == name:
+                    collection_path = ["components", component_index, "widgets"]
+                    break
+        else:
+            for page_index, page in enumerate(spec.get("pages") or []):
+                if isinstance(page, dict) and page.get("name") == self.current_page:
+                    collection_path = ["pages", page_index, "widgets"]
+                    break
+        if collection_path is None:
+            return None
+
+        operations: list[dict[str, Any]] = []
+        affected_ids: list[str] = []
+        for target_id in targets:
+            entry = by_id.get(str(target_id))
+            if entry is None:
+                continue
+            index, widget = entry
+            parent_id = str(widget_parent_id(widget) or "")
+            parent = by_id.get(parent_id)
+            parent_layout = parent[1].get("layout") if parent and isinstance(parent[1].get("layout"), dict) else {}
+            local_patch = dict(patch)
+            if str(parent_layout.get("type") or "") in {"flex", "grid"}:
+                local_patch.pop("x", None)
+                local_patch.pop("y", None)
+            candidate = dict(widget)
+            self._apply_patch_to_widget(candidate, widgets, local_patch, multi=len(targets) > 1)
+            validate_editable_widget_values(candidate)
+            changes = diff_docs(widget, candidate)
+            if changes:
+                affected_ids.append(str(target_id))
+                prefix = "/" + "/".join(str(part) for part in [*collection_path, index])
+                for change in changes:
+                    change["path"] = prefix + change["path"]
+                operations.extend(changes)
+        if not operations:
+            return {"ok": True, "skipped": True}
+        change_set = {
+            "kinds": ["hot"],
+            "pages": [f"component:{scope.get('name')}" if scope and scope.get("kind") == "component" else str(self.current_page)],
+            "widget_ids": sorted(set(affected_ids)),
+            "hot": True,
+            "structural": False,
+        }
+        before = self._document.spec
+        proposal = plan_prevalidated_change(self._document, operations)
+        if record_history:
+            self._push_history()
+        self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
+        self._last_change_set = change_set
+        self._active_widget_cache_key = None
+        self._invalidate_runtime_page_state(before, self._document.spec)
+        self._dirty = True
+        self._schedule_recovery_draft()
+        if len(affected_ids) > 1:
+            self.status.configure(text=f"已应用 {len(affected_ids)} 个控件属性")
+        else:
+            self.status.configure(text=f"已应用 {affected_ids[0]} 属性")
+        self.render_preview(self._document.spec)
+        return {"ok": True}
+
+    def apply_widget_patch(
+        self,
+        patch: dict[str, Any],
+        *,
+        interaction_id: str = "",
+        expected_page: str = "",
+        expected_scope: str | None = None,
+        expected_ids: list[str] | None = None,
+        expected_widget_id: str = "",
+        property_sequence: Any = None,
+    ) -> dict[str, Any]:
+        sequence = None
+        try:
+            if property_sequence is not None:
+                sequence = int(property_sequence)
+        except (TypeError, ValueError):
+            sequence = None
+        if expected_page and str(self.current_page or "") != str(expected_page):
+            return {"ok": False, "error": "属性提交已过期：当前页面已切换", "property_stale": True, "property_sequence": sequence}
+        active_scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        current_scope = str((active_scope or {}).get("name") or "")
+        if expected_scope is not None and current_scope != str(expected_scope):
+            return {"ok": False, "error": "属性提交已过期：编辑作用域已切换", "property_stale": True, "property_sequence": sequence}
+        if self.run_mode:
+            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        targets = list(self.selected_ids or [])
+        if self.selected_widget and self.selected_widget not in targets:
+            targets = [self.selected_widget]
+        if expected_widget_id and expected_widget_id not in targets:
+            return {"ok": False, "error": "属性提交已过期：选区已切换", "property_stale": True, "property_sequence": sequence}
+        if expected_ids is not None and set(expected_ids) != set(targets):
+            return {"ok": False, "error": "属性提交已过期：多选范围已变化", "property_stale": True, "property_sequence": sequence}
+        if not targets:
+            return {"ok": True, "skipped": True, "property_sequence": sequence}
+        now = time.monotonic()
+        previous_interaction = getattr(self, "_property_interaction_id", "")
+        previous_stamp = float(getattr(self, "_property_interaction_stamp", 0.0) or 0.0)
+        record_history = not interaction_id or interaction_id != previous_interaction or now - previous_stamp > 1.0
+        fast_result = self._apply_hot_widget_patch_cow(patch, targets, record_history=record_history)
+        if fast_result is not None:
+            if not fast_result.get("skipped"):
+                self._property_interaction_id = interaction_id
+                self._property_interaction_stamp = now
+            if sequence is not None:
+                fast_result["property_sequence"] = sequence
+            return fast_result
+        spec = self.read_spec()
+        # Any direct Inspector binding edit is a data-configuration edit.  If
+        # this is the first such edit on a v1 document, migrate the candidate
+        # transactionally so the persisted DSL becomes v2 without marking a
+        # merely opened legacy project dirty.
+        raw_contract = spec.get("data_contract") if isinstance(spec.get("data_contract"), dict) else {}
+        if ("binding" in patch or "data_bindings" in patch) and int(raw_contract.get("version", 1) or 1) < 2:
+            spec = migrate_project_to_v2(spec)
+        # Component definitions expose UI ports; they must never regain a
+        # device-point ID through the generic Inspector submit path.  Device
+        # wiring belongs to each component instance's ``data_bindings``.
+        if "binding" in patch and isinstance(patch.get("binding"), dict):
+            edit_scope = self._edit_scope if isinstance(self._edit_scope, dict) else {}
+            if edit_scope.get("kind") == "component":
+                for property_name, raw_binding in patch["binding"].items():
+                    parsed_binding, binding_issues = parse_binding(raw_binding, str(property_name))
+                    if parsed_binding is not None and not binding_issues and parsed_binding.point_id and not parsed_binding.port_id:
+                        raise ValueError("组件定义只能绑定公开端口；请先使用‘公开为组件端口’，再到组件实例接入数据点")
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        # 多选时禁止改 ID，避免歧义。
+        if len(targets) > 1:
+            patch = {key: value for key, value in patch.items() if key != "id"}
+        for index, target_id in enumerate(targets):
+            widget = by_id.get(target_id)
+            if widget is None:
+                continue
+            parent = by_id.get(widget_parent_id(widget))
+            parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+            local_patch = dict(patch)
+            if str(parent_layout.get("type") or "") in {"flex", "grid"}:
+                local_patch.pop("x", None)
+                local_patch.pop("y", None)
+            if index == 0 and local_patch.get("id") and str(local_patch.get("id")) != str(widget.get("id")):
+                old = str(widget.get("id"))
+                new = self._ident_name(str(local_patch.get("id")), "控件 ID")
+                if any(item.get("id") == new for item in widgets):
+                    raise ValueError(f"控件 ID 已存在: {new}")
+                self._rewrite_widget_ids(widgets, old, new)
+                widget = next(item for item in widgets if item.get("id") == new)
+                self.selected_widget = new
+                self.selected_ids = [new if item == old else item for item in self.selected_ids]
+                by_id = widgets_by_id(widgets)
+            self._apply_patch_to_widget(widget, widgets, local_patch, multi=len(targets) > 1)
+        validate_spec(spec)
+        self._write_project_page_widgets(spec, widgets)
+        if spec != self._document.spec and record_history:
+            self._push_history()
+        self._property_interaction_id = interaction_id
+        self._property_interaction_stamp = now
+        self._write_spec_to_editor(spec)
+        if len(targets) > 1:
+            self.status.configure(text=f"已应用 {len(targets)} 个控件属性")
+        else:
+            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+        self.render_preview(spec)
+        return {"ok": True, "property_sequence": sequence}
+
+    def _selected_value_sources(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        """Explain the final value for each binding on the primary selection."""
+        selected = self._selected_widget_dict(spec)
+        target_scope = ""
+        if selected is None and self.selected_widget:
+            selected, target_scope = self._runtime_target_widget(spec, str(self.selected_widget))
+        if not isinstance(selected, dict):
+            return []
+        # A component instance exposes data_bindings at the instance boundary;
+        # its definition bindings live on child widgets and therefore are not
+        # present in ``selected['binding']``.  Build the same canonical route
+        # view used by preview/codegen so the Inspector can explain a port
+        # without leaking a device point into the component definition.
+        if str(selected.get("type") or "") == "component" and isinstance(selected.get("data_bindings"), dict):
+            target_scope = f"{self.current_page}/{selected.get('id') or ''}"
+        bindings = selected.get("binding")
+        if not isinstance(bindings, dict):
+            bindings = {}
+        route_map = {}
+        if target_scope:
+            prefix = target_scope + "/"
+            route_map = {route.target[len(prefix):]: route
+                         for route in iter_binding_routes(spec, page_name=str(self.current_page or ""))
+                         if route.target.startswith(prefix)}
+        if target_scope:
+            bindings = {name: {} for name in route_map}
+        if not bindings:
+            return []
+        runtime = self._runtime_data.projection()
+        point_states = {str(row.get("id") or ""): row for row in runtime.get("points") or []}
+        page_fields = ((self._runtime_page_state.get(str(self.current_page or "")) or {}).get(str(selected.get("id") or "")) or {})
+        rows: list[dict[str, Any]] = []
+        labels = {
+            "design": "设计值", "page": "页面状态", "session": "用户覆盖",
+            "data": "设备值", "pending": "等待设备", "offline": "离线缓存", "failed": "写入失败",
+        }
+        for property_name, raw in bindings.items():
+            route = route_map.get(str(property_name)) if target_scope else None
+            field_name = route.property if route is not None else str(property_name)
+            design_widget = selected
+            if route is not None and "/" in str(property_name):
+                child_id = str(property_name).split("/", 1)[0]
+                child, _child_scope = self._runtime_target_widget(
+                    spec, f"{selected.get('id') or ''}/{child_id}"
+                )
+                if isinstance(child, dict):
+                    design_widget = child
+            if target_scope:
+                if route is None or not route.point:
+                    continue
+                point_id, mode, transform = route.point, route.mode, route.transform
+            else:
+                binding, issues = parse_binding(raw, str(property_name))
+                if binding is None or issues:
+                    continue
+                point_id, mode, transform = binding.point_id, binding.mode, binding.transform
+            point = point_states.get(point_id, {})
+            available, value, source = self._runtime_data.value_for(point_id, mode)
+            if available:
+                try:
+                    value = apply_transform(value, transform, direction="read")
+                except (TypeError, ValueError):
+                    available = False
+            page_value = page_fields.get(field_name)
+            if not available and page_value is not None:
+                value, source = page_value, "page"
+            if not available and value is None:
+                value, source = design_widget.get(field_name), "design"
+                if field_name in {"bg_color", "text_color"}:
+                    value = (design_widget.get("style") or {}).get(field_name)
+            pending = point.get("pending") if isinstance(point.get("pending"), dict) else None
+            if point.get("failed_value") is not None:
+                display_source = "failed"
+            elif pending is not None:
+                display_source = "pending"
+            elif point.get("connected") is False and point.get("data_value") is not None:
+                display_source = "offline"
+            else:
+                display_source = source
+            reason = {
+                "design": "尚无页面状态或有效设备值，采用设计初始值",
+                "page": "未绑定属性恢复了本页运行快照",
+                "session": "当前归属策略保留用户输入，直到恢复数据控制",
+                "data": "当前绑定由最新有效设备数据控制",
+                "pending": "已本地反馈，正在等待设备确认",
+                "offline": "设备离线，保留最后一次有效设备值",
+                "failed": "最近一次写入失败，保留失败输入供重试",
+            }.get(display_source, "按当前绑定方向与归属策略仲裁")
+            rows.append({
+                "widget_id": str(selected.get("id") or ""),
+                "target": route.target if target_scope and route is not None else f"{self.current_page}/{selected.get('id')}/{property_name}",
+                "instance_path": route.instance_path if target_scope and route is not None else "",
+                "property": field_name,
+                "property_path": str(property_name),
+                "point": point_id, "mode": mode,
+                "port": route.port if route is not None else "",
+                "design_value": copy.deepcopy(
+                    (design_widget.get("style") or {}).get(field_name)
+                    if field_name in {"bg_color", "text_color"}
+                    else design_widget.get(field_name)
+                ),
+                "page_value": copy.deepcopy(page_value),
+                "device_value": copy.deepcopy(point.get("data_value")),
+                "user_value": copy.deepcopy(point.get("local_value")),
+                "pending": copy.deepcopy(pending), "queued_value": copy.deepcopy(point.get("queued_value")),
+                "failed_value": copy.deepcopy(point.get("failed_value")),
+                "final_value": copy.deepcopy(value), "source": display_source,
+                "source_label": labels.get(display_source, display_source), "reason": reason,
+                "connected": point.get("connected", True),
+                "restore_value": copy.deepcopy(point.get("data_value") if point.get("data_value") is not None else point.get("default_value")),
+            })
+        return rows
+
+    @staticmethod
+    def _pressed_background_rules(widget: dict) -> list[dict]:
+        return [rule for rule in widget.get("styles") or []
+                if rule.get("part", "main") == "main" and rule.get("state") == "pressed"
+                and "bg_color" in rule.get("props", {})]
+
+    def _apply_patch_to_widget(
+        self,
+        widget: dict[str, Any],
+        widgets: list,
+        patch: dict[str, Any],
+        *,
+        multi: bool = False,
+    ) -> None:
+        for key in (
+            "x", "y", "width", "height", "text", "samples", "asset", "component", "image_align",
+            "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",
+            "external_control",
+        ):
+            if key in patch:
+                value = patch[key]
+                if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
+                    widget.pop(key, None)
+                elif key == "external_control":
+                    if isinstance(value, dict) and isinstance(value.get("properties"), list) and value["properties"]:
+                        widget[key] = {"properties": list(value["properties"])}
+                    elif value in (False, None, ""):
+                        widget.pop(key, None)
+                    else:
+                        widget[key] = value
+                else:
+                    widget[key] = value
+        if "props" in patch and isinstance(patch["props"], dict) and widget.get("type") == "component":
+            props = dict(widget.get("props") or {})
+            props.update(patch["props"])
+            widget["props"] = {key: value for key, value in props.items() if value not in ("", None)}
+            if not widget["props"]:
+                widget.pop("props", None)
+        style = dict(widget.get("style") or {})
+        if "style" in patch and isinstance(patch["style"], dict):
+            style.update(patch["style"])
+        style_keys = (
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
+            "font_size", "font_family", "indicator_color", "knob_color",
+        )
+        for key in style_keys:
+            if key in patch:
+                style[key] = patch[key]
+        if style:
+            cleaned: dict[str, Any] = {}
+            for key, value in style.items():
+                if value in ("", None):
+                    continue
+                if key in {"border_width", "radius", "opa", "pad_all", "font_size"}:
+                    try:
+                        cleaned[key] = int(value)
+                    except (TypeError, ValueError):
+                        continue
+                else:
+                    cleaned[key] = value
+            widget["style"] = cleaned
+            if not widget["style"]:
+                widget.pop("style", None)
+        elif "style" in patch:
+            widget.pop("style", None)
+        if "pressed_bg_color" in patch:
+            if multi or widget.get("type") != "button":
+                raise ValueError("请单独选中一个按钮，再设置按下时的背景色")
+            color = patch["pressed_bg_color"]
+            rules = self._pressed_background_rules(widget)
+            if color != "":
+                if rules:
+                    rules[-1]["props"]["bg_color"] = color
+                else:
+                    widget.setdefault("styles", []).append({"part": "main", "state": "pressed", "props": {"bg_color": color}})
+            else:
+                # Remove all matching overrides so an older rule cannot reappear.
+                for rule in rules:
+                    del rule["props"]["bg_color"]
+                    if not rule["props"] and set(rule) <= {"part", "state", "props"}:
+                        widget["styles"].remove(rule)
+                if rules and not widget["styles"]:
+                    del widget["styles"]
+        if "events" in patch and not multi:
+            if patch["events"] is None:
+                widget.pop("events", None)
+            else:
+                widget["events"] = patch["events"]
+        if "binding" in patch and not multi:
+            binding = patch["binding"]
+            if binding is None or binding == "":
+                widget.pop("binding", None)
+            elif isinstance(binding, dict):
+                cleaned = {
+                    str(key): copy.deepcopy(value)
+                    for key, value in binding.items()
+                    if value not in ("", None)
+                }
+                if cleaned:
+                    widget["binding"] = cleaned
+                else:
+                    widget.pop("binding", None)
+            else:
+                raise ValueError("数据绑定必须是对象")
+        if "data_bindings" in patch and not multi:
+            if str(widget.get("type") or "") != "component":
+                raise ValueError("仅组件实例支持 data_bindings")
+            bindings = patch["data_bindings"]
+            if bindings is None or bindings == "":
+                widget.pop("data_bindings", None)
+            elif isinstance(bindings, dict):
+                cleaned = {
+                    str(key): copy.deepcopy(value)
+                    for key, value in bindings.items()
+                    if value not in ("", None)
+                }
+                if cleaned:
+                    widget["data_bindings"] = cleaned
+                else:
+                    widget.pop("data_bindings", None)
+            else:
+                raise ValueError("组件数据接线必须是对象")
+        if "parent" in patch and not multi:
+            parent = patch["parent"] or None
+            if parent in {PAGE_PARENT_LABEL, "(Page)"}:
+                parent = None
+            self._set_parent_keeping_abs(widget, widgets, parent)
+        if "layout" in patch and not multi:
+            layout = patch["layout"]
+            if layout is None or layout == "" or (isinstance(layout, dict) and layout.get("type") in {None, "", "absolute"}):
+                widget.pop("layout", None)
+            elif isinstance(layout, dict):
+                cleaned = {key: value for key, value in layout.items() if value not in ("", None)}
+                if cleaned.get("type") in {"flex", "grid"}:
+                    widget["layout"] = cleaned
+                else:
+                    raise ValueError("layout.type 必须是 absolute / flex / grid")
+        if "grid" in patch and not multi:
+            grid = patch["grid"]
+            if grid is None or grid == "":
+                widget.pop("grid", None)
+            elif isinstance(grid, dict):
+                cleaned = {key: value for key, value in grid.items() if value not in ("", None)}
+                widget["grid"] = cleaned if cleaned else None
+                if not widget.get("grid"):
+                    widget.pop("grid", None)
+
+    def _apply_properties(self) -> None:
+        patch: dict[str, Any] = {}
+        for key in ("x", "y", "width", "height"):
+            value = self.property_vars[key].get().strip()
+            if value:
+                patch[key] = int(value)
+        for key in ("text", "asset", "component"):
+            patch[key] = self.property_vars[key].get()
+        style = {}
+        for key, variable in self.style_vars.items():
+            value = str(variable.get()).strip()
+            if value:
+                style[key] = int(value) if key in {"border_width", "radius", "opa", "pad_all", "font_size"} else value
+        if style:
+            patch["style"] = style
+        if self._scrollable_key(str(self.scrollable_var.get())) == "on":
+            patch["scrollable"] = True
+        else:
+            patch["scrollable"] = ""
+        action_name = str(self.event_action_var.get())
+        if action_name not in {"无", "None", ""}:
+            if action_name in {"跳转页面", "Navigate"}:
+                patch["events"] = {"clicked": {"action": "navigate", "page": str(self.event_page_var.get()).strip()}}
+            else:
+                patch["events"] = {"clicked": {"action": "back"}}
+        else:
+            patch["events"] = None
+        chosen = str(self.parent_var.get())
+        patch["parent"] = None if chosen in {PAGE_PARENT_LABEL, "(Page)", "（页面）", ""} else chosen
+        for key, variable in self.slider_vars.items():
+            value = str(variable.get()).strip()
+            if value:
+                patch[key] = int(value)
+        self.apply_widget_patch(patch)
+
+    def _update_property_panel(self, widget: dict | None = None) -> None:
+        if widget is None and self.selected_widget:
+            try:
+                widget = self._selected_widget_dict(self._document.spec)
+            except Exception:  # noqa: BLE001
+                widget = None
+        if widget is None:
+            return
+        for key in ("x", "y", "width", "height", "text", "asset", "component"):
+            self.property_vars[key].delete(0, "end")
+            if widget.get(key) not in (None, ""):
+                self.property_vars[key].insert(0, str(widget.get(key)))
+        self.parent_var.set(widget_parent_id(widget) or PAGE_PARENT_LABEL)
+        self.scrollable_var.set("开启" if widget.get("scrollable") else "关闭")
+        event = (widget.get("events") or {}).get("clicked") if isinstance(widget.get("events"), dict) else None
+        if isinstance(event, dict) and event.get("action") == "navigate":
+            self.event_action_var.set("跳转页面")
+            self.event_page_var.set(str(event.get("page") or ""))
+        elif isinstance(event, dict) and event.get("action") == "back":
+            self.event_action_var.set("返回上一页")
+        else:
+            self.event_action_var.set("无")
+
+    def _selected_widget_dict(self, spec: dict) -> dict | None:
+        if not self.selected_widget:
+            return None
+        if spec is self._document.spec:
+            self._active_widgets(spec)
+            return self._active_widget_by_id.get(str(self.selected_widget))
+        return next((item for item in self._active_widgets(spec) if item.get("id") == self.selected_widget), None)
+
+    def _parent_options(self, spec: dict) -> list[dict[str, str]]:
+        options = [{"id": "", "label": PAGE_PARENT_LABEL}]
+        selected = str(self.selected_widget or "")
+        blocked = descendant_ids(selected, self._active_widgets(spec)) if selected else set()
+        for widget in self._active_widgets(spec):
+            if widget.get("type") not in CONTAINER_TYPES:
+                continue
+            wid = str(widget.get("id") or "")
+            if not wid or wid in blocked:
+                continue
+            options.append({"id": wid, "label": f"{wid} · {WIDGET_TYPE_LABELS.get(str(widget.get('type')), widget.get('type'))}"})
+        return options
+
+    def _command_apply_layout(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读"}
+        if len(self.selected_ids) != 1 and not self.selected_widget:
+            return {"ok": False, "error": "布局编辑仅支持单选"}
+        if len(self.selected_ids) > 1:
+            return {"ok": False, "error": "轨道/容器布局仅支持单选"}
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        target_id = self.selected_ids[0] if self.selected_ids else self.selected_widget
+        widget = by_id.get(str(target_id))
+        if widget is None:
+            return {"ok": False, "error": "未选中控件"}
+        layout = payload.get("layout", _LAYOUT_MISSING)
+        grid = payload.get("grid", _LAYOUT_MISSING)
+        # 缩减 Grid 轨道时阻止导致子项越界。
+        if layout is not _LAYOUT_MISSING and isinstance(layout, dict) and layout.get("type") == "grid":
+            columns = layout.get("columns")
+            rows = layout.get("rows")
+            blockers: list[str] = []
+            children = [item for item in widgets if widget_parent_id(item) == str(widget.get("id"))]
+            col_count = len(columns) if isinstance(columns, list) else None
+            row_count = len(rows) if isinstance(rows, list) else None
+            for child in children:
+                cell = child.get("grid") if isinstance(child.get("grid"), dict) else {}
+                col = int(cell.get("column", 0) or 0)
+                row = int(cell.get("row", 0) or 0)
+                col_span = int(cell.get("column_span", 1) or 1)
+                row_span = int(cell.get("row_span", 1) or 1)
+                if col_count is not None and col + col_span > col_count:
+                    blockers.append(str(child.get("id")))
+                if row_count is not None and row + row_span > row_count:
+                    blockers.append(str(child.get("id")))
+            if blockers:
+                unique = sorted(set(blockers))
+                message = "缩减 Grid 轨道会导致子项越界，请先调整: " + ", ".join(unique)
+                self.status.configure(text=message)
+                return {"ok": False, "error": message, "blockers": unique}
+        patch: dict[str, Any] = {}
+        if layout is not _LAYOUT_MISSING:
+            patch["layout"] = layout
+        if grid is not _LAYOUT_MISSING:
+            patch["grid"] = grid
+        # 尺寸等标量可一并提交
+        for key in ("width", "height", "x", "y"):
+            if key in payload:
+                patch[key] = payload[key]
+        try:
+            self.apply_widget_patch(patch, interaction_id=str(payload.get("interaction_id") or "layout"))
+        except ValueError as exc:
+            self.status.configure(text=str(exc))
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True}
+
+    def _property_sources_for(self, widget: dict[str, Any]) -> dict[str, str]:
+        """标注属性值来源：默认 / DSL / style / 组件覆盖。"""
+        style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+        props = widget.get("props") if isinstance(widget.get("props"), dict) else {}
+        sources: dict[str, str] = {}
+        style_keys = {
+            "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
+            "pad_all", "font_size", "font_family", "indicator_color", "knob_color",
+        }
+        dsl_keys = {
+            "x", "y", "width", "height", "text", "value", "min_value", "max_value",
+            "checked", "visible", "locked", "asset", "parent", "target", "image_align", "samples",
+        }
+        for key in dsl_keys:
+            if key in widget and widget.get(key) not in (None, ""):
+                sources[key] = "DSL"
+            else:
+                sources[key] = "默认"
+        for key in style_keys:
+            if key in style:
+                sources[key] = "style"
+            elif key in widget and widget.get(key) not in (None, ""):
+                sources[key] = "DSL"
+            else:
+                sources[key] = "默认"
+        if widget.get("type") == "component":
+            sources["component"] = "DSL" if widget.get("component") else "默认"
+            for key in props:
+                sources[f"prop:{key}"] = "组件覆盖"
+        return sources
+
+    def _mixed_property_fields(self, spec: dict) -> list[str]:
+        widgets = self._selected_widgets(spec)
+        if len(widgets) < 2:
+            return []
+        keys = [
+            "type", "x", "y", "width", "height", "text", "samples", "value", "min_value", "max_value",
+            "checked", "visible", "locked", "bg_color", "text_color", "border_color",
+            "border_width", "radius", "opa", "font_size", "font_family", "parent",
+        ]
+        mixed: list[str] = []
+        for key in keys:
+            values = []
+            for widget in widgets:
+                style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+                if key in style:
+                    values.append(style.get(key))
+                else:
+                    values.append(widget.get(key))
+            normalized = [json.dumps(value, sort_keys=True, default=str) for value in values]
+            if len(set(normalized)) > 1:
+                mixed.append(key)
+        return mixed
