@@ -7,7 +7,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from application.run_pipeline import RunController, RunStage
-from infrastructure.lvgl_simulator import OperationCancelled, SimulatorProject, _run_cancellable, configure_and_build
+from infrastructure.lvgl_simulator import OperationCancelled, SimulatorProject, _run_cancellable, _stop_stale_build_processes, configure_and_build
 from ui_productivity import lvgl_code, validate_spec
 from ui_productivity_gui import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
 
@@ -48,6 +48,28 @@ class RunPipelineTests(unittest.TestCase):
         cancelled.set()
         with self.assertRaises(OperationCancelled):
             _run_cancellable([sys.executable, "-c", "import time; time.sleep(10)"], cancel_event=cancelled)
+
+    def test_build_cleanup_leaves_other_projects_using_the_same_toolchain_running(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            build = root / "one project/.ui_simulator/build"
+            other = root / "other project/.ui_simulator/build"
+            cmake = root / "toolchain/bin/cmake.exe"
+            ninja = root / "toolchain/bin/ninja.exe"
+            commands = [
+                (1, cmake, f'--build "{build}" --config Debug'),
+                (2, cmake, f'-S other -B "{other}"'),
+                (3, ninja, ""),
+                (4, cmake, f'--build "{build}-other"'),
+                (5, ninja, f'-C "{build.as_posix()}"'),
+            ]
+            listing = "\n\n".join(f'ProcessId={pid}\nExecutablePath={exe}\nCommandLine="{exe}" {args}'
+                                   for pid, exe, args in commands)
+            with patch("infrastructure.lvgl_simulator.subprocess.run", return_value=CompletedProcess([], 0, listing, "")), \
+                 patch("infrastructure.lvgl_simulator.runtime_search_roots", return_value=(root,)), \
+                 patch("infrastructure.lvgl_simulator._kill_process_tree") as terminate:
+                self.assertEqual(_stop_stale_build_processes(build), [1, 5])
+            self.assertEqual([call.args[0] for call in terminate.call_args_list], [1, 5])
 
     def test_retries_cmake_after_ninja_recompaction_failure(self):
         with tempfile.TemporaryDirectory() as temp:

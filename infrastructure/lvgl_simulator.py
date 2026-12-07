@@ -179,20 +179,12 @@ def _kill_process_tree(pid: int) -> None:
 
 
 def _build_helper_pids(build_dir: Path) -> list[int]:
-    """Return cmake/ninja PIDs for this simulator build.
-
-    Ninja's command line is often just the exe path (no build dir).  Match the
-    portable toolchain path as well.  Discovery uses WMIC because ``powershell``
-    is frequently missing from the GUI process PATH.
-    """
-    resolved = str(build_dir.resolve())
-    markers = (
-        resolved.lower(),
-        resolved.replace("\\", "/").lower(),
-        ".ui_simulator\\build".lower(),
-        ".ui_simulator/build".lower(),
+    """Find helpers explicitly targeting this build directory, even with a shared SDK."""
+    directory = re.escape(build_dir.resolve().as_posix())
+    build_argument = re.compile(
+        rf'(?:^|\s)(?:--build\s+|-[BC]\s*)(?:"{directory}/?"|{directory}/?)(?=\s|$)',
+        re.IGNORECASE,
     )
-    toolchains = tuple(str((root / "toolchain").resolve()).lower() for root in runtime_search_roots())
     try:
         listing = subprocess.run(
             ["wmic", "process", "where", "\"Name='ninja.exe' or Name='cmake.exe'\"", "get", "ProcessId,CommandLine,ExecutablePath", "/FORMAT:LIST"],
@@ -240,8 +232,10 @@ def _build_helper_pids(build_dir: Path) -> list[int]:
             pass
     pids: list[int] = []
     for record in records:
-        text = f"{record.get('CommandLine', '')} {record.get('ExecutablePath', '')}".lower()
-        if not (any(marker in text for marker in markers) or any(toolchain in text for toolchain in toolchains)):
+        # A pathless Ninja is stopped with its owning CMake process tree.
+        # Its executable path alone is shared by independent, live builds.
+        command = record.get("CommandLine", "").replace("\\", "/")
+        if not build_argument.search(command):
             continue
         try:
             pids.append(int(record["ProcessId"]))
@@ -1973,7 +1967,8 @@ def configure_and_build(project: SimulatorProject, profile: dict[str, Any], *, c
     compiler = _cmake_tool_path(str(profile.get("compiler", "")))
     cache_matches = _cmake_cache_matches(project, cmake_path, ninja, compiler)
     output = ""
-    _stop_stale_build_processes(project.build_dir)
+    if project.build_dir.is_dir():
+        _stop_stale_build_processes(project.build_dir)
     if not cache_matches or _needs_cmake_configure(project):
         _report(progress_callback, "配置 CMake 工程")
         configure_command = [cmake, "-S", str(project.root), "-B", str(project.build_dir)]
