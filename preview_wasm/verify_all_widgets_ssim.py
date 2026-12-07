@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image
 
-from lvgl_simulator import find_embedded_runtime
+from infrastructure.lvgl_simulator import find_embedded_runtime
 from preview_wasm.fixtures.all_widgets import (
     SCREEN_H,
     SCREEN_W,

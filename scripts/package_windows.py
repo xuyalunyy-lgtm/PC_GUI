@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from infrastructure.project_assets import ProjectAssets, builtin_asset_names
-from lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
+from infrastructure.lvgl_simulator import FONT_CONVERTER, LVGL9_SIMULATOR_TAG, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
 from scripts.check_dist import validate_dist
 
 
@@ -158,7 +158,7 @@ def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
     if required - profile.keys():
         raise RuntimeError(f"Incomplete portable runtime: missing {sorted(required - profile.keys())}")
     for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
-                     "_internal/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
+                     "_internal/desktop/canvas_webview_host.cs", "runtime/webview2/sdk/CanvasWebViewHost.exe"):
         if not (package_root / relative).is_file():
             raise RuntimeError(f"Missing package output: {relative}")
     preview = package_root / "_internal" / "preview_wasm"

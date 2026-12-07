@@ -136,8 +136,13 @@ def child_trace(source: Path, runtime: Path, out: Path, timeout: str) -> int:
     search = paths.runtime_search_roots
     paths.runtime_search_roots = lambda: tuple(dict.fromkeys((runtime, *search())))
     import ui_editor
-    import webview2_embed as web
-    from canvas_http import CanvasHttpBridge
+    # Trace the selected checkout in its own layout, including frozen R0 sources.
+    if (source / "desktop" / "webview2_embed.py").is_file():
+        from desktop import webview2_embed as web
+        from desktop.canvas_http import CanvasHttpBridge
+    else:
+        import webview2_embed as web
+        from canvas_http import CanvasHttpBridge
 
     host = resolve_runtime(runtime)
     web.canvas_web_directory = lambda: out / "canvas_web"

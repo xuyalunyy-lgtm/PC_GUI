@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from debug_scenario import ScenarioRecorder, compare_results, validate_scenario
+from application.debug_scenario import ScenarioRecorder, compare_results, validate_scenario
 
 
 @dataclass(frozen=True)

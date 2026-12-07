@@ -61,7 +61,7 @@ jobs:
           path: |
             runtime
             preview_wasm/build-emscripten
-          key: runtime-${{ runner.os }}-${{ hashFiles('preview_wasm/toolchain.lock.json', 'prepare_runtime.py', 'bootstrap_runtime.ps1') }}
+          key: runtime-${{ runner.os }}-${{ hashFiles('preview_wasm/toolchain.lock.json', 'scripts/runtime/prepare_runtime.py', 'bootstrap_runtime.ps1') }}
           restore-keys: |
             runtime-${{ runner.os }}-
 
@@ -81,7 +81,7 @@ jobs:
         run: python scripts/run_tests.py --suite e2e
 
       - name: WebView2 SDK host automation smoke
-        run: python webview2_automation.py --out artifacts/webview2-smoke --rounds 1 --stress-cycles 20 --timeout 300
+        run: python -m scripts.automation.webview2_automation --out artifacts/webview2-smoke --rounds 1 --stress-cycles 20 --timeout 300
 
       - name: Save and publish through the desktop editor
         run: python scripts/verify_editor_workflow.py --publication --output artifacts/editor-publication
@@ -142,7 +142,7 @@ jobs:
       - name: Absolute WebView2 performance acceptance
         shell: pwsh
         run: |
-          python webview2_automation.py --out artifacts/webview2-performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
+          python -m scripts.automation.webview2_automation --out artifacts/webview2-performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 
       - name: Upload WebView2 performance evidence
         if: always()

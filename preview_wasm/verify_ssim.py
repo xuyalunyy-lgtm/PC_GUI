@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image
 
-from lvgl_simulator import find_embedded_runtime
+from infrastructure.lvgl_simulator import find_embedded_runtime
 from preview_wasm.ssim import compare_screenshots
 
 

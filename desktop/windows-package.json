@@ -5,7 +5,7 @@
     "fonts",
     "preview_wasm/dist",
     "preview_wasm/js",
-    "canvas_webview_host.cs",
+    "desktop/canvas_webview_host.cs",
     "LICENSE"
   ],
   "collect_submodules": ["codegen"]

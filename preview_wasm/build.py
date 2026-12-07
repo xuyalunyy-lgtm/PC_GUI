@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 
 def _profile() -> dict[str, str]:
-    from lvgl_simulator import find_embedded_runtime
+    from infrastructure.lvgl_simulator import find_embedded_runtime
 
     return find_embedded_runtime() or {}
 

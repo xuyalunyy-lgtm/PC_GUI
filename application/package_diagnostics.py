@@ -55,7 +55,7 @@ def run_self_test(report_path: Path) -> int:
             return required
 
         def host():
-            from webview2_embed import ensure_webview2_host, find_evergreen_browser_folder, find_fixed_runtime
+            from desktop.webview2_embed import ensure_webview2_host, find_evergreen_browser_folder, find_fixed_runtime
             path, status = ensure_webview2_host()
             if path is None:
                 raise RuntimeError("; ".join(status))
@@ -65,7 +65,7 @@ def run_self_test(report_path: Path) -> int:
             return {"host": str(path), "browser": str(browser)}
 
         def runtime():
-            from lvgl_simulator import find_embedded_runtime
+            from infrastructure.lvgl_simulator import find_embedded_runtime
             profile = find_embedded_runtime()
             if not profile:
                 raise RuntimeError("Native toolchain profile is missing")
@@ -90,7 +90,7 @@ def run_self_test(report_path: Path) -> int:
             return versions
 
         def fonts():
-            from lvgl_simulator import find_font_converter, generate_preview_font_bins
+            from infrastructure.lvgl_simulator import find_font_converter, generate_preview_font_bins
             profile = find_font_converter()
             if not profile:
                 raise RuntimeError("Preview font converter is missing")
@@ -100,7 +100,7 @@ def run_self_test(report_path: Path) -> int:
             return assets
 
         def bridge():
-            from canvas_http import CanvasHttpBridge
+            from desktop.canvas_http import CanvasHttpBridge
             server = CanvasHttpBridge(RESOURCE_ROOT / "canvas_web", extra_roots={"preview_wasm": RESOURCE_ROOT / "preview_wasm"})
             name = "placeholder.png"
             bundled = ProjectAssets(bundled_dir=BUNDLED_IMAGE_DIR, builtin_names={name}, legacy_dir=None)
@@ -128,7 +128,7 @@ def run_self_test(report_path: Path) -> int:
         def gif_images():
             from io import BytesIO
             from PIL import Image
-            from canvas_http import CanvasHttpBridge
+            from desktop.canvas_http import CanvasHttpBridge
             from ui_productivity import generate
 
             source = fixture_dir / "wide.gif"

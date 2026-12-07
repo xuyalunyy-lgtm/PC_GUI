@@ -1,0 +1,260 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from infrastructure.lvgl_simulator import (
+    PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS, SDL2_RUNTIME, _lv_conf_text, _main_text,
+    create_project, dsl_ipc_fingerprint, prepare_sdl2_runtime, sdl2_paths_at,
+)
+from ui_productivity import generate
+from ui_productivity_gui import PreviewSession
+
+
+def _dummy_sdl_profile(root: Path) -> dict[str, str]:
+    include = root / "include"
+    (include / "SDL2").mkdir(parents=True)
+    (include / "SDL2" / "SDL.h").write_text("/* sdl */\n", encoding="utf-8")
+    import_lib = root / "libSDL2.dll.a"
+    dll = root / "SDL2.dll"
+    import_lib.write_bytes(b"lib")
+    dll.write_bytes(b"dll")
+    return {"sdl_include": str(include), "sdl_import": str(import_lib), "sdl_dll": str(dll), "sdl_version": SDL2_RUNTIME["version"]}
+
+
+class PreviewSessionTests(unittest.TestCase):
+    def test_simulator_protocol_has_ack_and_shared_frame(self):
+        source = _main_text({"screen": {"width": 320, "height": 240}})
+        self.assertIn('strcmp(job->op, "TEXT")', source)
+        self.assertIn("ui_live_set_text", source)
+        self.assertIn('strcmp(job->op, "SLIDER")', source)
+        self.assertIn('strcmp(job->op, "GEOMETRY")', source)
+        self.assertIn("ui_live_recv_enqueue", source)
+        self.assertIn("ui_live_run_queue", source)
+        self.assertIn('ok ? "ACK" : "ERR"', source)
+        self.assertIn("OpenFileMappingW", source)
+        self.assertIn("CreateFileMappingW", source)
+        self.assertIn("SetUnhandledExceptionFilter", source)
+        self.assertIn("crash.json", source)
+        self.assertIn("lv_sdl_window_create", source)
+        self.assertIn("SDL_HideWindow", source)
+        self.assertNotIn("PrintWindow", source)
+        self.assertNotIn("ui_frame_publish_from_display", source)
+        self.assertIn("ui_live_snapshot_target", source)
+        self.assertIn("ui_live_fix_overlay_fonts", source)
+        self.assertIn("lv_dropdown_get_list", source)
+        self.assertIn("lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888)", source)
+        self.assertIn("ui_on_dropdown_font", source)
+        self.assertIn("LV_EVENT_CLICKED", source)
+        self.assertIn("lv_tick_elaps(frame_tick)", source)
+        self.assertIn("#define LV_USE_SNAPSHOT 1", _lv_conf_text(320, 240))
+        self.assertIn("#define LV_USE_SDL 1", _lv_conf_text(320, 240))
+        self.assertNotIn("#define LV_USE_WINDOWS 1", _lv_conf_text(320, 240, PREVIEW_BACKEND_SDL))
+        self.assertIn("#define LV_USE_WINDOWS 1", _lv_conf_text(320, 240, PREVIEW_BACKEND_WINDOWS))
+
+    def test_waiting_accepts_only_current_revision(self):
+        session = PreviewSession()
+        old_revision = session.begin_waiting(reference="tk-frame")
+        current_revision = session.begin_sync("new edit")
+
+        self.assertFalse(session.accept(old_revision, "old-frame", "old-key"))
+        self.assertTrue(session.accept(current_revision, "new-frame", "new-key"))
+        self.assertEqual(session.state, "live")
+        self.assertEqual(session.snapshot, "new-frame")
+        self.assertIsNone(session.reference)
+
+    def test_rebuild_keeps_last_frame(self):
+        session = PreviewSession()
+        revision = session.begin_waiting()
+        self.assertTrue(session.accept(revision, "frame-1", "key-1"))
+
+        sync_revision = session.begin_rebuild("move container")
+        self.assertEqual(session.state, "rebuilding")
+        self.assertEqual(session.snapshot, "frame-1")
+        self.assertTrue(session.use_live_frame("key-2"))
+        self.assertTrue(session.accept(sync_revision, "frame-2", "key-2"))
+        self.assertTrue(session.use_live_frame("key-2"))
+
+    def test_failed_keeps_last_frame_and_does_not_use_wireframe_state(self):
+        session = PreviewSession()
+        revision = session.begin_waiting()
+        session.accept(revision, "frame", "key")
+        session.fail_current("build failed")
+        self.assertEqual(session.state, "failed")
+        self.assertEqual(session.snapshot, "frame")
+        self.assertTrue(session.use_live_frame("key"))
+        self.assertNotEqual(session.state, "tk")
+
+    def test_auto_retry_once_per_fingerprint(self):
+        session = PreviewSession()
+        self.assertTrue(session.should_auto_retry("aaa"))
+        self.assertFalse(session.should_auto_retry("aaa"))
+        self.assertTrue(session.should_auto_retry("bbb"))
+        self.assertFalse(session.should_auto_retry("bbb"))
+
+    def test_reset_invalidates_delayed_capture(self):
+        session = PreviewSession()
+        revision = session.begin_waiting()
+        session.reset("simulator exited")
+
+        self.assertFalse(session.accepts(revision))
+        self.assertFalse(session.accept(revision, "late-frame", "late-key"))
+        self.assertEqual(session.state, "stopped")
+        self.assertIsNone(session.snapshot)
+
+    def test_stop_cancels_rebuild_revision(self):
+        session = PreviewSession()
+        revision = session.begin_rebuild("rebuild")
+        session.reset("用户停止")
+        self.assertFalse(session.accepts(revision))
+        self.assertEqual(session.state, "stopped")
+
+    def test_force_tk_never_exposes_live_frame(self):
+        session = PreviewSession()
+        revision = session.begin_waiting()
+        session.accept(revision, "frame", "key")
+
+        self.assertFalse(session.use_live_frame("key", force_tk=True))
+
+    def test_replace_live_updates_waiting_frame_without_new_revision(self):
+        session = PreviewSession()
+        revision = session.begin_waiting()
+        self.assertTrue(session.replace_live("frame-a"))
+        self.assertEqual(session.state, "live")
+        self.assertEqual(session.snapshot, "frame-a")
+        self.assertTrue(session.replace_live("frame-b"))
+        self.assertEqual(session.snapshot, "frame-b")
+        self.assertFalse(session.accept(revision + 1, "late", "key"))
+
+    def test_discard_blank_snapshot_returns_to_rebuilding(self):
+        session = PreviewSession()
+        session.begin_waiting()
+        session.replace_live("frame")
+        self.assertTrue(session.discard_blank_snapshot())
+        self.assertIsNone(session.snapshot)
+        self.assertEqual(session.state, "rebuilding")
+
+    def test_ipc_stale_object_command_is_rejected_in_source(self):
+        source = _main_text({"screen": {"width": 80, "height": 60}})
+        self.assertIn("lv_obj_is_valid", source)
+        self.assertIn("ui_live_allows", source)
+        self.assertIn("UI_DSL_FINGERPRINT", source)
+
+    def test_blank_preview_image_is_rejected(self):
+        from PIL import Image
+        from ui_productivity_gui import UiProductivityApp
+        black = Image.new("RGB", (16, 16), (0, 0, 0))
+        black.putpixel((0, 0), (30, 30, 30))
+        dark = Image.new("RGB", (16, 16), (16, 16, 16))
+        content = Image.new("RGB", (16, 16), (200, 200, 200))
+        self.assertFalse(UiProductivityApp._image_has_visible_pixels(black))
+        self.assertTrue(UiProductivityApp._image_has_visible_pixels(dark))
+        self.assertTrue(UiProductivityApp._image_has_visible_pixels(content))
+
+    def test_sdl_and_windows_backends_generate_distinct_projects(self):
+        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": []}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lvgl_root = root / "lvgl"
+            lvgl_root.mkdir()
+            (lvgl_root / "lvgl.h").write_text("#define LVGL_VERSION_MAJOR 9\n#define LVGL_VERSION_MINOR 5\n#define LVGL_VERSION_PATCH 0\n")
+            sdl = _dummy_sdl_profile(root / "sdl")
+            common = {"lvgl_root": str(lvgl_root), "cmake": sys.executable, "compiler": "", "assets_dir": ""}
+            sdl_project = create_project(spec, root / "sdl_out", {**common, **sdl, "backend": "sdl"})
+            win_project = create_project(spec, root / "win_out", {**common, "backend": "windows_legacy"})
+            sdl_main = (sdl_project.root / "simulator_main.c").read_text(encoding="utf-8")
+            win_main = (win_project.root / "simulator_main.c").read_text(encoding="utf-8")
+            sdl_cmake = (sdl_project.root / "CMakeLists.txt").read_text(encoding="utf-8")
+            win_cmake = (win_project.root / "CMakeLists.txt").read_text(encoding="utf-8")
+            self.assertIn("lv_sdl_window_create", sdl_main)
+            self.assertIn("UI_PREVIEW_SDL", sdl_cmake)
+            self.assertIn("SDL2.dll", sdl_cmake)
+            self.assertIn("target_include_directories(lvgl PUBLIC", sdl_cmake)
+            self.assertIn(Path(sdl["sdl_include"]).as_posix(), sdl_cmake)
+            self.assertIn("lv_windows_create_display", win_main)
+            self.assertIn("UI_PREVIEW_WINDOWS", win_cmake)
+            self.assertNotIn("SDL2.dll", win_cmake)
+            self.assertNotIn(str(root / "sdl_out"), sdl.get("sdl_dll", ""))
+
+    def test_delivery_code_omits_preview_backend_and_ipc(self):
+        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "Go"}]}
+        with tempfile.TemporaryDirectory() as folder:
+            paths = generate(spec, Path(folder))
+            text = "\n".join(path.read_text(encoding="utf-8") for path in paths if path.suffix in {".c", ".h"})
+            self.assertNotIn("ui_live_register", text)
+            self.assertNotIn("SDL2", text)
+            self.assertNotIn("LV_USE_SDL", text)
+            self.assertNotIn("--ipc-port", text)
+            self.assertNotIn("GEOMETRY", text)
+
+    def test_prepare_sdl2_reuses_cache_without_download(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            package = root / "sdl2" / SDL2_RUNTIME["directory"]
+            header = package / SDL2_RUNTIME["header"]
+            header.parent.mkdir(parents=True)
+            header.write_text("/* sdl */\n", encoding="utf-8")
+            (package / SDL2_RUNTIME["import_lib"]).parent.mkdir(parents=True, exist_ok=True)
+            (package / SDL2_RUNTIME["import_lib"]).write_bytes(b"lib")
+            (package / SDL2_RUNTIME["dll"]).parent.mkdir(parents=True, exist_ok=True)
+            (package / SDL2_RUNTIME["dll"]).write_bytes(b"dll")
+            with patch("infrastructure.lvgl_simulator._download_file") as download:
+                paths, status = prepare_sdl2_runtime(root)
+            download.assert_not_called()
+            self.assertEqual(paths, sdl2_paths_at(root))
+            self.assertTrue(any("已有缓存" in item for item in status))
+
+    def test_device_canvas_keeps_real_frame_while_rebuilding(self):
+        from PIL import Image
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            frame = Image.new("RGB", (32, 24), (180, 40, 40))
+            revision = app._preview_session.begin_waiting()
+            self.assertTrue(app._preview_session.accept(revision, frame, "key"))
+            app._preview_session.begin_rebuild("container drag")
+            app._show_compare_surfaces(True)
+            app._preview_display_mode = "compare"
+            app._force_tk_preview = False
+            spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 32, "height": 24}, "widgets": [{"id": "ok", "type": "button", "x": 0, "y": 0, "width": 10, "height": 10}]}
+            app._document.replace(spec)
+            app._redraw_canvas(spec)
+            self.assertTrue(app.canvas.find_withtag("lvgl_snapshot"))
+            self.assertTrue(app.canvas.find_withtag("layout_wire"))
+            self.assertEqual(app._preview_session.state, "rebuilding")
+        finally:
+            app.destroy()
+
+    def test_ipc_error_does_not_claim_live_success(self):
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        try:
+            app.withdraw()
+            app._validation_armed = True
+            app.auto_rebuild_var.set(True)
+            app._simulator_process = type("P", (), {"poll": staticmethod(lambda: None)})()
+            app._simulator_ipc_port = 9
+            app._simulator_structure_key = "abcd"
+            try:
+                with patch.object(app, "_send_live_command", return_value=False), \
+                     patch.object(app, "_request_preview_run") as rebuild:
+                    widget = {"id": "ok", "type": "label", "text": "Hi", "x": 1, "y": 2, "width": 10, "height": 10}
+                    self.assertFalse(app._send_live_text(widget))
+                    app._mark_ipc_stale_and_rebuild("ERR")
+                self.assertIn(app._preview_session.state, {"stale", "rebuilding"})
+                rebuild.assert_called()
+            finally:
+                app._simulator_process = None
+        finally:
+            app.destroy()
+
+    def test_fingerprint_is_stable_for_hot_fields(self):
+        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "A"}]}
+        changed = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "B"}]}
+        self.assertEqual(dsl_ipc_fingerprint(spec), dsl_ipc_fingerprint(changed))
+
+
+if __name__ == "__main__":
+    unittest.main()

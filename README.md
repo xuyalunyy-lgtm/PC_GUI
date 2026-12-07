@@ -41,14 +41,16 @@ python ui_editor.py
 ### 源码职责与依赖
 
 ```text
-domain/                  DSL 规范化、校验、控件树、生成版本策略
-application/             场景录制回放会话、编辑宿主接口
-infrastructure/          资源路径和图片依赖落盘
+domain/                  DSL、数据契约、布局及生成版本规则
+application/             编辑服务、文档生命周期、Canvas 场景与会话
+infrastructure/          文件资源、LVGL 转换与 Native 模拟器
+desktop/                 WebView2 宿主、HTTP 桥接与打包入口
 codegen/                 IR、lower、C 输出与版本适配
-editor_service.py        编辑命令、文档和运行会话的协调
 canvas_web/              Web 界面、EditSession、CommandClient、传输桥接
 preview_wasm/            LVGL 预览内核、运行时与发布物
-scripts/                 分层测试入口、只读发布检查
+scripts/                 测试、自动化、基准、运行时准备与发布检查
+tests/python/            Python 单元、集成与端到端测试
+tests/js/                前端行为测试；tests/golden/ 保存黄金基线
 ```
 
 生成器和布局模块直接依赖 `domain`，不再通过 CLI 模块获取基础规则。
@@ -77,7 +79,7 @@ python ui_productivity_gui.py
 
 - `python ui_editor.py` 是正式桌面模式：只能由 `CanvasWebViewHost.exe` SDK 宿主启动，以保证关闭窗口时能执行“保存 / 放弃 / 取消”保护。宿主缺失或编译失败会拒绝启动；请使用工具栏的“修复 WebView2”后重试。
 - `python ui_editor.py --browser-debug` 是显式 HTTP 浏览器调试模式。它可导入 JSON、编辑和下载 JSON，但禁用直接本地保存、另存为和写入生成目录；状态栏会持续显示“浏览器调试模式”。它不应用于正式编辑。
-- 源码版完整性能验收：`python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`。冻结版用同一命令追加 `--exe <LVGLGui.exe>`，并另选输出目录。报告保留样本、最终 WASM 帧版本和截图。
+- 源码版完整性能验收：`python -m scripts.automation.webview2_automation --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`。冻结版用同一命令追加 `--exe <LVGLGui.exe>`，并另选输出目录。报告保留样本、最终 WASM 帧版本和截图。
 - 通用 Windows CI 执行单轮功能烟测，不做单样本性能判定。带 `webview2-perf` 标签且设置 `ENABLE_WEBVIEW2_PERF=true` 的专用 Runner 执行绝对性能验收；同机对照和便携包放行步骤见[测试说明](docs/testing.md)与[打包说明](docs/packaging.md)。
 
 常用能力：
@@ -160,7 +162,7 @@ ui_router_navigate(router, UI_PAGE_ID_SETTINGS);
 
 ## LVGL 验证（手动）
 
-点「验证 LVGL / 运行模拟器」后走预检 → 构建 → SDL2 运行。依赖 `bootstrap_runtime.ps1` / `prepare_runtime.py` 准备的内置工具链。验证窗口与即时画布分离，失败不覆盖主预览。
+点「验证 LVGL / 运行模拟器」后走预检 → 构建 → SDL2 运行。依赖 `bootstrap_runtime.ps1` / `python -m scripts.runtime.prepare_runtime` 准备的内置工具链。验证窗口与即时画布分离，失败不覆盖主预览。
 
 ## 预览一致性与 CI
 
@@ -180,18 +182,18 @@ Python 依赖由 `requirements.txt` 固定，bootstrap 与 CI 共用；分组规
 ```powershell
 python preview_wasm/verify_fixture_pack.py          # Native+WASM（需 runtime）
 python preview_wasm/verify_fixture_pack.py --wasm-only
-$env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
+$env:RUN_SSIM_FIXTURES=1; python -m unittest tests.python.test_ssim_fixture_pack
 ```
 
-- 快路径 / 专业编辑：`python -m unittest test_preview_fast_path test_professional_edit`
+- 快路径 / 专业编辑：`python -m unittest tests.python.test_preview_fast_path tests.python.test_professional_edit`
 - 编辑器操作验收：`python scripts/verify_editor_workflow.py`（真实 WebView2；覆盖命令面板、快捷键、页面区和预览提交保护，报告与截图位于 `artifacts/editor_workflow/`）
 - 给上条命令追加 `--publication`，会用独立工程实际保存 JSON、生成 C，并核对可见编辑和手写 hook 的磁盘字节。
 - 工程图片验收：`python scripts/verify_project_resources.py` 在同一窗口切换两份同名不同图的工程，核对真实像素、组件 GIF 帧、导出原图、旧 URL 失效和迁入确认；可追加 `--exe` 验证便携版。
 - 原生验证完整操作：`python scripts/verify_editor_workflow.py --native-validation`；测试便携版可追加 `--exe build/windows/dist/LVGLGui/LVGLGui.exe`。
-- 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout`
-- dist 白名单：`python -m unittest test_dist_whitelist`
-- 规模基线：`python bench_editor_scale.py`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
-- 交互基线：`python bench_editor_interactions.py`（4×500 fixture，属性编辑/撤销重做/切页，写入 `artifacts/perf/editor_interaction_report.json`）
+- 保存恢复 / 能力诊断 / 控件树布局：`python -m unittest tests.python.test_document_lifecycle tests.python.test_capability_diagnostics tests.python.test_widget_tree_layout`
+- dist 白名单：`python -m unittest tests.python.test_dist_whitelist`
+- 规模基线：`python -m scripts.benchmarks.bench_editor_scale`（写入已忽略的 `artifacts/perf/editor_scale_report.json`）
+- 交互基线：`python -m scripts.benchmarks.bench_editor_interactions`（4×500 fixture，属性编辑/撤销重做/切页，写入 `artifacts/perf/editor_interaction_report.json`）
 - GitHub Actions：`.github/workflows/release-gate.yml`（Windows）已提交 dist 检查 → 快速测试 → bootstrap → 集成/端到端测试 → WebView2 与基础 SSIM
 
 编辑器桥接协议使用 v2 revision/base_revision 与增量 `ui_delta`；普通属性编辑不会同步生成完整 C 代码，控件树和画布交互使用增量索引/虚拟行。规模基准同时覆盖 4 页共 2000 控件（活动页 500 控件）。WebView2 端可通过 `window.CanvasApp.getPerformanceSnapshot()` 查看覆盖层、WASM 和预览编译 P50/P95。
@@ -207,14 +209,14 @@ $env:RUN_SSIM_FIXTURES=1; python test_ssim_fixture_pack.py
 
 | 路径 | 是否进 Git | 说明 |
 |------|------------|------|
-| `ui_editor.py` / `editor_service.py` | 是 | 编辑器入口与会话逻辑 |
+| `ui_editor.py` / `application/editor_service.py` | 是 | 编辑器入口与会话逻辑 |
 | `domain/` / `application/` / `infrastructure/` | 是 | 共享领域规则、应用会话与外部资源适配 |
-| `scripts/` / `requirements.txt` | 是 | 测试、发布检查与 Python 依赖 |
-| `document_lifecycle.py` | 是 | 保存、指纹、崩溃恢复 |
+| `scripts/` / `requirements.txt` | 是 | 测试入口、发布检查与 Python 依赖 |
+| `application/document_lifecycle.py` | 是 | 保存、指纹、崩溃恢复 |
 | `canvas_web/` | 是 | 编辑器前端（HTML/CSS/JS） |
 | `codegen/` | 是 | C 代码生成（v2/v3） |
 | `preview_wasm/` | 是（含 `dist/`） | WASM 预览内核源码与发布物 |
-| `examples/` / `docs/` / `tests/` | 是 | 示例、文档、部分黄金基线 |
+| `examples/` / `docs/` / `tests/` | 是 | 示例、文档、分层 Python/JS 测试、黄金基线与 fixture |
 | `runtime/` | 否 | 本机工具链，bootstrap 生成 |
 | `.ui_dependencies/` / `.ui_preview_cache/` | 否 | 依赖与预览缓存 |
 | `%LOCALAPPDATA%/LVGLGui/recovery/` | 否 | 崩溃恢复草稿（不在仓库根目录） |

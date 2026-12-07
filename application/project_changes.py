@@ -7,10 +7,10 @@ from pathlib import Path
 
 from codegen.issues import GenerationIssue
 from domain.project import validate_spec
-from dsl_patch import apply_ops, diff_docs
-from editor_core import ProjectDocument
+from application.dsl_patch import apply_ops, diff_docs
+from application.editor_core import ProjectDocument
 from infrastructure.project_assets import ProjectAssets
-from project_diagnostics import diagnose_project, has_errors
+from application.project_diagnostics import diagnose_project, has_errors
 
 
 class ChangeRejected(ValueError):

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from webview2_automation import _read_report, _run_process, build_scenario, validate_report
+from scripts.automation.webview2_automation import _read_report, _run_process, build_scenario, validate_report
 
 
 def _build_scenario(*, large_project: bool = False) -> dict:

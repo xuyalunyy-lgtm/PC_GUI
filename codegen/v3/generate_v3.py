@@ -10,7 +10,7 @@ from typing import Any
 
 from codegen.cwriter import CWriter
 from codegen.device_requirements import compile_checks, device_manifest
-from data_contract import binding_priority, ownership_priority
+from domain.data_contract import binding_priority, ownership_priority
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
 from codegen.v3.emitters._util import image_symbol
@@ -332,7 +332,7 @@ def generate_v3(
     dependency_paths = materialize_dependencies(project_dict, out, resources=resources)
     font_sources = []
     if package_fonts:
-        from lvgl_simulator import materialize_display_fonts
+        from infrastructure.lvgl_simulator import materialize_display_fonts
         fonts = materialize_display_fonts(project_dict, out)
         dependency_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]

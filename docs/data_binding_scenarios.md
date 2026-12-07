@@ -30,7 +30,7 @@ Inspector 的“连接数据”统一使用两条命令：
 Python/WebView2 结果使用 `agent-gui-debug-result-v1`，按动作索引保存检查点。比较器在第一个不一致字段停止并报告预期值和实际值。
 
 ```powershell
-python scenario_compare.py webview-result.json device-result.json
+python -m scripts.automation.scenario_compare webview-result.json device-result.json
 ```
 
 ## 设备测试接入

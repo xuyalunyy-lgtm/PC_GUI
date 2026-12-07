@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from codegen.v3.lower import lower_project
 from codegen.v3.preview_program import emit_preview_program
-from lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
+from infrastructure.lvgl_simulator import find_embedded_runtime, generate_preview_font_bins
 
 
 PROBE_JS = r"""

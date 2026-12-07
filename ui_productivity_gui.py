@@ -2,7 +2,7 @@
 """Desktop editor entry: WebView2 shell (no Tk)."""
 from __future__ import annotations
 
-from editor_core import (
+from application.editor_core import (
     CONTROL_GALLERY_EXAMPLE,
     EXAMPLE,
     IMAGE_DIR,
@@ -20,11 +20,11 @@ from editor_core import (
     localized_text,
     rename_image_asset,
 )
-from editor_service import EditorService
-from editor_service import Image, ImageDraw, ImageTk
-from lvgl_simulator import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
+from application.editor_service import EditorService
+from application.editor_service import Image, ImageDraw, ImageTk
+from infrastructure.lvgl_simulator import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
 from ui_editor import main as _editor_main
-from webview2_embed import WebView2Host, repair_webview2
+from desktop.webview2_embed import WebView2Host, repair_webview2
 
 
 class UiProductivityApp(EditorService):

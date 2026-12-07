@@ -60,9 +60,9 @@ existing `_scenario_*` forwarding methods for command dispatch and compatibility
 Commands continue to use the service's existing command lock; this extraction
 does not introduce another scheduler or synchronization boundary.
 
-`test_scenario_session.py` covers the session using an in-memory runtime, including
+`tests/python/test_scenario_session.py` covers the session using an in-memory runtime, including
 restoration, recording suppression, differences, document isolation and request
-mapping isolation. `test_editor_host.py` checks transport response ordering and a
+mapping isolation. `tests/python/test_editor_host.py` checks transport response ordering and a
 desktop adapter that has access only to the public service methods.
 
 ## Project publication

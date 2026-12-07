@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image
 
-from lvgl_simulator import find_embedded_runtime
+from infrastructure.lvgl_simulator import find_embedded_runtime
 from preview_wasm.fixtures.all_widgets import emit_native_capture_c
 from preview_wasm.fixtures.pack import SsimFixture, all_fixtures, build_program
 from preview_wasm.ssim import compare_screenshots

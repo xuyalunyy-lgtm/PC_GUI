@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from data_binding_graph import route_projection
-from data_contract import canonical_data_points, declared_commands, parse_binding
+from domain.data_binding_graph import route_projection
+from domain.data_contract import canonical_data_points, declared_commands, parse_binding
 
 from codegen.names import CNameRegistry
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapability, WidgetCapabilityRegistry

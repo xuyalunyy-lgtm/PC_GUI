@@ -9,7 +9,7 @@
 ```powershell
 python -m venv build/package-venv
 .\build\package-venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\build\package-venv\Scripts\python.exe -c "from webview2_embed import ensure_webview2_host; host, status = ensure_webview2_host(); print(*status, sep='\n'); raise SystemExit(host is None)"
+.\build\package-venv\Scripts\python.exe -c "from desktop.webview2_embed import ensure_webview2_host; host, status = ensure_webview2_host(); print(*status, sep='\n'); raise SystemExit(host is None)"
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py --plan
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py
 ```
@@ -52,7 +52,7 @@ python scripts/verify_windows_package.py --exe $exe --large-project --output art
 python scripts/verify_editor_workflow.py --exe $exe --publication --output artifacts/package_publication
 python scripts/verify_project_resources.py --exe $exe --output artifacts/package_resources
 python scripts/verify_editor_workflow.py --exe $exe --native-validation --locked-sdl-cache --output artifacts/package_native
-python webview2_automation.py --exe $exe --out artifacts/package_performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
+python -m scripts.automation.webview2_automation --exe $exe --out artifacts/package_performance --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 ```
 
 两个烟测都不代表 30 轮／1,000 次性能验收；`--skip-ui` 只跑自检。源码版报告不能替代冻结版报告。发布时分别保留结果和失败证据；性能报告同时记录所测 EXE 的路径和 SHA-256。

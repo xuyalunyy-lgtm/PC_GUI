@@ -304,7 +304,7 @@ def validate_project(data: dict[str, Any]) -> None:
                     _validate_event(widget, str(event_name), event, page_names, targets)
     # Imported lazily so this low-level module remains usable by the data
     # contract itself without a circular import.
-    from data_contract import validate_data_contract
+    from domain.data_contract import validate_data_contract
     validate_data_contract(data)
 
 

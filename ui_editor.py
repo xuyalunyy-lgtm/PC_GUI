@@ -9,8 +9,8 @@ import sys
 from pathlib import Path
 
 from infrastructure.paths import ensure_user_data
-from editor_service import EditorService
-from webview2_embed import (
+from application.editor_service import EditorService
+from desktop.webview2_embed import (
     LAUNCH_AUTOMATION,
     LAUNCH_BROWSER_DEBUG,
     LAUNCH_DESKTOP,

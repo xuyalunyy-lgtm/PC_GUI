@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.v3.generate_v3 import generate_v3
-from data_contract import migrate_project_to_v2
+from domain.data_contract import migrate_project_to_v2
 from infrastructure.project_assets import ProjectAssets
 
 

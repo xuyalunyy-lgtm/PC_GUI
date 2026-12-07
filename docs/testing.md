@@ -25,11 +25,13 @@ python scripts/run_tests.py --suite e2e
 | `integration` | CLI 子进程、Node 运行时分类/资源缓存、字体转换、WebView2 宿主维护 | Windows；先 bootstrap 工具链 |
 | `e2e` | Native 编译、WASM 字体/控件库、全部控件与 fixture 包截图一致性 | 完整 bootstrap（含 WASM 构建） |
 
-`--suite all` 顺序运行全部 unittest。`--suite all --list` 只列出分组与用例，不执行测试。所有入口自动发现根目录 `test_*.py`（同时遵循 unittest 对可导入测试包的递归发现规则），不维护文件白名单。`tests/golden/` 保留现有黄金基线。
+`--suite all` 顺序运行全部 unittest。`--suite all --list` 只列出分组与用例，不执行测试。所有入口自动发现 `tests/python/test_*.py`（同时遵循 unittest 对可导入测试包的递归发现规则），不维护文件白名单。`tests/golden/` 保留现有黄金基线。
 
 编译验收报告写入已忽略的 `artifacts/golden/gallery_compile_report.json`，临时工程使用 `tempfile`，不会覆盖受 Git 跟踪的黄金基线。入口为子 Python 进程启用 UTF-8，使 Windows 中文 CLI 输出可稳定解码。
 
-`python -m unittest test_generator_api_v2.GeneratorApiV2NativeTests` 生成默认 v2 工程并链接真实 LVGL。无窗口测试分别注入快照分配、页面根节点、容器外框和内容对象创建失败，检查失败回退、残留节点和重试；同时覆盖回页状态、UTF-8 截断、内存释放、实例隔离和外部控制批次。需要 bootstrap 的 Windows Native 工具链。
+Node 中的浏览器沙箱应提供被测代码使用的 `location.hash` 等接口；WebView2 命令传输测试通过 `chrome.webview.postMessage` 观察消息，不替换桥接内部状态。CLI 生成测试使用独立临时目录，包含所有权元数据也可自动清理。
+
+`python -m unittest tests.python.test_generator_api_v2.GeneratorApiV2NativeTests` 生成默认 v2 工程并链接真实 LVGL。无窗口测试分别注入快照分配、页面根节点、容器外框和内容对象创建失败，检查失败回退、残留节点和重试；同时覆盖回页状态、UTF-8 截断、内存释放、实例隔离和外部控制批次。需要 bootstrap 的 Windows Native 工具链。
 
 新增测试默认进入 `fast`，因此不会因为忘记更新清单而漏测。需要外部工具的模块或测试类应声明 `TEST_SUITE = "integration"` 或 `"e2e"`。混合类可以只给少数方法分组：
 
@@ -46,7 +48,7 @@ class PreviewTests(unittest.TestCase):
 
 ```powershell
 python preview_wasm/verify_ssim.py
-python webview2_automation.py --out artifacts/webview2 --rounds 1 --stress-cycles 20 --timeout 300
+python -m scripts.automation.webview2_automation --out artifacts/webview2 --rounds 1 --stress-cycles 20 --timeout 300
 ```
 
 `python scripts/verify_editor_workflow.py --publication` 包含「改颜色 → 撤销 → 重做」短复现：要求文档 revision、场景 revision、已绘制程序的 revision 一致，并读取真实 WASM canvas 像素。`python scripts/verify_project_resources.py` 则从第三个工作目录启动真实窗口，验证同名不同 PNG、宽 GIF 的两帧、工程切换后的 404、旧素材的取消/确认及导出文件哈希。两种工作流都可用 `--exe` 指定冻结程序；成功报告和失败截图保存在隔离的运行目录。
@@ -61,7 +63,7 @@ python webview2_automation.py --out artifacts/webview2 --rounds 1 --stress-cycle
 
 基线目录必须独立于当前工程和每次测试输出。`scripts/capture_windows_baseline.py preserve --archive <目录>` 读取其中的旧版 `source/`、`LVGLGui-windows-x64.zip` 及同名 `.zip.sha256`；先核对 ZIP，再用**归档源码**生成 Qt/v1、LVGL v2（中文/GIF/hooks）、数据契约 v3/v4 的样本和文件哈希。已发布版本可用对应提交的 `git archive` 解出 `source/`；若测工作区版本，先复制实际参与发布的源码，不用 HEAD 代替未提交修改。
 
-使用同一真实 Windows 桌面、运行时和四页测试工程。下面的 `$B` 是归档目录，`$SDK` 是旧版便携包的 `runtime` 目录，`$scenario` 是 `webview2_automation.py` 输出的带 `project` 的完整场景 JSON。每个 `--out` 使用新目录：
+使用同一真实 Windows 桌面、运行时和四页测试工程。下面的 `$B` 是归档目录，`$SDK` 是旧版便携包的 `runtime` 目录，`$scenario` 是 `scripts.automation.webview2_automation` 输出的带 `project` 的完整场景 JSON。每个 `--out` 使用新目录：
 
 ```powershell
 python scripts/capture_windows_baseline.py preserve --archive $B

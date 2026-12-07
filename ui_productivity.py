@@ -1572,7 +1572,7 @@ def doctor() -> int:
     """Report local runtime/toolchain capabilities without changing the machine."""
     print(f"python: {sys.version.split()[0]}")
     try:
-        from webview2_embed import detect_evergreen_webview2, host_executable_path
+        from desktop.webview2_embed import detect_evergreen_webview2, host_executable_path
         host = host_executable_path()
         evergreen = detect_evergreen_webview2()
         if host.is_file() or evergreen:
@@ -1601,10 +1601,10 @@ def _verify_staged_source(source: Path) -> int:
 def _publish_cli_project(args: argparse.Namespace) -> int:
     from application.project_changes import ChangeRejected, apply_change, plan_change
     from application.project_export import prepare_export
-    from document_lifecycle import canonical_dsl_text
-    from editor_core import ProjectDocument
+    from application.document_lifecycle import canonical_dsl_text
+    from application.editor_core import ProjectDocument
     from infrastructure.publication import file_digest, publish_files, recover_publication
-    from project_diagnostics import has_errors
+    from application.project_diagnostics import has_errors
 
     # Retain lexical path components: publication rejects reparse points
     # rather than silently following them into a different output tree.

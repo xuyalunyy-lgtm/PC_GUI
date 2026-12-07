@@ -93,7 +93,7 @@ def materialize_dependencies(
             shutil.copy2(source, copied_image)
         copied.append(copied_image)
         if spec["framework"] == "lvgl":
-            from lvgl_assets import convert_image_to_lvgl
+            from infrastructure.lvgl_assets import convert_image_to_lvgl
             converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir, lvgl_version=str(spec.get("lvgl_version", "8")),
                                               lvgl8_gif_playback=lvgl8_gif_playback)
             copied.extend((converted.output, converted.output.with_suffix(".meta.json")))

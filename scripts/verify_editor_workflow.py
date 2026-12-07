@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from codegen.c_support import c_utf8_string
-from webview2_automation import _browser_report, _read_report, _run_process
+from scripts.automation.webview2_automation import _browser_report, _read_report, _run_process
 
 
 REQUIRED_CHECKS = (
@@ -56,7 +56,7 @@ def _locked_sdl_cache(data_dir: Path):
     """Lock only a newly created verification fixture, never the user's cache."""
     import ctypes
     from ctypes import wintypes
-    from lvgl_simulator import SDL2_RUNTIME
+    from infrastructure.lvgl_simulator import SDL2_RUNTIME
 
     if os.name != "nt":
         raise ValueError("--locked-sdl-cache requires Windows")
@@ -110,7 +110,7 @@ def _locked_sdl_cache(data_dir: Path):
 
 
 def build_scenario(*, native_validation: bool = False) -> dict:
-    from bench_editor_scale import build_multi_page_spec
+    from scripts.benchmarks.bench_editor_scale import build_multi_page_spec
 
     project = build_multi_page_spec(12, 2)
     project["project"] = "editor_workflow_acceptance"

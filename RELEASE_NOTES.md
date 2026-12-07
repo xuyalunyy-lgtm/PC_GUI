@@ -70,7 +70,7 @@
 ## 发布验收（WebView2）
 
 ```powershell
-python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
+python -m scripts.automation.webview2_automation --out artifacts/webview2 --rounds 30 --stress-cycles 1000 --timeout 1800 --absolute
 ```
 
 固定 4×500 控件，30 轮测量、1,000 次混合操作。验证实际完成轮数、样本、浏览器错误与最终 WASM 帧；八方向缩放、画布平移和控件主体拖动是不同操作，本场景不包含主体拖动。普通 `windows-latest` CI 只跑功能烟测；专用 `webview2-perf` Runner 执行绝对性能验收。用 `--exe` 单独验收冻结版，源码通过不替代 EXE 通过。
@@ -78,7 +78,7 @@ python webview2_automation.py --out artifacts/webview2 --rounds 30 --stress-cycl
 ## 建议验证
 
 ```powershell
-python -m unittest test_document_lifecycle test_capability_diagnostics test_widget_tree_layout test_preview_fast_path test_professional_edit test_canvas_web
-python bench_editor_scale.py
+python -m unittest tests.python.test_document_lifecycle tests.python.test_capability_diagnostics tests.python.test_widget_tree_layout tests.python.test_preview_fast_path tests.python.test_professional_edit tests.python.test_canvas_web
+python -m scripts.benchmarks.bench_editor_scale
 python ui_editor.py
 ```

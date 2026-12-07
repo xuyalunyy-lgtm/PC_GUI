@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     # Keep Chinese CLI output deterministic for child Python processes on Windows.
     os.environ["PYTHONUTF8"] = "1"
     loader = unittest.TestLoader()
-    groups = partition(flatten(loader.discover(str(ROOT), pattern="test_*.py", top_level_dir=str(ROOT))))
+    groups = partition(flatten(loader.discover(str(ROOT / "tests" / "python"), pattern="test_*.py", top_level_dir=str(ROOT))))
     if loader.errors:
         for error in loader.errors:
             print(error, file=sys.stderr)

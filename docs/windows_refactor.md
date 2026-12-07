@@ -18,7 +18,7 @@ flowchart LR
   Core -->|用户请求原生验证| SDK[可选 Windows Native SDK]
 ```
 
-- **Python 是已提交工程的唯一写入方。** 复用 [ProjectDocument 的写时复制事务](../editor_core.py)、现有诊断和生成器。CLI 直接调用应用操作，不启动窗口。桌面入口仍由 Python 启动 C# 子进程；不再增加一层启动器或常驻服务。
+- **Python 是已提交工程的唯一写入方。** 复用 [ProjectDocument 的写时复制事务](../application/editor_core.py)、现有诊断和生成器。CLI 直接调用应用操作，不启动窗口。桌面入口仍由 Python 启动 C# 子进程；不再增加一层启动器或常驻服务。
 - **前端只拥有临时交互状态。** 八方向手柄缩放逐帧更新 Overlay 和 WASM，松手提交一次；设计态控件主体不启用拖动位置。撤销、保存、切工程认 Python 确认的 revision。设备注入、场景回放不写设计 JSON。C# 管窗口、原生对话框和关窗握手，不另存一份工程、不做生成。
 - **保持兼容。** `python ui_editor.py`、冻结版 `LVGLGui.exe`、[CLI](../ui_productivity.py) 的命令和退出语义继续使用；保留原有成功行为，修正失败却写盘的行为。正式桌面必须使用 SDK 宿主；显式 `--browser-debug` 仍只能导入、编辑、下载，不能直接保存到本地工程或生成目录。
 
@@ -28,7 +28,7 @@ flowchart LR
 
 ### R0　固定基线：让新旧版本能公平比较
 
-- 在固定 Windows 机器上记录版本、WebView2 Runtime、DPI、冷/热缓存和 fixture。用 [4 页 × 500 控件的自动化](../webview2_automation.py) 跑 30 轮、1,000 次混合操作。区分“输入到画面反馈”“输入到内核确认”；按命令关联前后端耗时、两向消息字节及全量同步次数。不用纯 Python 基准代替端到端数据。
+- 在固定 Windows 机器上记录版本、WebView2 Runtime、DPI、冷/热缓存和 fixture。用 [4 页 × 500 控件的自动化](../scripts/automation/webview2_automation.py) 跑 30 轮、1,000 次混合操作。区分“输入到画面反馈”“输入到内核确认”；按命令关联前后端耗时、两向消息字节及全量同步次数。不用纯 Python 基准代替端到端数据。
 - 已有单轮包报告中，属性反馈 39.9 ms、提交 381 ms，**两项各仅 1 个样本**；它们不是 P95 基线。现有完整 ZIP 是 316.45 MiB（压缩），其中 LLVM-MinGW 和 CMake 合计 212.57 MiB。记录新包时同样区分压缩体积、解压体积和系统前置。
 - **放行：** 归档旧版 ZIP、哈希、同机性能报告及测试工程副本。固定兼容样本：LVGL 9 默认 v2、数据契约 v3/v4、Qt/v1、带中文/GIF 和手写 hooks 的工程。所有对照用独立数据目录及输出目录。
 
@@ -38,7 +38,7 @@ flowchart LR
 
 ### R1　先保护工程：统一变更、保存和导出
 
-**落点：** [CLI 的 `tune`](../ui_productivity.py)、[`EditorService.generate_files` 和保存/关窗处理](../editor_service.py)、[交付事务](../infrastructure/publication.py)、[变更提案](../application/project_changes.py)。重构前 CLI 先写 JSON 后做诊断；GUI 虽在临时目录校验，却逐文件提交。现已统一走受保护的发布路径。
+**落点：** [CLI 的 `tune`](../ui_productivity.py)、[`EditorService.generate_files` 和保存/关窗处理](../application/editor_service.py)、[交付事务](../infrastructure/publication.py)、[变更提案](../application/project_changes.py)。重构前 CLI 先写 JSON 后做诊断；GUI 虽在临时目录校验，却逐文件提交。现已统一走受保护的发布路径。
 
 1. `plan_change` 返回快照的差异、诊断和基线；`apply_change` 检查工程身份及 `base_revision`，非空修改只提交一次。`prepare_export` 暂存交付物，`publish_files` 执行受保护的写盘。GUI 正常编辑只进内存与撤销栈；CLI `tune` 将改后的 JSON 与生成物视为一次交付。保留 CLI `--strict` 与 GUI 的交付预检策略。
 2. 暂存并校验生成结果，按上次清单计算新建、替换及删除项。只管理可证明属于生成器的文件；已有 `user/`、未知文件不覆盖。v1 沿用受保护代码区规则，无法归属则报冲突。锁外生成，提交前核对磁盘指纹和文档基线，过期不得发布；命令成功只对实际写入的 revision 生效。
@@ -48,7 +48,7 @@ flowchart LR
 
 ### R2　工程能搬走：统一资源根和另存为
 
-**落点：** [资源上下文](../infrastructure/project_assets.py)、[原图发布和迁入](../application/project_assets.py)、[生成器依赖](../infrastructure/assets.py)及[只读图片服务](../canvas_http.py)。编辑器预览与原生生成复用工程资源根；不同工程即使 DSL、控件和图片名完全相同，也不共用图片 URL 或已绘制的 LVGL 对象。
+**落点：** [资源上下文](../infrastructure/project_assets.py)、[原图发布和迁入](../application/project_assets.py)、[生成器依赖](../infrastructure/assets.py)及[只读图片服务](../desktop/canvas_http.py)。编辑器预览与原生生成复用工程资源根；不同工程即使 DSL、控件和图片名完全相同，也不共用图片 URL 或已绘制的 LVGL 对象。
 
 - 打开工程时建立一份工程上下文：工程文件、工程资源根、只读内置资源和独立缓存。诊断、预览、导出、原生验证使用同一解析结果，不从当前工作目录猜。新工程的导入图片先放会话工作区，首次保存一并迁出。旧工程只在共享目录有图时，列出来源并允许显式迁入，不偷偷用同名文件顶替。
 - 另存为交付 JSON 和实际引用的资源（含组件引用）；同名工程图优先于内置图。目标已有不同内容时停止并指明冲突；取消不能改变原工程路径或资源。原始图与转换缓存分开：宽 GIF 继续通过同一转换规则供 WASM 和原生使用，不以覆盖原图换取预览一致。
@@ -61,11 +61,11 @@ flowchart LR
 
 - 继续按功能迁属性检查器、选择/撤销与宿主调用，优先拆职责明晰的模块，不整文件重写 `editor.js`。
 - 只给已改变的状态发增量；文档 patch 和命令终态不可丢。首次载入、revision 不连续才整份重同步文档；确实改变结构时允许重建对应页面预览。用 R0 的逐命令数据查大消息，不把初始化流量算到一次缩放头上。
-- **放行：** 一次手柄缩放只增加一个 revision、一步撤销还原，不重发全部页面；中文输入法组字不触发快捷键；F5 等待待提交属性；无效 DSL 保留输入并阻止切换。沿用 [Node 行为测试](../test_editor_transport.py) 和[真实窗口工作流](../scripts/verify_editor_workflow.py)。
+- **放行：** 一次手柄缩放只增加一个 revision、一步撤销还原，不重发全部页面；中文输入法组字不触发快捷键；F5 等待待提交属性；无效 DSL 保留输入并阻止切换。沿用 [Node 行为测试](../tests/python/test_editor_transport.py) 和[真实窗口工作流](../scripts/verify_editor_workflow.py)。
 
 ### R4　Windows 宿主：命令走管道，资源仍走只读 HTTP
 
-**落点：** [Python 启动宿主](../webview2_embed.py)、[C# WebMessage 与 HTTP 中继](../canvas_webview_host.cs)、[宿主接口](../application/editor_host.py)、[启动与清理](../ui_editor.py)。不同时更换 WinForms 或提高 .NET 运行时前置。
+**落点：** [Python 启动宿主](../desktop/webview2_embed.py)、[C# WebMessage 与 HTTP 中继](../desktop/canvas_webview_host.cs)、[宿主接口](../application/editor_host.py)、[启动与清理](../ui_editor.py)。不同时更换 WinForms 或提高 .NET 运行时前置。
 
 - Python 为 C# 子进程重定向 stdin/stdout，使用 UTF-8 单行 JSON 分帧；只传控制消息，日志走独立 stderr。两端异步读写，不阻塞窗口线程。保留请求关联、顺序和版本握手，断开时结束等待并显示失败；不能在超时后自动重发保存或生成。
 - 正式桌面移除 `POST /api/push`、`GET /api/pull` 命令中继，保留仅本机的只读 GET，继续提供网页、WASM、项目图片、转换后的 GIF 和字体。调试浏览器保留独立 HTTP 命令适配，但由内核限制写盘；桌面管道失败不自动切到调试模式。
@@ -79,7 +79,7 @@ flowchart LR
 | Windows 编辑器基础包 | 冻结 Python、预编译 C# 宿主及 SDK DLL、Web 前端、WASM、生成器、图片转换、中文字体及其 Node/字体转换工具 | 在已满足 .NET / WebView2 Runtime 前置的离线 Windows 上，无需系统 Python/Node 即可编辑、中文预览、保存、导出源码。点原生验证时明确提示需要 SDK，不在启动时下载。 |
 | 配套 Native SDK | 对应版本的 LVGL 源码、LLVM-MinGW、CMake、Ninja、SDL2、清单/哈希/许可证 | 叠加在基础包上做 PC 原生验证，不是板卡 BSP。支持从离线包安装到可写用户目录；清单版本不匹配或缺文件则报错，不混用旧缓存拼出工具链。 |
 
-**落点：** [构建清单与校验](../scripts/package_windows.py)、[冻结程序自检](../application/package_diagnostics.py)、[字体/工具发现](../lvgl_simulator.py)、[包验收](../scripts/verify_windows_package.py)。现有自检把原生工具链视为必需，连中文字体验证也取完整 Native profile；应改用独立字体发现。自检读取发行清单，基础功能必须实测；未安装可选 SDK 与“已安装但损坏”分别报告，不把跳过原生编译写成通过。
+**落点：** [构建清单与校验](../scripts/package_windows.py)、[冻结程序自检](../application/package_diagnostics.py)、[字体/工具发现](../infrastructure/lvgl_simulator.py)、[包验收](../scripts/verify_windows_package.py)。现有自检把原生工具链视为必需，连中文字体验证也取完整 Native profile；应改用独立字体发现。自检读取发行清单，基础功能必须实测；未安装可选 SDK 与“已安装但损坏”分别报告，不把跳过原生编译写成通过。
 
 **放行：** 建议基础 ZIP 先以 **≤100 MiB** 为目标（不含系统 WebView2，须以实包测量）；体积未达标不靠删字体或截图验证功能降级。用无系统 Python、只读应用目录和断网环境验证基础包；安装匹配 SDK 后通过原生编译、启动、停止和锁定 SDL 缓存测试。保留两个包各自的哈希和许可；需要全离线分发就同时提供这两包。
 
@@ -88,10 +88,10 @@ flowchart LR
 | 证据 | 放行标准 |
 | --- | --- |
 | 数据和 ABI | 工程打开/保存/恢复可往返；`user/` 不被再生成覆盖；v1/Qt 与 v2/v3/v4 的公开输出契约不变；WASM/Native 的截图一致性及数据场景检查点不退化。模拟器证据不能替代真板验收。 |
-| 真实交互 | 沿用[固定机门槛](../webview2_automation.py)：冷启动到可编辑 ≤2 s、属性反馈 P95 ≤80 ms、选择/搜索 P95 ≤150 ms、切页到 WASM P95 ≤1 s。提交耗时另列、与 R0 同机对照；不把视觉反馈当作写入已确认。 |
+| 真实交互 | 沿用[固定机门槛](../scripts/automation/webview2_automation.py)：冷启动到可编辑 ≤2 s、属性反馈 P95 ≤80 ms、选择/搜索 P95 ≤150 ms、切页到 WASM P95 ≤1 s。提交耗时另列、与 R0 同机对照；不把视觉反馈当作写入已确认。 |
 | 发布物 | 先查已提交 dist，再构建并运行对应的 fast/integration/e2e；[现有 CI](../.github/workflows/release-gate.yml) 的普通 Windows 功能烟测不作性能判定。实际发布的 EXE 须分别记录 200／2,000 控件烟测、工作流和完整性能证据，见[打包验收](packaging.md)。 |
 | 回退 | 每阶段保留上一绿色构建和相应 SDK。回滚程序版本，不覆盖用户工程或恢复草稿；有未完成发布记录时先由产生它的版本恢复，再切回。迁完删除旧正式中继、重复的资源与写盘路径；不靠永久双实现维持回退。 |
 
-源码与冻结版都使用 `webview2_automation.py`，运行命令见[测试说明](testing.md)；冻结版额外记录 EXE 哈希，不能沿用源码版结果。
+源码与冻结版都使用 `scripts.automation.webview2_automation`，运行命令见[测试说明](testing.md)；冻结版额外记录 EXE 哈希，不能沿用源码版结果。
 
-**R1 验收用例：** [CLI 缺图、并发修改和无变化微调](../test_project_changes.py)，[所有权与旧版代码保护](../test_project_export.py)，[OS 锁、提交中止与恢复](../test_publication.py)。编辑器的真实窗口验证增加了 `--publication`：同一 revision 保存成 JSON、生成的 C 包含所改文字，已有用户 hook 字节不变。
+**R1 验收用例：** [CLI 缺图、并发修改和无变化微调](../tests/python/test_project_changes.py)，[所有权与旧版代码保护](../tests/python/test_project_export.py)，[OS 锁、提交中止与恢复](../tests/python/test_publication.py)。编辑器的真实窗口验证增加了 `--publication`：同一 revision 保存成 JSON、生成的 C 包含所改文字，已有用户 hook 字节不变。

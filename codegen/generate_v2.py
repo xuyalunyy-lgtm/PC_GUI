@@ -1655,7 +1655,7 @@ def generate_v2(
                                                lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"])
     font_sources = []
     if package_fonts:
-        from lvgl_simulator import materialize_display_fonts
+        from infrastructure.lvgl_simulator import materialize_display_fonts
         fonts = materialize_display_fonts(spec, out)
         dependency_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]

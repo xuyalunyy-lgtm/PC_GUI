@@ -11,7 +11,7 @@
   Steps:
     - Require Python 3.10+ and git
      - Install pinned Python dependencies from requirements.txt
-    - python prepare_runtime.py  (LVGL, CMake, Ninja, LLVM-MinGW, fonts, SDL2)
+    - python -m scripts.runtime.prepare_runtime  (LVGL, CMake, Ninja, LLVM-MinGW, fonts, SDL2)
     - Install/activate pinned emsdk under runtime\emsdk (preview_wasm\toolchain.lock.json)
     - python preview_wasm\build.py  (writes preview_wasm\dist\)
 
@@ -215,9 +215,9 @@ if (-not $emsdkVersion) {
 Write-Host ("Locked emsdk={0} lvgl={1}" -f $emsdkVersion, $lock.lvgl_version)
 
 Write-Step "Prepare runtime (LVGL / CMake / Ninja / LLVM-MinGW / fonts / SDL2)"
-& $Python (Join-Path $Root "prepare_runtime.py")
+& $Python -m scripts.runtime.prepare_runtime
 if ($LASTEXITCODE -ne 0) {
-    throw ("prepare_runtime.py failed (exit {0})" -f $LASTEXITCODE)
+    throw ("scripts.runtime.prepare_runtime failed (exit {0})" -f $LASTEXITCODE)
 }
 
 Write-Step ("Prepare Emscripten (emsdk {0})" -f $emsdkVersion)
