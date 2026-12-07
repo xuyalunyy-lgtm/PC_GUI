@@ -231,11 +231,12 @@
           <summary title="更多工程与工作区操作" aria-label="更多"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"/></svg></summary>
           <div class="toolbar-menu" aria-label="工程与工作区操作">
             <span class="menu-label">工程</span>
-            <button type="button" data-cmd="new">空白工程</button>
+            <button type="button" data-cmd="new">新建工程…</button>
             <button type="button" data-cmd="save-as">另存为</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="validate">校验</button>
             <span class="menu-label">工作区</span>
+            <button type="button" data-cmd="shortcuts">快捷键速查 <kbd>?</kbd></button>
             <button type="button" id="btn-toggle-left" title="折叠左侧">页面与控件栏</button>
             <button type="button" id="btn-toggle-right" title="显示/隐藏属性面板">属性栏</button>
             <label class="menu-language">工作台主题
@@ -359,7 +360,8 @@
             <details class="prop-group" data-group="identity" open>
               <summary><span>内容与状态</span></summary>
                 <div class="prop-grid">
-                <label class="span-2" data-field="text">文字 <input name="text" /></label>
+                <label class="span-2" data-field="text"><span id="widget-text-label">文字</span><textarea name="text" rows="1"></textarea></label>
+                <label class="span-2" data-field="samples">采样点（用逗号或空格分隔）<textarea name="samples" rows="2" spellcheck="false"></textarea></label>
                 <label class="span-2" data-field="asset">图片资源
                   <span class="file-row">
                     <input name="asset" readonly placeholder="未选择" />
@@ -762,6 +764,9 @@
             <label>高 <input id="page-screen-h" type="number" min="1" /></label>
             <input id="screen-w" type="number" hidden aria-hidden="true" />
             <input id="screen-h" type="number" hidden aria-hidden="true" />
+            <button type="button" id="page-background" class="span-2" aria-haspopup="dialog" aria-controls="color-palette">
+              <span class="page-color-chip" aria-hidden="true"></span>页面背景色 <output id="page-background-value"></output>
+            </button>
           </div>
           <div id="page-theme-section" class="page-theme-section">
             <div class="page-theme-head">
@@ -945,6 +950,18 @@
   <input id="file-scenario" type="file" accept=".agscenario.json,application/json" hidden />
   <a id="file-save" hidden></a>
   <div id="ctx-menu" hidden></div>
+  <dialog id="project-starter-dialog" aria-labelledby="starter-title">
+    <form method="dialog"><h2 id="starter-title">新建工程</h2>
+      <p>选择起始画布。尺寸和示例控件都可以继续编辑。</p>
+      <div id="starter-options"></div>
+      <button value="cancel">取消</button>
+    </form>
+  </dialog>
+  <dialog id="shortcut-dialog" aria-labelledby="shortcut-title">
+    <form method="dialog"><h2 id="shortcut-title">快捷键速查</h2>
+      <dl id="shortcut-list"></dl><button>关闭</button>
+    </form>
+  </dialog>
   <div id="app-modal" hidden>
     <div class="app-modal-card" role="dialog" aria-modal="true">
       <h3 id="app-modal-title">重命名</h3>

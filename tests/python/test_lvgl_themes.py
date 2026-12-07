@@ -2,6 +2,7 @@
 """Tests for LVGL theme presets, rich widget defaults, and composite templates."""
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import tempfile
@@ -150,8 +151,8 @@ class LvglThemeAndTemplateTests(unittest.TestCase):
         expected = {
             "dropdown": (140, 36, "标准模式\n节能模式\n性能模式", 0),
             "roller": (112, 96, "低速\n中速\n高速\n自动", 1),
-            "tabview": (240, 150, "概览", None),
-            "table": (200, 112, "参数名称", None),
+            "tabview": (240, 150, "概览\n参数\n日志", None),
+            "table": (200, 112, "参数|数值\n温度|24 °C\n转速|1200", None),
             "chart": (200, 120, None, None),
         }
         for wtype, (w, h, text, value) in expected.items():
@@ -177,6 +178,119 @@ class LvglThemeAndTemplateTests(unittest.TestCase):
             self.assertIn("lv_tabview_add_tab", main_c)
             self.assertIn("lv_table_set_cell_value", main_c)
             self.assertIn("lv_chart_create", main_c)
+            self.assertIn("lv_chart_add_series", main_c)
+
+    def test_edit_series_tabs_and_cells_with_native_and_wasm_content(self):
+        service = EditorService()
+        spec = _two_page_project()
+        spec["pages"][0]["widgets"] = [
+            {"id": "tabs", "type": "tabview", "width": 300, "height": 100},
+            {"id": "trend", "type": "chart", "x": 0, "y": 108, "width": 160, "height": 100},
+            {"id": "grid", "type": "table", "x": 175, "y": 108, "width": 160, "height": 100},
+        ]
+        service._load_text(json.dumps(spec))
+        for wid, patch in (("trend", {"samples": [-20, 90, 13]}), ("tabs", {"text": "A\nB\nC"}),
+                           ("grid", {"text": 'X\tY\n"Z"|3'})):
+            service.handle_command({"name": "select", "ids": [wid]})
+            self.assertTrue(service.handle_command({"name": "apply_properties", "patch": patch})["ok"])
+        spec = service.read_spec()
+        program = PreviewProgramEmitter(lower_project(spec), page_name="home").emit().to_dict()
+        content = {op["op"]: op for op in program["ops"]}
+        self.assertEqual(content["set_chart_series"]["samples"], [-20, 90, 13])
+        self.assertEqual(content["set_tabs"]["titles"], ["A", "B", "C"])
+        self.assertEqual(content["set_table"]["rows"], [["X", "Y"], ['"Z"', "3"]])
+        for version, generate in (("8", generate_v2), ("9", generate_v2), ("9", generate_v3)):
+            with tempfile.TemporaryDirectory() as td:
+                generate(dict(spec, lvgl_version=version), Path(td))
+                c = (Path(td) / "pages/ui_page_home.c").read_text(encoding="utf-8")
+                self.assertIn("-20, 90, 13", c)
+                self.assertEqual(c.count("lv_tabview_add_tab("), 3)
+                self.assertRegex(c, r'lv_table_set_cell_value\([^\n]+, 1, 1, "3"\);')
+        # A real pointer release must select the third LVGL tab. Replaying
+        # shorter/ragged content must render exactly like a freshly created host.
+        revised = copy.deepcopy(spec)
+        items = revised["pages"][0]["widgets"]
+        items[0]["text"] = "A\nB"
+        items[1]["samples"] = [88, -5, 30, 65]
+        items[2]["text"] = "X|Y\nz"
+        changed = PreviewProgramEmitter(lower_project(revised), page_name="home", generation=2).emit().to_dict()
+        script = """
+const assert = require("node:assert/strict"), path = require("node:path");
+const dist = path.resolve("preview_wasm/dist");
+require(path.join(dist, "lvgl_preview_runtime.js"));
+const create = require(path.join(dist, "lvgl_preview.js"));
+(async () => {
+  const [old, next] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const rt = new LvglPreviewRuntime();
+  rt.module = await create({ locateFile: n => path.join(dist, n) });
+  await rt.applyProgram(old);
+  rt.setPointer(248, 18, true); rt.flushInput();
+  rt.setPointer(248, 18, false); rt.flushInput();
+  assert.equal(rt.getValue("tabs"), 2);
+  await rt.applyProgram(next);
+  const expected = Buffer.from(rt.copyFrame());
+  const hot = structuredClone(next); hot.generation++;
+  for (const op of hot.ops) {
+    if (op.op === "set_chart_series") op.samples.reverse();
+    if (op.op === "set_table") op.rows = [["Q"], ["P", "9"]];
+  }
+  await rt.applyProgram(hot);
+  assert.notDeepEqual(Buffer.from(rt.copyFrame()), expected);
+  next.generation = hot.generation + 1;
+  assert.equal((await rt.applyProgram(next)).incremental, true);
+  assert.ok(Buffer.from(rt.copyFrame()).equals(expected));
+  const smaller = structuredClone(next); smaller.generation++;
+  smaller.ops.find(op => op.op === "set_table").rows = [["only"]];
+  const table = smaller.ops.find(op => op.op === "set_table");
+  table.columns = 1; table.column_width = 0;
+  smaller.ops = smaller.ops.filter(op => op.op !== "set_chart_series");
+  await rt.applyProgram(smaller);
+  const fresh = new LvglPreviewRuntime();
+  fresh.module = rt.module;
+  await fresh.applyProgram(smaller);
+  assert.ok(Buffer.from(rt.copyFrame()).equals(Buffer.from(fresh.copyFrame())));
+  fresh.destroy();
+  rt.destroy();
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        subprocess.run(["node", "-e", script], cwd=ROOT, check=True,
+                       input=json.dumps([program, changed]).encode())
+
+    def test_page_background_only_changes_current_page_and_is_undoable(self):
+        service = EditorService()
+        service._load_text(json.dumps(_two_page_project()))
+        before = service.read_spec()
+        command = {"name": "set_page_background", "page": "home", "color": "#0f141b"}
+        self.assertTrue(service.handle_command(command)["ok"])
+        after = service.read_spec()
+        self.assertEqual(after["pages"][0].pop("style"), {"bg_color": "#0F141B"})
+        self.assertEqual(after, before)
+        self.assertEqual(active_theme_id(service.read_spec(), "home"), "")
+        self.assertFalse(service.handle_command(dict(command, page="settings"))["ok"])
+        self.assertTrue(service.handle_command({"name": "undo"})["ok"])
+        self.assertEqual(service.read_spec(), before)
+
+    def test_starters_and_duplicate_nested_selection_keep_clipboard(self):
+        service = EditorService()
+        for starter, width, height in (("industrial", 480, 320), ("control", 800, 480),
+                                       ("portable", 320, 240), ("blank", 320, 240)):
+            self.assertTrue(service.handle_command({"name": "new_project", "starter": starter, "discard": True})["ok"])
+            spec = service.read_spec()
+            self.assertEqual((spec["screen"]["width"], spec["screen"]["height"]), (width, height))
+            self.assertEqual(bool(spec["pages"][0]["widgets"]), starter != "blank")
+            validate_spec(spec)
+        service._load_text(json.dumps(_two_page_project()))
+        service.handle_command({"name": "select", "ids": ["title"]})
+        service.handle_command({"name": "copy"})
+        service.handle_command({"name": "select", "ids": ["btn"]})
+        before = service.read_spec()
+        self.assertTrue(service.handle_command({"name": "duplicate"})["ok"])
+        duplicate = service.read_spec()["pages"][0]["widgets"][-1]
+        self.assertEqual((duplicate["id"], duplicate["parent"], duplicate["x"], duplicate["y"]), ("btn_copy", "card", 20, 58))
+        service.handle_command({"name": "undo"})
+        self.assertEqual(service.read_spec(), before)
+        service.handle_command({"name": "paste"})
+        self.assertEqual(service.selected_ids, ["title_copy"])
 
     def test_composite_templates_insert_themed_unique_groups_with_single_undo(self):
         service = EditorService()

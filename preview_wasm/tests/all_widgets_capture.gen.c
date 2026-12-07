@@ -230,6 +230,16 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 18, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 288.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_table_size(host, 1, 18, 2, 2, 50);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_table_cell(host, 1, 18, 0, 0, "A");
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_table_cell(host, 1, 18, 0, 1, "B");
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_table_cell(host, 1, 18, 1, 0, "1");
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_table_cell(host, 1, 18, 1, 1, "2");
+    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 18, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 18, 1);
@@ -239,6 +249,10 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 19, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 19, PREVIEW_SIZE_PX, 120.0f, PREVIEW_SIZE_PX, 288.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_tab(host, 1, 19, 0, "A");
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_tab(host, 1, 19, 1, "B");
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 19, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -259,6 +273,8 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 21, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 21, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 288.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_chart_series(host, 1, 21, (const int32_t[]){14, 60, 30, 80}, 4, 2201331, 0, 100);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 21, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }

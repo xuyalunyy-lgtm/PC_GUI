@@ -1040,6 +1040,44 @@
     return {ok: true, declared_override: "caption", sdk: "8.4.0"};
   }
 
+  async function verifyStarterCanvas() {
+    const byId = id => document.getElementById(id);
+    await command("new_project", { discard: true });
+    const create = chrome.commands.execute("new");
+    await waitFor(() => byId("project-starter-dialog").open, "starter picker");
+    requireWorkflow(byId("starter-options").children.length === 4, "Missing project starter");
+    byId("starter-options").querySelector('[value="industrial"]').click();
+    await create;
+    await waitFor(() => bridge.snapshot.project === "industrial", "industrial starter");
+    const widgets = () => bridge.snapshot.pages[0].widgets;
+    const before = JSON.stringify(widgets());
+    byId("page-background").click();
+    inputValue(byId("color-custom"), "#385273");
+    requireWorkflow(!bridge.snapshot.pages[0].style?.bg_color, "Draft page color committed before Apply");
+    byId("color-apply").click();
+    await waitFor(() => bridge.snapshot.pages[0].style?.bg_color === "#385273", "page background commit");
+    requireWorkflow(before === JSON.stringify(widgets()), "Page color changed widget styles");
+    await selectWidgets(["trend"]);
+    const samples = byId("props").elements.samples;
+    inputValue(samples, "10, 80, 30");
+    await chrome.flushPendingEdits();
+    requireWorkflow(String(widgets().find(w => w.id === "trend").samples) === "10,80,30", "Inspector lost chart values");
+    samples.blur();
+    keyboard(document.body, "d", { ctrlKey: true });
+    await waitFor(() => widgets().some(w => w.id === "trend_copy"), "duplicate shortcut");
+    await chrome.commands.execute("fit");
+    const stage = byId("stage");
+    const scale = Number(stage.dataset.scale);
+    stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100, ctrlKey: true }));
+    await waitFor(() => byId("zoom-mode").value === "manual" && Number(stage.dataset.scale) > scale, "wheel zoom from fit");
+    keyboard(document.body, "0", { ctrlKey: true });
+    await waitFor(() => byId("zoom-mode").value === "fit", "fit shortcut");
+    keyboard(document.body, "?", { shiftKey: true });
+    await waitFor(() => byId("shortcut-dialog").open, "shortcut help");
+    byId("shortcut-dialog").close();
+    return { ok: true, samples: 3, starter: "industrial" };
+  }
+
   async function runEditorWorkflow(scenario) {
     const started = now();
     const checks = {};
@@ -1097,6 +1135,7 @@
       checks.workbench_colors = await verifyWorkbenchColors();
       checks.selection_tools = await verifySelectionTools();
       checks.design_review = await verifyDesignReview();
+      checks.starter_canvas = await verifyStarterCanvas();
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {

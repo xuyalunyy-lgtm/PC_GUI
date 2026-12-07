@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.widget_content import content_parent, emit_content
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -96,7 +97,7 @@ def emit_widget_create(
         source.line(f"lv_obj_set_size({obj}, {size_expr(widget.width)}, {size_expr(widget.height)});")
     elif widget.kind == WidgetKind.COMPONENT and not skip_pos:
         source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
-    parents[widget.object_id] = obj
+    parents[widget.object_id] = content_parent(obj, widget.content)
 
     if widget.kind in {WidgetKind.CONTAINER, WidgetKind.CUSTOM_CONTAINER} and not widget.visual_ident:
         if widget.scrollable:
@@ -105,6 +106,8 @@ def emit_widget_create(
             source.line(f"lv_obj_remove_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
 
     configure_widget(source, widget, obj)
+    emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value,
+                 failure=f"ui_page_{page.name}_deinit(page); return false;")
     emit_layout(source, widget)
     emit_grid_cell(source, widget)
     emit_widget_styles(source, widget, pools, embed_font=embed_font)
@@ -174,10 +177,6 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
         source.line(f"lv_dropdown_set_selected({obj}, {max(0, int(widget.value))});")
     if widget.kind == WidgetKind.ROLLER and widget.value is not None:
         source.line(f"lv_roller_set_selected({obj}, {max(0, int(widget.value))}, LV_ANIM_OFF);")
-    if widget.kind == WidgetKind.TABVIEW and widget.text:
-        source.line(f"lv_tabview_add_tab({obj}, {c_utf8_string(widget.text)});")
-    if widget.kind == WidgetKind.TABLE and widget.text:
-        source.line(f"lv_table_set_cell_value({obj}, 0, 0, {c_utf8_string(widget.text)});")
     if widget.kind == WidgetKind.TEXTAREA:
         height_px = widget.height.value if isinstance(widget.height, PixelSize) else 0
         if height_px and height_px <= 56:

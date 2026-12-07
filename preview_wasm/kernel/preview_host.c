@@ -1415,6 +1415,74 @@ EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t
 EXPORT int js_preview_host_attach(preview_host_t *h, uint32_t g, uint32_t id, uint32_t p) { return preview_host_attach(h, g, id, p); }
 EXPORT int js_preview_host_set_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
 EXPORT int js_preview_host_set_text(preview_host_t *h, uint32_t g, uint32_t id, const char *t, int r) { return preview_host_set_text(h, g, id, t, r); }
+EXPORT int js_preview_host_set_chart_series(preview_host_t *h, uint32_t g, uint32_t id, const int32_t *samples, uint32_t count, uint32_t rgb, int32_t min, int32_t max) { return preview_host_set_chart_series(h, g, id, samples, count, rgb, min, max); }
+EXPORT int js_preview_host_set_tab(preview_host_t *h, uint32_t g, uint32_t id, uint32_t index, const char *title) { return preview_host_set_tab(h, g, id, index, title); }
+EXPORT int js_preview_host_set_table_size(preview_host_t *h, uint32_t g, uint32_t id, uint32_t rows, uint32_t cols, int32_t width) { return preview_host_set_table_size(h, g, id, rows, cols, width); }
+EXPORT int js_preview_host_set_table_cell(preview_host_t *h, uint32_t g, uint32_t id, uint32_t row, uint32_t col, const char *text) { return preview_host_set_table_cell(h, g, id, row, col, text); }
+#endif
+
+int preview_host_set_chart_series(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                  const int32_t *samples, uint32_t count, uint32_t rgb,
+                                  int32_t minimum, int32_t maximum)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_CHART || !samples || count < 2 || count > 65535 || minimum >= maximum) return -5;
+    lv_chart_set_type(item->obj, LV_CHART_TYPE_LINE);
+    lv_chart_set_point_count(item->obj, count);
+    lv_chart_set_axis_range(item->obj, LV_CHART_AXIS_PRIMARY_Y, minimum, maximum);
+    lv_chart_series_t *series = lv_chart_get_series_next(item->obj, NULL);
+    if(series) lv_chart_set_series_color(item->obj, series, lv_color_hex(rgb));
+    else series = lv_chart_add_series(item->obj, lv_color_hex(rgb), LV_CHART_AXIS_PRIMARY_Y);
+    if(!series) return -4;
+    lv_chart_set_series_values(item->obj, series, samples, count);
+    return 0;
+}
+
+int preview_host_set_tab(preview_host_t *host, uint32_t generation, uint32_t handle,
+                         uint32_t index, const char *title)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_TABVIEW || !title) return -5;
+    uint32_t count = lv_tabview_get_tab_count(item->obj);
+    if(index < count) lv_tabview_set_tab_text(item->obj, index, title);
+    else if(index == count) {
+        lv_obj_t *page = lv_tabview_add_tab(item->obj, title);
+        if(!page) return -4;
+        if(index == 0) item->helper = page;
+    }
+    else return -5;
+    return 0;
+}
+
+int preview_host_set_table_size(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t rows, uint32_t columns, int32_t width)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_TABLE || !columns || !rows || rows > 65535 / columns) return -5;
+    if(rows < lv_table_get_row_count(item->obj)) lv_table_set_row_count(item->obj, rows);
+    lv_table_set_column_count(item->obj, columns);
+    lv_table_set_row_count(item->obj, rows);
+    if(width <= 0) width = LV_DPI_DEF;
+    for(uint32_t col = 0; col < columns; col++) {
+        if(lv_table_get_column_width(item->obj, col) != width) lv_table_set_column_width(item->obj, col, width);
+    }
+    return 0;
+}
+
+int preview_host_set_table_cell(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t row, uint32_t col, const char *text)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || item->kind != PREVIEW_WIDGET_TABLE || !text) return -5;
+    const char *previous = lv_table_get_cell_value(item->obj, row, col);
+    if(!previous || strcmp(previous, text) != 0) lv_table_set_cell_value(item->obj, row, col, text);
+    return 0;
+}
+#ifdef __EMSCRIPTEN__
 EXPORT int js_preview_host_set_value(preview_host_t *h, uint32_t g, uint32_t id, int mn, int mx, int v) { return preview_host_set_value(h, g, id, mn, mx, v); }
 EXPORT int js_preview_host_set_options(preview_host_t *h, uint32_t g, uint32_t id, const char *t) { return preview_host_set_options(h, g, id, t); }
 EXPORT int js_preview_host_set_placeholder(preview_host_t *h, uint32_t g, uint32_t id, const char *t) { return preview_host_set_placeholder(h, g, id, t); }

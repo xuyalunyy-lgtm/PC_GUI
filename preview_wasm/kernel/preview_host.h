@@ -90,6 +90,13 @@ int preview_host_set_geometry(preview_host_t *host, uint32_t generation, uint32_
 int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text, int role);
 int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t handle, int minimum, int maximum, int value);
 int preview_host_set_options(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text);
+int preview_host_set_chart_series(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                  const int32_t *samples, uint32_t count, uint32_t rgb, int32_t minimum, int32_t maximum);
+int preview_host_set_tab(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t index, const char *title);
+int preview_host_set_table_size(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t rows, uint32_t columns, int32_t width);
+int preview_host_set_table_cell(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t row, uint32_t col, const char *text);
 int preview_host_set_placeholder(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text);
 int preview_host_set_keyboard_target(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t target);
 int preview_host_set_scrollable(preview_host_t *host, uint32_t generation, uint32_t handle, int scrollable);

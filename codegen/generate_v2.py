@@ -2,6 +2,8 @@
 """LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
 from __future__ import annotations
 
+from codegen.widget_content import content_parent, emit_content
+
 import hashlib
 import json
 import re
@@ -495,7 +497,7 @@ def emit_page_files(
             if not skip_pos:
                 source.line(f"lv_obj_set_pos(page->{widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
             source.line(f"lv_obj_set_size(page->{widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
-        parents[widget.user_id] = f"page->{widget.c_ident}"
+        parents[widget.user_id] = content_parent(f"page->{widget.c_ident}", widget.content)
         if widget.type in CONTAINER_TYPES and not widget.needs_visual_frame:
             if widget.props.get("scrollable"):
                 source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_SCROLLABLE);")
@@ -549,10 +551,8 @@ def emit_page_files(
             source.line(f"lv_dropdown_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))});")
         if widget.type == "roller" and widget.props.get("value") is not None:
             source.line(f"lv_roller_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))}, LV_ANIM_OFF);")
-        if widget.type == "tabview" and widget.props.get("text"):
-            source.line(f"lv_tabview_add_tab(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))});")
-        if widget.type == "table" and widget.props.get("text"):
-            source.line(f"lv_table_set_cell_value(page->{widget.c_ident}, 0, 0, {c_utf8_string(str(widget.props['text']))});")
+        emit_content(source, f"page->{widget.c_ident}", widget.content, version=project.lvgl_version,
+                     value=widget.props.get("value"), failure=f"ui_page_{page.name}_deinit(page); return false;")
         if widget.type == "textarea":
             height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
             if height_px and height_px <= 56:
@@ -1313,14 +1313,16 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     def component_widget_expr(widget: WidgetIR) -> str:
         """Resolve a generated child without storing business/data identifiers."""
         by_id = {item.user_id: item for item in component.widgets}
-        path: list[int] = []
+        path: list[WidgetIR] = []
         current: WidgetIR | None = widget
         while current is not None:
-            path.append(current.sibling_index)
+            path.append(current)
             current = by_id.get(current.parent_id) if current.parent_id else None
         expr = "component"
-        for index in reversed(path):
-            expr = f"lv_obj_get_child({expr}, {index})"
+        for child in reversed(path):
+            if child.parent_id:
+                expr = content_parent(expr, by_id[child.parent_id].content)
+            expr = f"lv_obj_get_child({expr}, {child.sibling_index})"
         return expr
 
     header = CWriter()
@@ -1365,7 +1367,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     }
     local_names = image_safe_identifiers(
         [*(widget.c_ident for widget in component.widgets), *label_names.values()], image_assets,
-        reserved=("w", "h", "props"),
+        reserved=("w", "h", "props", "chart_series", "chart_samples", "sample_index"),
     )
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
@@ -1387,7 +1389,9 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
         source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
-        parents[widget.user_id] = obj
+        parents[widget.user_id] = content_parent(obj, widget.content)
+        emit_content(source, obj, widget.content, version=version, value=widget.props.get("value"),
+                     failure="lv_obj_delete(root); return NULL;")
         _emit_layout(source, widget, obj, version)
         if widget.type in {"slider", "bar", "arc"}:
             low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))

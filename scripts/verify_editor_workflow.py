@@ -32,7 +32,7 @@ from scripts.automation.webview2_automation import _browser_report, _read_report
 REQUIRED_CHECKS = (
     "workbench_chrome", "workbench_colors", "selection_tools", "design_review",
     "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
-    "ime_navigation",
+    "ime_navigation", "starter_canvas",
     "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
 

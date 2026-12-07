@@ -29,6 +29,18 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
         version = max(version, minimum)
     if project.get("display_target"):
         version = max(2, version)
+    if version == 1 and project.get("framework") == "lvgl":
+        # The frozen v1 emitter has no series, multi-cell/tab or page backdrop
+        # setters. Resolve these designs to the device emitter without migrating
+        # the saved JSON or changing the output of existing v1 designs.
+        scopes = [*project["pages"], *project.get("components", [])]
+        if any((page.get("style") or {}).get("bg_color") for page in project["pages"]) or any(
+            (w["type"] == "chart" and w.get("samples"))
+            or (w["type"] == "table" and w.get("text"))
+            or (w["type"] == "tabview" and any(sep in str(w.get("text", "")) for sep in ("\n", "\r")))
+            for scope in scopes for w in scope.get("widgets", [])
+        ):
+            version = 2
     if any(c.get("plain_root") and any(w.get("events") for w in c.get("widgets", ()))
            for c in project.get("components") or () if isinstance(c, dict)):
         version = max(4, version)

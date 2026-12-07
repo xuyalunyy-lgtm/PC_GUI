@@ -839,10 +839,20 @@ html, body.editor-shell {
 #binding-wizard [hidden], #bottom-drawer [hidden] { display: none !important; }
 #widget-tree.has-branches .widget-tree-toggle[hidden] + .ui-icon { margin-left: 20px; }
 #props .prop-grid > label small, #props .color-field small { color: var(--ui-subtle); font-size: 11px; line-height: 1.5; }
-#props .prop-grid :is(input:not([type="checkbox"]), select), #page-settings-pane input {
+#props .prop-grid :is(input:not([type="checkbox"]), select, textarea), #page-settings-pane input {
   min-height: 32px; border: 1px solid var(--ui-input-edge); border-radius: var(--ui-radius);
   background: var(--ui-field); color: var(--ui-text); padding: 4px 8px; width: 100%;
 }
+#props .prop-grid textarea { resize: vertical; font: inherit; }
+#props .prop-grid textarea[aria-invalid="true"] { border-color: var(--ui-error); }
+#page-background { display: flex; align-items: center; gap: 8px; }
+#page-background-value { margin-left: auto; font-variant-numeric: tabular-nums; }
+.page-color-chip { width: 18px; height: 18px; border: 1px solid var(--ui-outline); border-radius: 4px; background: var(--swatch); }
+#shortcut-dialog, #project-starter-dialog { max-height: 80vh; overflow: auto; padding: 18px; color: var(--ui-text); background: var(--ui-surface); }
+#shortcut-list, #starter-options { display: grid; grid-template-columns: auto auto; gap: 8px 16px; margin: 12px 0; }
+#shortcut-list dt { font-weight: 600; }
+#shortcut-list dd { margin: 0; }
+#starter-options button { min-height: 44px; }
 #props .prop-grid :is(input:not([type="checkbox"]), select):not(:disabled):hover,
 #page-settings-pane input:not(:disabled):hover { border-color: var(--ui-outline); }
 #props .prop-grid :is(input:not([type="checkbox"]), select):focus,

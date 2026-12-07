@@ -7,7 +7,7 @@
     const key = parts.pop();
     return String(event.key || "").toLowerCase() === key &&
       !!(event.ctrlKey || event.metaKey) === parts.includes("ctrl") &&
-      !!event.shiftKey === parts.includes("shift") && !!event.altKey === parts.includes("alt");
+      (key === "?" || !!event.shiftKey === parts.includes("shift")) && !!event.altKey === parts.includes("alt");
   }
 
   function create(definitions, options) {

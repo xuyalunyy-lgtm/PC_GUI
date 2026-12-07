@@ -347,6 +347,9 @@ def validate_editable_widget_values(widget: dict[str, Any]) -> None:
             raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
     if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
         raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
+    if widget.get("type") in {"chart", "table"}:
+        from domain.widget_content import widget_content
+        widget_content(widget)
     for key in ("x", "y", "width", "height"):
         value = widget.get(key, 0)
         if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):

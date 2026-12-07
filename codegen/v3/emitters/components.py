@@ -12,6 +12,7 @@ from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
 from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, emit_widget_styles
 from codegen.c_support import BEGIN, END, c_utf8_string
 from codegen.v3.emitters.widgets import configure_widget
+from codegen.widget_content import content_parent, emit_content
 from codegen.v3.emitters.layout import emit_layout
 from domain.identifiers import image_symbol
 
@@ -319,7 +320,9 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         if not skip_pos:
             source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {size_expr(widget.width)}, {size_expr(widget.height)});")
-        parents[widget.object_id] = obj
+        parents[widget.object_id] = content_parent(obj, widget.content)
+        emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value,
+                     failure=f"ui_component_{name}_deinit(comp); return false;")
         prop_label = bool(widget.text and widget.text.startswith("{{") and widget.text.endswith("}}")
                           and widget.text[2:-2] in prop_map)
         configure_widget(source, widget, obj, internal=_comp_internal_access, prop_label=prop_label)

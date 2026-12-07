@@ -127,6 +127,7 @@
         type: String(widget.type || "label"),
         x, y, w, h,
         text: String(widget.text || ""),
+        ...(widget.type === "chart" ? { samples: widget.samples || [] } : {}),
         selected: selected.has(String(widget.id)),
         style: {
           bg_color: style.bg_color || null,
@@ -378,11 +379,17 @@
       const chartBg = (node.style && node.style.bg_color) || "#ffffff";
       const chartLine = (node.style && node.style.indicator_color) || "#2196F3";
       const chartGrid = (node.style && node.style.border_color) || "#d7dee9";
+      const samples = node.samples || [];
+      const low = Math.min(0, ...samples), high = Math.max(100, ...samples);
+      const points = samples.map((sample, index) => {
+        const x = 4 + index * (node.w - 8) / Math.max(1, samples.length - 1);
+        return x + "," + (4 + (high - sample) * (node.h - 8) / (high - low));
+      }).join(" ");
       el.innerHTML = `<svg class="svg-host" viewBox="0 0 ${node.w} ${node.h}" xmlns="http://www.w3.org/2000/svg">
         <rect width="100%" height="100%" fill="${chartBg}"/>
         <line x1="0" y1="${node.h * 0.33}" x2="${node.w}" y2="${node.h * 0.33}" stroke="${chartGrid}" stroke-opacity="0.45" stroke-width="1"/>
         <line x1="0" y1="${node.h * 0.66}" x2="${node.w}" y2="${node.h * 0.66}" stroke="${chartGrid}" stroke-opacity="0.45" stroke-width="1"/>
-        <polyline fill="none" stroke="${chartLine}" stroke-width="2" points="6,${node.h - 10} ${node.w * 0.32},${node.h * 0.42} ${node.w * 0.62},${node.h * 0.58} ${node.w - 6},10"/>
+        <polyline fill="none" stroke="${chartLine}" stroke-width="2" points="${points}"/>
       </svg>`;
     } else if (t === "spinner") {
       el.style.border = "3px solid " + ((node.style && node.style.bg_color) || "#d7dee9");
@@ -402,8 +409,27 @@
       if (!(node.style && node.style.border_width)) {
         el.style.border = "1px dashed #c5cedb";
       }
-      if (t === "tabview") el.textContent = node.text || "概览";
-      if (t === "table" && node.text) el.textContent = node.text;
+      if (t === "tabview") {
+        const bar = document.createElement("div");
+        bar.className = "preview-tabs";
+        String(node.text || "").split(/\r\n?|\n/).forEach((title, index) => {
+          const tab = document.createElement("span");
+          tab.dataset.tabIndex = String(index);
+          tab.textContent = title;
+          tab.classList.toggle("active", index === (node.value || 0));
+          bar.appendChild(tab);
+        });
+        el.appendChild(bar);
+      }
+      if (t === "table" && node.text) {
+        const table = document.createElement("table");
+        table.className = "preview-table";
+        for (const line of node.text.split(/\r\n?|\n/)) {
+          const row = table.insertRow();
+          for (const cell of line.split(line.includes("\t") ? "\t" : "|")) row.insertCell().textContent = cell;
+        }
+        el.appendChild(table);
+      }
       if (t === "list") el.style.justifyContent = "flex-start";
     } else if (t === "image" && node.asset_url) {
       const img = document.createElement("img");
@@ -443,6 +469,7 @@
         || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align || previous.native_mp4 !== node.native_mp4
         || previous.asset !== node.asset || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale) return false;
     if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
+    if (node.type === "chart" && String(previous.samples) !== String(node.samples)) return false;
     const before = previous.style;
     const after = node.style;
     for (const key of STYLE_KEYS) {

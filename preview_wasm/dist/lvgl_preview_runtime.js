@@ -134,6 +134,9 @@
           });
           reasons.push("grid:" + (Number(op.handle) || 0));
           break;
+        case "set_tabs":
+          structural.push({ op: "set_tabs", handle: op.handle, count: op.titles.length });
+          break;
         case "set_grid_cell":
           structural.push({
             op: "set_grid_cell",
@@ -529,6 +532,30 @@
         break;
       case "set_options":
         rc = this._withString(op.text, (ptr) => m._js_preview_host_set_options(h, g, op.handle, ptr));
+        break;
+      case "set_chart_series": {
+        const ptr = m._malloc(op.samples.length * 4);
+        if (!ptr) throw new Error("图表采样点内存分配失败");
+        try {
+          m.HEAP32.set(op.samples, ptr >> 2);
+          rc = m._js_preview_host_set_chart_series(h, g, op.handle, ptr, op.samples.length, op.color, op.min, op.max);
+        } finally { m._free(ptr); }
+        break;
+      }
+      case "set_tabs":
+        for (const [index, title] of op.titles.entries()) {
+          rc = this._withString(title, ptr => m._js_preview_host_set_tab(h, g, op.handle, index, ptr));
+          if (rc < 0) break;
+        }
+        break;
+      case "set_table":
+        checkedCall(this, m._js_preview_host_set_table_size(h, g, op.handle, op.rows.length, op.columns, op.column_width), op);
+        for (const [row, cells] of op.rows.entries()) {
+          for (let column = 0; column < op.columns; column++) {
+            rc = this._withString(cells[column] || "", ptr => m._js_preview_host_set_table_cell(h, g, op.handle, row, column, ptr));
+            checkedCall(this, rc, op);
+          }
+        }
         break;
       case "set_placeholder":
         rc = this._withString(op.text, (ptr) => m._js_preview_host_set_placeholder(h, g, op.handle, ptr));
@@ -1417,6 +1444,7 @@
     const kind = info.type || this._kindById[key];
     let op = null;
     if (name === "text") {
+      if (kind === "table" || kind === "tabview") return false; // Their structured program owns the cells/pages.
       op = { op: "set_text", handle: handle, text: String(value == null ? "" : value), role: kind === "button" ? "button_label" : kind === "arc" ? "arc_label" : "" };
     } else if (name === "value" && (kind === "switch" || kind === "checkbox" || kind === "led")) {
       op = { op: "set_state", handle: handle, checked: Boolean(Number(value)) };

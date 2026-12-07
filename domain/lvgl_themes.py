@@ -220,12 +220,9 @@ def active_theme_id(spec: dict[str, Any], page_name: str | None = None) -> str:
     project_id = str(spec.get("theme") or "").strip()
     if project_id in THEME_BY_ID:
         return project_id
-    # Match by explicit screen/page background color if already styled.
-    bg = ""
-    if isinstance(target_page, dict) and isinstance(target_page.get("style"), dict):
-        bg = str(target_page["style"].get("bg_color") or "").upper()
-    if not bg and isinstance(spec.get("screen"), dict):
-        bg = str(spec["screen"].get("bg_color") or "").upper()
+    # Older projects may identify their palette by the project screen color.
+    # A page backdrop is independently editable and does not select a theme.
+    bg = str((spec.get("screen") or {}).get("bg_color") or "").upper()
     if bg:
         for preset in LVGL_THEME_PRESETS:
             if preset.screen_bg.upper() == bg:

@@ -2,6 +2,8 @@
 """Lower validated DSL into ProjectIR."""
 from __future__ import annotations
 
+from domain.widget_content import widget_content
+
 import re
 from typing import Any
 
@@ -157,6 +159,7 @@ def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CN
             visual_ident=visual,
             button_label_ident=button_label,
             arc_label_ident=arc_label,
+            content=widget_content(widget),
         ))
     return tuple(result)
 

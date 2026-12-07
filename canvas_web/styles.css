@@ -130,6 +130,12 @@ body.is-previewing #assist { display: none; }
   object-fit: contain;
   pointer-events: none;
 }
+.widget.tabview, .widget.table { align-items: flex-start; }
+.preview-tabs { display: flex; width: 100%; }
+.preview-tabs span { flex: 1; padding: 5px 0; text-align: center; overflow: hidden; }
+.preview-tabs .active { border-bottom: 2px solid currentColor; }
+.preview-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.preview-table td { padding: 3px; border: 1px solid currentColor; overflow: hidden; }
 .widget.image.stretch img { object-fit: fill; }
 .widget.image.cover img { object-fit: cover; }
 .widget.image.center img { object-fit: none; }

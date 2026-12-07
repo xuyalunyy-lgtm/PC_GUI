@@ -2,6 +2,8 @@
 """Typed immutable Project IR for Generator API v3."""
 from __future__ import annotations
 
+from domain.widget_content import WidgetContent
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -71,6 +73,7 @@ class WidgetIR:
     button_label_ident: str | None
     arc_label_ident: str | None
     image_scale: int = 256
+    content: WidgetContent | None = None
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,8 @@
 """Lower validated DSL into typed immutable Generator API v3 IR."""
 from __future__ import annotations
 
+from domain.widget_content import widget_content
+
 import copy
 from typing import Any
 
@@ -434,6 +436,7 @@ def _lower_widgets(
             visual_ident=visual,
             button_label_ident=button_label,
             arc_label_ident=arc_label,
+            content=widget_content(widget),
         ))
     return tuple(result)
 

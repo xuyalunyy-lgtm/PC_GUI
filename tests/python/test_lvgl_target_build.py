@@ -122,6 +122,15 @@ target_link_libraries(navigation PRIVATE ui_generated)
         # The gallery also demonstrates V9's scale widget; use the common subset.
         for page in source["pages"]:
             page["widgets"] = [w for w in page["widgets"] if w["type"] != "scale"]
+        # Exercise the component emitter and external setter lookup through a
+        # tab's first page as well as multi-cell and sampled page widgets.
+        source["components"].append({"name": "readout", "width": 240, "height": 160, "widgets": [
+            {"id": "tabs", "type": "tabview", "text": "A\nB", "value": 1, "width": 240, "height": 160},
+            {"id": "trend", "type": "chart", "parent": "tabs", "samples": [24, -5, 87], "width": 120, "height": 80},
+            {"id": "cells", "type": "table", "parent": "tabs", "text": "a|b\n1|2", "width": 90, "height": 80,
+             "external_control": {"properties": ["visible"]}},
+        ]})
+        source["pages"][0]["widgets"].append({"id": "readout_instance", "type": "component", "component": "readout"})
         for target in TARGETS.values():
             with self.subTest(release=target.release), tempfile.TemporaryDirectory() as tmp:
                 profile = find_embedded_runtime(target.release)

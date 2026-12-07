@@ -83,7 +83,7 @@ def _content_size(widget: dict[str, Any]) -> tuple[int, int]:
     return w, h
 
 
-def _page_background(page: dict[str, Any], project: dict[str, Any]) -> str:
+def page_background(page: dict[str, Any], project: dict[str, Any]) -> str:
     for source in (page, project):
         style = source.get("style") if isinstance(source, dict) else None
         if isinstance(style, dict) and style.get("bg_color"):
@@ -124,6 +124,7 @@ def build_widget_node(
         "w": geometry["w"],
         "h": geometry["h"],
         "text": str(widget.get("text") or ""),
+        **({"samples": widget.get("samples", [])} if wtype == "chart" else {}),
         "selected": bool(selected),
         "style": {
             "bg_color": style.get("bg_color"),
@@ -316,7 +317,7 @@ def build_scene(
             "rows": list(layout.get("rows") or []),
         }
         layout_guides.append(guide)
-    bg = "#e8f5e9" if scope and scope.get("kind") == "component" else _page_background(current, project)
+    bg = "#e8f5e9" if scope and scope.get("kind") == "component" else page_background(current, project)
     return {
         "screen": {"width": screen_w, "height": screen_h, "bg_color": bg},
         "page": page_label,

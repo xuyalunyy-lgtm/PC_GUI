@@ -26,12 +26,14 @@ from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_export import ExportVerificationError, prepare_export
 from application.scenario_session import ScenarioRuntime, ScenarioSession
 from application.canvas_bridge import CanvasBridge, CanvasState
-from application.canvas_scene import build_scene
+from application.canvas_scene import build_scene, page_background
+from application.project_starters import starter_choices, starter_project
 from codegen.names import CNameRegistry
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2, parse_binding
 from application.data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
+from domain.widget_content import DEFAULT_SAMPLES
 from application.dsl_patch import diff_docs
 from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
@@ -796,6 +798,7 @@ class EditorService:
                 for prop in external_control_properties(type_name)
             }
         screen = spec.get("screen") or {"width": 320, "height": 240}
+        page = next((p for p in spec.get("pages", []) if p["name"] == self.current_page), {})
         if self._ui_contract_cache is None or self._ui_contract_cache[0] is not spec:
             self._ui_contract_cache = spec, contract_projection(spec)
         data_contract = self._ui_contract_cache[1]
@@ -824,6 +827,7 @@ class EditorService:
             "grid_enabled": self.grid_enabled.get(),
             "grid_size": int(self.grid_size_var.get() or 8),
             "screen": screen,
+            "page_background": page_background(page, spec),
             "lvgl_targets": list(TARGETS),
             "lvgl_release": project_target(spec).release,
             "language": self.language_var.get(),
@@ -862,6 +866,7 @@ class EditorService:
             return state
         state.update({
             "asset_context_token": self._resources.token,
+            "project_starters": starter_choices(),
             "legacy_assets": cached.get("legacy_assets", []) if self._desktop_file_io and cached.get("key") == analysis_key else [],
             **({"scene": scene} if include_scene else {}),
             "pages": [{"name": page.get("name"), "initial": page.get("name") == spec.get("initial_page")}
@@ -1589,6 +1594,7 @@ class EditorService:
             "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
             "apply_theme": lambda: self._command_apply_theme(payload),
+            "set_page_background": lambda: self._set_page_background(payload),
             "insert_template": lambda: self._command_insert_template(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
@@ -1597,6 +1603,7 @@ class EditorService:
             "delete": self._delete_selected,
             "copy": self._copy_selected,
             "paste": self._paste_selected,
+            "duplicate": self._duplicate_selected,
             "group": self._group_selected,
             "ungroup": self._ungroup_selected,
             "align": lambda: self.align_widgets(str(payload.get("mode") or "")),
@@ -2692,7 +2699,7 @@ class EditorService:
         multi: bool = False,
     ) -> None:
         for key in (
-            "x", "y", "width", "height", "text", "asset", "component", "image_align",
+            "x", "y", "width", "height", "text", "samples", "asset", "component", "image_align",
             "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",
             "external_control",
         ):
@@ -3238,7 +3245,13 @@ class EditorService:
         blocked = self._guard_dirty_replace(payload)
         if blocked:
             return blocked
-        self.new_blank_project()
+        starter = str(payload.get("starter", "blank"))
+        if starter == "blank":
+            self.new_blank_project()
+        else:
+            project = starter_project(starter)
+            self._load_text(canonical_dsl_text(project), path=None, mark_saved=True)
+            self.status.configure(text="已从模板新建工程")
         return {"ok": True}
 
     def _command_open_example(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3890,7 +3903,7 @@ class EditorService:
         }
         dsl_keys = {
             "x", "y", "width", "height", "text", "value", "min_value", "max_value",
-            "checked", "visible", "locked", "asset", "parent", "target", "image_align",
+            "checked", "visible", "locked", "asset", "parent", "target", "image_align", "samples",
         }
         for key in dsl_keys:
             if key in widget and widget.get(key) not in (None, ""):
@@ -3915,7 +3928,7 @@ class EditorService:
         if len(widgets) < 2:
             return []
         keys = [
-            "type", "x", "y", "width", "height", "text", "value", "min_value", "max_value",
+            "type", "x", "y", "width", "height", "text", "samples", "value", "min_value", "max_value",
             "checked", "visible", "locked", "bg_color", "text_color", "border_color",
             "border_width", "radius", "opa", "font_size", "font_family", "parent",
         ]
@@ -4982,7 +4995,8 @@ class EditorService:
             "bar": ("bar", "", 180, 10), "arc": ("arc", "", 108, 108),
             "dropdown": ("dropdown", "标准模式\n节能模式\n性能模式", 140, 36), "roller": ("roller", "低速\n中速\n高速\n自动", 112, 96),
             "textarea": ("textarea", "输入文本", 160, 44), "keyboard": ("keyboard", "", 240, 120),
-            "list": ("list", "", 180, 120), "table": ("table", "参数名称", 200, 112), "tabview": ("tabview", "概览", 240, 150),
+            "list": ("list", "", 180, 120), "table": ("table", "参数|数值\n温度|24 °C\n转速|1200", 200, 112),
+            "tabview": ("tabview", "概览\n参数\n日志", 240, 150),
             "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 200, 120), "scale": ("scale", "", 160, 40),
             "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 56, 56), "led": ("led", "", 24, 24),
         }
@@ -4997,6 +5011,27 @@ class EditorService:
 
     def _widget_type_caption(self, widget_type: str) -> str:
         return WIDGET_TYPE_LABELS.get(widget_type, widget_type)
+
+    def _set_page_background(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        if self._edit_scope or payload.get("page") != self.current_page:
+            raise ValueError("当前页面已改变，请重新选择背景色")
+        page = next(p for p in spec["pages"] if p["name"] == self.current_page)
+        color = payload.get("color")
+        if color != "" and (not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            raise ValueError("页面背景色必须是 #RRGGBB")
+        style = page.setdefault("style", {})
+        if color:
+            style["bg_color"] = color.upper()
+        else:
+            theme = get_theme_preset(page.get("theme") or "")
+            if theme:
+                style["bg_color"] = theme.screen_bg
+            else:
+                style.pop("bg_color", None)
+                if not style:
+                    page.pop("style")
+        self._commit_project_setting(spec)
 
     def _command_apply_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
@@ -5153,6 +5188,8 @@ class EditorService:
             widget["parent"] = parent
         if text:
             widget["text"] = text
+        if widget_type == "chart":
+            widget["samples"] = list(DEFAULT_SAMPLES)
         if widget_type == "image":
             widget["asset"] = normalize_asset_name(asset or "")
         if widget_type == "component":
@@ -5203,47 +5240,72 @@ class EditorService:
         self.render_preview(spec)
         return "break"
 
-    def _copy_selected(self, event: Any | None = None) -> str | None:
-        spec = self.read_spec()
+    def _selection_subtree(self, spec: dict) -> list[dict]:
         selected = self._selected_widgets(spec)
-        if not selected:
-            return None
         widgets = self._active_widgets(spec)
-        roots = [item for item in selected if widget_parent_id(item) not in {str(node.get("id")) for node in selected}]
+        selected_ids = {item["id"] for item in selected}
+        roots = [item for item in selected if widget_parent_id(item) not in selected_ids]
         ids: set[str] = set()
         for root in roots:
             ids.update(descendant_ids(str(root.get("id")), widgets))
-        self._clipboard_widgets = [copy.deepcopy(item) for item in widgets if str(item.get("id")) in ids]
+        return [item for item in widgets if item["id"] in ids]
+
+    def _copy_selected(self, event: Any | None = None) -> str | None:
+        source = self._selection_subtree(self._document.spec)
+        if not source:
+            return None
+        self._clipboard_widgets = copy.deepcopy(source)
         return "break"
+
+    def _duplicate_selected(self) -> str | None:
+        if self.run_mode:
+            return None
+        spec = self.read_spec()
+        source = self._selection_subtree(spec)
+        return self._insert_copies(spec, source, keep_parent=True) if source else None
 
     def _paste_selected(self, event: Any | None = None) -> str | None:
         if self.run_mode or not self._clipboard_widgets:
             return None
-        spec = self.read_spec()
+        return self._insert_copies(self.read_spec(), self._clipboard_widgets, keep_parent=False)
+
+    def _insert_copies(self, spec: dict, source: list[dict], *, keep_parent: bool) -> str:
         widgets = self._active_widgets(spec)
-        existing = {str(item.get("id")) for item in widgets}
+        by_id = widgets_by_id(widgets)
+        existing = set(by_id)
         mapping: dict[str, str] = {}
-        for item in self._clipboard_widgets:
+        for item in source:
             old = str(item["id"])
             candidate = old + "_copy"
             n = 2
-            while candidate in existing or candidate in mapping.values():
+            while candidate in existing:
                 candidate = f"{old}_copy_{n}"
                 n += 1
             mapping[old] = candidate
+            existing.add(candidate)
         copies = []
-        for item in self._clipboard_widgets:
+        scene = None
+        for item in source:
             duplicate = copy.deepcopy(item)
             old = str(duplicate["id"])
             duplicate["id"] = mapping[old]
             parent = widget_parent_id(duplicate)
             if parent in mapping:
                 duplicate["parent"] = mapping[parent]
-            elif parent:
-                duplicate.pop("parent", None)
-            if parent not in mapping:
-                duplicate["x"] = int(duplicate.get("x", 0)) + 8
-                duplicate["y"] = int(duplicate.get("y", 0)) + 8
+            else:
+                if not keep_parent:
+                    duplicate.pop("parent", None)
+                host = by_id.get(duplicate.get("parent"), {})
+                if (host.get("layout") or {}).get("type") not in {"flex", "grid"}:
+                    for axis, size, dimension in (("x", "w", "width"), ("y", "h", "height")):
+                        offset = duplicate.get(axis, 0)
+                        if isinstance(offset, str) and offset.endswith("%"):
+                            if scene is None:
+                                scene = self.build_preview_scene(spec, include_program=False)
+                            box = next((n for n in scene["nodes"] if n["id"] == host.get("id")), None)
+                            extent = box[size] if box else scene["screen"][dimension]
+                            offset = round(float(offset[:-1]) * extent / 100)
+                        duplicate[axis] = int(offset if offset not in ("content", "auto") else 0) + 8
             target = duplicate.get("target")
             if isinstance(target, str) and target in mapping:
                 duplicate["target"] = mapping[target]
@@ -5258,7 +5320,7 @@ class EditorService:
         self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
         self._push_history()
-        self.selected_ids = [mapping[str(item["id"])] for item in self._clipboard_widgets if widget_parent_id(item) not in mapping]
+        self.selected_ids = [mapping[item["id"]] for item in source if widget_parent_id(item) not in mapping]
         self.selected_widget = self.selected_ids[-1] if self.selected_ids else None
         self._write_spec_to_editor(spec)
         self.render_preview(spec)

@@ -94,7 +94,7 @@ _COMMON_FLAGS = (
     PropertyCapability("locked", "bool", False, wasm="editor_only", v2="editor_only", v3="editor_only", reason="仅编辑器元数据"),
 )
 
-_TEXT_TYPES = frozenset({"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview", "arc"})
+_TEXT_TYPES = frozenset({"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview", "table", "arc"})
 _RANGE_TYPES = frozenset({"slider", "bar", "arc"})
 _CHECKED_TYPES = frozenset({"switch", "checkbox"})
 _CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "tabview", "tileview"})
@@ -129,6 +129,8 @@ def _properties_for(type_name: str) -> tuple[PropertyCapability, ...]:
     ]
     if type_name in _TEXT_TYPES:
         props.append(PropertyCapability("text", "string", ""))
+    if type_name == "chart":
+        props.append(PropertyCapability("samples", "array"))
     if type_name in _RANGE_TYPES:
         props.extend((
             PropertyCapability("min_value", "number", 0),

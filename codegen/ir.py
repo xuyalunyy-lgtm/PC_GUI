@@ -2,6 +2,8 @@
 """Immutable intermediate representation for LVGL code generation."""
 from __future__ import annotations
 
+from domain.widget_content import WidgetContent
+
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -108,6 +110,7 @@ class WidgetIR:
     visual_ident: str | None = None
     button_label_ident: str | None = None
     arc_label_ident: str | None = None
+    content: WidgetContent | None = None
 
 
 @dataclass(frozen=True)

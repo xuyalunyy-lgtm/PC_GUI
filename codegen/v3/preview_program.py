@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from domain.widget_content import ChartSeries, TableCells, TabPages
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
 from codegen.v3.enums import LayoutKind, PreviewOpcode, StylePart, StyleState, WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -38,6 +39,7 @@ PREVIEW_OPCODE_CODES = {
     "load_image": 15, "load_font": 16, "show": 17, "hide": 18,
     "delete": 19, "commit": 20, "set_placeholder": 21,
     "set_keyboard_target": 22, "set_scrollable": 23,
+    "set_chart_series": 24, "set_tabs": 25, "set_table": 26,
 }
 PREVIEW_WIDGET_CODES = {kind.value: index for index, kind in enumerate(WidgetKind)}
 PREVIEW_STYLE_CODES = {
@@ -329,7 +331,19 @@ class PreviewProgramEmitter:
         text = widget.text
         if kind == WidgetKind.LABEL and text and text.startswith("{{") and text.endswith("}}"):
             text = component_values.get(text[2:-2], text)
-        if text is not None:
+        content = widget.content
+        if isinstance(content, ChartSeries):
+            self.ops.append({"op": PreviewOpcode.SET_CHART_SERIES.value, "handle": handle, "samples": list(content.samples),
+                             "color": content.color, "min": content.minimum, "max": content.maximum,
+                             "dsl_path": widget.dsl_path})
+        elif isinstance(content, TabPages):
+            self.ops.append({"op": PreviewOpcode.SET_TABS.value, "handle": handle, "titles": list(content.titles),
+                             "dsl_path": widget.dsl_path})
+        elif isinstance(content, TableCells):
+            self.ops.append({"op": PreviewOpcode.SET_TABLE.value, "handle": handle, "rows": [list(row) for row in content.rows],
+                             "columns": content.columns, "column_width": content.column_width,
+                             "dsl_path": widget.dsl_path})
+        elif text is not None and kind not in {WidgetKind.TABLE, WidgetKind.CHART}:
             if kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
                 self.ops.append({
                     "op": PreviewOpcode.SET_OPTIONS.value,

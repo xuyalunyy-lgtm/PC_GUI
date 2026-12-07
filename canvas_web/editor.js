@@ -9,7 +9,7 @@
   }
 
   const LIVE_PROPERTY_FIELDS = new Set([
-    "x", "y", "width", "height", "text", "min_value", "max_value", "value",
+    "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
     "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
     "font_size", "font_family", "checked", "visible", "locked",
   ]);
@@ -174,10 +174,10 @@
     bar: "用进度条显示电量或任务完成比例；在 LVGL 9 工程中可绑定数据点显示传感器数值。",
     arc: "用圆弧显示或调节数值，适合环形仪表。",
     list: "把菜单项放在可滚动的列表中。",
-    table: "用表格呈现行列数据；单元格内容可在设备代码中设置。",
+    table: "编辑行列数据；每行一条记录，用 | 分列，也可从电子表格粘贴。",
     tabview: "用标签页组织不同内容区域。",
     tileview: "用可滑动的平铺页组织相邻视图。",
-    chart: "为趋势曲线预留图表区域；数据序列可在设备代码中设置。",
+    chart: "输入采样点绘制趋势曲线，预览和设备共用相同序列。",
     scale: "在仪表上显示刻度尺，使用 LVGL 9 的 Scale 控件。",
     meter: "显示仪表刻度；LVGL 8 使用 Meter，LVGL 9 使用 Scale。",
     spinner: "显示旋转等待动画，适合没有确定进度的加载过程。",
@@ -1132,8 +1132,20 @@
   }
 
   async function newProject() {
+    const dialog = $("project-starter-dialog");
+    $("starter-options").replaceChildren(...(lastUiState.project_starters || []).map(starter => {
+      const button = document.createElement("button");
+      button.value = starter.id;
+      button.textContent = starter.label;
+      return button;
+    }));
+    dialog.returnValue = "cancel";
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.showModal();
+    await closed;
+    if (dialog.returnValue === "cancel") return;
     if (!(await ensureSavedOrDiscard("新建前请处理未保存修改。"))) return;
-    await commandAsync("new_project", { discard: true });
+    await commandAsync("new_project", { discard: true, starter: dialog.returnValue });
   }
 
   async function loadExample() {
@@ -1264,6 +1276,26 @@
       state.selected_ids, !!state.run_mode]);
   }
 
+  $("page-background").addEventListener("click", () => {
+    const state = lastUiState;
+    if (state.run_mode || state.edit_scope || state.selected_ids.length || colorPalette.open) return;
+    const context = selectionContextKey(state);
+    colorPalette.dataset.field = "page_background";
+    colorPalette.dataset.selection = context;
+    const history = recentProjectColors;
+    window.EditorColorPalette.open({
+      title: "页面背景色", context: "当前页 · " + state.current_page,
+      current: state.page_background.toUpperCase(), color: state.page_background,
+      project: window.CanvasBridgeClient.snapshot, recentColors: history,
+    }, async color => {
+      if (selectionContextKey(window.CanvasBridgeClient.options) !== context) return;
+      const result = await commandAsync("set_page_background", { page: state.current_page, color,
+        revision: state.revision, asset_context_token: state.asset_context_token });
+      if (result.ok && color) rememberProjectColor(history, color);
+      if (!result.ok) $("status").textContent = result.error;
+    });
+  });
+
   function describeColor(input) {
     const value = input.value.trim();
     if (value) return hexColor.test(value) ? value.toUpperCase() : "色值无效";
@@ -1326,6 +1358,12 @@
   function parseLiveProperty(input) {
     const name = input.name;
     const raw = String(input.value == null ? "" : input.value).trim();
+    if (name === "samples") {
+      const values = raw ? raw.split(/[\s,，]+/) : [];
+      const ok = values.length !== 1 && values.length <= 65535 &&
+        values.every(v => /^[+-]?\d+$/.test(v) && Number(v) >= -32768 && Number(v) <= 32766);
+      return { ok, value: ok ? values.map(Number) : null };
+    }
     if ((name === "x" || name === "y") && /^-?\d+(\.\d+)?%$/.test(raw)) return { ok: true, value: raw };
     if (["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].includes(name)) {
       const value = Number(raw);
@@ -1991,6 +2029,10 @@
         $("screen-h").value = height;
         if ($("page-screen-w")) $("page-screen-w").value = width;
         if ($("page-screen-h")) $("page-screen-h").value = height;
+        if (next.page_background) {
+          $("page-background-value").textContent = next.page_background.toUpperCase();
+          $("page-background").style.setProperty("--swatch", next.page_background);
+        }
         $("status-target").textContent = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
       }
       const scopeBreadcrumb = $("scope-breadcrumb");
@@ -2705,7 +2747,7 @@
     $("inspector-preview").hidden = !next.run_mode;
     pagePane.querySelector(".prop-grid").hidden = !!next.edit_scope;
     if ($("page-theme-section")) $("page-theme-section").hidden = !!next.edit_scope;
-    pagePane.querySelector("h2").textContent = next.edit_scope ? "组件定义" : "页面尺寸";
+    pagePane.querySelector("h2").textContent = next.edit_scope ? "组件定义" : "页面设置";
     $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
     renderComponentSummary(widget, next, mixed, hasSelection);
     const selectionKey = JSON.stringify(next.selected_ids || []);
@@ -2739,11 +2781,15 @@
     $("video-filename").value = hasVideo ? widget.native_mp4 : "";
     $("btn-replace-video").hidden = !hasVideo || !desktopFileIo;
     const fields = [
-      "id", "x", "y", "width", "height", "text", "min_value", "max_value", "value",
+      "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
       "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
       "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
     ];
+    const textLabel = { tabview: "页签名称（每行一个）", table: "单元格（换行分行，| 或制表符分列）",
+      dropdown: "选项（每行一个）", roller: "选项（每行一个）" }[type];
+    $("widget-text-label").textContent = textLabel || "文字";
+    form.elements.text.rows = textLabel ? 3 : 1;
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
@@ -2843,7 +2889,7 @@
     if (stretch.disabled && align.value === "stretch") align.selectedIndex = -1;
     setFieldEnabled(form, "parent", editable.has("parent") && hasParentChoice);
     setFieldEnabled(form, "pressed_bg_color", !editorCommands.get("pressed-style").reason);
-    if (colorPalette.open && form.elements[colorPalette.dataset.field].disabled) colorPalette.close();
+    if (colorPalette.open && form.elements[colorPalette.dataset.field]?.disabled) colorPalette.close();
     form.querySelector('[data-group="identity"]').hidden = !form.querySelector('[data-group="identity"] label:not([hidden])');
     form.querySelector('[data-group="event"]').hidden = !eventsSupported;
     setFieldEnabled(form, "event_trigger", eventsSupported);
@@ -3808,7 +3854,7 @@
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
       { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, unavailable: desktopOnly, run: () => saveProject(true) },
       { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
-      { id: "new", label: "新建空白工程", shortcuts: ["Ctrl+N"], run: newProject },
+      { id: "new", label: "新建工程", keywords: "模板 工业仪表 智能中控 便携设备 空白画布", shortcuts: ["Ctrl+N"], run: newProject },
       { id: "example", label: "加载示例", description: "打开自带的控件示例工程，查看控件组合和属性设置。", run: loadExample },
       { id: "undo", label: "撤销", shortcuts: ["Ctrl+Z"], run: () => commandAsync("undo") },
       { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
@@ -3822,7 +3868,11 @@
         shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
       { id: "validate", label: "校验工程", run: validateProject },
       { id: "properties", label: "打开属性", run: showProperties },
-      { id: "fit", label: "适应页面", run: fitCanvas },
+      { id: "fit", label: "适应页面", shortcuts: ["Ctrl+0"], run: fitCanvas },
+      { id: "duplicate", label: "偏移复制所选控件", shortcuts: ["Ctrl+D"], keywords: "克隆 副本",
+        unavailable: () => editUnavailable() || (!lastUiState.selected_ids.length ? "请先选中控件。" : ""),
+        run: () => commandAsync("duplicate") },
+      { id: "shortcuts", label: "快捷键速查", shortcuts: ["?"], run: () => showShortcutHelp() },
       { id: "focus", label: "定位选中", unavailable: () => lastUiState?.selected_ids?.length ? "" : "请先选中控件。", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
       ...[["issues", "问题", "定位工程校验发现的错误和警告。"], ["code", "代码", "查看当前工程生成的 C 源文件。"],
         ["data", "数据", "在数据中心管理数据点，注入模拟值、查看读写状态或重放调试场景。"],
@@ -4185,6 +4235,12 @@
     if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
     propertyCommitTimer = 0;
     const patch = { ...pendingPropertyPatch };
+    const samples = form.elements.samples;
+    if (!samples.disabled && !(samples.closest(".is-mixed") && !samples.value)) {
+      const parsed = parseLiveProperty(samples);
+      if (!parsed.ok) { samples.focus(); $("status").textContent = "请输入至少两个 -32768 至 32766 的整数，或留空"; return; }
+      patch.samples = parsed.value;
+    }
     ["x", "y", "min_value", "max_value", "value", "border_width", "radius", "opa", "font_size"].forEach((name) => {
       const input = form.elements[name];
       if (!input || input.disabled) return;
@@ -4583,6 +4639,25 @@
     applyWorkspaceLayout(workspaceLayout);
     persistWorkspaceLayout();
     if (window.CanvasApp && window.CanvasApp.fitCanvas) window.CanvasApp.fitCanvas();
+  }
+  function showShortcutHelp() {
+    const rows = [
+      ["Ctrl + 滚轮", "以鼠标位置为中心缩放画布"],
+      ["空格 + 拖动 / 中键", "平移画布"],
+      ["方向键", "微调选中控件"],
+      ["Alt", "测距 / 点击切换重叠控件"],
+      ["Ctrl+C / Ctrl+V", "复制 / 粘贴控件"],
+      ["Ctrl+K", "按用途搜索功能"],
+      ...editorCommands.list().filter(entry => entry.shortcut).map(entry => [entry.shortcut, entry.label]),
+    ];
+    $("shortcut-list").replaceChildren(...rows.flatMap(([key, description]) => {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = key;
+      detail.textContent = description;
+      return [term, detail];
+    }));
+    $("shortcut-dialog").showModal();
   }
   let spaceHeld = false;
   let canvasPan = null;

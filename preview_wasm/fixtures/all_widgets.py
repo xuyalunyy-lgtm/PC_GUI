@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from codegen.c_support import c_utf8_string
 from codegen.v3.enums import WidgetKind
 from codegen.v3.lower import lower_project
 from codegen.v3.preview_program import (
@@ -60,6 +61,12 @@ def build_all_widgets_dsl() -> dict[str, Any]:
         elif kind == "textarea":
             item["text"] = "ab"
             item["placeholder"] = "ph"
+        elif kind == "chart":
+            item["samples"] = [14, 60, 30, 80]
+        elif kind == "tabview":
+            item["text"] = "A\nB"
+        elif kind == "table":
+            item["text"] = "A|B\n1|2"
         elif kind in {"slider", "bar", "arc"}:
             item["min_value"] = 0
             item["max_value"] = 100
@@ -227,6 +234,23 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
                 f'    rc = preview_host_set_options(host, {gen}, {int(op["handle"])}, "{text}");'
             )
             fail_check()
+        elif name == "set_chart_series":
+            samples = ", ".join(str(int(value)) for value in op["samples"])
+            lines.append(f"    rc = preview_host_set_chart_series(host, {gen}, {op['handle']}, "
+                         f"(const int32_t[]){{{samples}}}, {len(op['samples'])}, {op['color']}, {op['min']}, {op['max']});")
+            fail_check()
+        elif name == "set_tabs":
+            for index, title in enumerate(op["titles"]):
+                lines.append(f"    rc = preview_host_set_tab(host, {gen}, {op['handle']}, {index}, {c_utf8_string(title)});")
+                fail_check()
+        elif name == "set_table":
+            args = f"host, {gen}, {op['handle']}"
+            lines.append(f"    rc = preview_host_set_table_size({args}, {len(op['rows'])}, {op['columns']}, {op['column_width']});")
+            fail_check()
+            for row, cells in enumerate(op["rows"]):
+                for col, text in enumerate(cells):
+                    lines.append(f"    rc = preview_host_set_table_cell({args}, {row}, {col}, {c_utf8_string(text)});")
+                    fail_check()
         elif name == "set_placeholder":
             text = str(op.get("text") or "").replace("\\", "\\\\").replace('"', '\\"')
             lines.append(

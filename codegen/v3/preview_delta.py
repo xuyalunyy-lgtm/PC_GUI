@@ -8,6 +8,7 @@ from typing import Any
 HOT_OPS = frozenset({
     "set_geometry", "set_text", "set_value", "set_state", "apply_style",
     "show", "hide", "set_options", "set_placeholder", "set_scrollable",
+    "set_chart_series", "set_tabs", "set_table",
 })
 LAYOUT_OPS = frozenset({"configure_flex", "configure_grid", "set_grid_cell"})
 TREE_OPS = frozenset({"create", "attach", "delete", "begin_page", "end_page", "reset"})
@@ -34,6 +35,9 @@ def _structure_fingerprint(ops: list[dict[str, Any]], screen: dict[str, Any]) ->
         if name in {"create", "attach", "delete"}:
             structural.append({k: op.get(k) for k in ("op", "handle", "kind", "kind_code", "parent", "plain_root") if k in op or k == "op"})
             reasons.append(f"{name}:{handle}")
+        elif name == "set_tabs":
+            structural.append({"op": name, "handle": handle, "count": len(op["titles"])})
+            reasons.append(f"tabs:{handle}")
         elif name in LAYOUT_OPS:
             structural.append({k: op.get(k) for k in op if k != "dsl_path"})
             reasons.append(f"{name}:{handle}")

@@ -268,6 +268,8 @@
           this.applyValue(node, pt);
         } else if (t === "textarea") {
           this.sendRunIntent({ type: "focus", id: node.id });
+        } else if (t === "tabview" && ev.target.closest?.("[data-tab-index]")) {
+          this.sendRunIntent({ type: "value", id: node.id, value: Number(ev.target.closest("[data-tab-index]").dataset.tabIndex) });
         } else if (t === "keyboard") {
           const key = ev.target.closest && ev.target.closest("[data-key]");
           if (key) this.sendRunIntent({ type: "key", id: node.id, key: key.dataset.key });
