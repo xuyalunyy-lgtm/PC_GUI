@@ -265,6 +265,9 @@
     const input = document.querySelector('#props [name="text"]');
     if (!input) throw new Error("Inspector text input is unavailable");
     input.focus();
+    const pageName = currentPage();
+    // The debounced commit can finish while the two feedback frames are pending.
+    const beforeRevision = bridge.revision;
     const feedbackStarted = now();
     input.value = value;
     const traceStart = trace ? trace.messages.length : 0;
@@ -277,10 +280,12 @@
     await frame();
     await frame();
     const feedback = now() - feedbackStarted;
-    const beforeRevision = bridge.revision;
     const flushed = await chrome.flushPendingEdits();
     if (!flushed || flushed.ok === false) throw new Error((flushed && flushed.error) || "property flush failed");
-    await waitFor(function () { return bridge.revision > beforeRevision && sceneNode(id) && sceneNode(id).text === value; }, "authoritative property commit", 5000);
+    await waitFor(function () {
+      const page = bridge.snapshot.pages.find((item) => item.name === pageName);
+      return bridge.revision > beforeRevision && page?.widgets.find((item) => item.id === id)?.text === value;
+    }, "authoritative property commit", 5000);
     if (trace) {
       const requests = trace.messages.slice(traceStart).filter(function (row) {
         return row.direction === "out" && row.name === "apply_properties" && row.request_id;
