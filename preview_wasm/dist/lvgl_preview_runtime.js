@@ -415,6 +415,8 @@
     this._frameCache = null;
     this._imageData = null;
     this._frameSuspended = false;
+    this._pointerDown = false;
+    this._keyDown = false;
     this._assets = new AssetCache();
   }
 
@@ -885,6 +887,7 @@
         this._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: false, diagnostics: this.getDiagnostics() };
       }
+      if (options.canStart && !options.canStart()) return { mode: "deferred" };
       return this._applyProgramNow(program, isCurrent, options);
     };
     return queueReplay(this, run, options);
@@ -904,6 +907,7 @@
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
+      if (options.canStart && !options.canStart()) return { mode: "deferred" };
       if (!self.host || self._frameSuspended || !delta || delta.base_generation !== self.generation
           || (fullProgram && (fullProgram.resource_scope || "") !== self._resourceScope)
           || (kind !== "hot" && kind !== "resource")) {
@@ -933,6 +937,7 @@
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
+      if (options.interactive) self.pollEvents();
       const painted = self._paint();
       self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
       self._frameSuspended = false;
@@ -1047,6 +1052,7 @@
       && !this._frameSuspended
       && this._structKey
       && this._structKey === nextStruct
+      && !options.resetInput
       && keepsRetainedState(this._retainedState, nextStateKeys)
       && this.width === nextWidth
       && this.height === nextHeight
@@ -1074,6 +1080,7 @@
         }
         this._fontDigest = nextFontDigest;
         this._retainedState = nextStateKeys;
+        if (options.interactive) this.pollEvents();
         const painted = this._paint();
         this._frameSuspended = false;
         if (painted && options.onPaint) options.onPaint();
@@ -1216,12 +1223,15 @@
       this.module._js_preview_host_destroy(previous.host);
       if (structuralReasons.indexOf("heap_watermark") >= 0) this._metrics.host_recreate_count += 1;
     }
+    this._pointerDown = false;
+    this._keyDown = false;
     this._frameSuspended = false;
     this._structKey = nextStruct;
     this._resourceScope = scope;
     this._retainedState = nextStateKeys;
     this._fontDigest = nextFontDigest;
     this.rememberHandles(program);
+    if (options.interactive) this.pollEvents();
     if (painted && options.onPaint) options.onPaint();
     this._recordApply("full", applied, structuralReasons);
     this.setStatus(STATUS.READY, {
@@ -1426,14 +1436,48 @@
     }
   };
 
+  LvglPreviewRuntime.prototype.canReceiveInput = function () {
+    return !!(this.module && this.host && !this._frameSuspended
+      && typeof this.module._js_preview_host_set_pointer === "function");
+  };
+
+  LvglPreviewRuntime.prototype.hasPressedInput = function () {
+    return this._pointerDown || this._keyDown;
+  };
+
   LvglPreviewRuntime.prototype.setPointer = function (x, y, pressed) {
-    if (!this.module || !this.host || typeof this.module._js_preview_host_set_pointer !== "function") return;
+    if (!this.canReceiveInput()) return;
     this.module._js_preview_host_set_pointer(this.host, x | 0, y | 0, pressed ? 1 : 0);
+    this._pointerDown = pressed;
+  };
+
+  LvglPreviewRuntime.prototype.flushInput = function () {
+    if (!this.canReceiveInput()) return;
+    // LVGL samples every 16 ms. Press and release must be separate reads
+    // even when both browser events arrive before the next animation frame.
+    this._step(16, true);
+  };
+
+  LvglPreviewRuntime.prototype.cancelInput = function (pointerOnly) {
+    if (!this.module || !this.host) return;
+    let cancelled = false;
+    if (this._pointerDown) {
+      this.module._js_preview_host_set_pointer(this.host, 0, 0, -1);
+      this._pointerDown = false;
+      cancelled = true;
+    }
+    if (!pointerOnly && this._keyDown) {
+      this.module._js_preview_host_set_key(this.host, 0, -1);
+      this._keyDown = false;
+      cancelled = true;
+    }
+    if (cancelled && !this._frameSuspended) this._step(16, false);
   };
 
   LvglPreviewRuntime.prototype.setKey = function (key, pressed) {
-    if (!this.module || !this.host || typeof this.module._js_preview_host_set_key !== "function") return;
+    if (!this.canReceiveInput() || typeof this.module._js_preview_host_set_key !== "function") return;
     this.module._js_preview_host_set_key(this.host, key >>> 0, pressed ? 1 : 0);
+    this._keyDown = pressed;
   };
 
   LvglPreviewRuntime.prototype.addWheel = function (diff) {
@@ -1471,6 +1515,13 @@
       this.module._free(ptr);
     }
     return events;
+  };
+
+  /** Read the live numeric/checked value without modifying the preview host. */
+  LvglPreviewRuntime.prototype.getValue = function (id) {
+    const handle = this._idToHandle[String(id || "")];
+    if (!handle || !this.canReceiveInput() || typeof this.module._js_preview_host_get_value !== "function") return null;
+    return this.module._js_preview_host_get_value(this.host, handle);
   };
 
   /** Read textarea content after LVGL input so a PreviewProgram rebuild can
@@ -1534,6 +1585,16 @@
     return true;
   };
 
+  LvglPreviewRuntime.prototype._step = function (elapsed, dispatch) {
+    const host = this.host;
+    this.module._js_preview_host_tick(host, elapsed);
+    const events = this.pollEvents();
+    if (events.length && dispatch) {
+      try { this.onEvents(events); } catch (_err) { /* 事件桥失败不中断绘制 */ }
+    }
+    if (this.host === host && !this._frameSuspended && this.module._js_preview_host_take_dirty(host)) this._paint();
+  };
+
   LvglPreviewRuntime.prototype._startLoop = function () {
     if (this._raf || typeof global.requestAnimationFrame !== "function") return;
     const self = this;
@@ -1542,12 +1603,7 @@
       const elapsed = self._lastTs ? Math.max(1, Math.min(40, Math.round(ts - self._lastTs))) : 16;
       self._lastTs = ts;
       if (!self.module || !self.host || self._frameSuspended) return;
-      self.module._js_preview_host_tick(self.host, elapsed);
-      const events = self.pollEvents();
-      if (events.length) {
-        try { self.onEvents(events); } catch (_err) { /* 事件桥失败不中断绘制 */ }
-      }
-      if (self.module._js_preview_host_take_dirty(self.host)) self._paint();
+      self._step(elapsed, true);
     };
     this._raf = global.requestAnimationFrame(step);
   };
@@ -1571,6 +1627,8 @@
     this._frameCache = null;
     this._imageData = null;
     this._frameSuspended = false;
+    this._pointerDown = false;
+    this._keyDown = false;
   };
 
   LvglPreviewRuntime.validateProgram = function (program) {

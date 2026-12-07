@@ -25,7 +25,7 @@
         shortcut: (entry.shortcuts || []).join(" / "),
         keywords: entry.keywords || "",
         busy: pending.has(id),
-        enabled: !pending.has(id) && (!entry.enabled || !!entry.enabled()),
+        enabled: (!!entry.repeatable || !pending.has(id)) && (!entry.enabled || !!entry.enabled()),
       };
     }
     const registry = {
@@ -42,16 +42,19 @@
         return entry ? get(entry.id) : null;
       },
       execute: function (id) {
-        // A repeated key or double click shares the original operation.
-        if (pending.has(id)) return pending.get(id);
+        // Most commands share a duplicate execution. Mode requests must
+        // register every intent, including run → design → run.
         const entry = entries.get(id);
+        if (pending.has(id) && !entry.repeatable) return pending.get(id);
         if (!entry || !get(id).enabled) return Promise.resolve({ ok: false, blocked: true });
         const operation = Promise.resolve().then(() => entry.run()).then((result) => {
           return result == null ? { ok: true } : result;
         }).catch((error) => ({ ok: false, error: String(error && error.message || error) })).then((result) => {
           if (adapter.onResult) adapter.onResult(result, id);
           return result;
-        }).finally(() => { pending.delete(id); notify(); });
+        }).finally(() => {
+          if (pending.get(id) === operation) { pending.delete(id); notify(); }
+        });
         pending.set(id, operation);
         notify();
         return operation;

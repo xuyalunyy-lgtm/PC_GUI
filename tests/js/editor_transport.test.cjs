@@ -96,7 +96,29 @@ function harness(adapter = {}) {
   });
   bridge.intentDispatcher = (intent) => client.intent(intent);
   bridge.onCommandResult = (result) => client.resolveCommandResult(result);
-  return { bridge, client, session, sent, timers, webview: sandbox.chrome.webview };
+  function editorModeCommands() {
+    const feedback = { dataset: {} };
+    Object.assign(sandbox, {
+      $: (id) => id === "preview-operation-status" ? feedback : null,
+      commandAsync: client.commandAsync,
+      flushPendingEdits: session.flushPendingEdits,
+    });
+    vm.runInContext(fs.readFileSync(path.join(web, "command_registry.js"), "utf8"), sandbox);
+    const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
+    const actions = source.slice(source.indexOf("  let desiredPreviewMode"), source.indexOf("  function openAddWidget("));
+    const commands = source.slice(source.indexOf("  function createEditorCommands("), source.indexOf("  window.EditorChrome ="));
+    vm.runInContext(`
+      const desktopFileIo = false;
+      const noop = () => {};
+      const saveProject = noop, openProject = noop, newProject = noop, loadExample = noop;
+      const openAddWidget = noop, generateProject = noop, validateProject = noop, showProperties = noop;
+      const fitCanvas = noop, openCommandPalette = noop;
+      ${actions} ${commands}
+      window.modeCommands = editorCommands;
+    `, sandbox);
+    return { registry: sandbox.modeCommands, feedback };
+  }
+  return { bridge, client, session, sent, timers, webview: sandbox.chrome.webview, editorModeCommands };
 }
 
 function pendingEdit() {
@@ -201,6 +223,79 @@ test("simultaneous previews share one flush while property traffic remains indep
   edit.completion.resolve({ ok: true });
   await Promise.all([interaction, native]);
   assert.deepEqual(h.sent.map((message) => message.name), ["apply_properties", "set_run_mode", "start_simulator"]);
+});
+
+test("mode requests stay available and the latest choice wins before and during dispatch", async () => {
+  const edit = pendingEdit();
+  const h = harness(edit.adapter);
+  const { registry, feedback } = h.editorModeCommands();
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const modeRequests = () => h.sent.filter((message) => message.name === "set_run_mode");
+  const complete = (index, run) => {
+    const request = modeRequests()[index];
+    assert.equal(request.payload.run, run);
+    h.bridge.handleInbound({ type: "options", options: { run_mode: run } });
+    h.bridge.handleInbound({ type: "command_result", result: { request_id: request.payload.request_id, ok: true } });
+  };
+
+  const first = registry.execute("run");
+  await turn();
+  assert.equal(registry.get("run").busy, true);
+  assert.equal(registry.get("run").enabled, true);
+  const whileFlushing = [registry.execute("design"), registry.execute("run")];
+  assert.equal(modeRequests().length, 0);
+  edit.completion.resolve({ ok: true });
+  await turn();
+  assert.equal(edit.commits, 1);
+  assert.deepEqual(modeRequests().map((message) => message.payload.run), [true]);
+
+  const leave = registry.execute("design");
+  await turn();
+  assert.equal(modeRequests().length, 1, "mode requests must not overtake an in-flight command");
+  complete(0, true);
+  await turn();
+  assert.deepEqual(modeRequests().map((message) => message.payload.run), [true, false]);
+  assert.equal(feedback.dataset.state, "pending", "an obsolete response must not show success");
+
+  const reenter = registry.execute("run");
+  await turn();
+  complete(1, false);
+  await turn();
+  complete(2, true);
+  assert.ok((await Promise.all([first, ...whileFlushing, leave, reenter])).every((result) => result.ok));
+  assert.deepEqual(modeRequests().map((message) => message.payload.run), [true, false, true]);
+  assert.equal(h.bridge.options.run_mode, true);
+  assert.equal(registry.get("run").busy, false);
+  assert.equal(feedback.dataset.state, "success");
+});
+
+test("HTTP fallback delivers preview inputs and mode commands in order without retrying failed writes", async () => {
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const requests = [];
+  const sandbox = {
+    Blob, URLSearchParams, location: { hash: "#bridge_token=test" },
+    fetch(url, options) {
+      assert.equal(url, "/api/push");
+      const completion = deferred();
+      requests.push({ message: JSON.parse(options.body), completion });
+      return completion.promise.then((error) => { if (error) throw error; return { ok: true }; });
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(web, "bridge.js"), "utf8"), sandbox);
+  const bridge = sandbox.CanvasBridgeClient;
+  bridge.intent({ type: "event", source: "wasm", events: [{ event: "pressed" }] });
+  bridge.intent({ type: "event", source: "wasm", events: [{ event: "value_changed", value: 1 }] });
+  bridge.push({ type: "command", name: "set_run_mode", payload: { run: false } });
+  await turn();
+  assert.deepEqual(requests.map(({ message }) => message.sequence), [1]);
+  requests[0].completion.resolve(new Error("connection lost"));
+  await turn();
+  assert.deepEqual(requests.map(({ message }) => message.sequence), [1, 2]);
+  requests[1].completion.resolve();
+  await turn();
+  assert.deepEqual(requests.map(({ message }) => message.sequence), [1, 2, 3]);
+  requests[2].completion.resolve();
 });
 
 test("invalid or composing input rejects asynchronous navigation without waiting for timeout", async () => {

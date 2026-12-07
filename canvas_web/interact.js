@@ -29,7 +29,29 @@
       stage.addEventListener("contextmenu", (ev) => this.onContextMenu(ev));
       window.addEventListener("pointermove", (ev) => this.onMove(ev));
       window.addEventListener("pointerup", (ev) => this.onUp(ev));
-      window.addEventListener("pointercancel", () => this.cancelDrag());
+      window.addEventListener("pointercancel", (ev) => {
+        if (this.drag?.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
+        this.cancelDrag();
+      });
+      stage.addEventListener("lostpointercapture", (ev) => {
+        if (this.drag?.mode === "wasm_pointer" && ev.pointerId === this.drag.pointerId) this.cancelDrag();
+      });
+      window.addEventListener("blur", () => {
+        if (this.drag?.mode === "wasm_pointer") this.cancelDrag();
+      });
+    },
+
+    runIntentContext() {
+      const bridge = global.CanvasBridgeClient;
+      const options = bridge.options;
+      return {
+        run_epoch: options.run_epoch ?? 0, page: options.page,
+        document_revision: bridge.revision, resource_scope: options.asset_context_token,
+      };
+    },
+
+    sendRunIntent(intent, context = this.runIntentContext()) {
+      global.CanvasBridgeClient.intent({ ...intent, ...context });
     },
 
     setScene(scene) {
@@ -179,14 +201,18 @@
     onDown(ev) {
       if (!this.scene) return;
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
+      if (runMode && (ev.button !== 0 || ev.isPrimary === false)) return;
       const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
       const pt = this.localPoint(ev);
       if (runMode && global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function"
           && global.CanvasApp.useWasmInput && global.CanvasApp.useWasmInput()) {
-        global.CanvasApp.forwardRunPointer(ev, "down", pt);
-        this.drag = { mode: "wasm_pointer" };
-        try { this.roots.stage.setPointerCapture(ev.pointerId); } catch (_err) { /* ignore */ }
+        if (global.CanvasApp.forwardRunPointer(ev, "down", pt)) {
+          this.drag = { mode: "wasm_pointer", pointerId: ev.pointerId };
+          if (ev.isTrusted) {
+            try { this.roots.stage.setPointerCapture(ev.pointerId); } catch (_err) { /* window still receives release */ }
+          }
+        }
         ev.preventDefault();
         return;
       }
@@ -236,17 +262,17 @@
         if (!node) return;
         const t = node.type;
         if (t === "switch" || t === "checkbox" || t === "led") {
-          global.CanvasBridgeClient.intent({ type: "toggle", id: node.id });
+          this.sendRunIntent({ type: "toggle", id: node.id });
         } else if (t === "slider" || t === "arc") {
-          this.drag = { mode: "value", id: node.id, startX: pt.x, node };
+          this.drag = { mode: "value", id: node.id, startX: pt.x, node, context: this.runIntentContext() };
           this.applyValue(node, pt);
         } else if (t === "textarea") {
-          global.CanvasBridgeClient.intent({ type: "focus", id: node.id });
+          this.sendRunIntent({ type: "focus", id: node.id });
         } else if (t === "keyboard") {
           const key = ev.target.closest && ev.target.closest("[data-key]");
-          if (key) global.CanvasBridgeClient.intent({ type: "key", id: node.id, key: key.dataset.key });
+          if (key) this.sendRunIntent({ type: "key", id: node.id, key: key.dataset.key });
         } else {
-          global.CanvasBridgeClient.intent({ type: "click", id: node.id });
+          this.sendRunIntent({ type: "click", id: node.id });
         }
         ev.preventDefault();
         return;
@@ -409,6 +435,7 @@
 
     onMove(ev) {
       if (!this.drag || !this.scene) return;
+      if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
       const pt = this.localPoint(ev);
       this.pendingPoint = pt;
       if (this.moveRaf) return;
@@ -528,9 +555,18 @@
 
     onUp(ev) {
       if (!this.drag || !this.scene) return;
+      if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
       if (this.moveRaf) {
         global.cancelAnimationFrame(this.moveRaf);
         this.moveRaf = 0;
+      }
+      if (this.drag.mode === "wasm_pointer") {
+        // Only flush a real pending move; release must not synthesize one.
+        if (this.pendingPoint) this.applyMove(this.pendingPoint);
+        this.pendingPoint = null;
+        this.drag = null;
+        global.CanvasApp.forwardRunPointer(ev, "up", this.localPoint(ev));
+        return;
       }
       const pending = this.pendingPoint || this.localPoint(ev);
       this.pendingPoint = null;
@@ -549,23 +585,6 @@
         global.CanvasRenderer.updateMarquee(this.roots, null);
         global.CanvasRenderer.updateInteraction(this.scene, this.roots);
         global.CanvasBridgeClient.intent({ type: "select", ids: ids, additive: false });
-        return;
-      }
-      if (mode === "wasm_pointer") {
-        const pt = this.localPoint(ev);
-        if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
-          global.CanvasApp.forwardRunPointer(ev, "up", pt);
-        }
-        /* WASM 未产出点击时，用场景命中兜底页面跳转；开关类交给 WASM，避免双触发。 */
-        const node = this.hitTest(pt.x, pt.y);
-        if (node) {
-          const t = node.type;
-          if (t !== "switch" && t !== "checkbox" && t !== "led"
-              && t !== "slider" && t !== "arc" && t !== "textarea" && t !== "keyboard") {
-            global.CanvasBridgeClient.intent({ type: "click", id: node.id });
-          }
-        }
-        this.drag = null;
         return;
       }
       const activeNode = (this.scene.nodes || []).find((item) => item.id === this.drag.id);
@@ -589,7 +608,7 @@
         (completedDrag.ids || [node.id]).forEach((id) => global.CanvasApp.commitTransientEdit(id));
       }
       if (mode === "value") {
-        global.CanvasBridgeClient.intent({ type: "value", id: node.id, value: node.value });
+        this.sendRunIntent({ type: "value", id: node.id, value: node.value }, completedDrag.context);
         return;
       }
       if (mode === "move") {
@@ -618,6 +637,8 @@
     },
 
     cancelDrag() {
+      if (!this.drag) return;
+      if (this.drag.mode === "wasm_pointer") global.CanvasApp?.cancelRunPointer();
       if (this.moveRaf) global.cancelAnimationFrame(this.moveRaf);
       this.moveRaf = 0;
       this.pendingPoint = null;

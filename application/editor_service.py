@@ -197,12 +197,10 @@ class EditorService:
         self._preview_compile_state_lock = threading.Lock()
         # A document revision alone is not enough to identify a PreviewProgram:
         # Run mode changes controls without changing the DSL revision.
-        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int, ProjectAssets] | None = None
+        self._preview_compile_pending: tuple[dict[str, Any], int, str | None, int, int, ProjectAssets] | None = None
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
-        self._last_runtime_click = 0.0
-        self._last_runtime_click_id = None
         self._nudge_stamp = None
         self._runtime_history: list[str] = []
         self._run_focus_id: str | None = None
@@ -216,6 +214,8 @@ class EditorService:
         # prevents two instances from sharing interaction state.
         self._runtime_component_state: dict[str, dict[str, Any]] = {}
         self._runtime_state_revision = 0
+        self._run_epoch = 0
+        self._run_input_sequence = 0
         self._runtime_data = RuntimeDataSession()
         self._runtime_data.configure(self._document.spec, preserve=False)
         self._runtime_commands = RuntimeCommandSession()
@@ -1024,6 +1024,7 @@ class EditorService:
         requested_page = self.current_page
         requested_run_mode = bool(self.run_mode)
         requested_runtime_revision = int(self._runtime_state_revision)
+        requested_input_sequence = self._run_input_sequence
         prepared = self._runtime_project_view(
             spec, mutable_page=str(requested_page or "")
         ) if requested_run_mode else spec
@@ -1036,6 +1037,7 @@ class EditorService:
                 int(revision),
                 requested_page,
                 requested_runtime_revision,
+                requested_input_sequence,
                 self._resources,
             )
         previous = self._preview_compile_timer
@@ -1051,7 +1053,7 @@ class EditorService:
                         if pending is None:
                             self._preview_compile_thread = None
                             return
-                    snapshot, requested_revision, requested_page, requested_runtime_revision, resources = pending
+                    snapshot, requested_revision, requested_page, requested_runtime_revision, requested_input_sequence, resources = pending
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
@@ -1079,6 +1081,7 @@ class EditorService:
                         "protocol": 2,
                         "document_revision": requested_revision,
                         "runtime_revision": requested_runtime_revision,
+                        "run_input_sequence": requested_input_sequence,
                         "page": requested_page,
                         "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
                         "program": compiled.get("preview_program"),
@@ -1205,6 +1208,8 @@ class EditorService:
             "grid_enabled": bool(self.grid_enabled.get()),
             "grid_size": self._grid_size(),
             "run_mode": bool(self.run_mode),
+            "run_epoch": self._run_epoch,
+            "run_input_sequence": self._run_input_sequence,
             "place_tool": self._place_tool,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
         }
@@ -1267,11 +1272,58 @@ class EditorService:
             "widget_id": child_id,
         }
 
+    def _matches_run_input_context(self, intent: dict[str, Any]) -> bool:
+        return (
+            self.run_mode
+            and intent.get("run_epoch") == self._run_epoch
+            and intent.get("page") == self.current_page
+            and intent.get("document_revision") == self._document.revision
+            and intent.get("resource_scope") == self._resources.token
+        )
+
+    def _apply_wasm_events(self, intent: dict[str, Any]) -> None:
+        sequence, events = intent.get("sequence"), intent.get("events")
+        if (not self._matches_run_input_context(intent) or not isinstance(events, list)
+                or type(sequence) is not int or sequence <= self._run_input_sequence):
+            return
+        self._run_input_sequence = sequence
+        previous_revision = self._runtime_state_revision
+        event_page = self.current_page
+        value_changed = False
+        for row in events:
+            # Navigation is already effective on the server. The rest of the
+            # native tick belongs to the old page, even if the next page uses
+            # the same widget IDs.
+            if not self._matches_run_input_context(intent):
+                break
+            if not isinstance(row, dict):
+                continue
+            widget_id, event_name = str(row.get("id") or ""), str(row.get("event") or "")
+            value = row.get("value")
+            value_changed = value_changed or event_name == "value_changed"
+            self._run_canvas_event(widget_id, event_name, value, click_source="wasm", render=False)
+            self._record_scenario_action({
+                "type": "widget_event", "event": event_name, "value": value, "click_source": "wasm",
+                "target": self._scenario_target(event_page, widget_id),
+            })
+        # A read-bound or otherwise unchanged value still needs a fresh
+        # authoritative frame to reconcile the native host's local value.
+        if value_changed and self._runtime_state_revision == previous_revision:
+            self._bump_runtime_state_revision()
+        if self._runtime_state_revision != previous_revision:
+            self.render_preview()
+        self._emit_ui(include_scene=False, include_analysis=False, lean=True)
+
     def _on_canvas_intent_locked(self, intent: dict) -> None:
         if not isinstance(intent, dict):
             return
         kind = str(intent.get("type") or "")
         try:
+            if kind == "event" and intent.get("source") == "wasm":
+                self._apply_wasm_events(intent)
+                return
+            if "run_epoch" in intent and not self._matches_run_input_context(intent):
+                return
             if kind == "select":
                 if self.run_mode:
                     return
@@ -1312,9 +1364,15 @@ class EditorService:
                 self._set_run_mode(True)
                 widget_id = str(intent.get("id") or "")
                 event_page = self.current_page
-                self._run_canvas_event(widget_id, "value_changed")
-                self._run_canvas_event(widget_id, "clicked")
+                previous_revision = self._runtime_state_revision
+                self._run_canvas_event(widget_id, "value_changed", render=False)
                 self._record_scenario_action({"type": "widget_event", "event": "value_changed", "target": self._scenario_target(event_page, widget_id)})
+                if self.current_page == event_page:
+                    self._run_canvas_event(widget_id, "clicked", click_source="toggle", render=False)
+                    self._record_scenario_action({"type": "widget_event", "event": "clicked", "click_source": "toggle",
+                                                  "target": self._scenario_target(event_page, widget_id)})
+                if self._runtime_state_revision != previous_revision:
+                    self.render_preview()
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
             if kind == "value":
@@ -1616,6 +1674,9 @@ class EditorService:
             return
         self._edit_scope = None
         self.current_page = name
+        if previous_page != name:
+            self._run_epoch += 1
+            self._bump_runtime_state_revision()
         self._runtime_data.set_active_page(self._document.spec, name)
         self.selected_ids = []
         self.selected_widget = None
@@ -2492,7 +2553,8 @@ class EditorService:
             if kind == "key":
                 self._apply_run_key(widget_id, str(action.get("key") or ""))
             else:
-                self._run_canvas_event(widget_id, str(action.get("event") or "clicked"), action.get("value"))
+                self._run_canvas_event(widget_id, str(action.get("event") or "clicked"), action.get("value"),
+                                       click_source=str(action.get("click_source") or "direct"))
         elif kind == "wait":
             self._runtime_data.tick()
             self._runtime_commands.tick()
@@ -3435,6 +3497,7 @@ class EditorService:
         was_run_mode = bool(self.run_mode)
         self.run_mode = str(self.mode_var.get()) in {"运行模式", "Run"}
         if was_run_mode != self.run_mode:
+            self._run_epoch += 1
             self._bump_runtime_state_revision()
         if not self.run_mode:
             if self._run_focus_id is not None:
@@ -5675,7 +5738,7 @@ class EditorService:
             # that belong to this editor run session.
             self._runtime_history.clear()
             self._runtime_data.reset_overrides()
-        self._last_runtime_click_id = None
+        self._run_epoch += 1
         self._bump_runtime_state_revision()
         self.status.configure(text=f"已重置运行态：{layer}")
         self.render_preview()
@@ -5958,17 +6021,12 @@ class EditorService:
     def _run_canvas_action(self, widget_id: str | None) -> None:
         self._run_canvas_event(widget_id, "clicked")
 
-    def _run_canvas_event(self, widget_id: str | None, event_name: str, value: Any = None) -> None:
+    def _run_canvas_event(self, widget_id: str | None, event_name: str, value: Any = None, *,
+                          click_source: str = "direct", render: bool = True) -> None:
         """Apply the LVGL event that actually fired and its configured DSL action."""
         if not widget_id or not event_name:
             return
         event_name = str(event_name)
-        if event_name == "clicked":
-            now = time.monotonic()
-            if widget_id == getattr(self, "_last_runtime_click_id", None) and now - self._last_runtime_click < 0.2:
-                return
-            self._last_runtime_click = now
-            self._last_runtime_click_id = widget_id
         # Interactions belong to a copy-on-write run session, not the DSL.
         # In particular, a PreviewProgram rebuild or page navigation must not
         # reset a switch, slider, textarea or event-driven visibility change
@@ -6022,12 +6080,13 @@ class EditorService:
         events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
         event = events.get(event_name) if isinstance(events, dict) else None
         event = event if isinstance(event, dict) else {}
-        # The real LVGL host normally follows a switch/checkbox click with a
-        # VALUE_CHANGED event.  Keep the DOM fallback and direct automation
-        # equally usable when that follow-up event is unavailable, without
-        # overriding an explicitly configured clicked action.
-        if event_name == "clicked" and not event and self._apply_run_toggle(widget):
-            changed = True
+        # LVGL changes switch/checkbox state on release before CLICKED; the
+        # DOM toggle path also explicitly supplies VALUE_CHANGED first.
+        # Direct clicks still need the fallback (including a native LED,
+        # which is not checkable and does not emit VALUE_CHANGED on click).
+        if event_name == "clicked" and not event:
+            if click_source == "direct" or (click_source == "wasm" and wtype == "led"):
+                changed = self._apply_run_toggle(widget) or changed
         action = str(event.get("action") or "")
         target_widget = None
         if action == "command":
@@ -6046,11 +6105,13 @@ class EditorService:
                     self._remember_runtime_page_state(project)
                 self._runtime_history.append(self.current_page)
                 self.current_page = target
+                self._run_epoch += 1
                 self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
                 self.status.configure(text=f"已跳转到页面 {target}")
-                self.render_preview()
+                if render:
+                    self.render_preview()
             else:
                 self.status.configure(text=f"跳转失败，页面不存在 {target or '(空)'}")
             return
@@ -6060,11 +6121,13 @@ class EditorService:
                 self._remember_runtime_page_state(project)
             if target and target != self.current_page:
                 self.current_page = target
+                self._run_epoch += 1
                 self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
                 self.status.configure(text=f"已返回页面 {target}")
-            self.render_preview()
+            if render:
+                self.render_preview()
             return
         if action in {"toggle", "show", "hide", "set"}:
             target_id = str(event.get("target") or "").strip()
@@ -6129,7 +6192,7 @@ class EditorService:
                 self._remember_runtime_component_state(widget, source_scope)
             else:
                 self._remember_runtime_page_state(project)
-        if changed or self._run_focus_id == widget_id or event_name == "defocused":
+        if render and (changed or self._run_focus_id == widget_id or event_name == "defocused"):
             self.render_preview()
 
     def _run_canvas_press(self, event: Any, widget_id: str | None) -> None:

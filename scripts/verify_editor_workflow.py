@@ -32,7 +32,7 @@ from scripts.automation.webview2_automation import _browser_report, _read_report
 REQUIRED_CHECKS = (
     "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation",
-    "mode_commit", "mode_validation", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
+    "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
 
 
@@ -117,6 +117,10 @@ def build_scenario(*, native_validation: bool = False) -> dict:
     for page in project["pages"]:
         for index, widget in enumerate(page["widgets"]):
             widget.update(x=24 + index % 2 * 136, y=24 + index // 2 * 48, width=120, height=36)
+    project["pages"][0]["widgets"].append({
+        "id": "workflow_switch", "type": "switch", "checked": False,
+        "x": 300, "y": 24, "width": 56, "height": 28,
+    })
     return {
         "schema": "agent-gui-webview2-automation-v1", "kind": "editor-workflow",
         "native_validation": native_validation,

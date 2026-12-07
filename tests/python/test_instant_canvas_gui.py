@@ -218,6 +218,61 @@ class InstantCanvasGuiTests(unittest.TestCase):
         saved = next(item for item in self.app.read_spec()["pages"][0]["widgets"] if item["id"] == "enabled")
         self.assertFalse(saved["checked"])
 
+    def test_wasm_switch_batch_keeps_value_and_drops_events_after_navigation(self) -> None:
+        spec = {
+            "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 120, "height": 80}, "initial_page": "main",
+            "pages": [
+                {"name": "main", "widgets": [
+                    {"id": "enabled", "type": "switch", "checked": False},
+                    {"id": "next", "type": "switch", "checked": False,
+                     "events": {"clicked": {"action": "navigate", "page": "details"}}},
+                ]},
+                {"name": "details", "widgets": [
+                    {"id": "next", "type": "switch", "checked": False,
+                     "events": {"clicked": {"action": "set", "target": "next", "property": "checked", "value": True}}},
+                ]},
+            ],
+        }
+        self.app._write_spec_to_editor(spec)
+        self.app._select_page("main")
+        self.app._set_run_mode(True)
+        context = {"type": "event", "source": "wasm", "page": "main", "run_epoch": self.app._run_epoch,
+                   "document_revision": self.app._document.revision, "resource_scope": self.app._resources.token}
+
+        def release(sequence: int, widget_id: str, value: int, *following: str) -> dict:
+            return {**context, "sequence": sequence, "events": [
+                {"id": widget_id, "event": event, "value": value}
+                for event in ("value_changed", "released", "clicked", *following)
+            ]}
+
+        def checked(widget_id: str) -> bool:
+            scene = self.app.build_preview_scene(include_program=False)
+            return next(node["checked"] for node in scene["nodes"] if node["id"] == widget_id)
+
+        for sequence, value in enumerate((1, 0, 1), 1):
+            self.app._on_canvas_intent_locked(release(sequence, "enabled", value))
+            self.assertEqual(checked("enabled"), bool(value))
+
+        self.app._on_canvas_intent_locked(release(4, "next", 1, "clicked"))
+        self.assertEqual(self.app.current_page, "details")
+        self.assertFalse(checked("next"), "remaining old-page events must not target the duplicate widget ID")
+        self.app._on_canvas_intent_locked(release(5, "next", 1))
+        self.assertFalse(checked("next"), "late batches from the source page must also be ignored")
+
+        self.app._select_page("main")
+        self.assertTrue(checked("next"), "the absolute value applied before navigation survives a page return")
+        self.app._set_run_mode(False)
+        self.app._on_canvas_intent_locked(release(6, "enabled", 0))
+        self.assertFalse(self.app.run_mode, "a late native event must never re-enable run mode")
+        self.app._set_run_mode(True)
+        self.app._on_canvas_intent_locked(release(7, "enabled", 0))
+        self.assertTrue(checked("enabled"), "the previous run epoch cannot change a fresh run")
+        self.app._on_canvas_intent_locked({"type": "toggle", "id": "enabled"})
+        self.assertFalse(checked("enabled"), "DOM fallback must also toggle once, not on both value_changed and clicked")
+        self.app._on_canvas_intent_locked({"type": "click", "id": "enabled"})
+        self.assertTrue(checked("enabled"), "a standalone synthetic click still toggles")
+
     def test_runtime_state_layers_and_reset_do_not_edit_dsl(self) -> None:
         spec = {
             "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 120, "height": 80},
@@ -253,7 +308,6 @@ class InstantCanvasGuiTests(unittest.TestCase):
         self.app._refresh_page_list()
         self.app._run_canvas_action("back")
         self.assertEqual(self.app.current_page, "basic")
-        self.app._last_runtime_click = 0
         switch = next(w for w in self.app._active_widgets(self.app.read_spec()) if w.get("id") == "enable")
         before = bool(switch.get("checked"))
         self.app._run_canvas_action("enable")

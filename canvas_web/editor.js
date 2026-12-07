@@ -3054,7 +3054,9 @@
     menu.style.top = Math.max(pad, top) + "px";
   }
 
-  let previewActionPending = false;
+  let desiredPreviewMode = null;
+  let previewModeAction = null;
+  let nativePreviewActionPending = false;
   let nativeValidationPending = false;
   let simulatorStage = "idle";
   let commandPaletteController = null;
@@ -3119,11 +3121,55 @@
     return result;
   }
 
-  async function performPreviewAction(kind) {
-    if (previewActionPending) return { ok: false, blocked: true };
-    previewActionPending = true;
+  function performPreviewAction(kind) {
+    if (kind === "native") return performNativePreviewAction();
+    if (nativePreviewActionPending) return { ok: false, blocked: true };
+    desiredPreviewMode = kind;
+    if (!previewModeAction) {
+      previewModeAction = applyPreviewMode().finally(() => {
+        previewModeAction = null;
+        editorCommands.refresh();
+      });
+      editorCommands.refresh();
+    }
+    return previewModeAction;
+  }
+
+  async function applyPreviewMode() {
+    showPreviewFeedback("pending", "正在应用编辑…");
+    try {
+      let result;
+      while (true) {
+        const prepared = await preparePreviewEdits();
+        if (!prepared.ok) {
+          reportEditFailure(prepared);
+          showPreviewFeedback("error", prepared.error || "请先修正输入");
+          return prepared;
+        }
+        const kind = desiredPreviewMode;
+        result = await commandAsync("set_run_mode", { run: kind === "run" });
+        // Do not display completion for a mode the user has already left.
+        if (kind !== desiredPreviewMode) continue;
+        if (!result.ok) {
+          reportEditFailure(result);
+          showPreviewFeedback("error", result.error || "操作失败，请重试");
+        } else {
+          showPreviewFeedback("success", kind === "run" ? "交互预览已开启，可操作画布控件" : "已返回编辑，可选择和调整控件");
+        }
+        return result;
+      }
+    } catch (error) {
+      const result = { ok: false, error: String(error && error.message || error) };
+      showPreviewFeedback("error", result.error);
+      return result;
+    }
+  }
+
+  async function performNativePreviewAction() {
+    if (previewModeAction || nativePreviewActionPending) return { ok: false, blocked: true };
+    nativePreviewActionPending = true;
     editorCommands.refresh();
-    const stopping = kind === "native" && !["idle", "failed"].includes(simulatorStage);
+    const stopping = !["idle", "failed"].includes(simulatorStage);
     showPreviewFeedback("pending", stopping ? "正在停止原生验证…" : "正在应用编辑…");
     try {
       // Stopping a build must remain possible even with an invalid edit.
@@ -3133,15 +3179,12 @@
         showPreviewFeedback("error", prepared.error || "请先修正输入");
         return prepared;
       }
-      if (kind === "native" && !stopping) nativeValidationPending = true;
-      const result = await commandAsync(kind === "native" ? (stopping ? "stop_simulator" : "start_simulator") : "set_run_mode",
-        kind === "native" ? {} : { run: kind === "run" });
+      if (!stopping) nativeValidationPending = true;
+      const result = await commandAsync(stopping ? "stop_simulator" : "start_simulator", {});
       if (!result.ok) {
         nativeValidationPending = false;
         reportEditFailure(result);
         showPreviewFeedback("error", result.error || "操作失败，请重试");
-      } else if (kind !== "native") {
-        showPreviewFeedback("success", kind === "run" ? "交互预览已开启，可操作画布控件" : "已返回编辑，可选择和调整控件");
       } else if (stopping) {
         nativeValidationPending = false;
         showPreviewFeedback("success", "原生验证已停止");
@@ -3153,7 +3196,7 @@
       showPreviewFeedback("error", result.error);
       return result;
     } finally {
-      previewActionPending = false;
+      nativePreviewActionPending = false;
       editorCommands.refresh();
     }
   }
@@ -3176,7 +3219,7 @@
 
   function createEditorCommands() {
     const desktop = () => desktopFileIo;
-    const canPreview = () => !previewActionPending;
+    const canSwitchMode = () => !nativePreviewActionPending;
     const definitions = [
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
       { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, enabled: desktop, run: () => saveProject(true) },
@@ -3186,9 +3229,9 @@
       { id: "undo", label: "撤销", shortcuts: ["Ctrl+Z"], run: () => commandAsync("undo") },
       { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
       { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"], run: openAddWidget },
-      { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("design") },
-      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, enabled: canPreview, run: () => performPreviewAction("run") },
-      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证", enabled: () => desktop() && canPreview(), run: () => performPreviewAction("native") },
+      { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("design") },
+      { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("run") },
+      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证", enabled: () => desktop() && canSwitchMode() && !previewModeAction, run: () => performPreviewAction("native") },
       { id: "generate", label: "生成 LVGL 源文件", shortcuts: ["Ctrl+Shift+G"], allowInInput: true, enabled: desktop, run: generateProject },
       { id: "validate", label: "校验工程", run: validateProject },
       { id: "properties", label: "打开属性", run: showProperties },

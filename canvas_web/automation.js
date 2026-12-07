@@ -88,6 +88,7 @@
       frontend: global.CanvasApp && global.CanvasApp.getPerformanceSnapshot
         ? global.CanvasApp.getPerformanceSnapshot() : null,
       preview_mode: (document.getElementById("preview-mode") || {}).textContent || null,
+      preview_mode_title: (document.getElementById("preview-mode") || {}).title || null,
       decoded_preview: global.CanvasApp?.inspectPreview?.(32, 32) || null,
       options: bridge && bridge.options,
       projection: {
@@ -434,13 +435,16 @@
       if (program) {
         const texts = {};
         const handles = program.handles || {};
+        const checked = {};
         Object.keys(handles).forEach(function (id) {
           const op = (program.ops || []).find(function (item) { return item.op === "set_text" && item.handle === handles[id]; });
           if (op) texts[id] = op.text;
+          const state = (program.ops || []).find(function (item) { return item.op === "set_state" && item.handle === handles[id]; });
+          if (state) checked[id] = !!state.checked;
         });
         programs.push({
           document_revision: message.document_revision, runtime_revision: message.runtime_revision,
-          generation: program.generation, page: message.page, texts: texts, error: message.error || "",
+          generation: program.generation, page: message.page, texts: texts, checked: checked, error: message.error || "",
         });
         if (programs.length > 20) programs.shift();
       }
@@ -662,6 +666,91 @@
       document.getElementById("btn-design").click();
       await waitFor(function () { return bridge.options.run_mode === false; }, "final design mode");
       await waitFor(function () { return !registry.get("design").busy; }, "corrected design action completion");
+
+      postAutomationProgress("workflow_rapid_mode_switch");
+      const modeRounds = [];
+      for (let round = 0; round < 5; round += 1) {
+        const requestStart = observed.length;
+        document.getElementById("btn-run").click();
+        document.getElementById("btn-design").click();
+        document.getElementById("btn-run").click();
+        await waitFor(function () {
+          return bridge.options.run_mode === true && !registry.get("run").busy
+            && !registry.get("design").busy && hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot());
+        }, "rapid run/design/run completion");
+        const requested = observed.slice(requestStart).filter(function (entry) {
+          return entry.type === "command" && entry.name === "set_run_mode";
+        }).map(function (entry) { return entry.payload.run; });
+        requireWorkflow(JSON.stringify(requested) === JSON.stringify([true]), "Rapid mode clicks did not coalesce to the latest run intent");
+        modeRounds.push(requested);
+        if (round < 4) {
+          document.getElementById("btn-design").click();
+          await waitFor(function () {
+            return bridge.options.run_mode === false && !registry.get("design").busy
+              && hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot());
+          }, "design mode between rapid switch rounds");
+        }
+      }
+      await sleep(100);
+      requireWorkflow(bridge.options.run_mode === true, "Late design request replaced the latest run request");
+      checks.preview_mode_switch = { ok: true, rounds: modeRounds };
+
+      postAutomationProgress("workflow_switch_clicks");
+      const switchId = "workflow_switch";
+      const switchNode = sceneNode(switchId);
+      requireWorkflow(!!switchNode && global.CanvasApp.useWasmInput(), "Switch interaction is not using the real WASM preview");
+      const stage = document.getElementById("stage");
+      const stageRect = stage.getBoundingClientRect();
+      const stageScale = Number(stage.dataset.scale) || 1;
+      const switchX = stageRect.left + (switchNode.x + switchNode.w / 2) * stageScale;
+      const switchY = stageRect.top + (switchNode.y + switchNode.h / 2) * stageScale;
+      const switchTarget = stage;
+      function nativeSwitchValue() {
+        const inspection = global.CanvasApp.inspectPreview(0, 0, switchId);
+        return inspection && inspection.value;
+      }
+      function clickSwitch() {
+        pointer(switchTarget, "pointerdown", switchX, switchY);
+        pointer(global, "pointerup", switchX, switchY);
+      }
+      function switchSettled(expected) {
+        const latest = programs[programs.length - 1];
+        return hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot())
+          && nativeSwitchValue() === Number(expected) && latest && latest.checked[switchId] === expected;
+      }
+      requireWorkflow(nativeSwitchValue() === 0, "Switch did not start unchecked");
+      const switchValues = [];
+      let expectedChecked = false;
+      for (let click = 0; click < 6; click += 1) {
+        expectedChecked = !expectedChecked;
+        clickSwitch();
+        await waitFor(function () { return switchSettled(expectedChecked); }, "authoritative switch click " + click);
+        switchValues.push(nativeSwitchValue());
+      }
+      const rapidValues = [];
+      for (let click = 0; click < 7; click += 1) {
+        expectedChecked = !expectedChecked;
+        clickSwitch();
+        const value = nativeSwitchValue();
+        requireWorkflow(value === Number(expectedChecked), "Rapid switch click was lost or applied twice");
+        rapidValues.push(value);
+      }
+      await waitFor(function () { return switchSettled(expectedChecked); }, "rapid switch authoritative final value");
+      await sleep(100);
+      requireWorkflow(switchSettled(expectedChecked), "Late switch echo replaced the latest native value");
+      pointer(switchTarget, "pointerdown", switchX, switchY);
+      pointer(global, "pointercancel", switchX, switchY, { buttons: 0 });
+      requireWorkflow(nativeSwitchValue() === Number(expectedChecked), "Cancelled pointer toggled the native switch");
+      await sleep(100);
+      requireWorkflow(switchSettled(expectedChecked), "Cancelled pointer changed the authoritative switch state");
+      requireWorkflow(bridge.snapshot.pages[0].widgets.find(function (widget) { return widget.id === switchId; }).checked === false,
+        "Runtime switch clicks changed the design value");
+      checks.preview_switch_clicks = { ok: true, native_values: switchValues, rapid_native_values: rapidValues, checked: expectedChecked, cancel_preserved: true };
+      document.getElementById("btn-design").click();
+      await waitFor(function () {
+        return bridge.options.run_mode === false && !registry.get("design").busy
+          && hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot());
+      }, "design mode after switch interaction");
 
       postAutomationProgress("workflow_dsl_validation");
       async function choosePaletteCommand(id) {

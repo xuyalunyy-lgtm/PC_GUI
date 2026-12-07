@@ -1193,14 +1193,21 @@ void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pr
     if(host->height && (uint32_t)y >= host->height) y = (int32_t)host->height - 1;
     host->pointer_x = x;
     host->pointer_y = y;
-    host->pointer_pressed = pressed ? true : false;
+    /* A cancelled browser gesture must produce PRESS_LOST, not a click. */
+    if(pressed < 0 && host->pointer_indev && host->pointer_pressed) lv_indev_wait_release(host->pointer_indev);
+    host->pointer_pressed = pressed > 0;
 }
 
 void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed)
 {
     if(!host) return;
     host->keypad_key = key;
-    host->keypad_pressed = pressed ? true : false;
+    if(pressed < 0 && host->keypad_indev && host->keypad_pressed) {
+        lv_obj_t *focused = lv_group_get_focused(host->input_group);
+        if(focused) lv_obj_remove_state(focused, LV_STATE_PRESSED);
+        lv_indev_wait_release(host->keypad_indev);
+    }
+    host->keypad_pressed = pressed > 0;
 }
 
 void preview_host_add_wheel(preview_host_t *host, int32_t diff)

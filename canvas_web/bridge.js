@@ -37,6 +37,7 @@
 
   function createHttpLongPollTransport() {
     let token = takeControlToken();
+    let pendingPost = Promise.resolve();
     const headers = { "X-Bridge-Token": token };
     const postHeaders = { ...headers, "Content-Type": "application/json" };
     return {
@@ -58,12 +59,15 @@
       },
       send: function (payload) {
         if (!token) return;
-        fetch("/api/push", {
+        // Independent HTTP connections can deliver a release or mode command
+        // before a preceding press. Wait for the handler, without retrying writes.
+        const body = JSON.stringify(payload);
+        pendingPost = pendingPost.then(() => fetch("/api/push", {
           method: "POST",
           redirect: "error",
           headers: postHeaders,
-          body: JSON.stringify(payload),
-        }).catch(function () {});
+          body,
+        })).catch(function () {});
       },
     };
   }

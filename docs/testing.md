@@ -53,6 +53,8 @@ python -m scripts.automation.webview2_automation --out artifacts/webview2 --roun
 
 `python scripts/verify_editor_workflow.py --publication` 包含「改颜色 → 撤销 → 重做」短复现：要求文档 revision、场景 revision、已绘制程序的 revision 一致，并读取真实 WASM canvas 像素。`python scripts/verify_project_resources.py` 则从第三个工作目录启动真实窗口，验证同名不同 PNG、宽 GIF 的两帧、工程切换后的 404、旧素材的取消/确认及导出文件哈希。两种工作流都可用 `--exe` 指定冻结程序；成功报告和失败截图保存在隔离的运行目录。
 
+同一工作流还连续执行 5 轮「交互 → 设计 → 交互」快速点击，核对同一轮同步点击只发送最后的交互意图，最终显示的是当前真实 WASM 帧；随后检查开关的 6 次逐次点击、7 次不等待回执的连点和指针取消。开关状态同时核对真实 LVGL 读数与后端运行态回执，不能以设计 DSL 或 DOM 状态代替。
+
 完整性能验收使用 `--rounds 30 --stress-cycles 1000 --timeout 1800 --absolute`，固定 4 页 × 500 控件。加 `--exe <LVGLGui.exe>` 对冻结版应用同一组 10 项绝对门槛。需核对实际载入控件数、完成轮数、每项计时样本（每轮 8 个缩放样本）、完成的混合操作数、无浏览器异常、最终截图和 WASM 帧与当前页、revision、generation、运行版本及资源范围的一致性。失败报告保留，不作为通过证据。
 
 切页 Overlay 包括目标页上的后续选中确认；切页 WASM 还要等实际绘制的新 generation，不能用命令响应或 DOM 近似帧代替。缩放手柄以画布坐标计算位移并等待文档几何提交；画布平移不移动控件。属性内核确认和缩放耗时随报告记录，不新增绝对门槛。

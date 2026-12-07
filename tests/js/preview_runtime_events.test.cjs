@@ -12,14 +12,15 @@ const Runtime = globalThis.LvglPreviewRuntime;
 function eventDispatchHarness(runtime, runMode) {
   const sent = [];
   const bridge = { options: { run_mode: runMode }, intent: (intent) => sent.push(intent) };
-  const sandbox = { previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
+  const sandbox = { runInputSequence: 0, runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
   vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
   const start = source.indexOf("  function dispatchWasmEvents(");
   const end = source.indexOf("  function mapDomKeyToLvgl(", start);
   assert.ok(start >= 0 && end > start);
   vm.runInContext(source.slice(start, end), sandbox);
-  return { dispatch: sandbox.dispatchWasmEvents, bridge, sent };
+  const frame = { generation: 1, target: { page: "main", documentRevision: 2, resourceScope: "project", runEpoch: 3 } };
+  return { dispatch: (events) => sandbox.dispatchWasmEvents(events, frame), bridge, sent };
 }
 
 test("events use the exported signed heap, retain uint32 IDs, and survive memory growth", () => {
@@ -96,7 +97,8 @@ test("event polling reads a real LVGL input event from the compiled module", asy
     assert.equal(design.sent.length, 0, "LVGL construction/input events cannot enter runtime while the editor is designing");
     design.bridge.options.run_mode = true;
     design.dispatch(events);
-    assert.ok(design.sent.some((intent) => intent.id === "button" && intent.type === "event"), "run mode must retain real LVGL event forwarding");
+    assert.ok(design.sent.some((intent) => intent.type === "event" && intent.events.some((event) => event.id === "button")),
+      "run mode must retain real LVGL event forwarding");
   } finally {
     runtime.destroy();
   }
@@ -192,8 +194,9 @@ test("design-mode dispatch drops construction events without reading values or r
   let textReads = 0;
   const h = eventDispatchHarness({ getText() { textReads += 1; return "runtime text"; } }, false);
   const events = [
-    { id: "textarea", code: Runtime.LV_EVENT.FOCUSED, value: 0 },
-    { id: "textarea", code: Runtime.LV_EVENT.VALUE_CHANGED, value: 0 },
+    { id: "textarea", generation: 1, code: Runtime.LV_EVENT.FOCUSED, value: 0 },
+    { id: "textarea", generation: 1, code: Runtime.LV_EVENT.VALUE_CHANGED, value: 0 },
+    { id: "obsolete", generation: 0, code: Runtime.LV_EVENT.CLICKED, value: 0 },
   ];
   h.dispatch(events);
   assert.equal(h.sent.length, 0);
@@ -202,14 +205,17 @@ test("design-mode dispatch drops construction events without reading values or r
   h.dispatch([]);
   assert.equal(h.sent.length, 0, "discarded design events must not replay on entering run mode");
   h.dispatch(events);
-  assert.deepEqual(JSON.parse(JSON.stringify(h.sent)), [
-    { type: "event", id: "textarea", event: "focused", value: 0 },
-    { type: "event", id: "textarea", event: "value_changed", value: "runtime text" },
-  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.sent)), [{
+    type: "event", source: "wasm", sequence: 1, page: "main", document_revision: 2, resource_scope: "project", run_epoch: 3,
+    events: [
+      { id: "textarea", event: "focused", value: 0 },
+      { id: "textarea", event: "value_changed", value: "runtime text" },
+    ],
+  }]);
   assert.equal(textReads, 1);
   h.bridge.options.run_mode = false;
   h.dispatch(events);
-  assert.equal(h.sent.length, 2, "events received after leaving run mode must also be discarded");
+  assert.equal(h.sent.length, 1, "events received after leaving run mode must also be discarded");
   h.bridge.options = null;
   h.dispatch(events);
   assert.equal(textReads, 1, "an uninitialized mode must be treated as design mode");
@@ -269,6 +275,13 @@ function previewHarness() {
   const load = deferred();
   const imageRequests = new Map();
   const paints = [];
+  const intents = [];
+  const stageEvents = new Map();
+  const windowEvents = new Map();
+  const stage = {
+    dataset: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }),
+    addEventListener: (name, handle) => stageEvents.set(name, handle),
+  };
   const raf = new Map();
   let nextRaf = 0;
   let rgba = [0, 0, 0, 0];
@@ -297,12 +310,12 @@ function previewHarness() {
     URLSearchParams, performance, Blob, TextEncoder, AbortController, setTimeout, clearTimeout, fetch() {
       throw new Error("Use the controlled asset reader");
     },
-    document: { getElementById: (id) => id === "lvgl-canvas" ? canvas : null },
+    document: { getElementById: (id) => id === "lvgl-canvas" ? canvas : id === "stage" ? stage : null },
     ImageData: class { constructor(data, w, h) { Object.assign(this, { data, width: w, height: h }); } },
-    location: { hash: "", search: "?automation=1&defer_wasm=1" }, addEventListener() {},
+    location: { hash: "", search: "?automation=1&defer_wasm=1" },
+    addEventListener(name, handle) { windowEvents.set(name, [...(windowEvents.get(name) || []), handle]); },
     requestAnimationFrame(callback) { raf.set(++nextRaf, callback); return nextRaf; },
     cancelAnimationFrame(id) { raf.delete(id); },
-    CanvasInteract: { setScene() {}, bind() {} },
     // The harness renders real WASM pixels; there is no DOM selection layer.
     CanvasRenderer: {
       paintScene() {},
@@ -317,7 +330,7 @@ function previewHarness() {
   run("canvas_web/bridge.js");
   run("preview_wasm/js/lvgl_preview_runtime.js");
   const bridge = sandbox.CanvasBridgeClient;
-  bridge.push = () => {};
+  bridge.push = (message) => { if (message.type === "intent") intents.push(JSON.parse(JSON.stringify(message.intent))); };
   bridge.pullLoop = () => {};
   let runtime;
   sandbox.LvglPreviewRuntime = class extends sandbox.LvglPreviewRuntime {
@@ -331,6 +344,7 @@ function previewHarness() {
       runtime = this;
     }
   };
+  run("canvas_web/interact.js");
   run("canvas_web/app.js");
   // Expose only the production acceptance predicate; do not run an unrelated
   // WebView workflow just to exercise its startup wait.
@@ -339,6 +353,14 @@ function previewHarness() {
   vm.runInContext("const bridge = CanvasBridgeClient;\n" + predicate, sandbox);
   return {
     send: (message) => bridge.handleInbound(message), pixel: () => rgba, paints, canvas, load,
+    intents,
+    pointer(phase) {
+      const event = { pointerId: 1, button: 0, clientX: 25, clientY: 20, target: stage, preventDefault() {} };
+      if (phase === "down") stageEvents.get("pointerdown")(event);
+      else for (const handler of windowEvents.get(`pointer${phase}`)) handler(event);
+    },
+    value: (id = "enabled") => sandbox.CanvasApp.inspectPreview(0, 0, id)?.value,
+    setTransientProperty: (id, name, value, meta) => runtime.setTransientProperty(id, name, value, meta),
     start: sandbox.CanvasApp.startWasmPreview, snapshot: sandbox.CanvasApp.getPerformanceSnapshot,
     accepted: () => sandbox.hasCurrentPreviewFrame(sandbox.CanvasApp.getPerformanceSnapshot()),
     waitForApply: async () => { await runtime._applyTail; await Promise.resolve(); },
@@ -558,5 +580,123 @@ test("an atomic page scene hides the old WASM page until the destination paints"
     assert.deepEqual(h.pixel(), greenPixel);
     assert.equal(h.snapshot().painted_page, "next");
     assert.equal(h.accepted(), true);
+  } finally { h.destroy(); }
+});
+
+function switchProgram(generation, runtimeRevision, checked, inputSequence = 0) {
+  return {
+    type: "preview_program", document_revision: 12, runtime_revision: runtimeRevision, page: "main", run_input_sequence: inputSequence,
+    program: {
+      version: 2, generation, resource_scope: "project", screen: { width: 80, height: 60 }, initial_page: "main",
+      ops: [
+        { op: "reset" }, { op: "create", kind: "switch", handle: 1, object_id: "enabled" },
+        { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 5, y: 5, w: 50, h: 30 },
+        { op: "set_state", handle: 1, checked }, { op: "commit" },
+      ],
+    },
+  };
+}
+
+test("transient switch value patches update checked state in real WASM", { timeout: 5000 }, async () => {
+  const h = previewHarness();
+  try {
+    const message = loadPreview("project", 12, 1);
+    Object.assign(message.options, { run_mode: true, run_epoch: 1, run_input_sequence: 0 });
+    h.send(message);
+    h.send(switchProgram(1, 1, false));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    assert.equal(h.value(), 0);
+    assert.equal(h.setTransientProperty("enabled", "value", 1, { type: "switch" }), true);
+    assert.equal(h.value(), 1);
+  } finally { h.destroy(); }
+});
+
+test("rapid real switches keep both edges and ignore intermediate authoritative echoes", { timeout: 5000 }, async () => {
+  const h = previewHarness();
+  function echo(revision, sequence) {
+    h.send({ type: "scene", revision: 12, options: { run_input_sequence: sequence }, scene: overlay(revision) });
+  }
+  try {
+    const message = loadPreview("project", 12, 1);
+    Object.assign(message.options, { run_mode: true, run_epoch: 1, run_input_sequence: 0 });
+    h.send(message);
+    h.send(switchProgram(1, 1, false));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    h.tick();
+    assert.equal(h.value(), 0);
+    assert.deepEqual(h.intents, [], "committing a native program cannot forward construction events");
+
+    h.pointer("down");
+    assert.ok(h.intents.at(-1).events.some((event) => event.event === "pressed"));
+    echo(2, h.intents.at(-1).sequence);
+    h.send(switchProgram(2, 2, false, h.intents.at(-1).sequence));
+    await h.waitForApply();
+    assert.equal(h.snapshot().painted_generation, 1, "do not rebuild under a held pointer");
+    h.pointer("up");
+    assert.equal(h.value(), 1);
+    const firstRelease = h.intents.at(-1);
+    assert.deepEqual(firstRelease.events.map((event) => event.event), ["value_changed", "released", "clicked"]);
+    assert.equal(firstRelease.events[0].value, 1);
+
+    h.pointer("down");
+    h.pointer("up");
+    assert.equal(h.value(), 0, "same widget must toggle again before backend sync completes");
+    assert.equal(h.intents.at(-1).events[0].value, 0);
+    echo(3, firstRelease.sequence);
+    h.send(switchProgram(3, 3, true, firstRelease.sequence));
+    await h.waitForApply();
+    assert.equal(h.value(), 0, "the echo of the first click must not overwrite the second result");
+    assert.equal(h.snapshot().painted_generation, 1);
+    h.send({ type: "options", options: { run_input_sequence: h.intents.at(-1).sequence } });
+    await h.waitForApply();
+    assert.equal(h.value(), 0, "an options acknowledgment cannot make an older program authoritative");
+    echo(4, h.intents.at(-1).sequence);
+    h.send(switchProgram(4, 4, false, h.intents.at(-1).sequence));
+    await h.waitForApply();
+    assert.equal(h.snapshot().painted_generation, 4);
+    assert.equal(h.value(), 0);
+    assert.equal(h.accepted(), true);
+  } finally { h.destroy(); }
+});
+
+test("pointer cancellation and run epoch changes cannot replay old switch releases", { timeout: 5000 }, async () => {
+  const h = previewHarness();
+  try {
+    const message = loadPreview("project", 12, 1);
+    Object.assign(message.options, { run_mode: true, run_epoch: 1, run_input_sequence: 0 });
+    h.send(message);
+    h.send(switchProgram(1, 1, false));
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+
+    h.pointer("down");
+    const afterPress = h.intents.length;
+    h.pointer("cancel");
+    h.tick();
+    assert.equal(h.intents.length, afterPress, "cancellation cannot dispatch RELEASED/CLICKED");
+    assert.equal(h.value(), 0);
+
+    h.pointer("down");
+    const priorInput = h.intents.at(-1).sequence;
+    h.send({ type: "scene", revision: 12, options: { run_mode: false, run_epoch: 2, run_input_sequence: priorInput }, scene: overlay(2) });
+    h.send(switchProgram(2, 2, false));
+    await h.waitForApply();
+    h.send({ type: "scene", revision: 12, options: { run_mode: true, run_epoch: 3 }, scene: overlay(3) });
+    h.pointer("up"); // Browser still owned the gesture in the earlier run epoch.
+    h.pointer("down"); // Incoming run epoch has not published a WASM frame yet.
+    h.pointer("up");
+    assert.equal(h.intents.at(-1).sequence, priorInput, "never send a stale release or switch to DOM during rebuild");
+    h.send(switchProgram(3, 3, false));
+    await h.waitForApply();
+    h.pointer("down");
+    h.pointer("up");
+    assert.equal(h.value(), 1, "the first fresh gesture after re-entry must complete normally");
+    assert.equal(h.intents.at(-1).run_epoch, 3);
+    assert.equal(h.intents.at(-1).events[0].value, 1);
   } finally { h.destroy(); }
 });
