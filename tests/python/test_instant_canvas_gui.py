@@ -171,7 +171,7 @@ class InstantCanvasGuiTests(unittest.TestCase):
         event = mock.Mock()
         with mock.patch.object(self.app, "_canvas_transform", (1.0, 0.0, 0.0)):
             with mock.patch.object(self.app, "_layout_widget_size", return_value=(160.0, 20.0)):
-                with mock.patch("application.editor_service.widget_abs_xy", return_value=(20, 80)):
+                with mock.patch("application.runtime_preview.widget_abs_xy", return_value=(20, 80)):
                     event.x = 20 + 80
                     event.y = 90
                     self.app._apply_run_value_at(event, commit=True)
