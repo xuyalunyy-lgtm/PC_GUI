@@ -316,6 +316,8 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 25, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 358.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_checked(host, 1, 25, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 25, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 25, 1);
