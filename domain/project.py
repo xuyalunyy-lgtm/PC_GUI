@@ -255,7 +255,7 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         }
         if prop in allowed and target_type not in allowed[prop]:
             raise ValueError(f"{widget.get('id')}.events.{event_name} cannot set {prop} on {target_type}")
-    if event.get("action") == "callback" and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(event.get("name", ""))):
+    if event.get("action") == "callback" and not _IDENT_RE.fullmatch(str(event.get("name", ""))):
         raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
 
 
@@ -288,7 +288,7 @@ def validate_project(data: dict[str, Any]) -> None:
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
     screen_bg = data.get("screen", {}).get("bg_color")
-    if screen_bg is not None and (not isinstance(screen_bg, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", screen_bg)):
+    if screen_bg is not None and (not isinstance(screen_bg, str) or not _HEX_COLOR_RE.fullmatch(screen_bg)):
         raise ValueError("screen.bg_color must be a #RRGGBB color")
     page_names = set()
     for page in data["pages"]:
@@ -297,10 +297,10 @@ def validate_project(data: dict[str, Any]) -> None:
             if not isinstance(pstyle, dict):
                 raise ValueError("page.style must be an object")
             pbg = pstyle.get("bg_color")
-            if pbg is not None and (not isinstance(pbg, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", pbg)):
+            if pbg is not None and (not isinstance(pbg, str) or not _HEX_COLOR_RE.fullmatch(pbg)):
                 raise ValueError("page.style.bg_color must be a #RRGGBB color")
         name = page.get("name") if isinstance(page, dict) else None
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
             raise ValueError("each page name must be a valid identifier")
         if name in page_names:
             raise ValueError(f"duplicate page name: {name}")
@@ -332,58 +332,77 @@ def _duration(value: Any) -> None:
         raise ValueError("动效时长必须是 1–10000 毫秒的整数")
 
 
-_STYLE_COLORS = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color"}
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
+_STYLE_COLORS = frozenset({"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color"})
 _STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255),
                   "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE),
                   "shadow_width": (0, 32767), "outline_width": (0, 32767), "transform_scale": (1, 4096),
                   "shadow_opa": (0, 255), "outline_opa": (0, 255)}
+_ALLOWED_STYLE_KEYS = frozenset(STYLE_PROPERTIES) | frozenset({"indicator_color", "knob_color"})
+_ANIM_ALLOWED_KEYS = frozenset({"entry", "duration_ms", "value_ms"})
+_ANIM_ENTRIES = frozenset({"fade", "slide_left", "slide_right"})
+_RANGE_WIDGET_TYPES = frozenset({"slider", "bar", "arc"})
+_IMAGE_ALIGNS = frozenset({"contain", "stretch", "cover", "center"})
+_FONT_FAMILIES = frozenset({"cjk", "latin", "montserrat"})
+_CONTENT_SIZE_TOKENS = frozenset({"content", "auto"})
 
 
 def validate_editable_widget_values(widget: dict[str, Any]) -> None:
     """Widget-local invariants shared by full preflight and incremental edits."""
     wid = widget.get("id")
+    wtype = widget.get("type")
     if "animation" in widget:
         anim = widget["animation"]
-        if not isinstance(anim, dict) or set(anim) - {"entry", "duration_ms", "value_ms"}:
+        if not isinstance(anim, dict) or not _ANIM_ALLOWED_KEYS.issuperset(anim):
             raise ValueError(f"{wid}.animation：不支持的动效字段")
         if "entry" in anim or "duration_ms" in anim:
-            if anim.get("entry") not in {"fade", "slide_left", "slide_right"}:
+            if anim.get("entry") not in _ANIM_ENTRIES:
                 raise ValueError(f"{wid}.animation.entry 必须是 fade / slide_left / slide_right")
             _duration(anim.get("duration_ms", 250))
         if "value_ms" in anim:
-            if widget.get("type") not in {"bar", "slider"}:
+            if wtype not in {"bar", "slider"}:
                 raise ValueError("仅进度条和滑块支持数值缓动")
             _duration(anim["value_ms"])
-    if widget.get("type") == "image" and widget.get("image_align", "contain") not in {"contain", "stretch", "cover", "center"}:
+    if wtype == "image" and widget.get("image_align", "contain") not in _IMAGE_ALIGNS:
         raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
-    if widget.get("type") in {"slider", "bar", "arc"}:
-        minimum, maximum = widget.get("min_value", 0), widget.get("max_value", 100)
+    if wtype in _RANGE_WIDGET_TYPES:
+        minimum = widget.get("min_value", 0)
+        maximum = widget.get("max_value", 100)
         value = widget.get("value", minimum)
-        if not all(isinstance(item, (int, float)) for item in (minimum, maximum, value)) or not minimum <= value <= maximum:
+        if not (isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and isinstance(value, (int, float))) or not minimum <= value <= maximum:
             raise ValueError(f"{wid} slider range/value is invalid")
-    style = widget.get("style", {})
-    if not isinstance(style, dict):
-        raise ValueError(f"{wid}.style must be an object")
-    unsupported = set(style) - STYLE_PROPERTIES - {"indicator_color", "knob_color"}
-    if unsupported:
-        raise ValueError(f"{wid}.style has unsupported properties: {', '.join(sorted(unsupported))}")
-    for key in _STYLE_COLORS.intersection(style):
-        if not isinstance(style[key], str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", style[key]):
-            raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
-    for key, (minimum, maximum) in _STYLE_NUMBERS.items():
-        if key in style and (not isinstance(style[key], int) or not minimum <= style[key] <= maximum):
-            raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
-    if "font_family" in style and style["font_family"] not in {"cjk", "latin", "montserrat"}:
-        raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
-    if widget.get("type") in {"chart", "table"}:
+    style = widget.get("style")
+    if style is not None:
+        if not isinstance(style, dict):
+            raise ValueError(f"{wid}.style must be an object")
+        if style:
+            if not _ALLOWED_STYLE_KEYS.issuperset(style):
+                unsupported = sorted(set(style) - _ALLOWED_STYLE_KEYS)
+                raise ValueError(f"{wid}.style has unsupported properties: {', '.join(unsupported)}")
+            for key, sval in style.items():
+                if key in _STYLE_COLORS:
+                    if not isinstance(sval, str) or not _HEX_COLOR_RE.fullmatch(sval):
+                        raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
+                elif key in _STYLE_NUMBERS:
+                    minimum, maximum = _STYLE_NUMBERS[key]
+                    if not isinstance(sval, int) or not minimum <= sval <= maximum:
+                        raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
+                elif key == "font_family" and sval not in _FONT_FAMILIES:
+                    raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
+    if wtype in {"chart", "table"}:
         from domain.widget_content import widget_content
         widget_content(widget)
     for key in ("x", "y", "width", "height"):
         value = widget.get(key, 0)
-        if not isinstance(value, (int, float, str)) or (isinstance(value, str) and value not in {"content", "auto"} and not value.endswith("%")):
+        if isinstance(value, (int, float)):
+            if (key == "width" or key == "height") and value < 0:
+                raise ValueError(f"{wid} dimensions cannot be negative")
+        elif isinstance(value, str):
+            if value not in _CONTENT_SIZE_TOKENS and not value.endswith("%"):
+                raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
+        else:
             raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
-        if key in {"width", "height"} and isinstance(value, (int, float)) and value < 0:
-            raise ValueError(f"{wid} dimensions cannot be negative")
 
 
 def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
@@ -402,7 +421,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if str(data.get("qt_version", "6")) not in {"5", "6"}:
         raise ValueError("qt_version must be '5' or '6'")
     project_target(data)
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(data.get("page", ""))):
+    if not _IDENT_RE.fullmatch(str(data.get("page", ""))):
         raise ValueError("page must be a valid C/C++ identifier")
     if not isinstance(data.get("widgets", []), list):
         raise ValueError("widgets must be an array")
@@ -414,14 +433,14 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             raise ValueError(f"screen.{key} must be a positive number")
     if "font_size" in screen:
         _normalize_font_size(screen.get("font_size"), "screen.font_size")
-    if screen.get("bg_color") is not None and (not isinstance(screen.get("bg_color"), str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", screen["bg_color"])):
+    if screen.get("bg_color") is not None and (not isinstance(screen.get("bg_color"), str) or not _HEX_COLOR_RE.fullmatch(screen["bg_color"])):
         raise ValueError("screen.bg_color must be a #RRGGBB color")
     allowed = WIDGET_TYPES
     ids = set()
     image_symbols: dict[str, tuple[str, str]] = {}
     for widget in data["widgets"]:
         wid = widget.get("id")
-        if not isinstance(wid, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", wid):
+        if not isinstance(wid, str) or not _IDENT_RE.fullmatch(wid):
             raise ValueError("each widget id must be a valid identifier")
         if wid in ids:
             raise ValueError(f"duplicate widget id: {wid}")
@@ -459,7 +478,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                     lo, hi = _STYLE_NUMBERS[key]
                     if type(value) is not int or not lo <= value <= hi:
                         raise ValueError(f"{wid}.styles.{key} must be an integer from {lo} to {hi}")
-                if key.endswith("_color") and (not isinstance(value, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", value)):
+                if key.endswith("_color") and (not isinstance(value, str) or not _HEX_COLOR_RE.fullmatch(value)):
                     raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
                 if key == "text_align" and value not in {"left", "center", "right", "auto"}:
                     raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")

@@ -9,8 +9,12 @@ from typing import Any
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.motion import motion_header, uses_motion
-from codegen.device_requirements import compile_checks, device_manifest
-from codegen.project_files import delivery_files, write_generated as _write, write_user_files
+from codegen.device_requirements import compile_checks
+from codegen.pipeline import (
+    DeliveryCollector,
+    materialize_generation_assets,
+    prepare_generation_target,
+)
 from domain.data_contract import binding_priority, ownership_priority
 from codegen.v3.ir import ProjectIR
 from codegen.v3.lower import lower_project
@@ -27,8 +31,6 @@ from codegen.v3.emitters.data import (
     emit_v2_compat_adapter,
 )
 from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
-from infrastructure.assets import materialize_dependencies
-from domain.project import normalize_project, validate_project
 from infrastructure.project_assets import ProjectAssets
 
 
@@ -105,8 +107,17 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
     return header, source
 
 
-def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_program: dict | None = None,
-                  lvgl_release: str | None = None, device: dict | None = None, build: DeviceBuild | None = None) -> str:
+def emit_manifest(
+    project: ProjectIR,
+    generated_rel: list[str],
+    *,
+    preview_program: dict | None = None,
+    lvgl_release: str | None = None,
+    device: dict | None = None,
+    build: DeviceBuild | None = None,
+    resources_records: tuple | None = None,
+    context_budget: dict[str, Any] | None = None,
+) -> str:
     from codegen.v3.emitters._util import enum_token, page_prefix
     from codegen.v3.resources import collect_resources, estimate_context_bytes
 
@@ -133,7 +144,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
             "digest": item.digest,
             "users": list(item.users),
         }
-        for item in collect_resources(project)
+        for item in (resources_records if resources_records is not None else collect_resources(project))
     ]
     # The canonical expanded graph is the manifest's source of truth.  The
     # old implementation keyed ownership by ``BindingRef.key``; API v4 uses a
@@ -211,7 +222,7 @@ def emit_manifest(project: ProjectIR, generated_rel: list[str], *, preview_progr
             ],
         },
         "resources": resources,
-        "context_budget": estimate_context_bytes(project),
+        "context_budget": context_budget if context_budget is not None else estimate_context_bytes(project),
         "warnings": list(project.warnings),
         "wasm_preview": {
             "status": "emitter_ready",
@@ -257,98 +268,119 @@ def generate_v3(
     api_version: int = 3,
     resources: ProjectAssets | None = None,
 ) -> list[Path]:
-    project_dict = normalize_project(spec)
-    validate_project(project_dict)
-    from domain.lvgl_targets import project_target
-    target = project_target(project_dict)
-    if api_version > target.max_generator_api:
-        raise ValueError(f"LVGL {target.release} 尚不支持生成器 API v{api_version}")
-    from domain.display_profile import project_for_display
-    package_fonts = bool(project_dict.get("display_target") or project_dict.get("lvgl_release"))
-    embed_lvgl_font = embed_lvgl_font or package_fonts
-    design = project_dict
-    project_dict = project_for_display(design)
-    device = device_manifest(design, project_dict)
-    if api_version not in {3, 4}:
-        raise ValueError("Generator API must be v3 or v4")
-    ir = lower_project(project_dict, generator_api_version=api_version)
-    project_dict["lvgl_version"] = ir.lvgl_version
     out = Path(out)
-    resources = resources or ProjectAssets()
-    dependency_paths = materialize_dependencies(project_dict, out, resources=resources)
-    font_sources = []
-    if package_fonts:
-        from infrastructure.lvgl_simulator import materialize_display_fonts
-        fonts = materialize_display_fonts(project_dict, out)
-        dependency_paths.extend(fonts)
-        font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
-    out.mkdir(parents=True, exist_ok=True)
+    prep = prepare_generation_target(
+        spec,
+        api_version=api_version,
+        out=out,
+        embed_lvgl_font=embed_lvgl_font,
+        resources=resources,
+        validate_v2_spec=False,
+    )
+    project_dict = prep.display_spec
+    device = prep.device
+    embed_lvgl_font = prep.embed_lvgl_font
+    ir = lower_project(project_dict, generator_api_version=api_version)
+    dependency_paths, font_sources = materialize_generation_assets(
+        prep,
+        out,
+        lvgl_version=ir.lvgl_version,
+    )
 
-    paths: list[Path] = list(dependency_paths)
+    delivery = DeliveryCollector(out, dependency_paths)
     if project_dict.get("translations"):
-        paths.append(_write(out / "ui_strings.json", json.dumps(project_dict["translations"], ensure_ascii=False, indent=2) + "\n"))
+        delivery.write_json("ui_strings.json", project_dict["translations"])
 
     common = emit_common_header()
     if uses_motion(project_dict):
-        paths.append(_write(out / "ui_motion.h", motion_header()))
+        delivery.write("ui_motion.h", motion_header())
         common += '\n#include "ui_motion.h"\n'
-    paths.append(_write(out / "ui_common.h", common))
-    paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
-    paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
-    paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header(api_version=api_version)))
-    paths.append(_write(out / "data" / "ui_data_bindings.h", emit_data_bindings_header(ir)))
-    paths.append(_write(out / "data" / "ui_data_bindings.c", emit_data_bindings_source(ir)))
+    delivery.write("ui_common.h", common)
+    delivery.write("ui_hooks.h", emit_hooks_header(ir))
+    delivery.write("ui_generated.h", emit_ui_generated_header(ir))
+    delivery.write("data/ui_data_port.h", emit_data_port_header(api_version=api_version))
+    delivery.write("data/ui_data_bindings.h", emit_data_bindings_header(ir))
+    delivery.write("data/ui_data_bindings.c", emit_data_bindings_source(ir))
     mock_h, mock_c = emit_mock_data_port(ir)
-    paths.append(_write(out / "test_support" / "ui_mock_data_port.h", mock_h))
-    paths.append(_write(out / "test_support" / "ui_mock_data_port.c", mock_c))
-    paths.append(_write(
-        out / "test_support" / "ui_data_test_vectors.json",
-        json.dumps(data_test_vectors(ir), ensure_ascii=False, indent=2) + "\n",
-    ))
+    delivery.write("test_support/ui_mock_data_port.h", mock_h)
+    delivery.write("test_support/ui_mock_data_port.c", mock_c)
+    delivery.write_json("test_support/ui_data_test_vectors.json", data_test_vectors(ir))
     scenario_h, scenario_c = emit_scenario_runner()
-    paths.append(_write(out / "test_support" / "ui_scenario_runner.h", scenario_h))
-    paths.append(_write(out / "test_support" / "ui_scenario_runner.c", scenario_c))
-    paths.append(_write(out / "test_support" / "scenario_to_c.py", scenario_converter_script()))
+    delivery.write("test_support/ui_scenario_runner.h", scenario_h)
+    delivery.write("test_support/ui_scenario_runner.c", scenario_c)
+    delivery.write("test_support/scenario_to_c.py", scenario_converter_script())
 
     for page in ir.pages:
         header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font)
-        rel_h = f"pages/ui_page_{page.name}.h"
-        rel_c = f"pages/ui_page_{page.name}.c"
-        paths.append(_write(out / rel_h, header))
-        paths.append(_write(out / rel_c, source))
+        delivery.write(f"pages/ui_page_{page.name}.h", header)
+        delivery.write(f"pages/ui_page_{page.name}.c", source, cache_text=True)
 
     for component in ir.components:
         header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font)
-        rel_h = f"components/ui_component_{component.name}.h"
-        rel_c = f"components/ui_component_{component.name}.c"
-        paths.append(_write(out / rel_h, header))
-        paths.append(_write(out / rel_c, source))
+        delivery.write(f"components/ui_component_{component.name}.h", header)
+        delivery.write(f"components/ui_component_{component.name}.c", source, cache_text=True)
 
     rh, rc = emit_router_files(ir)
-    paths.append(_write(out / "router" / "ui_router.h", rh))
-    paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + rc))
+    delivery.write("router/ui_router.h", rh)
+    delivery.write("router/ui_router.c", compile_checks(device) + rc)
 
     hook_h, hook_c = emit_user_hooks_stub()
     port_h, port_c = emit_device_port_stub()
     compat_h, compat_c = emit_v2_compat_adapter()
-    user_files = {
-        out / "user/ui_user_hooks.h": hook_h, out / "user/ui_user_hooks.c": hook_c,
-        out / "user/ui_device_data_port.h": port_h, out / "user/ui_device_data_port.c": port_c,
-        out / "user/ui_data_port_v2_compat.h": compat_h, out / "user/ui_data_port_v2_compat.c": compat_c,
-    }
-    paths.extend(write_user_files(user_files, preserve=preserve_user))
+    delivery.write_user(
+        {
+            "user/ui_user_hooks.h": hook_h,
+            "user/ui_user_hooks.c": hook_c,
+            "user/ui_device_data_port.h": port_h,
+            "user/ui_device_data_port.c": port_c,
+            "user/ui_data_port_v2_compat.h": compat_h,
+            "user/ui_data_port_v2_compat.c": compat_c,
+        },
+        preserve=preserve_user,
+    )
 
     build = device_build(ir, font_sources)
-    paths.append(_write(out / "CMakeLists.txt", build.cmake(ir.project)))
+    delivery.write("CMakeLists.txt", build.cmake(ir.project))
     from codegen.v3.quality import write_quality_artifacts
-    from codegen.v3.resources import write_migration_report
+    from codegen.v3.resources import collect_resources, estimate_context_bytes, write_migration_report
     from codegen.v3.preview_program import write_preview_program
-    paths.append(write_migration_report(out / "user" / "v2_to_v3_migration_report.json", ir))
+
+    resources_records = collect_resources(ir)
+    context_budget = estimate_context_bytes(ir)
+    delivery.paths.append(
+        write_migration_report(
+            out / "user" / "v2_to_v3_migration_report.json",
+            ir,
+            resources_records=resources_records,
+            context_budget=context_budget,
+        )
+    )
     preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
-    paths.append(preview_path)
-    quality_paths = write_quality_artifacts(out, ir, sorted(set(paths).union(user_files)), resources=resources)
-    paths.extend(quality_paths)
-    generated_rel = delivery_files(out, paths, user_files)
-    manifest = emit_manifest(ir, generated_rel, preview_program=preview_program.to_dict(), device=device, build=build)
-    paths.append(_write(out / "ui_manifest.json", manifest))
-    return paths
+    delivery.paths.append(preview_path)
+    quality_paths = write_quality_artifacts(
+        out,
+        ir,
+        sorted(set(delivery.paths).union(delivery.user_paths)),
+        resources=prep.resources,
+        source_texts=delivery.source_texts,
+        resources_records=resources_records,
+        context_budget=context_budget,
+    )
+    delivery.paths.extend(quality_paths)
+    generated_rel = delivery.inventory()
+    delivery.cleanup_stale(
+        keep_rel=generated_rel,
+        keep_pages={f"ui_page_{page.name}" for page in ir.pages},
+        keep_components={f"ui_component_{component.name}" for component in ir.components},
+    )
+    manifest = emit_manifest(
+        ir,
+        generated_rel,
+        preview_program=preview_program.to_dict(),
+        device=device,
+        build=build,
+        resources_records=resources_records,
+        context_budget=context_budget,
+    )
+    delivery.write("ui_manifest.json", manifest)
+    return delivery.paths

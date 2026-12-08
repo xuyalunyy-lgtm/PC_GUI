@@ -90,7 +90,13 @@ def estimate_context_bytes(project: ProjectIR) -> dict[str, Any]:
     return {"pages": pages, "router": router, "pointer_unit": ptr}
 
 
-def build_migration_report(project: ProjectIR, *, from_version: int = 2) -> dict[str, Any]:
+def build_migration_report(
+    project: ProjectIR,
+    *,
+    from_version: int = 2,
+    resources_records: tuple[ResourceRecord, ...] | None = None,
+    context_budget: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     breaking = [
         "Caller must provide ui_project_t storage; ui_router_create/calloc is removed in v3.",
         "Page widgets live under page->widgets.<id>; helpers under page->internal.*.",
@@ -103,6 +109,8 @@ def build_migration_report(project: ProjectIR, *, from_version: int = 2) -> dict
         "Move any direct page->widget field access to page->widgets.widget.",
         "Review user/ui_user_hooks.c; file is preserved but signatures stay page-typed.",
     ]
+    records = resources_records if resources_records is not None else collect_resources(project)
+    budget = context_budget if context_budget is not None else estimate_context_bytes(project)
     return {
         "from_generator_api_version": from_version,
         "to_generator_api_version": project.generator_api_version,
@@ -110,13 +118,22 @@ def build_migration_report(project: ProjectIR, *, from_version: int = 2) -> dict
         "breaking_changes": breaking,
         "manual_followups": manual,
         "warnings": list(project.warnings),
-        "resources": [record.__dict__ for record in collect_resources(project)],
-        "context_budget": estimate_context_bytes(project),
+        "resources": [record.__dict__ for record in records],
+        "context_budget": budget,
     }
 
 
-def write_migration_report(path: Path, project: ProjectIR) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = build_migration_report(project)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return path
+def write_migration_report(
+    path: Path,
+    project: ProjectIR,
+    *,
+    resources_records: tuple[ResourceRecord, ...] | None = None,
+    context_budget: dict[str, Any] | None = None,
+) -> Path:
+    from codegen.project_files import write_generated
+    payload = build_migration_report(
+        project,
+        resources_records=resources_records,
+        context_budget=context_budget,
+    )
+    return write_generated(Path(path), json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

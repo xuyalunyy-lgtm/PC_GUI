@@ -2,6 +2,7 @@
 """从相邻 PreviewProgram 生成 PreviewDelta，供 WASM 热路径增量应用。"""
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -26,36 +27,51 @@ def _is_expr_size(value: Any) -> bool:
     return _size_kind(value) in {"pct", "percent", "content", "auto"}
 
 
-def _structure_fingerprint(ops: list[dict[str, Any]], screen: dict[str, Any]) -> tuple[str, list[str]]:
-    structural: list[dict[str, Any]] = []
+_EXPR_KINDS = frozenset({"pct", "percent", "content", "auto"})
+
+
+def _structure_entries(ops: list[dict[str, Any]]) -> tuple[list[tuple], list[str]]:
+    tuples: list[tuple] = []
     reasons: list[str] = []
     for op in ops or []:
-        name = str(op.get("op") or "")
-        handle = int(op.get("handle") or 0)
+        name = op.get("op")
         if name in {"create", "attach", "delete"}:
-            structural.append({k: op.get(k) for k in ("op", "handle", "kind", "kind_code", "parent", "plain_root") if k in op or k == "op"})
+            handle = int(op.get("handle") or 0)
+            tuples.append((
+                name,
+                handle,
+                op.get("kind"),
+                op.get("kind_code"),
+                op.get("parent"),
+                op.get("plain_root"),
+            ))
             reasons.append(f"{name}:{handle}")
         elif name == "set_tabs":
-            structural.append({"op": name, "handle": handle, "count": len(op["titles"])})
+            handle = int(op.get("handle") or 0)
+            tuples.append((name, handle, len(op["titles"])))
             reasons.append(f"tabs:{handle}")
         elif name in LAYOUT_OPS:
-            structural.append({k: op.get(k) for k in op if k != "dsl_path"})
+            handle = int(op.get("handle") or 0)
+            item = {k: v for k, v in op.items() if k != "dsl_path"}
+            tuples.append((name, handle, json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))))
             reasons.append(f"{name}:{handle}")
         elif name == "set_geometry":
-            if any(_is_expr_size(op.get(axis)) for axis in ("x", "y", "w", "h")):
-                structural.append({
-                    "op": "set_geometry",
-                    "handle": handle,
-                    "x": {"kind": _size_kind(op.get("x"))},
-                    "y": {"kind": _size_kind(op.get("y"))},
-                    "w": {"kind": _size_kind(op.get("w"))},
-                    "h": {"kind": _size_kind(op.get("h"))},
-                })
+            x_kind = _size_kind(op.get("x"))
+            y_kind = _size_kind(op.get("y"))
+            w_kind = _size_kind(op.get("w"))
+            h_kind = _size_kind(op.get("h"))
+            if x_kind in _EXPR_KINDS or y_kind in _EXPR_KINDS or w_kind in _EXPR_KINDS or h_kind in _EXPR_KINDS:
+                handle = int(op.get("handle") or 0)
+                tuples.append(("set_geometry", handle, x_kind, y_kind, w_kind, h_kind))
                 reasons.append(f"geometry_expr:{handle}")
+    return tuples, reasons
+
+
+def _structure_fingerprint(ops: list[dict[str, Any]], screen: dict[str, Any]) -> tuple[str, list[str]]:
+    tuples, reasons = _structure_entries(ops)
     key = json.dumps(
-        {"w": int(screen.get("width") or 320), "h": int(screen.get("height") or 240), "ops": structural},
+        {"w": int(screen.get("width") or 320), "h": int(screen.get("height") or 240), "ops": tuples},
         ensure_ascii=False,
-        sort_keys=True,
         separators=(",", ":"),
     )
     return key, reasons
@@ -97,9 +113,12 @@ def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]
             "reasons": ["screen_size"],
         }
 
-    prev_key, _ = _structure_fingerprint(list(previous.get("ops") or []), prev_screen)
-    next_key, next_reasons = _structure_fingerprint(next_ops, screen)
-    if prev_key != next_key:
+    prev_tuples, _ = _structure_entries(previous.get("ops") or [])
+    next_tuples, next_reasons = _structure_entries(next_ops)
+    next_key = hashlib.sha256(
+        repr((int(screen.get("width") or 320), int(screen.get("height") or 240), next_tuples)).encode("utf-8")
+    ).hexdigest()[:16]
+    if prev_tuples != next_tuples:
         kind = "tree" if any(str(op.get("op")) in TREE_OPS for op in next_ops) else "layout"
         if any(str(op.get("op")) in LAYOUT_OPS for op in next_ops) and kind == "tree":
             # 结构键变化时优先标记 layout，除非确实有 create/attach/delete

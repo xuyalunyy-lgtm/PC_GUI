@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Shared code generation pipeline, ROM const-style tables, and delivery collector.
+
+Unifies the pre-emission target preparation, Flash/ROM const style table emission,
+write-if-changed delivery tracking, in-memory source caching, and stale output
+cleanup across Generator API v2, v3, and v4.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from codegen.cwriter import CWriter
+from codegen.device_requirements import device_manifest
+from codegen.project_files import delivery_files, write_generated, write_user_files
+from domain.display_profile import project_for_display
+from domain.lvgl_targets import project_target, unsupported_widget_setting
+from domain.project import normalize_project, validate_project, validate_spec
+from infrastructure.assets import materialize_dependencies
+from infrastructure.project_assets import ProjectAssets
+
+_TEXT_ALIGN_TOKENS = {
+    "left": "LV_TEXT_ALIGN_LEFT",
+    "center": "LV_TEXT_ALIGN_CENTER",
+    "right": "LV_TEXT_ALIGN_RIGHT",
+    "auto": "LV_TEXT_ALIGN_AUTO",
+}
+
+_LVGL9_STYLE_PROP_MAP = {
+    "shadow_ofs_x": "shadow_offset_x",
+    "shadow_ofs_y": "shadow_offset_y",
+}
+
+
+def lvgl_style_prop_name(name: str, lvgl_version: str = "9") -> str:
+    """Map canonical DSL style property name to the target LVGL C property name."""
+    if str(lvgl_version) != "8":
+        return _LVGL9_STYLE_PROP_MAP.get(name, name)
+    return name
+
+
+def _iter_pool_entries(props: Any) -> Iterable[tuple[str, Any]]:
+    if isinstance(props, Mapping):
+        return props.items()
+    return ((prop.name, prop.value) for prop in props)
+
+
+def _rgb_int(value: Any) -> int:
+    rgb = getattr(value, "rgb", None)
+    if isinstance(rgb, int):
+        return rgb
+    text = str(value).strip()
+    if text.startswith("#"):
+        text = text[1:]
+    elif text.lower().startswith("0x"):
+        text = text[2:]
+    return int(text, 16)
+
+
+def emit_const_style_tables(
+    source: CWriter,
+    pools: Mapping[str, Any],
+    *,
+    lvgl_version: str = "9",
+) -> None:
+    """Emit zero-RAM Flash/ROM const LVGL style tables shared by v2/v3/v4.
+
+    Each pool emits a ``static const lv_style_const_prop_t ui_style_<id>_props[]``
+    array and ``static LV_STYLE_CONST_INIT(ui_style_<id>, ...)`` declaration so
+    pooled styles consume zero heap/BSS RAM and require no runtime init function.
+    """
+    if not pools:
+        return
+    is_v8 = str(lvgl_version) == "8"
+    source.line("#if LVGL_VERSION_MAJOR == 8 || LV_VERSION_CHECK(9, 2, 0)")
+    source.line("#define UI_STYLE_PROPERTY(id) (id)")
+    source.line("#else")
+    source.comment("LVGL 9.0/9.1 store pointers to property IDs in const styles.")
+    source.line("#define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })")
+    source.line("#endif")
+    for name, props in pools.items():
+        var = f"ui_style_{name}"
+        source.begin_block(f"static const lv_style_const_prop_t {var}_props[] =")
+        for key, value in _iter_pool_entries(props):
+            if key.endswith("_color"):
+                rgb = _rgb_int(value)
+                channels = f"0x{(rgb >> 16) & 255:02X}, 0x{(rgb >> 8) & 255:02X}, 0x{rgb & 255:02X}"
+                field_expr = f".color = LV_COLOR_MAKE({channels})"
+            elif key == "text_align":
+                token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
+                if not token:
+                    raise ValueError(f"unsupported text_align '{value}'")
+                field_expr = f".num = {token}"
+            else:
+                field_expr = f".num = {int(value)}"
+            if key == "pad_all":
+                prop_keys = ("pad_left", "pad_right", "pad_top", "pad_bottom")
+            else:
+                prop_keys = (lvgl_style_prop_name(key, lvgl_version),)
+            for prop_key in prop_keys:
+                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop_key.upper()}), {{ {field_expr} }} }},")
+        if not is_v8:
+            source.line("LV_STYLE_CONST_PROPS_END")
+        source.end_block(";")
+        array_expr = f"{var}_props" if is_v8 else f"(void *){var}_props"
+        source.line(f"static LV_STYLE_CONST_INIT({var}, {array_expr});")
+    source.line("#undef UI_STYLE_PROPERTY")
+    source.blank()
+
+
+def format_line_array_json(payload: Mapping[str, Any], array_key: str) -> str:
+    """Fast, valid, diff-friendly JSON with C-accelerated one-object-per-line arrays.
+
+    Python's ``json.dumps(..., indent=2)`` falls back to the pure-Python encoder
+    whenever ``indent`` is set. For artifacts with thousands of small dict items
+    (such as ``preview_program.json`` ops or ``ui_source_map.json`` entries),
+    encoding each element via the C-accelerated compact encoder cuts serialization
+    time by ~10x while keeping the file clean and line-diffable.
+    """
+    lines: list[str] = ["{"]
+    items = list(payload.items())
+    last_idx = len(items) - 1
+    for idx, (key, value) in enumerate(items):
+        comma = "," if idx < last_idx else ""
+        key_json = json.dumps(key, ensure_ascii=False)
+        if key == array_key and isinstance(value, list):
+            if not value:
+                lines.append(f"  {key_json}: []{comma}")
+            else:
+                lines.append(f"  {key_json}: [")
+                last_el = len(value) - 1
+                for el_idx, elem in enumerate(value):
+                    el_comma = "," if el_idx < last_el else ""
+                    lines.append("    " + json.dumps(elem, ensure_ascii=False, separators=(",", ":")) + el_comma)
+                lines.append(f"  ]{comma}")
+        else:
+            val_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            lines.append(f"  {key_json}: {val_json}{comma}")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+@dataclass
+class PreparedGeneration:
+    design_spec: dict[str, Any]
+    display_spec: dict[str, Any]
+    device: dict[str, Any]
+    embed_lvgl_font: bool
+    package_fonts: bool
+    resources: ProjectAssets
+    dependency_paths: list[Path] = field(default_factory=list)
+    font_sources: list[str] = field(default_factory=list)
+
+
+def prepare_generation_target(
+    spec: dict[str, Any],
+    *,
+    api_version: int,
+    out: Path,
+    embed_lvgl_font: bool = False,
+    resources: ProjectAssets | None = None,
+    validate_v2_spec: bool = False,
+) -> PreparedGeneration:
+    """Validate, normalize once, scale for display target, and compute device manifest."""
+    if validate_v2_spec:
+        validate_spec(spec)
+        design = normalize_project(spec, copy_data=False)
+        if str(design.get("lvgl_version")) == "8":
+            for scope in [*design["pages"], *design.get("components", [])]:
+                for widget in scope.get("widgets", []):
+                    unsupported = unsupported_widget_setting("8", widget)
+                    if unsupported:
+                        raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
+    else:
+        design = normalize_project(spec, copy_data=False)
+        validate_project(design)
+        target = project_target(design)
+        if api_version > target.max_generator_api:
+            raise ValueError(f"LVGL {target.release} 尚不支持生成器 API v{api_version}")
+        if api_version not in {3, 4}:
+            raise ValueError("Generator API must be v3 or v4")
+
+    package_fonts = bool(design.get("display_target") or design.get("lvgl_release"))
+    embed_font = embed_lvgl_font or package_fonts
+    display_spec = project_for_display(design)
+    if display_spec is design:
+        # Keep display_spec shallow-copied at root so setting lvgl_version does not mutate caller dict.
+        display_spec = dict(design)
+    else:
+        display_spec = normalize_project(display_spec, copy_data=False)
+    device = device_manifest(design, display_spec)
+    return PreparedGeneration(
+        design_spec=design,
+        display_spec=display_spec,
+        device=device,
+        embed_lvgl_font=embed_font,
+        package_fonts=package_fonts,
+        resources=resources or ProjectAssets(),
+    )
+
+
+def materialize_generation_assets(
+    prep: PreparedGeneration,
+    out: Path,
+    *,
+    lvgl_version: str,
+    lvgl8_gif_playback: bool = False,
+) -> tuple[list[Path], list[str]]:
+    """Materialize image/asset dependencies and packaged display fonts into ``out``."""
+    prep.display_spec["lvgl_version"] = lvgl_version
+    dep_paths = list(materialize_dependencies(
+        prep.display_spec,
+        out,
+        resources=prep.resources,
+        lvgl8_gif_playback=lvgl8_gif_playback,
+    ))
+    font_sources: list[str] = []
+    if prep.package_fonts:
+        from infrastructure.lvgl_simulator import materialize_display_fonts
+        fonts = materialize_display_fonts(prep.display_spec, out)
+        dep_paths.extend(fonts)
+        font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
+    prep.dependency_paths = dep_paths
+    prep.font_sources = font_sources
+    return dep_paths, font_sources
+
+
+class DeliveryCollector:
+    """Tracks generated files, preserves unchanged timestamps, and caches emitted text."""
+
+    def __init__(self, out: Path, initial_paths: Iterable[Path] = ()) -> None:
+        self.out = Path(out)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.paths: list[Path] = list(initial_paths)
+        self.user_paths: list[Path] = []
+        self.source_texts: dict[str, str] = {}
+
+    def write(self, rel_path: str, content: str, *, cache_text: bool = False) -> Path:
+        norm = rel_path.replace("\\", "/")
+        if cache_text:
+            self.source_texts[norm] = content
+        path = write_generated(self.out / norm, content)
+        self.paths.append(path)
+        return path
+
+    def write_json(self, rel_path: str, payload: Any, *, indent: int | None = 2) -> Path:
+        if indent is None:
+            text = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+        else:
+            text = json.dumps(payload, ensure_ascii=False, indent=indent) + "\n"
+        return self.write(rel_path, text)
+
+    def write_user(self, rel_templates: Mapping[str, str], *, preserve: bool) -> list[Path]:
+        abs_templates = {self.out / rel: content for rel, content in rel_templates.items()}
+        self.user_paths.extend(abs_templates.keys())
+        written = write_user_files(abs_templates, preserve=preserve)
+        self.paths.extend(written)
+        return written
+
+    def inventory(self) -> list[str]:
+        return delivery_files(self.out, self.paths, self.user_paths)
+
+    def cleanup_stale(
+        self,
+        *,
+        keep_rel: Iterable[str],
+        keep_pages: set[str],
+        keep_components: set[str],
+    ) -> None:
+        """Delete stale generated files from previous runs without touching user files."""
+        keep_set = set(keep_rel)
+        old_manifest_path = self.out / "ui_manifest.json"
+        if old_manifest_path.is_file():
+            try:
+                old = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+                for rel in old.get("generated_files") or []:
+                    if rel.startswith("user/") or rel == "ui_strings.json":
+                        continue
+                    if rel not in keep_set:
+                        stale = self.out / rel
+                        if stale.is_file():
+                            stale.unlink(missing_ok=True)
+            except (json.JSONDecodeError, OSError):
+                pass
+        pages_dir = self.out / "pages"
+        if pages_dir.is_dir():
+            for path in pages_dir.glob("*.*"):
+                stem = path.stem
+                if stem.startswith("page_") or (stem.startswith("ui_page_") and stem not in keep_pages):
+                    path.unlink(missing_ok=True)
+        comps_dir = self.out / "components"
+        if comps_dir.is_dir():
+            for path in comps_dir.glob("*.*"):
+                stem = path.stem
+                if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_components):
+                    path.unlink(missing_ok=True)

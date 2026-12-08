@@ -2099,9 +2099,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
         widget_ids: set[str] = set()
         kinds: set[str] = set()
         structural = False
+        data_changed = False
 
         def compare_scope(scope_name: str, old_items: Any, new_items: Any, *, component: bool = False) -> None:
-            nonlocal structural
+            nonlocal structural, data_changed
             old_order = [str(item.get("name")) for item in (old_items or []) if isinstance(item, dict) and item.get("name") is not None]
             new_order = [str(item.get("name")) for item in (new_items or []) if isinstance(item, dict) and item.get("name") is not None]
             if old_order != new_order:
@@ -2149,6 +2150,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
                         new_style = right.get("style") if isinstance(right.get("style"), dict) else {}
                         changed_fields.discard("style")
                         changed_fields.update({key for key in set(old_style) | set(new_style) if old_style.get(key) != new_style.get(key)})
+                    if "external_control" in changed_fields or "binding" in changed_fields or "data_bindings" in changed_fields:
+                        data_changed = True
                     if changed_fields and changed_fields.issubset(hot_fields):
                         kinds.add("hot")
                     else:
@@ -2174,6 +2177,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "widget_ids": sorted(widget_ids),
             "hot": kinds == {"hot"},
             "structural": structural,
+            "data_changed": data_changed or structural,
         }
 
     def _write_spec_to_editor(
@@ -2196,20 +2200,29 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
         # Reconcile contract edits while retaining valid live data.  Removed
         # points and type changes are discarded by the session; its values are
         # never written back to the immutable document.
-        self._runtime_data.configure(spec, preserve=True)
-        self._runtime_commands.configure(spec, preserve=True)
-        self._runtime_data.set_active_page(spec, str(self.current_page or ""))
+        needs_data_reconfigure = (
+            bool(self._last_change_set.get("structural", True))
+            or bool(self._last_change_set.get("data_changed", True))
+            or before.get("data_contract") != spec.get("data_contract")
+            or before.get("model") != spec.get("model")
+        )
+        if needs_data_reconfigure:
+            self._runtime_data.configure(spec, preserve=True)
+            self._runtime_commands.configure(spec, preserve=True)
+            self._runtime_data.set_active_page(spec, str(self.current_page or ""))
+            self._prune_runtime_page_state_for_bindings(spec)
         self._invalidate_runtime_page_state(before, spec)
-        self._prune_runtime_page_state_for_bindings(spec)
         # WebView clients render DSL from document patches on demand.
         if sync_editor is None:
             sync_editor = self._on_ui is None
+        canonical_text: str | None = None
         if sync_editor:
+            canonical_text = canonical_dsl_text(spec)
             self.editor.delete("1.0", "end")
-            self.editor.insert("1.0", canonical_dsl_text(spec))
+            self.editor.insert("1.0", canonical_text)
         if mark_dirty:
             if sync_editor:
-                self._refresh_dirty_from_baseline()
+                self._refresh_dirty_from_baseline(canonical_text=canonical_text)
             elif self._last_transaction is not None:
                 # Avoid pretty-printing the whole project on a browser edit.
                 self._dirty = True

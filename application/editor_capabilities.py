@@ -188,12 +188,18 @@ def build_capability_catalog() -> dict[str, Any]:
 
 
 _CATALOG_CACHE: dict[str, Any] | None = None
+_PROP_SUPPORT_CACHE: dict[tuple[int, str, str, str], dict[str, Any]] = {}
+_EDITABLE_NAMES_CACHE: dict[tuple[int, str, str], frozenset[str]] = {}
+_KNOWN_PROPS_CACHE: dict[tuple[int, str], frozenset[str]] = {}
 
 
 def get_capability_catalog() -> dict[str, Any]:
     global _CATALOG_CACHE
     if _CATALOG_CACHE is None or int((_CATALOG_CACHE or {}).get("version") or 0) != CAPABILITY_CATALOG_VERSION:
         _CATALOG_CACHE = build_capability_catalog()
+        _PROP_SUPPORT_CACHE.clear()
+        _EDITABLE_NAMES_CACHE.clear()
+        _KNOWN_PROPS_CACHE.clear()
     return _CATALOG_CACHE
 
 
@@ -205,9 +211,26 @@ def widget_capability(type_name: str) -> dict[str, Any]:
     return build_widget_capability(type_name).to_dict()
 
 
+def known_property_names(type_name: str) -> frozenset[str]:
+    get_capability_catalog()
+    key = (CAPABILITY_CATALOG_VERSION, type_name)
+    cached = _KNOWN_PROPS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    cap = widget_capability(type_name)
+    names = frozenset(str(p.get("name")) for p in (cap.get("properties") or []))
+    _KNOWN_PROPS_CACHE[key] = names
+    return names
+
+
 def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str]:
     """WASM 与当前生成器共同支持的可编辑属性（含编辑器元数据）。"""
+    get_capability_catalog()
     backend: Backend = capability_backend(generator)
+    key = (CAPABILITY_CATALOG_VERSION, type_name, backend)
+    cached = _EDITABLE_NAMES_CACHE.get(key)
+    if cached is not None:
+        return set(cached)
     cap = widget_capability(type_name)
     names: set[str] = set()
     for prop in cap.get("properties") or []:
@@ -217,25 +240,40 @@ def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str
             names.add(str(prop["name"]))
     if type_name not in _TEXT_STYLE_TYPES:
         names.difference_update({"text_color", "font_size", "font_family"})
-    return names
+    frozen = frozenset(names)
+    _EDITABLE_NAMES_CACHE[key] = frozen
+    return set(frozen)
 
 
-def property_support(type_name: str, prop_name: str, *, generator: str = "v2") -> dict[str, Any]:
-    backend: Backend = capability_backend(generator)
+def property_support(
+    type_name: str,
+    prop_name: str,
+    *,
+    generator: str = "v2",
+    backend: Backend | None = None,
+) -> dict[str, Any]:
+    get_capability_catalog()
+    resolved_backend: Backend = backend if backend is not None else capability_backend(generator)
+    key = (CAPABILITY_CATALOG_VERSION, type_name, prop_name, resolved_backend)
+    cached = _PROP_SUPPORT_CACHE.get(key)
+    if cached is not None:
+        return cached
     for prop in widget_capability(type_name).get("properties") or []:
         if prop.get("name") == prop_name:
-            editor_only = prop.get(backend) == "editor_only" or prop_name in EDITOR_ONLY_FIELDS
-            supported = prop.get("wasm") == "supported" and prop.get(backend) == "supported"
-            return {
+            editor_only = prop.get(resolved_backend) == "editor_only" or prop_name in EDITOR_ONLY_FIELDS
+            supported = prop.get("wasm") == "supported" and prop.get(resolved_backend) == "supported"
+            result = {
                 "name": prop_name,
                 "wasm": prop.get("wasm"),
-                "generator": prop.get(backend),
+                "generator": prop.get(resolved_backend),
                 "editable": supported or editor_only,
                 "editor_only": editor_only,
                 "reason": prop.get("reason") or "",
             }
+            _PROP_SUPPORT_CACHE[key] = result
+            return result
     if prop_name in EDITOR_ONLY_FIELDS:
-        return {
+        result = {
             "name": prop_name,
             "wasm": "editor_only",
             "generator": "editor_only",
@@ -243,8 +281,9 @@ def property_support(type_name: str, prop_name: str, *, generator: str = "v2") -
             "editor_only": True,
             "reason": "仅编辑器元数据",
         }
-    # 未知字段：保留，但不视为当前面板可编辑。
-    return {
+        _PROP_SUPPORT_CACHE[key] = result
+        return result
+    result = {
         "name": prop_name,
         "wasm": "unsupported",
         "generator": "unsupported",
@@ -252,3 +291,5 @@ def property_support(type_name: str, prop_name: str, *, generator: str = "v2") -
         "editor_only": False,
         "reason": f"当前能力目录未声明属性 {prop_name}",
     }
+    _PROP_SUPPORT_CACHE[key] = result
+    return result

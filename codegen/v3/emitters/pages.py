@@ -26,7 +26,7 @@ from codegen.v3.emitters.bindings import (
     emit_external_control_wrappers,
 )
 from codegen.v3.emitters.events import emit_event_callbacks, emit_event_registrations
-from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics
+from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_statics
 from codegen.v3.emitters.widgets import emit_all_widgets
 from codegen.c_support import BEGIN, END
 
@@ -141,7 +141,8 @@ def emit_page_source(
     embed_font: bool = False,
 ) -> str:
     type_name = page_type_name(page)
-    pools = collect_style_pools(page)
+    pool_plan = build_style_pool_plan(page)
+    pools = pool_plan.pools
     by_id = widgets_by_id(page)
 
     source = CWriter()
@@ -185,7 +186,7 @@ def emit_page_source(
         source.end_block()
         source.blank()
 
-    emit_style_statics(source, pools)
+    emit_style_statics(source, pools, lvgl_version=project.lvgl_version)
     emit_event_callbacks(source, page, project)
 
     source.blank()
@@ -199,8 +200,6 @@ def emit_page_source(
     source.line("page->router = router;")
     source.line("page->hooks = hooks;")
     source.line("page->user_data = user_data;")
-    if pools:
-        source.line("ui_styles_init();")
     source.line("page->root = lv_obj_create(parent);")
     source.line("if (!page->root) return false;")
     source.line("lv_obj_remove_style_all(page->root);")
@@ -215,7 +214,7 @@ def emit_page_source(
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
         source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
 
-    emit_all_widgets(source, page, project, embed_font=embed_font, live_preview=live_preview)
+    emit_all_widgets(source, page, project, embed_font=embed_font, live_preview=live_preview, pool_plan=pool_plan)
     emit_event_registrations(source, page)
 
     keyboards = [w for w in page.widgets if w.kind == WidgetKind.KEYBOARD]

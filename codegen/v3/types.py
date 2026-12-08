@@ -21,18 +21,28 @@ from codegen.v3.enums import (
 T = TypeVar("T")
 
 
-@dataclass(frozen=True)
+_COLOR_PARSE_CACHE: dict[str, "Color"] = {}
+
+
+@dataclass(frozen=True, slots=True)
 class Color:
     rgb: int  # 0xRRGGBB
 
     @staticmethod
     def parse(text: str, *, dsl_path: str = "") -> "Color":
+        if isinstance(text, str):
+            cached = _COLOR_PARSE_CACHE.get(text)
+            if cached is not None:
+                return cached
         raw = str(text or "").strip()
         if raw.startswith("#"):
             raw = raw[1:]
         if len(raw) != 6:
             raise ValueError(f"invalid color at {dsl_path or 'color'}: {text!r}")
-        return Color(int(raw, 16))
+        color = Color(int(raw, 16))
+        if isinstance(text, str) and len(_COLOR_PARSE_CACHE) < 1024:
+            _COLOR_PARSE_CACHE[text] = color
+        return color
 
     def as_hex_c(self) -> str:
         return f"0x{self.rgb:06X}"
@@ -68,7 +78,7 @@ class Sourced(Generic[T]):
     dsl_path: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StyleProp:
     name: str
     value: int | str | Color | float

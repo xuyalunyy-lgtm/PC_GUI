@@ -13,10 +13,16 @@ from typing import Any
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
 from codegen.motion import emit_entry, emit_navigation, motion_header, uses_motion
-from codegen.device_requirements import compile_checks, device_manifest
+from codegen.device_requirements import compile_checks
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
-from codegen.project_files import delivery_files, write_generated as _write, write_user_files
+from codegen.pipeline import (
+    DeliveryCollector,
+    emit_const_style_tables,
+    materialize_generation_assets,
+    prepare_generation_target,
+)
+from codegen.project_files import write_generated as _write
 from codegen.runtime_state import (
     emit_route_snapshots,
     emit_runtime_state_declarations,
@@ -52,34 +58,7 @@ _POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", 
 
 
 def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:
-    if not pools:
-        return
-    source.line("#if LVGL_VERSION_MAJOR == 8 || LV_VERSION_CHECK(9, 2, 0)")
-    source.line("#define UI_STYLE_PROPERTY(id) (id)")
-    source.line("#else")
-    source.comment("LVGL 9.0/9.1 store pointers to property IDs in const styles.")
-    source.line("#define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })")
-    source.line("#endif")
-    for name, props in pools.items():
-        var = f"ui_style_{name}"
-        source.begin_block(f"static const lv_style_const_prop_t {var}_props[] =")
-        for key, value in props.items():
-            if key.endswith("_color"):
-                rgb = int(str(value)[1:], 16)
-                channels = ", ".join(f"0x{(rgb >> shift) & 255:02X}" for shift in (16, 8, 0))
-                field = f".color = LV_COLOR_MAKE({channels})"
-            else:
-                field = f".num = {int(value)}"
-            keys = ("pad_left", "pad_right", "pad_top", "pad_bottom") if key == "pad_all" else (key,)
-            for prop in keys:
-                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop.upper()}), {{ {field} }} }},")
-        if lvgl_version != "8":
-            source.line("LV_STYLE_CONST_PROPS_END")
-        source.end_block(";")
-        array = f"{var}_props" if lvgl_version == "8" else f"(void *){var}_props"
-        source.line(f"static LV_STYLE_CONST_INIT({var}, {array});")
-    source.line("#undef UI_STYLE_PROPERTY")
-    source.blank()
+    emit_const_style_tables(source, pools, lvgl_version=lvgl_version)
 
 
 def _widget_by_id(page: PageIR) -> dict[str, WidgetIR]:
@@ -1635,100 +1614,70 @@ def generate_v2(
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
 ) -> list[Path]:
-    from domain.display_profile import project_for_display
-    from domain.lvgl_targets import unsupported_widget_setting
-    validate_spec(spec)
-    project_spec = normalize_project(spec, copy_data=False)
-    if str(project_spec.get("lvgl_version")) == "8":
-        for scope in [*project_spec["pages"], *project_spec.get("components", [])]:
-            for widget in scope.get("widgets", []):
-                unsupported = unsupported_widget_setting("8", widget)
-                if unsupported:
-                    raise ValueError(f"{scope['name']}.{widget['id']}: {unsupported[1]}")
-    package_fonts = bool(spec.get("display_target") or spec.get("lvgl_release"))
-    embed_lvgl_font = embed_lvgl_font or package_fonts
-    design = project_spec
-    spec = project_for_display(spec)
-    project = lower_project(spec, generator_api_version=2)
-    project_spec = normalize_project(spec, copy_data=False)
-    project_spec["lvgl_version"] = project.lvgl_version
-    device = device_manifest(design, project_spec)
-    dependency_paths = materialize_dependencies(project_spec, out, resources=resources,
-                                               lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"])
-    font_sources = []
-    if package_fonts:
-        from infrastructure.lvgl_simulator import materialize_display_fonts
-        fonts = materialize_display_fonts(spec, out)
-        dependency_paths.extend(fonts)
-        font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
-    out.mkdir(parents=True, exist_ok=True)
+    out = Path(out)
+    prep = prepare_generation_target(
+        spec,
+        api_version=2,
+        out=out,
+        embed_lvgl_font=embed_lvgl_font,
+        resources=resources,
+        validate_v2_spec=True,
+    )
+    project_spec = prep.display_spec
+    device = prep.device
+    embed_lvgl_font = prep.embed_lvgl_font
+    project = lower_project(project_spec, generator_api_version=2)
+    dependency_paths, font_sources = materialize_generation_assets(
+        prep,
+        out,
+        lvgl_version=project.lvgl_version,
+        lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"],
+    )
+    delivery = DeliveryCollector(out, dependency_paths)
     export_legacy_slots(out)
-    paths: list[Path] = list(dependency_paths)
     if uses_motion(project_spec):
-        paths.append(_write(out / "ui_motion.h", motion_header()))
+        delivery.write("ui_motion.h", motion_header())
     if project.lvgl_version == "8":
         from codegen.lvgl8 import HEADER
-        paths.append(_write(out / "ui_lvgl8.h", HEADER))
+        delivery.write("ui_lvgl8.h", HEADER)
 
     for page in project.pages:
         header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
-        paths.append(_write(out / "pages" / f"ui_page_{page.name}.h", header))
-        paths.append(_write(out / "pages" / f"ui_page_{page.name}.c", source))
+        delivery.write(f"pages/ui_page_{page.name}.h", header)
+        delivery.write(f"pages/ui_page_{page.name}.c", source)
 
     for component in project.components:
         header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version)
-        paths.append(_write(out / "components" / f"ui_component_{component.name}.h", header))
-        paths.append(_write(out / "components" / f"ui_component_{component.name}.c", source))
+        delivery.write(f"components/ui_component_{component.name}.h", header)
+        delivery.write(f"components/ui_component_{component.name}.c", source)
 
-    paths.append(_write(out / "ui_controls.h", emit_controls_header(project)))
+    delivery.write("ui_controls.h", emit_controls_header(project))
 
     router_h, router_c = emit_router_files(project)
-    paths.append(_write(out / "router" / "ui_router.h", router_h))
-    paths.append(_write(out / "router" / "ui_router.c", compile_checks(device) + router_c))
+    delivery.write("router/ui_router.h", router_h)
+    delivery.write("router/ui_router.c", compile_checks(device) + router_c)
 
-    paths.append(_write(out / "ui_common.h", emit_common_header()))
-    paths.append(_write(out / "ui_hooks.h", emit_hooks_header(project)))
-    paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(project)))
+    delivery.write("ui_common.h", emit_common_header())
+    delivery.write("ui_hooks.h", emit_hooks_header(project))
+    delivery.write("ui_generated.h", emit_ui_generated_header(project))
 
     stub_h, stub_c = emit_user_hooks_stub()
-    user_files = {out / "user/ui_user_hooks.h": stub_h, out / "user/ui_user_hooks.c": stub_c}
-    paths.extend(write_user_files(user_files, preserve=preserve_user))
+    delivery.write_user(
+        {"user/ui_user_hooks.h": stub_h, "user/ui_user_hooks.c": stub_c},
+        preserve=preserve_user,
+    )
 
     build = device_build(project, font_sources)
-    paths.append(_write(out / "CMakeLists.txt", build.cmake(project.project)))
+    delivery.write("CMakeLists.txt", build.cmake(project.project))
     if project.translations:
-        paths.append(_write(out / "ui_strings.json", json.dumps(project.translations, ensure_ascii=False, indent=2) + "\n"))
+        delivery.write_json("ui_strings.json", project.translations)
     manifest = json.loads(emit_manifest(project, build=build))
     manifest.update(device)
-    manifest["generated_files"] = delivery_files(out, paths, user_files)
-    # delete stale generated files recorded previously + leftover v1 names
-    old_manifest_path = out / "ui_manifest.json"
-    if old_manifest_path.is_file():
-        try:
-            old = json.loads(old_manifest_path.read_text(encoding="utf-8"))
-            for rel in old.get("generated_files") or []:
-                # Direct generation has no ownership receipt for user-edited translations.
-                if rel.startswith("user/") or rel == "ui_strings.json":
-                    continue
-                if rel not in manifest["generated_files"]:
-                    stale = out / rel
-                    if stale.is_file():
-                        stale.unlink()
-        except json.JSONDecodeError:
-            pass
-    keep_pages = {f"ui_page_{page.name}" for page in project.pages}
-    keep_comps = {f"ui_component_{component.name}" for component in project.components}
-    pages_dir = out / "pages"
-    if pages_dir.is_dir():
-        for path in pages_dir.glob("*.*"):
-            stem = path.stem
-            if stem.startswith("page_") or (stem.startswith("ui_page_") and stem not in keep_pages):
-                path.unlink(missing_ok=True)
-    comps_dir = out / "components"
-    if comps_dir.is_dir():
-        for path in comps_dir.glob("*.*"):
-            stem = path.stem
-            if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_comps):
-                path.unlink(missing_ok=True)
-    paths.append(_write(out / "ui_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"))
-    return paths
+    manifest["generated_files"] = delivery.inventory()
+    delivery.cleanup_stale(
+        keep_rel=manifest["generated_files"],
+        keep_pages={f"ui_page_{page.name}" for page in project.pages},
+        keep_components={f"ui_component_{component.name}" for component in project.components},
+    )
+    delivery.write_json("ui_manifest.json", manifest)
+    return delivery.paths

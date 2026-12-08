@@ -10,11 +10,22 @@ from dataclasses import dataclass, field
 class CWriter:
     indent_unit: str = "    "
     _lines: list[str] = field(default_factory=list)
-    _indent: int = 0
+    _indent_level: int = 0
+    _indent_prefix: str = ""
+
+    @property
+    def _indent(self) -> int:
+        return self._indent_level
+
+    @_indent.setter
+    def _indent(self, value: int) -> None:
+        level = max(0, int(value))
+        self._indent_level = level
+        self._indent_prefix = self.indent_unit * level
 
     def line(self, text: str = "") -> None:
         if text:
-            self._lines.append(f"{self.indent_unit * self._indent}{text}")
+            self._lines.append(f"{self._indent_prefix}{text}")
         else:
             self._lines.append("")
 
@@ -31,20 +42,28 @@ class CWriter:
 
     def source_marker(self, dsl_path: str, *, entity: str, object_id: str) -> None:
         """写入机器可读定位标记，供 DSL→C source map 精确记录代码区段。"""
-        payload = json.dumps(
-            {"dsl_path": dsl_path, "entity": entity, "object_id": object_id},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).replace("*/", "* /")
-        self.line(f"/* @ui-source {payload} */")
+        # Fast path for standard ASCII identifiers/paths without quotes/backslashes/comment-close.
+        if (
+            '"' not in dsl_path and "\\" not in dsl_path and "*/" not in dsl_path
+            and '"' not in object_id and "\\" not in object_id and "*/" not in object_id
+            and '"' not in entity and "\\" not in entity and "*/" not in entity
+        ):
+            payload = f'{{"dsl_path":"{dsl_path}","entity":"{entity}","object_id":"{object_id}"}}'
+        else:
+            payload = json.dumps(
+                {"dsl_path": dsl_path, "entity": entity, "object_id": object_id},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).replace("*/", "* /")
+        self._lines.append(f"{self._indent_prefix}/* @ui-source {payload} */")
 
     def begin_block(self, header: str) -> None:
-        self.line(f"{header} {{")
-        self._indent += 1
+        self._lines.append(f"{self._indent_prefix}{header} {{")
+        self._indent = self._indent_level + 1
 
     def end_block(self, suffix: str = "") -> None:
-        self._indent = max(0, self._indent - 1)
-        self.line(f"}}{suffix}")
+        self._indent = self._indent_level - 1
+        self._lines.append(f"{self._indent_prefix}}}{suffix}")
 
     def include_sys(self, name: str) -> None:
         self.line(f"#include <{name}>")

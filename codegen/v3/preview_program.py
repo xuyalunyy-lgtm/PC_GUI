@@ -90,7 +90,8 @@ class PreviewProgram:
         }
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        from codegen.pipeline import format_line_array_json
+        return format_line_array_json(self.to_dict(), "ops")
 
 
 def _size_payload(size: SizeExpr) -> dict[str, Any]:
@@ -533,10 +534,9 @@ def write_preview_program(
     fonts: list[dict[str, Any]] | None = None,
 ):
     from pathlib import Path
+    from codegen.project_files import write_generated
     program = emit_preview_program(
         project, generation=generation, page_name=page_name, fonts=fonts
     )
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(program.to_json(), encoding="utf-8", newline="\n")
+    path = write_generated(Path(path), program.to_json())
     return path, program

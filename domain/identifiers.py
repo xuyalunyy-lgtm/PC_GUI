@@ -19,11 +19,16 @@ C_RESERVED_IDENTIFIERS = frozenset({
 })
 
 
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]")
+_MULTI_UNDERSCORE_RE = re.compile(r"_+")
+
+
 def c_ident(name: str) -> str:
     ident = str(name or "widget")
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
-        ident = "w_" + re.sub(r"[^A-Za-z0-9_]", "_", ident)
-        ident = re.sub(r"_+", "_", ident).strip("_") or "widget"
+    if not _IDENT_RE.fullmatch(ident):
+        ident = "w_" + _NON_IDENT_RE.sub("_", ident)
+        ident = _MULTI_UNDERSCORE_RE.sub("_", ident).strip("_") or "widget"
         if ident[0].isdigit():
             ident = "w_" + ident
     if ident in C_RESERVED_IDENTIFIERS:
@@ -34,7 +39,7 @@ def c_ident(name: str) -> str:
 def image_symbol(asset: str | Path) -> str:
     """Keep the historical basename-derived symbol independent of host separators."""
     stem = PurePosixPath(str(asset).replace("\\", "/")).stem
-    return "ui_img_" + re.sub(r"[^A-Za-z0-9_]", "_", stem)
+    return "ui_img_" + _NON_IDENT_RE.sub("_", stem)
 
 
 def image_safe_identifiers(names: Iterable[str], image_symbols: Iterable[str], *, reserved: Iterable[str] = ()) -> dict[str, str]:

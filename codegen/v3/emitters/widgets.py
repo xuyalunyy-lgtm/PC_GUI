@@ -16,7 +16,7 @@ from codegen.v3.emitters._util import (
     widget_access,
 )
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
-from codegen.v3.emitters.styles import collect_style_pools, emit_widget_styles
+from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan, emit_widget_styles
 from codegen.c_support import c_utf8_string
 
 
@@ -47,6 +47,7 @@ def emit_widget_create(
     *,
     embed_font: bool,
     live_preview: bool,
+    pool_plan: StylePoolPlan | None = None,
 ) -> None:
     source.source_marker(widget.dsl_path, entity="widget", object_id=widget.object_id)
     parent_c = parents.get(widget.parent_id, "page->root")
@@ -110,7 +111,14 @@ def emit_widget_create(
                  failure=f"ui_page_{page.name}_deinit(page); return false;")
     emit_layout(source, widget)
     emit_grid_cell(source, widget)
-    emit_widget_styles(source, widget, pools, embed_font=embed_font)
+    emit_widget_styles(
+        source,
+        widget,
+        pools,
+        embed_font=embed_font,
+        pool_plan=pool_plan,
+        lvgl_version=project.lvgl_version,
+    )
 
     if live_preview:
         source.line(f'ui_live_register("{widget.object_id}", {obj});')
@@ -200,13 +208,15 @@ def emit_all_widgets(
     *,
     embed_font: bool,
     live_preview: bool,
+    pool_plan: StylePoolPlan | None = None,
 ) -> dict:
-    pools = collect_style_pools(page)
+    plan = pool_plan if pool_plan is not None else build_style_pool_plan(page)
+    pools = plan.pools
     parents: dict[str | None, str] = {None: "page->root"}
     flex_parents = flex_parent_ids(page)
     for widget in page.widgets:
         emit_widget_create(
             source, page, project, widget, parents, flex_parents, pools,
-            embed_font=embed_font, live_preview=live_preview,
+            embed_font=embed_font, live_preview=live_preview, pool_plan=plan,
         )
     return pools

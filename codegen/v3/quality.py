@@ -18,7 +18,13 @@ SEVERITY_DEGRADED = "degraded"
 SEVERITY_ADVICE = "advice"
 
 
-def build_warning_report(project: ProjectIR, *, resources: ProjectAssets | None = None, image_dir: Path | None = None) -> dict[str, Any]:
+def build_warning_report(
+    project: ProjectIR,
+    *,
+    resources: ProjectAssets | None = None,
+    image_dir: Path | None = None,
+    resources_records: tuple | None = None,
+) -> dict[str, Any]:
     """结构化警告：阻断 / 降级 / 建议。"""
     items: list[dict[str, str]] = []
     for warning in project.warnings:
@@ -51,7 +57,8 @@ def build_warning_report(project: ProjectIR, *, resources: ProjectAssets | None 
         raise TypeError("pass either resources or image_dir, not both")
     resources = resources or ProjectAssets(image_dir.absolute() if image_dir is not None else None)
     image_root = resources.image_dir
-    used_assets = {item.key for item in collect_resources(project) if item.kind == "image"}
+    records = resources_records if resources_records is not None else collect_resources(project)
+    used_assets = {item.key for item in records if item.kind == "image"}
     if image_root is not None and image_root.is_dir():
         for path in sorted(image_root.rglob("*")):
             name = path.relative_to(image_root).as_posix()
@@ -104,10 +111,16 @@ def build_warning_report(project: ProjectIR, *, resources: ProjectAssets | None 
     }
 
 
-def build_budget_report(project: ProjectIR, generated_files: list[Path] | None = None) -> dict[str, Any]:
+def build_budget_report(
+    project: ProjectIR,
+    generated_files: list[Path] | None = None,
+    *,
+    resources_records: tuple | None = None,
+    context_budget: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """ROM/RAM 预算报告（带估算口径说明）。"""
-    context = estimate_context_bytes(project)
-    resources = collect_resources(project)
+    context = context_budget if context_budget is not None else estimate_context_bytes(project)
+    resources = resources_records if resources_records is not None else collect_resources(project)
     source_bytes = 0
     object_files = 0
     if generated_files:
@@ -196,32 +209,45 @@ def build_budget_report(project: ProjectIR, generated_files: list[Path] | None =
     }
 
 
-def build_source_map(out_dir: Path, project: ProjectIR) -> dict[str, Any]:
+def build_source_map(
+    out_dir: Path,
+    project: ProjectIR,
+    *,
+    source_texts: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """读取生成器写入的 source marker，精确生成 DSL→C 代码区段。"""
     entries: list[dict[str, Any]] = []
+    prefix = "/* @ui-source "
+    prefix_len = len(prefix)
 
     def scan_file(rel: str) -> None:
-        path = out_dir / rel
-        if not path.is_file():
-            return
-        lines = path.read_text(encoding="utf-8").splitlines()
+        norm = rel.replace("\\", "/")
+        if source_texts is not None and norm in source_texts:
+            raw_text = source_texts[norm]
+        else:
+            path = out_dir / rel
+            if not path.is_file():
+                return
+            raw_text = path.read_text(encoding="utf-8")
+        lines = raw_text.splitlines()
         markers: list[tuple[int, dict[str, Any]]] = []
-        prefix = "/* @ui-source "
         for index, text in enumerate(lines, 1):
             stripped = text.strip()
             if not stripped.startswith(prefix) or not stripped.endswith(" */"):
                 continue
             try:
-                payload = json.loads(stripped[len(prefix):-3])
+                payload = json.loads(stripped[prefix_len:-3])
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
             if isinstance(payload, dict):
                 markers.append((index, payload))
+        total_lines = len(lines)
+        marker_count = len(markers)
         for marker_index, (line_no, payload) in enumerate(markers):
-            next_line = markers[marker_index + 1][0] if marker_index + 1 < len(markers) else len(lines) + 1
+            next_line = markers[marker_index + 1][0] if marker_index + 1 < marker_count else total_lines + 1
             entries.append({
                 "dsl_path": str(payload.get("dsl_path") or ""),
-                "file": rel.replace("\\", "/"),
+                "file": norm,
                 "line": line_no + 1,
                 "end_line": max(line_no + 1, next_line - 1),
                 "marker_line": line_no,
@@ -244,21 +270,32 @@ def build_source_map(out_dir: Path, project: ProjectIR) -> dict[str, Any]:
     }
 
 
-def write_quality_artifacts(out_dir: Path, project: ProjectIR, generated: list[Path], *, resources: ProjectAssets | None = None, image_dir: Path | None = None) -> list[Path]:
-    out_dir = Path(out_dir)
-    paths: list[Path] = []
-    warnings = build_warning_report(project, resources=resources, image_dir=image_dir)
-    budget = build_budget_report(project, generated_files=generated)
-    source_map = build_source_map(out_dir, project)
+def write_quality_artifacts(
+    out_dir: Path,
+    project: ProjectIR,
+    generated: list[Path],
+    *,
+    resources: ProjectAssets | None = None,
+    image_dir: Path | None = None,
+    source_texts: dict[str, str] | None = None,
+    resources_records: tuple | None = None,
+    context_budget: dict[str, Any] | None = None,
+) -> list[Path]:
+    from codegen.pipeline import format_line_array_json
+    from codegen.project_files import write_generated
 
-    for name, payload in (
-        ("ui_warnings.json", warnings),
-        ("ui_budget_report.json", budget),
-        ("ui_source_map.json", source_map),
-    ):
-        path = out_dir / name
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        paths.append(path)
+    out_dir = Path(out_dir)
+    records = resources_records if resources_records is not None else collect_resources(project)
+    budget_ctx = context_budget if context_budget is not None else estimate_context_bytes(project)
+    warnings = build_warning_report(project, resources=resources, image_dir=image_dir, resources_records=records)
+    budget = build_budget_report(project, generated_files=generated, resources_records=records, context_budget=budget_ctx)
+    source_map = build_source_map(out_dir, project, source_texts=source_texts)
+
+    paths: list[Path] = [
+        write_generated(out_dir / "ui_warnings.json", json.dumps(warnings, ensure_ascii=False, indent=2) + "\n"),
+        write_generated(out_dir / "ui_budget_report.json", json.dumps(budget, ensure_ascii=False, indent=2) + "\n"),
+        write_generated(out_dir / "ui_source_map.json", format_line_array_json(source_map, "entries")),
+    ]
     return paths
 
 

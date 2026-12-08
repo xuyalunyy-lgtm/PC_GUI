@@ -17,6 +17,7 @@ from application.document_lifecycle import (
     pick_open_file,
     pick_open_json_file,
     pick_save_json_file,
+    content_fingerprint,
     spec_fingerprint,
 )
 from application.dsl_patch import diff_docs
@@ -236,11 +237,20 @@ class ProjectIO:
             return self._document_path.name
         return "未命名工程"
 
-    def _current_fingerprint(self) -> str:
-        return spec_fingerprint(self._document.spec)
+    def _current_fingerprint(self, *, canonical_text: str | None = None) -> str:
+        doc_rev = self._document.revision
+        cached = getattr(self, "_cached_spec_fingerprint", None)
+        if cached is not None and cached[0] == doc_rev and cached[1] is self._document.spec:
+            return cached[2]
+        if canonical_text is not None:
+            digest = content_fingerprint(canonical_text)
+        else:
+            digest = spec_fingerprint(self._document.spec)
+        self._cached_spec_fingerprint = (doc_rev, self._document.spec, digest)
+        return digest
 
-    def _refresh_dirty_from_baseline(self) -> None:
-        current = self._current_fingerprint()
+    def _refresh_dirty_from_baseline(self, *, canonical_text: str | None = None) -> None:
+        current = self._current_fingerprint(canonical_text=canonical_text)
         dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
         self._dirty = dirty
         self._schedule_recovery_draft()

@@ -9,7 +9,7 @@ from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
-from codegen.v3.emitters.styles import collect_style_pools, emit_style_statics, emit_widget_styles
+from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_statics, emit_widget_styles
 from codegen.c_support import BEGIN, END, c_utf8_string
 from codegen.v3.emitters.widgets import configure_widget
 from codegen.widget_content import content_parent, emit_content
@@ -208,7 +208,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         widgets=component.widgets,
         callback_names=(),
     )
-    pools = collect_style_pools(fake_page)
+    pool_plan = build_style_pool_plan(fake_page)
+    pools = pool_plan.pools
 
     header = CWriter()
     header.comment(f"Generated component API v{project.generator_api_version}: {name}")
@@ -275,7 +276,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.line(BEGIN)
-    emit_style_statics(source, pools)
+    emit_style_statics(source, pools, lvgl_version=project.lvgl_version)
     if project.generator_api_version >= 4:
         emit_component_event_callbacks(source, component, project)
 
@@ -288,8 +289,6 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source.line("memset(comp, 0, sizeof(*comp));")
     if project.generator_api_version >= 4:
         source.line("comp->router = router;")
-    if pools:
-        source.line("ui_styles_init();")
     source.line("comp->root = lv_obj_create(parent);")
     source.line("if (!comp->root) return false;")
     if component.plain_root:
@@ -336,7 +335,16 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
                 f"LV_GRID_ALIGN_{cell.y_align.value.upper()}, {cell.row}, {cell.row_span});"
             )
         visual = _comp_internal_access(widget.visual_ident) if widget.visual_ident else obj
-        emit_widget_styles(source, widget, pools, embed_font=embed_font, obj=visual, control=obj)
+        emit_widget_styles(
+            source,
+            widget,
+            pools,
+            embed_font=embed_font,
+            obj=visual,
+            control=obj,
+            pool_plan=pool_plan,
+            lvgl_version=project.lvgl_version,
+        )
 
     source.line(
         f"if (!ui_component_{name}_apply_props(comp, props)) {{ "

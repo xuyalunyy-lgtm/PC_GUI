@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 from codegen.issues import GenerationIssue
 from domain.data_contract import collect_data_contract_issues
-from application.editor_capabilities import EDITOR_ONLY_FIELDS, property_support, widget_capability
+from application.editor_capabilities import EDITOR_ONLY_FIELDS, known_property_names, property_support, widget_capability
 from infrastructure.assets import image_output_conflicts, missing_image_message
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 from domain.project import STYLE_PROPERTIES, normalize_project, validate_spec
@@ -198,6 +198,14 @@ def _check_event_targets(
     return findings
 
 
+_CAP_SKIP_ROOT_KEYS = frozenset({
+    "events", "styles", "widgets", "layout", "grid",
+    "id", "type", "parent", "x", "y", "width", "height", "style", "binding",
+    "focusable", "focus_order", "external_control", "scrollable", "component",
+    "props", "data_bindings", "animation", "text_key",
+})
+
+
 def _check_capability_fields(
     page_id: str,
     widget: dict[str, Any],
@@ -206,6 +214,7 @@ def _check_capability_fields(
     generator: str,
     lvgl_version: str,
     revision: int,
+    backend: Any = None,
 ) -> list[GenerationIssue]:
     findings: list[GenerationIssue] = []
     type_name = str(widget.get("type") or "")
@@ -216,8 +225,8 @@ def _check_capability_fields(
                        dsl_path=f"{dsl_path}/{prop}", page_id=page_id, widget_id=str(widget.get("id") or ""),
                        property=prop, revision=revision)]
     cap = widget_capability(type_name)
-    backend = capability_backend(generator)
-    if cap.get(backend) == "unsupported" or cap.get("wasm") == "unsupported":
+    resolved_backend = backend if backend is not None else capability_backend(generator)
+    if cap.get(resolved_backend) == "unsupported" or cap.get("wasm") == "unsupported":
         findings.append(_issue(
             "error", "capability", "widget.unsupported",
             f"{page_id}.{widget.get('id')}: 控件类型 {type_name} 不被当前 WASM/生成器支持",
@@ -226,28 +235,17 @@ def _check_capability_fields(
         ))
         return findings
 
-    known_props = {str(p.get("name")) for p in (cap.get("properties") or [])}
-    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
-    candidates = {key: widget.get(key) for key in widget.keys() if key not in {"events", "styles", "widgets", "layout", "grid"}}
-    for key, value in list(candidates.items()) + [(f"style.{k}", v) for k, v in style.items()]:
-        plain = key.split(".", 1)[-1]
-        if plain in {
-            "id", "type", "parent", "x", "y", "width", "height", "style", "binding",
-            "focusable", "focus_order", "external_control", "scrollable", "component",
-            "props", "data_bindings", "animation", "text_key",
-        }:
-            continue
+    known_props = known_property_names(type_name)
+
+    def _check_plain(plain: str, value: Any) -> None:
         if plain in EDITOR_ONLY_FIELDS or (plain == "placeholder" and type_name == "textarea"):
-            continue
-        if key.startswith("style.") and plain in STYLE_PROPERTIES:
-            continue
-        support = property_support(type_name, plain, generator=generator)
+            return
+        support = property_support(type_name, plain, generator=generator, backend=resolved_backend)
         if support.get("editor_only"):
-            continue
-        if plain in known_props and support.get("editable"):
-            continue
-        if plain in known_props and not support.get("editable"):
-            # 已有值但当前后端不支持：保留数据，报告错误阻止“生成成功”。
+            return
+        if plain in known_props:
+            if support.get("editable"):
+                return
             if value is not None and value != "":
                 findings.append(_issue(
                     "error", "capability", "property.unsupported",
@@ -256,17 +254,27 @@ def _check_capability_fields(
                     dsl_path=f"{dsl_path}/{plain}", page_id=page_id,
                     widget_id=str(widget.get("id") or ""), property=plain, revision=revision,
                 ))
-            continue
-        # 目录未声明的额外字段：若像生成相关配置，报错；否则 info。
-        if plain.startswith("_") or plain in {"name"}:
-            continue
-        if value is not None and value != "" and plain not in known_props:
+            return
+        if plain.startswith("_") or plain == "name":
+            return
+        if value is not None and value != "":
             findings.append(_issue(
                 "warning", "capability", "property.unknown",
                 f"{page_id}.{widget.get('id')}.{plain}: 未识别字段，已保留原值",
                 dsl_path=f"{dsl_path}/{plain}", page_id=page_id,
                 widget_id=str(widget.get("id") or ""), property=plain, revision=revision,
             ))
+
+    for key, value in widget.items():
+        if key in _CAP_SKIP_ROOT_KEYS:
+            continue
+        _check_plain(key, value)
+    style = widget.get("style")
+    if isinstance(style, dict) and style:
+        for skey, svalue in style.items():
+            if skey in STYLE_PROPERTIES or skey in _CAP_SKIP_ROOT_KEYS:
+                continue
+            _check_plain(skey, svalue)
     return findings
 
 
@@ -443,9 +451,11 @@ def diagnose_project(
         findings.append(structure_issue)
 
     targets = _EventTargets(project)
+    backend = capability_backend(generator)
+    lvgl_version = str(project.get("lvgl_version"))
     for page_id, widget, dsl_path in _iter_page_widgets(project):
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision, backend=backend))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -454,7 +464,7 @@ def diagnose_project(
     for comp_name, widget, dsl_path in _iter_component_widgets(project):
         page_id = f"component:{comp_name}"
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
-        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
+        findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision, backend=backend))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
