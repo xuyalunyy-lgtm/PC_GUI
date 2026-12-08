@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.motion import emit_navigation
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import EventAction, WidgetKind
 from codegen.v3.ir import ComponentIR, EventIR, PageIR, ProjectIR, WidgetIR
@@ -45,7 +46,7 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
     access = access or widget_access
     payload = event.payload
     if event.action == EventAction.NAVIGATE and isinstance(payload, EventActionNavigate):
-        source.line(f"ui_router_navigate({owner}->router, UI_PAGE_ID_{payload.page.upper()});")
+        emit_navigation(source, owner, payload.page, payload.transition, payload.duration_ms)
         return
     if event.action == EventAction.BACK:
         source.line(f"ui_router_back({owner}->router);")
@@ -132,7 +133,8 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
             if target.kind == WidgetKind.ARC:
                 source.line(f"{cap.value_setter}({obj}, {int(value)});")
             else:
-                source.line(f"{cap.value_setter}({obj}, {int(value)}, LV_ANIM_OFF);")
+                ease = "LV_ANIM_ON" if target.value_ms else "LV_ANIM_OFF"
+                source.line(f"{cap.value_setter}({obj}, {int(value)}, {ease});")
             return
         if prop == "text":
             _emit_set_text(source, target, obj, str(value), event.dsl_path, owner=owner)

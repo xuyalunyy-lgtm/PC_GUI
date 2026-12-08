@@ -15,7 +15,7 @@
   ]);
   const EVENT_BINDING_FIELDS = new Set([
     "event_trigger", "event_action", "event_page", "event_target",
-    "event_property", "event_value", "event_callback",
+    "event_property", "event_value", "event_callback", "event_transition", "event_duration",
   ]);
   // These fields update document structure or control bindings, so they do
   // not use the per-frame visual preview path.  They still follow the same
@@ -1364,6 +1364,13 @@
       const page = String((form.elements.event_page && form.elements.event_page.value) || "");
       if (!page) return fail("选择跳转页面后将自动保存事件", "event_page");
       event.page = page;
+      const effect = form.elements.event_transition?.value;
+      if (effect) {
+        const duration = Number(form.elements.event_duration.value);
+        if (!Number.isInteger(duration) || duration < 1 || duration > 10000) return fail("转场时长应为 1–10000 毫秒", "event_duration");
+        event.transition = effect;
+        event.duration_ms = duration;
+      }
     }
     if (["toggle", "show", "hide", "set"].includes(action)) {
       const target = String((form.elements.event_target && form.elements.event_target.value) || "").trim();
@@ -1438,6 +1445,8 @@
     };
     assign("event_action", event && event.action);
     assign("event_page", event && event.page);
+    assign("event_transition", event?.transition);
+    assign("event_duration", event?.duration_ms ?? 250);
     assign("event_target", event && event.target);
     assign("event_property", event && event.property || "value");
     assign("event_value", event && event.value);
@@ -1860,6 +1869,7 @@
       if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
       if ("grid_enabled" in next) $("grid-enabled").checked = !!next.grid_enabled;
       if (next.language) $("language").value = next.language === "English" ? "English" : "中文";
+      projectTools.sync(next, previous);
       if ("run_mode" in next) {
         $("btn-design").classList.toggle("on", !next.run_mode);
         $("btn-run").classList.toggle("on", !!next.run_mode);
@@ -2831,6 +2841,11 @@
       { id: "display-target", label: "屏幕适配与设备 SDK", keywords: "分辨率 屏幕缩放 更换版本 切换版本 LVGL 8.4.0 9.5.0 display target",
         description: "保留设计尺寸，为目标屏幕等比缩放、居中留边，或切换工程使用的 LVGL 版本。",
         unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
+      { id: "i18n", label: "多语言文案工作台", keywords: "翻译 语种 中文 英文 日文 CSV JSON i18n 国际化", run: () => openBottomDrawer("i18n") },
+      { id: "budget", label: "MCU 资源预算体检", keywords: "Flash RAM 字库 阴影 GIF 内存 STM32 ESP32 性能", run: () => openBottomDrawer("budget") },
+      { id: "ai-design", label: "AI 辅助生成与改稿", keywords: "空调 草图 设计稿 生成 页面 Ollama 自然语言", unavailable: () => editUnavailable() || (lastUiState.edit_scope ? "请先返回页面编辑。" : ""), run: () => projectTools.openAI() },
+      { id: "state-style", label: "状态与部件样式", keywords: "聚焦描边 选中 阴影 禁用 按下缩放 Encoder Keypad",
+        unavailable: () => editUnavailable() || (!lastUiState.selected_ids.length && "请先选择控件"), run: () => showProperties($("style-part")) },
       { id: "design-review", label: "设计校对 · 参考图与局部改稿", keywords: "设计图 还原 叠图 对照 取色 测距 像素差异 复用外观 第二版 改稿 冲突",
         description: "叠加本页参考 PNG、比较渲染像素，或按控件 ID 审阅两版工程的外观变化。",
         unavailable: editUnavailable, run: async () => {
@@ -2967,6 +2982,8 @@
   window.addEventListener("blur", hideContextMenu);
   window.addEventListener("resize", hideContextMenu);
 
+  const projectTools = window.createProjectTools({ $, commandAsync, getState: () => lastUiState, capturePropertyTarget,
+    preparePreviewEdits, askConfirm, selectionContextKey });
   relocateWorkspacePanels();
   const pagePanel = window.PagePanel && window.PagePanel.initialize(document, { onChange: (state) => {
     workspaceLayout.page_panel_collapsed = state.collapsed;
@@ -2980,6 +2997,7 @@
   if (bottomNav) bottomNav.addEventListener("click", (ev) => {
     const tab = ev.target.closest("[data-panel]");
     if (!tab) return;
+    projectTools.refreshPanel(tab.dataset.panel);
     if (window.__workspaceLayout) {
       window.__workspaceLayout.drawer_panel = tab.dataset.panel || "issues";
       if (typeof window.__persistWorkspaceLayout === "function") window.__persistWorkspaceLayout();

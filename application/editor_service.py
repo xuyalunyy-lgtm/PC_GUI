@@ -24,14 +24,14 @@ from application.project_assets import legacy_candidates
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.scenario_session import ScenarioRuntime, ScenarioSession
 from application.canvas_bridge import CanvasBridge, CanvasState
-from application.canvas_scene import page_background
+from application.canvas_scene import build_scene, page_background
 from application.project_starters import starter_choices
 from codegen.names import CNameRegistry
 from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2
 from application.data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
 from domain.widget_content import DEFAULT_SAMPLES
-from application.dsl_patch import diff_docs
+from application.dsl_patch import apply_ops, diff_docs
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 from infrastructure.paths import PREVIEW_DIR
 from application.dummy_ui import (
@@ -112,7 +112,8 @@ except ImportError:
 
 
 Outbound = Callable[[dict[str, Any]], None]
-_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review"}
+_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review",
+                         "get_translations", "export_translations", "resource_report", "preview_ai_patch", "ai_models"}
 
 
 class EditorService(RuntimePreview, InspectorOps, ProjectIO):
@@ -126,6 +127,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
         self._command_lock = threading.RLock()
         self._document = ProjectDocument(empty_project())
         self._document_open_revision = self._document.revision
+        self._canvas_locale = ""
+        self._locale_cache = None
+        self._route_motion = None
+        self._ai_draft = None
         self._design_review: tuple[str, int, str, DesignReview] | None = None
         self._preview_session = PreviewSession()
         self._canvas_bridge = CanvasBridge()
@@ -363,6 +368,12 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             raise RuntimeError("Attach an editor host before dispatching messages")
         kind = str(message.get("type") or "")
         if kind == "command":
+            if message.get("name") == "preview_ai_patch":
+                def generate_draft():
+                    response = self.handle_command(message, for_host=True)
+                    host.post_json({"type": "command_result", "result": response["result"]})
+                threading.Thread(target=generate_draft, name="local-design-proposal", daemon=True).start()
+                return
             # Dispatch and enqueue the initial response before a fast export
             # worker can enqueue its terminal response for the same request.
             with self._command_lock:
@@ -680,6 +691,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             selected["event_trigger"] = trigger
             selected["event_action"] = str(event.get("action") or "")
             selected["event_page"] = str(event.get("page") or "")
+            selected["event_transition"] = event.get("transition", "")
+            selected["event_duration"] = event.get("duration_ms", 250)
             selected["event_target"] = str(event.get("target") or "")
             selected["event_property"] = str(event.get("property") or "value")
             selected["event_value"] = event.get("value", "")
@@ -727,6 +740,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
                 common.difference_update({"x", "y"})
             editable_props = sorted(common)
             widget_events = widget_capability(type_name)
+            parts = set(widget_events["style_parts"])
+            for other in {self._active_widget_by_id[i]["type"] for i in self.selected_ids if i in self._active_widget_by_id} - {type_name}:
+                parts.intersection_update(widget_capability(other)["style_parts"])
+            selected["style_parts"] = sorted(parts)
             event_capability = {
                 "supported": bool(widget_events.get("events")),
                 "events": list(widget_events.get("events") or []),
@@ -786,6 +803,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "lvgl_targets": list(TARGETS),
             "lvgl_release": project_target(spec).release,
             "language": self.language_var.get(),
+            "canvas_locale": self._canvas_locale if self._canvas_locale in (spec.get("translations") or {}) else "",
+            "canvas_locales": list(spec.get("translations") or {}),
             "status": self.status.cget("text"),
             "badge": self.preview_state_label.cget("text"),
             "place_tool": self._place_tool,
@@ -854,6 +873,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
         return state
 
     def handle_command(self, command: dict[str, Any], *, for_host: bool = False) -> dict[str, Any]:
+        if command.get("name") == "preview_ai_patch":
+            return self._preview_ai_patch(command.get("payload") or command)
         started = time.perf_counter()
         try:
             with self._command_lock:
@@ -918,6 +939,14 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "scenario_replay_continue": lambda: self._scenario_replay_continue(payload),
             "scenario_replay_stop": self._scenario_replay_stop,
             "set_language": lambda: self._choose_language(str(payload.get("language") or "中文")),
+            "get_translations": self._get_translations,
+            "edit_translations": lambda: self._edit_translations(payload),
+            "export_translations": lambda: self._export_translations(payload),
+            "set_canvas_locale": lambda: self._set_canvas_locale(payload),
+            "resource_report": self._resource_report,
+            "ai_models": self._ai_models,
+            "apply_ai_patch": lambda: self._apply_ai_patch(payload),
+            "set_resource_budget": lambda: self._set_resource_budget(payload),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
             "apply_properties": lambda: self.apply_widget_patch(
@@ -1117,6 +1146,108 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             self._push_history()
             self._write_spec_to_editor(spec)
             self.render_preview(spec)
+
+    def _get_translations(self) -> dict:
+        from domain.translations import string_catalog
+        spec = self._document.spec
+        return {"ok": True, "sources": string_catalog(spec), "translations": spec.get("translations", {}),
+                "revision": self._document.revision, "asset_context_token": self._resources.token}
+
+    def _resource_report(self) -> dict:
+        from application.resource_budget import resource_report
+        return {"ok": True, **resource_report(self._document.spec, self._resources),
+                "revision": self._document.revision, "asset_context_token": self._resources.token}
+
+    def _ai_models(self) -> dict:
+        from application.ai_design import local_models
+        return {"ok": True, "models": local_models()}
+
+    def _ai_context(self):
+        return (self._document.revision, self._resources.token, self.current_page, tuple(self.selected_ids),
+                bool(self.run_mode), bool(self._edit_scope))
+
+    def _preview_ai_patch(self, payload: dict) -> dict:
+        from application.ai_design import propose
+        result = {"command": "preview_ai_patch", "request_id": payload.get("request_id")}
+        try:
+            with self._command_lock:
+                context = self._ai_context()
+                if self.run_mode or self._edit_scope or context[:2] != (payload.get("revision"), payload.get("asset_context_token")):
+                    raise ValueError("工程已改变，请回到页面编辑模式重新生成")
+                if payload.get("page", context[2]) != context[2] or tuple(payload.get("selected_ids", context[3])) != context[3]:
+                    raise ValueError("编辑目标已改变，请重新生成")
+                snapshot = self._document.spec
+                resources, locale = self._resources, self._canvas_locale
+                draft_id = uuid.uuid4().hex
+                self._ai_draft = draft_id, context, None, None
+            # Local model latency must not hold the editor's document lock.
+            ops, page = propose(snapshot, context[2], list(context[3]), payload)
+            from domain.translations import translated_project
+            candidate = apply_ops(snapshot, ops)
+            resolve_generation_target(candidate)
+            scene = build_scene(translated_project(candidate, locale), page_name=page, asset_url_for=resources.url)
+            with self._command_lock:
+                if self._ai_context() != context or not self._ai_draft or self._ai_draft[0] != draft_id:
+                    raise ValueError("选区或工程在生成期间已改变，请重新生成")
+                self._ai_draft = draft_id, context, ops, page
+                result.update(ok=True, draft_id=draft_id, patch=copy.deepcopy(ops), page=page, scene=scene)
+        except Exception as exc:
+            result.update(ok=False, error=str(exc))
+        return {"ok": result["ok"], "result": result}
+
+    def _apply_ai_patch(self, payload: dict) -> dict:
+        draft = self._ai_draft
+        if not draft or draft[:2] != (payload.get("draft_id"), self._ai_context()) or draft[2] is None:
+            raise ValueError("补丁已过期，请重新预览")
+        self._commit_project_setting(apply_ops(self._document.spec, draft[2]))
+        self._ai_draft = None
+        if draft[3] != self.current_page:
+            self._select_page(draft[3])
+        return {"ok": True, "applied": len(draft[2])}
+
+    def _set_resource_budget(self, payload: dict) -> None:
+        spec = self._settings_project(payload)
+        spec["resource_budget"] = payload["limits"]
+        self._commit_project_setting(spec)
+
+    def _edit_translations(self, payload: dict) -> None:
+        from domain.translations import import_strings
+        spec = self._settings_project(payload)
+        tables = spec.setdefault("translations", {})
+        op = payload.get("operation")
+        locale = str(payload.get("locale") or "").strip()
+        if op == "import":
+            tables = spec["translations"] = import_strings(payload["text"], payload["format"])
+        elif op == "add" and locale and locale not in tables:
+            tables[locale] = {}
+        elif op == "delete" and locale in tables:
+            del tables[locale]
+        elif op == "set" and locale in tables:
+            key = payload["key"]
+            if payload["value"] is None:
+                tables[locale].pop(key, None)
+            else:
+                tables[locale][key] = payload["value"]
+        else:
+            raise ValueError("请选择有效的语种，新增语种不能重名")
+        if not tables:
+            spec.pop("translations", None)
+        self._commit_project_setting(spec)
+
+    def _export_translations(self, payload: dict) -> dict:
+        from domain.translations import export_strings
+        return {"ok": True, "text": export_strings(self._document.spec, payload["format"])}
+
+    def _set_canvas_locale(self, payload: dict) -> None:
+        if payload.get("asset_context_token", self._resources.token) != self._resources.token:
+            raise ValueError("工程已切换，请重新选择语种")
+        locale = payload.get("locale", "")
+        if locale and locale not in (self._document.spec.get("translations") or {}):
+            raise ValueError("该语种已被移除")
+        if self._canvas_locale != locale:
+            self._canvas_locale = locale
+            self._bump_runtime_state_revision()
+            self.render_preview()
 
     def _preview_design_review(self, payload: dict) -> dict:
         self._design_review = None
@@ -1320,7 +1451,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             self._workspace_layout["drawer_open"] = bool(layout["drawer_open"])
         if "drawer_panel" in layout:
             panel = str(layout["drawer_panel"] or "issues")
-            self._workspace_layout["drawer_panel"] = panel if panel in {"issues", "code", "data", "dsl", "log"} else "issues"
+            self._workspace_layout["drawer_panel"] = panel if panel in {"issues", "code", "data", "dsl", "log", "i18n", "budget"} else "issues"
         if "zoom_mode" in layout:
             mode = str(layout["zoom_mode"] or "fit")
             self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"

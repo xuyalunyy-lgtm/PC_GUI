@@ -18,6 +18,47 @@ ROOT = Path(__file__).resolve().parents[2]
 class DeviceSdkBuildTests(unittest.TestCase):
     TEST_SUITE = "e2e"
 
+    def test_workbench_motion_and_multilingual_device_font(self):
+        spec = {"framework": "lvgl", "initial_page": "home", "screen": {"width": 96, "height": 64},
+                "translations": {"en": {"title": "Air"}, "ja": {"title": "温かい"}},
+                "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "text_key": "title",
+                           "text": "风速", "width": 80, "height": 30, "styles": [
+                               {"state": "pressed", "part": "main", "props": {"transform_scale": 232}}],
+                           "events": {"clicked": {"action": "navigate", "page": "other", "transition": "move_left", "duration_ms": 200}}}]},
+                          {"name": "other", "widgets": [{"id": "level", "type": "slider", "width": 70, "height": 12,
+                           "animation": {"entry": "slide_left", "duration_ms": 100, "value_ms": 120}},
+                           {"id": "update", "type": "button", "events": {
+                               "clicked": {"action": "set", "target": "level", "property": "value", "value": 80}}},
+                           {"id": "again", "type": "button", "events": {
+                               "clicked": {"action": "navigate", "page": "home", "transition": "fade"}}}]}]}
+        for target in TARGETS.values():
+            with self.subTest(release=target.release), tempfile.TemporaryDirectory() as tmp:
+                profile = find_embedded_runtime(target.release)
+                if not profile:
+                    self.skipTest(f"LVGL {target.release} SDK/toolchain not installed")
+                root = Path(tmp)
+                generate({**spec, "lvgl_version": target.major, "lvgl_release": target.release,
+                          "generator_api_version": target.max_generator_api}, root / "ui")
+                self.assertEqual(json.loads((root / "ui/ui_strings.json").read_bytes()), spec["translations"])
+                conf = root / "lv_conf.h"
+                conf.write_text("#define LV_USE_SNAPSHOT 1\n#define LV_MEM_SIZE (1024 * 1024)\n")
+                (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
+project(motion C CXX)
+add_subdirectory("{Path(profile['lvgl_root']).as_posix()}" sdk)
+add_subdirectory(ui)
+add_executable(motion "{(ROOT / 'tests/fixtures/workbench_motion.c').as_posix()}")
+target_link_libraries(motion PRIVATE ui_generated)
+""")
+                conf_key = "LV_CONF_PATH" if target.major == "8" else "LV_BUILD_CONF_PATH"
+                for command in ([profile["cmake"], "-S", ".", "-B", "build", "-G", "Ninja",
+                                 f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
+                                 f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
+                                 f"-D{conf_key}={conf.as_posix()}", "-DCONFIG_LV_BUILD_EXAMPLES=OFF", "-DCONFIG_LV_BUILD_DEMOS=OFF"],
+                                [profile["cmake"], "--build", "build", "--target", "motion", "--parallel", "8"],
+                                [root / "build/motion.exe"]):
+                    result = subprocess.run(command, cwd=root, capture_output=True, timeout=240)
+                    self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+
     def test_v8_gif_advances_frames_or_runs_without_decoder_in_static_mode(self):
         profile = find_embedded_runtime("8.4.0")
         if not profile:

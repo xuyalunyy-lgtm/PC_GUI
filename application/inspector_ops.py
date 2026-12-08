@@ -7,12 +7,14 @@ import time
 from typing import Any
 
 from application.dsl_patch import diff_docs
+from application.editor_capabilities import widget_capability
 from application.editor_core import PAGE_PARENT_LABEL, WIDGET_TYPE_LABELS
 from application.project_changes import apply_change, plan_prevalidated_change
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import migrate_project_to_v2, parse_binding
 from domain.project import (
     CONTAINER_TYPES,
+    STYLE_PROPERTIES, STYLE_STATES,
     descendant_ids,
     validate_editable_widget_values,
     validate_spec,
@@ -356,6 +358,32 @@ class InspectorOps:
         *,
         multi: bool = False,
     ) -> None:
+        if "selector_style" in patch:
+            edit = patch["selector_style"]
+            part, state, key = edit["part"], edit["state"], edit["property"]
+            if state not in STYLE_STATES or key not in STYLE_PROPERTIES or part not in widget_capability(widget["type"])["style_parts"]:
+                raise ValueError("所选控件不支持该状态、部件或样式")
+            rules = widget.get("styles", [])
+            matches = [r for r in rules if r.get("part", "main") == part and r.get("state", "default") == state]
+            value = edit["value"]
+            if value is None:
+                for rule in matches:
+                    rule.get("props", {}).pop(key, None)
+                    if not rule.get("props") and set(rule) <= {"part", "state", "props"}:
+                        rules.remove(rule)
+                if not rules:
+                    widget.pop("styles", None)
+            elif matches:
+                matches[-1].setdefault("props", {})[key] = value
+            elif (part, state) != ("main", "default"):
+                widget.setdefault("styles", []).append({"part": part, "state": state, "props": {key: value}})
+            if (part, state) == ("main", "default") and (not matches or value is None):
+                patch = {**patch, "style": {key: value}}
+        if "animation" in patch:
+            if patch["animation"]:
+                widget["animation"] = dict(patch["animation"])
+            else:
+                widget.pop("animation", None)
         for key in (
             "x", "y", "width", "height", "text", "samples", "asset", "component", "image_align",
             "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",

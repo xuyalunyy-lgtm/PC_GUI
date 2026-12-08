@@ -74,6 +74,9 @@ class WidgetIR:
     arc_label_ident: str | None
     image_scale: int = 256
     content: WidgetContent | None = None
+    entry: str = ""
+    entry_ms: int = 250
+    value_ms: int = 0
 
 
 @dataclass(frozen=True)

@@ -79,7 +79,8 @@ def emit_binding_setters(source: CWriter, page: PageIR) -> None:
                 w._indent -= 1
                 w.line("}")
         else:
-            w.line(f"if ({obj}) {cap.value_setter}({obj}, value, LV_ANIM_OFF);")
+            ease = "LV_ANIM_ON" if widget.value_ms else "LV_ANIM_OFF"
+            w.line(f"if ({obj}) {cap.value_setter}({obj}, value, {ease});")
 
     def checked_body(w: CWriter, widget: WidgetIR, _binding) -> None:
         obj = widget_access(widget)

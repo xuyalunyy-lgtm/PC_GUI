@@ -362,6 +362,8 @@ class ProjectIO:
             self._document = ProjectDocument(project, revision=self._document.revision + 1)
             self._document_open_revision = self._document.revision
             self._design_review = None
+            self._canvas_locale = ""
+            self._locale_cache = None
             self._last_transaction = None
         self._last_change_set = None
         self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"

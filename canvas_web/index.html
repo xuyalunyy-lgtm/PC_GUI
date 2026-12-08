@@ -235,6 +235,7 @@
             <button type="button" data-cmd="save-as">另存为</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="validate">校验</button>
+            <button type="button" data-cmd="ai-design">AI 辅助改稿…</button>
             <span class="menu-label">工作区</span>
             <button type="button" data-cmd="shortcuts">快捷键速查 <kbd>?</kbd></button>
             <button type="button" id="btn-toggle-left" title="折叠左侧">页面与控件栏</button>
@@ -500,7 +501,20 @@
             </details>
             <details class="prop-group" data-group="appearance">
               <summary><span>外观</span><small>点色块选色</small></summary>
+              <div id="style-states" role="group" aria-label="外观状态">
+                <button type="button" data-state="default" aria-pressed="true">默认</button>
+                <button type="button" data-state="pressed">按下</button><button type="button" data-state="focused">聚焦</button>
+                <button type="button" data-state="checked">选中</button><button type="button" data-state="disabled">禁用</button>
+                <button type="button" data-state="edited">编辑</button>
+              </div>
               <div class="prop-grid">
+                <label>部件<select id="style-part"></select></label>
+                <label>样式属性<select id="style-property"></select></label>
+                <label class="span-2"><span id="style-value-label">值</span><input id="style-value" /></label>
+                <div class="span-2"><button type="button" id="style-color">工程色盘…</button>
+                  <button type="button" id="style-apply">应用样式</button><button type="button" id="style-inherit">恢复继承</button></div>
+              </div>
+              <div id="default-appearance" class="prop-grid">
                 <div class="color-field" data-field="bg_color">
                   <label for="prop-bg-color">背景色</label>
                   <div class="color-entry">
@@ -540,6 +554,15 @@
                     <option value="latin">Montserrat / 拉丁</option>
                   </select>
                 </label>
+              </div>
+            </details>
+            <details class="prop-group" data-group="motion" id="widget-motion">
+              <summary><span>控件动效</span></summary>
+              <div class="prop-grid">
+                <label>进入页面时<select id="entry-effect"><option value="">无</option><option value="fade">淡入</option><option value="slide_left">从右滑入</option><option value="slide_right">从左滑入</option></select></label>
+                <label>入场时长 (ms)<input type="number" id="entry-ms" min="1" max="10000" value="250" /></label>
+                <label class="span-2">数值缓动 (ms)<input type="number" id="value-ms" min="1" max="10000" placeholder="留空立即更新" /></label>
+                <button type="button" id="motion-apply">应用动效</button>
               </div>
             </details>
             <details class="prop-group" data-group="data">
@@ -588,6 +611,8 @@
                   </select>
                 </label>
                 <label class="span-2" data-field="event_page">跳转页面 <select name="event_page"></select></label>
+                <label>切页转场<select name="event_transition"><option value="">无</option><option value="fade">淡入</option><option value="move_left">向左推入</option><option value="move_right">向右推入</option><option value="over_left">从右覆盖</option><option value="over_right">从左覆盖</option></select></label>
+                <label>时长 (ms)<input type="number" name="event_duration" min="1" max="10000" value="250" /></label>
                 <label class="span-2" data-field="event_target">目标控件
                   <input name="event_target" list="event-target-options" placeholder="输入或选择控件 ID" />
                   <datalist id="event-target-options"></datalist>
@@ -626,6 +651,7 @@
           <button type="button" id="theme-presets-open" title="套用 LVGL 界面主题预设" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>主题</button>
           <button type="button" id="display-library-open">适配与组件</button>
           <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对</button>
+          <label id="canvas-locale-label" hidden>文案<select id="canvas-locale" aria-label="画布预览语种"></select></label>
           <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
         </div>
         <div id="stage-slot">
@@ -906,6 +932,8 @@
       <div class="bottom-drawer-head">
         <nav class="side-tabs" data-group="bottom">
           <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count" class="issue-count">0</span></button>
+          <button type="button" data-panel="i18n">多语言</button>
+          <button type="button" data-panel="budget">资源预算</button>
           <button type="button" data-panel="code">代码</button>
           <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
@@ -913,7 +941,46 @@
         </nav>
         <button type="button" id="btn-close-drawer" title="关闭抽屉">关闭</button>
       </div>
+      <section class="side-panel" data-panel="i18n" aria-label="多语言工作台">
+        <div class="project-tools-bar"><label>编辑语种 <select id="i18n-locale"></select></label>
+          <label>新语种 <input id="locale-name" list="locale-presets" placeholder="例如 ja" size="10" /></label>
+          <datalist id="locale-presets"><option value="zh-CN">中文</option><option value="en">English</option><option value="ja">日本語</option></datalist>
+          <button id="locale-add">添加</button><button id="locale-remove">删除语种</button>
+          <button id="locale-import">导入…</button><input id="locale-file" hidden type="file" accept=".csv,.json" />
+          <button id="locale-csv">导出 CSV</button><button id="locale-json">导出 JSON</button>
+        </div>
+        <p class="panel-hint">点击译文编辑，未翻译时使用原文。在画布工具栏切换预览语种。</p>
+        <table class="project-table"><thead><tr><th>文案键</th><th>原文</th><th>译文</th></tr></thead><tbody id="translation-rows"></tbody></table>
+      </section>
+      <section class="side-panel" data-panel="budget" aria-label="MCU 资源预算体检">
+        <div class="project-tools-bar"><label>Flash (KiB) <input id="budget-flash" type="number" min="1" placeholder="512" /></label>
+          <label>RAM (KiB) <input id="budget-ram" type="number" min="1" placeholder="64" /></label><button id="budget-save">应用预算</button></div>
+        <p id="budget-total"></p>
+        <p class="panel-hint">Flash 估算字库和图像；RAM 估算 32 位 MCU 最大单页对象堆，含组件实例。未含程序、帧缓冲、解码器与转场快照。V8 静态图按 RGB565 估算。</p>
+        <table class="project-table"><thead><tr><th>资源 / 页面</th><th>口径</th><th>估算占用</th></tr></thead><tbody id="budget-rows"></tbody></table>
+        <ul id="budget-warnings"></ul>
+      </section>
     </section>
+    <dialog id="translation-edit"><form method="dialog">
+      <h2 id="translation-title">编辑译文</h2><p id="translation-source"></p>
+      <label>译文<textarea id="translation-value" rows="4"></textarea></label>
+      <button value="cancel">取消</button><button id="translation-clear" type="button">恢复原文</button>
+      <button id="translation-save" type="button">保存译文</button><output id="translation-status" role="status"></output>
+    </form></dialog>
+    <dialog id="ai-draft" aria-labelledby="ai-title">
+      <header class="popover-head"><h2 id="ai-title">AI 辅助改稿</h2><button id="ai-close">关闭</button></header>
+      <label>生成方式 <select id="ai-model"><option value="">离线布局助手</option></select></label>
+      <label>设计需求 <textarea id="ai-prompt" rows="3" placeholder="在 480×320 车载深蓝主题下生成空调控制页；或：将选中控件右移 8 像素，背景改为 #123456"></textarea></label>
+      <label>草图 / 设计稿 <input type="file" id="ai-sketch" accept="image/png,image/jpeg" /></label>
+      <button id="ai-reference">使用设计校对中的参考图</button>
+      <p class="panel-hint">离线助手支持空调页、草图色块布局和选区微调。通用需求可选择本机 Ollama 模型；图片理解需要视觉模型。</p>
+      <button id="ai-preview">生成补丁预览</button><output id="ai-status" role="status"></output>
+      <figure id="ai-layout" hidden><figcaption>候选布局 · 近似预览</figcaption>
+        <svg role="img" aria-label="改稿后的页面布局"><foreignObject width="100%" height="100%"><div id="ai-board" inert></div></foreignObject></svg>
+      </figure>
+      <details><summary>查看 DSL 补丁</summary><pre id="ai-changes"></pre></details><button id="ai-apply" disabled>应用到画布</button>
+      <button id="ai-review">打开设计校对</button>
+    </dialog>
     <div id="add-widget-popover" role="dialog" aria-labelledby="add-widget-title" hidden>
       <div class="popover-head"><strong id="add-widget-title">添加控件</strong><button type="button" id="btn-close-add" aria-label="关闭添加控件">关闭</button></div>
       <input id="widget-type-search" type="search" aria-label="搜索可添加的控件" placeholder="按控件名或用途查找，例如：进度、电量" spellcheck="false" />
@@ -1062,6 +1129,7 @@
   <script src="inspector_panel.js"></script>
   <script src="data_center_panel.js"></script>
   <script src="theme_templates.js"></script>
+  <script src="project_tools.js"></script>
   <script src="editor.js"></script>
   <script src="automation.js"></script>
 </body>

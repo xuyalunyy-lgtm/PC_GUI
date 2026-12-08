@@ -8,6 +8,7 @@
 #include "preview_host.h"
 
 #include "lvgl.h"
+#include "../../codegen/ui_motion.h"
 #include "misc/cache/instance/lv_image_cache.h"
 #if LV_USE_LODEPNG
 #include "libs/lodepng/lodepng.h"
@@ -974,6 +975,9 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
         case PREVIEW_STYLE_BG_COLOR: lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), selector); break;
         case PREVIEW_STYLE_TEXT_COLOR: lv_obj_set_style_text_color(obj, lv_color_hex(rgb), selector); break;
         case PREVIEW_STYLE_BORDER_COLOR: lv_obj_set_style_border_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_OUTLINE_COLOR: lv_obj_set_style_outline_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_SHADOW_COLOR: lv_obj_set_style_shadow_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_TRANSFORM_SCALE: lv_obj_set_style_transform_scale(obj, value, selector); break;
         case PREVIEW_STYLE_BORDER_WIDTH: lv_obj_set_style_border_width(obj, value, selector); break;
         case PREVIEW_STYLE_RADIUS: lv_obj_set_style_radius(obj, value, selector); break;
         case PREVIEW_STYLE_OPA: lv_obj_set_style_opa(obj, value, selector); break;
@@ -1401,6 +1405,35 @@ EXPORT int js_preview_host_render_band(preview_host_t *host, uint32_t generation
     return 0;
 }
 EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
+EXPORT int js_preview_host_enter(preview_host_t *h, uint32_t g, uint32_t id, int kind, uint32_t ms)
+{
+    if(!current_generation(h, g)) return -2;
+    preview_object_t *item = find_object(h, id);
+    if(!item) return -5;
+    ui_object_enter(item->obj, kind, ms, 24);
+    if(item->visual) ui_object_enter(item->visual, kind, ms, 24);
+    return 0;
+}
+EXPORT int js_preview_host_transition(preview_host_t *h, preview_host_t *previous, int kind, uint32_t ms)
+{
+    if(!h || !previous || kind < UI_FADE || kind > UI_OVER_RIGHT) return -6;
+    lv_display_set_default(h->display);
+    /* The previous host may itself be mid-transition. Its direct draw buffer
+     * is the last composited frame, including the outgoing screen. */
+    lv_obj_t *layer = ui_motion_image_layer(lv_draw_buf_dup(lv_display_get_buf_active(previous->display)));
+    ui_motion_present(layer, h->screen, kind, ms);
+    return 0;
+}
+EXPORT int js_preview_host_ease_value(preview_host_t *h, uint32_t g, uint32_t id, int low, int high, int value, uint32_t ms)
+{
+    if(!current_generation(h, g)) return -2;
+    preview_object_t *item = find_object(h, id);
+    if(!item || (item->kind != PREVIEW_WIDGET_SLIDER && item->kind != PREVIEW_WIDGET_BAR)) return -6;
+    lv_obj_set_style_anim_duration(item->obj, ms, LV_PART_MAIN);
+    lv_bar_set_range(item->obj, low, high);
+    lv_bar_set_value(item->obj, value, LV_ANIM_ON);
+    return 0;
+}
 EXPORT int js_preview_host_adopt_generation(preview_host_t *h, uint32_t g) { return preview_host_adopt_generation(h, g); }
 EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t id, int k, int plain_root)
 {

@@ -75,6 +75,9 @@ typedef enum {
     PREVIEW_STYLE_FONT_FAMILY,
     PREVIEW_STYLE_INDICATOR_COLOR,
     PREVIEW_STYLE_KNOB_COLOR,
+    PREVIEW_STYLE_TRANSFORM_SCALE,
+    PREVIEW_STYLE_OUTLINE_COLOR,
+    PREVIEW_STYLE_SHADOW_COLOR,
 } preview_style_id_t;
 
 preview_host_t *preview_host_create(uint32_t width, uint32_t height);

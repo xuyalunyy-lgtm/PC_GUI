@@ -44,7 +44,8 @@ STYLE_PROPERTIES = {
     "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
     "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
     "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
-    "transform_rotation", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
+    "transform_rotation", "transform_scale", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
+    "outline_color", "shadow_color",
 }
 
 
@@ -201,7 +202,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
-        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode") if key in data},
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode", "translations", "resource_budget") if key in data},
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
@@ -221,6 +222,10 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         target = event.get("page")
         if not isinstance(target, str) or target not in page_names:
             raise ValueError(f"{widget.get('id')} navigates to unknown page: {target}")
+    if "transition" in event or "duration_ms" in event:
+        if event["action"] != "navigate" or event.get("transition") not in {"fade", "move_left", "move_right", "over_left", "over_right"}:
+            raise ValueError("transition 需要 navigate 动作及有效转场")
+        _duration(event.get("duration_ms", 250))
     if event.get("action") in {"set", "toggle", "show", "hide"}:
         target = event.get("target")
         if not isinstance(target, str) or target not in targets:
@@ -272,9 +277,13 @@ def validate_project(data: dict[str, Any]) -> None:
     if "model" in data and not isinstance(data["model"], dict):
         raise ValueError("model must be an object")
     if "translations" in data:
-        translations = data["translations"]
-        if not isinstance(translations, dict) or not all(isinstance(language, str) and isinstance(strings, dict) and all(isinstance(key, str) and isinstance(value, str) for key, value in strings.items()) for language, strings in translations.items()):
-            raise ValueError("translations must map language codes to string maps")
+        from domain.translations import validate_translations
+        validate_translations(data["translations"])
+    if "resource_budget" in data:
+        budget = data["resource_budget"]
+        if (not isinstance(budget, dict) or set(budget) - {"flash_kb", "ram_kb"}
+                or any(type(v) is not int or v <= 0 for v in budget.values())):
+            raise ValueError("resource_budget：flash_kb / ram_kb 必须是正整数（KiB）")
     for key in ("width", "height"):
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
@@ -318,14 +327,33 @@ def validate_project(data: dict[str, Any]) -> None:
     validate_data_contract(data)
 
 
-_STYLE_COLORS = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color"}
+def _duration(value: Any) -> None:
+    if type(value) is not int or not 1 <= value <= 10000:
+        raise ValueError("动效时长必须是 1–10000 毫秒的整数")
+
+
+_STYLE_COLORS = {"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color"}
 _STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255),
-                  "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE)}
+                  "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE),
+                  "shadow_width": (0, 32767), "outline_width": (0, 32767), "transform_scale": (1, 4096),
+                  "shadow_opa": (0, 255), "outline_opa": (0, 255)}
 
 
 def validate_editable_widget_values(widget: dict[str, Any]) -> None:
     """Widget-local invariants shared by full preflight and incremental edits."""
     wid = widget.get("id")
+    if "animation" in widget:
+        anim = widget["animation"]
+        if not isinstance(anim, dict) or set(anim) - {"entry", "duration_ms", "value_ms"}:
+            raise ValueError(f"{wid}.animation：不支持的动效字段")
+        if "entry" in anim or "duration_ms" in anim:
+            if anim.get("entry") not in {"fade", "slide_left", "slide_right"}:
+                raise ValueError(f"{wid}.animation.entry 必须是 fade / slide_left / slide_right")
+            _duration(anim.get("duration_ms", 250))
+        if "value_ms" in anim:
+            if widget.get("type") not in {"bar", "slider"}:
+                raise ValueError("仅进度条和滑块支持数值缓动")
+            _duration(anim["value_ms"])
     if widget.get("type") == "image" and widget.get("image_align", "contain") not in {"contain", "stretch", "cover", "center"}:
         raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
     if widget.get("type") in {"slider", "bar", "arc"}:
@@ -427,6 +455,10 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             if not isinstance(props, dict) or set(props) - STYLE_PROPERTIES:
                 raise ValueError(f"{wid}.styles has unsupported properties")
             for key, value in props.items():
+                if key in _STYLE_NUMBERS and key != "font_size":
+                    lo, hi = _STYLE_NUMBERS[key]
+                    if type(value) is not int or not lo <= value <= hi:
+                        raise ValueError(f"{wid}.styles.{key} must be an integer from {lo} to {hi}")
                 if key.endswith("_color") and (not isinstance(value, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", value)):
                     raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
                 if key == "text_align" and value not in {"left", "center", "right", "auto"}:

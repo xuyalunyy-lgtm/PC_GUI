@@ -18,6 +18,8 @@ def required_lvgl_config(project: dict) -> list[str]:
         for widget in scope.get("widgets", []):
             kind = widget["type"]
             features.update(widget_features.get(kind, (kind.upper(),)))
+            if any(event.get("transition") for event in (widget.get("events") or {}).values()):
+                features.update(("SNAPSHOT", image))
             if kind in {"arc", "dropdown", "image", "roller", "textarea", "table"} or (kind == "button" and "text" in widget):
                 features.add("LABEL")
             if kind == "image" and str(widget.get("asset", "")).lower().endswith(".gif"):

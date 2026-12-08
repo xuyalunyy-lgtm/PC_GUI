@@ -2,6 +2,7 @@
 #define LV_CONF_H
 
 #define LV_COLOR_DEPTH 32
+#define LV_USE_SNAPSHOT 1
 #define LV_MEM_SIZE (16U * 1024U * 1024U)
 #define LV_DEF_REFR_PERIOD 16
 #define LV_DPI_DEF 130

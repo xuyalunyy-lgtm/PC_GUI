@@ -858,6 +858,7 @@
   global.CanvasRenderer = {
     buildSceneFromSnapshot,
     paintScene,
+    reconcileWidgets,
     updateScreenBackground,
     updateInteraction,
     updateSelectionOnly: updateSelection,

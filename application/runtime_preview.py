@@ -49,6 +49,16 @@ class RuntimePreview:
         selected_points.update(self._runtime_data.active_projection_point_ids())
         return self._runtime_data.projection(point_ids=selected_points, include_log=False)
 
+    def _localized_view(self, spec: dict) -> dict:
+        locale = self._canvas_locale
+        if not locale or locale not in (spec.get("translations") or {}):
+            return spec
+        from domain.translations import translated_project
+        cached = self._locale_cache
+        if cached is None or cached[0] is not spec or cached[1] != locale:
+            cached = self._locale_cache = (spec, locale, translated_project(spec, locale))
+        return cached[2]
+
     def build_preview_scene(
         self,
         spec: dict | None = None,
@@ -65,6 +75,7 @@ class RuntimePreview:
         selected_run_mode = self.run_mode if run_mode is None else bool(run_mode)
         # The document remains the source of truth for design/save/generate.
         # Only a run-mode render sees the small per-page runtime overlay.
+        spec = self._localized_view(spec)
         preview_source = self._runtime_project_view(
             spec,
             mutable_page=str(selected_page or ""),
@@ -234,6 +245,7 @@ class RuntimePreview:
         requested_run_mode = bool(self.run_mode)
         requested_runtime_revision = int(self._runtime_state_revision)
         requested_input_sequence = self._run_input_sequence
+        spec = self._localized_view(spec)
         prepared = self._runtime_project_view(
             spec, mutable_page=str(requested_page or "")
         ) if requested_run_mode else spec
@@ -418,6 +430,7 @@ class RuntimePreview:
             "grid_size": self._grid_size(),
             "run_mode": bool(self.run_mode),
             "run_epoch": self._run_epoch,
+            "transition": self._route_motion if self._route_motion and self._route_motion["epoch"] == self._run_epoch else None,
             "run_input_sequence": self._run_input_sequence,
             "place_tool": self._place_tool,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
@@ -951,7 +964,7 @@ class RuntimePreview:
             return False
 
     def _apply_run_key(self, keyboard_id: str, key: str) -> None:
-        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        spec = self._interaction_view()
         widgets = self._runtime_page_widgets(spec)
         keyboard = next((item for item in widgets if item.get("id") == keyboard_id), None)
         if not keyboard or keyboard.get("type") != "keyboard":
@@ -986,7 +999,7 @@ class RuntimePreview:
         return True
 
     def _apply_run_value(self, widget_id: str, value: int) -> None:
-        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        spec = self._interaction_view()
         widget = next(item for item in self._runtime_page_widgets(spec) if item.get("id") == widget_id)
         widget["value"] = value
         self._remember_runtime_page_state(spec)
@@ -996,7 +1009,7 @@ class RuntimePreview:
         state = self._drag_state
         if not state or state.get("mode") != "run_value":
             return
-        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        spec = self._interaction_view()
         self._apply_runtime_data_to_project(spec)
         widgets = self._runtime_page_widgets(spec)
         widget, target_scope = self._runtime_target_widget(spec, str(state["id"]))
@@ -1160,7 +1173,7 @@ class RuntimePreview:
         )
         component_name = str((instance or {}).get("component") or "")
         component = next(
-            (item for item in self._document.spec.get("components") or []
+            (item for item in self._localized_view(self._document.spec).get("components") or []
              if isinstance(item, dict) and str(item.get("name") or "") == component_name),
             None,
         )
@@ -1679,6 +1692,9 @@ class RuntimePreview:
         if changed:
             self._bump_runtime_state_revision()
 
+    def _interaction_view(self) -> dict:
+        return self._runtime_project_view(self._localized_view(self._document.spec), mutable_page=str(self.current_page or ""))
+
     def _runtime_project_view(self, spec: dict, *, mutable_page: str | None = None) -> dict:
         """Overlay retained run state on just the pages that need it.
 
@@ -1741,7 +1757,7 @@ class RuntimePreview:
         if not name or not is_project_spec(runtime_project):
             return False
         source_page = next(
-            (page for page in self._document.spec.get("pages") or []
+            (page for page in self._localized_view(self._document.spec).get("pages") or []
              if isinstance(page, dict) and str(page.get("name") or "") == name),
             None,
         )
@@ -1813,10 +1829,7 @@ class RuntimePreview:
         # In particular, a PreviewProgram rebuild or page navigation must not
         # reset a switch, slider, textarea or event-driven visibility change
         # back to its design-time initial value.
-        project = self._runtime_project_view(
-            self._document.spec,
-            mutable_page=str(self.current_page or ""),
-        )
+        project = self._interaction_view()
         self._apply_runtime_data_to_project(project)
         widgets = self._runtime_page_widgets(project)
         widget, target_scope = self._runtime_target_widget(project, str(widget_id))
@@ -1888,6 +1901,8 @@ class RuntimePreview:
                 self._runtime_history.append(self.current_page)
                 self.current_page = target
                 self._run_epoch += 1
+                self._route_motion = ({"type": event["transition"], "duration_ms": event.get("duration_ms", 250),
+                                       "epoch": self._run_epoch} if event.get("transition") else None)
                 self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
@@ -1980,7 +1995,7 @@ class RuntimePreview:
     def _run_canvas_press(self, event: Any, widget_id: str | None) -> None:
         if not self.run_mode or not widget_id:
             return
-        spec = self._runtime_project_view(self._document.spec, mutable_page=str(self.current_page or ""))
+        spec = self._interaction_view()
         self._apply_runtime_data_to_project(spec)
         widget, target_scope = self._runtime_target_widget(spec, str(widget_id))
         if widget is None:

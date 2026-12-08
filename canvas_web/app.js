@@ -451,6 +451,10 @@
         retryFonts: fontRetry,
         yieldToUi: !frame.target.runMode,
         interactive: frame.target.runMode,
+        entering: frame.target.runMode && (!paintedFrame || !!resetInput),
+        transition: resetInput && frame.target.runMode && paintedFrame?.target.runMode
+          && paintedFrame.target.resourceScope === frame.target.resourceScope
+          ? window.CanvasBridgeClient.options.transition : null,
         resetInput,
         allowToggleEcho: quietHotSync && paintedFrame.settled
           && paintedFrame.target.documentRevision === frame.target.documentRevision,

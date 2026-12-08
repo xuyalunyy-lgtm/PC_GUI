@@ -22,9 +22,11 @@
     outline_width: 16, outline_opa: 17, transform_rotation: 18,
     transform_scale_x: 19, transform_scale_y: 20, font_size: 21,
     font_family: 22, indicator_color: 23, knob_color: 24,
+    transform_scale: 25, outline_color: 26, shadow_color: 27,
   });
   const PART = Object.freeze({ main: 0, indicator: 1, knob: 2, items: 3, selected: 4, cursor: 5, scrollbar: 6 });
   const STATE = Object.freeze({ default: 0, pressed: 1, focused: 2, checked: 3, disabled: 4, edited: 5 });
+  const MOTION = Object.freeze({ fade: 1, slide_left: 2, move_left: 2, slide_right: 3, move_right: 3, over_left: 4, over_right: 5 });
   const SIZE = Object.freeze({ px: 0, pct: 1, content: 2, auto: 3 });
   const FLEX_FLOW = Object.freeze({ row: 0, row_wrap: 1, row_reverse: 2, row_wrap_reverse: 3, column: 4, column_wrap: 5, column_reverse: 6, column_wrap_reverse: 7 });
   const FLEX_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, space_evenly: 3, space_around: 4, space_between: 5 });
@@ -509,7 +511,7 @@
     if (global.console && console.warn) console.warn("[LVGL preview]", message);
   }
 
-  LvglPreviewRuntime.prototype._applyOp = function (op) {
+  LvglPreviewRuntime.prototype._applyOp = function (op, easeValues) {
     const m = this.module;
     const h = this.host;
     const g = this.generation;
@@ -562,7 +564,11 @@
         break;
       case "set_keyboard_target": rc = m._js_preview_host_set_keyboard_target(h, g, op.handle, op.target); break;
       case "set_scrollable": rc = m._js_preview_host_set_scrollable(h, g, op.handle, op.scrollable ? 1 : 0); break;
-      case "set_value": rc = m._js_preview_host_set_value(h, g, op.handle, op.min == null ? 0 : op.min, op.max == null ? 100 : op.max, op.value || 0); break;
+      case "set_value":
+        rc = easeValues && op.value_ms
+          ? m._js_preview_host_ease_value(h, g, op.handle, op.min ?? 0, op.max ?? 100, op.value || 0, op.value_ms)
+          : m._js_preview_host_set_value(h, g, op.handle, op.min ?? 0, op.max ?? 100, op.value || 0);
+        break;
       case "set_state": rc = m._js_preview_host_set_checked(h, g, op.handle, op.checked ? 1 : 0); break;
       case "load_font":
         /* 由 _applyProgramNow 预加载，避免控件样式先于工程字到位。 */
@@ -1044,7 +1050,7 @@
         this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
         continue;
       }
-      this._applyOp(op);
+      this._applyOp(op, opts.interactive);
       applied += 1;
       if (deadline !== Infinity && (applied & 31) === 0 && global.performance.now() >= deadline) {
         await yieldReplay();
@@ -1232,6 +1238,17 @@
         await Promise.all(this._pendingAssets);
       }
       if (!isCurrent()) return discard();
+      if (options.entering) {
+        for (const op of otherOps) {
+          if (op.op === "create" && op.entry) {
+            checkedCall(this, module._js_preview_host_enter(candidate, nextGeneration, op.handle, MOTION[op.entry], op.duration_ms), op);
+          }
+        }
+        if (previous.host && options.transition) {
+          const { type, duration_ms } = options.transition;
+          checkedCall(this, module._js_preview_host_transition(candidate, previous.host, MOTION[type], duration_ms), { op: "transition" });
+        }
+      }
       if (deadline === Infinity) {
         checkedCall(this, module._js_preview_host_commit(candidate, nextGeneration), { op: "commit" });
       } else {

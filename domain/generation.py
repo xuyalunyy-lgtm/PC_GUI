@@ -36,12 +36,16 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
         scopes = [*project["pages"], *project.get("components", [])]
         if any((page.get("style") or {}).get("bg_color") for page in project["pages"]) or any(
             (w["type"] == "chart" and w.get("samples"))
+            or w.get("animation") or any(e.get("transition") for e in (w.get("events") or {}).values())
+            or any({"transform_scale", "outline_color", "shadow_color"}.intersection(props)
+                   for props in [w.get("style", {}), *(r.get("props", {}) for r in w.get("styles", []))])
             or (w["type"] == "table" and w.get("text"))
             or (w["type"] == "tabview" and any(sep in str(w.get("text", "")) for sep in ("\n", "\r")))
             for scope in scopes for w in scope.get("widgets", [])
         ):
             version = 2
-    if any(c.get("plain_root") and any(w.get("events") for w in c.get("widgets", ()))
+    if any((c.get("plain_root") and any(w.get("events") for w in c.get("widgets", ())))
+           or any(e.get("transition") for w in c.get("widgets", ()) for e in (w.get("events") or {}).values())
            for c in project.get("components") or () if isinstance(c, dict)):
         version = max(4, version)
     if project.get("framework") != "lvgl":

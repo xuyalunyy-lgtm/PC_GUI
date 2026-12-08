@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.motion import emit_entry
 from codegen.v3.enums import StylePart, StyleState
 from codegen.v3.ir import PageIR, WidgetIR
 from codegen.v3.types import Color, StyleProp, StyleSelector
@@ -112,6 +113,8 @@ def emit_widget_styles(
 ) -> None:
     obj = obj or style_obj_target(widget)
     control = control or widget_access(widget)
+    if widget.value_ms:
+        source.line(f"lv_obj_set_style_anim_duration({control}, {widget.value_ms}, LV_PART_MAIN);")
     main_default = [
         prop for prop in widget.style_props
         if prop.part == StylePart.MAIN
@@ -141,3 +144,4 @@ def emit_widget_styles(
 
     if embed_font and widget.kind.value != "keyboard" and not any(p.name == "font_size" for p in widget.style_props):
         source.line(f"lv_obj_set_style_text_font({control}, &ui_project_font, LV_PART_MAIN);")
+    emit_entry(source, control, widget.entry, widget.entry_ms, obj)

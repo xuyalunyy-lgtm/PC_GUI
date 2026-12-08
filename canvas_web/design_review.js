@@ -343,6 +343,7 @@
   dialog.onclose = () => { ++referenceRequest; clearReview(); resetPixels(); };
 
   global.DesignReview = {
+    referenceImage() { const ref = reference(); return fits(ref) ? ref.image : null; },
     open() {
       if (!state || state.run_mode || !bridge.snapshot || dialog.open) return;
       dialog.showModal();

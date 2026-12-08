@@ -12,6 +12,7 @@ from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
+from codegen.motion import emit_entry, emit_navigation, motion_header, uses_motion
 from codegen.device_requirements import compile_checks, device_manifest
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
 from codegen.lower import lower_project
@@ -318,6 +319,8 @@ def emit_page_files(
     if project.lvgl_version == "8":
         source.include_local("ui_lvgl8.h")
     source.include_local(f"ui_page_{page.name}.h")
+    if any(w.props.get("animation") or any(e.payload.get("transition") for e in w.events) for w in page.widgets):
+        source.include_local("ui_motion.h")
     source.include_local("ui_router.h")
     source.include_sys("string.h")
     source.include_sys("stdbool.h")
@@ -382,7 +385,7 @@ def emit_page_files(
             action = event.action
             if action == "navigate":
                 target = str(event.payload.get("page") or "")
-                source.line(f"ui_router_navigate(page->router, UI_PAGE_ID_{target.upper()});")
+                emit_navigation(source, "page", target, event.payload.get("transition"), event.payload.get("duration_ms", 250))
             elif action == "back":
                 source.line("ui_router_back(page->router);")
             elif action == "show":
@@ -420,7 +423,8 @@ def emit_page_files(
                         if target.type == "arc":
                             source.line(f"{setter}({obj}, {int(value)});")
                         else:
-                            source.line(f"{setter}({obj}, {int(value)}, LV_ANIM_OFF);")
+                            ease = "LV_ANIM_ON" if (target.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
+                            source.line(f"{setter}({obj}, {int(value)}, {ease});")
                     elif prop == "text":
                         text = c_utf8_string(str(value))
                         if target.type == "label":
@@ -578,7 +582,9 @@ def emit_page_files(
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
         if embed_font and widget.type != "keyboard" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
-        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True)
+        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, version=project.lvgl_version)
+        _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
+                     f"page->{widget.visual_ident}" if widget.visual_ident else None)
         if live_preview:
             source.line(f'ui_live_register("{widget.user_id}", page->{widget.c_ident});')
             if widget.visual_ident:
@@ -688,7 +694,8 @@ def emit_page_files(
 
     def value_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         if widget.type in {"slider", "bar"}:
-            w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value, LV_ANIM_OFF);")
+            ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
+            w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value, {ease});")
         elif widget.type == "arc":
             w.line(f"if (page->{widget.c_ident}) lv_arc_set_value(page->{widget.c_ident}, value);")
             if widget.arc_label_ident:
@@ -1227,7 +1234,15 @@ def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str
         source.line(f"lv_image_set_scale({obj}, {scale});")
 
 
-def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False):
+def _emit_motion(source, widget, obj, version, visual=None):
+    animation = widget.props.get("animation") or {}
+    if animation.get("value_ms"):
+        prop = "anim_time" if version == "8" else "anim_duration"
+        source.line(f"lv_obj_set_style_{prop}({obj}, {animation['value_ms']}, LV_PART_MAIN);")
+    emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual)
+
+
+def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, version="9"):
     if not widget.style:
         return
     groups = [("main", "default", widget.style.props)]
@@ -1257,6 +1272,14 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False):
                     expr = f"LV_TEXT_ALIGN_{value.upper()}"
                 else:
                     expr = str(int(value))
+                if version == "8":
+                    if key in {"transform_scale_x", "transform_scale_y"}:
+                        if props.get("transform_scale_x", 256) != props.get("transform_scale_y", 256):
+                            raise ValueError("LVGL 8 仅支持等比缩放，请使用 transform_scale")
+                        if key == "transform_scale_y":
+                            continue
+                        key = "transform_scale"
+                    key = {"transform_scale": "transform_zoom", "transform_rotation": "transform_angle"}.get(key, key)
                 source.line(f"lv_obj_set_style_{key}({obj}, {expr}, {selector});")
 
 
@@ -1355,6 +1378,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    if any(w.props.get("animation") for w in component.widgets):
+        source.include_local("ui_motion.h")
     if version == "8":
         source.include_local("ui_lvgl8.h")
     if embed_font:
@@ -1401,7 +1426,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
         if widget.type in {"switch", "checkbox"} and widget.props.get("checked"):
             source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
-        _emit_widget_style_rules(source, widget, obj, embed_font)
+        _emit_widget_style_rules(source, widget, obj, embed_font, version=version)
+        _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj, version, on_failure="lv_obj_delete(root); return NULL;")
         if widget.type == "label" and "text" in widget.props:
@@ -1461,7 +1487,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             if widget.type == "arc":
                 source.line("lv_arc_set_value(widget, value);")
             else:
-                source.line(f"lv_{widget.type}_set_value(widget, value, LV_ANIM_OFF);")
+                ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
+                source.line(f"lv_{widget.type}_set_value(widget, value, {ease});")
         elif prop == "checked":
             source.line("if (value) lv_obj_add_state(widget, LV_STATE_CHECKED); else lv_obj_remove_state(widget, LV_STATE_CHECKED);")
         elif prop == "visible":
@@ -1628,6 +1655,8 @@ def generate_v2(
     out.mkdir(parents=True, exist_ok=True)
     export_legacy_slots(out)
     paths: list[Path] = list(dependency_paths)
+    if uses_motion(project_spec):
+        paths.append(_write(out / "ui_motion.h", motion_header()))
     if project.lvgl_version == "8":
         from codegen.lvgl8 import HEADER
         paths.append(_write(out / "ui_lvgl8.h", HEADER))

@@ -1,0 +1,294 @@
+/* Project-wide panels read data on demand. Dialog drafts are bound to the revision they display. */
+"use strict";
+window.createProjectTools = function ({ $, commandAsync, getState, capturePropertyTarget, preparePreviewEdits, askConfirm, selectionContextKey }) {
+  const bridge = window.CanvasBridgeClient;
+  const parts = { main: "主体", indicator: "指示器", knob: "旋钮", items: "条目", selected: "选中项", cursor: "光标", scrollbar: "滚动条" };
+  const properties = { bg_color: "背景色", text_color: "文字颜色", transform_scale: "等比缩放（256 = 原大）",
+    outline_width: "描边宽度", outline_color: "描边颜色", outline_opa: "描边不透明度",
+    shadow_width: "阴影宽度", shadow_color: "阴影颜色", shadow_opa: "阴影不透明度",
+    border_width: "边框宽度", border_color: "边框颜色", radius: "圆角", opa: "不透明度" };
+  const preferred = { default: "bg_color", pressed: "transform_scale", focused: "outline_width", checked: "bg_color",
+    disabled: "opa", edited: "outline_color" };
+  const prop = $("style-property"), part = $("style-part"), value = $("style-value");
+  let styleState = "default", catalog, edit, budget, panelRequest = 0;
+  let aiRequest = 0, aiDraft, reference;
+  const context = state => ({ revision: state.revision, asset_context_token: state.asset_context_token });
+  const current = result => result && result.revision === getState()?.revision && result.asset_context_token === getState().asset_context_token;
+  const status = (text, id = "status") => { $(id).textContent = text; };
+  async function send(name, payload, errorId) {
+    const result = await commandAsync(name, payload);
+    if (!result.ok) status(result.error || "操作未完成", errorId);
+    return result;
+  }
+  function options(select, values, label, initial) {
+    select.replaceChildren(...values.map(key => new Option(label(key), key)));
+    if (values.includes(initial)) select.value = initial;
+  }
+  options(prop, Object.keys(properties), key => properties[key]);
+
+  function renderValue() {
+    const state = getState(), widget = state?.selected_widget;
+    if (!widget) return;
+    const multi = state.selected_ids.length > 1, isColor = prop.value.endsWith("_color");
+    const rules = (widget.styles || []).filter(r => (r.part || "main") === part.value && (r.state || "default") === styleState);
+    const base = part.value === "main" && styleState === "default" ? widget.style : null;
+    const stored = Object.assign({}, base, ...rules.map(r => r.props))[prop.value];
+    value.type = isColor ? "text" : "number";
+    value.value = multi ? "" : stored ?? "";
+    value.placeholder = multi ? "批量设置" : isColor ? "继承 · #RRGGBB" : "继承";
+    value.readOnly = multi && isColor;
+    $("style-color").hidden = !isColor;
+    $("style-apply").hidden = $("style-inherit").hidden = multi && isColor;
+    $("default-appearance").hidden = styleState !== "default" || part.value !== "main";
+    $("style-states").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.state === styleState)));
+  }
+  $("style-states").onclick = e => {
+    const state = e.target.closest("[data-state]")?.dataset.state;
+    if (state) { styleState = state; prop.value = preferred[state]; renderValue(); }
+  };
+  prop.onchange = part.onchange = renderValue;
+  function widgetTarget() {
+    const target = capturePropertyTarget(getState().selected_widget.id);
+    return { ...target, interaction_id: "" };
+  }
+  function styleEdit(newValue, target = widgetTarget()) {
+    return send("apply_properties", { ...target, patch: { selector_style: { state: styleState, part: part.value, property: prop.value, value: newValue } } });
+  }
+  $("style-apply").onclick = () => {
+    const color = prop.value.endsWith("_color");
+    if (color ? !/^#[\da-f]{6}$/i.test(value.value) : !value.value || !Number.isInteger(value.valueAsNumber)) {
+      status(color ? "请输入 #RRGGBB 颜色" : "请输入整数"); value.focus(); return;
+    }
+    styleEdit(color ? value.value : value.valueAsNumber);
+  };
+  $("style-inherit").onclick = () => styleEdit(null);
+  $("style-color").onclick = () => {
+    const state = getState(), target = widgetTarget(), key = selectionContextKey(state);
+    const color = /^#[\da-f]{6}$/i.test(value.value) ? value.value : null;
+    const palette = $("color-palette");
+    palette.dataset.field = "selector_style";
+    palette.dataset.selection = key;
+    window.EditorColorPalette.open({ title: properties[prop.value], context: `${state.selected_ids.length} 个控件 · ${parts[part.value]}`,
+      current: color || (state.selected_ids.length > 1 ? "批量设置" : "主题默认"), color,
+      project: bridge.snapshot, recentColors: [] }, chosen => {
+      if (selectionContextKey(bridge.options) === key && current(context(state))) styleEdit(chosen || null, target);
+    });
+  };
+  $("motion-apply").onclick = () => {
+    const animation = {};
+    if ($("entry-effect").value) Object.assign(animation, { entry: $("entry-effect").value, duration_ms: $("entry-ms").valueAsNumber });
+    if (!$("value-ms").disabled && $("value-ms").value) animation.value_ms = $("value-ms").valueAsNumber;
+    if ([animation.duration_ms, animation.value_ms].some(n => n !== undefined && !(Number.isInteger(n) && n >= 1 && n <= 10000))) {
+      status("动效时长应为 1–10000 毫秒"); return;
+    }
+    send("apply_properties", { ...widgetTarget(), patch: { animation } });
+  };
+
+  function row(...values) {
+    const tr = document.createElement("tr");
+    for (const item of values) {
+      const td = document.createElement("td");
+      if (item instanceof Node) td.appendChild(item);
+      else td.textContent = item;
+      tr.appendChild(td);
+    }
+    return tr;
+  }
+  function renderStrings() {
+    if (!catalog) return;
+    const locale = $("i18n-locale").value, strings = catalog.translations[locale] || {};
+    const locked = !!getState().run_mode;
+    $("locale-add").disabled = $("locale-import").disabled = locked;
+    $("locale-remove").disabled = locked || !locale;
+    const rows = document.createDocumentFragment();
+    for (const [key, source] of Object.entries(catalog.sources)) {
+      const button = document.createElement("button");
+      button.textContent = Object.hasOwn(strings, key) ? strings[key] || "（空译文）" : "（使用原文）";
+      button.disabled = !locale || locked;
+      button.onclick = () => {
+        edit = { ...context(catalog), locale, key };
+        $("translation-title").textContent = `${locale} · ${key}`;
+        $("translation-source").textContent = source;
+        $("translation-value").value = Object.hasOwn(strings, key) ? strings[key] : source;
+        status("", "translation-status"); $("translation-edit").showModal(); $("translation-value").focus();
+      };
+      rows.appendChild(row(key, source, button));
+    }
+    $("translation-rows").replaceChildren(rows);
+  }
+  $("i18n-locale").onchange = renderStrings;
+  async function saveString(newValue) {
+    const result = await send("edit_translations", { ...edit, operation: "set", value: newValue }, "translation-status");
+    if (result.ok) $("translation-edit").close();
+  }
+  $("translation-save").onclick = () => saveString($("translation-value").value);
+  $("translation-clear").onclick = () => saveString(null);
+  $("locale-add").onclick = async () => {
+    if (!current(catalog)) return;
+    const locale = $("locale-name").value.trim();
+    const result = await send("edit_translations", { ...context(catalog), locale, operation: "add" });
+    if (result.ok) { $("locale-name").value = ""; await refreshPanel("i18n", locale); }
+  };
+  $("locale-remove").onclick = async () => {
+    if (!current(catalog)) return;
+    const locale = $("i18n-locale").value, target = context(catalog);
+    if (await askConfirm(`删除 ${locale} 译文？`, "删除后可撤销。", [{ label: "取消", value: false }, { label: "删除", value: true }])) {
+      await send("edit_translations", { ...target, operation: "delete", locale });
+    }
+  };
+  let importTarget;
+  $("locale-import").onclick = () => {
+    if (!current(catalog)) return;
+    importTarget = context(catalog); $("locale-file").value = ""; $("locale-file").click();
+  };
+  $("locale-file").onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text(), format = file.name.split(".").pop().toLowerCase();
+      if (await askConfirm("导入翻译表？", "替换当前工程的全部译文；可以一次撤销。",
+        [{ label: "取消", value: false }, { label: "导入", value: true }])) await send("edit_translations", { ...importTarget, text, format, operation: "import" });
+    } catch (error) { status(error.message); }
+  };
+  for (const format of ["csv", "json"]) $("locale-" + format).onclick = async () => {
+    const result = await send("export_translations", { format });
+    if (!result.ok) return;
+    const url = URL.createObjectURL(new Blob([format === "csv" ? "\uFEFF" : "", result.text], { type: format === "csv" ? "text/csv;charset=utf-8" : "application/json" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "ui_strings." + format; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  $("canvas-locale").onchange = () => send("set_canvas_locale", { ...context(getState()), locale: $("canvas-locale").value });
+
+  function showBudget(report) {
+    budget = report;
+    const bytes = n => n == null ? "未知（未计入）" : `${(n / 1024).toFixed(1)} KiB`;
+    $("budget-total").textContent = `Flash ${bytes(report.flash)} · 单页峰值 RAM ${bytes(report.ram)}`;
+    $("budget-flash").value = report.limits.flash_kb ?? "";
+    $("budget-ram").value = report.limits.ram_kb ?? "";
+    $("budget-save").disabled = !!getState().run_mode;
+    $("budget-rows").replaceChildren(...report.fonts.map(f => row(`字库 ${f.size} px`, `${f.glyphs} 字形 · ${f.bpp} bpp`, bytes(f.bytes))),
+      ...report.assets.map(a => row(a.name, a.format, bytes(a.bytes))), ...report.pages.map(p => row(p.name, `${p.objects} 个 LVGL 对象`, bytes(p.ram))));
+    $("budget-warnings").replaceChildren(...report.warnings.map(w => {
+      const li = document.createElement("li"); li.textContent = w.message;
+      if (w.page_id) {
+        const btn = document.createElement("button"); btn.textContent = `定位 ${w.page_id}${w.widget_id ? "/" + w.widget_id : ""}`;
+        btn.onclick = () => send("focus_issue", { page_id: w.page_id, widget_id: w.widget_id }); li.append(" ", btn);
+      }
+      return li;
+    }));
+  }
+  $("budget-save").onclick = () => {
+    if (!current(budget)) return;
+    const limits = {};
+    for (const key of ["flash", "ram"]) {
+      const input = $("budget-" + key);
+      if (input.value) limits[key + "_kb"] = input.valueAsNumber;
+    }
+    send("set_resource_budget", { ...context(budget), limits });
+  };
+  async function refreshPanel(name, locale) {
+    const request = ++panelRequest;
+    if (!getState() || !["budget", "i18n"].includes(name)) return;
+    const result = await send(name === "budget" ? "resource_report" : "get_translations", {});
+    if (!result.ok || request !== panelRequest || !current(result)) return;
+    if (name === "budget") { showBudget(result); return; }
+    catalog = result;
+    options($("i18n-locale"), Object.keys(result.translations), key => key, locale || $("i18n-locale").value || getState().canvas_locale);
+    renderStrings();
+  }
+
+  const dialog = $("ai-draft");
+  function resetDraft(message = "") {
+    ++aiRequest; aiDraft = null;
+    $("ai-apply").disabled = true; $("ai-preview").disabled = false;
+    $("ai-layout").hidden = true;
+    window.CanvasRenderer.reconcileWidgets({ nodes: [] }, $("ai-board"));
+    $("ai-changes").textContent = ""; status(message, "ai-status");
+  }
+  async function openAI() {
+    const flushed = await preparePreviewEdits();
+    if (!flushed.ok) { status(flushed.error); return; }
+    resetDraft(); reference = null; $("ai-sketch").value = ""; $("ai-prompt").value = "";
+    $("ai-reference").disabled = !window.DesignReview.referenceImage();
+    dialog.showModal(); $("ai-prompt").focus();
+    const models = await send("ai_models", {}, "ai-status");
+    if (models.ok && dialog.open) options($("ai-model"), ["", ...models.models], m => m || "离线布局助手", $("ai-model").value);
+  }
+  $("ai-reference").onclick = () => {
+    reference = window.DesignReview.referenceImage(); $("ai-sketch").value = "";
+    resetDraft(reference ? "已选用当前页的设计校对参考图" : "当前页没有参考图");
+  };
+  $("ai-sketch").onchange = () => { reference = null; resetDraft(); };
+  $("ai-prompt").oninput = $("ai-model").onchange = () => resetDraft();
+  $("ai-close").onclick = () => dialog.close();
+  dialog.onclose = () => resetDraft();
+  $("ai-review").onclick = () => { dialog.close(); window.DesignReview.open(); };
+  $("ai-preview").onclick = async () => {
+    resetDraft("正在生成并校验 DSL…");
+    const state = getState(), request = aiRequest, target = { ...context(state), page: state.current_page, selected_ids: state.selected_ids };
+    $("ai-preview").disabled = true;
+    try {
+      let image = "";
+      const file = $("ai-sketch").files[0];
+      if (file) {
+        if (file.size > 6000000) throw new Error("草图请小于 6 MB");
+        image = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]); reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+      } else if (reference) {
+        const canvas = document.createElement("canvas"); canvas.width = reference.naturalWidth; canvas.height = reference.naturalHeight;
+        canvas.getContext("2d").drawImage(reference, 0, 0); image = canvas.toDataURL("image/png").split(",")[1];
+      }
+      if (request !== aiRequest) return;
+      const result = await commandAsync("preview_ai_patch", { ...target, prompt: $("ai-prompt").value, model: $("ai-model").value, image });
+      if (request !== aiRequest || !dialog.open) return;
+      if (!result.ok) throw new Error(result.error);
+      const { screen } = result.scene, board = $("ai-board");
+      $("ai-layout").querySelector("svg").setAttribute("viewBox", `0 0 ${screen.width} ${screen.height}`);
+      window.CanvasRenderer.updateScreenBackground(board, screen);
+      window.CanvasRenderer.reconcileWidgets(result.scene, board);
+      $("ai-layout").hidden = false;
+      aiDraft = result.draft_id;
+      $("ai-changes").textContent = JSON.stringify(result.patch, null, 2);
+      status(`${result.page} · ${result.patch.length} 项操作 · DSL 校验通过`, "ai-status");
+      $("ai-apply").disabled = !result.patch.length;
+    } catch (error) { if (request === aiRequest) status(error.message, "ai-status"); }
+    finally { if (request === aiRequest) $("ai-preview").disabled = false; }
+  };
+  $("ai-apply").onclick = async () => {
+    $("ai-apply").disabled = true;
+    const result = await send("apply_ai_patch", { draft_id: aiDraft }, "ai-status");
+    if (result.ok) { dialog.close(); status(`已应用 ${result.applied} 项改动，可一次撤销`); }
+  };
+
+  function sync(next, previous) {
+    const changed = !previous || next.revision !== previous.revision || next.asset_context_token !== previous.asset_context_token;
+    const selection = !previous || selectionContextKey(next) !== selectionContextKey(previous);
+    if (changed || next.canvas_locale !== previous?.canvas_locale) {
+      const locales = next.canvas_locales || [];
+      options($("canvas-locale"), ["", ...locales], key => key || "原文", next.canvas_locale || "");
+      $("canvas-locale-label").hidden = !locales.length;
+    }
+    if (changed || selection) {
+      const w = next.selected_widget;
+      if (selection) styleState = "default";
+      if (w) {
+        const available = Object.keys(parts).filter(p => w.style_parts?.includes(p));
+        options(part, available, p => parts[p], selection ? "main" : part.value);
+        if (selection) prop.value = preferred.default;
+        renderValue();
+        $("widget-motion").hidden = next.selected_ids.length !== 1;
+        $("entry-effect").value = w.animation?.entry || ""; $("entry-ms").value = w.animation?.duration_ms ?? 250;
+        $("value-ms").value = w.animation?.value_ms ?? ""; $("value-ms").disabled = !["bar", "slider"].includes(w.type);
+      }
+      if (dialog.open) resetDraft("选区或工程已改变，请重新生成");
+    }
+    if (changed || previous?.run_mode !== next.run_mode || previous?.workspace_layout?.drawer_open !== next.workspace_layout?.drawer_open) {
+      const layout = next.workspace_layout;
+      if (layout?.drawer_open) refreshPanel(layout.drawer_panel);
+    }
+  }
+  return { sync, refreshPanel, openAI };
+};

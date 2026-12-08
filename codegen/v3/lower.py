@@ -234,7 +234,7 @@ def _event_payload(action: EventAction, event: dict[str, Any], *, dsl_path: str)
         page = str(event.get("page") or "").strip()
         if not page:
             raise ValueError(f"navigate event requires page at {dsl_path}")
-        return EventActionNavigate(page=page)
+        return EventActionNavigate(page=page, transition=event.get("transition", ""), duration_ms=event.get("duration_ms", 250))
     if action == EventAction.BACK:
         return EventActionBack()
     if action == EventAction.SET:
@@ -437,6 +437,9 @@ def _lower_widgets(
             button_label_ident=button_label,
             arc_label_ident=arc_label,
             content=widget_content(widget),
+            entry=(widget.get("animation") or {}).get("entry", ""),
+            entry_ms=(widget.get("animation") or {}).get("duration_ms", 250),
+            value_ms=(widget.get("animation") or {}).get("value_ms", 0),
         ))
     return tuple(result)
 

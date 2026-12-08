@@ -147,6 +147,8 @@ class GridCell:
 @dataclass(frozen=True)
 class EventActionNavigate:
     page: str
+    transition: str = ""
+    duration_ms: int = 250
 
 
 @dataclass(frozen=True)

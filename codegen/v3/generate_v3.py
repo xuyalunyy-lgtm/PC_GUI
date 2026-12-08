@@ -8,6 +8,7 @@ from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
+from codegen.motion import motion_header, uses_motion
 from codegen.device_requirements import compile_checks, device_manifest
 from codegen.project_files import delivery_files, write_generated as _write, write_user_files
 from domain.data_contract import binding_priority, ownership_priority
@@ -284,8 +285,14 @@ def generate_v3(
     out.mkdir(parents=True, exist_ok=True)
 
     paths: list[Path] = list(dependency_paths)
+    if project_dict.get("translations"):
+        paths.append(_write(out / "ui_strings.json", json.dumps(project_dict["translations"], ensure_ascii=False, indent=2) + "\n"))
 
-    paths.append(_write(out / "ui_common.h", emit_common_header()))
+    common = emit_common_header()
+    if uses_motion(project_dict):
+        paths.append(_write(out / "ui_motion.h", motion_header()))
+        common += '\n#include "ui_motion.h"\n'
+    paths.append(_write(out / "ui_common.h", common))
     paths.append(_write(out / "ui_hooks.h", emit_hooks_header(ir)))
     paths.append(_write(out / "ui_generated.h", emit_ui_generated_header(ir)))
     paths.append(_write(out / "data" / "ui_data_port.h", emit_data_port_header(api_version=api_version)))

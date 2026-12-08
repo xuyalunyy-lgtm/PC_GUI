@@ -23,6 +23,79 @@ function eventDispatchHarness(runtime, runMode) {
   return { dispatch: (events) => sandbox.dispatchWasmEvents(events, frame), bridge, sent };
 }
 
+test("real LVGL animates across candidate hosts, settles, and preserves the entered widget's opacity", async () => {
+  const dist = path.join(root, "preview_wasm/dist");
+  const runtime = new Runtime();
+  runtime.module = await require(path.join(dist, "lvgl_preview.js"))({ locateFile: name => path.join(dist, name) });
+  const program = (generation, color, entry) => ({
+    version: 2, generation, screen: { width: 96, height: 64 }, initial_page: "page" + generation,
+    ops: [{ op: "reset" }, { op: "create", kind: "button", handle: 1, object_id: "paint", entry, duration_ms: 80 },
+      { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 0, y: 0, w: 96, h: 64 },
+      { op: "apply_style", handle: 1, name: "bg_color", value: { kind: "color", rgb: color } },
+      { op: "apply_style", handle: 1, name: "opa", value: 200 }, { op: "commit" }],
+  });
+  const pixel = () => [...runtime.copyFrame().slice((96 * 32 + 48) * 4, (96 * 32 + 48) * 4 + 3)];
+  const tick = () => runtime.module._js_preview_host_tick(runtime.host, 16);
+  try {
+    await runtime.applyProgram(program(1, 0xee0000));
+    const red = pixel();
+    for (const [i, type] of ["fade", "move_left", "over_right"].entries()) {
+      const color = i % 2 ? 0xee0000 : 0x0000ee;
+      const next = program(2 + 2 * i, color, "fade");
+      const from = Buffer.from(runtime.copyFrame());
+      await runtime.applyProgram(next, { interactive: true, resetInput: true, entering: true, transition: { type, duration_ms: 144 } });
+      for (let n = 0; n < 5; n++) tick();
+      const middle = Buffer.from(runtime.copyFrame());
+      for (let n = 0; n < 13; n++) tick();
+      assert.ok(!from.equals(middle) && !middle.equals(Buffer.from(runtime.copyFrame())), `${type}: distinct intermediate frame`);
+      const end = pixel();
+      await runtime.applyProgram({ ...next, generation: next.generation + 1 }, { resetInput: true });
+      assert.deepEqual(end, pixel(), `${type}: final pixels match design opacity`);
+      assert.equal(end[2] > end[0], i % 2 === 0, `${type}: destination painted`);
+      if (i % 2) assert.deepEqual(end, red);
+    }
+    await runtime.applyProgram(program(8, 0xee0000), {
+      interactive: true, resetInput: true, entering: true, transition: { type: "fade", duration_ms: 224 },
+    });
+    for (let n = 0; n < 5; n++) tick();
+    const interrupted = pixel();
+    assert.notDeepEqual(interrupted, red);
+    await runtime.applyProgram(program(9, 0x00ee00), {
+      interactive: true, resetInput: true, entering: true, transition: { type: "over_left", duration_ms: 208 },
+    });
+    assert.deepEqual(pixel(), interrupted, "a second navigation starts from the composited frame");
+    for (let n = 0; n < 18; n++) tick();
+    assert.ok(pixel()[1] > pixel()[0] && pixel()[1] > pixel()[2]);
+  } finally { runtime.destroy(); }
+});
+
+test("a hot value update animates the visible indicator in the real LVGL host", async () => {
+  const dist = path.join(root, "preview_wasm/dist");
+  const runtime = new Runtime();
+  runtime.module = await require(path.join(dist, "lvgl_preview.js"))({ locateFile: name => path.join(dist, name) });
+  try {
+    const range = { op: "set_value", handle: 1, min: 0, max: 100, value: 5, value_ms: 192 };
+    await runtime.applyProgram({
+      version: 2, generation: 1, screen: { width: 120, height: 36 }, initial_page: "main",
+      ops: [{ op: "reset" }, { op: "create", handle: 1, kind: "bar", object_id: "level" },
+        { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 8, y: 8, w: 104, h: 20 },
+        range, { op: "commit" }],
+    });
+    const tick = () => runtime.module._js_preview_host_tick(runtime.host, 16);
+    const start = Buffer.from(runtime.copyFrame());
+    await runtime.applyDelta({ kind: "hot", base_generation: 1, generation: 2, ops: [{ ...range, value: 90 }] },
+      null, { interactive: true });
+    for (let n = 0; n < 5; n++) tick();
+    const middle = Buffer.from(runtime.copyFrame());
+    for (let n = 0; n < 15; n++) tick();
+    const end = Buffer.from(runtime.copyFrame());
+    assert.ok(!middle.equals(start) && !middle.equals(end), "indicator paints an intermediate position");
+    assert.equal(runtime.module._js_preview_host_get_value(runtime.host, 1), 90);
+    for (let n = 0; n < 5; n++) tick();
+    assert.ok(end.equals(Buffer.from(runtime.copyFrame())), "indicator settles at the target");
+  } finally { runtime.destroy(); }
+});
+
 test("events use the exported signed heap, retain uint32 IDs, and survive memory growth", () => {
   const runtime = new Runtime();
   runtime.host = 1;

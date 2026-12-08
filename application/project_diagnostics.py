@@ -234,10 +234,10 @@ def _check_capability_fields(
         if plain in {
             "id", "type", "parent", "x", "y", "width", "height", "style", "binding",
             "focusable", "focus_order", "external_control", "scrollable", "component",
-            "props", "data_bindings",
+            "props", "data_bindings", "animation", "text_key",
         }:
             continue
-        if plain in EDITOR_ONLY_FIELDS:
+        if plain in EDITOR_ONLY_FIELDS or (plain == "placeholder" and type_name == "textarea"):
             continue
         if key.startswith("style.") and plain in STYLE_PROPERTIES:
             continue
@@ -391,6 +391,16 @@ def _check_data_contract(project: dict[str, Any], *, revision: int) -> list[Gene
     return findings
 
 
+def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> list[GenerationIssue]:
+    # Full estimates touch image headers. Only opt-in budgets incur that work
+    # on edits; the report itself is always available on demand.
+    if "resource_budget" not in project:
+        return []
+    from application.resource_budget import resource_report
+    return [_issue("warning", "budget", row["code"], row["message"], page_id=row["page_id"],
+                   widget_id=row["widget_id"], revision=revision) for row in resource_report(project, resources)["warnings"]]
+
+
 def diagnose_project(
     spec: dict[str, Any],
     *,
@@ -449,6 +459,8 @@ def diagnose_project(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
+    if structure_issue is None:
+        findings.extend(_budget_findings(project, resources, revision))
 
     reachable = compute_reachable_pages(project)
     for page in project.get("pages") or []:
@@ -575,7 +587,7 @@ def diagnose_project_incremental(
     # are immutable values; only the revision is refreshed for the new model.
     for issue in previous_issues:
         scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict":
+        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict" or issue.stage == "budget":
             continue
         findings.append(replace(issue, revision=revision))
 
@@ -598,6 +610,7 @@ def diagnose_project_incremental(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
+    findings.extend(_budget_findings(project, resources, revision))
 
     unique = _unique(findings)
     if include_pass and not unique:

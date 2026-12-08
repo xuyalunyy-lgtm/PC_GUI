@@ -134,6 +134,8 @@ window.createInspectorPanel = function ({
     const supported = form.dataset.eventsSupported === "true";
     const visibility = {
       event_page: action === "navigate",
+      event_transition: action === "navigate",
+      event_duration: action === "navigate" && !!form.elements.event_transition?.value,
       event_target: ["toggle", "show", "hide", "set"].includes(action),
       event_property: action === "set",
       event_value: action === "set",
@@ -344,7 +346,7 @@ window.createInspectorPanel = function ({
       "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
       "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
       "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target", "event_property", "event_value", "event_callback", "checked", "visible", "locked",
+      "event_target", "event_property", "event_value", "event_callback", "event_transition", "event_duration", "checked", "visible", "locked",
     ];
     const textLabel = { tabview: "页签名称（每行一个）", table: "单元格（换行分行，| 或制表符分列）",
       dropdown: "选项（每行一个）", roller: "选项（每行一个）" }[type];

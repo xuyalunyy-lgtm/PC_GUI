@@ -760,6 +760,10 @@ def project_text(spec: dict[str, Any]) -> str:
             values.append(str(value))
 
     collect(project)
+    from domain.translations import string_catalog
+    values.extend(string_catalog(project).values())
+    for strings in (project.get("translations") or {}).values():
+        values.extend(strings.values())
     # Roller/dropdown options use "\\n" as a separator.  Control characters are
     # not in Source Han Sans, and lv_font_conv fails on an empty range like 0xa.
     glyphs = {char for char in "".join(values) if char.isprintable()}

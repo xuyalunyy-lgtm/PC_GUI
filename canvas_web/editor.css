@@ -1,3 +1,20 @@
+#style-states { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 0; }
+#style-states button { border-radius: 1em; padding: 3px 9px; }
+#style-states [aria-pressed=true] { background: var(--ui-selected); color: var(--ui-primary); border-color: var(--ui-primary); }
+#default-appearance[hidden] { display: none; }
+.project-tools-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.project-tools-bar input { max-width: 9em; }
+.project-table { width: 100%; border-collapse: collapse; }
+.project-table th, .project-table td { padding: 4px 8px; border-bottom: 1px solid var(--ui-divider); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-table button { text-align: left; white-space: pre-wrap; }
+#translation-edit, #ai-draft { max-width: min(640px, 90vw); max-height: 85vh; overflow: auto; background: var(--ui-panel); color: var(--ui-text); border: 1px solid var(--ui-outline); border-radius: 8px; padding: 16px; }
+#ai-draft label, #translation-edit label { display: block; margin: 8px 0; }
+#ai-draft textarea, #translation-value { width: 100%; box-sizing: border-box; }
+#ai-changes { max-height: 32vh; overflow: auto; }
+#ai-layout { margin: 10px 0; }
+#ai-layout svg { width: 100%; max-height: 32vh; display: block; }
+#ai-board { position: relative; width: 100%; height: 100%; overflow: hidden; }
+#translation-source { white-space: pre-wrap; }
 :root {
   color-scheme: dark;
   /* 60% Neutral Slate + 30% Brand Cobalt Blue + 10% Accent Teal */

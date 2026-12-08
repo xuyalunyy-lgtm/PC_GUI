@@ -141,7 +141,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
                 source.line("{ char buf[16]; lv_snprintf(buf, sizeof(buf), \"%d\", (int)value);")
                 source.line(f"  if (comp->internal.{widget.arc_label_ident}) lv_label_set_text(comp->internal.{widget.arc_label_ident}, buf); }}")
         else:
-            source.line(f"if ({obj}) {cap.value_setter}({obj}, value, LV_ANIM_OFF);")
+            ease = "LV_ANIM_ON" if widget.value_ms else "LV_ANIM_OFF"
+            source.line(f"if ({obj}) {cap.value_setter}({obj}, value, {ease});")
 
     def checked_body(widget: WidgetIR, _binding: Any) -> None:
         obj = _comp_widget_access(widget)

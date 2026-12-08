@@ -49,6 +49,7 @@ PREVIEW_STYLE_CODES = {
         "text_letter_space", "text_line_space", "shadow_width", "shadow_opa",
         "outline_width", "outline_opa", "transform_rotation", "transform_scale_x",
         "transform_scale_y", "font_size", "font_family", "indicator_color", "knob_color",
+        "transform_scale", "outline_color", "shadow_color",
     ))
 }
 
@@ -113,7 +114,8 @@ def _style_value(value: Any) -> Any:
 def _event_payload(event) -> dict[str, Any]:
     payload = event.payload
     if isinstance(payload, EventActionNavigate):
-        return {"action": "navigate", "page": payload.page}
+        return {"action": "navigate", "page": payload.page,
+                **({"transition": payload.transition, "duration_ms": payload.duration_ms} if payload.transition else {})}
     if isinstance(payload, EventActionBack):
         return {"action": "back"}
     if isinstance(payload, EventActionSet):
@@ -306,6 +308,8 @@ class PreviewProgramEmitter:
                 "dsl_path": widget.dsl_path,
             })
 
+        if widget.entry:
+            self.ops[-1].update(entry=widget.entry, duration_ms=widget.entry_ms)
         parent_handle = root_parent
         if widget.parent_id:
             parent_key = f"{scope}{widget.parent_id}"
@@ -377,6 +381,7 @@ class PreviewProgramEmitter:
                 "op": PreviewOpcode.SET_VALUE.value,
                 "handle": handle,
                 "value": widget.value,
+                **({"value_ms": widget.value_ms} if widget.value_ms else {}),
                 "min": widget.min_value,
                 "max": widget.max_value,
                 "dsl_path": widget.dsl_path,

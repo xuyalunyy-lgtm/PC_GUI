@@ -1,6 +1,7 @@
 {
   "readonly_data": [
     "canvas_web",
+    "codegen/ui_motion.h",
     "examples",
     "fonts",
     "preview_wasm/dist",
