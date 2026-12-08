@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""24 类控件同屏 PreviewProgram fixture（Native/WASM 共用）。"""
+"""全控件同屏 PreviewProgram fixture（Native/WASM 共用）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -15,9 +15,9 @@ from codegen.v3.preview_program import (
 )
 from ui_productivity import WIDGET_TYPES
 
-# 固定画布：4 列 × 6 行，单元格 110×70，边距 8。
+# 4 列 × 7 行，边距 8。
 SCREEN_W = 460
-SCREEN_H = 440
+SCREEN_H = 500
 CELL_W = 100
 CELL_H = 60
 GAP_X = 12
@@ -61,6 +61,12 @@ def build_all_widgets_dsl() -> dict[str, Any]:
         elif kind == "textarea":
             item["text"] = "ab"
             item["placeholder"] = "ph"
+        elif kind == "spinbox":
+            item.update(digits=4, separator=3, value=684, max_value=9999)
+        elif kind == "spangroup":
+            item["spans"] = [{"text": "68", "font_size": 20}, {"text": " kPa", "color": "#147177"}]
+        elif kind == "line":
+            item.update(points=[[4, 16], [48, 3], [90, 27]], style={"line_color": "#228877", "line_width": 3})
         elif kind == "chart":
             item["samples"] = [14, 60, 30, 80]
         elif kind == "tabview":
@@ -148,7 +154,7 @@ def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
 def emit_native_capture_c(program: dict[str, Any]) -> str:
     """把 PreviewProgram 编译成与 capture_program.mjs 同语义的 Native C。"""
     lines = [
-        "/* AUTO-GENERATED — 24-widget same-screen Native capture. */",
+        "/* AUTO-GENERATED — Native PreviewProgram capture. */",
         '#include "preview_host.h"',
         "#include <stdio.h>",
         "#include <stdlib.h>",
@@ -234,6 +240,25 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
                 f'    rc = preview_host_set_options(host, {gen}, {int(op["handle"])}, "{text}");'
             )
             fail_check()
+        elif name == "set_spinbox":
+            lines.append(f"    rc = preview_host_spinbox(host, {gen}, {op['handle']}, {op['digits']}, {op['separator']}, "
+                         f"{op['step']}, {op['min']}, {op['max']});")
+            fail_check()
+        elif name == "set_line":
+            xy = ", ".join(str(n) for point in op["points"] for n in point)
+            lines.append(f"    rc = preview_host_line(host, {gen}, {op['handle']}, (int32_t[]){{{xy}}}, {len(op['points'])});")
+            fail_check()
+        elif name == "set_spans":
+            for text, color, size in op["spans"]:
+                rgb = int(color[1:], 16) if color else -1
+                lines.append(f"    rc = preview_host_span(host, {gen}, {op['handle']}, {c_utf8_string(text)}, {rgb}, {size or 0});")
+                fail_check()
+        elif name == "set_scroll_policy":
+            snap = {"none": 0, "start": 1, "end": 2, "center": 3}
+            mode = {"off": 0, "on": 1, "active": 2, "auto": 3}
+            lines.append(f"    rc = preview_host_scroll_policy(host, {gen}, {op['handle']}, {snap.get(op.get('scroll_snap_x'), -1)}, "
+                         f"{snap.get(op.get('scroll_snap_y'), -1)}, {mode.get(op.get('scrollbar_mode'), -1)});")
+            fail_check()
         elif name == "set_chart_series":
             samples = ", ".join(str(int(value)) for value in op["samples"])
             lines.append(f"    rc = preview_host_set_chart_series(host, {gen}, {op['handle']}, "
@@ -291,6 +316,8 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
                 ivalue = int(value)
             elif op.get("name") == "text_align":
                 ivalue = {"left": 0, "center": 1, "right": 2, "auto": 3}.get(str(value), 0)
+            elif op.get("name") == "bg_grad_dir":
+                ivalue = {"none": 0, "ver": 1, "hor": 2}[value]
             elif op.get("name") == "font_family":
                 ivalue = 1 if str(value) == "cjk" else 0
             lines.append(

@@ -141,7 +141,7 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         cap = DEFAULT_REGISTRY.get(widget.kind)
         if not cap.value_setter:
             return
-        if widget.kind == WidgetKind.ARC:
+        if widget.kind in (WidgetKind.ARC, WidgetKind.SPINBOX):
             source.line(f"if ({obj}) {cap.value_setter}({obj}, value);")
             if widget.arc_label_ident:
                 source.line("{ char buf[16]; lv_snprintf(buf, sizeof(buf), \"%d\", (int)value);")
@@ -331,7 +331,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
             source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {size_expr(widget.width)}, {size_expr(widget.height)});")
         parents[widget.object_id] = content_parent(obj, widget.content)
-        emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value,
+        emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value, embed_font=embed_font,
                      failure=f"ui_component_{name}_deinit(comp); return false;")
         prop_label = bool(widget.text and widget.text.startswith("{{") and widget.text.endswith("}}")
                           and widget.text[2:-2] in prop_map)

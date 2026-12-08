@@ -4,6 +4,7 @@
 
   const CONTAINER_TYPES = new Set(["container", "custom_container", "list", "table", "tabview", "tileview"]);
   const WIDGET_TYPE_LABELS = {
+    spinbox: "逐位数值框", line: "矢量折线", spangroup: "富文本",
     label: "文本", button: "按钮", slider: "滑块", image: "图片", container: "容器",
     custom_container: "自定义容器", component: "组件", switch: "开关", checkbox: "复选框",
     bar: "进度条", arc: "圆弧", dropdown: "下拉框", roller: "滚轮", textarea: "文本输入",
@@ -11,6 +12,7 @@
     chart: "图表", scale: "刻度", meter: "仪表", spinner: "旋转等待", led: "指示灯", video: "视频（MP4）",
   };
   const WIDGET_ICONS = {
+    spinbox: "dial", line: "chart", spangroup: "text",
     label: "text", textarea: "input", keyboard: "keyboard",
     button: "button", checkbox: "check", switch: "switch", dropdown: "dropdown", roller: "roller",
     bar: "range", slider: "slider", arc: "dial", scale: "ruler", meter: "dial", chart: "chart",
@@ -18,6 +20,7 @@
     container: "frame", list: "list", table: "table", tabview: "pages", tileview: "widget",
   };
   const WIDGET_CATEGORIES = {
+    spinbox: "input", line: "basic", spangroup: "basic",
     label: "basic", button: "basic",
     slider: "input", switch: "input", checkbox: "input", dropdown: "input", roller: "input", textarea: "input", keyboard: "input",
     image: "media", video: "media",
@@ -42,6 +45,9 @@
     return svg;
   }
   const WIDGET_USES = {
+    spinbox: "用旋钮编码器逐位微调工业参数，支持定点小数。",
+    line: "用坐标点绘制矢量分割线或折线。",
+    spangroup: "在同一段落组合不同字号、颜色的数值与单位。",
     label: "显示标题、单位或一行说明文字。",
     button: "响应点击；可以设置按钮按下变色，或用点击事件跳转页面。",
     container: "把子控件放在一起，用 Flex / Grid 自动排列。",

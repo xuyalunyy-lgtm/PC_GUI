@@ -9,7 +9,7 @@ from typing import Any
 HOT_OPS = frozenset({
     "set_geometry", "set_text", "set_value", "set_state", "apply_style",
     "show", "hide", "set_options", "set_placeholder", "set_scrollable",
-    "set_chart_series", "set_tabs", "set_table",
+    "set_chart_series", "set_tabs", "set_table", "set_scroll_policy", "set_spinbox", "set_line",
 })
 LAYOUT_OPS = frozenset({"configure_flex", "configure_grid", "set_grid_cell"})
 TREE_OPS = frozenset({"create", "attach", "delete", "begin_page", "end_page", "reset"})
@@ -46,6 +46,11 @@ def _structure_entries(ops: list[dict[str, Any]]) -> tuple[list[tuple], list[str
                 op.get("plain_root"),
             ))
             reasons.append(f"{name}:{handle}")
+        elif name == "apply_style" and "token_slot" in op:
+            tuples.append((name, op["handle"], op["part"], op["state"], op["token_slot"]))
+        elif name in ("presentation", "set_spans", "set_scroll_policy"):
+            tuples.append((name, json.dumps(op, sort_keys=True)))
+            reasons.append(name)
         elif name == "set_tabs":
             handle = int(op.get("handle") or 0)
             tuples.append((name, handle, len(op["titles"])))

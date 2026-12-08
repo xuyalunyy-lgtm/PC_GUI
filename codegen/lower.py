@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lower validated DSL into ProjectIR."""
 from __future__ import annotations
+from domain.presentation import overlay_specs, palettes, theme_slots
 from domain.component_props import visual_props
 
 from domain.widget_content import widget_content
@@ -191,6 +192,7 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
             widgets=widgets,
             callback_names=tuple(callbacks),
             bg_color=str(raw_bg) if raw_bg else None,
+            timelines=tuple(page.get("timelines", ())),
         ))
     components: list[ComponentIR] = []
     for comp_index, component in enumerate(project.get("components") or []):
@@ -211,6 +213,8 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
         ))
     screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
     return ProjectIR(
+        palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),
+        overlays=overlay_specs(project) if project.get("overlays") else (),
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),
         framework=str(project.get("framework") or "lvgl"),
         lvgl_version=str(project.get("lvgl_version") or "9"),

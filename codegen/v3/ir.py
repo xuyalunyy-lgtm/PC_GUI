@@ -5,7 +5,7 @@ from domain.component_props import VisualProp
 
 from domain.widget_content import WidgetContent
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from codegen.v3.enums import (
@@ -79,6 +79,7 @@ class WidgetIR:
     entry: str = ""
     entry_ms: int = 250
     value_ms: int = 0
+    scroll_policy: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,8 @@ class PageIR:
     c_ident: str
     widgets: tuple[WidgetIR, ...]
     callback_names: tuple[str, ...]
-    bg_color: Color | None = None
+    bg_color: Color | str | None = None
+    timelines: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -133,3 +135,6 @@ class ProjectIR:
     string_capacity: int = 256
     event_queue_capacity: int = 32
     command_queue_capacity: int = 32
+    palettes: dict = field(default_factory=dict)
+    theme_slots: tuple = ()
+    overlays: tuple = ()

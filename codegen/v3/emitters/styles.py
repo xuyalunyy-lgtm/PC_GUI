@@ -11,6 +11,7 @@ from codegen.pipeline import emit_const_style_tables
 from codegen.v3.emitters._util import style_obj_target, widget_access
 from codegen.v3.ir import ComponentIR, PageIR, WidgetIR
 from codegen.v3.types import Color
+from codegen.theme_tokens import is_token, mark_style
 
 
 def _property_names(name: str) -> tuple[str, ...]:
@@ -28,6 +29,7 @@ class StylePoolPlan:
     references: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)
     origins: dict[str, tuple[str, str]] = field(default_factory=dict)
     inline: dict[str, int] = field(default_factory=dict)
+    tokens: dict[str, list[tuple[str, str, str, str]]] = field(default_factory=dict)
 
     def object_ram(self, refs, inline):
         """32-bit estimate: local property 16 B, attached selector + pointer 8 B."""
@@ -77,6 +79,11 @@ def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = Fals
             if groups:
                 refs = plan.references[widget.dsl_path] = []
                 for (part, state), props in groups.items():
+                    for name in list(props):
+                        if is_token(props[name]):
+                            plan.tokens.setdefault(widget.dsl_path, []).append((part, state, name, props.pop(name)))
+                    if not props:
+                        continue
                     identity = (part, state, tuple(sorted(props.items())))
                     key = keys.get(identity)
                     if key is None:
@@ -111,6 +118,9 @@ def emit_widget_styles(source: CWriter, widget: WidgetIR, plan: StylePoolPlan, *
                        embed_font: bool, obj: str | None = None, control: str | None = None) -> None:
     obj = obj or style_obj_target(widget)
     control = control or widget_access(widget)
+    for part, state, prop, token in plan.tokens.get(widget.dsl_path, ()):
+        mark_style(source, obj if part == "main" else control, prop, token,
+                   f"LV_PART_{part.upper()} | LV_STATE_{state.upper()}")
     if widget.value_ms:
         source.line(f"lv_obj_set_style_anim_duration({control}, {widget.value_ms}, LV_PART_MAIN);")
     for part, state, key in plan.references.get(widget.dsl_path, ()):

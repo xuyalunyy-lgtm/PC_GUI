@@ -31,6 +31,7 @@ from codegen.names import CNameRegistry
 from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2
 from application.data_binding_workflow import preflight_data_binding
 from domain.generation import resolve_generation_target
+from domain.presentation import color_ref
 from domain.widget_content import DEFAULT_SAMPLES
 from application.dsl_patch import diff_docs
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
@@ -113,7 +114,7 @@ except ImportError:
 
 
 Outbound = Callable[[dict[str, Any]], None]
-_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review",
+_RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review", "get_route_history",
                          "get_translations", "export_translations", "resource_report", "preview_ai_patch", "get_focus_group"}
 
 
@@ -975,6 +976,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "set_widget_focusable": lambda: self._command_set_widget_focusable(payload),
             "apply_theme": lambda: self._command_apply_theme(payload),
             "set_page_background": lambda: self._set_page_background(payload),
+            "set_presentation": lambda: self._set_presentation(payload),
+            "get_route_history": lambda: {"ok": True, "history": list(self._runtime_history) if self.run_mode else []},
             "insert_template": lambda: self._command_insert_template(payload),
             "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
@@ -2414,7 +2417,17 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
     def _rewrite_page_refs(self, project: dict, old: str, new: str | None) -> None:
         if new and project.get("initial_page") == old:
             project["initial_page"] = new
-        for page in project.get("pages") or []:
+        for overlay in project.get("overlays", ()):
+            for key in ("buttons", "show_on"):
+                if key not in overlay:
+                    continue
+                if new is None:
+                    overlay[key] = [ref for ref in overlay[key] if ref.get("page") != old]
+                else:
+                    for ref in overlay[key]:
+                        if ref.get("page") == old:
+                            ref["page"] = new
+        for page in (*project.get("pages", ()), *project.get("components", ())):
             for widget in page.get("widgets") or []:
                 events = widget.get("events")
                 if not isinstance(events, dict):
@@ -2432,7 +2445,17 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 if not events:
                     widget.pop("events", None)
 
-    def _rewrite_widget_ids(self, widgets: list, old: str, new: str) -> None:
+    def _rewrite_widget_ids(self, spec: dict, widgets: list, old: str, new: str) -> None:
+        if self._edit_scope:
+            definition = next(c for c in spec["components"] if c["name"] == self._edit_scope["name"])
+            refs = definition.get("prop_bindings", {}).values()
+        else:
+            page = next((p for p in spec.get("pages", ()) if p["name"] == self.current_page), spec)
+            refs = [ref for t in page.get("timelines", ()) for ref in (t["trigger"], *t["tracks"])]
+            refs.extend(ref for o in spec.get("overlays", ()) for ref in o.get("show_on", ()) if ref["page"] == self.current_page)
+        for ref in refs:
+            if ref.get("widget") == old:
+                ref["widget"] = new
         for widget in widgets:
             if widget.get("id") == old:
                 widget["id"] = new
@@ -2514,12 +2537,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         if any(item.get("id") == new for item in widgets):
             raise ValueError(f"控件 ID 已存在: {new}")
         self._push_history()
-        self._rewrite_widget_ids(widgets, old, new)
-        if self._edit_scope:
-            definition = next(c for c in spec["components"] if c["name"] == self._edit_scope["name"])
-            for binding in definition.get("prop_bindings", {}).values():
-                if binding["widget"] == old:
-                    binding["widget"] = new
+        self._rewrite_widget_ids(spec, widgets, old, new)
         self.selected_widget = new
         self.selected_ids = [new]
         validate_spec(spec)
@@ -2557,6 +2575,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
     def _widget_place_defaults(self, widget_type: str, spec: dict, asset: str | None = None) -> tuple[str, str, int, int]:
         screen = spec.get("screen", {"width": 320, "height": 240})
         defaults = {
+            "spinbox": ("setpoint", "", 130, 42), "line": ("line", "", 120, 8),
+            "spangroup": ("rich_text", "", 150, 40),
             "label": ("label", "新文本", 120, 28),
             "button": ("button", "按钮", 112, 36),
             "slider": ("slider", "", 180, 10),
@@ -2596,11 +2616,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             raise ValueError("当前页面已改变，请重新选择背景色")
         page = next(p for p in spec["pages"] if p["name"] == self.current_page)
         color = payload.get("color")
-        if color != "" and (not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
-            raise ValueError("页面背景色必须是 #RRGGBB")
+        if color != "" and not color_ref(color):
+            raise ValueError("页面背景色必须是 #RRGGBB 或工程配色令牌")
         style = page.setdefault("style", {})
         if color:
-            style["bg_color"] = color.upper()
+            style["bg_color"] = color if color.startswith("$") else color.upper()
         else:
             theme = get_theme_preset(page.get("theme") or "")
             if theme:

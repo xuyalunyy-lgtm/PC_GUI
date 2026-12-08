@@ -1818,3 +1818,12 @@ body.is-placing #workspace #stage-wrap {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#presentation-dialog, #route-map { width: min(680px, 92vw); max-height: 85vh; overflow: auto; }
+#presentation-dialog details { margin-block: .7em; }
+#presentation-dialog textarea { width: 100%; box-sizing: border-box; font-family: monospace; }
+#route-map-drawing { max-height: 50vh; overflow: auto; }
+#route-map-drawing svg { display: block; width: 100%; }
+#route-map-drawing text { fill: currentColor; font: 14px sans-serif; }
+.route-node, .route-current { fill: transparent; stroke: currentColor; }
+.route-current { stroke: #178bca; stroke-width: 3px; }
+.route-curve { fill: none; stroke: #5292ac; stroke-width: 1.7px; }

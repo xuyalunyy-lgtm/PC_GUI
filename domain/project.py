@@ -10,12 +10,13 @@ from typing import Any
 from domain.identifiers import c_ident, image_symbol
 from domain.generator_versions import parse_api_version
 from domain.lvgl_targets import project_target
+from domain.presentation import GRADIENTS, SNAP, SCROLLBARS, color_ref, validate_presentation
 
 
 WIDGET_TYPES = frozenset({
     "label", "button", "slider", "image", "container", "custom_container", "component",
     "switch", "checkbox", "bar", "arc", "dropdown", "roller", "textarea", "keyboard",
-    "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led",
+    "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led", "spinbox", "line", "spangroup",
 })
 
 
@@ -47,7 +48,7 @@ STYLE_PROPERTIES = {
     "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
     "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
     "transform_rotation", "transform_scale", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
-    "outline_color", "shadow_color",
+    "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width",
 }
 
 
@@ -67,7 +68,7 @@ def external_control_properties(widget_type: str) -> tuple[str, ...]:
         properties.append("text")
     if widget_type in {"dropdown", "roller"}:
         properties.append("options")
-    if widget_type in {"slider", "bar", "arc"}:
+    if widget_type in {"slider", "bar", "arc", "spinbox"}:
         properties.append("value")
     if widget_type in {"switch", "checkbox"}:
         properties.append("checked")
@@ -111,6 +112,10 @@ def project_default_font_size(spec: dict[str, Any]) -> int:
 
 
 def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
+    if widget.get("type") == "spangroup":
+        for span in widget.get("spans", ()):
+            if "font_size" in span:
+                sizes.add(_normalize_font_size(span["font_size"]))
     style = widget.get("style")
     if isinstance(style, dict) and "font_size" in style:
         sizes.add(_normalize_font_size(style["font_size"]))
@@ -204,8 +209,9 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
-        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode", "translations", "resource_budget", "image_format", "image_formats", "project_font", "data_presets", "board_target") if key in data},
-        "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode", "translations", "resource_budget", "image_format", "image_formats", "project_font", "data_presets", "board_target", "design_tokens", "themes", "default_theme", "overlays") if key in data},
+        "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", [])),
+                   **({"timelines": copy.deepcopy(data["timelines"])} if "timelines" in data else {})}],
         "_legacy": True,
     }
 
@@ -252,7 +258,7 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         prop = "checked" if event.get("action") == "toggle" else event.get("property", "opa")
         allowed = {
             "checked": {"switch", "checkbox"},
-            "value": {"slider", "bar", "arc"},
+            "value": {"slider", "bar", "arc", "spinbox"},
             "text": {"label", "checkbox", "dropdown", "roller", "textarea"},
         }
         if prop in allowed and target_type not in allowed[prop]:
@@ -311,7 +317,7 @@ def validate_project(data: dict[str, Any]) -> None:
         if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
     screen_bg = data.get("screen", {}).get("bg_color")
-    if screen_bg is not None and (not isinstance(screen_bg, str) or not _HEX_COLOR_RE.fullmatch(screen_bg)):
+    if screen_bg is not None and not color_ref(screen_bg):
         raise ValueError("screen.bg_color must be a #RRGGBB color")
     page_names = set()
     for page in data["pages"]:
@@ -320,7 +326,7 @@ def validate_project(data: dict[str, Any]) -> None:
             if not isinstance(pstyle, dict):
                 raise ValueError("page.style must be an object")
             pbg = pstyle.get("bg_color")
-            if pbg is not None and (not isinstance(pbg, str) or not _HEX_COLOR_RE.fullmatch(pbg)):
+            if pbg is not None and not color_ref(pbg):
                 raise ValueError("page.style.bg_color must be a #RRGGBB color")
         name = page.get("name") if isinstance(page, dict) else None
         if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
@@ -339,6 +345,7 @@ def validate_project(data: dict[str, Any]) -> None:
             _validate_page_snapshot(marshal.dumps(page_data, 2), frozenset(page_names))
         else:
             _validate_project_page(page_data, page_names)
+    validate_presentation(data)
     # Imported lazily so this low-level module remains usable by the data
     # contract itself without a circular import.
     from domain.data_contract import validate_data_contract
@@ -355,9 +362,9 @@ def _duration(value: Any) -> None:
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
-_STYLE_COLORS = frozenset({"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color"})
+_STYLE_COLORS = frozenset({"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color", "bg_grad_color", "line_color"})
 _STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255),
-                  "pad_all": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE),
+                  "pad_all": (0, 32767), "line_width": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE),
                   "shadow_width": (0, 32767), "outline_width": (0, 32767), "transform_scale": (1, 4096),
                   "shadow_opa": (0, 255), "outline_opa": (0, 255)}
 _ALLOWED_STYLE_KEYS = frozenset(STYLE_PROPERTIES) | frozenset({"indicator_color", "knob_color"})
@@ -369,10 +376,13 @@ _FONT_FAMILIES = frozenset({"cjk", "latin", "montserrat"})
 _CONTENT_SIZE_TOKENS = frozenset({"content", "auto"})
 
 
-def validate_editable_widget_values(widget: dict[str, Any]) -> None:
+def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: dict | None = None) -> None:
     """Widget-local invariants shared by full preflight and incremental edits."""
     wid = widget.get("id")
     wtype = widget.get("type")
+    for key, options in (("scroll_snap_x", SNAP), ("scroll_snap_y", SNAP), ("scrollbar_mode", SCROLLBARS)):
+        if key in widget and widget[key] not in options:
+            raise ValueError(f"{wid}.{key}: expected {' / '.join(options)}")
     if "animation" in widget:
         anim = widget["animation"]
         if not isinstance(anim, dict) or not _ANIM_ALLOWED_KEYS.issuperset(anim):
@@ -403,15 +413,19 @@ def validate_editable_widget_values(widget: dict[str, Any]) -> None:
                 raise ValueError(f"{wid}.style has unsupported properties: {', '.join(unsupported)}")
             for key, sval in style.items():
                 if key in _STYLE_COLORS:
-                    if not isinstance(sval, str) or not _HEX_COLOR_RE.fullmatch(sval):
+                    if not color_ref(sval):
                         raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
+                    if design_tokens is not None and sval.startswith("$") and sval[1:] not in design_tokens:
+                        raise ValueError(f"{wid}.style.{key}: unknown design token {sval}")
+                elif key == "bg_grad_dir" and sval not in GRADIENTS:
+                    raise ValueError(f"{wid}.style.bg_grad_dir: expected none / ver / hor")
                 elif key in _STYLE_NUMBERS:
                     minimum, maximum = _STYLE_NUMBERS[key]
                     if not isinstance(sval, int) or not minimum <= sval <= maximum:
                         raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
                 elif key == "font_family" and sval not in _FONT_FAMILIES:
                     raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
-    if wtype in {"chart", "table"}:
+    if wtype in {"chart", "table", "spinbox", "line", "spangroup"}:
         from domain.widget_content import widget_content
         widget_content(widget)
     for key in ("x", "y", "width", "height"):
@@ -460,7 +474,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             raise ValueError(f"screen.{key} must be a positive number")
     if "font_size" in screen:
         _normalize_font_size(screen.get("font_size"), "screen.font_size")
-    if screen.get("bg_color") is not None and (not isinstance(screen.get("bg_color"), str) or not _HEX_COLOR_RE.fullmatch(screen["bg_color"])):
+    if screen.get("bg_color") is not None and not color_ref(screen["bg_color"]):
         raise ValueError("screen.bg_color must be a #RRGGBB color")
     allowed = WIDGET_TYPES
     ids = set()
@@ -505,7 +519,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                     lo, hi = _STYLE_NUMBERS[key]
                     if type(value) is not int or not lo <= value <= hi:
                         raise ValueError(f"{wid}.styles.{key} must be an integer from {lo} to {hi}")
-                if key.endswith("_color") and (not isinstance(value, str) or not _HEX_COLOR_RE.fullmatch(value)):
+                if key.endswith("_color") and not color_ref(value):
                     raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
                 if key == "text_align" and value not in {"left", "center", "right", "auto"}:
                     raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")
@@ -514,7 +528,9 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                 if key == "font_size":
                     _normalize_font_size(value, f"{wid}.styles.font_size")
                     continue
-                if key == "font_family":
+                if key == "bg_grad_dir" and value not in GRADIENTS:
+                    raise ValueError(f"{wid}.styles.bg_grad_dir: expected none / ver / hor")
+                if key in {"font_family", "bg_grad_dir"}:
                     continue
                 if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
                     raise ValueError(f"{wid}.styles.{key} must be an integer")

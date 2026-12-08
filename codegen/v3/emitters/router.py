@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen import presentation
 from codegen.i18n import emit_router_locale
 from codegen.runtime_state import runtime_state_type_name
 from codegen.v3.ir import ProjectIR
 
 
-def emit_router_files(project: ProjectIR) -> tuple[str, str]:
+def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str]:
     """Emit ui_project_* (caller memory) and dual-slot ui_router_* helpers (no heap)."""
     header = CWriter()
     header.comment(f"Generated project/router API v{project.generator_api_version}")
@@ -16,6 +17,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
     header.include_local("ui_hooks.h")
+    if project.overlays:
+        header.include_local("ui_overlay.h")
+    if any(p.timelines for p in project.pages):
+        header.include_local("ui_timeline.h")
+    presentation.router_interface(header, project)
     if project.translations:
         header.include_local("ui_i18n.h")
     header.include_local("data/ui_data_bindings.h")
@@ -36,6 +42,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.end_block(" ui_page_id_t;")
     header.blank()
     header.begin_block("struct ui_router_t")
+    presentation.router_state(header, project)
     header.line("lv_obj_t *parent;")
     header.line("const ui_project_hooks_t *hooks;")
     header.line("void *user_data;")
@@ -93,6 +100,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source = CWriter()
     source.include_local("ui_router.h")
     source.include_sys("string.h")
+    presentation.router_functions(source, project, embed_font)
     source.blank()
     source.begin_block("static void ui_project_data_timer_cb(lv_timer_t *timer)")
     source.line("ui_project_t *project = (ui_project_t *)lv_timer_get_user_data(timer);")
@@ -194,6 +202,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->history[router->history_len++] = previous;")
     source.end_block()
     source.begin_block("if (had_page)")
+    if project.overlays:
+        source.line("while (router->overlay_top) ui_overlay_hide(router->overlay_top);")
     for page in project.pages:
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
@@ -217,6 +227,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
                         f"ui_page_{p.name}_apply_locale(&router->slots[pending].{p.name});")
     source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
     source.line("ui_router_show_page(router, page, pending);")
+    presentation.page_presented(source, project)
     source.line("return true;")
     source.end_block()
     source.blank()
@@ -247,10 +258,16 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("project->router.user_data = user_data;")
     source.line("project->router.active_slot = 0;")
     source.line("project->router.data_bindings = &project->data_bindings;")
+    if project.palettes:
+        source.line("ui_router_set_theme(&project->router, (ui_theme_t)0);")
+    if project.overlays:
+        source.line("if (!ui_overlays_mount(&project->router)) return false;")
     source.line("ui_data_bindings_init(&project->data_bindings, &project->router, data_port);")
     source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{")
     source._indent += 1
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
+    if project.overlays:
+        source.line("ui_overlays_dispose(&project->router);")
     source.line("memset(project, 0, sizeof(*project));")
     source.line("return false;")
     source._indent -= 1
@@ -271,6 +288,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
 
     source.begin_block("UI_API void ui_project_deinit(ui_project_t *project)")
     source.line("if (!project || !project->initialized) return;")
+    if project.overlays:
+        source.line("ui_overlays_dispose(&project->router);")
     source.line("if (project->data_timer) { lv_timer_delete(project->data_timer); project->data_timer = NULL; }")
     source.line("ui_router_deinit_active(&project->router);")
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
@@ -330,8 +349,10 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
 
     source.begin_block("UI_API bool ui_router_back(ui_router_t *router)")
     source.line("if (!router || router->history_len <= 0) return false;")
-    source.line("ui_page_id_t page = router->history[--router->history_len];")
-    source.line("return ui_router_load(router, page, false);")
+    source.line("ui_page_id_t page = router->history[router->history_len - 1];")
+    source.line("if (!ui_router_load(router, page, false)) return false;")
+    source.line("router->history_len--;")
+    source.line("return true;")
     source.end_block()
     source.blank()
 

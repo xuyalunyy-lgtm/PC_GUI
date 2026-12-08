@@ -17,6 +17,15 @@
   let hue = 0, saturation = 0, brightness = 0;
   let draft = null; // null: no choice yet; "": explicitly restore the theme.
   let onApply;
+  let currentProject;
+
+  function resolveColor(color, project) {
+    if (!color) return null;
+    if (/^#[\da-f]{6}$/i.test(color)) return color.toUpperCase();
+    if (!color.startsWith("$") || !Object.hasOwn(project?.design_tokens || {}, color.slice(1))) return null;
+    const key = color.slice(1), theme = project.default_theme || Object.keys(project.themes || {})[0];
+    return project.themes?.[theme]?.[key] ?? project.design_tokens[key];
+  }
 
   function positionSpectrum(hex) {
     const [red, green, blue] = hex.slice(1).match(/../g).map((part) => parseInt(part, 16) / 255);
@@ -49,7 +58,7 @@
     apply.disabled = color === null;
     if (!keepTypedText) hexInput.value = color || "";
     hexInput.setAttribute("aria-invalid", String(color === null && !!hexInput.value));
-    if (color) sample.style.setProperty("--swatch", color);
+    if (color) sample.style.setProperty("--swatch", resolveColor(color, currentProject));
     else sample.style.removeProperty("--swatch");
     for (const button of presets.children) {
       button.setAttribute("aria-pressed", String(button.dataset.color === color));
@@ -98,17 +107,16 @@
     render(spectrumHex());
   });
   hexInput.addEventListener("input", () => {
-    const hex = hexInput.value.toUpperCase();
-    const valid = /^#[0-9A-F]{6}$/.test(hex);
-    if (valid) positionSpectrum(hex);
-    render(valid ? hex : null, true);
+    const value = hexInput.value.trim(), hex = resolveColor(value, currentProject);
+    if (hex) positionSpectrum(hex);
+    render(hex ? (value.startsWith("$") ? value : hex) : null, true);
   });
 
   function makeSwatch(color, label) {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.color = color;
-    button.style.setProperty("--swatch", color);
+    button.style.setProperty("--swatch", resolveColor(color, currentProject));
     button.title = label + " " + color;
     button.setAttribute("aria-label", button.title);
     return button;
@@ -116,7 +124,7 @@
 
   function collectProjectColors(project, recent) {
     if (!project) return [];
-    const used = new Set();
+    const used = new Set(Object.keys(project.design_tokens || {}).map(key => "$" + key));
     function collectStyle(style) {
       for (const [key, value] of Object.entries(style || {})) {
         if (key.endsWith("_color") && typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) {
@@ -158,7 +166,7 @@
   dialog.addEventListener("click", (event) => {
     const swatch = event.target.closest("button[data-color]");
     if (!swatch) return;
-    positionSpectrum(swatch.dataset.color);
+    positionSpectrum(resolveColor(swatch.dataset.color, currentProject));
     render(swatch.dataset.color);
   });
 
@@ -182,14 +190,16 @@
   });
 
   global.EditorColorPalette = {
+    resolveColor,
     open({ title, context, current, color, project, recentColors }, commit) {
       onApply = commit;
+      currentProject = project;
       byId("color-palette-title").textContent = title + " · 色盘";
       byId("color-palette-context").textContent = context + " · 当前：" + current;
       byId("color-default").hidden = current === "主题默认";
-      hexInput.placeholder = color ? "#RRGGBB" : current;
+      hexInput.placeholder = color ? "#RRGGBB / $令牌" : current;
       hue = 0;
-      positionSpectrum(color || "#3478C9");
+      positionSpectrum(resolveColor(color, project) || "#3478C9");
       projectColors = collectProjectColors(project, recentColors);
       showProjectSwatches(false);
       render(color);

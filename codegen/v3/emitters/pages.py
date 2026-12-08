@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Page header/source emission for Generator API v3."""
 from __future__ import annotations
+from codegen.theme_tokens import is_token, mark_style
+from codegen.presentation import page_timeline_init
 from codegen.component_props import instance_assets
 
 from codegen.cwriter import CWriter
@@ -215,7 +217,10 @@ def emit_page_source(
     source.line("lv_obj_remove_flag(page->root, LV_OBJ_FLAG_SCROLLABLE);")
     source.line("lv_obj_add_flag(page->root, LV_OBJ_FLAG_HIDDEN);")
     if page.bg_color is not None:
-        source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex({page.bg_color.as_hex_c()}), LV_PART_MAIN);")
+        if is_token(page.bg_color):
+            mark_style(source, "page->root", "bg_color", page.bg_color, "LV_PART_MAIN")
+        else:
+            source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex({page.bg_color.as_hex_c()}), LV_PART_MAIN);")
         source.line("lv_obj_set_style_bg_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     if embed_font:
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
@@ -223,6 +228,7 @@ def emit_page_source(
 
     emit_all_widgets(source, page, project, embed_font=embed_font, live_preview=live_preview, pool_plan=pool_plan)
     emit_event_registrations(source, page)
+    page_timeline_init(source, page)
 
     keyboards = [w for w in page.widgets if w.kind == WidgetKind.KEYBOARD]
     textareas = [w for w in page.widgets if w.kind == WidgetKind.TEXTAREA]

@@ -237,7 +237,9 @@
     return !!(paintedFrame && bridge.snapshot === paintedFrame.target.document
       && canvasPage(bridge.options, previewTarget.page) === previewTarget.page
       && paintedFrame.target.scenePage === paintedFrame.target.page
-      && paintedFrame.target.page === String(bridge.options.page || previewTarget.page)
+       && (paintedFrame.target.page === String(bridge.options.page || previewTarget.page)
+         || (bridge.options.run_mode && paintedFrame.target.runMode && bridge.snapshot.overlays?.some(o => o.kind === "bar")
+           && paintedFrame.target.resourceScope === String(bridge.options.asset_context_token || "")))
       && (paintedFrame.target.resourceScope === String(bridge.options.asset_context_token || "")
         || paintedFrame.target.documentRevision === bridge.revision));
   }
@@ -493,6 +495,7 @@
         retryFonts: fontRetry,
         yieldToUi: !frame.target.runMode,
         interactive: frame.target.runMode,
+        runEpoch: window.CanvasBridgeClient.options.presentation_session,
         entering: frame.target.runMode && (!paintedFrame || !!resetInput),
         transition: resetInput && frame.target.runMode && paintedFrame?.target.runMode
           && paintedFrame.target.resourceScope === frame.target.resourceScope
@@ -582,6 +585,7 @@
     const batch = [];
     for (const event of events) {
       if (event.generation !== frame.generation) continue;
+      if (event.overlayRoute) { batch.push({event: "overlay_route", page: event.overlayRoute}); continue; }
       const id = String(event.id || "");
       if (!id) continue;
       const code = Number(event.code);
@@ -649,6 +653,9 @@
   }
 
   window.CanvasApp = {
+    setRunTheme: name => canUseWasmInput() && previewRuntime.setTheme(name),
+    runTheme: () => previewRuntime?._theme,
+    setRunOverlay: (name, visible) => canUseWasmInput() && previewRuntime.setOverlay(name, visible),
     startWasmPreview: function () {
       return tryStartWasmPreview();
     },
@@ -841,7 +848,7 @@
         if (ev.key !== "Tab") { ev.preventDefault(); return; }
       } else if (activate) {
         const kind = paintedFrame.program.ops.find(op => op.op === "create" && op.object_id === encoderId)?.kind;
-        if (["slider", "arc", "dropdown", "roller"].includes(kind)) {
+        if (["slider", "arc", "spinbox", "dropdown", "roller"].includes(kind)) {
           encoderEdit = { id: encoderId, value: previewRuntime.getValue(encoderId), host: previewRuntime.host };
           previewRuntime.setEncoderEditing(true);
           highlightEncoder();

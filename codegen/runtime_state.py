@@ -34,7 +34,7 @@ def _tracks_checked(widget: Any) -> bool:
 
 
 def _tracks_value(widget: Any) -> bool:
-    return _kind(widget) in {"slider", "bar", "arc", "dropdown", "roller"}
+    return _kind(widget) in {"slider", "bar", "arc", "spinbox", "dropdown", "roller"}
 
 
 def _tracks_text(widget: Any) -> bool:
@@ -86,7 +86,7 @@ def _emit_capture_fields(source: CWriter, widget: Any, obj: str) -> None:
     values = [("visible", f"!lv_obj_has_flag({obj}, LV_OBJ_FLAG_HIDDEN)")]
     if _tracks_checked(widget):
         values.append(("checked", f"lv_obj_has_state({obj}, LV_STATE_CHECKED)"))
-    if kind in {"slider", "bar", "arc"}:
+    if kind in {"slider", "bar", "arc", "spinbox"}:
         values.append(("value", f"lv_{kind}_get_value({obj})"))
     elif kind in {"dropdown", "roller"}:
         values.append(("value", f"(int32_t)lv_{kind}_get_selected({obj})"))
@@ -101,8 +101,8 @@ def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str 
         source.line(f"ui_restore_checked({obj}, state->{ident}_checked);")
     if kind in {"slider", "bar"}:
         source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
-    elif kind == "arc":
-        source.line(f"if ({obj}) lv_arc_set_value({obj}, state->{ident}_value);")
+    elif kind in {"arc", "spinbox"}:
+        source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value);")
         if arc_label:
             source.begin_block(f"if ({arc_label})")
             source.line("char buf[16];")

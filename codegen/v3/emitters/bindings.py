@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.presentation import bound_update
 from codegen.i18n import has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, WidgetKind
@@ -40,7 +41,8 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
             for other_widget, other_binding in bindings.get(kind, []):
                 if other_binding.key != binding.key:
                     continue
-                body(source, other_widget, other_binding)
+                bound_update(source, page, other_widget, kind, widget_access(other_widget),
+                             lambda: body(source, other_widget, other_binding))
             source.line("return true;")
             source._indent -= 1
         source.line("default: return false;")
@@ -73,7 +75,7 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
         cap = DEFAULT_REGISTRY.get(widget.kind)
         if not cap.value_setter:
             raise ValueError(f"value binding unsupported for {widget.kind.value} at {binding.dsl_path}")
-        if widget.kind == WidgetKind.ARC:
+        if widget.kind in (WidgetKind.ARC, WidgetKind.SPINBOX):
             w.line(f"if ({obj}) {cap.value_setter}({obj}, value);")
             if widget.arc_label_ident:
                 w.line("{")

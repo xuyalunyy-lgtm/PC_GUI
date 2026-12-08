@@ -119,6 +119,7 @@ def _read_expression(widget: WidgetIR, binding: Any) -> tuple[str, str]:
     if binding.kind == BindingKind.VALUE:
         getter = {
             WidgetKind.SLIDER: "lv_slider_get_value",
+            WidgetKind.SPINBOX: "lv_spinbox_get_value",
             WidgetKind.BAR: "lv_bar_get_value",
             WidgetKind.ARC: "lv_arc_get_value",
         }.get(widget.kind)

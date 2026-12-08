@@ -58,12 +58,27 @@ def project_for_display(spec: dict) -> dict:
     screen.update(target, font_size=font(default_font))
     dimensions = ("x", "y", "width", "height")
     lengths = ("border_width", "radius", "pad_all", "pad_top", "pad_bottom", "pad_left", "pad_right",
-               "text_letter_space", "text_line_space", "outline_width", "shadow_width")
+                 "text_letter_space", "text_line_space", "outline_width", "shadow_width", "line_width")
+    for o in project.get("overlays", ()):
+        for key in ("width", "height"):
+            if key in o:
+                o[key] = max(1, pixels(o[key]))
     for scope in [*project["pages"], *project.get("components", [])]:
+        for timeline in scope.get("timelines", ()):
+            for track in timeline["tracks"]:
+                if track["property"] in dimensions:
+                    for key in ("from", "to"):
+                        track[key] = pixels(track[key])
         for key in ("width", "height"):
             if key in scope:
                 scope[key] = pixels(scope[key])
         for widget in scope.get("widgets", []):
+            if widget["type"] == "line" and "points" in widget:
+                widget["points"] = [[pixels(x), pixels(y)] for x, y in widget["points"]]
+            if widget["type"] == "spangroup":
+                for span in widget.get("spans", ()):
+                    if "font_size" in span:
+                        span["font_size"] = font(span["font_size"])
             for key in dimensions:
                 if key in widget:
                     widget[key] = pixels(widget[key])

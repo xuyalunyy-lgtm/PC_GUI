@@ -81,6 +81,9 @@
   function buildSceneFromSnapshot(snapshot, options) {
     options = options || {};
     const project = snapshot || {};
+    const theme = project.default_theme || Object.keys(project.themes || {})[0];
+    const palette = {...project.design_tokens, ...project.themes?.[theme]};
+    const resolve = color => typeof color === "string" && color.startsWith("$") ? palette[color.slice(1)] : color;
     const pages = project.pages || [{ name: "main", widgets: [] }];
     const wanted = options.page || project.initial_page || (pages[0] && pages[0].name) || "main";
     const editScope = options.edit_scope?.kind === "component" ? options.edit_scope : null;
@@ -115,6 +118,7 @@
       const [x, y] = absXY(byId, widget.id, memo);
       const [w, h] = sizeOf(widget.id);
       const style = styleOf(widget);
+      for (const key of Object.keys(style)) if (key.endsWith("_color")) style[key] = resolve(style[key]);
       let assetUrl = null;
       if (widget.asset && options.asset_context_token) {
         const parts = String(widget.asset).replace(/\\/g, "/").split("/");
@@ -128,6 +132,7 @@
         x, y, w, h,
         text: String(widget.text || ""),
         ...(widget.type === "chart" ? { samples: widget.samples || [] } : {}),
+        points: widget.points, spans: widget.spans, digits: widget.digits, separator: widget.separator,
         selected: selected.has(String(widget.id)),
         style: {
           bg_color: style.bg_color || null,
@@ -140,6 +145,7 @@
           pad_all: asInt(style.pad_all, 0),
           indicator_color: style.indicator_color || null,
           knob_color: style.knob_color || null,
+          bg_grad_color: style.bg_grad_color, bg_grad_dir: style.bg_grad_dir, line_color: style.line_color, line_width: style.line_width,
         },
         value: widget.value,
         min_value: widget.min_value != null ? widget.min_value : 0,
@@ -160,7 +166,7 @@
       });
     }
     return {
-      screen: { width: screenW, height: screenH, bg_color: editScope ? "#e8f5e9" : pageBackground(page, project) },
+      screen: { width: screenW, height: screenH, bg_color: editScope ? "#e8f5e9" : resolve(pageBackground(page, project)) },
       page: String(page.name || "main"),
       nodes,
       selected_ids: Array.from(selected),
@@ -213,6 +219,9 @@
       : "\"Microsoft YaHei\", \"PingFang SC\", sans-serif";
     el.style.color = s.text_color || "#20252B";
     el.style.background = s.bg_color || "transparent";
+    if (s.bg_grad_color && ["ver", "hor"].includes(s.bg_grad_dir)) {
+      el.style.backgroundImage = `linear-gradient(to ${s.bg_grad_dir === "hor" ? "right" : "bottom"}, ${s.bg_color || "#ffffff"}, ${s.bg_grad_color})`;
+    }
     el.style.border = (s.border_width || 0) > 0
       ? (s.border_width + "px solid " + (s.border_color || "#d7dee9"))
       : "none";
@@ -375,6 +384,33 @@
         key.style.background = "#fff";
         el.appendChild(key);
       });
+    } else if (t === "spinbox") {
+      const value = Number(node.value ?? node.min_value ?? 0);
+      const digits = String(Math.abs(value)).padStart(node.digits || 4, "0");
+      const sep = node.separator;
+      const sign = value < 0 ? "-" : node.min_value < 0 ? "+" : "";
+      el.textContent = sign + (sep > 0 && sep < digits.length ? digits.slice(0, sep) + "." + digits.slice(sep) : digits);
+    } else if (t === "spangroup") {
+      el.style.alignItems = "baseline";
+      el.style.justifyContent = "flex-start";
+      for (const run of node.spans || [{text: node.text || "0"}, {text: " %", color: "#808080"}]) {
+        const span = document.createElement("span");
+        span.textContent = run.text;
+        span.style.whiteSpace = "pre-wrap";
+        if (run.color) span.style.color = run.color;
+        if (run.font_size) span.style.fontSize = run.font_size + "px";
+        el.appendChild(span);
+      }
+    } else if (t === "line") {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "100%"); svg.setAttribute("height", "100%");
+      const line = document.createElementNS(ns, "polyline");
+      line.setAttribute("points", (node.points || [[0, 0], [60, 0]]).map(p => p.join(",")).join(" "));
+      line.setAttribute("fill", "none");
+      line.setAttribute("stroke", node.style.line_color || "#20252B");
+      line.setAttribute("stroke-width", node.style.line_width ?? 1);
+      svg.appendChild(line); el.appendChild(svg);
     } else if (t === "chart") {
       const chartBg = (node.style && node.style.bg_color) || "#ffffff";
       const chartLine = (node.style && node.style.indicator_color) || "#2196F3";

@@ -11,9 +11,12 @@ def required_lvgl_config(project: dict) -> list[str]:
         "keyboard": ("KEYBOARD", matrix, "TEXTAREA", "LABEL"),
         "tabview": ("TABVIEW", "FLEX", matrix) if v8 else ("TABVIEW", "FLEX", button, "LABEL"),
         "list": ("LIST", "FLEX", button, "LABEL"),
+        "spinbox": ("SPINBOX", "TEXTAREA", "LABEL"), "spangroup": ("SPAN",),
         "container": (), "custom_container": (), "component": (),
     }
     features = set()
+    if project.get("overlays"):
+        features.update(("LABEL", button))
     for scope in (*project["pages"], *project.get("components", [])):
         for widget in scope.get("widgets", []):
             kind = widget["type"]

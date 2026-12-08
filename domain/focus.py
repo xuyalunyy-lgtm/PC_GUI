@@ -1,7 +1,7 @@
 """The explicit keypad/encoder group in the device DSL."""
 DEFAULT_FOCUSABLE = frozenset({
     "button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea",
-    "keyboard", "list", "table", "tabview", "tileview",
+    "keyboard", "list", "table", "tabview", "tileview", "spinbox",
 })
 
 

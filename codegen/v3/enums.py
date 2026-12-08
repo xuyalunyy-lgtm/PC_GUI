@@ -30,6 +30,9 @@ class WidgetKind(Enum):
     METER = "meter"
     SPINNER = "spinner"
     LED = "led"
+    SPINBOX = "spinbox"
+    LINE = "line"
+    SPANGROUP = "spangroup"
 
 
 class BindingKind(Enum):

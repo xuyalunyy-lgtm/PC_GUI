@@ -30,6 +30,8 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
             raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
         version = max(version, minimum)
     if (project.get("display_target") or project.get("project_font") or
+            project.get("themes") or project.get("design_tokens") or project.get("overlays") or
+            any(p.get("timelines") for p in project["pages"]) or
             any(c.get("prop_bindings") for c in project.get("components", ()))):
         version = max(2, version)
     if version == 1 and project.get("framework") == "lvgl":
@@ -39,8 +41,9 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
         scopes = [*project["pages"], *project.get("components", [])]
         if any((page.get("style") or {}).get("bg_color") for page in project["pages"]) or any(
             (w["type"] == "chart" and w.get("samples"))
+            or w["type"] in {"line", "spangroup", "spinbox"} or {"scroll_snap_x", "scroll_snap_y", "scrollbar_mode"}.intersection(w)
             or w.get("animation") or any(e.get("transition") for e in (w.get("events") or {}).values())
-            or any({"transform_scale", "outline_color", "shadow_color"}.intersection(props)
+            or any({"transform_scale", "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width"}.intersection(props)
                    for props in [w.get("style", {}), *(r.get("props", {}) for r in w.get("styles", []))])
             or (w["type"] == "table" and w.get("text"))
             or (w["type"] == "tabview" and any(sep in str(w.get("text", "")) for sep in ("\n", "\r")))

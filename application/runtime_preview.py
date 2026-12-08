@@ -196,6 +196,7 @@ class RuntimePreview(PreviewCompiler):
             "grid_size": self._grid_size(),
             "run_mode": bool(self.run_mode),
             "run_epoch": self._run_epoch,
+            "presentation_session": getattr(self, "_presentation_session", 0),
             "transition": self._route_motion if self._route_motion and self._route_motion["epoch"] == self._run_epoch else None,
             "run_input_sequence": self._run_input_sequence,
             "place_tool": self._place_tool,
@@ -286,6 +287,13 @@ class RuntimePreview(PreviewCompiler):
                 break
             if not isinstance(row, dict):
                 continue
+            if row.get("event") == "overlay_route":
+                target = row.get("page")
+                if any(b.get("page") == target for o in self._document.spec.get("overlays", ()) for b in o.get("buttons", ())) and target:
+                    self._runtime_history.append(self.current_page)
+                    self._select_page(target)
+                    self._route_motion = None
+                break
             widget_id, event_name = str(row.get("id") or ""), str(row.get("event") or "")
             value = row.get("value")
             value_changed = value_changed or event_name == "value_changed"
@@ -422,6 +430,7 @@ class RuntimePreview(PreviewCompiler):
         self.run_mode = str(self.mode_var.get()) in {"运行模式", "Run"}
         if was_run_mode != self.run_mode:
             self._run_epoch += 1
+            self._presentation_session = self._run_epoch
             self._bump_runtime_state_revision()
         if not self.run_mode:
             if self._run_focus_id is not None:
@@ -1300,6 +1309,8 @@ class RuntimePreview(PreviewCompiler):
             self._runtime_history.clear()
             self._runtime_data.reset_overrides()
         self._run_epoch += 1
+        if layer in {"session", "all"}:
+            self._presentation_session = self._run_epoch
         self._bump_runtime_state_revision()
         self.status.configure(text=f"已重置运行态：{layer}")
         self.render_preview()
@@ -1629,7 +1640,7 @@ class RuntimePreview(PreviewCompiler):
                 if widget.get("text") != value:
                     widget["text"] = value
                     changed = True
-            elif value is not None and wtype in {"slider", "bar", "arc", "dropdown", "roller", "tabview", "tileview"}:
+            elif value is not None and wtype in {"slider", "bar", "arc", "spinbox", "dropdown", "roller", "tabview", "tileview"}:
                 try:
                     new_value = int(value)
                 except (TypeError, ValueError):

@@ -7,6 +7,8 @@ from codegen.v2_widgets import (
     _emit_widget_style_rules, _size_expr, _widget_creation, emit_component_files,
 )
 from codegen.widget_content import content_parent, emit_content
+from codegen.theme_tokens import is_token, mark_style
+from codegen import presentation
 
 import hashlib
 import json
@@ -313,7 +315,7 @@ def emit_page_files(
     for widget in page.widgets:
         if not widget.style or not widget.style.props:
             continue
-        props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
+        props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}
         if props:
             pooled[_style_fingerprint(props)] = props
     _emit_const_styles(source, pooled, project.lvgl_version)
@@ -361,9 +363,9 @@ def emit_page_files(
                         source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
                     elif prop == "checked":
                         source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({obj}, LV_STATE_CHECKED);")
-                    elif prop == "value" and target.type in {"slider", "bar", "arc"}:
-                        setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}[target.type]
-                        if target.type == "arc":
+                    elif prop == "value" and target.type in {"slider", "bar", "arc", "spinbox"}:
+                        setter = f"lv_{target.type}_set_value"
+                        if target.type in {"arc", "spinbox"}:
                             source.line(f"{setter}({obj}, {int(value)});")
                         else:
                             ease = "LV_ANIM_ON" if (target.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
@@ -401,8 +403,11 @@ def emit_page_files(
     source.line("lv_obj_set_pos(page->root, 0, 0);")
     source.line("lv_obj_remove_flag(page->root, LV_OBJ_FLAG_SCROLLABLE);")
     if page.bg_color:
-        hex_code = str(page.bg_color).strip().lstrip("#").upper()
-        source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex(0x{hex_code}), LV_PART_MAIN);")
+        if is_token(page.bg_color):
+            mark_style(source, "page->root", "bg_color", page.bg_color, "LV_PART_MAIN")
+        else:
+            hex_code = str(page.bg_color).strip().lstrip("#").upper()
+            source.line(f"lv_obj_set_style_bg_color(page->root, lv_color_hex(0x{hex_code}), LV_PART_MAIN);")
         source.line("lv_obj_set_style_bg_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     if embed_font:
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
@@ -500,7 +505,7 @@ def emit_page_files(
             source.line(f"lv_dropdown_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))});")
         if widget.type == "roller" and widget.props.get("value") is not None:
             source.line(f"lv_roller_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))}, LV_ANIM_OFF);")
-        emit_content(source, f"page->{widget.c_ident}", widget.content, version=project.lvgl_version,
+        emit_content(source, f"page->{widget.c_ident}", widget.content, version=project.lvgl_version, embed_font=embed_font,
                      value=widget.props.get("value"), failure=f"ui_page_{page.name}_deinit(page); return false;")
         if widget.type == "textarea":
             height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
@@ -518,7 +523,7 @@ def emit_page_files(
             source.line(f"lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED);")
         _emit_layout(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
         if widget.style and widget.style.props:
-            props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props}
+            props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}
             if props:
                 style = f"&ui_style_{_style_fingerprint(props)}"
                 if project.lvgl_version == "8":
@@ -549,6 +554,7 @@ def emit_page_files(
             source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{by_id[target].c_ident});")
         else:
             source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{textareas[0].c_ident});")
+    presentation.page_timeline_init(source, page)
     source.line("page->initialized = true;")
     if catalog:
         source.line(f"ui_page_{page.name}_apply_locale(page);")
@@ -622,7 +628,8 @@ def emit_page_files(
                     source.line("return true;")
             else:
                 for target in targets:
-                    body_builder(source, target, binding)
+                    presentation.bound_update(source, page, target, kind, f"page->{target.c_ident}",
+                                              lambda: body_builder(source, target, binding))
                 source.line("return true;")
             source._indent -= 1
         source.line("default: return false;")
@@ -647,8 +654,8 @@ def emit_page_files(
         if widget.type in {"slider", "bar"}:
             ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
             w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value, {ease});")
-        elif widget.type == "arc":
-            w.line(f"if (page->{widget.c_ident}) lv_arc_set_value(page->{widget.c_ident}, value);")
+        elif widget.type in {"arc", "spinbox"}:
+            w.line(f"if (page->{widget.c_ident}) lv_{widget.type}_set_value(page->{widget.c_ident}, value);")
             if widget.arc_label_ident:
                 w.line("{")
                 w._indent += 1
@@ -705,7 +712,7 @@ def emit_page_files(
     return header.text(), source.text()
 
 
-def emit_router_files(project: ProjectIR) -> tuple[str, str]:
+def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str]:
     controls = _project_external_controls(project)
     checked_assets = project.lvgl_version == "8" and any(b.prop == "asset" for _, _, b in controls)
     has_snapshots = any(page.widgets for page in project.pages)
@@ -729,6 +736,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_sys("stddef.h")
     header.include_sys("stdint.h")
     header.include_local("ui_hooks.h")
+    if project.overlays:
+        header.include_local("ui_overlay.h")
+    if any(p.timelines for p in project.pages):
+        header.include_local("ui_timeline.h")
+    presentation.router_interface(header, project)
     header.blank()
     header.begin_block("typedef enum")
     for page in project.pages:
@@ -767,6 +779,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("#define UI_ROUTER_HISTORY 16")
     source.line("typedef enum { UI_ROUTE_REPLACE, UI_ROUTE_PUSH, UI_ROUTE_BACK } ui_route_action_t;")
     source.begin_block("struct ui_router_t")
+    presentation.router_state(source, project)
     source.line("lv_obj_t *parent;")
     source.line("const ui_project_hooks_t *hooks;")
     source.line("void *user_data;")
@@ -807,6 +820,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("bool has_page;")
     source.line("bool owns_storage;")
     source.end_block(";")
+    presentation.router_functions(source, project, embed_font)
     source.blank()
     if checked_assets:
         # A newly constructed page has no previous images to preserve. Load
@@ -952,7 +966,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     if checked_assets:
         source.begin_block("if (had_page)")
         source.line("router->restore_cached_assets_only = true;")
-        source.line("(void)ui_router_init_page(router, previous);")
+        if project.theme_slots or project.overlays or any(p.timelines for p in project.pages):
+            source.begin_block("if (ui_router_init_page(router, previous))")
+            presentation.page_presented(source, project)
+            source.end_block()
+        else:
+            source.line("(void)ui_router_init_page(router, previous);")
         source.line("router->restore_cached_assets_only = false;")
         source.end_block()
     else:
@@ -962,9 +981,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line("router->current = previous;")
         source.line("router->has_page = true;")
         source.line("ui_router_apply_controls(router, previous, false);")
+        presentation.page_presented(source, project)
         source.end_block()
     source.line("return false;")
     source.end_block()
+    if project.overlays:
+        source.line("while (router->overlay_top) ui_overlay_hide(router->overlay_top);")
     if has_snapshots and not checked_assets:
         restore("page")
     source.line("if (action == UI_ROUTE_BACK) router->history_len--;")
@@ -976,6 +998,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line("router->current = page;")
         source.line("router->has_page = true;")
         source.line("ui_router_apply_controls(router, page, false);")
+    presentation.page_presented(source, project)
     source.line("return true;")
     source.end_block()
     source.blank()
@@ -995,7 +1018,12 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->parent = parent;")
     source.line("router->hooks = hooks;")
     source.line("router->user_data = user_data;")
-    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)) return NULL;")
+    if project.palettes:
+        source.line("ui_router_set_theme(router, (ui_theme_t)0);")
+    if project.overlays:
+        source.line("if (!ui_overlays_mount(router)) return NULL;")
+    cleanup = "ui_overlays_dispose(router); " if project.overlays else ""
+    source.line(f"if (!ui_router_load(router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)) {{ {cleanup}return NULL; }}")
     source.line("return router;")
     source.end_block()
     source.blank()
@@ -1087,6 +1115,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.end_block()
     source.blank()
     source.begin_block("void ui_router_deinit(ui_router_t *router)")
+    if project.overlays:
+        source.line("if (router) ui_overlays_dispose(router);")
     source.line("if (!router) return;")
     source.line("ui_router_deinit_active(router);")
     if has_snapshots:
@@ -1321,10 +1351,12 @@ def generate_v2(
 
     delivery.write("ui_controls.h", emit_controls_header(project))
 
-    router_h, router_c = emit_router_files(project)
+    presentation.runtime_headers(delivery, project)
+    router_h, router_c = emit_router_files(project, embed_font=embed_lvgl_font)
     delivery.write("router/ui_router.h", router_h)
     delivery.write("lv_conf_ui_requirements.h", "#pragma once\n" + compile_checks(device))
-    delivery.write("router/ui_router.c", '#include "lv_conf_ui_requirements.h"\n' + router_c)
+    timeline_impl = "#define UI_TIMELINE_IMPLEMENTATION\n" if any(p.timelines for p in project.pages) else ""
+    delivery.write("router/ui_router.c", timeline_impl + '#include "lv_conf_ui_requirements.h"\n' + router_c)
 
     delivery.write("ui_common.h", emit_common_header())
     delivery.write("ui_hooks.h", emit_hooks_header(project))

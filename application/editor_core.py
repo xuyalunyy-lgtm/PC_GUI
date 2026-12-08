@@ -73,12 +73,13 @@ WIDGET_TYPE_LABELS = {
     "dropdown": "下拉框", "roller": "滚轮", "textarea": "文本输入", "keyboard": "键盘",
     "list": "列表", "table": "表格", "tabview": "标签页", "tileview": "平铺页",
     "chart": "图表", "scale": "刻度", "meter": "仪表", "spinner": "加载", "led": "指示灯",
+    "spinbox": "逐位数值框", "line": "折线", "spangroup": "富文本",
 }
 WIDGET_TYPE_GROUPS = (
     ("基础", ("label", "button", "image", "video", "container", "custom_container")),
-    ("输入", ("slider", "switch", "checkbox", "dropdown", "roller", "textarea", "keyboard")),
+    ("输入", ("slider", "switch", "checkbox", "dropdown", "roller", "textarea", "keyboard", "spinbox")),
     ("数据", ("bar", "arc", "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led")),
-    ("高级", ("component",)),
+    ("高级", ("component", "line", "spangroup")),
 )
 PLACEHOLDER_IMAGE_NAME = "placeholder.png"
 DEMO_GIF_NAME = "demo.gif"

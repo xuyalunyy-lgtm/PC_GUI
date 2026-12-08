@@ -1112,10 +1112,12 @@
 
   const colorPalette = $("color-palette");
   const hexColor = /^#[0-9a-f]{6}$/i;
+  const resolveEditorColor = value => window.EditorColorPalette.resolveColor(value, window.CanvasBridgeClient.snapshot);
+  const colorLabel = value => hexColor.test(value) ? value.toUpperCase() : value;
   let recentProjectColors = [];
 
   function rememberProjectColor(history, value) {
-    const color = value.toUpperCase();
+    const color = colorLabel(value);
     const index = history.indexOf(color);
     if (index !== -1) history.splice(index, 1);
     history.unshift(color);
@@ -1136,7 +1138,7 @@
     const history = recentProjectColors;
     window.EditorColorPalette.open({
       title: "页面背景色", context: "当前页 · " + state.current_page,
-      current: state.page_background.toUpperCase(), color: state.page_background,
+      current: colorLabel(state.page_background), color: state.page_background,
       project: window.CanvasBridgeClient.snapshot, recentColors: history,
     }, async color => {
       if (selectionContextKey(window.CanvasBridgeClient.options) !== context) return;
@@ -1149,14 +1151,14 @@
 
   function describeColor(input) {
     const value = input.value.trim();
-    if (value) return hexColor.test(value) ? value.toUpperCase() : "色值无效";
+    if (value) return resolveEditorColor(value) ? colorLabel(value) : "色值无效";
     return input.closest(".is-mixed") ? "混合值" : "主题默认";
   }
 
   function syncColorSwatch(input) {
     const swatch = input.parentElement.querySelector(".color-swatch");
     const color = describeColor(input);
-    if (hexColor.test(color)) swatch.style.setProperty("--swatch", color);
+    if (resolveEditorColor(color)) swatch.style.setProperty("--swatch", resolveEditorColor(color));
     else swatch.style.removeProperty("--swatch");
     swatch.classList.toggle("is-mixed", color === "混合值");
     swatch.title = input.labels[0].textContent + "：" + color + " · 打开色盘";
@@ -1179,12 +1181,12 @@
       title: input.labels[0].textContent,
       context: ids.length === 1 ? ids[0] : `已选 ${ids.length} 个控件`,
       current,
-      color: hexColor.test(current) ? current : null,
+      color: resolveEditorColor(current) ? current : null,
       project: window.CanvasBridgeClient.snapshot,
       recentColors: recentProjectColors,
     }, (color) => {
       if (input.disabled || input.form.hidden || selection !== selectionContextKey(window.CanvasBridgeClient.options)) return;
-      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && input.value.toUpperCase() === color) {
+      if (!input.closest(".is-mixed") && input.getAttribute("aria-invalid") !== "true" && colorLabel(input.value) === color) {
         if (color) rememberProjectColor(recentProjectColors, color);
         return;
       }
@@ -1227,7 +1229,7 @@
       if (/^\d+(\.\d+)?%$/.test(raw) || raw === "content" || raw === "auto") return { ok: true, value: raw };
       return { ok: false };
     }
-    if (/_color$/.test(name)) return raw === "" || hexColor.test(raw) ? { ok: true, value: raw } : { ok: false };
+    if (/_color$/.test(name)) return raw === "" || resolveEditorColor(raw) ? { ok: true, value: raw } : { ok: false };
     if (["checked", "visible", "locked"].includes(name)) return { ok: true, value: raw === "true" };
     return { ok: true, value: input.value };
   }
@@ -1827,8 +1829,8 @@
         if ($("page-screen-w")) $("page-screen-w").value = width;
         if ($("page-screen-h")) $("page-screen-h").value = height;
         if (next.page_background) {
-          $("page-background-value").textContent = next.page_background.toUpperCase();
-          $("page-background").style.setProperty("--swatch", next.page_background);
+          $("page-background-value").textContent = colorLabel(next.page_background);
+          $("page-background").style.setProperty("--swatch", resolveEditorColor(next.page_background));
         }
         $("status-target").textContent = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
       }

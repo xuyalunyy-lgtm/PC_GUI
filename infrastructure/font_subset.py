@@ -44,6 +44,9 @@ def project_text(spec: dict[str, Any]) -> str:
     import unicodedata
     glyphs = {char for char in "".join(values) if char.isprintable() or unicodedata.category(char) == "Co"}
     glyphs.add(" ")
+    if any(w.get("type") == "spinbox" for scope in (*project.get("pages", ()), *project.get("components", ()))
+           for w in scope.get("widgets", ())):
+        glyphs.update("0123456789.-+")
     if any(
         widget.get("type") == "keyboard"
         for page in project.get("pages") or []

@@ -71,6 +71,7 @@ class PreviewCompiler:
                 "page_names": [page.get("name") for page in pages],
                 "components": preview_spec.get("components") or [],
                 "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
+                **{k: preview_spec[k] for k in ("overlays", "design_tokens", "themes", "default_theme") if k in preview_spec},
             }
             font_settings = preview_spec.get("project_font", {})
             font_design = font_design or preview_spec
@@ -82,7 +83,7 @@ class PreviewCompiler:
                 if font_settings.get("source"):
                     preview_payload["font_digest"] = file_digest(resources.font_path(font_settings["source"]))
             preview_key = hashlib.sha256(
-                json.dumps(preview_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                json.dumps(preview_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
             with self._preview_cache_lock:
                 cached_key = getattr(self, "_preview_program_key", None)

@@ -95,10 +95,10 @@ _COMMON_FLAGS = (
 )
 
 _TEXT_TYPES = frozenset({"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview", "table", "arc"})
-_RANGE_TYPES = frozenset({"slider", "bar", "arc"})
+_RANGE_TYPES = frozenset({"slider", "bar", "arc", "spinbox"})
 _CHECKED_TYPES = frozenset({"switch", "checkbox"})
 _CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "tabview", "tileview"})
-_TEXT_STYLE_TYPES = _TEXT_TYPES | _CONTAINER_TYPES | {"keyboard", "table", "scale", "meter", "component"}
+_TEXT_STYLE_TYPES = _TEXT_TYPES | _CONTAINER_TYPES | {"keyboard", "table", "scale", "meter", "component", "spangroup", "spinbox"}
 
 _V2_WIDGETS = frozenset(WIDGET_TYPES)
 _ACTION_DEFAULT = ("navigate", "back", "toggle", "show", "hide", "set", "callback")
@@ -126,7 +126,21 @@ def _properties_for(type_name: str) -> tuple[PropertyCapability, ...]:
         *_COMMON_GEOMETRY,
         *_COMMON_STYLE,
         *_COMMON_FLAGS,
+        PropertyCapability("bg_grad_color", "color"),
+        PropertyCapability("bg_grad_dir", "enum", "none", ("none", "ver", "hor")),
+        PropertyCapability("scroll_snap_x", "enum", "none", ("none", "start", "end", "center")),
+        PropertyCapability("scroll_snap_y", "enum", "none", ("none", "start", "end", "center")),
+        PropertyCapability("scrollbar_mode", "enum", "auto", ("off", "on", "active", "auto")),
     ]
+    if type_name == "spinbox":
+        props.extend(PropertyCapability(k, "number", v) for k, v in (("digits", 4), ("separator", 0), ("step", 1)))
+    if type_name == "line":
+        props.extend((PropertyCapability("points", "array"), PropertyCapability("line_color", "color"),
+                      PropertyCapability("line_width", "number")))
+    if type_name == "spangroup":
+        props.append(PropertyCapability("spans", "array"))
+    if type_name in {"slider", "bar", "arc", "chart", "switch"}:
+        props.append(PropertyCapability("indicator_color", "color"))
     if type_name in _TEXT_TYPES:
         props.append(PropertyCapability("text", "string", ""))
     if type_name == "chart":

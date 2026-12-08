@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class PreviewConsistencyScaffoldTests(unittest.TestCase):
     def test_capability_registry_covers_every_dsl_widget(self) -> None:
         self.assertEqual({kind.value for kind in DEFAULT_REGISTRY.kinds()}, set(WIDGET_TYPES))
-        self.assertEqual(len(ALL_WIDGET_KINDS), 24)
+        self.assertTrue({"spinbox", "line", "spangroup"}.issubset(ALL_WIDGET_KINDS))
         self.assertEqual(set(ALL_WIDGET_KINDS), set(WIDGET_TYPES))
 
     def test_preview_widget_codes_match_js_runtime(self) -> None:
@@ -99,14 +99,14 @@ class PreviewConsistencyScaffoldTests(unittest.TestCase):
 
 
 class AllWidgetsCoverageTests(unittest.TestCase):
-    TEST_SUITES = {"test_all_24_widgets_native_wasm_ssim": "e2e"}
+    TEST_SUITES = {"test_all_widgets_native_wasm_ssim": "e2e"}
 
-    def test_all_24_widgets_lower_and_preview_program(self) -> None:
+    def test_all_widgets_lower_and_preview_program(self) -> None:
         spec = build_all_widgets_dsl()
         types = {widget["type"] for widget in spec["pages"][0]["widgets"]}
         self.assertEqual(types, set(WIDGET_TYPES))
         ir = lower_project(spec)
-        self.assertEqual(len(ir.pages[0].widgets), 24)
+        self.assertEqual(len(ir.pages[0].widgets), len(ALL_WIDGET_KINDS))
         program = build_all_widgets_program()
         self.assertEqual(program["version"], PREVIEW_PROGRAM_VERSION)
         object_ids = {
@@ -117,14 +117,14 @@ class AllWidgetsCoverageTests(unittest.TestCase):
         for kind in ALL_WIDGET_KINDS:
             self.assertIn(f"w_{kind}", object_ids)
         create_ops = [op for op in program["ops"] if op["op"] == "create"]
-        self.assertGreaterEqual(len(create_ops), 24)
+        self.assertGreaterEqual(len(create_ops), len(ALL_WIDGET_KINDS))
         # Native C 生成器应覆盖 create/attach/geometry/commit。
         native_c = emit_native_capture_c(program)
         self.assertIn("preview_host_create_object", native_c)
         self.assertIn("preview_host_commit", native_c)
         self.assertIn(str(program["screen"]["width"]), native_c)
 
-    def test_all_24_widgets_generate_v2_and_v3(self) -> None:
+    def test_all_widgets_generate_v2_and_v3(self) -> None:
         from application.editor_core import ensure_placeholder_image
 
         ensure_placeholder_image()
@@ -148,7 +148,7 @@ class AllWidgetsCoverageTests(unittest.TestCase):
             self.assertIn("ui_project_init", v3_router)
             self.assertNotIn("calloc", v3_router)
 
-    def test_all_24_widgets_native_wasm_ssim(self) -> None:
+    def test_all_widgets_native_wasm_ssim(self) -> None:
         from infrastructure.lvgl_simulator import find_embedded_runtime
 
         if not find_embedded_runtime():

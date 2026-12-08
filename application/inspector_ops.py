@@ -94,7 +94,7 @@ class InspectorOps:
                 local_patch.pop("y", None)
             candidate = dict(widget)
             self._apply_patch_to_widget(candidate, widgets, local_patch, multi=len(targets) > 1)
-            validate_editable_widget_values(candidate)
+            validate_editable_widget_values(candidate, design_tokens=spec.get("design_tokens", {}))
             changes = diff_docs(widget, candidate)
             if changes:
                 affected_ids.append(str(target_id))
@@ -213,7 +213,7 @@ class InspectorOps:
                 new = self._ident_name(str(local_patch.get("id")), "控件 ID")
                 if any(item.get("id") == new for item in widgets):
                     raise ValueError(f"控件 ID 已存在: {new}")
-                self._rewrite_widget_ids(widgets, old, new)
+                self._rewrite_widget_ids(spec, widgets, old, new)
                 widget = next(item for item in widgets if item.get("id") == new)
                 self.selected_widget = new
                 self.selected_ids = [new if item == old else item for item in self.selected_ids]

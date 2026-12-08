@@ -9,6 +9,9 @@
 
 #include "lvgl.h"
 #include "../../codegen/ui_motion.h"
+#define UI_TIMELINE_IMPLEMENTATION
+#include "../../codegen/ui_timeline.h"
+#include "../../codegen/ui_overlay.h"
 #include "misc/cache/instance/lv_image_cache.h"
 #if LV_USE_LODEPNG
 #include "libs/lodepng/lodepng.h"
@@ -30,6 +33,8 @@ typedef struct {
     lv_obj_t *obj;
     lv_obj_t *visual;
     lv_obj_t *helper;
+    unsigned chart_color_slot; /* One-based; zero denotes a literal series color. */
+    lv_point_precise_t *points;
     uint8_t *image_data;
     lv_draw_buf_t *png_buf;
     lv_image_dsc_t image_dsc;
@@ -60,6 +65,17 @@ typedef struct {
     int32_t value;
 } preview_event_t;
 
+typedef struct {
+    lv_style_t style;
+    lv_style_const_prop_t props[2]; /* The terminator is LV_STYLE_PROP_INV (zero). */
+} preview_color_slot_t;
+
+typedef struct {
+    unsigned refs, count, themes;
+    preview_color_slot_t *slots;
+    lv_color_t *colors; /* theme-major, immutable after the program is installed */
+} preview_palette_t;
+
 struct preview_host_t {
     uint32_t width;
     uint32_t height;
@@ -82,6 +98,10 @@ struct preview_host_t {
     lv_indev_t *encoder_indev;
     lv_group_t *input_group;
     bool configuring_group;
+    ui_overlay_t *overlays, *overlay_top;
+    unsigned overlay_count;
+    int overlay_font_size;
+    preview_palette_t *palette;
     int32_t pointer_x;
     int32_t pointer_y;
     bool pointer_pressed;
@@ -200,6 +220,7 @@ static int32_t read_widget_value(preview_object_t *item)
 {
     if(!item || !item->obj) return 0;
     switch(item->kind) {
+        case PREVIEW_WIDGET_SPINBOX: return lv_spinbox_get_value(item->obj);
         case PREVIEW_WIDGET_SLIDER: return (int32_t)lv_slider_get_value(item->obj);
         case PREVIEW_WIDGET_BAR: return (int32_t)lv_bar_get_value(item->obj);
         case PREVIEW_WIDGET_ARC: return (int32_t)lv_arc_get_value(item->obj);
@@ -335,12 +356,18 @@ void preview_host_focus_chain(preview_host_t *host, const uint32_t *handles, uin
 
 uint32_t preview_host_focused(preview_host_t *host)
 {
-    return host && host->input_group ? find_handle_by_obj(host, lv_group_get_focused(host->input_group)) : 0;
+    lv_group_t *group = host && host->keypad_indev ? lv_indev_get_group(host->keypad_indev) : NULL;
+    return group ? find_handle_by_obj(host, lv_group_get_focused(group)) : 0;
 }
 
 static void release_object_resource(preview_object_t *item)
 {
     if(!item) return;
+    if(item->points) {
+        if(item->obj && lv_obj_is_valid(item->obj)) lv_line_set_points(item->obj, NULL, 0);
+        free(item->points);
+        item->points = NULL;
+    }
     /* GIF helper 会持续读取原始字节，必须先删对象再释放其数据。 */
     if(item->kind == PREVIEW_WIDGET_IMAGE && item->helper) {
         if(lv_obj_is_valid(item->helper)) lv_obj_delete(item->helper);
@@ -402,6 +429,9 @@ static lv_obj_t *create_widget(int kind, lv_obj_t *parent)
     switch(kind) {
         case PREVIEW_WIDGET_LABEL: return lv_label_create(parent);
         case PREVIEW_WIDGET_BUTTON: return lv_button_create(parent);
+        case PREVIEW_WIDGET_SPINBOX: return lv_spinbox_create(parent);
+        case PREVIEW_WIDGET_LINE: return lv_line_create(parent);
+        case PREVIEW_WIDGET_SPANGROUP: return lv_spangroup_create(parent);
         case PREVIEW_WIDGET_SLIDER: return lv_slider_create(parent);
         case PREVIEW_WIDGET_IMAGE: return lv_image_create(parent);
         case PREVIEW_WIDGET_CONTAINER:
@@ -470,12 +500,19 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
 void preview_host_destroy(preview_host_t *host)
 {
     if(!host) return;
+    for(unsigned i = 0; i < host->overlay_count; ++i) ui_overlay_dispose(&host->overlays[i]);
+    free(host->overlays);
     for(uint32_t i = 0; i < host->object_count; i++) release_object_resource(&host->objects[i]);
     if(host->pointer_indev) lv_indev_delete(host->pointer_indev);
     if(host->keypad_indev) lv_indev_delete(host->keypad_indev);
     if(host->encoder_indev) lv_indev_delete(host->encoder_indev);
     if(host->input_group) lv_group_delete(host->input_group);
     if(host->display) lv_display_delete(host->display);
+    if(host->palette && --host->palette->refs == 0) {
+        free(host->palette->colors);
+        free(host->palette->slots);
+        free(host->palette);
+    }
     /* Defocus/style and object deletion callbacks can still measure text. */
     release_loaded_fonts(host);
     free(host->draw_buffer);
@@ -672,6 +709,7 @@ int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t h
     preview_object_t *item = find_object(host, handle);
     if(!item) return -5;
     switch(item->kind) {
+        case PREVIEW_WIDGET_SPINBOX: lv_spinbox_set_value(item->obj, value); break;
         case PREVIEW_WIDGET_SLIDER:
             lv_slider_set_range(item->obj, minimum, maximum);
             lv_slider_set_value(item->obj, value, LV_ANIM_OFF);
@@ -993,6 +1031,10 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
     if(!obj) return -5;
     lv_style_selector_t selector = selector_from_ids(part, state);
     switch(style_id) {
+        case PREVIEW_STYLE_BG_GRAD_COLOR: lv_obj_set_style_bg_grad_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_BG_GRAD_DIR: lv_obj_set_style_bg_grad_dir(obj, (lv_grad_dir_t)value, selector); break;
+        case PREVIEW_STYLE_LINE_COLOR: lv_obj_set_style_line_color(obj, lv_color_hex(rgb), selector); break;
+        case PREVIEW_STYLE_LINE_WIDTH: lv_obj_set_style_line_width(obj, value, selector); break;
         case PREVIEW_STYLE_BG_COLOR: lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), selector); break;
         case PREVIEW_STYLE_TEXT_COLOR: lv_obj_set_style_text_color(obj, lv_color_hex(rgb), selector); break;
         case PREVIEW_STYLE_BORDER_COLOR: lv_obj_set_style_border_color(obj, lv_color_hex(rgb), selector); break;
@@ -1228,7 +1270,7 @@ void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed)
     if(!host) return;
     host->keypad_key = key;
     if(pressed < 0 && host->keypad_indev && host->keypad_pressed) {
-        lv_obj_t *focused = lv_group_get_focused(host->input_group);
+        lv_obj_t *focused = lv_group_get_focused(lv_indev_get_group(host->keypad_indev));
         if(focused) lv_obj_remove_state(focused, LV_STATE_PRESSED);
         lv_indev_wait_release(host->keypad_indev);
     }
@@ -1386,6 +1428,11 @@ int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generati
 #include "core/lv_refr_private.h"
 
 #define EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define EXPORT
+#endif
+#include "presentation_exports.h"
+#ifdef __EMSCRIPTEN__
 EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
 EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
 EXPORT void js_preview_host_begin_rebuild(preview_host_t *host)
@@ -1441,7 +1488,11 @@ EXPORT int js_preview_host_transition(preview_host_t *h, preview_host_t *previou
     lv_display_set_default(h->display);
     /* The previous host may itself be mid-transition. Its direct draw buffer
      * is the last composited frame, including the outgoing screen. */
-    lv_obj_t *layer = ui_motion_image_layer(lv_draw_buf_dup(lv_display_get_buf_active(previous->display)));
+    /* The framebuffer includes the global bars. A page-only snapshot keeps
+     * their pixels from moving a second time in the outgoing transition. */
+    lv_obj_t *layer = ui_motion_image_layer(h->overlay_count ?
+        lv_snapshot_take(previous->screen, LV_COLOR_FORMAT_ARGB8888) :
+        lv_draw_buf_dup(lv_display_get_buf_active(previous->display)));
     ui_motion_present(layer, h->screen, kind, ms);
     return 0;
 }
@@ -1469,7 +1520,14 @@ EXPORT int js_preview_host_create_object(preview_host_t *h, uint32_t g, uint32_t
 EXPORT int js_preview_host_attach(preview_host_t *h, uint32_t g, uint32_t id, uint32_t p) { return preview_host_attach(h, g, id, p); }
 EXPORT int js_preview_host_set_geometry(preview_host_t *h, uint32_t g, uint32_t id, int xk, float x, int yk, float y, int wk, float w, int hk, float he) { return preview_host_set_geometry(h, g, id, xk, x, yk, y, wk, w, hk, he); }
 EXPORT int js_preview_host_set_text(preview_host_t *h, uint32_t g, uint32_t id, const char *t, int r) { return preview_host_set_text(h, g, id, t, r); }
-EXPORT int js_preview_host_set_chart_series(preview_host_t *h, uint32_t g, uint32_t id, const int32_t *samples, uint32_t count, uint32_t rgb, int32_t min, int32_t max) { return preview_host_set_chart_series(h, g, id, samples, count, rgb, min, max); }
+EXPORT int js_preview_host_set_chart_series(preview_host_t *h, uint32_t g, uint32_t id, const int32_t *samples, uint32_t count, uint32_t rgb, int32_t min, int32_t max, unsigned slot)
+{
+    if (slot && (!h->palette || slot > h->palette->count)) return -5;
+    if (slot) rgb = lv_color_to_u32(h->palette->slots[slot-1].props[0].value.color);
+    int rc = preview_host_set_chart_series(h, g, id, samples, count, rgb, min, max);
+    if (rc == 0) find_object(h, id)->chart_color_slot = slot;
+    return rc;
+}
 EXPORT int js_preview_host_set_tab(preview_host_t *h, uint32_t g, uint32_t id, uint32_t index, const char *title) { return preview_host_set_tab(h, g, id, index, title); }
 EXPORT int js_preview_host_set_table_size(preview_host_t *h, uint32_t g, uint32_t id, uint32_t rows, uint32_t cols, int32_t width) { return preview_host_set_table_size(h, g, id, rows, cols, width); }
 EXPORT int js_preview_host_set_table_cell(preview_host_t *h, uint32_t g, uint32_t id, uint32_t row, uint32_t col, const char *text) { return preview_host_set_table_cell(h, g, id, row, col, text); }
@@ -1605,16 +1663,21 @@ EXPORT void js_preview_host_encoder_edit(preview_host_t *h, int editing, int res
     if(!h || !h->input_group) return;
     preview_object_t *item = find_object(h, js_preview_host_focused(h));
     if(!item) return;
+    /* Restoring a spinbox updates its underlying textarea and synchronously
+     * sends VALUE_CHANGED. An encoder cancellation must not become a write. */
+    h->configuring_group = true;
     if(restore) {
         switch(item->kind) {
             case PREVIEW_WIDGET_SLIDER: lv_slider_set_value(item->obj, value, LV_ANIM_OFF); break;
             case PREVIEW_WIDGET_ARC: lv_arc_set_value(item->obj, value); break;
+            case PREVIEW_WIDGET_SPINBOX: lv_spinbox_set_value(item->obj, value); break;
             case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_selected(item->obj, value); break;
             case PREVIEW_WIDGET_ROLLER: lv_roller_set_selected(item->obj, value, LV_ANIM_OFF); break;
             default: break;
         }
     }
     lv_group_set_editing(h->input_group, editing != 0);
+    h->configuring_group = false;
 }
 EXPORT void js_preview_host_add_wheel(preview_host_t *h, int32_t diff) { preview_host_add_wheel(h, diff); }
 EXPORT int js_preview_host_poll_event(preview_host_t *h, uint32_t *g, uint32_t *id, int32_t *code, int32_t *value) { return preview_host_poll_event(h, g, id, code, value); }

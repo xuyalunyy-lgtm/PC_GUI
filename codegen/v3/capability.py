@@ -54,6 +54,13 @@ def _cap(**kwargs) -> WidgetCapability:
 
 def build_default_registry() -> dict[WidgetKind, WidgetCapability]:
     caps: list[WidgetCapability] = [
+        _cap(kind=WidgetKind.SPINBOX, creator="lv_spinbox_create", value_setter="lv_spinbox_set_value",
+             supported_bindings=frozenset({BindingKind.VALUE, BindingKind.VISIBLE}), supported_parts=_MAIN | {StylePart.CURSOR},
+             supported_events=_VALUE_EVENTS, focusable_default=True),
+        _cap(kind=WidgetKind.LINE, creator="lv_line_create", supported_bindings=frozenset({BindingKind.VISIBLE}),
+             supported_parts=_MAIN, supported_events=_BASIC_EVENTS),
+        _cap(kind=WidgetKind.SPANGROUP, creator="lv_spangroup_create", supported_bindings=frozenset({BindingKind.VISIBLE}),
+             supported_parts=_MAIN, supported_events=_BASIC_EVENTS),
         _cap(kind=WidgetKind.LABEL, creator="lv_label_create", text_setter="lv_label_set_text",
              supported_bindings=frozenset({BindingKind.TEXT, BindingKind.VISIBLE}),
              supported_parts=_MAIN, supported_events=frozenset({EventKind.CLICKED})),

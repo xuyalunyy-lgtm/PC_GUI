@@ -13,6 +13,41 @@ from domain.project import descendant_ids, validate_spec
 
 
 class ProjectSettings:
+    def _set_presentation(self, payload):
+        spec = self._settings_project(payload)
+        if spec.get("framework") != "lvgl" or self._edit_scope or payload.get("page") != self.current_page:
+            raise ValueError("请在当前 LVGL 页面编辑")
+        project = payload.get("project")
+        if not isinstance(project, dict) or set(project) - {"themes", "design_tokens", "default_theme", "overlays"}:
+            raise ValueError("无效的工程配色或浮层配置")
+        for key in ("themes", "design_tokens", "default_theme", "overlays"):
+            if key in project:
+                spec[key] = project[key]
+            else:
+                spec.pop(key, None)
+        page = next(p for p in spec["pages"] if p["name"] == self.current_page)
+        if payload.get("timelines"):
+            page["timelines"] = payload["timelines"]
+        else:
+            page.pop("timelines", None)
+        wid = payload.get("widget")
+        if wid:
+            if self.selected_ids != [wid]:
+                raise ValueError("所选控件已改变")
+            widget = next(w for w in page["widgets"] if w["id"] == wid)
+            allowed = {"style", "styles", "scroll_snap_x", "scroll_snap_y", "scrollbar_mode"}
+            allowed.update({"line": ("points",), "spangroup": ("spans",),
+                            "spinbox": ("digits", "separator", "step", "min_value", "max_value", "value")}.get(widget["type"], ()))
+            settings = payload.get("widget_settings")
+            if not isinstance(settings, dict) or set(settings) - allowed:
+                raise ValueError("包含当前控件不支持的字段")
+            for key in allowed:
+                if key in settings:
+                    widget[key] = settings[key]
+                else:
+                    widget.pop(key, None)
+        self._commit_project_setting(spec)
+
     def _settings_project(self, payload: dict) -> dict:
         if self.run_mode:
             raise ValueError("请先返回编辑模式")

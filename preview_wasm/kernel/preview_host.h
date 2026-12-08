@@ -40,6 +40,9 @@ typedef enum {
     PREVIEW_WIDGET_METER,
     PREVIEW_WIDGET_SPINNER,
     PREVIEW_WIDGET_LED,
+    PREVIEW_WIDGET_SPINBOX,
+    PREVIEW_WIDGET_LINE,
+    PREVIEW_WIDGET_SPANGROUP,
 } preview_widget_kind_t;
 
 typedef enum {
@@ -78,6 +81,10 @@ typedef enum {
     PREVIEW_STYLE_TRANSFORM_SCALE,
     PREVIEW_STYLE_OUTLINE_COLOR,
     PREVIEW_STYLE_SHADOW_COLOR,
+    PREVIEW_STYLE_BG_GRAD_COLOR,
+    PREVIEW_STYLE_BG_GRAD_DIR,
+    PREVIEW_STYLE_LINE_COLOR,
+    PREVIEW_STYLE_LINE_WIDTH,
 } preview_style_id_t;
 
 preview_host_t *preview_host_create(uint32_t width, uint32_t height);
@@ -93,6 +100,10 @@ int preview_host_set_geometry(preview_host_t *host, uint32_t generation, uint32_
 int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text, int role);
 int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t handle, int minimum, int maximum, int value);
 int preview_host_set_options(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text);
+int preview_host_spinbox(preview_host_t *h, uint32_t g, unsigned id, int digits, int sep, int step, int low, int high);
+int preview_host_line(preview_host_t *h, uint32_t g, unsigned id, const int32_t *xy, unsigned count);
+int preview_host_span(preview_host_t *h, uint32_t g, unsigned id, const char *text, int color, int size);
+int preview_host_scroll_policy(preview_host_t *h, uint32_t g, unsigned id, int x, int y, int mode);
 int preview_host_set_chart_series(preview_host_t *host, uint32_t generation, uint32_t handle,
                                   const int32_t *samples, uint32_t count, uint32_t rgb, int32_t minimum, int32_t maximum);
 int preview_host_set_tab(preview_host_t *host, uint32_t generation, uint32_t handle, uint32_t index, const char *title);

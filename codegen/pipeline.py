@@ -104,6 +104,8 @@ def emit_const_style_tables(
                 rgb = _rgb_int(value)
                 channels = f"0x{(rgb >> 16) & 255:02X}, 0x{(rgb >> 8) & 255:02X}, 0x{rgb & 255:02X}"
                 field_expr = f".color = LV_COLOR_MAKE({channels})"
+            elif key == "bg_grad_dir":
+                field_expr = f".num = LV_GRAD_DIR_{value.upper()}"
             elif key == "text_align":
                 token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
                 if not token:

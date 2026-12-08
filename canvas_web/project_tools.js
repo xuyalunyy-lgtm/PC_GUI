@@ -66,15 +66,15 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   }
   $("style-apply").onclick = () => {
     const color = prop.value.endsWith("_color");
-    if (color ? !/^#[\da-f]{6}$/i.test(value.value) : !value.value || !Number.isInteger(value.valueAsNumber)) {
-      status(color ? "请输入 #RRGGBB 颜色" : "请输入整数"); value.focus(); return;
+    if (color ? !window.EditorColorPalette.resolveColor(value.value, bridge.snapshot) : !value.value || !Number.isInteger(value.valueAsNumber)) {
+      status(color ? "请输入 #RRGGBB 或工程中的 $令牌" : "请输入整数"); value.focus(); return;
     }
     styleEdit(color ? value.value : value.valueAsNumber);
   };
   $("style-inherit").onclick = () => styleEdit(null);
   $("style-color").onclick = () => {
     const state = getState(), target = widgetTarget(), key = selectionContextKey(state);
-    const color = /^#[\da-f]{6}$/i.test(value.value) ? value.value : null;
+    const color = window.EditorColorPalette.resolveColor(value.value, bridge.snapshot) ? value.value : null;
     const palette = $("color-palette");
     palette.dataset.field = "selector_style";
     palette.dataset.selection = key;

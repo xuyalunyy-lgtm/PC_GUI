@@ -130,7 +130,7 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
             cap = DEFAULT_REGISTRY.get(target.kind)
             if not cap.value_setter:
                 raise ValueError(f"set value unsupported for '{target.kind.value}' at {event.dsl_path}")
-            if target.kind == WidgetKind.ARC:
+            if target.kind in (WidgetKind.ARC, WidgetKind.SPINBOX):
                 source.line(f"{cap.value_setter}({obj}, {int(value)});")
             else:
                 ease = "LV_ANIM_ON" if target.value_ms else "LV_ANIM_OFF"

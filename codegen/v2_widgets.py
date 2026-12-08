@@ -6,10 +6,11 @@ from typing import Any
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
+from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
 from codegen.motion import emit_entry
-from codegen.widget_content import content_parent, emit_content
+from codegen.widget_content import content_parent, emit_content, emit_scroll_policy
 from domain.identifiers import image_safe_identifiers, image_symbol
 
 
@@ -37,6 +38,7 @@ def _creator(widget: WidgetIR, lvgl_version: str) -> str:
         "chart": "lv_chart_create", "scale": "lv_scale_create", "meter": "lv_scale_create",
         "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image,
         "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create",
+        "spinbox": "lv_spinbox_create", "line": "lv_line_create", "spangroup": "lv_spangroup_create",
     }
     if lvgl_version == "8":
         mapping.update(image="ui_image_box_create", meter="ui_meter_create")
@@ -116,6 +118,12 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, v
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
         for key, value in props.items():
+            if is_token(value):
+                if key in ("indicator_color", "knob_color"):
+                    mark_style(source, obj, "bg_color", value, "LV_PART_" + key.split("_")[0].upper())
+                else:
+                    mark_style(source, obj, key, value, selector)
+                continue
             if key == "font_family" or (pooled and index == 0 and key in _POOLED_STYLE_KEYS):
                 continue
             if key == "font_size":
@@ -134,6 +142,8 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, v
                     expr = f"lv_color_hex(0x{value[1:]})"
                 elif key == "text_align":
                     expr = f"LV_TEXT_ALIGN_{value.upper()}"
+                elif key == "bg_grad_dir":
+                    expr = f"LV_GRAD_DIR_{value.upper()}"
                 else:
                     expr = str(int(value))
                 if version == "8":
@@ -157,6 +167,7 @@ def _grid_track(value: Any) -> str:
 
 
 def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> None:
+    emit_scroll_policy(source, obj, ((k, widget.props[k]) for k in ("scroll_snap_x", "scroll_snap_y", "scrollbar_mode") if k in widget.props))
     if widget.layout:
         props = widget.layout.props
         if widget.layout.type == "flex":
@@ -289,7 +300,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = content_parent(obj, widget.content)
-        emit_content(source, obj, widget.content, version=version, value=widget.props.get("value"),
+        emit_content(source, obj, widget.content, version=version, value=widget.props.get("value"), embed_font=embed_font,
                      failure="lv_obj_delete(root); return NULL;")
         _emit_layout(source, widget, obj, version)
         if widget.type in {"slider", "bar", "arc"}:
@@ -377,8 +388,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             if catalog and v2_component_locale_override(widget):
                 source.line("lv_obj_add_flag(widget, UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG);")
         elif prop == "value":
-            if widget.type == "arc":
-                source.line("lv_arc_set_value(widget, value);")
+            if widget.type in {"arc", "spinbox"}:
+                source.line(f"lv_{widget.type}_set_value(widget, value);")
             else:
                 ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
                 source.line(f"lv_{widget.type}_set_value(widget, value, {ease});")

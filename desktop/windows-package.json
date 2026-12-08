@@ -2,6 +2,8 @@
   "readonly_data": [
     "canvas_web",
     "codegen/ui_motion.h",
+    "codegen/ui_overlay.h",
+    "codegen/ui_timeline.h",
     "examples",
     "fonts",
     "preview_wasm/dist",

@@ -348,10 +348,13 @@ def generate_v3(
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source, cache_text=True)
 
-    rh, rc = emit_router_files(ir)
+    from codegen.presentation import runtime_headers
+    runtime_headers(delivery, ir)
+    rh, rc = emit_router_files(ir, embed_font=embed_lvgl_font)
     delivery.write("router/ui_router.h", rh)
     delivery.write("lv_conf_ui_requirements.h", "#pragma once\n" + compile_checks(device))
-    delivery.write("router/ui_router.c", '#include "lv_conf_ui_requirements.h"\n' + rc)
+    timeline_impl = "#define UI_TIMELINE_IMPLEMENTATION\n" if any(p.timelines for p in ir.pages) else ""
+    delivery.write("router/ui_router.c", timeline_impl + '#include "lv_conf_ui_requirements.h"\n' + rc)
 
     hook_h, hook_c = emit_user_hooks_stub()
     port_h, port_c = emit_device_port_stub()
@@ -389,7 +392,7 @@ def generate_v3(
         return program.to_json(), len(program.ops)
 
     preview_text, op_count = _delivery_preview.get_or_build(
-        (page_keys[ir.initial_page], tuple(page_keys)), build_preview)
+        (page_keys[ir.initial_page], tuple(page_keys), ir.theme_slots), build_preview)
     delivery.write("preview/preview_program.json", preview_text)
     quality_paths = write_quality_artifacts(
         out,

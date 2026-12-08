@@ -4,6 +4,7 @@ from __future__ import annotations
 from domain.component_props import visual_props
 
 from domain.widget_content import widget_content
+from domain.presentation import overlay_specs, palettes, theme_slots
 
 import copy
 from functools import lru_cache
@@ -56,7 +57,7 @@ from domain.project import normalize_project, ordered_widgets, selected_external
 
 _COLOR_STYLE_KEYS = frozenset({
     "bg_color", "text_color", "border_color", "outline_color", "shadow_color", "arc_color",
-    "indicator_color", "knob_color",
+    "indicator_color", "knob_color", "bg_grad_color", "line_color",
 })
 _INT_STYLE_KEYS = frozenset({
     "border_width", "radius", "opa", "pad_all", "pad_top", "pad_bottom", "pad_left", "pad_right",
@@ -99,6 +100,8 @@ def _enum(enum_cls: type, raw: Any, *, dsl_path: str, default: Any | None = None
 
 def _style_value(name: str, raw: Any, *, dsl_path: str) -> int | str | Color | float:
     if name in _COLOR_STYLE_KEYS:
+        if isinstance(raw, str) and raw.startswith("$"):
+            return raw
         return Color.parse(str(raw), dsl_path=dsl_path)
     if name in _INT_STYLE_KEYS:
         try:
@@ -148,6 +151,11 @@ def _lower_style_rules(dsl_path, cap, style, rules) -> tuple[StyleProp, ...]:
             prop_path = f"{rule_path}/props/{name}"
             value = _style_value(name, raw, dsl_path=prop_path)
             props.append(StyleProp(name, value, part, state, ValueSource.STYLES_RULE, prop_path))
+    # A local literal would otherwise outrank a later token style on the WASM
+    # object. Keep the effective declaration for each exact selector/property.
+    if rules:
+        effective = {(p.part, p.state, p.name): p for p in props}
+        return tuple(p for p in props if effective[p.part, p.state, p.name] is p)
     return tuple(props)
 
 
@@ -448,6 +456,7 @@ def _lower_node(widget, cap, dsl_path, c_ident, parent, sibling_index, visual, b
             target=None if widget.get("target") is None else str(widget.get("target")),
             placeholder=None if widget.get("placeholder") is None else str(widget.get("placeholder")),
             scrollable=bool(widget.get("scrollable", False)),
+            scroll_policy=tuple((k, widget[k]) for k in ("scroll_snap_x", "scroll_snap_y", "scrollbar_mode") if k in widget),
             focusable=focusable,
             focus_order=focus_order,
             visual_ident=visual,
@@ -539,7 +548,7 @@ def lower_project(
         })
         page_style = page.get("style") if isinstance(page.get("style"), dict) else {}
         raw_bg = page_style.get("bg_color") or project_style.get("bg_color") or screen_dict.get("bg_color")
-        bg_color = Color.parse(str(raw_bg), dsl_path=f"{dsl_path}/style/bg_color") if raw_bg else None
+        bg_color = _style_value("bg_color", raw_bg, dsl_path=f"{dsl_path}/style/bg_color") if raw_bg else None
         pages.append(PageIR(
             dsl_path=dsl_path,
             name=name,
@@ -547,6 +556,7 @@ def lower_project(
             widgets=widgets,
             callback_names=tuple(callbacks),
             bg_color=bg_color,
+            timelines=tuple(page.get("timelines", ())),
         ))
     components: list[ComponentIR] = []
     for comp_index, component in enumerate(project.get("components") or []):
@@ -597,6 +607,8 @@ def lower_project(
                for w in scope.get("widgets", ())):
         binding_project = {**project, "pages": [], "components": []}
     return ProjectIR(
+        palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),
+        overlays=overlay_specs(project) if project.get("overlays") else (),
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),
         framework=str(project.get("framework") or "lvgl"),
         lvgl_version=str(project.get("lvgl_version") or "9"),

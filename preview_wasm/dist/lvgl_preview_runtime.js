@@ -12,7 +12,7 @@
     custom_container: 5, component: 6, switch: 7, checkbox: 8, bar: 9,
     arc: 10, dropdown: 11, roller: 12, textarea: 13, keyboard: 14,
     list: 15, table: 16, tabview: 17, tileview: 18, chart: 19,
-    scale: 20, meter: 21, spinner: 22, led: 23,
+    scale: 20, meter: 21, spinner: 22, led: 23, spinbox: 24, line: 25, spangroup: 26,
   });
   const STYLE = Object.freeze({
     bg_color: 0, text_color: 1, border_color: 2, border_width: 3,
@@ -23,6 +23,7 @@
     transform_scale_x: 19, transform_scale_y: 20, font_size: 21,
     font_family: 22, indicator_color: 23, knob_color: 24,
     transform_scale: 25, outline_color: 26, shadow_color: 27,
+    bg_grad_color: 28, bg_grad_dir: 29, line_color: 30, line_width: 31,
   });
   const PART = Object.freeze({ main: 0, indicator: 1, knob: 2, items: 3, selected: 4, cursor: 5, scrollbar: 6 });
   const STATE = Object.freeze({ default: 0, pressed: 1, focused: 2, checked: 3, disabled: 4, edited: 5 });
@@ -36,7 +37,7 @@
   const TREE_OPS = Object.freeze({
     reset: 1, create: 1, attach: 1, delete: 1,
     configure_flex: 1, configure_grid: 1, set_grid_cell: 1,
-    begin_page: 1, end_page: 1, register_event: 1, load_font: 1,
+    begin_page: 1, end_page: 1, register_event: 1, load_font: 1, set_spans: 1, presentation: 1,
   });
 
   function retainedStateKeys(program) {
@@ -135,6 +136,12 @@
             row_gap: Number(op.row_gap) || 0,
           });
           reasons.push("grid:" + (Number(op.handle) || 0));
+          break;
+        case "apply_style":
+          if (op.token_slot != null) structural.push([op.op, op.handle, op.token_slot, op.part, op.state]);
+          break;
+        case "set_spans": case "presentation": case "set_scroll_policy":
+          structural.push(op);
           break;
         case "set_tabs":
           structural.push({ op: "set_tabs", handle: op.handle, count: op.titles.length });
@@ -518,7 +525,31 @@
     let rc = 0;
     switch (op.op) {
       case "reset": rc = m._js_preview_host_reset(h, g); break;
-      case "begin_page": case "end_page": case "register_event": break;
+      case "begin_page": case "end_page": case "register_event": case "presentation": break;
+      case "set_spinbox":
+        rc = m._preview_host_spinbox(h, g, op.handle, op.digits, op.separator, op.step, op.min, op.max);
+        break;
+      case "set_line": {
+        const ptr = m._malloc(op.points.length * 8);
+        if (!ptr) throw new Error("折线内存不足");
+        try {
+          m.HEAP32.set(op.points.flat(), ptr >> 2);
+          rc = m._preview_host_line(h, g, op.handle, ptr, op.points.length);
+        } finally { m._free(ptr); }
+        break;
+      }
+      case "set_spans":
+        for (const [text, color, size] of op.spans) {
+          rc = this._withString(text, ptr => m._preview_host_span(h, g, op.handle, ptr, color ? parseInt(color.slice(1), 16) : -1, size || 0));
+          checkedCall(this, rc, op);
+        }
+        break;
+      case "set_scroll_policy": {
+        const snap = ["none", "start", "end", "center"];
+        rc = m._preview_host_scroll_policy(h, g, op.handle, snap.indexOf(op.scroll_snap_x), snap.indexOf(op.scroll_snap_y),
+          ["off", "on", "active", "auto"].indexOf(op.scrollbar_mode));
+        break;
+      }
       case "create":
         if (!(op.kind in WIDGET)) throw new Error("未知预览控件: " + op.kind);
         rc = m._js_preview_host_create_object(h, g, op.handle, op.kind_code == null ? WIDGET[op.kind] : op.kind_code, op.plain_root ? 1 : 0);
@@ -540,7 +571,8 @@
         if (!ptr) throw new Error("图表采样点内存分配失败");
         try {
           m.HEAP32.set(op.samples, ptr >> 2);
-          rc = m._js_preview_host_set_chart_series(h, g, op.handle, ptr, op.samples.length, op.color, op.min, op.max);
+          rc = m._js_preview_host_set_chart_series(h, g, op.handle, ptr, op.samples.length, op.color || 0, op.min, op.max,
+            op.color_slot == null ? 0 : op.color_slot + 1);
         } finally { m._free(ptr); }
         break;
       }
@@ -575,8 +607,13 @@
         break;
       case "apply_style": {
         if (!(op.name in STYLE)) throw new Error("未知预览样式: " + op.name);
+        if (op.token_slot != null) {
+          rc = m._js_preview_palette_attach(h, op.handle, op.token_slot, op.part_code, op.state_code);
+          break;
+        }
         let value = op.value, rgb = 0;
         if (value && typeof value === "object" && value.kind === "color") { rgb = Number(value.rgb) >>> 0; value = 0; }
+        if (op.name === "bg_grad_dir") value = ["none", "ver", "hor"].indexOf(value);
         else if (op.name === "text_align") value = TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
         else if (op.name === "font_family") value = String(value) === "cjk" ? 1 : 0;
         rc = m._js_preview_host_set_style(h, g, op.handle,
@@ -832,6 +869,83 @@
     return classifyProgramUpdate(ops, screen).structureKey;
   }
 
+  LvglPreviewRuntime.prototype._preparePalette = function (config, carry, selected) {
+    if (!config?.slots.length) return;
+    const m = this.module, h = this.host, names = Object.keys(config.palettes);
+    checkedCall(this, m._js_preview_palette_init(h, carry, config.slots.length, names.length), config);
+    if (carry) return;
+    names.forEach((name, theme) => config.slots.forEach(([prop, token], slot) => {
+      const rgb = parseInt(config.palettes[name][token].slice(1), 16);
+      checkedCall(this, m._js_preview_palette_color(h, theme, slot, STYLE[prop], rgb), config);
+    }));
+    checkedCall(this, m._js_preview_palette_select(h, names.indexOf(selected)), config);
+  };
+
+  LvglPreviewRuntime.prototype.setTheme = function (name) {
+    const config = this._presentation;
+    if (!this.host || this._frameSuspended || !config || !Object.hasOwn(config.palettes, name)) return false;
+    if (config.slots.length) checkedCall(this, this.module._js_preview_palette_select(this.host, this._themeIndices.get(name)), config);
+    this._theme = name;
+    return true;
+  };
+
+  LvglPreviewRuntime.prototype.setOverlay = function (name, visible) {
+    const index = this._presentation?.overlays.findIndex(o => o.name === name) ?? -1;
+    if (index < 0 || !this.host || this._frameSuspended) return false;
+    return this.module._js_preview_overlay_visible(this.host, index, visible ? 1 : 0) >= 0;
+  };
+
+  LvglPreviewRuntime.prototype._installPresentation = function (config, program, options, carry) {
+    const m = this.module, h = this.host, handles = program.handles;
+    const check = rc => checkedCall(this, rc, config);
+    if (carry) m._js_preview_overlay_transfer(h, carry, !!options.entering);
+    else if (config.overlays.length) check(m._js_preview_overlay_storage(h, config.overlays.length));
+    config.overlays.forEach((o, i) => {
+      if (!carry) {
+        check(this._withString(o.text, ptr => m._js_preview_overlay_mount(h, i, o.kind !== "bar",
+          ["top", "center", "bottom"].indexOf(o.align), o.width, o.height, o.timeout_ms, ptr, o.font_size || 14)));
+        o.buttons.forEach((b, j) => check(this._withString(b.text, ptr => m._js_preview_overlay_button(h, i, j,
+          o.buttons.length, ptr, program.pages.indexOf(b.page)))));
+        for (const prop of ["bg_color", "text_color"]) {
+          const color = o[prop], token = color.startsWith("$");
+          const slot = token ? config.slots.findIndex(([key, name]) => key === prop && name === color.slice(1)) : -1;
+          check(m._js_preview_overlay_color(h, i, prop === "text_color", slot, token ? 0 : parseInt(color.slice(1), 16)));
+        }
+      }
+      if (options.interactive) for (const trigger of o.show_on) if (trigger.page === program.initial_page)
+        check(m._js_preview_overlay_trigger(h, i, handles[trigger.widget]));
+    });
+    if (!options.interactive) return;
+    for (const {trigger, tracks} of config.timelines) {
+      const timeline = m._js_preview_timeline(h, handles[trigger.widget] || 0, ["page_enter", "clicked", "data_changed"].indexOf(trigger.event));
+      if (!timeline) throw new Error("时间轴初始化失败");
+      for (const t of tracks) check(m._js_preview_track(h, timeline, handles[t.widget],
+        ["x", "y", "opa", "width", "height", "scale", "value"].indexOf(t.property), t.from, t.to, t.delay_ms || 0,
+        t.duration_ms ?? 250, ["linear", "ease_out", "overshoot"].indexOf(t.easing || "linear")));
+    }
+    if (options.entering) m._js_preview_signal(h, 0);
+  };
+
+  LvglPreviewRuntime.prototype._presentationInputs = function (program, notify) {
+    if (!this._presentation || !program) return;
+    const data = new Map(), watched = new Set(this._presentation.timelines
+      .filter(t => t.trigger.event === "data_changed").map(t => program.handles[t.trigger.widget]));
+    if (!watched.size) return;
+    for (const op of program.ops) {
+      if (watched.has(op.handle) && ["set_text", "set_value", "set_options", "set_state", "show", "hide"].includes(op.op)) {
+        const list = data.get(op.handle) || [];
+        list.push([op.op, op.value ?? op.text ?? op.checked]);
+        data.set(op.handle, list);
+      }
+    }
+    for (const [id, values] of data) {
+      const key = JSON.stringify(values);
+      if (notify && this._timelineInputs?.has(id) && this._timelineInputs.get(id) !== key) this.module._js_preview_signal(this.host, id);
+      data.set(id, key);
+    }
+    this._timelineInputs = data;
+  };
+
   LvglPreviewRuntime.prototype.getDiagnostics = function () {
     const assets = this.getAssetDiagnostics();
     const hostObjects = (this.module && this.host && typeof this.module._js_preview_host_object_count === "function")
@@ -971,6 +1085,7 @@
       if (toggleEcho) {
         // No tree or geometry changed. Leave the animation and pending dirty region to the frame loop.
         self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
+        self._presentationInputs(fullProgram, options.interactive);
         self._recordApply("delta", 0, ["toggle_echo"]);
         return { applied: 0, mode: "wasm", retained: true, painted: false, warnings: [],
           incremental: true, delta: true, diagnostics: self.getDiagnostics() };
@@ -985,6 +1100,7 @@
         self._recordApply("stale", 0, ["stale_request"]);
         return { applied: 0, mode: "stale", warnings: [], incremental: true, delta: true, diagnostics: self.getDiagnostics() };
       }
+      self._presentationInputs(fullProgram, options.interactive);
       if (options.interactive) self.pollEvents();
       const painted = self._paint();
       self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
@@ -1045,7 +1161,7 @@
     let deadline = replayBudget(opts, (program.ops || []).length);
     for (const op of program.ops || []) {
       if (!isCurrent()) return { applied: 0, stale: true };
-      if (!op || TREE_OPS[op.op] || op.op === "commit") continue;
+      if (!op || TREE_OPS[op.op] || op.op === "commit" || op.token_slot != null) continue;
       if (op.op === "load_image") {
         this._pendingAssets.push(this._loadImage(op, warnings, isCurrent));
         continue;
@@ -1128,6 +1244,7 @@
         }
         this._fontDigest = nextFontDigest;
         this._retainedState = nextStateKeys;
+        this._presentationInputs(program, options.interactive);
         if (options.interactive) this.pollEvents();
         const painted = this._paint();
         this._frameSuspended = false;
@@ -1166,6 +1283,13 @@
       stride: this.stride, suspended: this._frameSuspended, assets: this._assets,
     };
     const module = this.module;
+    const config = program.ops.find(op => op.op === "presentation");
+    const sameSession = options.interactive && this._interactive && !scopeChanged && this._epoch === options.runEpoch;
+    const nextTheme = (sameSession && config && Object.hasOwn(config.palettes, this._theme)) ? this._theme : config?.default_theme;
+    const sharePalette = sameSession && config && this._presentation &&
+      JSON.stringify(config.slots) === JSON.stringify(this._presentation.slots) &&
+      JSON.stringify(config.palettes) === JSON.stringify(this._presentation.palettes);
+    let transferred = false;
     const candidate = module._js_preview_host_create(nextWidth, nextHeight);
     if (!candidate) throw new Error("LVGL framebuffer 创建失败");
     this.host = candidate;
@@ -1181,6 +1305,7 @@
         if (previous.host) module._js_preview_host_destroy(previous.host);
         return;
       }
+      if (transferred) module._js_preview_overlay_transfer(previous.host, candidate, false);
       this.module._js_preview_host_destroy(candidate);
       this.host = previous.host;
       this.generation = previous.generation;
@@ -1213,6 +1338,7 @@
         this._applyOp(otherOps.shift());
         applied += 1;
       }
+      this._preparePalette(config, sharePalette ? previous.host : 0, nextTheme);
       if (fontOps.length) {
         await Promise.all(fontOps.map((op) => this._loadFont(op, warnings, isCurrent)));
         if (!isCurrent()) return discard();
@@ -1238,6 +1364,13 @@
         await Promise.all(this._pendingAssets);
       }
       if (!isCurrent()) return discard();
+      if (config) {
+        const carry = config.overlays.length && sharePalette && previous.host &&
+          JSON.stringify(program.pages) === JSON.stringify(this._pages) &&
+          JSON.stringify(config.overlays) === JSON.stringify(this._presentation.overlays) ? previous.host : 0;
+        transferred = !!carry;
+        this._installPresentation(config, program, options, carry);
+      }
       if (options.entering) {
         for (const op of otherOps) {
           if (op.op === "create" && op.entry) {
@@ -1279,6 +1412,7 @@
       throw err;
     }
     if (previous.host) {
+      if (transferred && options.entering) module._js_preview_overlay_finish_route(candidate);
       this.module._js_preview_host_destroy(previous.host);
       if (structuralReasons.indexOf("heap_watermark") >= 0) this._metrics.host_recreate_count += 1;
     }
@@ -1287,6 +1421,13 @@
     this._frameSuspended = false;
     this._structKey = nextStruct;
     this._resourceScope = scope;
+    this._presentation = config;
+    this._theme = nextTheme;
+    this._themeIndices = config ? new Map(Object.keys(config.palettes).map((name, i) => [name, i])) : null;
+    this._interactive = !!options.interactive;
+    this._epoch = options.runEpoch;
+    this._pages = program.pages;
+    this._presentationInputs(program, false);
     this._retainedState = nextStateKeys;
     this._fontDigest = nextFontDigest;
     this.rememberHandles(program);
@@ -1590,6 +1731,7 @@
           code: code,
           value: value,
           id: this._handleToId[handle] || "",
+          ...(handle === 0xffffffff ? { overlayRoute: this._pages?.[value] } : {}),
           lvgl_event: code,
         });
       }

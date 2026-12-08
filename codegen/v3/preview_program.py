@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from domain.widget_content import ChartSeries, TableCells, TabPages
+from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
 from codegen.v3.enums import LayoutKind, PreviewOpcode, StylePart, StyleState, WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -40,6 +40,7 @@ PREVIEW_OPCODE_CODES = {
     "delete": 19, "commit": 20, "set_placeholder": 21,
     "set_keyboard_target": 22, "set_scrollable": 23,
     "set_chart_series": 24, "set_tabs": 25, "set_table": 26,
+    "set_spinbox": 27, "set_line": 28, "set_spans": 29, "set_scroll_policy": 30, "presentation": 31,
 }
 PREVIEW_WIDGET_CODES = {kind.value: index for index, kind in enumerate(WidgetKind)}
 _PART_CODES = {part.value: index for index, part in enumerate(StylePart)}
@@ -51,7 +52,7 @@ PREVIEW_STYLE_CODES = {
         "text_letter_space", "text_line_space", "shadow_width", "shadow_opa",
         "outline_width", "outline_opa", "transform_rotation", "transform_scale_x",
         "transform_scale_y", "font_size", "font_family", "indicator_color", "knob_color",
-        "transform_scale", "outline_color", "shadow_color",
+        "transform_scale", "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width",
     ))
 }
 
@@ -203,8 +204,19 @@ class PreviewProgramEmitter:
         page_by_name = {page.name: page for page in self.project.pages}
         initial = page_by_name.get(self.page_name or self.project.initial_page) or self.project.pages[0]
         self._emit_page(initial)
+        if self.project.overlays or self.project.palettes or initial.timelines:
+            self.ops.append({"op": "presentation", "overlays": list(self.project.overlays),
+                             "palettes": self.project.palettes, "default_theme": next(iter(self.project.palettes), None),
+                             "slots": list(self.project.theme_slots), "timelines": list(initial.timelines)})
         self.ops.append({"op": PreviewOpcode.COMMIT.value})
+        slots = {pair: i for i, pair in enumerate(self.project.theme_slots)}
+        palette = next(iter(self.project.palettes.values()), {})
         for op in self.ops:
+            if op["op"] == "apply_style" and isinstance(op["value"], str) and op["value"].startswith("$"):
+                token = op["value"][1:]
+                if token not in palette:
+                    raise ValueError(f"unknown design token: ${token}")
+                op.update(token_slot=slots[op["name"], token], value={"kind": "color", "rgb": int(palette[token][1:], 16)})
             _set_wire_codes(op)
         return PreviewProgram(
             version=PREVIEW_PROGRAM_VERSION,
@@ -252,7 +264,7 @@ class PreviewProgramEmitter:
             "dsl_path": dsl_path,
         })
         for name, value in (
-            ("bg_color", {"kind": "color", "rgb": page.bg_color.rgb}),
+            ("bg_color", _style_value(page.bg_color)),
             ("border_width", 0),
             ("radius", 0),
             ("pad_all", 0),
@@ -344,9 +356,18 @@ class PreviewProgramEmitter:
         if kind == WidgetKind.LABEL and text and text.startswith("{{") and text.endswith("}}"):
             text = component_values.get(text[2:-2], text)
         content = widget.content
-        if isinstance(content, ChartSeries):
+        if isinstance(content, Spinbox):
+            self.ops.append({"op": "set_spinbox", "handle": handle, "digits": content.digits, "step": content.step,
+                             "separator": content.separator, "min": content.minimum, "max": content.maximum})
+        elif isinstance(content, Polyline):
+            self.ops.append({"op": "set_line", "handle": handle, "points": [list(p) for p in content.points]})
+        elif isinstance(content, RichText):
+            self.ops.append({"op": "set_spans", "handle": handle, "spans": [list(s) for s in content.spans]})
+        elif isinstance(content, ChartSeries):
             self.ops.append({"op": PreviewOpcode.SET_CHART_SERIES.value, "handle": handle, "samples": list(content.samples),
-                             "color": content.color, "min": content.minimum, "max": content.maximum,
+                             **({"color_slot": self.project.theme_slots.index(("bg_color", content.color[1:]))}
+                                if isinstance(content.color, str) else {"color": content.color}),
+                             "min": content.minimum, "max": content.maximum,
                              "dsl_path": widget.dsl_path})
         elif isinstance(content, TabPages):
             self.ops.append({"op": PreviewOpcode.SET_TABS.value, "handle": handle, "titles": list(content.titles),
@@ -384,11 +405,11 @@ class PreviewProgramEmitter:
             # Run mode may also supply the numeric mirror of the checked state.
             if checked is None and widget.value is not None:
                 checked = bool(widget.value)
-        elif widget.value is not None:
+        elif widget.value is not None or isinstance(content, Spinbox):
             self.ops.append({
                 "op": PreviewOpcode.SET_VALUE.value,
                 "handle": handle,
-                "value": widget.value,
+                "value": content.value if isinstance(content, Spinbox) else widget.value,
                 **({"value_ms": widget.value_ms} if widget.value_ms else {}),
                 "min": widget.min_value,
                 "max": widget.max_value,
@@ -426,6 +447,8 @@ class PreviewProgramEmitter:
                 "scrollable": widget.scrollable,
                 "dsl_path": widget.dsl_path,
             })
+        if widget.scroll_policy:
+            self.ops.append({"op": "set_scroll_policy", "handle": handle, **dict(widget.scroll_policy)})
 
         # 与编辑器 / SDL 模拟器一致：未显式指定时默认 CJK，避免中文落成 Montserrat 方块。
         style_names = {prop.name for prop in widget.style_props}

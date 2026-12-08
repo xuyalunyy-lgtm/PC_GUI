@@ -47,7 +47,10 @@
         {"id": "name_input", "type": "textarea", "text": "在此输入", "x": 16, "y": 166, "width": 254, "height": 42, "focus_order": 3},
         {"id": "keyboard", "type": "keyboard", "target": "name_input", "x": 0, "y": 180, "width": 480, "height": 140},
         {"id": "state_led", "type": "led", "x": 320, "y": 76, "width": 24, "height": 24, "checked": true},
-        {"id": "loading", "type": "spinner", "x": 376, "y": 62, "width": 52, "height": 52}
+        {"id": "loading", "type": "spinner", "x": 376, "y": 62, "width": 52, "height": 52},
+        {"id": "setpoint", "type": "spinbox", "x": 300, "y": 164, "width": 130, "height": 40, "value": 684, "max_value": 9999, "digits": 4, "separator": 3},
+        {"id": "divider", "type": "line", "x": 16, "y": 226, "width": 426, "height": 8, "points": [[0, 6], [160, 6], [166, 0], [420, 0]], "style": {"line_color": "#7897AB", "line_width": 2}},
+        {"id": "unit_reading", "type": "spangroup", "x": 16, "y": 250, "width": 160, "height": 40, "spans": [{"text": "68.4", "font_size": 24}, {"text": " kPa", "color": "#607882", "font_size": 14}]}
       ]
     },
     {

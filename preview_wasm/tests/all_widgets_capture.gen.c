@@ -1,4 +1,4 @@
-/* AUTO-GENERATED — 24-widget same-screen Native capture. */
+/* AUTO-GENERATED — Native PreviewProgram capture. */
 #include "preview_host.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,7 +7,7 @@
 int main(int argc, char **argv)
 {
     const char *output = argc > 1 ? argv[1] : "native_all_widgets.rgba";
-    preview_host_t *host = preview_host_create(460, 440);
+    preview_host_t *host = preview_host_create(460, 500);
     if (!host) return 2;
     int rc = 0;
     rc = preview_host_reset(host, 1);
@@ -319,6 +319,50 @@ int main(int argc, char **argv)
     rc = preview_host_set_style(host, 1, 25, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 25, 1);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_create_object(host, 1, 26, 24);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_attach(host, 1, 26, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_geometry(host, 1, 26, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 428.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_spinbox(host, 1, 26, 4, 3, 1, 0, 9999);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_value(host, 1, 26, 0, 9999, 684);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_style(host, 1, 26, 22, 1, 0x000000u, 0, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_visible(host, 1, 26, 1);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_create_object(host, 1, 27, 25);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_attach(host, 1, 27, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_geometry(host, 1, 27, PREVIEW_SIZE_PX, 120.0f, PREVIEW_SIZE_PX, 428.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_line(host, 1, 27, (int32_t[]){4, 16, 48, 3, 90, 27}, 3);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_style(host, 1, 27, 22, 1, 0x000000u, 0, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_style(host, 1, 27, 30, 0, 0x228877u, 0, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_style(host, 1, 27, 31, 3, 0x000000u, 0, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_visible(host, 1, 27, 1);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_create_object(host, 1, 28, 26);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_attach(host, 1, 28, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_geometry(host, 1, 28, PREVIEW_SIZE_PX, 232.0f, PREVIEW_SIZE_PX, 428.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_span(host, 1, 28, "68", -1, 20);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_span(host, 1, 28, " kPa", 1339767, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_style(host, 1, 28, 22, 1, 0x000000u, 0, 0);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_visible(host, 1, 28, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_commit(host, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }

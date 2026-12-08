@@ -52,7 +52,7 @@ _PROPERTY_TYPES = {
     "text_color": "color",
 }
 _WRITABLE_WIDGETS = {
-    "value": frozenset({"slider", "bar", "arc"}),
+    "value": frozenset({"slider", "bar", "arc", "spinbox"}),
     "checked": frozenset({"switch", "checkbox"}),
     "text": frozenset({"textarea"}),
 }
@@ -76,7 +76,7 @@ def bindable_properties(widget_type: str) -> tuple[str, ...]:
         result.append("text")
     if widget_type in {"dropdown", "roller"}:
         result.append("options")
-    if widget_type in {"slider", "bar", "arc"}:
+    if widget_type in {"slider", "bar", "arc", "spinbox"}:
         result.append("value")
     if widget_type in {"switch", "checkbox"}:
         result.append("checked")

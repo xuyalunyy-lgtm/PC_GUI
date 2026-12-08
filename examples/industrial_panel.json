@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "project": "industrial_panel",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "screen": {"width": 320, "height": 240, "bg_color": "$surface"},
+  "initial_page": "process",
+  "design_tokens": {"surface": "#EFF3F6", "primary": "#176488", "text": "#172632", "accent": "#159A82", "danger": "#B93835"},
+  "default_theme": "light",
+  "themes": {
+    "light": {},
+    "dark": {"surface": "#182128", "primary": "#335568", "text": "#EFF4F6", "accent": "#63D4BF"},
+    "contrast": {"surface": "#000000", "primary": "#002060", "text": "#FFFFFF", "accent": "#FFFF00", "danger": "#FF7777"}
+  },
+  "overlays": [
+    {"name": "status", "kind": "bar", "height": 24, "text": "LINE 04   /   ONLINE", "bg_color": "$primary"},
+    {"name": "navigation", "kind": "bar", "align": "bottom", "height": 38,
+     "buttons": [{"text": "Process", "page": "process"}, {"text": "Setup", "page": "setup"}]},
+    {"name": "alarm", "kind": "modal", "text": "Check coolant pressure", "bg_color": "$danger",
+     "buttons": [{"text": "Acknowledge"}], "show_on": [{"page": "process", "widget": "alarm_button"}]},
+    {"name": "saved", "kind": "toast", "text": "Settings saved", "align": "center", "timeout_ms": 1200,
+     "show_on": [{"page": "setup", "widget": "save"}]}
+  ],
+  "components": [
+    {"name": "badge", "width": 116, "height": 32, "plain_root": true, "props": {"paint": "#31506B"},
+     "prop_bindings": {"paint": {"type": "color", "widget": "face", "property": "bg_color"}},
+     "widgets": [{"id": "face", "type": "custom_container", "x": 0, "y": 0, "width": 116, "height": 32,
+                  "style": {"bg_color": "$accent", "radius": 2, "border_width": 0}}]}
+  ],
+  "pages": [
+    {"name": "process", "widgets": [
+      {"id": "reading", "type": "spangroup", "x": 16, "y": 34, "width": 190, "height": 42,
+       "spans": [{"text": "68.4", "font_size": 28}, {"text": " kPa", "font_size": 14, "color": "#75848B"}], "style": {"text_color": "$text"}},
+      {"id": "separator", "type": "line", "x": 16, "y": 84, "width": 285, "height": 12,
+        "points": [[0, 8], [86, 8], [92, 2], [282, 2]], "style": {"line_width": 2, "line_color": "$accent"}},
+      {"id": "trend", "type": "chart", "x": 194, "y": 30, "width": 100, "height": 48,
+        "samples": [24, 40, 36, 65, 58, 74], "style": {"indicator_color": "#147F92", "pad_all": 3},
+        "styles": [{"part": "indicator", "props": {"bg_color": "$accent"}}]},
+      {"id": "pressure", "type": "bar", "x": 16, "y": 106, "width": 270, "height": 12, "value": 68,
+       "style": {"indicator_color": "$accent"}, "external_control": {"properties": ["value"]}},
+      {"id": "alarm_button", "type": "button", "x": 16, "y": 145, "width": 126, "height": 40, "text": "Alarm",
+       "style": {"bg_color": "$primary", "bg_grad_color": "$danger", "bg_grad_dir": "hor"}},
+      {"id": "settings", "type": "button", "x": 160, "y": 145, "width": 126, "height": 40, "text": "Setup",
+       "events": {"clicked": {"action": "navigate", "page": "setup", "transition": "fade", "duration_ms": 180}}}
+    ], "timelines": [
+      {"name": "intro", "trigger": {"event": "page_enter"}, "tracks": [
+        {"widget": "reading", "property": "x", "from": -40, "to": 16, "duration_ms": 300, "easing": "ease_out"},
+        {"widget": "separator", "property": "opa", "from": 0, "to": 255, "delay_ms": 100, "duration_ms": 240}]},
+      {"name": "acknowledge", "trigger": {"event": "clicked", "widget": "alarm_button"}, "tracks": [
+        {"widget": "alarm_button", "property": "scale", "from": 224, "to": 256, "duration_ms": 200, "easing": "overshoot"}]},
+      {"name": "sample", "trigger": {"event": "data_changed", "widget": "pressure"}, "tracks": [
+        {"widget": "reading", "property": "opa", "from": 80, "to": 255, "duration_ms": 260}]}
+    ]},
+    {"name": "setup", "widgets": [
+      {"id": "setpoint", "type": "spinbox", "x": 20, "y": 42, "width": 140, "height": 44,
+       "digits": 4, "separator": 3, "step": 1, "min_value": -999, "max_value": 9999, "value": 684},
+      {"id": "modes", "type": "roller", "x": 184, "y": 38, "width": 112, "height": 96, "text": "Auto\nManual\nTest",
+       "scroll_snap_x": "start", "scroll_snap_y": "center", "scrollbar_mode": "off"},
+      {"id": "state", "type": "component", "component": "badge", "x": 20, "y": 96, "width": 116, "height": 32,
+       "props": {"paint": "#955D2D"}},
+      {"id": "save", "type": "button", "x": 20, "y": 140, "width": 116, "height": 40, "text": "Save", "style": {"bg_color": "$primary"}},
+      {"id": "back", "type": "button", "x": 172, "y": 140, "width": 116, "height": 40, "text": "Back", "events": {"clicked": {"action": "back"}}}
+    ]}
+  ]
+}

@@ -6,6 +6,7 @@ import copy
 from typing import Any
 
 from domain.project import CONTAINER_TYPES, keyboard_for_textarea, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
+from domain.presentation import palettes
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -113,8 +114,11 @@ def build_widget_node(
     *,
     selected: bool = False,
     asset_url: str | None = None,
+    palette: dict | None = None,
 ) -> dict[str, Any]:
     style = _style_dict(widget)
+    if palette:
+        style = {k: palette.get(v[1:], v) if isinstance(v, str) and v.startswith("$") else v for k, v in style.items()}
     wtype = str(widget.get("type") or "label")
     node: dict[str, Any] = {
         "id": str(widget.get("id") or ""),
@@ -125,6 +129,7 @@ def build_widget_node(
         "h": geometry["h"],
         "text": str(widget.get("text") or ""),
         **({"samples": widget.get("samples", [])} if wtype == "chart" else {}),
+        **{k: widget[k] for k in ("points", "spans", "digits", "separator") if k in widget},
         "selected": bool(selected),
         "style": {
             "bg_color": style.get("bg_color"),
@@ -138,6 +143,7 @@ def build_widget_node(
             "pad_all": _as_int(style.get("pad_all"), 0),
             "indicator_color": style.get("indicator_color"),
             "knob_color": style.get("knob_color"),
+            **{k: style[k] for k in ("bg_grad_color", "bg_grad_dir", "line_color", "line_width") if k in style},
         },
         "value": widget.get("value"),
         "min_value": widget.get("min_value", 0),
@@ -174,6 +180,7 @@ def build_scene(
     # ProjectDocument publishes immutable roots; scene construction only reads
     # them, so avoid a 2,000-widget deepcopy on every hot patch.
     project = normalize_project(spec, copy_data=False)
+    palette = next(iter(palettes(project).values()), {}) if project.get("design_tokens") else {}
     scope = edit_scope if isinstance(edit_scope, dict) else None
     if scope and scope.get("kind") == "component":
         component_name = str(scope.get("name") or "")
@@ -230,6 +237,7 @@ def build_scene(
                 geometry[wid],
                 selected=wid in selected,
                 asset_url=asset_url,
+                palette=palette,
             )
         )
         # Runtime pages render component internals with an instance-qualified
@@ -282,6 +290,7 @@ def build_scene(
                     child_node = build_widget_node(
                         effective,
                         child_geom,
+                        palette=palette,
                         selected=(f"{instance_id}/{child_id}" in selected),
                         asset_url=asset_url_for(str(effective.get("asset"))) if asset_url_for is not None and effective.get("asset") else None,
                     )
@@ -326,6 +335,8 @@ def build_scene(
         }
         layout_guides.append(guide)
     bg = "#e8f5e9" if scope and scope.get("kind") == "component" else page_background(current, project)
+    if bg.startswith("$"):
+        bg = palette.get(bg[1:], bg)
     return {
         "screen": {"width": screen_w, "height": screen_h, "bg_color": bg},
         "page": page_label,

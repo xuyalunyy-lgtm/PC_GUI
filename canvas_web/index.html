@@ -300,6 +300,7 @@
           </div>
           <div id="page-panel-content">
           <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="page-search" type="search" aria-label="搜索工程页面" placeholder="按页面名称查找" spellcheck="false" /></div>
+          <button type="button" id="route-map-open" aria-haspopup="dialog">页面导航图</button>
           <ul id="page-list"></ul>
           </div>
         </section>
@@ -543,7 +544,7 @@
                   <label for="prop-pressed-bg-color">按下时的背景色</label>
                   <div class="color-entry">
                     <button type="button" class="color-swatch" aria-label="打开按下背景色色盘" aria-haspopup="dialog"></button>
-                    <input id="prop-pressed-bg-color" name="pressed_bg_color" placeholder="例如 #2367A8" pattern="#[0-9a-fA-F]{6}" aria-describedby="pressed-color-hint" spellcheck="false" />
+                    <input id="prop-pressed-bg-color" name="pressed_bg_color" placeholder="例如 #2367A8 或 $primary" aria-describedby="pressed-color-hint" spellcheck="false" />
                   </div>
                   <small id="pressed-color-hint">按住按钮时生效，松开恢复常态。留空使用主题默认反馈。</small>
                 </div>
@@ -657,6 +658,7 @@
           <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
           <button type="button" id="theme-presets-open" title="套用 LVGL 界面主题预设" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>主题</button>
           <button type="button" id="display-library-open">适配与组件</button>
+          <button type="button" id="presentation-open" aria-haspopup="dialog">浮层与动效</button>
           <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对</button>
           <label id="canvas-locale-label" hidden>文案<select id="canvas-locale" aria-label="画布预览语种"></select></label>
           <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
@@ -672,6 +674,42 @@
           </div>
         </div>
       </main>
+      <dialog id="route-map" aria-labelledby="route-map-title">
+        <header class="popover-head"><h2 id="route-map-title">页面导航图</h2><form method="dialog"><button>关闭</button></form></header>
+        <p id="route-map-history"></p><div id="route-map-drawing"></div><ul id="route-map-edges"></ul>
+      </dialog>
+      <dialog id="presentation-dialog" aria-labelledby="presentation-title">
+        <header class="popover-head"><h2 id="presentation-title">浮层、主题与时间轴</h2><form method="dialog"><button>关闭</button></form></header>
+        <p id="presentation-context"></p>
+        <section id="presentation-live" hidden>
+          <label>运行配色 <select id="presentation-theme"></select></label>
+          <label>全局浮层 <select id="presentation-overlay"></select></label>
+          <button type="button" id="presentation-show">显示</button><button type="button" id="presentation-hide">隐藏</button>
+        </section>
+        <section id="presentation-design">
+          <details open><summary>工程令牌与配色</summary>
+            <p>在样式的颜色字段填写 <code>$primary</code> 等令牌。各套配色只需填写差异。</p>
+            <textarea id="presentation-colors" aria-label="工程配色 JSON" rows="7" spellcheck="false"></textarea>
+            <button type="button" id="presentation-seed">填入日间／夜间／高对比度示例</button>
+          </details>
+          <details><summary>全局栏、模态弹窗与 Toast</summary>
+            <p>kind：bar、modal 或 toast。show_on 绑定页面按钮；浮层按钮可跳页，省略 page 则关闭。</p>
+            <textarea id="presentation-overlays" aria-label="全局浮层 JSON" rows="7" spellcheck="false"></textarea>
+            <button type="button" id="presentation-add-overlay">添加通知</button>
+          </details>
+          <details><summary>当前页时间轴</summary>
+            <p>触发：page_enter、clicked、data_changed。轨道：x、y、opa、width、height、scale、value。时长和延时单位为毫秒。</p>
+            <textarea id="presentation-timelines" aria-label="页面时间轴 JSON" rows="7" spellcheck="false"></textarea>
+            <button type="button" id="presentation-add-track">为所选控件添加入场时间轴</button>
+          </details>
+          <details id="presentation-widget-section"><summary>所选控件：令牌、渐变、滚动与内容</summary>
+            <p>style 内可用 bg_grad_color、bg_grad_dir（hor／ver）。滚动使用 scroll_snap_x/y 与 scrollbar_mode。折线用 points，富文本用 spans。</p>
+            <textarea id="presentation-widget" aria-label="所选控件设置 JSON" rows="7" spellcheck="false"></textarea>
+          </details>
+          <button type="button" id="presentation-save" class="primary">保存到工程</button>
+        </section>
+        <p id="presentation-message" role="status"></p>
+      </dialog>
       <dialog id="design-review" aria-labelledby="design-review-title">
         <header class="popover-head"><div class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg><h2 id="design-review-title">设计校对</h2></div><button type="button" id="review-close">关闭</button></header>
         <p id="review-context"></p>
@@ -1102,7 +1140,7 @@
     <div class="custom-color-row">
       <span id="color-sample" aria-hidden="true"></span>
       <label for="color-custom">色值</label>
-      <input id="color-custom" type="text" maxlength="7" placeholder="#RRGGBB" spellcheck="false" autocomplete="off" />
+      <input id="color-custom" type="text" placeholder="#RRGGBB / $令牌" spellcheck="false" autocomplete="off" />
     </div>
     <div class="app-modal-actions">
       <button type="button" id="color-default">使用主题默认</button>
@@ -1169,6 +1207,7 @@
   <script src="project_tools.js"></script>
   <script src="widget_catalog.js"></script>
   <script src="editor.js"></script>
+  <script src="presentation_panel.js"></script>
   <script src="automation_selection.js"></script>
   <script src="automation.js"></script>
 </body>

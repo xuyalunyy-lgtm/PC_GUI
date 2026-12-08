@@ -134,6 +134,7 @@ class PageIR:
     widgets: tuple[WidgetIR, ...]
     callback_names: tuple[str, ...]
     bg_color: str | None = None
+    timelines: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,3 +150,6 @@ class ProjectIR:
     model: dict[str, Any] = field(default_factory=dict)
     translations: dict[str, dict[str, str]] = field(default_factory=dict)
     generator_api_version: int = 2
+    palettes: dict = field(default_factory=dict)
+    theme_slots: tuple = ()
+    overlays: tuple = ()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from codegen.cwriter import CWriter
 from codegen.component_props import instance_fields
-from codegen.widget_content import content_parent, emit_content
+from codegen.widget_content import content_parent, emit_content, emit_scroll_policy
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -108,7 +108,7 @@ def emit_widget_create(
             source.line(f"lv_obj_remove_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
 
     configure_widget(source, widget, obj)
-    emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value,
+    emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value, embed_font=embed_font,
                  failure=f"ui_page_{page.name}_deinit(page); return false;")
     emit_layout(source, widget)
     emit_grid_cell(source, widget)
@@ -145,6 +145,7 @@ def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
 
 
 def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=internal_access, prop_label=False) -> None:
+    emit_scroll_policy(source, obj, widget.scroll_policy)
     if widget.kind == WidgetKind.LABEL and widget.text is not None and not prop_label:
         source.line(f"lv_label_set_text({obj}, {c_utf8_string(widget.text)});")
     if widget.button_label_ident:
