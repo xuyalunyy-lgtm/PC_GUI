@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
+import marshal
 import re
 from typing import Any
 
@@ -202,7 +204,7 @@ def normalize_project(data: dict[str, Any], *, copy_data: bool = True) -> dict[s
         "model": copy.deepcopy(data.get("model", {})),
         **({"data_contract": copy.deepcopy(data["data_contract"])} if "data_contract" in data else {}),
         **({"generator_api_version": data["generator_api_version"]} if "generator_api_version" in data else {}),
-        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode", "translations", "resource_budget") if key in data},
+        **{key: copy.deepcopy(data[key]) for key in ("display_target", "image_variants", "lvgl_release", "lvgl8_gif_mode", "translations", "resource_budget", "image_format", "image_formats", "project_font", "data_presets", "board_target") if key in data},
         "pages": [{"name": data.get("page", "main"), "widgets": copy.deepcopy(data.get("widgets", []))}],
         "_legacy": True,
     }
@@ -259,11 +261,32 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
 
 
+def _validate_project_page(page_data, page_names):
+    validate_spec(page_data, _skip_events=True)
+    targets = {str(widget["id"]): widget for widget in page_data["widgets"]}
+    for widget in page_data["widgets"]:
+        events = widget.get("events", {})
+        if events:
+            if not isinstance(events, dict):
+                raise ValueError(f"{widget['id']}.events must be an object")
+            for event_name, event in events.items():
+                _validate_event(widget, str(event_name), event, page_names, targets)
+
+
+@lru_cache(maxsize=32)
+def _validate_page_snapshot(snapshot: bytes, page_names: frozenset[str]) -> None:
+    # Only in-process bytes produced directly below. Preserve container and numeric
+    # types so invalid Python callers cannot hit a successful JSON-shaped entry.
+    _validate_project_page(marshal.loads(snapshot), page_names)
+
+
 def validate_project(data: dict[str, Any]) -> None:
     if not isinstance(data, dict) or not is_project_spec(data):
         raise ValueError("project spec must contain a pages array")
     if data.get("generator_api_version") is not None:
         parse_api_version(data["generator_api_version"])
+    from domain.asset_settings import validate_asset_settings
+    validate_asset_settings(data)
     if "display_target" in data or "image_variants" in data:
         from domain.display_profile import validate_display_settings
         validate_display_settings(data)
@@ -312,19 +335,17 @@ def validate_project(data: dict[str, Any]) -> None:
             "components": data.get("components", [])}
     for page in data["pages"]:
         page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
-        validate_spec(page_data, _skip_events=True)
-        targets = {str(widget["id"]): widget for widget in page_data["widgets"]}
-        for widget in page_data["widgets"]:
-            events = widget.get("events", {})
-            if events:
-                if not isinstance(events, dict):
-                    raise ValueError(f"{widget['id']}.events must be an object")
-                for event_name, event in events.items():
-                    _validate_event(widget, str(event_name), event, page_names, targets)
+        if isinstance(page_data["widgets"], list) and len(page_data["widgets"]) >= 32:
+            _validate_page_snapshot(marshal.dumps(page_data, 2), frozenset(page_names))
+        else:
+            _validate_project_page(page_data, page_names)
     # Imported lazily so this low-level module remains usable by the data
     # contract itself without a circular import.
     from domain.data_contract import validate_data_contract
     validate_data_contract(data)
+    if "data_presets" in data:
+        from domain.data_contract import validate_data_presets
+        validate_data_presets(data)
 
 
 def _duration(value: Any) -> None:
@@ -413,6 +434,12 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if is_project_spec(data):
         validate_project(data)
         return
+    if any(k in data for k in ("image_format", "image_formats", "project_font")):
+        from domain.asset_settings import validate_asset_settings
+        validate_asset_settings(data)
+    if "data_presets" in data:
+        from domain.data_contract import validate_data_presets
+        validate_data_presets(normalize_project(data))
     if "display_target" in data or "image_variants" in data:
         from domain.display_profile import validate_display_settings
         validate_display_settings(data)
@@ -590,6 +617,9 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         if not isinstance(props, dict) or not all(isinstance(prop, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop) and isinstance(default, str) for prop, default in props.items()):
             raise ValueError(f"{name}.props must map valid names to string defaults")
         component_props[name] = set(props)
+        if "prop_bindings" in component:
+            from domain.component_props import validate_visual_props
+            validate_visual_props(component)
         for key in ("width", "height"):
             if not isinstance(component.get(key, 0), (int, float)) or component.get(key, 0) < 0:
                 raise ValueError(f"{name}.{key} must be a non-negative number")
@@ -602,6 +632,11 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             unknown_props = set(widget["props"]) - component_props.get(str(widget.get("component")), set())
             if unknown_props:
                 raise ValueError(f"{widget['id']} uses unknown component properties: {', '.join(sorted(unknown_props))}")
+            definition = next(c for c in components if c["name"] == widget["component"])
+            for key, binding in definition.get("prop_bindings", {}).items():
+                if key in widget["props"]:
+                    from domain.component_props import validate_visual_value
+                    validate_visual_value(binding["type"], widget["props"][key])
     # Components use the same node grammar as pages; validating their tree here
     # prevents a library component from becoming a hidden codegen failure.
     for component in components:

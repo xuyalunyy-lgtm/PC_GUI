@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -210,52 +211,50 @@ def build_budget_report(
     }
 
 
-def build_source_map(
-    out_dir: Path,
-    project: ProjectIR,
-    *,
-    source_texts: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """读取生成器写入的 source marker，精确生成 DSL→C 代码区段。"""
-    entries: list[dict[str, Any]] = []
+@lru_cache(maxsize=24)
+def _source_markers(rel: str, raw_text: str):
+    markers = []
+    entries = []
+    line_no, previous = 1, 0
+    for match in re.finditer(r"(?m)/\* @ui-source (.+?) \*/[ \t]*\r?$", raw_text):
+        line_start = raw_text.rfind("\n", 0, match.start()) + 1
+        if raw_text[line_start:match.start()].strip():
+            continue
+        line_no += raw_text.count("\n", previous, match.start())
+        previous = match.start()
+        try:
+            payload = json.loads(match[1])
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            markers.append((line_no, payload))
+    total_lines = raw_text.count("\n") + int(not raw_text.endswith("\n"))
+    for index, (line_no, payload) in enumerate(markers):
+        next_line = markers[index + 1][0] if index + 1 < len(markers) else total_lines + 1
+        entries.append({
+            "dsl_path": str(payload.get("dsl_path") or ""),
+            "file": rel,
+            "line": line_no + 1,
+            "end_line": max(line_no + 1, next_line - 1),
+            "marker_line": line_no,
+            "entity": str(payload.get("entity") or "widget"),
+            "object_id": str(payload.get("object_id") or ""),
+            "page_or_component": rel,
+        })
+    return entries
 
-    def scan_file(rel: str) -> None:
-        norm = rel.replace("\\", "/")
-        if source_texts is not None and norm in source_texts:
-            raw_text = source_texts[norm]
-        else:
+
+def build_source_map(out_dir: Path, project: ProjectIR, *, source_texts: dict[str, str] | None = None) -> dict[str, Any]:
+    """Read the markers in the *actual* source, including when a caller provides its own."""
+    entries = []
+    def scan_file(rel):
+        text = (source_texts or {}).get(rel)
+        if text is None:
             path = out_dir / rel
             if not path.is_file():
                 return
-            raw_text = path.read_text(encoding="utf-8")
-        markers: list[tuple[int, dict[str, Any]]] = []
-        line_no, previous = 1, 0
-        for match in re.finditer(r"(?m)/\* @ui-source (.+?) \*/[ \t]*\r?$", raw_text):
-            line_start = raw_text.rfind("\n", 0, match.start()) + 1
-            if raw_text[line_start:match.start()].strip():
-                continue
-            line_no += raw_text.count("\n", previous, match.start())
-            previous = match.start()
-            try:
-                payload = json.loads(match[1])
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if isinstance(payload, dict):
-                markers.append((line_no, payload))
-        total_lines = raw_text.count("\n") + int(not raw_text.endswith("\n"))
-        marker_count = len(markers)
-        for marker_index, (line_no, payload) in enumerate(markers):
-            next_line = markers[marker_index + 1][0] if marker_index + 1 < marker_count else total_lines + 1
-            entries.append({
-                "dsl_path": str(payload.get("dsl_path") or ""),
-                "file": norm,
-                "line": line_no + 1,
-                "end_line": max(line_no + 1, next_line - 1),
-                "marker_line": line_no,
-                "entity": str(payload.get("entity") or "widget"),
-                "object_id": str(payload.get("object_id") or ""),
-                "page_or_component": rel,
-            })
+            text = path.read_text(encoding="utf-8")
+        entries.extend(row.copy() for row in _source_markers(rel, text))
 
     for page in project.pages:
         rel = f"pages/ui_page_{page.name}.c"

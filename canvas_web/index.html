@@ -233,6 +233,8 @@
             <span class="menu-label">工程</span>
             <button type="button" data-cmd="new">新建工程…</button>
             <button type="button" data-cmd="save-as">另存为</button>
+            <button type="button" data-cmd="pack-project">导出离线工程包…</button>
+            <button type="button" data-cmd="unpack-project">导入离线工程包…</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="validate">校验</button>
             <button type="button" data-cmd="ai-design">草图与快捷改稿…</button>
@@ -634,6 +636,11 @@
               <summary><span>实例覆盖</span></summary>
               <div class="prop-grid" data-role="component-props"></div>
             </details>
+            <details id="component-expose" class="prop-group" hidden><summary>公开实例属性</summary>
+              <div class="prop-grid"><label>名称 <input id="expose-name" placeholder="accent / icon"></label>
+                <label>目标 <select id="expose-field"><option value="bg_color">背景色</option><option value="text_color">文字色</option><option value="asset">静态图标</option></select></label>
+                <label>默认值 <input id="expose-default" placeholder="#RRGGBB 或工程图片路径"></label>
+                <button id="expose-save" type="button">公开属性</button></div></details>
             <button type="submit" class="props-submit-secondary" title="输入后会自动预览并提交；此按钮用于立即提交全部字段">立即提交</button>
           </form>
         </section>
@@ -868,6 +875,11 @@
               <p id="runtime-state-hint" class="panel-hint">设计值只读；页面快照、当前会话和数据源按优先级叠加。</p>
             </section>
             <section class="scenario-panel" aria-label="可重放调试场景">
+              <div class="runtime-data-head"><strong>数据快照</strong></div>
+              <div class="project-tools-bar"><label>名称 <input id="preset-name" placeholder="例如：过温报警"></label>
+                <button type="button" id="preset-capture">保存当前数据</button>
+                <select id="preset-list" aria-label="工程数据快照"></select>
+                <button type="button" id="preset-apply">应用快照</button><button type="button" id="preset-remove">删除快照</button></div>
               <div class="runtime-data-head"><strong>调试场景</strong><span id="scenario-status">未录制</span></div>
               <p class="panel-hint">只记录运行态数据、控件操作和页面跳转，不写入工程 DSL。</p>
               <div class="scenario-actions">
@@ -965,6 +977,12 @@
         <div class="project-tools-bar"><label>Flash (KiB) <input id="budget-flash" type="number" min="1" placeholder="512" /></label>
           <label>RAM (KiB) <input id="budget-ram" type="number" min="1" placeholder="64" /></label><button id="budget-save">应用预算</button></div>
         <p id="budget-total"></p>
+        <div class="project-tools-bar" id="image-formats"><label>静态图 <select id="format-asset"></select></label>
+          <label>像素格式 <select id="format-choice"></select></label></div>
+        <div class="project-tools-bar"><label>工程字体 <output id="budget-font"></output></label>
+          <label>bpp <select id="font-bpp"><option>1</option><option>2</option><option>4</option></select></label>
+          <label>字符范围 <input id="font-chars" placeholder="留空自动收集；例如 0-9.%:-"></label>
+          <button id="font-import">导入 TTF / OTF…</button><button id="font-save">应用字库</button><button id="font-reset">恢复内置字体</button></div>
         <p class="panel-hint">Flash 估算字库和图像；RAM 估算 32 位 MCU 最大单页对象堆，含组件实例。未含程序、帧缓冲、解码器与转场快照。V8 静态图按 RGB565 估算。</p>
         <table class="project-table"><thead><tr><th>资源 / 页面</th><th>口径</th><th>估算占用</th></tr></thead><tbody id="budget-rows"></tbody></table>
         <ul id="budget-warnings"></ul>
@@ -1142,13 +1160,16 @@
   <script src="color_palette.js"></script>
   <script src="design_review.js"></script>
   <script src="interact.js"></script>
+  <script src="selection_layout.js"></script>
   <script src="/preview_wasm/dist/lvgl_preview_runtime.js"></script>
   <script src="app.js"></script>
   <script src="inspector_panel.js"></script>
   <script src="data_center_panel.js"></script>
   <script src="theme_templates.js"></script>
   <script src="project_tools.js"></script>
+  <script src="widget_catalog.js"></script>
   <script src="editor.js"></script>
+  <script src="automation_selection.js"></script>
   <script src="automation.js"></script>
 </body>
 </html>

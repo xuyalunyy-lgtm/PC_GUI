@@ -200,7 +200,7 @@ def prepare_generation_target(
         if api_version not in {3, 4}:
             raise ValueError("Generator API must be v3 or v4")
 
-    package_fonts = bool(design.get("display_target") or design.get("lvgl_release"))
+    package_fonts = bool(design.get("display_target") or design.get("lvgl_release") or design.get("project_font"))
     embed_font = embed_lvgl_font or package_fonts
     display_spec = project_for_display(design)
     if display_spec is design:
@@ -246,7 +246,7 @@ def materialize_generation_assets(
     font_sources: list[str] = []
     if prep.package_fonts:
         from infrastructure.lvgl_simulator import materialize_display_fonts
-        fonts = materialize_display_fonts(prep.display_spec, out)
+        fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources)
         dep_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
     prep.dependency_paths = dep_paths

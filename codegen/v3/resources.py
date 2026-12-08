@@ -10,6 +10,7 @@ from typing import Any
 
 from codegen.v3.ir import ProjectIR, WidgetIR
 from codegen.v3.enums import WidgetKind
+from codegen.component_props import instance_assets
 from domain.identifiers import image_symbol
 from infrastructure.project_assets import normalize_asset_name
 
@@ -38,9 +39,14 @@ def collect_resources(project: ProjectIR) -> tuple[ResourceRecord, ...]:
         meta[item_key] = (source_path, symbol)
 
     for page in project.pages:
+        for w, asset in instance_assets(project, page.widgets):
+            add("image", asset, asset, image_symbol(asset), f"{page.name}/{w.object_id}")
         for widget in page.widgets:
             _collect_widget_resources(page.name, widget, add)
     for component in project.components:
+        for prop in component.visual_props:
+            if prop.kind == "asset":
+                add("image", prop.default, prop.default, image_symbol(prop.default), f"component:{component.name}/{prop.widget}")
         for widget in component.widgets:
             _collect_widget_resources(f"component:{component.name}", widget, add)
 

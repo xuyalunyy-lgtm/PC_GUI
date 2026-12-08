@@ -382,6 +382,7 @@
   function paintSceneKeepingWasm(nextScene) {
     const started = performance.now();
     scene = nextScene;
+    scene.document_revision = previewTarget.documentRevision;
     sceneResourceScope = previewTarget.resourceScope;
     window.CanvasInteract.setScene(scene);
     domLayersDeferred = !!(window.CanvasBridgeClient.options.run_mode && roots.canvas

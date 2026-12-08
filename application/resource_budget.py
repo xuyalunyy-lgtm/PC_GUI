@@ -8,11 +8,13 @@ from unicodedata import east_asian_width
 from PIL import Image
 
 from domain.display_profile import project_for_display
+from domain.asset_settings import selected_image_format
+from infrastructure.image_pixels import image_format, pixel_layout
 from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
 from domain.project import normalize_project, ordered_widgets, project_font_sizes
 from infrastructure.lvgl_simulator import project_text
-from infrastructure.project_assets import ProjectAssets
+from infrastructure.project_assets import ProjectAssets, iter_asset_refs
 
 
 def _extent(value, available: float) -> float:
@@ -24,7 +26,7 @@ def _extent(value, available: float) -> float:
     return max(0, value) if isinstance(value, (int, float)) else 0
 
 
-def _asset(name: str, resources: ProjectAssets, v8: bool, first_frame: bool) -> dict:
+def _asset(name: str, resources: ProjectAssets, v8: bool, first_frame: bool, requested: str) -> dict:
     row = {"name": name, "bytes": None, "format": "未知"}
     try:
         file = resources.resolve(name)
@@ -33,11 +35,13 @@ def _asset(name: str, resources: ProjectAssets, v8: bool, first_frame: bool) -> 
         with Image.open(file) as image:
             if image.format == "GIF" and not first_frame:
                 row.update(format="GIF 压缩流（按源文件估算）", bytes=file.stat().st_size)
+            elif v8:
+                alpha = image.convert("RGBA").getchannel("A").getextrema()[0] < 255
+                row.update(format="RGB565+A" if alpha else "RGB565", bytes=image.width * image.height * (3 if alpha else 2))
             else:
-                alpha = "A" in image.getbands() or "transparency" in image.info
-                stride = (3 if alpha else 2) if v8 else 4
-                row.update(format=("RGB565+A" if alpha else "RGB565") if v8 else "ARGB8888",
-                           bytes=image.width * image.height * stride)
+                fmt = image_format(image, requested)
+                _, size = pixel_layout(image.width, image.height, fmt)
+                row.update(format=fmt, bytes=size, saved_bytes=image.width * image.height * 4 - size)
     except (OSError, ValueError, Image.DecompressionBombError):
         pass
     return row
@@ -47,13 +51,19 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     project = normalize_project(project_for_display(spec), copy_data=False)
     glyphs = project_text(project)
     fonts = []
+    bpp = project.get("project_font", {}).get("bpp", 4)
     for size in project_font_sizes(project):
         widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in glyphs)
-        bitmap = sum(math.ceil(width * size * 4 / 8) for width in widths)
-        fonts.append({"size": size, "bpp": 4, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
+        bitmap = sum(math.ceil(width * size * bpp / 8) for width in widths)
+        fonts.append({"size": size, "bpp": bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
     screen = project["screen"]
     v8 = project_target(project).major == "8"
     assets = {}
+    first_frame = v8 and project.get("lvgl8_gif_mode") == "first_frame"
+    for _, _, name in iter_asset_refs(project):
+        name = name.replace("\\", "/")
+        if name not in assets:
+            assets[name] = _asset(name, resources, v8, first_frame, selected_image_format(project, name))
     warnings = []
     components = {c["name"]: c for c in project.get("components", [])}
     pages = []
@@ -66,7 +76,7 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     if api >= 3:
         from codegen.v3.lower import lower_project
         ir = lower_project(project, generator_api_version=api)
-        embed_font = bool(project.get("display_target") or project.get("lvgl_release"))
+        embed_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
         plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_font)
         for prefix, scopes in (("", ir.pages), ("component:", ir.components)):
             for scope in scopes:
@@ -106,9 +116,6 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             if area >= .90 and any(0 < p.get("opa", 255) < 255 for p in styles):
                 warnings.append(dict(**path, code="budget.opacity", message="近全屏半透明叠加：缩小覆盖区域，或改用不透明背景。"))
             name = w.get("asset") if kind == "image" else None
-            first_frame = v8 and project.get("lvgl8_gif_mode") == "first_frame"
-            if name and name not in assets:
-                assets[name] = _asset(name, resources, v8, first_frame)
             animated = bool(w.get("animation") or kind == "spinner" or
                             (name and name.lower().endswith(".gif") and not first_frame))
             totals["animations"] += int(animated)
@@ -163,4 +170,6 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             warnings.append(dict(page_id="", widget_id="", code="budget." + field,
                                  message=f"{field.upper()} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
     return dict(fonts=fonts, assets=list(assets.values()), pages=pages, flash=flash, ram=ram,
-                styles=style_budget, limits=limits, warnings=warnings)
+                styles=style_budget, limits=limits, warnings=warnings, image_format=spec.get("image_format", "ARGB8888"),
+                image_formats=spec.get("image_formats", {}), project_font=spec.get("project_font", {}),
+                image_saved_bytes=sum(a.get("saved_bytes", 0) for a in assets.values()))

@@ -51,7 +51,7 @@ class StylePoolPlan:
             component_ram = {}
             for component in project.components:
                 component_ram[component.name] = scope_ram(component)
-            report["page_ram_saved"] = {p.name: scope_ram(p) for p in project.pages}
+            report["page_ram_saved"] = {p.name: scope_ram(p) if self.references else 0 for p in project.pages}
             report["ram_saved"] = max(report["page_ram_saved"].values(), default=0)
         return report
 

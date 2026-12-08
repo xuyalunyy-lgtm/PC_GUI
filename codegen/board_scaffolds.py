@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.c_support import BEGIN, END
+from domain.lvgl_targets import project_target
 
 
 @dataclass(frozen=True)
@@ -347,7 +348,7 @@ def emit_board_scaffold(
     if target == "generic_cmake" or spec.get("framework", "lvgl") != "lvgl":
         return []
     project_name = _safe_name(str(spec.get("project") or spec.get("initial_page") or spec.get("page") or "ui_project"))
-    lvgl_major = "8" if str(spec.get("lvgl_version") or "9").startswith("8") else "9"
+    lvgl_major = project_target(spec).major
     pages = [
         str(p.get("name")) for p in (spec.get("pages") or [])
         if isinstance(p, dict) and p.get("name")

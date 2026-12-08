@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lower validated DSL into typed immutable Generator API v3 IR."""
 from __future__ import annotations
+from domain.component_props import visual_props
 
 from domain.widget_content import widget_content
 
@@ -12,6 +13,7 @@ from domain.data_binding_graph import route_projection
 from domain.data_contract import canonical_data_points, declared_commands, parse_binding
 
 from codegen.names import CNameRegistry
+from codegen.v3.page_cache import PageCache, fingerprint
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapability, WidgetCapabilityRegistry
 from codegen.v3.enums import (
     BindingKind,
@@ -349,6 +351,9 @@ def _optional_int(value: Any) -> int | None:
     return int(value)
 
 
+_widget_nodes = PageCache(4096)
+
+
 def _lower_widgets(
     widgets: list[dict[str, Any]],
     path_prefix: str,
@@ -378,7 +383,6 @@ def _lower_widgets(
             if field in widget:
                 warnings.append(f"editor-only field '{field}' ignored at {dsl_path}/{field}")
 
-        layout, layout_kind = _layout(widget, dsl_path, cap)
         visual = (
             registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual")
             if cap.needs_visual_frame else None
@@ -391,15 +395,30 @@ def _lower_widgets(
             registry.register(f"{wid}_label", owner_id=f"{wid}_arc_label", dsl_path=f"{dsl_path}/arc_label")
             if cap.needs_arc_label else None
         )
-        focus_order = _optional_int(widget.get("focus_order"))
-        focusable = bool(widget["focusable"]) if "focusable" in widget else (cap.focusable_default or focus_order is not None)
+        def build_node():
+            return _lower_node(widget, cap, dsl_path, c_ident, parent, sibling_index, visual, button_label, arc_label, stable_keys)
 
-        component_props = ()
-        if cap.kind.value == "component":
-            raw_props = widget.get("props") if isinstance(widget.get("props"), dict) else {}
-            component_props = frozen_map({str(k): str(v) for k, v in raw_props.items()})
+        if caps is DEFAULT_REGISTRY:
+            # Register every name before reuse: a sibling can change an internal C
+            # identifier even when this widget's own JSON is unchanged.
+            key = (dsl_path, stable_keys, sibling_index, c_ident, visual, button_label, arc_label,
+                   fingerprint(widget))
+            result.append(_widget_nodes.get_or_build(key, build_node))
+        else:
+            result.append(build_node())
+    return tuple(result)
 
-        result.append(WidgetIR(
+
+def _lower_node(widget, cap, dsl_path, c_ident, parent, sibling_index, visual, button_label, arc_label, stable_keys):
+    wid = str(widget["id"]).strip()
+    layout, layout_kind = _layout(widget, dsl_path, cap)
+    focus_order = _optional_int(widget.get("focus_order"))
+    focusable = bool(widget["focusable"]) if "focusable" in widget else (cap.focusable_default or focus_order is not None)
+    component_props = ()
+    if cap.kind.value == "component":
+        raw_props = widget.get("props") if isinstance(widget.get("props"), dict) else {}
+        component_props = frozen_map({str(k): str(v) for k, v in raw_props.items()})
+    return WidgetIR(
             dsl_path=dsl_path,
             object_id=wid,
             c_ident=c_ident,
@@ -438,8 +457,7 @@ def _lower_widgets(
             entry=(widget.get("animation") or {}).get("entry", ""),
             entry_ms=(widget.get("animation") or {}).get("duration_ms", 250),
             value_ms=(widget.get("animation") or {}).get("value_ms", 0),
-        ))
-    return tuple(result)
+    )
 
 
 def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
@@ -469,6 +487,26 @@ def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
     )
 
 
+_widget_scopes = PageCache()
+
+
+def _lower_scope(scope, path, caps, warnings, stable_keys):
+    raw = scope.get("widgets") or []
+    # Only data binding endpoint keys differ between v3 preview and v4 firmware.
+    stable_keys = stable_keys and any(w.get("binding") for w in raw)
+    if caps is not DEFAULT_REGISTRY:
+        return _lower_widgets(raw, path, CNameRegistry(), caps, warnings, stable_keys=stable_keys)
+
+    def build():
+        local_warnings = []
+        widgets = _lower_widgets(raw, path, CNameRegistry(), caps, local_warnings, stable_keys=stable_keys)
+        return widgets, tuple(local_warnings)
+
+    widgets, messages = _widget_scopes.get_or_build((path, stable_keys, fingerprint(raw)), build)
+    warnings.extend(messages)
+    return widgets
+
+
 def lower_project(
     spec: dict[str, Any],
     *,
@@ -492,8 +530,7 @@ def lower_project(
         page_ident = name_registry.must_register(f"page_{name}", owner_id=f"page:{name}", dsl_path=dsl_path)
         widgets = ()
         if preview_page is None or name == preview_page:
-            widgets = _lower_widgets(page.get("widgets") or [], dsl_path, CNameRegistry(), caps, warnings,
-                                     stable_keys=generator_api_version >= 4)
+            widgets = _lower_scope(page, dsl_path, caps, warnings, generator_api_version >= 4)
         callbacks = sorted({
             event.payload.name
             for widget in widgets
@@ -536,9 +573,10 @@ def lower_project(
             width=int(component.get("width") or 0),
             height=int(component.get("height") or 0),
             props=frozen_map({str(k): str(v) for k, v in props.items()}),
-            widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry(), caps, warnings, stable_keys=generator_api_version >= 4),
+            widgets=_lower_scope(component, dsl_path, caps, warnings, generator_api_version >= 4),
             data_ports=data_ports,
             plain_root=bool(component.get("plain_root")),
+            visual_props=visual_props(component),
         ))
     if not pages:
         raise ValueError("project requires at least one page")
@@ -552,6 +590,12 @@ def lower_project(
     if command_issues:
         raise ValueError(command_issues[0].message)
     string_capacity, event_queue_capacity, command_queue_capacity = _runtime_limits(project)
+    # Both contract views walk the complete widget graph. Projects without
+    # bindings still carry their declared points, but need no route expansion.
+    binding_project = project
+    if not any(w.get("binding") for scope in (*project["pages"], *project.get("components", ()))
+               for w in scope.get("widgets", ())):
+        binding_project = {**project, "pages": [], "components": []}
     return ProjectIR(
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),
         framework=str(project.get("framework") or "lvgl"),
@@ -577,11 +621,11 @@ def lower_project(
                 subscription=point.subscription,
                 interval_ms=point.interval_ms,
             )
-            for point in canonical_data_points(project)
+            for point in canonical_data_points(binding_project)
         ),
         generator_api_version=generator_api_version,
         warnings=tuple(warnings),
-        binding_routes=tuple(route_projection(project)),
+        binding_routes=tuple(route_projection(binding_project)),
         commands=tuple({
             "id": item.command_id,
             "payload_type": item.payload_type,

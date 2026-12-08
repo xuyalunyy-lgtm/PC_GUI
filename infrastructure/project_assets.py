@@ -46,12 +46,19 @@ def normalize_asset_name(name: str) -> str:
 
 def iter_asset_refs(spec: dict) -> Iterator[tuple[str, str, str]]:
     """Yield image references in DSL order, using diagnostic scope identifiers."""
+    asset_keys = {c["name"]: [key for key, binding in (c.get("prop_bindings") or {}).items()
+                              if isinstance(binding, dict) and binding.get("type") == "asset"]
+                  for c in spec.get("components", ()) if isinstance(c, dict) and "name" in c}
     def scan(scope: str, widgets: Iterable) -> Iterator[tuple[str, str, str]]:
         for widget in widgets:
             if isinstance(widget, dict) and widget.get("type") == "image":
                 name = widget.get("asset")
                 if isinstance(name, str) and name:
                     yield scope, str(widget.get("id") or ""), name
+            if isinstance(widget, dict) and widget.get("type") == "component":
+                for key in asset_keys.get(widget.get("component"), ()):
+                    if name := (widget.get("props") or {}).get(key):
+                        yield scope, widget.get("id", ""), name
 
     if isinstance(spec.get("pages"), list):
         for page in spec["pages"]:
@@ -62,6 +69,8 @@ def iter_asset_refs(spec: dict) -> Iterator[tuple[str, str, str]]:
     for component in spec.get("components") or ():
         if isinstance(component, dict):
             scope = f"component:{component.get('name') or ''}"
+            for key in asset_keys.get(component.get("name"), ()):
+                yield scope, key, component["props"][key]
             yield from scan(scope, component.get("widgets") or ())
     variants = spec.get("image_variants")
     if not isinstance(variants, dict):
@@ -217,6 +226,17 @@ class ProjectAssets:
     @property
     def project_dir(self) -> Path | None:
         return self.image_dir.parent if self.image_dir is not None else None
+
+    def font_path(self, name: str, *, must_exist: bool = True) -> Path:
+        name = normalize_asset_name(name)
+        if not name.startswith("fonts/") or not name.lower().endswith((".ttf", ".otf")):
+            raise ValueError("字体必须是工程 fonts/ 下的 .ttf 或 .otf 文件")
+        if self.project_dir is None:
+            raise ValueError("请先保存工程，以定位工程字体目录")
+        path, exists = _checked_path(self.project_dir, name)
+        if must_exist and not exists:
+            raise ValueError(f"找不到工程字体：{name}")
+        return path
 
     def _builtin(self, name: str) -> Path | None:
         if self.bundled_dir is None or name not in self.builtin_names:

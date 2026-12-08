@@ -85,6 +85,32 @@ class PreviewFastPathTests(unittest.TestCase):
         self.assertEqual((delta["kind"], delta["base_generation"], delta["generation"]), ("hot", 8, 9))
         self.assertEqual([(op["op"], op["text"]) for op in delta["ops"]], [("set_text", "After")])
 
+    def test_pixel_replay_matches_full_emission_and_leaves_derived_sizes_to_compiler(self):
+        from application.dsl_patch import apply_ops
+        from application.editor_core import empty_project
+        from application.preview_compiler import _pixel_edits
+        from codegen.v3.lower import lower_project
+        from codegen.v3.preview_delta import update_pixel_geometry
+        from codegen.v3.preview_program import emit_preview_program
+
+        spec = empty_project()
+        page = spec["pages"][0]
+        page["widgets"] = [{"type": "button", "id": "go", "text": "开始", "x": 11},
+                           {"type": "table", "id": "readings", "text": "A|B", "width": 60},
+                           {"type": "container", "id": "fluid", "width": "100%"}]
+        base = emit_preview_program(lower_project(spec), generation=6).to_dict()
+        ops = [{"op": "replace", "path": "/pages/0/widgets/0/x", "value": 5},
+               {"op": "add", "path": "/pages/0/widgets/1/y", "value": 12}]
+        updated = apply_ops(spec, ops)
+        expected = emit_preview_program(lower_project(updated), generation=7).to_dict()
+        actual, delta = update_pixel_geometry(base, _pixel_edits(updated, page["name"], ops), 7)
+        self.assertEqual(actual, expected)
+        self.assertEqual(delta["ops"], build_preview_delta(base, expected)["ops"])
+        self.assertEqual(base, emit_preview_program(lower_project(spec), generation=6).to_dict())
+        self.assertIsNone(_pixel_edits(spec, page["name"], [{**ops[0], "path": "/pages/0/widgets/1/width"}]))
+        self.assertIsNone(_pixel_edits(spec, "elsewhere", ops))
+        self.assertIsNone(update_pixel_geometry(base, {"fluid": {"w": 30}}, 7))
+
     def test_scene_exposes_layout_guides(self) -> None:
         scene = build_scene(
             {

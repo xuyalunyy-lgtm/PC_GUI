@@ -89,6 +89,30 @@ def _op_identity(op: dict[str, Any]) -> tuple:
     return name, handle, op.get("role")
 
 
+def update_pixel_geometry(program: dict, edits: dict, generation: int) -> tuple[dict, dict] | None:
+    """Reuse a complete design program for absolute pixel edits; keep the base immutable."""
+    handles = program["handles"]
+    if not edits.keys() <= handles.keys():
+        return None
+    by_handle = {handles[wid]: values for wid, values in edits.items()}
+    ops = list(program["ops"])
+    changed = []
+    for index, op in enumerate(ops):
+        if op["op"] in ("reset", "begin_page"):
+            ops[index] = {**op, "generation": generation}
+        elif op["op"] == "set_geometry" and op["handle"] in by_handle:
+            if any(op[axis]["kind"] != "px" for axis in ("x", "y", "w", "h")):
+                return None
+            values = by_handle.pop(op["handle"])
+            ops[index] = {**op, **{axis: {"kind": "px", "value": n} for axis, n in values.items()}}
+            changed.append(ops[index])
+    if by_handle:
+        return None
+    return ({**program, "ops": ops, "generation": generation},
+            {"kind": "hot", "generation": generation, "base_generation": program["generation"],
+             "screen": program["screen"], "ops": changed, "reasons": ["set_geometry"]})
+
+
 def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]) -> dict[str, Any]:
     """比较相邻两份 PreviewProgram，产出可覆盖热路径或强制重建的 delta。"""
     next_ops = list((program or {}).get("ops") or [])

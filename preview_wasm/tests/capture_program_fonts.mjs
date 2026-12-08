@@ -25,7 +25,10 @@ const runtime = new globalThis.LvglPreviewRuntime({
   },
 });
 runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
-await runtime.applyProgram(program);
+const result = await runtime.applyProgram(program);
+if (result.mode !== "wasm" || result.warnings?.length) {
+  throw new Error("WASM program failed to load the supplied font: " + JSON.stringify(result.warnings));
+}
 runtime.module._js_preview_host_tick(runtime.host, 32);
 runtime.module._js_preview_host_commit(runtime.host, program.generation || 1);
 fs.writeFileSync(output, Buffer.from(runtime.copyFrame()));

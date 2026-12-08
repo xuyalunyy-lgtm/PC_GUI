@@ -328,7 +328,7 @@ window.createInspectorPanel = function ({
     const hasKeyboardTarget = type === "keyboard" && next.widgets.some((item) => item.type === "textarea");
     const contextKey = JSON.stringify([next.asset_context_token, next.current_page, next.edit_scope?.name, type,
       next.lvgl_release, next.generator, next.editable_properties, widget?.layout_type, widget?.parent_layout_type,
-      widget?.component_prop_defaults, widget?.external_control_apis, mixed.has("visible"), mixed.has("locked"),
+      widget?.component_prop_defaults, widget?.component_prop_bindings, widget?.external_control_apis, mixed.has("visible"), mixed.has("locked"),
       canBind, eventsSupported, hasParentChoice, hasKeyboardTarget]);
     const sameContext = form.dataset.contextKey === contextKey && form.dataset.selectionKey === selectionKey;
     const { pending, unfinished, desktopFileIo, knownPages } = getFormState();
@@ -489,7 +489,16 @@ window.createInspectorPanel = function ({
       label.appendChild(document.createTextNode(key + " "));
       label.appendChild(input);
       grid.appendChild(label);
-      input.addEventListener("input", () => queueComponentProperty(widget.id, key, input.value));
+      const binding = widget.component_prop_bindings?.[key];
+      if (binding?.type === "color") {
+        const picker = document.createElement("input");
+        picker.type = "color";
+        picker.value = props[key] || defaultValue;
+        picker.setAttribute("aria-label", key + " 颜色");
+        picker.onchange = () => { input.value = picker.value; queueComponentProperty(widget.id, key, picker.value); };
+        label.appendChild(picker);
+      }
+      input.addEventListener(binding ? "change" : "input", () => queueComponentProperty(widget.id, key, input.value));
     });
   }
 

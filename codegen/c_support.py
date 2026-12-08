@@ -14,7 +14,10 @@ def c_utf8_string(value: str) -> str:
     Hex escapes must be terminated before a following hex digit, otherwise
     ``"\\xA5" + "1234"`` becomes ``\\xA51234`` and fails to compile.
     """
-    encoded = str(value).encode("utf-8")
+    value = str(value)
+    if value.isascii() and value.isprintable() and '"' not in value and "\\" not in value:
+        return '"' + value + '"'
+    encoded = value.encode("utf-8")
     parts: list[str] = []
     after_hex = False
     hex_digits = set("0123456789abcdefABCDEF")

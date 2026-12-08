@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from domain.identifiers import image_symbol
+from domain.asset_settings import selected_image_format
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import file_digest
 
@@ -95,6 +96,7 @@ def materialize_dependencies(
         if spec["framework"] == "lvgl":
             from infrastructure.lvgl_assets import convert_image_to_lvgl
             converted = convert_image_to_lvgl(copied_image, lvgl_assets_dir, lvgl_version=str(spec.get("lvgl_version", "8")),
-                                              lvgl8_gif_playback=lvgl8_gif_playback)
+                                              lvgl8_gif_playback=lvgl8_gif_playback,
+                                              pixel_format=selected_image_format(spec, name))
             copied.extend((converted.output, converted.output.with_suffix(".meta.json")))
     return copied

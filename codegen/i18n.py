@@ -162,10 +162,12 @@ class LocaleCatalog:
             obj = f"page->{w.c_ident}" if v2 else f"page->widgets.{w.c_ident}"
             if widget["type"] == "component":
                 comp = widget["component"]
+                visual = {prop.key for definition in project.components if definition.name == comp
+                          for prop in definition.visual_props}
                 fields = []
                 for prop in widget.get("props", {}):
                     token = self.strings.get(f"{path}.props.{prop}")
-                    if token:
+                    if token and prop not in visual:
                         fields.append(f".{prop} = ui_i18n_tr({token})")
                 props = f"&(ui_component_{comp}_props_t){{ {', '.join(fields)} }}" if fields else "NULL"
                 instance = obj if v2 else f"&page->components.{w.c_ident}"

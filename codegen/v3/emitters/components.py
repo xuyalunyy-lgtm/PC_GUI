@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Full-pipeline component emission for Generator API v3."""
 from __future__ import annotations
+from codegen.component_props import emit_visual_prop, field_type
 
 from typing import Any
 
@@ -225,7 +226,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     header.begin_block("typedef struct")
     if component.props:
         for key, _ in component.props:
-            header.line(f"const char *{key};")
+            header.line(f"{field_type(component, key)}{key};")
     else:
         header.line("uint8_t _unused;")
     header.end_block(f" {props_type};")
@@ -281,7 +282,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         source.include_local("ui_router.h")
     source.include_sys("string.h")
     for symbol in sorted({image_symbol(widget.asset) for widget in component.widgets
-                          if widget.kind == WidgetKind.IMAGE and widget.asset}):
+                          if widget.kind == WidgetKind.IMAGE and widget.asset}
+                         | {image_symbol(prop.default) for prop in component.visual_props if prop.kind == "asset"}):
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.line(BEGIN)
@@ -373,6 +375,10 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source.begin_block(f"UI_API bool ui_component_{name}_apply_props({type_name} *comp, const {props_type} *props)")
     source.line("if (!comp) return false;")
     source.line("(void)props;")
+    for prop in component.visual_props:
+        target = next(w for w in component.widgets if w.object_id == prop.widget)
+        obj = _comp_internal_access(target.visual_ident) if target.visual_ident and prop.field == "bg_color" else _comp_widget_access(target)
+        emit_visual_prop(source, prop, obj, project.lvgl_version)
     for widget in component.widgets:
         if widget.kind != WidgetKind.LABEL or widget.text is None:
             continue

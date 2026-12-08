@@ -1,0 +1,330 @@
+"""Compile and cache the active page's WASM program and matching subset fonts."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from domain.display_profile import project_for_display
+from domain.lvgl_targets import project_target
+from domain.project import normalize_project
+from infrastructure.paths import PREVIEW_CACHE_DIR
+from infrastructure.project_assets import ProjectAssets
+
+
+def _pixel_edits(spec, page_name, operations):
+    """Only direct, committed pixel edits preserve every other instruction and font input."""
+    axes = {"x": "x", "y": "y", "width": "w", "height": "h"}
+    edits = {}
+    for op in operations or ():
+        path = op["path"].split("/")
+        if (len(path) != 6 or path[1] != "pages" or path[3] != "widgets" or path[5] not in axes
+                or not path[2].isdecimal() or not path[4].isdecimal()
+                or op["op"] not in ("add", "replace") or type(op.get("value")) is not int):
+            return None
+        page = spec["pages"][int(path[2])]
+        if page["name"] != page_name:
+            return None
+        widget = page["widgets"][int(path[4])]
+        if path[5] == "width" and widget["type"] == "table":
+            return None  # set_table also encodes a width per column
+        edits.setdefault(widget["id"], {})[axes[path[5]]] = op["value"]
+    return edits or None
+
+
+class PreviewCompiler:
+    def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
+                               resources: ProjectAssets, *, font_design: dict | None = None) -> dict[str, Any]:
+        if not project_target(preview_source).wasm_preview:
+            return {}
+        scene: dict[str, Any] = {}
+        # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
+        try:
+            from codegen.v3.lower import lower_project
+            from codegen.v3.preview_program import emit_preview_program
+            from infrastructure.lvgl_simulator import (
+                generate_preview_font_bins,
+                project_font_sizes,
+                project_text,
+            )
+
+            # Normalize legacy pages without copying published document roots.
+            preview_spec = normalize_project(preview_source, copy_data=False)
+            preview_spec["framework"] = "lvgl"
+            # 仅文档内容 / 当前页变化时重建 PreviewProgram；选中、网格、辅助线不 bump generation，
+            # 避免切页后点选触发整帧重同步（图片/GIF 失败会误报「同步失败 · 保留上一帧」）。
+            pages = preview_spec.get("pages") or []
+            wanted_page = selected_page or preview_spec.get("initial_page")
+            active_page = next(
+                (page for page in pages if isinstance(page, dict) and page.get("name") == wanted_page),
+                pages[0] if pages else {},
+            )
+            # 页面级内容指纹：修改其他页面时不让当前预览做无意义 lowering / apply。
+            preview_payload = {
+                "assets_scope": resources.token,
+                "screen": preview_spec.get("screen"),
+                "style": preview_spec.get("style"),
+                "page": active_page,
+                "page_names": [page.get("name") for page in pages],
+                "components": preview_spec.get("components") or [],
+                "translations": preview_spec.get("translations") or preview_spec.get("i18n") or {},
+            }
+            font_settings = preview_spec.get("project_font", {})
+            font_design = font_design or preview_spec
+            if font_settings:
+                from infrastructure.publication import file_digest
+                preview_payload["font"] = font_settings
+                preview_payload["glyphs"] = project_text(font_design)
+                preview_payload["sizes"] = project_font_sizes(font_design)
+                if font_settings.get("source"):
+                    preview_payload["font_digest"] = file_digest(resources.font_path(font_settings["source"]))
+            preview_key = hashlib.sha256(
+                json.dumps(preview_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            with self._preview_cache_lock:
+                cached_key = getattr(self, "_preview_program_key", None)
+                cached_program = getattr(self, "_last_preview_program", None)
+                cached_fonts = getattr(self, "_last_preview_fonts", None)
+                cached_delta = getattr(self, "_last_preview_delta", None)
+            if cached_key == preview_key and isinstance(cached_program, dict):
+                scene["preview_program"] = cached_program
+                if cached_fonts:
+                    scene["preview_fonts"] = cached_fonts
+                # 缓存命中也要重新 mount：否则首次 host 未就绪 / 重启 HTTP 后字库 404 → 缺字方框。
+                self._ensure_preview_font_mount()
+                if isinstance(cached_delta, dict):
+                    scene["preview_delta"] = cached_delta
+            else:
+                self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
+                font_material = {
+                    "text": preview_payload["glyphs"] if font_settings else project_text(preview_spec),
+                    "sizes": preview_payload["sizes"] if font_settings else project_font_sizes(preview_spec),
+                    "bpp": font_settings.get("bpp", 4),
+                    "source": preview_payload.get("font_digest"),
+                }
+                font_key = hashlib.sha256(
+                    json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                ).hexdigest()
+                font_assets: list[dict] = []
+                with self._preview_cache_lock:
+                    cached_font_key = getattr(self, "_preview_font_key", None)
+                    cached_font_assets = getattr(self, "_preview_font_assets", [])
+                if cached_font_key == font_key:
+                    font_assets = list(cached_font_assets or [])
+                    self._ensure_preview_font_mount()
+                else:
+                    try:
+                        cache_root = PREVIEW_CACHE_DIR / "font-subsets" / font_key
+                        font_assets = generate_preview_font_bins(
+                            font_design,
+                            cache_root,
+                            **({"resources": resources} if font_settings else {}),
+                        )
+                        font_dir = cache_root / "dependencies" / "fonts"
+                        with self._preview_cache_lock:
+                            self._last_preview_font_dir = font_dir if font_assets else None
+                            self._preview_font_key = font_key
+                            self._preview_font_assets = list(font_assets)
+                        self._ensure_preview_font_mount()
+                    except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
+                        if font_settings:
+                            raise
+                        scene["preview_font_error"] = str(font_exc)
+                        with self._preview_cache_lock:
+                            self._last_preview_font_dir = None
+                project_ir = lower_project(preview_spec, preview_page=active_page.get("name"))
+                previous_program = cached_program if isinstance(cached_program, dict) else None
+                program = emit_preview_program(
+                    project_ir,
+                    generation=self._wasm_preview_generation,
+                    page_name=wanted_page,
+                    fonts=[
+                        {
+                            "size": item["size"],
+                            "asset": item["asset"],
+                            "family": item.get("family", "cjk"),
+                            "digest": item.get("digest") or "",
+                            "bpp": item.get("bpp", 4),
+                        }
+                        for item in font_assets
+                    ],
+                )
+                scene["preview_program"] = program.to_dict()
+                scene["preview_program"]["resource_scope"] = resources.token
+                # Scope only the editor wire program. Portable generated
+                # source and the saved DSL retain their logical references.
+                for op in scene["preview_program"]["ops"]:
+                    if op.get("op") == "load_image":
+                        op["asset"] = resources.wire_name(op["asset"])
+                if (previous_program and previous_program.get("initial_page") == active_page.get("name")
+                        and previous_program.get("resource_scope") == resources.token):
+                    from codegen.v3.preview_delta import build_preview_delta
+
+                    delta = build_preview_delta(previous_program, scene["preview_program"])
+                    if delta["kind"] in {"hot", "resource"}:
+                        scene["preview_delta"] = {key: delta[key] for key in (
+                            "kind", "generation", "base_generation", "screen", "ops", "reasons")}
+                preview_fonts = [
+                    {"size": item["size"], "asset": item["asset"], "url": "/assets/preview_fonts/" + item["asset"]}
+                    for item in font_assets
+                ] if font_assets else []
+                if preview_fonts:
+                    scene["preview_fonts"] = preview_fonts
+                with self._preview_cache_lock:
+                    self._preview_program_key = preview_key
+                    self._preview_font_source_digest = preview_payload.get("font_digest")
+                    self._last_preview_program = scene["preview_program"]
+                    self._last_preview_delta = scene.get("preview_delta")
+                    self._last_preview_fonts = preview_fonts
+        except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
+            scene["preview_error"] = str(exc)
+        return scene
+
+    def _schedule_preview_compile(self, spec: dict[str, Any], revision: int, *, operations=None) -> None:
+        """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
+        requested_page = self.current_page
+        requested_run_mode = bool(self.run_mode)
+        requested_runtime_revision = int(self._runtime_state_revision)
+        requested_input_sequence = self._run_input_sequence
+        context = None
+        if not requested_run_mode and not self._edit_scope:
+            context = (requested_page, self._resources.token, requested_runtime_revision, self._run_epoch)
+        edits = _pixel_edits(spec, requested_page, operations) if context else None
+        font_design = (project_for_display(spec) if requested_run_mode else spec) if spec.get("project_font") else None
+        spec = self._localized_view(spec)
+        prepared = self._runtime_project_view(
+            spec, mutable_page=str(requested_page or "")
+        ) if requested_run_mode else spec
+        if requested_run_mode:
+            self._apply_runtime_data_to_project(prepared)
+            prepared = project_for_display(prepared)
+        with self._preview_compile_state_lock:
+            self._preview_compile_pending = (
+                prepared,
+                int(revision),
+                requested_page,
+                requested_runtime_revision,
+                requested_input_sequence,
+                self._resources,
+                font_design,
+                context,
+                edits,
+            )
+        previous = self._preview_compile_timer
+        if previous is not None:
+            previous.cancel()
+
+        def start_worker() -> None:
+            def worker() -> None:
+                while True:
+                    with self._preview_compile_state_lock:
+                        pending = self._preview_compile_pending
+                        self._preview_compile_pending = None
+                        if pending is None:
+                            self._preview_compile_thread = None
+                            return
+                    (snapshot, requested_revision, requested_page, requested_runtime_revision,
+                     requested_input_sequence, resources, font_design, context, edits) = pending
+                    started = time.perf_counter()
+                    try:
+                        with self._preview_compile_lock:
+                            compiled = self._reuse_pixel_preview(context, requested_revision, edits, snapshot, resources)
+                            if compiled is None:
+                                compiled = self._build_preview_program(snapshot, requested_page, resources,
+                                    **({"font_design": font_design} if font_design is not None else {}))
+                            self._previous_design_frame = (context, requested_revision, compiled.get("preview_program"))
+                    except Exception as exc:  # noqa: BLE001
+                        # A failed background build must not leave the worker
+                        # pointer wedged or silently strand a later page task.
+                        self.logger.exception("后台预览编译失败")
+                        compiled = {"preview_error": str(exc)}
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                    self._record_runtime_metric("preview_compile_ms", elapsed_ms)
+                    with self._preview_compile_state_lock:
+                        has_newer_request = self._preview_compile_pending is not None
+                    current_runtime_revision = int(self._runtime_state_revision)
+                    if (self._closing or
+                        requested_revision != int(self._document.revision)
+                        or resources is not self._resources
+                        or requested_page != self.current_page
+                        or requested_runtime_revision != current_runtime_revision
+                        or has_newer_request
+                    ):
+                        continue
+                    payload = {
+                        "type": "preview_program",
+                        "protocol": 2,
+                        "document_revision": requested_revision,
+                        "runtime_revision": requested_runtime_revision,
+                        "run_input_sequence": requested_input_sequence,
+                        "page": requested_page,
+                        "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
+                        "program": compiled.get("preview_program"),
+                        "preview_delta": compiled.get("preview_delta"),
+                        "preview_fonts": compiled.get("preview_fonts") or [],
+                        "error": compiled.get("preview_error") or compiled.get("preview_font_error") or "",
+                        "metrics": {"preview_compile_ms": round(elapsed_ms, 3)},
+                    }
+                    if compiled.get("op_edits") and self._canvas_bridge.supports_preview_edits:
+                        # Preserve full programs for older hosts and every resync.
+                        payload.pop("program")
+                        payload.update(op_edits=compiled["op_edits"], resource_scope=resources.token)
+                    if self._canvas_host is not None:
+                        self._canvas_host.post_json(payload)
+
+            with self._preview_compile_state_lock:
+                running = self._preview_compile_thread
+                if running is not None and running.is_alive():
+                    return
+                self._preview_compile_thread = threading.Thread(
+                    target=worker,
+                    name="preview-program",
+                    daemon=True,
+                )
+                self._preview_compile_thread.start()
+
+        # A confirmed geometry transaction is already batched; it needs no typing debounce.
+        timer = threading.Timer(0 if edits else 0.04, start_worker)
+        timer.daemon = True
+        self._preview_compile_timer = timer
+        timer.start()
+
+    def _reuse_pixel_preview(self, context, revision, edits, spec, resources):
+        if not edits:
+            return None
+        from codegen.v3.preview_delta import update_pixel_geometry
+        previous = self._previous_design_frame
+        if not previous or previous[:2] != (context, revision - 1) or not previous[2]:
+            return None
+        with self._preview_cache_lock:
+            if previous[2] is not self._last_preview_program:
+                return None
+            if source := spec.get("project_font", {}).get("source"):
+                # A local font can change without a DSL edit.
+                from infrastructure.publication import file_digest
+                if file_digest(resources.font_path(source)) != self._preview_font_source_digest:
+                    return None
+            generation = self._wasm_preview_generation + 1
+            result = update_pixel_geometry(previous[2], edits, generation)
+            if result is None:
+                return None
+            program, delta = result
+            self._wasm_preview_generation = generation
+            self._preview_program_key = None
+            self._last_preview_program, self._last_preview_delta = program, delta
+            op_edits = [(i, op) for i, op in enumerate(program["ops"]) if op is not previous[2]["ops"][i]]
+            return {"preview_program": program, "preview_delta": delta, "preview_fonts": self._last_preview_fonts,
+                    "op_edits": op_edits}
+
+    def _ensure_preview_font_mount(self) -> None:
+        """Ensure WASM can fetch subset bins at /assets/preview_fonts/."""
+        with self._preview_cache_lock:
+            font_dir = getattr(self, "_last_preview_font_dir", None)
+        if not font_dir:
+            return
+        host = self._canvas_host
+        if host is not None and hasattr(host, "set_preview_font_root"):
+            host.set_preview_font_root(Path(font_dir))

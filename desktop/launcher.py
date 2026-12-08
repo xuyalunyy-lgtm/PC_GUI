@@ -23,6 +23,9 @@ def main() -> int:
         sys.stdout = (DATA_ROOT / "launcher.log").open("a", encoding="utf-8", buffering=1)
     if sys.stderr is None:
         sys.stderr = sys.stdout
+    if sys.argv[1:2] in (["generate"], ["pack"], ["unpack"]):
+        from ui_productivity import main as cli_main
+        return cli_main()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--self-test-json", type=Path)
     args, remaining = parser.parse_known_args()
@@ -53,6 +56,6 @@ if __name__ == "__main__":
             (DATA_ROOT / "startup-error.log").write_text(detail, encoding="utf-8")
         except Exception:
             pass
-        if "--self-test-json" not in sys.argv and "--automation-result" not in sys.argv:
+        if sys.argv[1:2] not in (["generate"], ["pack"], ["unpack"]) and "--self-test-json" not in sys.argv and "--automation-result" not in sys.argv:
             ctypes.windll.user32.MessageBoxW(None, detail, "LVGL GUI 启动错误", 0x10)
         raise SystemExit(1)

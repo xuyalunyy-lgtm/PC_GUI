@@ -253,6 +253,14 @@ def build_scene(
                     if not child_id or child_id not in child_geometry:
                         continue
                     effective = copy.deepcopy(child)
+                    # Instance props and device values are local LVGL styles:
+                    # they override the definition's default selector rules.
+                    for key, binding in component.get("prop_bindings", {}).items():
+                        if binding["widget"] == child_id:
+                            if binding["type"] == "asset":
+                                effective["asset"] = prop_values[key]
+                            else:
+                                effective.setdefault("styles", []).append({"props": {binding["property"]: prop_values[key]}})
                     text = effective.get("text")
                     if effective.get("type") == "label" and isinstance(text, str) and text.startswith("{{") and text.endswith("}}"):
                         effective["text"] = prop_values.get(text[2:-2], text)
@@ -261,7 +269,7 @@ def build_scene(
                         target = target_prefix + prop
                         if target in runtime_component_overrides:
                             if prop in {"bg_color", "text_color"}:
-                                effective.setdefault("style", {})[prop] = runtime_component_overrides[target]
+                                effective.setdefault("styles", []).append({"props": {prop: runtime_component_overrides[target]}})
                             else:
                                 effective[prop] = runtime_component_overrides[target]
                     raw_child_geometry = child_geometry[child_id]

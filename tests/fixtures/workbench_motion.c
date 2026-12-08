@@ -7,10 +7,14 @@
 #if LVGL_VERSION_MAJOR == 8
 #define WIDGET(page, id) (ui_router_page_##page(router)->id)
 #define CLICK(obj) lv_event_send(obj, LV_EVENT_CLICKED, NULL)
+#define IMAGE_SOURCE(box) lv_img_get_src(lv_obj_get_child(box, 0))
+#define SAME_COLOR(a, b) ((a).full == (b).full)
 static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels) { lv_disp_flush_ready(drv); }
 #else
 #define WIDGET(page, id) (ui_router_page_##page(router)->widgets.id)
 #define CLICK(obj) lv_obj_send_event(obj, LV_EVENT_CLICKED, NULL)
+#define IMAGE_SOURCE(obj) lv_image_get_src(obj)
+#define SAME_COLOR(a, b) lv_color_eq(a, b)
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels) { lv_display_flush_ready(display); }
 static unsigned reads;
 static bool read_point(void *context, const char *point, ui_data_value_t *value) {
@@ -73,6 +77,10 @@ int main(void)
     CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, shortcut), 0)), "Shortcut") == 0);
     CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge1), 0)), "Default") == 0);
     CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge2), 0)), "Override") == 0);
+    lv_obj_t *badge1 = WIDGET(other, badge1), *badge2 = WIDGET(other, badge2);
+    const void *left_icon = IMAGE_SOURCE(lv_obj_get_child(badge1, 1));
+    const void *right_icon = IMAGE_SOURCE(lv_obj_get_child(badge2, 1));
+    CHECK(left_icon && right_icon && left_icon != right_icon);
     CHECK(strcmp(lv_checkbox_get_text(WIDGET(other, flag)), "Enabled") == 0);
     CHECK(strcmp(lv_textarea_get_placeholder_text(WIDGET(other, input)), "Name") == 0);
     CHECK(strcmp(lv_dropdown_get_options(WIDGET(other, modes)), "Low\nHigh") == 0);
@@ -101,6 +109,10 @@ int main(void)
     const unsigned previous_reads = reads;
 #endif
     ui_router_set_locale(router, UI_LOCALE_JA);
+    CHECK(SAME_COLOR(lv_obj_get_style_text_color(lv_obj_get_child(badge1, 0), LV_PART_MAIN), lv_color_hex(0x223344)));
+    CHECK(SAME_COLOR(lv_obj_get_style_text_color(lv_obj_get_child(badge2, 0), LV_PART_MAIN), lv_color_hex(0xaa5500)));
+    CHECK(IMAGE_SOURCE(lv_obj_get_child(badge1, 1)) == left_icon);
+    CHECK(IMAGE_SOURCE(lv_obj_get_child(badge2, 1)) == right_icon);
     CHECK(strcmp(lv_label_get_text(WIDGET(other, caption)), "device") == 0);
     CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge1), 0)), "component device") == 0);
     CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge2), 0)), ui_i18n_tr(UI_STR_PAGES_OTHER_BADGE2_PROPS_CAPTION)) == 0);

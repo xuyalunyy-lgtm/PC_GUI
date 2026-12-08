@@ -492,6 +492,62 @@ class DataContractTests(unittest.TestCase):
         self.assertFalse(point["display_value"])
         self.assertIsNone(point["data_value"])
 
+    def test_named_preset_uses_one_device_batch_without_editing_or_replaying_input(self) -> None:
+        from unittest.mock import Mock
+
+        spec = _project()
+        spec["data_contract"]["points"][1]["ownership"] = "ui"
+        spec["data_contract"]["points"].append({"id": "trigger", "access": "write", "type": "boolean", "default": False})
+        service = EditorService()
+        self.addCleanup(service.destroy)
+        service._load_text(json.dumps(spec))
+        service._set_run_mode(True)
+
+        def preset(operation, **extra):
+            args = {"revision": service._document.revision, "asset_context_token": service._resources.token,
+                    "run_epoch": service._run_epoch, "name": "正常运行", "operation": operation, **extra}
+            return service.handle_command({"name": "data_preset", "payload": args}, for_host=True)["result"]
+
+        self.assertTrue(preset("capture")["ok"])
+        captured = service._document.spec["data_presets"]["正常运行"]
+        self.assertEqual(captured, {"sensor.temperature": "21 C", "device.enabled": True, "device.level": 40})
+        self.assertFalse(preset("capture")["ok"])
+        self.assertTrue(preset("capture", replace=True)["ok"])
+        session = service._runtime_data
+        session.receive("device.level", 1, sequence=50)
+        before = service._document.spec
+        context = {"run_epoch": service._run_epoch, "page": "main", "document_revision": service._document.revision,
+                   "resource_scope": service._resources.token}
+        service._apply_wasm_events({**context, "sequence": 3, "events": [{"id": "enabled", "event": "value_changed", "value": False}]})
+        prior = session.revision
+        history = list(service._history)
+        self.assertFalse(preset("apply", run_epoch=context["run_epoch"] - 1)["ok"])
+        self.assertEqual(session.revision, prior)
+        host = Mock()
+        service.attach_host(host)
+        service.handle_host_message({"type": "command", "name": "data_preset", "payload": {
+            "name": "正常运行", "operation": "apply", "request_id": "one-batch", "run_epoch": context["run_epoch"],
+            "revision": service._document.revision, "asset_context_token": service._resources.token}})
+        receipts = [call.args[0]["result"] for call in host.post_json.call_args_list if call.args[0]["type"] == "command_result"]
+        self.assertEqual([r["request_id"] for r in receipts], ["one-batch"])
+        self.assertTrue(receipts[0]["ok"], receipts)
+        self.assertEqual(session.revision, prior + 1)
+        self.assertEqual(next(r["sequence"] for r in receipts[0]["results"] if r["point"] == "device.level"), 51)
+        service._apply_wasm_events({**context, "sequence": 3, "events": [{"id": "enabled", "event": "value_changed", "value": True}]})
+        points = {p["id"]: p for p in session.projection()["points"]}
+        self.assertFalse(points["device.enabled"]["display_value"])
+        self.assertTrue(points["device.enabled"]["data_value"])
+        self.assertEqual(points["device.level"]["display_value"], 40)
+        self.assertEqual(service._run_input_sequence, 3)
+        self.assertIs(service._document.spec, before)
+        self.assertEqual(service._history, history)
+        with tempfile.TemporaryDirectory() as folder:
+            generate(before, Path(folder))
+            vectors = json.loads((Path(folder) / "test_support/ui_data_test_vectors.json").read_bytes())
+            self.assertEqual(vectors["data_presets"], {"正常运行": captured})
+        self.assertTrue(preset("remove")["ok"])
+        self.assertNotIn("data_presets", service._document.spec)
+
     def test_active_page_subscription_does_not_mark_session_points_active(self) -> None:
         spec = _project()
         spec["data_contract"]["points"][0]["subscription"] = "active_page"

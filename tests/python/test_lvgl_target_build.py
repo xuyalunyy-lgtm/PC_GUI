@@ -24,8 +24,11 @@ class DeviceSdkBuildTests(unittest.TestCase):
                     "pages.other.input.placeholder": "Name", "pages.other.flag.text": "Enabled",
                     "choices": "Low\nHigh", "components.badge.props.caption": "Default",
                     "pages.other.badge2.props.caption": "Override"}, "ja": {"title": "温かい"}},
-                "components": [{"name": "badge", "props": {"caption": "默认"}, "widgets": [
-                     {"id": "name", "type": "label", "text": "{{caption}}", "external_control": {"properties": ["text"]}}]}],
+                 "components": [{"name": "badge", "props": {"caption": "默认", "accent": "#223344", "icon": "left.png"},
+                      "prop_bindings": {"accent": {"type": "color", "widget": "name", "property": "text_color"},
+                                        "icon": {"type": "asset", "widget": "picture", "property": "asset"}},
+                      "widgets": [{"id": "name", "type": "label", "text": "{{caption}}", "external_control": {"properties": ["text"]}},
+                                  {"id": "picture", "type": "image", "asset": "left.png", "width": 4, "height": 4}]}],
                 "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "text_key": "title",
                            "text": "风速", "width": 80, "height": 30, "styles": [
                                {"state": "pressed", "part": "main", "props": {"transform_scale": 232}}],
@@ -39,7 +42,8 @@ class DeviceSdkBuildTests(unittest.TestCase):
                             {"id": "wheel", "type": "roller", "text_key": "choices", "text": "低\n高"},
                             {"id": "tabs", "type": "tabview", "text_key": "choices", "text": "低\n高"},
                             {"id": "badge1", "type": "component", "component": "badge"},
-                            {"id": "badge2", "type": "component", "component": "badge", "props": {"caption": "指定"}},
+                             {"id": "badge2", "type": "component", "component": "badge",
+                              "props": {"caption": "指定", "accent": "#aa5500", "icon": "right.png"}},
                             {"id": "level", "type": "slider", "width": 70, "height": 12,
                            "animation": {"entry": "slide_left", "duration_ms": 100, "value_ms": 120}},
                            {"id": "update", "type": "button", "events": {
@@ -62,7 +66,9 @@ class DeviceSdkBuildTests(unittest.TestCase):
                     fields = [{"id": mode, "type": "label", "text": mode, "binding": {"text": mode}}
                               for mode in ("push", "poll")]
                     design["pages"] = [spec["pages"][0], {**other, "widgets": [*other["widgets"], *fields]}]
-                generate(design, root / "ui")
+                for icon, color in (("left", "red"), ("right", "blue")):
+                    Image.new("RGB", (4, 4), color).save(root / f"{icon}.png")
+                generate(design, root / "ui", resources=ProjectAssets(root))
                 self.assertEqual(json.loads((root / "ui/ui_strings.json").read_bytes()), spec["translations"])
                 conf = root / "lv_conf.h"
                 conf.write_text("#define LV_USE_SNAPSHOT 1\n#define LV_MEM_SIZE (1024 * 1024)\n")

@@ -394,6 +394,27 @@ def _is_number(value: Any) -> bool:
         return False
 
 
+def valid_point_value(kind, value):
+    return ((kind == "number" and _is_number(value))
+            or (kind == "boolean" and isinstance(value, bool))
+            or (kind == "string" and isinstance(value, str))
+            or (kind == "color" and isinstance(value, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", value) is not None))
+
+
+def validate_data_presets(project):
+    presets = project["data_presets"]
+    if not isinstance(presets, dict):
+        raise ValueError("data_presets 必须是命名数据场景的映射")
+    points = {p.point_id: p for p in canonical_data_points(project)}
+    for name, values in presets.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(values, dict) or not values:
+            raise ValueError("数据场景需要名称和至少一个数据点")
+        for key, value in values.items():
+            point = points.get(key)
+            if not point or point.access == "write" or not valid_point_value(point.value_type, value):
+                raise ValueError(f"数据场景 {name}：数据点 {key} 不可读或值与类型不匹配")
+
+
 def _point_from_raw(raw: Any, index: int) -> tuple[DataPoint | None, list[DataContractIssue]]:
     issues: list[DataContractIssue] = []
     if not isinstance(raw, dict):
@@ -447,13 +468,7 @@ def _point_from_raw(raw: Any, index: int) -> tuple[DataPoint | None, list[DataCo
         ))
     default = raw.get("default")
     if default is not None:
-        valid_default = (
-            (value_type == "number" and _is_number(default))
-            or (value_type == "boolean" and isinstance(default, bool))
-            or (value_type == "string" and isinstance(default, str))
-            or (value_type == "color" and isinstance(default, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", default) is not None)
-        )
-        if not valid_default:
+        if not valid_point_value(value_type, default):
             issues.append(DataContractIssue(
                 "error", "data.point.default_type", f"数据点 {point_id} 的默认值与类型不匹配",
                 dsl_path=_point_path(index, "/default"),

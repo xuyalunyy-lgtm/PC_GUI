@@ -23,11 +23,14 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
     if project.get("framework") == "lvgl" and "lvgl_release" in project and version == 1:
         raise ValueError(f"LVGL {project_target(project).release} 设备目标需要生成器 API v2 或更高版本")
     minimum = 4 if requires_data_port_v4(project) else 3 if requires_data_port(project) else 1
+    if project.get("data_presets"):
+        minimum = max(minimum, 3)
     if minimum >= 3:
         if project.get("framework") != "lvgl" or str(project.get("lvgl_version", "9")) != "9":
             raise ValueError("数据契约需要 LVGL 9 Generator API v3；请升级项目或移除数据连接")
         version = max(version, minimum)
-    if project.get("display_target"):
+    if (project.get("display_target") or project.get("project_font") or
+            any(c.get("prop_bindings") for c in project.get("components", ()))):
         version = max(2, version)
     if version == 1 and project.get("framework") == "lvgl":
         # The frozen v1 emitter has no series, multi-cell/tab or page backdrop

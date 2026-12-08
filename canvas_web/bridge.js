@@ -95,6 +95,7 @@
     onPatch: null,
     onOptions: null,
     onPreviewProgram: null,
+    previewBase: null,
     onUiState: null,
     onUiDelta: null,
     intentDispatcher: null,
@@ -169,6 +170,7 @@
       const type = String(message.type || "");
       if (type === "load") {
         const rev = Number(message.revision) || 0;
+        this.previewBase = null;
         this.revision = rev;
         this.snapshot = message.snapshot || {};
         this.revisionHistory.push({ type: "load", revision: rev });
@@ -213,6 +215,19 @@
       if (type === "preview_program") {
         const revision = Number(message.document_revision);
         if (Number.isFinite(revision) && revision !== this.revision) return;
+        if (message.op_edits) {
+          const base = this.previewBase;
+          if (message.page !== this.options.page || message.resource_scope !== this.options.asset_context_token) return;
+          if (!base || base.revision !== revision - 1 || base.program.generation !== message.preview_delta.base_generation
+              || base.program.initial_page !== message.page || base.program.resource_scope !== message.resource_scope) {
+            this.requestFullSync();
+            return;
+          }
+          const ops = base.program.ops.slice();
+          for (const [index, op] of message.op_edits) ops[index] = op;
+          message = { ...message, program: { ...base.program, generation: message.preview_generation, ops } };
+        }
+        if (message.program) this.previewBase = { revision, program: message.program };
         if (this.onPreviewProgram) this.onPreviewProgram(message);
         return;
       }
@@ -263,7 +278,7 @@
     },
 
     ready() {
-      this.push({ type: "ready" });
+      this.push({ type: "ready", preview_op_edits: true });
     },
 
     intent(intent) {

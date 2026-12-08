@@ -64,6 +64,72 @@ class _ExportRequest:
 
 
 class ProjectIO:
+    def _project_archive(self, payload, *, unpack):
+        from application.project_archive import pack_project, unpack_project
+        if not self._desktop_file_io:
+            raise ValueError("工程归档需要桌面文件访问")
+        start = self._resources.project_dir or Path.home()
+        if unpack:
+            blocked = self._guard_dirty_replace(payload)
+            if blocked:
+                return blocked
+            src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
+            dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
+            if dest:
+                return self._command_open_file({**payload, "path": str(unpack_project(src, dest))})
+        else:
+            flushed = self._flush_pending_edits(payload)
+            if not flushed.get("ok"):
+                return flushed
+            dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip",
+                                     initialfile=(self._document_path.stem if self._document_path else "project") + ".lvglproj.zip")
+            if dst:
+                return {"ok": True, "path": str(pack_project(self._document.spec, self._resources, dst))}
+        return {"ok": False, "cancelled": True}
+
+    def _asset_settings(self, payload):
+        spec = self._settings_project(payload)
+        if "image_format" in payload:
+            if name := payload.get("asset"):
+                overrides = spec.setdefault("image_formats", {})
+                if payload["image_format"] == "inherit":
+                    overrides.pop(name, None)
+                else:
+                    overrides[name] = payload["image_format"]
+            else:
+                spec["image_format"] = payload["image_format"]
+        if "font" in payload:
+            font = dict(payload["font"])
+            if payload.get("import_font"):
+                if not self._desktop_file_io or not self._resources.project_dir:
+                    raise ValueError("请先保存工程，再导入本地字体")
+                src = pick_open_file(title="导入项目字体", initialdir=self._resources.project_dir,
+                                     filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
+                if not src:
+                    return {"ok": False, "cancelled": True}
+                from PIL import ImageFont
+                ImageFont.truetype(str(src), 14)
+                digest = file_digest(src)
+                name = "fonts/" + src.name
+                dest = self._resources.font_path(name, must_exist=False)
+                if (old := file_digest(dest)) not in (None, digest):
+                    name = f"fonts/{src.stem}-{digest[:12]}{src.suffix.lower()}"
+                    dest = self._resources.font_path(name, must_exist=False)
+                    old = file_digest(dest)
+                    if old not in (None, digest):
+                        raise ValueError(f"已存在不同内容的字体：{name}")
+                font["source"] = name
+                validate_spec({**spec, "project_font": font})
+                publish_files({dest: (old, src)}, output=dest.parent, source_digests={dest: digest})
+            elif font.get("source"):
+                self._resources.font_path(font["source"])
+            if font:
+                spec["project_font"] = font
+            else:
+                spec.pop("project_font", None)
+        self._commit_project_setting(spec)
+        return self._resource_report()
+
     def _start_generate_async(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._generate_thread is not None:
             return {"ok": False, "error": "生成正在进行，请稍候", "busy": True}

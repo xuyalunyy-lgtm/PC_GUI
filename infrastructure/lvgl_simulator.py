@@ -23,6 +23,10 @@ from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, validate_spec
 from infrastructure import lvgl8_simulator
 from infrastructure.assets import resolve_dependencies
+from infrastructure.font_subset import (
+    _font_range_args, _generation_font_sizes, _patch_converted_font_c, _project_font_header_text,
+    project_font_manifest, project_text, referenced_project_font_sizes,
+)
 from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR, runtime_search_roots
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
@@ -737,128 +741,7 @@ def prepare_embedded_runtime(destination: Path, *, release: str = DEFAULT_RELEAS
     return profile, [f"lvgl: {source}", *result, *font_result, *sdl_result]
 
 
-def project_text(spec: dict[str, Any]) -> str:
-    """Collect visible text from widget properties and declared components.
-
-    The GUI edits widget properties, while imported/component-based projects
-    may keep them under a nested ``properties``/``attrs`` object.  Walking the
-    normalized project prevents the generated subset font from silently
-    omitting those labels.
-    """
-    project = normalize_project(spec, copy_data=False)
-    values: list[str] = []
-    visible_keys = {"text", "title", "placeholder", "hint"}
-
-    def collect(value: Any, key: str | None = None) -> None:
-        if isinstance(value, dict):
-            for child_key, child_value in value.items():
-                collect(child_value, str(child_key))
-        elif isinstance(value, list):
-            for child in value:
-                collect(child, key)
-        elif key in visible_keys and value is not None:
-            values.append(str(value))
-
-    collect(project)
-    from domain.translations import string_catalog
-    values.extend(string_catalog(project).values())
-    for strings in (project.get("translations") or {}).values():
-        values.extend(strings.values())
-    # Roller/dropdown options use "\\n" as a separator.  Control characters are
-    # not in Source Han Sans, and lv_font_conv fails on an empty range like 0xa.
-    glyphs = {char for char in "".join(values) if char.isprintable()}
-    glyphs.add(" ")
-    if any(
-        widget.get("type") == "keyboard"
-        for page in project.get("pages") or []
-        for widget in page.get("widgets") or []
-    ):
-        glyphs.update("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
-        glyphs.update(".,;:?!@#*-_+/=")
-    return "".join(sorted(glyphs))
-
-
-def project_font_manifest(spec: dict[str, Any], sizes: list[int] | None = None) -> str:
-    """Return an auditable one-codepoint-per-line manifest for visible DSL text."""
-    chars = project_text(spec)
-    sizes = list(sizes) if sizes is not None else project_font_sizes(spec)
-    lines = [
-        "# UI font manifest; generated from visible DSL text",
-        f"# glyphs: {len(chars)}",
-        f"# sizes: {','.join(str(size) for size in sizes)}",
-    ]
-    lines.extend(f"U+{ord(char):04X}\t{char if char != ' ' else '<space>'}" for char in chars)
-    return "\n".join(lines) + "\n"
-
-
-def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
-    text = text.replace(str(font), font.name).replace(str(destination), destination.name)
-    text = text.replace('#include "lvgl/lvgl.h"', '#include "lvgl.h"')
-    if ".fallback =" in text:
-        return re.sub(
-            r"\s*\.fallback\s*=\s*[^,]+,",
-            "\n    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
-            text,
-            count=1,
-        )
-    return text.replace(
-        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */",
-        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */\n"
-        "    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
-    )
-
-
-def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list[int] | None = None) -> str:
-    sizes = list(sizes) if sizes is not None else project_font_sizes(spec)
-    default = project_font_symbol(project_default_font_size(spec))
-    if converted:
-        externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
-        return f"#pragma once\n#include \"lvgl.h\"\n{externs}\n#define ui_project_font {default}\n"
-    fallback = "(*LV_FONT_DEFAULT)" if project_target(spec).major == "8" else "lv_font_source_han_sans_sc_14_cjk"
-    aliases = "\n".join(f"#define {project_font_symbol(size)} {fallback}" for size in sizes)
-    return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
-
-
-def referenced_project_font_sizes(generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
-    sizes: set[int] = set()
-    if not generated_dir.is_dir():
-        return []
-    candidates = sources if sources is not None else generated_dir.rglob("*.c")
-    for path in candidates:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for match in re.finditer(r"\bui_project_font_(\d+)\b", text):
-            sizes.add(int(match.group(1)))
-    return sorted(sizes)
-
-
-def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path, *, sources: list[Path] | None = None) -> list[int]:
-    sizes = set(project_font_sizes(spec))
-    sizes.update(referenced_project_font_sizes(generated_dir, sources=sources))
-    return sorted(sizes)
-
-
-def _font_range_args(chars: str) -> list[str]:
-    """Turn codepoints into compact lv_font_conv --range arguments."""
-    codes = sorted({ord(char) for char in chars})
-    args: list[str] = []
-    start = prev = None
-    for code in codes:
-        if start is None:
-            start = prev = code
-        elif code == prev + 1:
-            prev = code
-        else:
-            args.extend(["--range", f"0x{start:X}-0x{prev:X}"])
-            start = prev = code
-    if start is not None:
-        args.extend(["--range", f"0x{start:X}-0x{prev:X}"])
-    return args
-
-
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None) -> Path | None:
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
@@ -872,7 +755,9 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         raise ValueError(f"unsupported font formats: {unknown}")
 
     node, converter = profile.get("font_node"), profile.get("font_converter")
-    font = FONT_DIR / "SourceHanSansSC-Regular.otf"
+    settings = spec.get("project_font", {})
+    font = (resources or ProjectAssets()).font_path(settings["source"]) if settings.get("source") else FONT_DIR / "SourceHanSansSC-Regular.otf"
+    bpp = str(settings.get("bpp", 4))
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
@@ -882,6 +767,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     manifest = project_font_manifest(spec, sizes)
     # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
     cache_manifest = manifest + f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
+    if settings:
+        cache_manifest += f"# bpp: {bpp}\n# font: {font.name}\n# sha256: {_sha256_file(font)}\n"
     chars_path = header.with_suffix(".chars.txt")
     need_c = "lvgl" in wanted_formats
     need_bin = "bin" in wanted_formats
@@ -890,25 +777,28 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     header_ok = (not need_c) or header.is_file()
     if manifest_ok and header_ok and required and all(path.is_file() for path in required):
         return (dest_c_files[0] if need_c else dest_bin_files[0])
-    _write_text_if_changed(chars_path, cache_manifest)
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
     if not converter_ready:
+        if settings:
+            raise ValueError("生成工程自定义字库需要字体文件和随包 lv_font_conv")
+        _write_text_if_changed(chars_path, cache_manifest)
         if need_c:
             _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
         return None
     range_args = _font_range_args(project_text(spec))
+    chars_path.unlink(missing_ok=True)
     for size, destination_c, destination_bin in zip(sizes, dest_c_files, dest_bin_files):
         _check_cancel(cancel_event)
         if need_c:
             _report(progress_callback, f"生成 {size}px 项目字体")
-            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "lvgl", "-o", str(destination_c), *range_args]
+            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", bpp, "--no-compress", "--format", "lvgl", "-o", str(destination_c), *range_args]
             result = _run_cancellable(command, cancel_event=cancel_event)
             if result.returncode:
                 raise RuntimeError(f"LVGL 字体转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
             destination_c.write_text(_patch_converted_font_c(destination_c.read_text(encoding="utf-8"), font, destination_c), encoding="utf-8", newline="\n")
         if need_bin:
             _report(progress_callback, f"生成 {size}px 预览字体 bin")
-            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", "4", "--no-compress", "--format", "bin", "-o", str(destination_bin), *range_args]
+            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", bpp, "--no-compress", "--format", "bin", "-o", str(destination_bin), *range_args]
             result = _run_cancellable(command, cancel_event=cancel_event)
             if result.returncode:
                 raise RuntimeError(f"LVGL 预览字体 bin 转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
@@ -926,15 +816,16 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         for stale in font_dir.glob("ui_project_font_*.bin"):
             if stale.name not in wanted_bins:
                 stale.unlink()
+    _write_text_if_changed(chars_path, cache_manifest)
     if need_c:
         return dest_c_files[0]
     return dest_bin_files[0] if dest_bin_files else None
 
 
-def materialize_display_fonts(spec: dict, out: Path) -> list[Path]:
+def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None) -> list[Path]:
     """Include the same exact bitmap sizes used by interactive preview in a hardware export."""
     sizes = project_font_sizes(spec)
-    if generate_project_font(spec, out, find_font_converter(), sizes=sizes) is None:
+    if generate_project_font(spec, out, find_font_converter(), sizes=sizes, resources=resources) is None:
         raise ValueError("等比适配导出需要项目字体与 lv_font_conv 转换工具")
     root = out / "dependencies" / "fonts"
     return [root / "ui_project_font.h", root / "ui_project_font.chars.txt",
@@ -946,6 +837,7 @@ def generate_preview_font_bins(
     out_dir: Path,
     profile: dict[str, str] | None = None,
     *,
+    resources: ProjectAssets | None = None,
     cancel_event: threading.Event | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> list[dict[str, Any]]:
@@ -964,8 +856,11 @@ def generate_preview_font_bins(
             cancel_event=cancel_event,
             progress_callback=progress_callback,
             formats=("bin",),
+            resources=resources,
         )
     except Exception:
+        if spec.get("project_font"):
+            raise
         return []
     sizes = project_font_sizes(spec)
     fonts: list[dict[str, Any]] = []
@@ -979,7 +874,7 @@ def generate_preview_font_bins(
                 "path": path,
                 "family": "cjk",
                 "digest": _sha256_file(path),
-                "bpp": 4,
+                "bpp": spec.get("project_font", {}).get("bpp", 4),
             })
     return fonts
 
@@ -1851,7 +1746,7 @@ def create_project(
     ui_sources = [path for path in sources if dependencies not in path.parents]
     sizes = _generation_font_sizes(project_spec, generated_dir, sources=ui_sources)
     font_profile = {**find_font_converter(), **profile}
-    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes)
+    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes, resources=resources)
     sources = [path for path in sources if path.parent != font_dir]
     if font is not None:
         sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)

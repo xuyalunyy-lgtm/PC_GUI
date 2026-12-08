@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lower validated DSL into ProjectIR."""
 from __future__ import annotations
+from domain.component_props import visual_props
 
 from domain.widget_content import widget_content
 
@@ -206,6 +207,7 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
             props={str(key): str(value) for key, value in props.items()},
             widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry()),
             plain_root=bool(component.get("plain_root")),
+            visual_props=visual_props(component),
         ))
     screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
     return ProjectIR(

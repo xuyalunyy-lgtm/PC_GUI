@@ -169,10 +169,62 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   };
   $("canvas-locale").onchange = () => send("set_canvas_locale", { ...context(getState()), locale: $("canvas-locale").value });
 
+  const formats = ["auto", "RGB565", "RGB565A8", "ARGB8888", "A8", "L8", "I4"];
+  function formatChoices() {
+    const asset = $("format-asset").value;
+    options($("format-choice"), asset ? ["inherit", ...formats] : formats,
+      key => key === "inherit" ? "使用工程默认" : key, asset ? budget.image_formats[asset] || "inherit" : budget.image_format);
+  }
+  $("format-asset").onchange = formatChoices;
+  async function updateAssetSettings(settings) {
+    if (!current(budget)) return;
+    const result = await send("set_asset_settings", {...context(budget), ...settings});
+    if (result.ok && current(result)) showBudget(result);
+  }
+  $("format-choice").onchange = () => updateAssetSettings({asset: $("format-asset").value, image_format: $("format-choice").value});
+  function updateFont(importFont) {
+    return updateAssetSettings({import_font: importFont, font: {...budget.project_font,
+      bpp: Number($("font-bpp").value), characters: $("font-chars").value}});
+  }
+  $("font-save").onclick = () => updateFont(false);
+  $("font-import").onclick = () => updateFont(true);
+  $("font-reset").onclick = () => updateAssetSettings({font: {}});
+
+  $("expose-save").onclick = () => {
+    const state = getState();
+    return send("expose_component_prop", {...context(state), component: state.edit_scope?.name,
+      widget: state.selected_widget?.id, key: $("expose-name").value.trim(), field: $("expose-field").value,
+      default: $("expose-default").value.trim()});
+  };
+  $("expose-field").onchange = () => {
+    const w = getState().selected_widget;
+    $("expose-default").value = w?.[$("expose-field").value] || ($("expose-field").value === "asset" ? "" : "#000000");
+  };
+  for (const operation of ["capture", "apply", "remove"]) $("preset-" + operation).onclick = async () => {
+    const state = getState(), name = (operation === "capture" ? $("preset-name") : $("preset-list")).value.trim();
+    if (!name) { status("请填写或选择数据快照名称"); return; }
+    const replace = operation === "capture" && state.data_presets?.includes(name);
+    if ((replace || operation === "remove") && !await askConfirm(replace ? "替换数据快照？" : "删除数据快照？", name,
+      [{label: "取消", value: false}, {label: "确定", value: true}])) return;
+    const result = await send("data_preset", {...context(state), run_epoch: state.run_epoch, operation, name, replace});
+    if (result.ok && operation === "capture") $("preset-list").value = name;
+  };
+
   function showBudget(report) {
     budget = report;
     const bytes = n => n == null ? "未知（未计入）" : `${(n / 1024).toFixed(1)} KiB`;
     $("budget-total").textContent = `Flash ${bytes(report.flash)} · 单页峰值 RAM ${bytes(report.ram)}`;
+    $("budget-total").textContent += ` · 静态图片相对 ARGB8888 节省 ${report.image_saved_bytes} B`;
+    const readOnly = !!getState().run_mode;
+    $("image-formats").hidden = getState().lvgl_release !== "9.5.0";
+    options($("format-asset"), ["", ...report.assets.filter(a => !a.name.toLowerCase().endsWith(".gif")).map(a => a.name)],
+      key => key || "工程默认", $("format-asset").value);
+    formatChoices();
+    $("budget-font").textContent = report.project_font.source || "内置思源黑体";
+    $("font-bpp").value = String(report.project_font.bpp || 4);
+    $("font-chars").value = report.project_font.characters || "";
+    for (const id of ["format-choice", "font-save", "font-reset", "font-bpp", "font-chars"]) $(id).disabled = readOnly;
+    $("font-import").disabled = readOnly || !getState().desktop_file_io;
     if (report.styles) {
       const s = report.styles;
       $("budget-total").textContent += ` · ${s.pool_count} 个常量样式池，${s.flash} B Flash（去重 ${s.flash_dedup_percent}%）` +
@@ -182,7 +234,8 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     $("budget-ram").value = report.limits.ram_kb ?? "";
     $("budget-save").disabled = !!getState().run_mode;
     $("budget-rows").replaceChildren(...report.fonts.map(f => row(`字库 ${f.size} px`, `${f.glyphs} 字形 · ${f.bpp} bpp`, bytes(f.bytes))),
-      ...report.assets.map(a => row(a.name, a.format, bytes(a.bytes))), ...report.pages.map(p => row(p.name, `${p.objects} 个 LVGL 对象`, bytes(p.ram))));
+      ...report.assets.map(a => row(a.name, a.format, a.bytes == null ? bytes(null) : `${a.bytes} B` +
+        (a.saved_bytes != null ? `（节省 ${a.saved_bytes} B）` : ""))), ...report.pages.map(p => row(p.name, `${p.objects} 个 LVGL 对象`, bytes(p.ram))));
     $("budget-warnings").replaceChildren(...report.warnings.map(w => {
       const li = document.createElement("li"); li.textContent = w.message;
       if (w.page_id) {
@@ -355,6 +408,21 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   function sync(next, previous) {
     const changed = !previous || next.revision !== previous.revision || next.asset_context_token !== previous.asset_context_token;
     const selection = !previous || selectionContextKey(next) !== selectionContextKey(previous);
+    if (changed || previous?.run_mode !== next.run_mode) {
+      const names = next.data_presets || [];
+      options($("preset-list"), names, name => name, $("preset-list").value);
+      $("preset-apply").disabled = !next.run_mode || !names.length;
+      $("preset-remove").disabled = !names.length;
+    }
+    if (selection || changed || previous?.run_mode !== next.run_mode) {
+      $("component-expose").hidden = !next.edit_scope || next.run_mode || next.selected_ids?.length !== 1;
+      $("expose-field").querySelector('[value="asset"]').disabled = next.selected_widget?.type !== "image";
+      if (selection && !$("component-expose").hidden) {
+        $("expose-field").value = next.selected_widget.type === "image" ? "asset" : "bg_color";
+        $("expose-default").value = next.selected_widget[$("expose-field").value] || "#000000";
+        $("expose-name").value = "";
+      }
+    }
     if (changed || next.canvas_locale !== previous?.canvas_locale) {
       const locales = next.canvas_locales || [];
       options($("canvas-locale"), ["", ...locales], key => key || "原文", next.canvas_locale || "");

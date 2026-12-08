@@ -56,16 +56,15 @@ PREVIEW_STYLE_CODES = {
 }
 
 
-def _wire_op(op: dict[str, Any]) -> dict[str, Any]:
-    result = dict(op)
-    result["code"] = PREVIEW_OPCODE_CODES[result["op"]]
-    if result["op"] == "create":
-        result["kind_code"] = PREVIEW_WIDGET_CODES[result["kind"]]
-    if result["op"] == "apply_style":
-        result["style_code"] = PREVIEW_STYLE_CODES[result["name"]]
-        result["part_code"] = _PART_CODES[result["part"]]
-        result["state_code"] = _STATE_CODES[result["state"]]
-    return result
+def _set_wire_codes(op: dict[str, Any]) -> None:
+    kind = op["op"]
+    op["code"] = PREVIEW_OPCODE_CODES[kind]
+    if kind == "create":
+        op["kind_code"] = PREVIEW_WIDGET_CODES[op["kind"]]
+    elif kind == "apply_style":
+        op["style_code"] = PREVIEW_STYLE_CODES[op["name"]]
+        op["part_code"] = _PART_CODES[op["part"]]
+        op["state_code"] = _STATE_CODES[op["state"]]
 
 
 @dataclass
@@ -205,13 +204,15 @@ class PreviewProgramEmitter:
         initial = page_by_name.get(self.page_name or self.project.initial_page) or self.project.pages[0]
         self._emit_page(initial)
         self.ops.append({"op": PreviewOpcode.COMMIT.value})
+        for op in self.ops:
+            _set_wire_codes(op)
         return PreviewProgram(
             version=PREVIEW_PROGRAM_VERSION,
             generation=self.generation,
             screen={"width": self.project.screen_width, "height": self.project.screen_height},
             initial_page=initial.name,
             pages=[page.name for page in self.project.pages],
-            ops=[_wire_op(op) for op in self.ops],
+            ops=list(self.ops),
             unsupported=list(self.unsupported),
             handles={key: int(value) for key, value in self._handles.items()},
         )
@@ -516,7 +517,16 @@ class PreviewProgramEmitter:
             values.update(dict(widget.component_props))
             child_scope = f"{scoped_id}."
             for child in component.widgets:
+                for prop in component.visual_props:
+                    if prop.widget == child.object_id and prop.kind == "asset":
+                        from dataclasses import replace
+                        child = replace(child, asset=values[prop.key])
                 self._emit_widget(child, scope=child_scope, root_parent=handle, component_values=values)
+                for prop in component.visual_props:
+                    if prop.widget == child.object_id and prop.kind == "color":
+                        self.ops.append({"op": PreviewOpcode.APPLY_STYLE.value, "handle": self._handles[child_scope + child.object_id],
+                                         "name": prop.field, "value": {"kind": "color", "rgb": int(values[prop.key][1:], 16)},
+                                         "part": "main", "state": "default", "dsl_path": child.dsl_path})
 
 
 def emit_preview_program(

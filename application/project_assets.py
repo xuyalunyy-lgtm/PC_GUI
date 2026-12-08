@@ -73,6 +73,14 @@ def portable_asset_intents(spec: dict, resources: ProjectAssets, target: Project
             intents.transfer(name, destination, old, source, digest)
         except (OSError, ValueError) as exc:
             raise AssetConflict(f"{location}: {exc}") from exc
+    font = (spec.get("project_font") or {}).get("source")
+    if font:
+        source, destination = resources.font_path(font), target.font_path(font, must_exist=False)
+        digest, old = file_digest(source), file_digest(destination)
+        if digest is None or old is not None and old != digest:
+            raise AssetConflict(f"源字体已消失或目标已有不同内容的字体：{font}")
+        intents[destination] = old, source
+        intents.source_digests[destination] = digest
     for page in spec.get("pages", [spec]):
         for widget in page.get("widgets", ()):
             if "native_mp4" not in widget:

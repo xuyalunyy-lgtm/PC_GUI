@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from codegen.ir import ProjectIR as V2Project
+from codegen.component_props import instance_assets
 from domain.identifiers import image_symbol
 
 if TYPE_CHECKING:
@@ -57,7 +58,11 @@ def device_build(project: V2Project | V3Project, font_sources: Iterable[str] = (
         sources.append("ui_styles.c")
         sources.extend(("data/ui_data_bindings.c", "user/ui_device_data_port.c", "user/ui_data_port_v2_compat.c"))
         includes.append("data")
-    sources.extend(sorted({f"dependencies/lvgl_assets/{image_symbol(asset)}.c" for asset in images}))
+    image_names = set(images)
+    for scope in (*project.pages, *project.components):
+        image_names.update(asset for _, asset in instance_assets(project, scope.widgets))
+    image_names.update(p.default for c in project.components for p in c.visual_props if p.kind == "asset")
+    sources.extend(sorted({f"dependencies/lvgl_assets/{image_symbol(asset)}.c" for asset in image_names}))
     fonts = sorted(set(font_sources))
     if fonts:
         sources.extend(fonts)

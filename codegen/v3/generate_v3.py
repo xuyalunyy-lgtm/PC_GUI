@@ -19,6 +19,7 @@ from codegen.pipeline import (
 from domain.data_contract import binding_priority, ownership_priority
 from codegen.v3.ir import ProjectIR
 from codegen.v3.lower import lower_project
+from codegen.v3.page_cache import PageCache, fingerprint
 from codegen.v3.emitters.pages import emit_page_files
 from codegen.v3.emitters.router import emit_router_files
 from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_files
@@ -34,6 +35,10 @@ from codegen.v3.emitters.data import (
 )
 from codegen.v3.emitters.scenario import emit_scenario_runner, scenario_converter_script
 from infrastructure.project_assets import ProjectAssets
+
+
+_page_sources = PageCache()
+_delivery_preview = PageCache(8)
 
 
 def emit_common_header() -> str:
@@ -115,6 +120,7 @@ def emit_manifest(
     generated_rel: list[str],
     *,
     preview_program: dict | None = None,
+    preview_ops: int | None = None,
     lvgl_release: str | None = None,
     device: dict | None = None,
     build: DeviceBuild | None = None,
@@ -230,7 +236,7 @@ def emit_manifest(
         "wasm_preview": {
             "status": "emitter_ready",
             "protocol_version": 1,
-            "program_ops": len((preview_program or {}).get("ops") or []),
+            "program_ops": len((preview_program or {}).get("ops") or []) if preview_ops is None else preview_ops,
             "editor_only": True,
             "not_a_delivery_dependency": True,
         },
@@ -313,15 +319,26 @@ def generate_v3(
     mock_h, mock_c = emit_mock_data_port(ir)
     delivery.write("test_support/ui_mock_data_port.h", mock_h)
     delivery.write("test_support/ui_mock_data_port.c", mock_c)
-    delivery.write_json("test_support/ui_data_test_vectors.json", data_test_vectors(ir))
+    vectors = data_test_vectors(ir)
+    if project_dict.get("data_presets"):
+        vectors["data_presets"] = project_dict["data_presets"]
+    delivery.write_json("test_support/ui_data_test_vectors.json", vectors)
     scenario_h, scenario_c = emit_scenario_runner()
     delivery.write("test_support/ui_scenario_runner.h", scenario_h)
     delivery.write("test_support/ui_scenario_runner.c", scenario_c)
     delivery.write("test_support/scenario_to_c.py", scenario_converter_script())
 
-    for page in ir.pages:
-        header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font,
-                                         pool_plan=style_plan, catalog=catalog)
+    # A page references content-addressed style symbols; adding the first (or removing
+    # the last) pooled style changes its includes. Locale token collisions are global.
+    shared = fingerprint({key: value for key, value in project_dict.items() if key != "pages"})
+    symbols = fingerprint([catalog.strings, catalog.tabs]) if catalog else None
+    shared_key = (api_version, shared, symbols, bool(style_plan.pools), live_preview, embed_lvgl_font)
+    page_keys = {}
+    for page, raw_page in zip(ir.pages, project_dict["pages"]):
+        key = (page.dsl_path, fingerprint(raw_page), shared_key)
+        page_keys[page.name] = key
+        header, source = _page_sources.get_or_build(key, lambda: emit_page_files(
+            ir, page, live_preview=live_preview, embed_font=embed_lvgl_font, pool_plan=style_plan, catalog=catalog))
         delivery.write(f"pages/ui_page_{page.name}.h", header)
         delivery.write(f"pages/ui_page_{page.name}.c", source, cache_text=True)
 
@@ -355,7 +372,7 @@ def generate_v3(
     delivery.write("CMakeLists.txt", build.cmake(ir.project))
     from codegen.v3.quality import write_quality_artifacts
     from codegen.v3.resources import collect_resources, estimate_context_bytes, write_migration_report
-    from codegen.v3.preview_program import write_preview_program
+    from codegen.v3.preview_program import emit_preview_program
 
     resources_records = collect_resources(ir)
     context_budget = estimate_context_bytes(ir)
@@ -367,8 +384,13 @@ def generate_v3(
             context_budget=context_budget,
         )
     )
-    preview_path, preview_program = write_preview_program(out / "preview" / "preview_program.json", ir)
-    delivery.paths.append(preview_path)
+    def build_preview():
+        program = emit_preview_program(ir)
+        return program.to_json(), len(program.ops)
+
+    preview_text, op_count = _delivery_preview.get_or_build(
+        (page_keys[ir.initial_page], tuple(page_keys)), build_preview)
+    delivery.write("preview/preview_program.json", preview_text)
     quality_paths = write_quality_artifacts(
         out,
         ir,
@@ -389,7 +411,7 @@ def generate_v3(
     manifest = emit_manifest(
         ir,
         generated_rel,
-        preview_program=preview_program.to_dict(),
+        preview_ops=op_count,
         device=device,
         build=build,
         resources_records=resources_records,

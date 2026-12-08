@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 import os
 import re
@@ -1343,8 +1342,7 @@ def _append_board_scaffold(project: dict[str, Any], out: Path, paths: list[Path]
 
 def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None) -> list[Path]:
     from domain.display_profile import project_for_display
-    project = normalize_project(spec)
-    validate_project(project)
+    project = normalize_project(spec, copy_data=False)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
@@ -1358,6 +1356,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
         from codegen.generate_v2 import generate_v2
         paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
+    validate_project(project)
     return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
 
@@ -1634,80 +1633,18 @@ def _verify_staged_source(source: Path) -> int:
     return 1 if errors else 0
 
 
-def _publish_cli_project(args: argparse.Namespace) -> int:
-    from application.project_changes import ChangeRejected, apply_change, plan_change
-    from application.project_export import prepare_export
-    from application.document_lifecycle import canonical_dsl_text
-    from application.editor_core import ProjectDocument
-    from infrastructure.publication import file_digest, publish_files, recover_publication
-    from application.project_diagnostics import has_errors
-
-    # Retain lexical path components: publication rejects reparse points
-    # rather than silently following them into a different output tree.
-    document_path, output = args.spec.absolute(), args.output.absolute()
-    recover_publication(document=document_path, output=output)
-    raw = document_path.read_bytes()
-    base_digest = hashlib.sha256(raw).hexdigest()
-    original = json.loads(raw.decode("utf-8"))
-    validate_spec(original)
-    document = ProjectDocument(original)
-    tuning = args.command == "tune"
-    candidate = copy.deepcopy(original) if tuning else original
-    if tuning:
-        for change in args.changes:
-            set_property(candidate, change)
-
-    resources = ProjectAssets(document_path.parent / "images")
-    plan = plan_change(document, candidate, resources=resources,
-                       missing_asset_level="error" if args.strict else "warning")
-    for issue in plan.issues:
-        stream = sys.stderr if issue.level == "error" else sys.stdout
-        print(f"{issue.level}: {issue.message}", file=stream)
-    if has_errors(plan.issues):
-        return 1
-    transaction = apply_change(document, plan)
-    spec = document.spec
-
-    def guard() -> None:
-        if file_digest(document_path) != base_digest:
-            raise ChangeRejected(f"input project changed during export: {args.spec}")
-
-    with prepare_export(output, spec, emit=lambda staging: generate(spec, staging, preserve=True, resources=resources),
-                        verify=_verify_staged_source) as prepared:
-        if document_path in prepared.files or document_path in prepared.paths:
-            raise ChangeRejected(f"generated output overlaps the input project: {args.spec}")
-        files = dict(prepared.files)
-        if tuning and transaction is not None:
-            files[document_path] = (base_digest, canonical_dsl_text(spec).encode("utf-8"))
-        publish_files(files, document=document_path, output=output, guard=guard)
-        for path in prepared.paths:
-            print(args.output / path.relative_to(output))
-    return 0
-
-
-def _migrate_cli_assets(args: argparse.Namespace) -> int:
-    from application.project_assets import legacy_candidates, migrate_legacy_assets
-    from infrastructure.publication import recover_publication
-
-    document_path = args.spec.absolute()
-    if args.apply:
-        recover_publication(document=document_path)
-    spec = json.loads(document_path.read_text(encoding="utf-8"))
-    validate_spec(spec)
-    resources = ProjectAssets(document_path.parent / "images")
-    candidates = legacy_candidates(spec, resources)
-    for row in candidates:
-        print(f"{row['source']} -> images/{row['asset']}")
-    if args.apply and candidates:
-        migrate_legacy_assets(spec, resources, candidates)
-    return 0
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Native Qt/LVGL UI productivity tool")
     sub = parser.add_subparsers(dest="command", required=True)
     gen = sub.add_parser("generate"); gen.add_argument("spec", type=Path); gen.add_argument("-o", "--output", type=Path, required=True)
     gen.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
+    from codegen.board_scaffolds import BOARD_TARGET_IDS
+    gen.add_argument("--board-target", choices=sorted(BOARD_TARGET_IDS))
+    gen.add_argument("--compile-check", action="store_true", help="使用随包 clang 严格编译预检，失败不发布")
+    for action in ("pack", "unpack"):
+        archive = sub.add_parser(action, help="打包或展开 .lvglproj.zip")
+        archive.add_argument("source", type=Path)
+        archive.add_argument("-o", "--output", type=Path, required=True)
     tune = sub.add_parser("tune"); tune.add_argument("spec", type=Path); tune.add_argument("--set", dest="changes", action="append", required=True); tune.add_argument("-o", "--output", type=Path, required=True)
     tune.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
     migrate = sub.add_parser("migrate-assets", help="列出可从旧共享目录显式迁入的图片")
@@ -1719,6 +1656,14 @@ def main() -> int:
     sub.add_parser("doctor")
     args = parser.parse_args()
     try:
+        if args.command in ("pack", "unpack"):
+            from application.project_archive import pack_project, unpack_project
+            if args.command == "pack":
+                source = args.source.absolute()
+                print(pack_project(json.loads(source.read_bytes()), ProjectAssets(source.parent / "images"), args.output))
+            else:
+                print(unpack_project(args.source, args.output))
+            return 0
         if args.command == "sync":
             sync(args.source, args.output)
             print(args.output)
@@ -1730,8 +1675,10 @@ def main() -> int:
         if args.command == "doctor":
             return doctor()
         if args.command == "migrate-assets":
-            return _migrate_cli_assets(args)
-        return _publish_cli_project(args)
+            from application.cli_export import migrate_cli_assets
+            return migrate_cli_assets(args)
+        from application.cli_export import publish_cli_project
+        return publish_cli_project(args, generate=generate, set_property=set_property, verify=_verify_staged_source)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
         return 2

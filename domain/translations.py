@@ -10,12 +10,13 @@ from collections.abc import Iterator
 
 def _fields(project: dict) -> Iterator[tuple[str, dict, str]]:
     """Yield the actual text slots, before component prop interpolation."""
+    visual = {c["name"]: c.get("prop_bindings", {}) for c in project.get("components", [])}
     for collection in ("pages", "components"):
         for scope in project.get(collection) or []:
             prefix = f"{collection}.{scope['name']}"
             defaults = scope.get("props") or {}
             for name, value in defaults.items():
-                if isinstance(value, str):
+                if isinstance(value, str) and name not in scope.get("prop_bindings", {}):
                     yield f"{prefix}.props.{name}", defaults, name
             for widget in scope.get("widgets") or []:
                 path = f"{prefix}.{widget['id']}"
@@ -28,7 +29,7 @@ def _fields(project: dict) -> Iterator[tuple[str, dict, str]]:
                         yield key or f"{path}.{field}", widget, field
                 props = widget.get("props") or {}
                 for name, value in props.items():
-                    if isinstance(value, str):
+                    if isinstance(value, str) and name not in visual.get(widget.get("component"), {}):
                         yield f"{path}.props.{name}", props, name
                 for trigger, event in (widget.get("events") or {}).items():
                     if event.get("action") == "set" and event.get("property") == "text":

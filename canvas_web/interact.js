@@ -235,6 +235,7 @@
           mode: "resize",
           id,
           direction: handle.dataset.direction || "se",
+          snapTargets: this.collectSnapTargets(new Set([id])),
           startX: pt.x,
           startY: pt.y,
           orig: { x: node.x, y: node.y, w: node.w, h: node.h },
@@ -534,6 +535,18 @@
         if (direction.includes("e")) right = Math.max(left + 8, snap(this.drag.orig.x + this.drag.orig.w + dx));
         if (direction.includes("n")) top = Math.min(bottom - 8, snap(this.drag.orig.y + dy));
         if (direction.includes("s")) bottom = Math.max(top + 8, snap(this.drag.orig.y + this.drag.orig.h + dy));
+        const guides = {x: [], y: []};
+        const edge = (value, axis, allowed) => {
+          const targets = this.drag.snapTargets?.[axis === "x" ? "xs" : "ys"] || [];
+          const hit = this.snapAxis(value, 0, targets, SNAP_THRESHOLD);
+          if (!hit || !allowed(hit.value)) return value;
+          guides[axis].push(hit.guide);
+          return hit.value;
+        };
+        if (direction.includes("w")) left = edge(left, "x", v => v <= right - 8);
+        if (direction.includes("e")) right = edge(right, "x", v => v >= left + 8);
+        if (direction.includes("n")) top = edge(top, "y", v => v <= bottom - 8);
+        if (direction.includes("s")) bottom = edge(bottom, "y", v => v >= top + 8);
         node.x = left;
         node.y = top;
         node.w = right - left;
@@ -549,7 +562,7 @@
             height: node.h,
           });
         }
-        this.updateHud([node], null);
+        this.updateHud([node], guides);
       }
       if (started && global.CanvasApp && global.CanvasApp.recordPerformance) {
         global.CanvasApp.recordPerformance("overlay_ms", global.performance.now() - started);

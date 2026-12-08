@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.component_props import instance_fields
 from codegen.widget_content import content_parent, emit_content
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
@@ -70,7 +71,8 @@ def emit_widget_create(
         comp_storage = f"page->components.{widget.c_ident}"
         router_arg = "page->router, " if project.generator_api_version >= 4 else ""
         if widget.component_props:
-            fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in widget.component_props)
+            component = next(c for c in project.components if c.name == widget.component_name)
+            fields = instance_fields(component, widget.component_props)
             source.line(f"ui_component_{widget.component_name}_props_t {widget.c_ident}_props = {{ {fields} }};")
             source.line(
                 f"if (!ui_component_{widget.component_name}_init(&{comp_storage}, {router_arg}{parent_c}, "

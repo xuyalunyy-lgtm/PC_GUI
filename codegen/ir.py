@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Immutable intermediate representation for LVGL code generation."""
 from __future__ import annotations
-
-from domain.widget_content import WidgetContent
-
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from domain.component_props import VisualProp
+from domain.widget_content import WidgetContent
 
 
 @dataclass(frozen=True)
@@ -123,6 +123,7 @@ class ComponentIR:
     props: dict[str, str]
     widgets: tuple[WidgetIR, ...]
     plain_root: bool = False
+    visual_props: tuple[VisualProp, ...] = ()
 
 
 @dataclass(frozen=True)

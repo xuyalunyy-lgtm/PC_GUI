@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Typed immutable Project IR for Generator API v3."""
 from __future__ import annotations
+from domain.component_props import VisualProp
 
 from domain.widget_content import WidgetContent
 
@@ -18,6 +19,7 @@ from codegen.v3.enums import (
 )
 from codegen.v3.types import (
     BindingRef,
+    Color,
     DataPointIR,
     EventPayload,
     FlexLayout,
@@ -93,6 +95,7 @@ class ComponentIR:
     # device point IDs remain exclusively in the generated route table.
     data_ports: tuple[dict[str, Any], ...] = ()
     plain_root: bool = False
+    visual_props: tuple[VisualProp, ...] = ()
 
 
 @dataclass(frozen=True)

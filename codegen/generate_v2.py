@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
 from __future__ import annotations
-
+from codegen.component_props import instance_assets, instance_fields
+from codegen.v2_widgets import (
+    _POOLED_STYLE_KEYS, _creator, _emit_image_source, _emit_layout, _emit_motion,
+    _emit_widget_style_rules, _size_expr, _widget_creation, emit_component_files,
+)
 from codegen.widget_content import content_parent, emit_content
 
 import hashlib
@@ -12,10 +16,10 @@ from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
-from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, emit_router_locale, has_locale_binding, v2_component_locale_override
-from codegen.motion import emit_entry, emit_navigation, motion_header, uses_motion
+from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, emit_router_locale, has_locale_binding
+from codegen.motion import emit_navigation, motion_header, uses_motion
 from codegen.device_requirements import compile_checks
-from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
+from codegen.ir import BindingIR, PageIR, PixelSize, ProjectIR, WidgetIR
 from codegen.lower import lower_project
 from codegen.pipeline import (
     DeliveryCollector,
@@ -38,14 +42,6 @@ from infrastructure.project_assets import ProjectAssets
 from domain.identifiers import image_safe_identifiers, image_symbol
 
 
-def _size_expr(size: SizeExpr) -> str:
-    if isinstance(size, PixelSize):
-        return str(size.value)
-    if isinstance(size, PercentSize):
-        return f"LV_PCT({int(size.value)})"
-    return "LV_SIZE_CONTENT"
-
-
 def _enum_token(prefix: str, key: str) -> str:
     token = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
     return f"{prefix}_{token}"
@@ -54,9 +50,6 @@ def _enum_token(prefix: str, key: str) -> str:
 def _style_fingerprint(props: dict[str, Any]) -> str:
     payload = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
-
-
-_POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
 
 
 def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:
@@ -157,41 +150,6 @@ def emit_controls_header(project: ProjectIR) -> str:
     header.line("}")
     header.line("#endif")
     return header.text()
-
-
-def _creator(widget: WidgetIR, lvgl_version: str) -> str:
-    button = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
-    image = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
-    mapping = {
-        "label": "lv_label_create", "button": button, "slider": "lv_slider_create",
-        "bar": "lv_bar_create", "arc": "lv_arc_create", "switch": "lv_switch_create",
-        "checkbox": "lv_checkbox_create", "dropdown": "lv_dropdown_create",
-        "roller": "lv_roller_create", "textarea": "lv_textarea_create",
-        "keyboard": "lv_keyboard_create", "list": "lv_list_create", "table": "lv_table_create",
-        "tabview": "lv_tabview_create", "tileview": "lv_tileview_create",
-        "chart": "lv_chart_create", "scale": "lv_scale_create", "meter": "lv_scale_create",
-        "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image,
-        "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create",
-    }
-    if lvgl_version == "8":
-        mapping.update(image="ui_image_box_create", meter="ui_meter_create")
-    elif widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
-        return "lv_gif_create"
-    if widget.props.get("component"):
-        return f"comp_{widget.props['component']}_create"
-    if widget.type not in mapping:
-        raise ValueError(f"unsupported widget type '{widget.type}' at {widget.dsl_path}")
-    return mapping[widget.type]
-
-
-def _widget_creation(widget: WidgetIR, parent: str, version: str) -> str:
-    args = parent
-    if version == "8":
-        if widget.type == "tabview":
-            args += ", LV_DIR_TOP, 40"
-        elif widget.type == "spinner":
-            args += ", 1000, 60"
-    return f"{_creator(widget, version)}({args})"
 
 
 _EVENT_CODES = {
@@ -325,7 +283,7 @@ def emit_page_files(
         image_symbol(str(widget.props["asset"]))
         for widget in page.widgets
         if widget.type == "image" and widget.props.get("asset")
-    })
+    } | {image_symbol(asset) for _, asset in instance_assets(project, page.widgets)})
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
@@ -466,7 +424,8 @@ def emit_page_files(
         elif widget.props.get("component"):
             instance_props = widget.props.get("props") if isinstance(widget.props.get("props"), dict) else {}
             if instance_props:
-                fields = ", ".join(f".{key} = {c_utf8_string(value)}" for key, value in instance_props.items())
+                component = next(c for c in project.components if c.name == widget.props["component"])
+                fields = instance_fields(component, instance_props.items())
                 source.line(f"ui_component_{widget.props['component']}_props_t {widget.c_ident}_props = {{ {fields} }};")
                 source.line(
                     f"page->{widget.c_ident} = ui_component_{widget.props['component']}_create_with_props("
@@ -1201,333 +1160,6 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
 }
 """
     return header, source
-
-
-def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str, *, on_failure: str,
-                       bound_init: str | None = None) -> None:
-    asset = str(widget.props["asset"])
-    symbol = image_symbol(asset)
-    if version == "8":
-        align = widget.props.get("image_align", "contain")
-        if align == "center":
-            scale = min(65535, int(widget.props.get("image_scale", 256)))
-            source.line(f"lv_img_set_zoom(lv_obj_get_child({obj}, 0), {scale});")
-        else:
-            cover = "(void *)(uintptr_t)1" if align == "cover" else "NULL"
-            source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_SIZE_CHANGED, {cover});")
-            source.line(f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_REFRESH, {cover});")
-        load = f"{bound_init}(page, {obj}, &{symbol})" if bound_init else f"ui_image_set_src({obj}, &{symbol})"
-        source.begin_block(f"if (!{load})")
-        if bound_init:
-            source.line(f'LV_LOG_ERROR("Cannot initialize image %s (design asset: %s)", {c_utf8_string(widget.user_id)}, {c_utf8_string(asset)});')
-        else:
-            source.line(f'LV_LOG_ERROR("Cannot load image: %s", {c_utf8_string(asset)});')
-        source.line(on_failure)
-        source.end_block()
-        return
-    if asset.lower().endswith(".gif"):
-        source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
-        source.line(f"lv_gif_set_src({obj}, &{symbol});")
-    else:
-        source.line(f"lv_image_set_src({obj}, &{symbol});")
-    align = {
-        "contain": "LV_IMAGE_ALIGN_CONTAIN",
-        "stretch": "LV_IMAGE_ALIGN_STRETCH",
-        "cover": "LV_IMAGE_ALIGN_COVER",
-        "center": "LV_IMAGE_ALIGN_CENTER",
-    }.get(str(widget.props.get("image_align", "contain")), "LV_IMAGE_ALIGN_CONTAIN")
-    source.line(f"lv_image_set_inner_align({obj}, {align});")
-    scale = int(widget.props.get("image_scale", 256))
-    if scale != 256:
-        source.line(f"lv_image_set_scale({obj}, {scale});")
-
-
-def _emit_motion(source, widget, obj, version, visual=None):
-    animation = widget.props.get("animation") or {}
-    if animation.get("value_ms"):
-        prop = "anim_time" if version == "8" else "anim_duration"
-        source.line(f"lv_obj_set_style_{prop}({obj}, {animation['value_ms']}, LV_PART_MAIN);")
-    emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual)
-
-
-def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, version="9"):
-    if not widget.style:
-        return
-    groups = [("main", "default", widget.style.props)]
-    groups.extend((rule.part, rule.state, rule.props) for rule in widget.style.rules)
-    for index, (part, state, props) in enumerate(groups):
-        selector = f"LV_PART_{part.upper()}"
-        if state != "default":
-            selector += f" | LV_STATE_{state.upper()}"
-        for key, value in props.items():
-            if key == "font_family" or (pooled and index == 0 and key in _POOLED_STYLE_KEYS):
-                continue
-            if key == "font_size":
-                size = int(value)
-                if embed_font:
-                    source.line(f"lv_obj_set_style_text_font({obj}, &ui_project_font_{size}, {selector});")
-                else:
-                    source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
-                    source.line(f"lv_obj_set_style_text_font({obj}, &lv_font_montserrat_{size}, {selector});")
-                    source.line("#endif")
-            elif key in {"indicator_color", "knob_color"}:
-                target = "LV_PART_INDICATOR" if key == "indicator_color" else "LV_PART_KNOB"
-                source.line(f"lv_obj_set_style_bg_color({obj}, lv_color_hex(0x{value[1:]}), {target});")
-            else:
-                if key.endswith("_color"):
-                    expr = f"lv_color_hex(0x{value[1:]})"
-                elif key == "text_align":
-                    expr = f"LV_TEXT_ALIGN_{value.upper()}"
-                else:
-                    expr = str(int(value))
-                if version == "8":
-                    if key in {"transform_scale_x", "transform_scale_y"}:
-                        if props.get("transform_scale_x", 256) != props.get("transform_scale_y", 256):
-                            raise ValueError("LVGL 8 仅支持等比缩放，请使用 transform_scale")
-                        if key == "transform_scale_y":
-                            continue
-                        key = "transform_scale"
-                    key = {"transform_scale": "transform_zoom", "transform_rotation": "transform_angle"}.get(key, key)
-                source.line(f"lv_obj_set_style_{key}({obj}, {expr}, {selector});")
-
-
-def _grid_track(value: Any) -> str:
-    text = str(value).strip().lower()
-    if text in {"content", "auto"}:
-        return "LV_GRID_CONTENT"
-    if text.endswith("fr"):
-        return f"LV_GRID_FR({max(1, int(float(text[:-2] or 1)))})"
-    return str(int(float(text)))
-
-
-def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> None:
-    if widget.layout:
-        props = widget.layout.props
-        if widget.layout.type == "flex":
-            flow = str(props.get("flow", "row_wrap")).upper()
-            source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_FLEX);")
-            source.line(f"lv_obj_set_flex_flow({obj}, LV_FLEX_FLOW_{flow});")
-            aligns = [f"LV_FLEX_ALIGN_{props.get(key, 'start').upper()}" for key in ("main_place", "cross_place", "track_place")]
-            source.line(f"lv_obj_set_flex_align({obj}, {', '.join(aligns)});")
-        elif widget.layout.type == "grid":
-            source.line(f"lv_obj_set_layout({obj}, LV_LAYOUT_GRID);")
-            names = []
-            for axis, alias in (("columns", "col_dsc"), ("rows", "row_dsc")):
-                tracks = props.get(axis) or props.get(alias)
-                name = "NULL"
-                if tracks:
-                    name = f"{widget.c_ident}_{alias}"
-                    values = ", ".join(_grid_track(track) for track in tracks)
-                    coord = "lv_coord_t" if version == "8" else "int32_t"
-                    source.line(f"static const {coord} {name}[] = {{ {values}, LV_GRID_TEMPLATE_LAST }};")
-                names.append(name)
-            if names != ["NULL", "NULL"]:
-                source.line(f"lv_obj_set_grid_dsc_array({obj}, {', '.join(names)});")
-        for axis in ("row", "column"):
-            if f"{axis}_gap" in props:
-                source.line(f"lv_obj_set_style_pad_{axis}({obj}, {int(props[f'{axis}_gap'])}, LV_PART_MAIN);")
-    if widget.grid:
-        cell = widget.grid
-        source.line(f"lv_obj_set_grid_cell({obj}, LV_GRID_ALIGN_{cell.x_align.upper()}, {cell.column}, {cell.column_span}, "
-                    f"LV_GRID_ALIGN_{cell.y_align.upper()}, {cell.row}, {cell.row_span});")
-
-
-def emit_component_files(component, *, embed_font: bool = False, version: str = "9",
-                         catalog: LocaleCatalog | None = None) -> tuple[str, str]:
-    name = component.name
-    external_bindings = [
-        (widget, binding)
-        for widget in component.widgets
-        for binding in widget.bindings
-        if "/external_control/" in binding.dsl_path
-    ]
-
-    def component_widget_expr(widget: WidgetIR) -> str:
-        """Resolve a generated child without storing business/data identifiers."""
-        by_id = {item.user_id: item for item in component.widgets}
-        path: list[WidgetIR] = []
-        current: WidgetIR | None = widget
-        while current is not None:
-            path.append(current)
-            current = by_id.get(current.parent_id) if current.parent_id else None
-        expr = "component"
-        for child in reversed(path):
-            if child.parent_id:
-                expr = content_parent(expr, by_id[child.parent_id].content)
-            expr = f"lv_obj_get_child({expr}, {child.sibling_index})"
-        return expr
-
-    header = CWriter()
-    header.line("#pragma once")
-    header.include_local("lvgl.h")
-    header.include_sys("stdbool.h")
-    header.include_sys("stdint.h")
-    props_type = f"ui_component_{name}_props_t"
-    if catalog and any(v2_component_locale_override(widget) for widget in component.widgets):
-        header.comment("V2 component handles are LVGL objects. Reserve one flag on externally writable text widgets.")
-        header.line("#ifndef UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG")
-        header.line("#define UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG LV_OBJ_FLAG_USER_4")
-        header.line("#endif")
-    header.begin_block(f"typedef struct")
-    if component.props:
-        for key in component.props:
-            header.line(f"const char *{key};")
-    else:
-        header.line("uint8_t _unused;")
-    header.end_block(f" {props_type};")
-    header.line(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h);")
-    header.line(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props);")
-    value_types = {
-        "text": "const char *", "options": "const char *", "value": "int32_t",
-        "checked": "bool", "visible": "bool", "enabled": "bool", "asset": "const void *",
-        "bg_color": "uint32_t", "text_color": "uint32_t",
-    }
-    for widget, binding in external_bindings:
-        value_type = value_types.get(binding.prop)
-        if value_type:
-            header.line(f"bool ui_component_{name}_{widget.c_ident}_set_{binding.prop}(lv_obj_t *component, {value_type} value);")
-    # alias for emitter creator names used above
-    header.line(f"#define comp_{name}_create ui_component_{name}_create")
-    header.line(f"#define comp_{name}_create_with_props ui_component_{name}_create_with_props")
-
-    source = CWriter()
-    source.include_local(f"ui_component_{name}.h")
-    if catalog:
-        source.include_local("ui_i18n.h")
-    if any(w.props.get("animation") for w in component.widgets):
-        source.include_local("ui_motion.h")
-    if version == "8":
-        source.include_local("ui_lvgl8.h")
-    if embed_font:
-        source.include_local("ui_project_font.h")
-    image_assets = sorted({image_symbol(str(widget.props["asset"])) for widget in component.widgets
-                           if widget.type == "image" and widget.props.get("asset")})
-    label_names = {
-        widget.c_ident: widget.button_label_ident or f"{widget.c_ident}_label"
-        for widget in component.widgets if widget.type == "button" and "text" in widget.props
-    }
-    local_names = image_safe_identifiers(
-        [*(widget.c_ident for widget in component.widgets), *label_names.values()], image_assets,
-        reserved=("w", "h", "props", "chart_series", "chart_samples", "sample_index"),
-    )
-    for symbol in image_assets:
-        source.line(f"LV_IMAGE_DECLARE({symbol});")
-    source.blank()
-    source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
-    source.line("(void)props;")
-    source.line("if (!parent) return NULL;")
-    source.line("lv_obj_t *root = lv_obj_create(parent);")
-    source.line("if (!root) return NULL;")
-    if component.plain_root:
-        source.line("lv_obj_remove_style_all(root);")
-    source.line("lv_obj_set_size(root, w, h);")
-    source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
-    parents: dict[str | None, str] = {None: "root"}
-    for widget in component.widgets:
-        obj = local_names.get(widget.c_ident, widget.c_ident)
-        source.source_marker(widget.dsl_path, entity="component_widget", object_id=widget.user_id)
-        parent_c = parents.get(widget.parent_id, "root")
-        source.line(f"lv_obj_t *{obj} = {_widget_creation(widget, parent_c, version)};")
-        source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
-        source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
-        source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
-        parents[widget.user_id] = content_parent(obj, widget.content)
-        emit_content(source, obj, widget.content, version=version, value=widget.props.get("value"),
-                     failure="lv_obj_delete(root); return NULL;")
-        _emit_layout(source, widget, obj, version)
-        if widget.type in {"slider", "bar", "arc"}:
-            low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))
-            value = int(widget.props.get("value", low))
-            source.line(f"lv_{widget.type}_set_range({obj}, {low}, {high});")
-            anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
-            source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
-        if widget.type in {"switch", "checkbox"} and widget.props.get("checked"):
-            source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
-        _emit_widget_style_rules(source, widget, obj, embed_font, version=version)
-        _emit_motion(source, widget, obj, version)
-        if widget.type == "image" and widget.props.get("asset"):
-            _emit_image_source(source, widget, obj, version, on_failure="lv_obj_delete(root); return NULL;")
-        if widget.type == "label" and "text" in widget.props:
-            text = str(widget.props["text"])
-            if text.startswith("{{") and text.endswith("}}") and text[2:-2] in component.props:
-                key = text[2:-2]
-                source.line(f"lv_label_set_text({obj}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
-            else:
-                source.line(f"lv_label_set_text({obj}, {c_utf8_string(text)});")
-        if widget.type == "button" and "text" in widget.props:
-            label_ident = label_names[widget.c_ident]
-            label_ident = local_names.get(label_ident, label_ident)
-            source.line(f"lv_obj_t *{label_ident} = lv_label_create({obj});")
-            source.line(f"if (!{label_ident}) {{ lv_obj_delete(root); return NULL; }}")
-            source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
-            source.line(f"lv_obj_center({label_ident});")
-        if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
-            setters = {
-                "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options",
-                "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
-            }
-            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
-            source.line(f"{setters[widget.type]}({obj}, {c_utf8_string(str(widget.props['text']))}{extra});")
-    source.line("return root;")
-    source.end_block()
-    source.blank()
-    source.begin_block(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h)")
-    source.line(f"return ui_component_{name}_create_with_props(parent, w, h, NULL);")
-    source.end_block()
-    for widget, binding in external_bindings:
-        prop = binding.prop
-        value_type = value_types.get(prop)
-        if not value_type:
-            continue
-        source.blank()
-        source.begin_block(f"bool ui_component_{name}_{widget.c_ident}_set_{prop}(lv_obj_t *component, {value_type} value)")
-        source.line("if (!component) return false;")
-        source.line(f"lv_obj_t *widget = {component_widget_expr(widget)};")
-        source.line("if (!widget) return false;")
-        if prop in {"text", "options"}:
-            if widget.type == "button":
-                source.line("lv_obj_t *label = lv_obj_get_child(widget, 0);")
-                source.line("if (!label) return false;")
-                source.line("lv_label_set_text(label, value);")
-            elif widget.type == "roller":
-                source.line("lv_roller_set_options(widget, value, LV_ROLLER_MODE_NORMAL);")
-            else:
-                setter = {
-                    "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text",
-                    "dropdown": "lv_dropdown_set_options", "textarea": "lv_textarea_set_text",
-                }.get(widget.type)
-                if setter:
-                    source.line(f"{setter}(widget, value);")
-                else:
-                    source.line("return false;")
-            if catalog and v2_component_locale_override(widget):
-                source.line("lv_obj_add_flag(widget, UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG);")
-        elif prop == "value":
-            if widget.type == "arc":
-                source.line("lv_arc_set_value(widget, value);")
-            else:
-                ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"
-                source.line(f"lv_{widget.type}_set_value(widget, value, {ease});")
-        elif prop == "checked":
-            source.line("if (value) lv_obj_add_state(widget, LV_STATE_CHECKED); else lv_obj_remove_state(widget, LV_STATE_CHECKED);")
-        elif prop == "visible":
-            source.line("if (value) lv_obj_remove_flag(widget, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(widget, LV_OBJ_FLAG_HIDDEN);")
-        elif prop == "enabled":
-            source.line("if (value) lv_obj_remove_state(widget, LV_STATE_DISABLED); else lv_obj_add_state(widget, LV_STATE_DISABLED);")
-        elif prop == "asset":
-            if version == "8":
-                source.line("if (!ui_image_set_src(widget, value)) return false;")
-            else:
-                source.line("lv_image_set_src(widget, value);")
-        elif prop == "bg_color":
-            source.line("lv_obj_set_style_bg_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
-        elif prop == "text_color":
-            source.line("lv_obj_set_style_text_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
-        source.line("return true;")
-        source.end_block()
-    if catalog:
-        catalog.component_function(header, source, component, version, v2_access=component_widget_expr)
-    return header.text(), source.text()
 
 
 def emit_manifest(project: ProjectIR, *, build: DeviceBuild | None = None) -> str:

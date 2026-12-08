@@ -258,6 +258,7 @@ def empty_project() -> dict:
         "project": "project",
         "framework": "lvgl",
         "lvgl_version": "9",
+        "image_format": "auto",
         "screen": {"width": 320, "height": 240},
         "initial_page": "main",
         "pages": [{"name": "main", "widgets": []}],

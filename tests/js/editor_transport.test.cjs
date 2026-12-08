@@ -305,6 +305,29 @@ test("mode requests stay available and the latest choice wins before and during 
   assert.equal(feedback.dataset.state, "success");
 });
 
+test("compact preview edits preserve the base and recover when a revision was missed", () => {
+  const { bridge, sent } = harness();
+  const options = { page: "main", asset_context_token: "project" };
+  const base = { initial_page: "main", generation: 2, resource_scope: "project", ops: [{ op: "reset", generation: 2 }] };
+  bridge.handleInbound({ type: "load", revision: 5, options, snapshot: {} });
+  bridge.handleInbound({ type: "preview_program", document_revision: 5, page: "main", program: base });
+  const advance = revision => bridge.handleInbound({ type: "patch", revision, base_revision: revision - 1, operations: [] });
+  const programEdit = { type: "preview_program", document_revision: 6, page: "main", resource_scope: "project",
+    preview_generation: 3, preview_delta: { base_generation: 2 }, op_edits: [[0, { op: "reset", generation: 3 }]] };
+  let program;
+  bridge.onPreviewProgram = message => { program = message.program; };
+  advance(6);
+  bridge.handleInbound(programEdit);
+  assert.equal(program.generation, 3);
+  assert.equal(program.ops[0].generation, 3);
+  assert.equal(base.ops[0].generation, 2);
+  advance(7);
+  advance(8);
+  bridge.handleInbound({ ...programEdit, document_revision: 8, preview_delta: { base_generation: 4 } });
+  assert.equal(sent.at(-1).type, "request_full_sync");
+  assert.equal(program.generation, 3);
+});
+
 test("HTTP fallback delivers preview inputs and mode commands in order without retrying failed writes", async () => {
   const turn = () => new Promise((resolve) => setImmediate(resolve));
   const requests = [];

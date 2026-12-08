@@ -533,6 +533,7 @@ def pick_save_json_file(
     title: str = "保存",
     initialdir: Path | str | None = None,
     initialfile: str | None = None,
+    extension: str = ".json",
 ) -> Path | None:
     try:
         import tkinter as tk
@@ -552,8 +553,8 @@ def pick_save_json_file(
             title=title,
             initialdir=str(initialdir) if initialdir else str(Path.home()),
             initialfile=initialfile or "project.json",
-            defaultextension=".json",
-            filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            defaultextension=extension,
+            filetypes=[(extension[1:].upper(), "*" + extension), ("All files", "*.*")],
         )
     finally:
         try:

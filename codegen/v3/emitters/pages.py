@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Page header/source emission for Generator API v3."""
 from __future__ import annotations
+from codegen.component_props import instance_assets
 
 from codegen.cwriter import CWriter
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags
@@ -166,7 +167,7 @@ def emit_page_source(
     image_assets = sorted({
         image_symbol(widget.asset) for widget in page.widgets
         if widget.kind == WidgetKind.IMAGE and widget.asset
-    })
+    } | {image_symbol(asset) for _, asset in instance_assets(project, page.widgets)})
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
