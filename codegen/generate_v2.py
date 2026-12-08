@@ -6,7 +6,7 @@ from codegen.v2_widgets import (
     _POOLED_STYLE_KEYS, _creator, _emit_image_source, _emit_layout, _emit_motion,
     _emit_widget_style_rules, _size_expr, _widget_creation, emit_component_files,
 )
-from codegen.widget_content import content_parent, emit_content
+from codegen.widget_content import content_parent, emit_content, emit_initial_state
 from codegen.theme_tokens import is_token, mark_style
 from codegen import presentation
 
@@ -519,8 +519,7 @@ def emit_page_files(
             source.line(f"lv_obj_align(page->{widget.c_ident}, LV_ALIGN_BOTTOM_MID, 0, 0);")
             source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_FLOATING);")
             source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN);")
-        if widget.props.get("checked") is True and widget.type in {"switch", "checkbox"}:
-            source.line(f"lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED);")
+        emit_initial_state(source, f"page->{widget.c_ident}", widget.type, widget.props.get("checked"), widget.props.get("value"))
         _emit_layout(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
         if widget.style and widget.style.props:
             props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}

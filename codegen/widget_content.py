@@ -3,7 +3,15 @@ from __future__ import annotations
 
 from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
-from domain.widget_content import ChartSeries, TableCells, TabPages, WidgetContent, Spinbox, Polyline, RichText
+from domain.widget_content import ChartSeries, TableCells, TabPages, WidgetContent, Spinbox, Polyline, RichText, led_is_on
+
+
+def emit_initial_state(source: CWriter, obj: str, kind: str, checked: bool | None, value: int | None) -> None:
+    if kind == "led":
+        setter = "lv_led_on" if led_is_on(checked, value) else "lv_led_off"
+        source.line(f"{setter}({obj});")
+    elif kind in {"switch", "checkbox"} and checked:
+        source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
 
 
 def emit_scroll_policy(source, obj, entries):

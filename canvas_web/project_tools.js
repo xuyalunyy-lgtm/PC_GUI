@@ -265,6 +265,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     const focusableIds = items.filter(item => item.focusable).map(item => item.id);
     if (summary) summary.textContent = `${data.page || ""} · ${focusableIds.length} / ${items.length} 个控件加入 lv_group`;
     if (autoBtn) autoBtn.disabled = readOnly || focusableIds.length < 2;
+    if ($("focus-fill-missing")) $("focus-fill-missing").disabled = readOnly || !items.some(item => item.focusable && item.focus_order == null);
     if ($("focus-ring")) $("focus-ring").disabled = readOnly || !focusableIds.length;
     rows.replaceChildren(...items.map(item => {
       const tr = document.createElement("tr");
@@ -325,6 +326,10 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   }
   if ($("focus-ring")) $("focus-ring").onclick = async () => {
     const result = await send("apply_focus_ring", {});
+    if (result.ok) showFocusGroup(result);
+  };
+  if ($("focus-fill-missing")) $("focus-fill-missing").onclick = async () => {
+    const result = await send("set_focus_order", { fill_missing: true });
     if (result.ok) showFocusGroup(result);
   };
 

@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText
+from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText, led_is_on
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
 from codegen.v3.enums import LayoutKind, PreviewOpcode, StylePart, StyleState, WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -401,7 +401,9 @@ class PreviewProgramEmitter:
                 })
 
         checked = widget.checked
-        if kind in {WidgetKind.SWITCH, WidgetKind.CHECKBOX, WidgetKind.LED}:
+        if kind == WidgetKind.LED:
+            checked = led_is_on(checked, widget.value)
+        elif kind in {WidgetKind.SWITCH, WidgetKind.CHECKBOX}:
             # Run mode may also supply the numeric mirror of the checked state.
             if checked is None and widget.value is not None:
                 checked = bool(widget.value)

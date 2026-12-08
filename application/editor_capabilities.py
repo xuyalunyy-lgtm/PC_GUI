@@ -12,7 +12,7 @@ from codegen.v3.enums import WidgetKind
 from domain.project import EVENT_CODES, STYLE_PROPERTIES, WIDGET_TYPES
 
 
-CAPABILITY_CATALOG_VERSION = 2
+CAPABILITY_CATALOG_VERSION = 3
 
 Backend = Literal["wasm", "v2", "v3"]
 Support = Literal["supported", "unsupported", "editor_only", "partial"]
@@ -96,7 +96,7 @@ _COMMON_FLAGS = (
 
 _TEXT_TYPES = frozenset({"label", "button", "checkbox", "dropdown", "roller", "textarea", "tabview", "table", "arc"})
 _RANGE_TYPES = frozenset({"slider", "bar", "arc", "spinbox"})
-_CHECKED_TYPES = frozenset({"switch", "checkbox"})
+_CHECKED_TYPES = frozenset({"switch", "checkbox", "led"})
 _CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "tabview", "tileview"})
 _TEXT_STYLE_TYPES = _TEXT_TYPES | _CONTAINER_TYPES | {"keyboard", "table", "scale", "meter", "component", "spangroup", "spinbox"}
 
@@ -118,7 +118,7 @@ def _support_from_registry(type_name: str) -> tuple[Support, Support, Support, b
     return wasm, v2, v3, bool(cap.allows_children or cap.supports_layout), parts, events
 
 
-def _properties_for(type_name: str) -> tuple[PropertyCapability, ...]:
+def _properties_for(type_name: str, style_parts: tuple[str, ...]) -> tuple[PropertyCapability, ...]:
     props: list[PropertyCapability] = [
         PropertyCapability("id", "string"),
         PropertyCapability("type", "string"),
@@ -139,8 +139,9 @@ def _properties_for(type_name: str) -> tuple[PropertyCapability, ...]:
                       PropertyCapability("line_width", "number")))
     if type_name == "spangroup":
         props.append(PropertyCapability("spans", "array"))
-    if type_name in {"slider", "bar", "arc", "chart", "switch"}:
-        props.append(PropertyCapability("indicator_color", "color"))
+    for part in ("indicator", "knob"):
+        if part in style_parts:
+            props.append(PropertyCapability(f"{part}_color", "color"))
     if type_name in _TEXT_TYPES:
         props.append(PropertyCapability("text", "string", ""))
     if type_name == "chart":
@@ -181,7 +182,7 @@ def build_widget_capability(type_name: str) -> WidgetTypeCapability:
         wasm=wasm,
         v2=v2,
         v3=v3,
-        properties=_properties_for(type_name),
+        properties=_properties_for(type_name, style_parts),
         events=events,
         actions=_ACTION_DEFAULT if events else (),
         layout=layout,

@@ -10,7 +10,7 @@ from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
 from codegen.motion import emit_entry
-from codegen.widget_content import content_parent, emit_content, emit_scroll_policy
+from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
 from domain.identifiers import image_safe_identifiers, image_symbol
 
 
@@ -309,8 +309,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             source.line(f"lv_{widget.type}_set_range({obj}, {low}, {high});")
             anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
             source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
-        if widget.type in {"switch", "checkbox"} and widget.props.get("checked"):
-            source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
+        emit_initial_state(source, obj, widget.type, widget.props.get("checked"), widget.props.get("value"))
         _emit_widget_style_rules(source, widget, obj, embed_font, version=version)
         _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):

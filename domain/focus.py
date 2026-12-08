@@ -12,6 +12,8 @@ def is_focusable(widget: dict) -> bool:
 def focus_issues(scope):
     widgets = scope.get("widgets", [])
     by_id = {w["id"]: w for w in widgets}
+    textareas = {w["id"] for w in widgets if w.get("type") == "textarea"}
+    page_keyboard = next((w for w in widgets if w.get("type") == "keyboard"), None) if textareas else None
     explicit = any(is_focusable(w) and w.get("focus_order") is not None for w in widgets)
     ranks = {}
     # Only report provable occlusion: later opaque siblings, fixed geometry,
@@ -21,12 +23,15 @@ def focus_issues(scope):
     for index in reversed(range(len(widgets))):
         w = widgets[index]
         parent = w.get("parent")
-        hidden = False
+        # Bound keyboards start folded and move to the foreground when a textarea gets focus.
+        keyboard = w.get("type") == "keyboard"
+        popup = keyboard and (w is page_keyboard or w.get("target") in textareas)
+        hidden = keyboard and not popup
         ancestor = w
         visited = set()
         while ancestor and ancestor["id"] not in visited:
             hidden |= (ancestor.get("visible") is False or bool(ancestor.get("hidden"))
-                       or (ancestor.get("style") or {}).get("opa") == 0 or ancestor.get("type") == "keyboard")
+                       or (ancestor.get("style") or {}).get("opa") == 0)
             visited.add(ancestor["id"])
             ancestor = by_id.get(ancestor.get("parent"))
         box = tuple(w.get(k, 0) for k in ("x", "y", "width", "height"))
@@ -46,7 +51,7 @@ def focus_issues(scope):
                 yield index, "missing", "交互控件未指定顺序，将排在显式焦点链之后"
             if hidden:
                 yield index, "hidden", "焦点控件或其父容器已隐藏"
-            elif fixed:
+            elif fixed and not popup:
                 for a, b, c, d, blocker in (*cells.get(cell, ()), *large.get(parent, ())):
                     if a <= x and b <= y and c >= right and d >= bottom:
                         yield index, "covered", f"焦点控件被 {blocker} 完全遮挡"

@@ -150,7 +150,7 @@
         value: widget.value,
         min_value: widget.min_value != null ? widget.min_value : 0,
         max_value: widget.max_value != null ? widget.max_value : 100,
-        checked: !!widget.checked,
+        checked: widget.type === "led" && widget.checked === undefined ? !!Number(widget.value) : !!widget.checked,
         scrollable: String(widget.scrollable || "off"),
         asset: widget.asset || null,
         asset_url: assetUrl,
@@ -306,7 +306,7 @@
     else if (t === "switch") el.innerHTML = svgSwitch(node);
     else if (t === "arc") el.innerHTML = svgArc(node);
     else if (t === "led") {
-      const lit = node.checked || Number(node.value);
+      const lit = node.checked;
       const col = (node.style && node.style.bg_color) || "#2196F3";
       el.style.borderRadius = "50%";
       el.style.background = lit ? `radial-gradient(circle at 35% 30%, #ffffff 0%, ${col} 45%, ${col} 100%)` : "#1e3a52";

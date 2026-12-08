@@ -71,6 +71,34 @@ class PreviewProgramTests(unittest.TestCase):
                     self.assertFalse(any(op["op"] == "set_value" for op in ops))
                     self.assertEqual([op["checked"] for op in ops if op["op"] == "set_state"], [expected])
 
+    def test_page_and_component_leds_use_brightness_in_preview_and_native_exports(self) -> None:
+        leds = [{"type": "led", "id": "lit", "checked": True, "value": 0},
+                {"type": "led", "id": "unlit", "checked": False, "value": 1},
+                {"type": "led", "id": "numeric", "value": 1}, {"type": "led", "id": "unset"}]
+        spec = {"project": "lights", "framework": "lvgl", "lvgl_version": "9", "initial_page": "main",
+                "screen": {"width": 160, "height": 80},
+                "components": [{"name": "panel", "width": 80, "height": 20, "widgets": leds}],
+                "pages": [{"name": "main", "widgets": [*leds, {"type": "component", "id": "copy", "component": "panel"}]}]}
+        expected = {"lit": True, "unlit": False, "numeric": True, "unset": False}
+        program = emit_preview_program(lower_project(spec))
+        states = {op["handle"]: op["checked"] for op in program.ops if op["op"] == "set_state"}
+        for scope in ("", "copy."):
+            self.assertEqual({name: states[program.handles[scope + name]] for name in expected}, expected)
+
+        for sdk, api in (("8", 1), ("8", 2), ("9", 2), ("9", 3), ("9", 4)):
+            with self.subTest(sdk=sdk, api=api), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                generate({**spec, "lvgl_version": sdk}, out, generator_api_version=api)
+                for directory in ("pages", "components"):
+                    source = next((out / directory).glob("*.c")).read_text("utf-8")
+                    for name, on in expected.items():
+                        if api == 1 and name == "unset":
+                            # Frozen v1 keeps LVGL's own default when the DSL supplies no state.
+                            self.assertNotRegex(source, r"lv_led_(?:on|off)\([^;\n]*\bunset\)")
+                        else:
+                            setter = "lv_led_on" if on else "lv_led_off"
+                            self.assertRegex(source, rf"{setter}\([^;\n]*\b{name}\);")
+
     def test_options_delta_restores_only_the_affected_selection(self) -> None:
         from codegen.v3.preview_delta import build_preview_delta
 

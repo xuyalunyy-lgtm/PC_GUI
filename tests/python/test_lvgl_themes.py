@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from application.editor_service import EditorService
+from application.project_diagnostics import diagnose_project
 from codegen.generate_v2 import generate_v2
 from codegen.v3.generate_v3 import generate_v3
 from codegen.v3.lower import lower_project
@@ -64,6 +65,23 @@ def _two_page_project() -> dict:
 
 
 class LvglThemeAndTemplateTests(unittest.TestCase):
+    def test_gallery_is_clean_before_and_after_applying_each_theme(self):
+        raw = (ROOT / "examples/lvgl_control_gallery.json").read_bytes()
+        for theme in (None, *[preset.id for preset in LVGL_THEME_PRESETS]):
+            with self.subTest(theme=theme):
+                spec = json.loads(raw)
+                if theme:
+                    apply_theme_to_spec(spec, theme, scope="project")
+                self.assertEqual(diagnose_project(spec, image_dir=ROOT / "images"), [])
+
+        # A color alias still needs a matching part on the widget.
+        label = spec["pages"][0]["widgets"][0]
+        self.assertEqual(label["type"], "label")
+        label["style"]["knob_color"] = "#123456"
+        issues = diagnose_project(spec, image_dir=ROOT / "images")
+        self.assertEqual([(i.level, i.code, i.widget_id, i.property) for i in issues],
+                         [("warning", "property.unknown", label["id"], "knob_color")])
+
     def test_all_four_themes_apply_to_page_and_project_with_codegen_and_wasm_parity(self):
         self.assertEqual(len(LVGL_THEME_PRESETS), 4)
         for preset in LVGL_THEME_PRESETS:

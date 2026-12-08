@@ -183,6 +183,40 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
         rules = service.read_spec()["pages"][0]["widgets"][1]["styles"]
         self.assertTrue(any(r["state"] == "focused" and r["props"]["outline_width"] > 0 for r in rules))
 
+    def test_popup_keyboard_only_reports_real_focus_visibility_problems(self):
+        from domain.focus import focus_issues
+
+        field = {"id": "entry", "type": "textarea"}
+        keyboard = {"id": "keys", "type": "keyboard", "width": 90, "height": 40}
+        cover = {"id": "cover", "type": "container", "width": 100, "height": 50}
+
+        def issues(*widgets):
+            return [(widgets[index]["id"], code) for index, code, _ in focus_issues({"widgets": widgets})]
+
+        self.assertEqual(issues(field, keyboard, cover), [])
+        self.assertEqual(issues(field, dict(keyboard, target="entry"), cover), [])
+        self.assertEqual(issues(field, dict(keyboard, visible=False)), [("keys", "hidden")])
+        self.assertEqual(issues(field, dict(cover, visible=False), dict(keyboard, parent="cover")), [("keys", "hidden")])
+        self.assertEqual(issues(keyboard), [("keys", "hidden")])
+
+    def test_fill_missing_focus_ranks_preserves_existing_numbers_and_is_undoable(self):
+        service = EditorService()
+        self.addCleanup(service.destroy)
+        spec = _sample_project()
+        widgets = spec["pages"][0]["widgets"]
+        widgets[2]["focus_order"] = 8
+        widgets[4]["focusable"] = False
+        service._load_text(json.dumps(spec))
+        original = service.read_spec()
+        fill = {"name": "set_focus_order", "fill_missing": True}
+        result = service.handle_command(fill)["result"]
+        ranks = {item["id"]: item["focus_order"] for item in result["items"] if item["focusable"]}
+        self.assertEqual(ranks, {"btn_top_right": 8, "btn_bottom": 9, "sld_top_left": 10})
+        self.assertFalse(any(i.code == "focus.missing" for i in diagnose_project(service.read_spec())))
+        self.assertEqual(service.handle_command(fill)["result"]["revision"], result["revision"])
+        service.handle_command({"name": "undo"})
+        self.assertEqual(service.read_spec(), original)
+
     def test_checked_export_maps_compiler_errors_and_only_publishes_success(self):
         for version, api in (("8", 2), ("9", 4)):
             spec = {**_sample_project(version), "generator_api_version": api, "board_target": "stm32cubeide",

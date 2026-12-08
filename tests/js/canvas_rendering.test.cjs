@@ -128,6 +128,15 @@ function updateScene(h, next, options) {
   h.send({ type: "scene", revision: 1, options, scene: next });
 }
 
+test("LED drawing honors an explicit off flag before the legacy numeric value", () => {
+  const h = harness();
+  const widgets = [{ id: "off", type: "led", checked: false, value: 1 }, { id: "on", type: "led", value: 1 }];
+  const frame = h.renderer.buildSceneFromSnapshot({ pages: [{ name: "main", widgets }] });
+  load(h, frame);
+  assert.doesNotMatch(h.screen.children[0].style.background, /gradient/);
+  assert.match(h.screen.children[1].style.background, /gradient/);
+});
+
 test("replacing an MP4 updates its caption without changing the playback area", () => {
   const h = harness();
   const box = widget("video", { type: "container", native_mp4: "测试.mp4" });

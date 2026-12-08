@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from codegen.cwriter import CWriter
 from codegen.component_props import instance_fields
-from codegen.widget_content import content_parent, emit_content, emit_scroll_policy
+from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -197,8 +197,7 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
         source.line(f"lv_obj_align({obj}, LV_ALIGN_BOTTOM_MID, 0, 0);")
         source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_FLOATING);")
         source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
-    if widget.checked is True and widget.kind in {WidgetKind.SWITCH, WidgetKind.CHECKBOX}:
-        source.line(f"lv_obj_add_state({obj}, LV_STATE_CHECKED);")
+    emit_initial_state(source, obj, widget.kind.value, widget.checked, widget.value)
 
 
 def emit_all_widgets(

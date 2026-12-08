@@ -824,11 +824,20 @@ class InspectorOps:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         by_id = {str(w.get("id") or ""): w for w in widgets if w.get("id")}
-        if payload.get("auto_layout"):
+        start_rank = 1
+        if payload.get("fill_missing"):
+            items = [item for item in self._focus_group_items(spec) if item["focusable"]]
+            ordered_ids = [item["id"] for item in items if item["focus_order"] is None]
+            if not ordered_ids:
+                return self._command_get_focus_group()
+            start_rank = 1 + max((item["focus_order"] for item in items if item["focus_order"] is not None), default=0)
+            action_label = "已按当前焦点顺序补齐缺失序号"
+        elif payload.get("auto_layout"):
             focusable_items = [item for item in self._focus_group_items(spec) if item["focusable"]]
             # Group controls on nearly the same horizontal band (12px tolerance) then left-to-right.
             focusable_items.sort(key=lambda item: (item["y"] // 12, item["x"], item["id"]))
             ordered_ids = [item["id"] for item in focusable_items]
+            action_label = "已按从上到下、从左到右自动重排焦点顺序"
         else:
             raw_order = payload.get("order")
             if not isinstance(raw_order, list) or not raw_order:
@@ -842,7 +851,8 @@ class InspectorOps:
                 if wid not in seen:
                     seen.add(wid)
                     ordered_ids.append(wid)
-        for rank, wid in enumerate(ordered_ids, start=1):
+            action_label = "已更新旋钮/按键焦点顺序"
+        for rank, wid in enumerate(ordered_ids, start=start_rank):
             widget = by_id[wid]
             if widget.get("focusable") is False:
                 widget["focusable"] = True
@@ -852,6 +862,5 @@ class InspectorOps:
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        action_label = "已按从上到下、从左到右自动重排焦点顺序" if payload.get("auto_layout") else "已更新旋钮/按键焦点顺序"
         self.status.configure(text=f"{action_label}（共 {len(ordered_ids)} 项）")
         return self._command_get_focus_group()

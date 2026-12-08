@@ -9,6 +9,11 @@ from domain.presentation import HEX, integer
 DEFAULT_SAMPLES = (24, 38, 32, 56, 47, 72, 64, 81)
 
 
+def led_is_on(checked: bool | None, value: int | None) -> bool:
+    """An explicit checked flag takes precedence over the legacy numeric mirror."""
+    return bool(checked) if checked is not None else bool(int(value or 0))
+
+
 @dataclass(frozen=True)
 class ChartSeries:
     samples: tuple[int, ...]

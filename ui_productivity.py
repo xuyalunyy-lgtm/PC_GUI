@@ -55,6 +55,7 @@ from domain.project import (
     widget_parent_id,
     widgets_by_id,
 )
+from domain.widget_content import led_is_on
 from domain.identifiers import (
     C_RESERVED_IDENTIFIERS,
     c_ident,
@@ -597,6 +598,10 @@ def _lvgl_code(
             ]
         if w.get("checked") is True and w.get("type") in {"switch", "checkbox"}:
             lines.append(f"    lv_obj_add_state({wid}, LV_STATE_CHECKED);")
+        if w.get("type") == "led" and ("checked" in w or "value" in w):
+            # Legacy v1 leaves unspecified LEDs at the LVGL constructor default.
+            setter = "lv_led_on" if led_is_on(w.get("checked"), w.get("value")) else "lv_led_off"
+            lines.append(f"    {setter}({wid});")
         lines.extend(layout_lines(wid, w))
         lines.extend(grid_cell_lines(wid, w))
         lines.extend(style_lines(wid, w))

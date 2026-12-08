@@ -7,6 +7,7 @@ from typing import Any
 
 from domain.project import CONTAINER_TYPES, keyboard_for_textarea, normalize_project, ordered_widgets, widget_abs_xy, widget_parent_id, widgets_by_id
 from domain.presentation import palettes
+from domain.widget_content import led_is_on
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -148,7 +149,7 @@ def build_widget_node(
         "value": widget.get("value"),
         "min_value": widget.get("min_value", 0),
         "max_value": widget.get("max_value", 100),
-        "checked": bool(widget.get("checked", False)),
+        "checked": led_is_on(widget.get("checked"), widget.get("value")) if wtype == "led" else bool(widget.get("checked")),
         "scrollable": str(widget.get("scrollable") or "off"),
         "asset": widget.get("asset"),
         "asset_url": asset_url,
