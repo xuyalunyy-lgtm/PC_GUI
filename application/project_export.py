@@ -29,7 +29,8 @@ _USER = ("user/ui_user_hooks.h", "user/ui_user_hooks.c",
          "user/ui_data_port_v2_compat.h", "user/ui_data_port_v2_compat.c", "user/v2_to_v3_migration_report.json")
 _CODE = {".c", ".cpp", ".h"}
 _LAYOUT = (".agent-gui", "pages", "components", "router", "dependencies", "dependencies/images",
-           "dependencies/lvgl_assets", "dependencies/fonts", "data", "preview", "test_support", "user", "user/legacy_slots")
+           "dependencies/lvgl_assets", "dependencies/fonts", "data", "preview", "test_support",
+           "board", "board/esp_idf", "board/platformio", "board/stm32cubeide", "user", "user/legacy_slots")
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -207,6 +208,8 @@ _MODERN_FILE = re.compile(
     r"dependencies/fonts/ui_project_font(?:_[0-9]+\.c|\.h|\.chars\.txt)|"
     r"data/ui_data_(?:port\.h|bindings\.[ch])|preview/preview_program\.json|"
     r"test_support/(?:ui_mock_data_port\.[ch]|ui_scenario_runner\.[ch]|ui_data_test_vectors\.json|scenario_to_c\.py)|"
+    r"board/esp_idf/(?:CMakeLists\.txt|README_ESP_IDF\.md)|board/platformio/README_PLATFORMIO\.md|"
+    r"board/stm32cubeide/(?:ui_board_glue\.[ch]|README_STM32CubeIDE\.md)|idf_component\.yml|library\.json|"
     r"ui_(?:common|controls|generated|hooks|lvgl8)\.h|ui_(?:manifest|strings|warnings|budget_report|source_map)\.json|CMakeLists\.txt)\Z"
 )
 

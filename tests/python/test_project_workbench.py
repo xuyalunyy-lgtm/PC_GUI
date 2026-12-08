@@ -140,11 +140,9 @@ class ProjectWorkbenchTests(unittest.TestCase):
         rect = apply_ops(spec, ops)["pages"][-1]["widgets"][0]
         self.assertEqual((name, rect["x"], rect["y"], rect["width"], rect["height"], rect["style"]["bg_color"]),
                          ("sketch", 10, 14, 30, 11, "#123456"))
-        with patch("application.ai_design.local_models", return_value=["local"]), patch("application.ai_design._ollama") as api:
-            api.return_value = {"message": {"content": '{"widgets":[{"id":"go","style":{"bg_color":"bad"}}]}'}}
-            with self.assertRaisesRegex(ValueError, "color"):
-                propose(spec, "main", ["go"], {"model": "local", "prompt": "换色"})
-            self.assertEqual(spec, project())
+        with self.assertRaisesRegex(ValueError, "纯离线"):
+            propose(spec, "main", ["go"], {"model": "local", "prompt": "换色"})
+        self.assertEqual(spec, project())
 
     def test_selector_merge_inherit_and_mixed_part_rejection_are_atomic(self):
         service = EditorService()

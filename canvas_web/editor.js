@@ -756,8 +756,23 @@
       return { ok: false, error };
     }
     const select = $("generate-lvgl");
+    const boardSelect = $("generate-board");
+    const boardHint = $("generate-board-hint");
     const current = dslUserEdited ? "沿用 DSL 草稿的版本" : `沿用工程版本（LVGL ${lastUiState.lvgl_release}）`;
     select.replaceChildren(new Option(current, ""), ...sdkOptions());
+    const boardTargets = (lastUiState && lastUiState.board_targets) || [];
+    if (boardSelect && boardTargets.length) {
+      const prevBoard = boardSelect.value || "generic_cmake";
+      boardSelect.replaceChildren(...boardTargets.map(item => new Option(item.label, item.id)));
+      if (boardTargets.some(item => item.id === prevBoard)) boardSelect.value = prevBoard;
+    }
+    const syncBoardHint = () => {
+      if (!boardHint || !boardSelect) return;
+      const found = boardTargets.find(item => item.id === boardSelect.value);
+      boardHint.textContent = found ? found.summary : "选择设备使用的 LVGL 版本与目标板集成脚手架。此选择仅用于本次生成，不修改工程或预览。";
+    };
+    syncBoardHint();
+    if (boardSelect) boardSelect.addEventListener("change", syncBoardHint);
     dialog.returnValue = "";
     const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
     const proceed = $("generate-continue");
@@ -816,8 +831,12 @@
     await closed;
     sequence++;
     select.removeEventListener("change", checkTarget);
+    if (boardSelect) boardSelect.removeEventListener("change", syncBoardHint);
     if (dialog.returnValue !== "continue" || checkedChoice !== select.value) return { ok: false, cancelled: true };
-    const target = select.value ? { lvgl_release: select.value } : {};
+    const target = {
+      ...(select.value ? { lvgl_release: select.value } : {}),
+      ...(boardSelect && boardSelect.value && boardSelect.value !== "generic_cmake" ? { board_target: boardSelect.value } : {}),
+    };
     const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
     const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
     if (!picked || picked.cancelled) {
@@ -2843,7 +2862,8 @@
         unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
       { id: "i18n", label: "多语言文案工作台", keywords: "翻译 语种 中文 英文 日文 CSV JSON i18n 国际化", run: () => openBottomDrawer("i18n") },
       { id: "budget", label: "MCU 资源预算体检", keywords: "Flash RAM 字库 阴影 GIF 内存 STM32 ESP32 性能", run: () => openBottomDrawer("budget") },
-      { id: "ai-design", label: "AI 辅助生成与改稿", keywords: "空调 草图 设计稿 生成 页面 Ollama 自然语言", unavailable: () => editUnavailable() || (lastUiState.edit_scope ? "请先返回页面编辑。" : ""), run: () => projectTools.openAI() },
+      { id: "focus-group", label: "旋钮焦点顺序 · Encoder / Keypad lv_group", keywords: "焦点 旋钮 编码器 按键 顺序 encoder keypad lv_group focus_order", run: () => openBottomDrawer("focus") },
+      { id: "ai-design", label: "草图与快捷改稿（离线）", keywords: "空调 草图 设计稿 生成 页面 离线 对齐 色块 改稿", unavailable: () => editUnavailable() || (lastUiState.edit_scope ? "请先返回页面编辑。" : ""), run: () => projectTools.openAI() },
       { id: "state-style", label: "状态与部件样式", keywords: "聚焦描边 选中 阴影 禁用 按下缩放 Encoder Keypad",
         unavailable: () => editUnavailable() || (!lastUiState.selected_ids.length && "请先选择控件"), run: () => showProperties($("style-part")) },
       { id: "design-review", label: "设计校对 · 参考图与局部改稿", keywords: "设计图 还原 叠图 对照 取色 测距 像素差异 复用外观 第二版 改稿 冲突",

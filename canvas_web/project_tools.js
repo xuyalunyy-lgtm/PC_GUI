@@ -10,7 +10,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   const preferred = { default: "bg_color", pressed: "transform_scale", focused: "outline_width", checked: "bg_color",
     disabled: "opa", edited: "outline_color" };
   const prop = $("style-property"), part = $("style-part"), value = $("style-value");
-  let styleState = "default", catalog, edit, budget, panelRequest = 0;
+  let styleState = "default", catalog, edit, budget, focusData, panelRequest = 0;
   let aiRequest = 0, aiDraft, reference;
   const context = state => ({ revision: state.revision, asset_context_token: state.asset_context_token });
   const current = result => result && result.revision === getState()?.revision && result.asset_context_token === getState().asset_context_token;
@@ -186,12 +186,80 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     }
     send("set_resource_budget", { ...context(budget), limits });
   };
+  function showFocusGroup(data) {
+    focusData = data;
+    const rows = $("focus-rows");
+    const summary = $("focus-summary");
+    const autoBtn = $("focus-auto-sort");
+    if (!rows) return;
+    const items = Array.isArray(data.items) ? data.items : [];
+    const readOnly = !!getState().run_mode;
+    const focusableIds = items.filter(item => item.focusable).map(item => item.id);
+    if (summary) summary.textContent = `${data.page || ""} · ${focusableIds.length} / ${items.length} 个控件加入 lv_group`;
+    if (autoBtn) autoBtn.disabled = readOnly || focusableIds.length < 2;
+    rows.replaceChildren(...items.map(item => {
+      const tr = document.createElement("tr");
+      const rankTd = document.createElement("td");
+      rankTd.textContent = item.group_index != null ? `#${item.group_index}` : "—";
+      const chkTd = document.createElement("td");
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = !!item.focusable;
+      chk.disabled = readOnly;
+      chk.setAttribute("aria-label", `${item.id} 参与焦点`);
+      chk.onchange = async () => {
+        const res = await send("set_widget_focusable", { id: item.id, focusable: chk.checked });
+        if (res.ok) showFocusGroup(res);
+      };
+      chkTd.append(chk);
+      const nameTd = document.createElement("td");
+      nameTd.textContent = `${item.id} (${item.type})` + (item.label ? ` · ${item.label}` : "");
+      const actTd = document.createElement("td");
+      const pos = focusableIds.indexOf(item.id);
+      if (pos >= 0) {
+        const up = document.createElement("button");
+        up.type = "button"; up.textContent = "↑"; up.title = "上移焦点顺序";
+        up.disabled = readOnly || pos === 0;
+        up.onclick = async () => {
+          const nextOrder = focusableIds.slice();
+          [nextOrder[pos - 1], nextOrder[pos]] = [nextOrder[pos], nextOrder[pos - 1]];
+          const res = await send("set_focus_order", { order: nextOrder });
+          if (res.ok) showFocusGroup(res);
+        };
+        const down = document.createElement("button");
+        down.type = "button"; down.textContent = "↓"; down.title = "下移焦点顺序";
+        down.disabled = readOnly || pos === focusableIds.length - 1;
+        down.onclick = async () => {
+          const nextOrder = focusableIds.slice();
+          [nextOrder[pos], nextOrder[pos + 1]] = [nextOrder[pos + 1], nextOrder[pos]];
+          const res = await send("set_focus_order", { order: nextOrder });
+          if (res.ok) showFocusGroup(res);
+        };
+        actTd.append(up, " ", down, " ");
+      }
+      const locate = document.createElement("button");
+      locate.type = "button"; locate.textContent = "定位";
+      locate.onclick = () => send("select", { ids: [item.id] });
+      actTd.append(locate);
+      tr.append(rankTd, chkTd, nameTd, actTd);
+      return tr;
+    }));
+  }
+  if ($("focus-auto-sort")) {
+    $("focus-auto-sort").onclick = async () => {
+      const res = await send("set_focus_order", { auto_layout: true });
+      if (res.ok) showFocusGroup(res);
+    };
+  }
+
   async function refreshPanel(name, locale) {
     const request = ++panelRequest;
-    if (!getState() || !["budget", "i18n"].includes(name)) return;
-    const result = await send(name === "budget" ? "resource_report" : "get_translations", {});
+    if (!getState() || !["budget", "i18n", "focus"].includes(name)) return;
+    const cmd = name === "budget" ? "resource_report" : name === "focus" ? "get_focus_group" : "get_translations";
+    const result = await send(cmd, {});
     if (!result.ok || request !== panelRequest || !current(result)) return;
     if (name === "budget") { showBudget(result); return; }
+    if (name === "focus") { showFocusGroup(result); return; }
     catalog = result;
     options($("i18n-locale"), Object.keys(result.translations), key => key, locale || $("i18n-locale").value || getState().canvas_locale);
     renderStrings();
@@ -211,15 +279,13 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     resetDraft(); reference = null; $("ai-sketch").value = ""; $("ai-prompt").value = "";
     $("ai-reference").disabled = !window.DesignReview.referenceImage();
     dialog.showModal(); $("ai-prompt").focus();
-    const models = await send("ai_models", {}, "ai-status");
-    if (models.ok && dialog.open) options($("ai-model"), ["", ...models.models], m => m || "离线布局助手", $("ai-model").value);
   }
   $("ai-reference").onclick = () => {
     reference = window.DesignReview.referenceImage(); $("ai-sketch").value = "";
     resetDraft(reference ? "已选用当前页的设计校对参考图" : "当前页没有参考图");
   };
   $("ai-sketch").onchange = () => { reference = null; resetDraft(); };
-  $("ai-prompt").oninput = $("ai-model").onchange = () => resetDraft();
+  $("ai-prompt").oninput = () => resetDraft();
   $("ai-close").onclick = () => dialog.close();
   dialog.onclose = () => resetDraft();
   $("ai-review").onclick = () => { dialog.close(); window.DesignReview.open(); };
@@ -242,7 +308,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
         canvas.getContext("2d").drawImage(reference, 0, 0); image = canvas.toDataURL("image/png").split(",")[1];
       }
       if (request !== aiRequest) return;
-      const result = await commandAsync("preview_ai_patch", { ...target, prompt: $("ai-prompt").value, model: $("ai-model").value, image });
+      const result = await commandAsync("preview_ai_patch", { ...target, prompt: $("ai-prompt").value, image });
       if (request !== aiRequest || !dialog.open) return;
       if (!result.ok) throw new Error(result.error);
       const { screen } = result.scene, board = $("ai-board");
@@ -285,7 +351,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
       }
       if (dialog.open) resetDraft("选区或工程已改变，请重新生成");
     }
-    if (changed || previous?.run_mode !== next.run_mode || previous?.workspace_layout?.drawer_open !== next.workspace_layout?.drawer_open) {
+    if (changed || previous?.current_page !== next.current_page || previous?.run_mode !== next.run_mode || previous?.workspace_layout?.drawer_open !== next.workspace_layout?.drawer_open) {
       const layout = next.workspace_layout;
       if (layout?.drawer_open) refreshPanel(layout.drawer_panel);
     }

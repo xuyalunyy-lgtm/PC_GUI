@@ -1,40 +1,21 @@
-"""Local design proposals. All output is editable DSL, never executable code."""
+"""Pure offline design proposals (sketch regions, reference alignment, quick tweaks).
+
+All output is validated editable DSL, never executable code, and makes zero network
+or external LLM calls.
+"""
 from __future__ import annotations
 
 import base64
 import copy
 import io
-import json
 import re
 from collections import Counter, deque
-from http.client import HTTPConnection
 
 from PIL import Image
 
 from application.dsl_patch import diff_docs, make_pointer
 from domain.lvgl_themes import apply_theme_to_widget, get_theme_preset
-from domain.project import WIDGET_TYPES, validate_spec
-
-
-def _ollama(path: str, body: dict | None = None) -> dict:
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=85 if body else 2)
-    try:
-        data = json.dumps(body, ensure_ascii=False).encode() if body else None
-        conn.request("POST" if body else "GET", path, body=data, headers={"Content-Type": "application/json"})
-        response = conn.getresponse()
-        text = response.read(2_000_001)
-        if response.status != 200 or len(text) > 2_000_000:
-            raise ValueError(f"Ollama 返回 {response.status}：{text[:240].decode(errors='replace')}")
-        return json.loads(text)
-    finally:
-        conn.close()
-
-
-def local_models() -> list[str]:
-    try:
-        return [m["name"] for m in _ollama("/api/tags").get("models", []) if m.get("name")]
-    except (OSError, ValueError):
-        return []
+from domain.project import validate_spec
 
 
 def _sketch(encoded: str) -> Image.Image:
@@ -118,22 +99,11 @@ def propose(project: dict, page_name: str, selected: list[str], payload: dict) -
         if not (16 <= min(width, height) and max(width, height) <= 4096):
             raise ValueError("画布宽高应在 16–4096 像素之间")
     if model:
-        if model not in local_models():
-            raise ValueError("本机 Ollama 未安装该模型")
-        instruction = ("以 JSON 对象返回 {widgets:[{id,type,x,y,width,height,text,style}],background?:'#RRGGBB'}。"
-                       "新 ID 添加控件，已有 ID 只给出需修改的字段。坐标相对父级。不要重复输出未改控件。"
-                       "支持控件：" + ", ".join(sorted(WIDGET_TYPES - {"component", "image"})))
-        message = {"role": "user", "content": json.dumps({"request": prompt, "screen": [width, height],
-                   "page": current, "selected": selected}, ensure_ascii=False)}
-        if image:
-            message["images"] = [image_data]
-        answer = _ollama("/api/chat", {"model": model, "stream": False, "format": "json",
-                         "messages": [{"role": "system", "content": instruction}, message]})
-        proposal = json.loads(answer["message"]["content"])
-    elif image:
+        raise ValueError("本工具为纯离线编辑器，不内置连接外部大模型；请使用离线草图/快捷改稿，或直接通过工程 JSON 与外部工具协作")
+    if image:
         bg, boxes = _regions(image, width, height)
         if not boxes:
-            raise ValueError("未识别到独立色块，请使用轮廓清晰的草图或视觉模型")
+            raise ValueError("未识别到独立色块，请使用轮廓和对比度更清晰的草图")
         targets = [w for w in current["widgets"] if w["id"] in selected]
         if targets:
             widgets = []
@@ -156,7 +126,7 @@ def propose(project: dict, page_name: str, selected: list[str], payload: dict) -
         moves = re.findall(r"(左|右|上|下)(?:移|移动)?\s*(-?\d+)", prompt)
         targets = [w for w in current["widgets"] if w["id"] in selected or re.search(r"(?<!\w)" + re.escape(w["id"]) + r"(?!\w)", prompt)]
         if not targets or not (color or moves):
-            raise ValueError("离线助手支持生成空调页或草图布局。微调时请选择控件并指定偏移或 #RRGGBB；其他需求请选择本机模型。")
+            raise ValueError("离线快捷改稿支持：生成空调页模板、上传草图/参考图提取色块布局，或选中控件后输入位移（如“右移 8”）与色值（如 #123456）。")
         widgets = []
         for w in targets:
             edit = {"id": w["id"]}
@@ -173,7 +143,7 @@ def propose(project: dict, page_name: str, selected: list[str], payload: dict) -
         raise ValueError("生成结果缺少有效的 widgets 数组")
     candidate = copy.deepcopy(project)
     page = candidate["pages"][page_index]
-    if not model and proposal.get("new_page") and page.get("widgets"):
+    if proposal.get("new_page") and page.get("widgets"):
         names = {p["name"] for p in candidate["pages"]}
         base = proposal["new_page"]
         name = base
@@ -186,7 +156,7 @@ def propose(project: dict, page_name: str, selected: list[str], payload: dict) -
     candidate["screen"].update(width=width, height=height)
     if "background" in proposal:
         page.setdefault("style", {})["bg_color"] = proposal["background"]
-    if not model and proposal.get("theme"):
+    if proposal.get("theme"):
         page["theme"] = proposal["theme"]
     existing = {w["id"]: w for w in page["widgets"]}
     allowed = {"id", "type", "parent", "x", "y", "width", "height", "text", "style", "styles", "checked",

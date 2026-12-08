@@ -753,10 +753,16 @@ class ProjectIO:
 
     @staticmethod
     def _export_target_spec(spec: dict, payload: dict) -> dict:
-        if "lvgl_release" not in payload:
-            return spec
-        target = project_target({"lvgl_release": payload["lvgl_release"]})
-        return {**spec, "lvgl_release": target.release, "lvgl_version": target.major}
+        updated = spec
+        if "lvgl_release" in payload and payload["lvgl_release"]:
+            target = project_target({"lvgl_release": payload["lvgl_release"]})
+            updated = {**updated, "lvgl_release": target.release, "lvgl_version": target.major}
+        if payload.get("board_target"):
+            from codegen.board_scaffolds import normalize_board_target
+            board = normalize_board_target(payload.get("board_target"))
+            if board != "generic_cmake":
+                updated = {**updated, "board_target": board}
+        return updated
 
     def _preflight_export(self, payload: dict) -> dict:
         """Check the same candidate as generation without applying a DSL edit."""

@@ -235,7 +235,7 @@
             <button type="button" data-cmd="save-as">另存为</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="validate">校验</button>
-            <button type="button" data-cmd="ai-design">AI 辅助改稿…</button>
+            <button type="button" data-cmd="ai-design">草图与快捷改稿…</button>
             <span class="menu-label">工作区</span>
             <button type="button" data-cmd="shortcuts">快捷键速查 <kbd>?</kbd></button>
             <button type="button" id="btn-toggle-left" title="折叠左侧">页面与控件栏</button>
@@ -717,7 +717,13 @@
           <header class="dialog-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg><h2 id="generate-target-title">生成 LVGL 源文件</h2></header>
           <section class="dialog-section">
           <label>目标设备 SDK <select id="generate-lvgl" autofocus></select></label>
-          <p>选择设备使用的 LVGL 版本。此选择仅用于本次生成，不修改工程或预览。</p>
+          <label>目标板工程格式 <select id="generate-board">
+            <option value="generic_cmake">标准 CMake（平台无关）</option>
+            <option value="esp_idf">ESP-IDF 组件（ESP32 / S3）</option>
+            <option value="platformio">PlatformIO 库（lib/）</option>
+            <option value="stm32cubeide">STM32CubeIDE 集成包</option>
+          </select></label>
+          <p id="generate-board-hint">选择设备使用的 LVGL 版本与目标板集成脚手架。此选择仅用于本次生成，不修改工程或预览。</p>
           <p id="generate-check" role="status"></p>
           <ul id="generate-findings"></ul>
           </section>
@@ -934,6 +940,7 @@
           <button type="button" data-panel="issues" class="on">问题 <span id="drawer-issue-count" class="issue-count">0</span></button>
           <button type="button" data-panel="i18n">多语言</button>
           <button type="button" data-panel="budget">资源预算</button>
+          <button type="button" data-panel="focus">焦点顺序</button>
           <button type="button" data-panel="code">代码</button>
           <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
@@ -960,6 +967,14 @@
         <table class="project-table"><thead><tr><th>资源 / 页面</th><th>口径</th><th>估算占用</th></tr></thead><tbody id="budget-rows"></tbody></table>
         <ul id="budget-warnings"></ul>
       </section>
+      <section class="side-panel" data-panel="focus" aria-label="旋钮与按键焦点顺序">
+        <div class="project-tools-bar">
+          <button type="button" id="focus-auto-sort">按位置自动排序</button>
+          <span id="focus-summary" class="panel-hint"></span>
+        </div>
+        <p class="panel-hint">控制生成的 <code>ui_page_*_register_group()</code>（LVGL 8/9 通用），决定无触摸旋钮（Encoder）与按键（Keypad）的切换顺序。</p>
+        <table class="project-table"><thead><tr><th>序号</th><th>参与焦点</th><th>控件</th><th>调整</th></tr></thead><tbody id="focus-rows"></tbody></table>
+      </section>
     </section>
     <dialog id="translation-edit"><form method="dialog">
       <h2 id="translation-title">编辑译文</h2><p id="translation-source"></p>
@@ -968,12 +983,11 @@
       <button id="translation-save" type="button">保存译文</button><output id="translation-status" role="status"></output>
     </form></dialog>
     <dialog id="ai-draft" aria-labelledby="ai-title">
-      <header class="popover-head"><h2 id="ai-title">AI 辅助改稿</h2><button id="ai-close">关闭</button></header>
-      <label>生成方式 <select id="ai-model"><option value="">离线布局助手</option></select></label>
-      <label>设计需求 <textarea id="ai-prompt" rows="3" placeholder="在 480×320 车载深蓝主题下生成空调控制页；或：将选中控件右移 8 像素，背景改为 #123456"></textarea></label>
+      <header class="popover-head"><h2 id="ai-title">草图与快捷改稿（离线）</h2><button id="ai-close">关闭</button></header>
+      <label>快捷指令 <textarea id="ai-prompt" rows="3" placeholder="在 480×320 下生成空调控制页；或：将选中控件右移 8 像素，背景改为 #123456"></textarea></label>
       <label>草图 / 设计稿 <input type="file" id="ai-sketch" accept="image/png,image/jpeg" /></label>
       <button id="ai-reference">使用设计校对中的参考图</button>
-      <p class="panel-hint">离线助手支持空调页、草图色块布局和选区微调。通用需求可选择本机 Ollama 模型；图片理解需要视觉模型。</p>
+      <p class="panel-hint">纯离线工具，不连接外部大模型：支持草图色块布局、参考图选区对齐、空调页模板和选区坐标/配色微调。</p>
       <button id="ai-preview">生成补丁预览</button><output id="ai-status" role="status"></output>
       <figure id="ai-layout" hidden><figcaption>候选布局 · 近似预览</figcaption>
         <svg role="img" aria-label="改稿后的页面布局"><foreignObject width="100%" height="100%"><div id="ai-board" inert></div></foreignObject></svg>

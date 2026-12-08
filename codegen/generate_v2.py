@@ -739,10 +739,19 @@ def emit_page_files(
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
     source.line(f"if (!page || !page->initialized || page->identity != {prefix}_IDENTITY || !group) return;")
-    focusable = {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"}
-    for widget in page.widgets:
-        if widget.type in focusable:
-            source.line(f"if (page->{widget.c_ident}) lv_group_add_obj(group, page->{widget.c_ident});")
+    default_focusable = {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"}
+    ordered = []
+    for index, widget in enumerate(page.widgets):
+        explicit = widget.props.get("focusable")
+        is_focusable = bool(explicit) if explicit is not None else (widget.type in default_focusable)
+        if not is_focusable:
+            continue
+        raw_order = widget.props.get("focus_order")
+        order_val = int(raw_order) if isinstance(raw_order, int) and not isinstance(raw_order, bool) else None
+        ordered.append((order_val is None, order_val if order_val is not None else 0, index, widget))
+    ordered.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _none, _ord, _idx, widget in ordered:
+        source.line(f"if (page->{widget.c_ident}) lv_group_add_obj(group, page->{widget.c_ident});")
     source.end_block()
     source.line(END)
     return header.text(), source.text()

@@ -1318,20 +1318,46 @@ target_link_libraries(ui_generated PUBLIC lvgl::lvgl)
 '''
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
+def _append_board_scaffold(project: dict[str, Any], out: Path, paths: list[Path], *, board_target: str | None, api: int) -> list[Path]:
+    from codegen.board_scaffolds import emit_board_scaffold, normalize_board_target
+    target = normalize_board_target(board_target or project.get("board_target"))
+    if target == "generic_cmake":
+        return paths
+    extra = emit_board_scaffold(project, out, paths, board_target=target, api_version=api)
+    if not extra:
+        return paths
+    merged = list(paths) + extra
+    manifest_path = out / "ui_manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["board_target"] = target
+        files = list(manifest.get("generated_files") or [])
+        for item in extra:
+            rel = item.relative_to(out).as_posix()
+            if rel not in files:
+                files.append(rel)
+        manifest["generated_files"] = files
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return merged
+
+
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None) -> list[Path]:
     from domain.display_profile import project_for_display
     project = normalize_project(spec)
     validate_project(project)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
 
@@ -1379,20 +1405,23 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
     return paths + dependencies
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None) -> list[Path]:
     if is_project_spec(spec) or "display_target" in spec or "image_variants" in spec:
-        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources)
+        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources, board_target=board_target)
     project = normalize_project(spec)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        return generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        return generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        return generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     # Legacy single-page flat layout (Qt / LVGL 8).
     validate_spec(spec)
     # Flat v1 still permits source-only delivery after CLI's non-strict warning.

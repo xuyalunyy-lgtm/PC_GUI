@@ -13,6 +13,7 @@ from application.project_changes import apply_change, plan_prevalidated_change
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import migrate_project_to_v2, parse_binding
 from domain.project import (
+    widget_abs_xy,
     CONTAINER_TYPES,
     STYLE_PROPERTIES, STYLE_STATES,
     descendant_ids,
@@ -387,12 +388,19 @@ class InspectorOps:
         for key in (
             "x", "y", "width", "height", "text", "samples", "asset", "component", "image_align",
             "min_value", "max_value", "value", "scrollable", "target", "checked", "visible", "locked",
-            "external_control",
+            "focusable", "focus_order", "external_control",
         ):
             if key in patch:
                 value = patch[key]
-                if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align"}:
+                if value in ("", None) and key in {"text", "asset", "component", "scrollable", "target", "image_align", "focusable", "focus_order"}:
                     widget.pop(key, None)
+                elif key == "focus_order":
+                    order_num = int(value)
+                    if order_num < 0:
+                        raise ValueError("焦点序号必须是非负整数")
+                    widget[key] = order_num
+                elif key == "focusable":
+                    widget[key] = bool(value)
                 elif key == "external_control":
                     if isinstance(value, dict) and isinstance(value.get("properties"), list) and value["properties"]:
                         widget[key] = {"properties": list(value["properties"])}
@@ -662,7 +670,7 @@ class InspectorOps:
         }
         dsl_keys = {
             "x", "y", "width", "height", "text", "value", "min_value", "max_value",
-            "checked", "visible", "locked", "asset", "parent", "target", "image_align", "samples",
+            "checked", "visible", "locked", "focusable", "focus_order", "asset", "parent", "target", "image_align", "samples",
         }
         for key in dsl_keys:
             if key in widget and widget.get(key) not in (None, ""):
@@ -704,3 +712,133 @@ class InspectorOps:
             if len(set(normalized)) > 1:
                 mixed.append(key)
         return mixed
+
+    _DEFAULT_FOCUSABLE_TYPES = frozenset({
+        "button", "switch", "checkbox", "slider", "dropdown", "roller",
+        "textarea", "keyboard", "list", "table", "tabview", "tileview",
+    })
+
+    def _focus_group_items(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        widgets = self._active_widgets(spec)
+        focusable_rows: list[tuple[bool, int, int, dict[str, Any]]] = []
+        non_focusable_rows: list[tuple[int, dict[str, Any]]] = []
+        for idx, widget in enumerate(widgets):
+            wid = str(widget.get("id") or "")
+            if not wid:
+                continue
+            wtype = str(widget.get("type") or "")
+            explicit = widget.get("focusable")
+            is_focusable = bool(explicit) if isinstance(explicit, bool) else (wtype in self._DEFAULT_FOCUSABLE_TYPES)
+            raw_order = widget.get("focus_order")
+            order_val = int(raw_order) if isinstance(raw_order, int) and not isinstance(raw_order, bool) else None
+            ax, ay = widget_abs_xy(widget, widgets)
+            label = str(widget.get("text") or "").splitlines()[0][:24] if widget.get("text") else ""
+            item = {
+                "id": wid,
+                "type": wtype,
+                "label": label,
+                "focusable": is_focusable,
+                "explicit_focusable": explicit if isinstance(explicit, bool) else None,
+                "focus_order": order_val,
+                "x": int(round(ax)),
+                "y": int(round(ay)),
+            }
+            if is_focusable:
+                focusable_rows.append((order_val is None, order_val if order_val is not None else 0, idx, item))
+            else:
+                non_focusable_rows.append((idx, item))
+        focusable_rows.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        result: list[dict[str, Any]] = []
+        for rank, (_none, _ord, _idx, item) in enumerate(focusable_rows, start=1):
+            item["group_index"] = rank
+            result.append(item)
+        for _idx, item in non_focusable_rows:
+            item["group_index"] = None
+            result.append(item)
+        return result
+
+    def _command_get_focus_group(self) -> dict[str, Any]:
+        spec = self.read_spec()
+        items = self._focus_group_items(spec)
+        return {
+            "ok": True,
+            "revision": self._document.revision,
+            "asset_context_token": self._resources.token,
+            "page": self.current_page,
+            "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
+            "items": items,
+            "focusable_count": sum(1 for item in items if item["focusable"]),
+        }
+
+    def _command_set_widget_focusable(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        wid = str(payload.get("id") or "").strip()
+        if not wid:
+            return {"ok": False, "error": "缺少控件 ID"}
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        target = next((w for w in widgets if str(w.get("id") or "") == wid), None)
+        if target is None:
+            return {"ok": False, "error": f"未找到控件: {wid}"}
+        raw_focusable = payload.get("focusable")
+        if raw_focusable is None:
+            target.pop("focusable", None)
+        else:
+            enabled = bool(raw_focusable)
+            target["focusable"] = enabled
+            if not enabled:
+                target.pop("focus_order", None)
+            elif "focus_order" not in target:
+                existing_orders = [
+                    int(w["focus_order"]) for w in widgets
+                    if isinstance(w.get("focus_order"), int) and not isinstance(w.get("focus_order"), bool)
+                ]
+                if existing_orders:
+                    target["focus_order"] = max(existing_orders) + 1
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        state_text = "已加入焦点组" if target.get("focusable", str(target.get("type")) in self._DEFAULT_FOCUSABLE_TYPES) else "已移出焦点组"
+        self.status.configure(text=f"{wid} {state_text}（Encoder / Keypad lv_group）")
+        return self._command_get_focus_group()
+
+    def _command_set_focus_order(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = {str(w.get("id") or ""): w for w in widgets if w.get("id")}
+        if payload.get("auto_layout"):
+            focusable_items = [item for item in self._focus_group_items(spec) if item["focusable"]]
+            # Group controls on nearly the same horizontal band (12px tolerance) then left-to-right.
+            focusable_items.sort(key=lambda item: (item["y"] // 12, item["x"], item["id"]))
+            ordered_ids = [item["id"] for item in focusable_items]
+        else:
+            raw_order = payload.get("order")
+            if not isinstance(raw_order, list) or not raw_order:
+                return {"ok": False, "error": "请提供有效的焦点顺序列表"}
+            ordered_ids = []
+            seen: set[str] = set()
+            for entry in raw_order:
+                wid = str(entry or "").strip()
+                if wid not in by_id:
+                    return {"ok": False, "error": f"控件不存在: {wid}"}
+                if wid not in seen:
+                    seen.add(wid)
+                    ordered_ids.append(wid)
+        for rank, wid in enumerate(ordered_ids, start=1):
+            widget = by_id[wid]
+            if widget.get("focusable") is False:
+                widget["focusable"] = True
+            widget["focus_order"] = rank
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        action_label = "已按从上到下、从左到右自动重排焦点顺序" if payload.get("auto_layout") else "已更新旋钮/按键焦点顺序"
+        self.status.configure(text=f"{action_label}（共 {len(ordered_ids)} 项）")
+        return self._command_get_focus_group()

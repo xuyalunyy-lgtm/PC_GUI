@@ -113,7 +113,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review",
-                         "get_translations", "export_translations", "resource_report", "preview_ai_patch", "ai_models"}
+                         "get_translations", "export_translations", "resource_report", "preview_ai_patch", "get_focus_group"}
 
 
 class EditorService(RuntimePreview, InspectorOps, ProjectIO):
@@ -853,6 +853,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "generated": self.generation_view.get(),
             "theme_presets": theme_presets_catalog(),
             "composite_templates": composite_templates_catalog(),
+            "board_targets": self._board_targets_catalog(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
             "widget_type_groups": [
                 {
@@ -944,7 +945,6 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "export_translations": lambda: self._export_translations(payload),
             "set_canvas_locale": lambda: self._set_canvas_locale(payload),
             "resource_report": self._resource_report,
-            "ai_models": self._ai_models,
             "apply_ai_patch": lambda: self._apply_ai_patch(payload),
             "set_resource_budget": lambda: self._set_resource_budget(payload),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
@@ -961,6 +961,9 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "import_image": lambda: self._import_image(payload),
             "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
+            "get_focus_group": self._command_get_focus_group,
+            "set_focus_order": lambda: self._command_set_focus_order(payload),
+            "set_widget_focusable": lambda: self._command_set_widget_focusable(payload),
             "apply_theme": lambda: self._command_apply_theme(payload),
             "set_page_background": lambda: self._set_page_background(payload),
             "insert_template": lambda: self._command_insert_template(payload),
@@ -1157,10 +1160,6 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
         from application.resource_budget import resource_report
         return {"ok": True, **resource_report(self._document.spec, self._resources),
                 "revision": self._document.revision, "asset_context_token": self._resources.token}
-
-    def _ai_models(self) -> dict:
-        from application.ai_design import local_models
-        return {"ok": True, "models": local_models()}
 
     def _ai_context(self):
         return (self._document.revision, self._resources.token, self.current_page, tuple(self.selected_ids),
@@ -2749,6 +2748,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             if not asset:
                 raise ValueError("图片控件需要 asset")
         return prefix, text, width, height
+
+    @staticmethod
+    def _board_targets_catalog() -> list[dict[str, str]]:
+        from codegen.board_scaffolds import board_targets_catalog
+        return board_targets_catalog()
 
     def _widget_type_caption(self, widget_type: str) -> str:
         return WIDGET_TYPE_LABELS.get(widget_type, widget_type)
