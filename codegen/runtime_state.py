@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.i18n import has_locale_binding
 from codegen.ir import ProjectIR, WidgetIR
 
 
@@ -40,7 +41,7 @@ def _tracks_text(widget: Any) -> bool:
     return _kind(widget) in {"label", "textarea"} or bool(getattr(widget, "button_label_ident", None))
 
 
-def emit_runtime_state_header(header: CWriter, page: Any) -> None:
+def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = False) -> None:
     """Add page-local state storage and capture/restore function declarations."""
     state_type = runtime_state_type_name(page)
     header.blank()
@@ -59,6 +60,8 @@ def emit_runtime_state_header(header: CWriter, page: Any) -> None:
         if _tracks_text(widget):
             header.line(f"char {ident}_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];")
             header.line(f"bool {ident}_text_truncated;")
+            if localized and has_locale_binding(widget):
+                header.line(f"bool {ident}_text_override;")
     header.end_block(f" {state_type};")
 
 
@@ -93,9 +96,9 @@ def _emit_capture_fields(source: CWriter, widget: Any, obj: str) -> None:
 
 def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str | None) -> None:
     ident, kind = widget.c_ident, _kind(widget)
-    source.line(f"if ({obj}) {{ if (state->{ident}_visible) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+    source.line(f"ui_restore_visible({obj}, state->{ident}_visible);")
     if _tracks_checked(widget):
-        source.line(f"if ({obj}) {{ if (state->{ident}_checked) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
+        source.line(f"ui_restore_checked({obj}, state->{ident}_checked);")
     if kind in {"slider", "bar"}:
         source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
     elif kind == "arc":
@@ -121,6 +124,7 @@ def emit_runtime_state_functions(
     button_label_access: Callable[[Any], str | None],
     arc_label_access: Callable[[Any], str | None] | None = None,
     page_validity: str = "page->initialized",
+    localized: bool = False,
 ) -> None:
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
@@ -150,12 +154,26 @@ def emit_runtime_state_functions(
         _emit_capture_fields(source, widget, obj)
         if text := text_widgets.get(ident):
             text_obj, getter, _setter = text
+            if localized and has_locale_binding(widget):
+                source.line(f"state->{ident}_text_override = page->locale_overrides.{ident};")
             source.line(f"if ({text_obj}) state->{ident}_text_truncated = ui_capture_text("
                         f"state->{ident}_text, sizeof(state->{ident}_text), {getter}({text_obj}));")
     source.line("state->captured = true;")
     source.end_block()
 
     source.blank()
+    if page.widgets:
+        source.begin_block("static void ui_restore_visible(lv_obj_t *obj, bool visible)")
+        source.line("if (!obj) return;")
+        source.line("if (visible) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);")
+        source.line("else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);")
+        source.end_block()
+    if any(_tracks_checked(w) for w in page.widgets):
+        source.begin_block("static void ui_restore_checked(lv_obj_t *obj, bool checked)")
+        source.line("if (!obj) return;")
+        source.line("if (checked) lv_obj_add_state(obj, LV_STATE_CHECKED);")
+        source.line("else lv_obj_remove_state(obj, LV_STATE_CHECKED);")
+        source.end_block()
     source.begin_block(f"void ui_page_{page.name}_restore_runtime_state({page_type} *page, const {state_type} *state)")
     source.line(f"if (!page || !({page_validity}) || !state || !state->captured) return;")
     source.line("page->restoring_runtime_state = true;")
@@ -165,6 +183,8 @@ def emit_runtime_state_functions(
         _emit_restore_fields(source, widget, obj, arc_label_access(widget) if arc_label_access else None)
         if text := text_widgets.get(ident):
             text_obj, _getter, setter = text
+            if localized and has_locale_binding(widget):
+                source.line(f"page->locale_overrides.{ident} = state->{ident}_text_override;")
             source.line(f"if ({text_obj}) {setter}({text_obj}, state->{ident}_text);")
     source.line("page->restoring_runtime_state = false;")
     source.end_block()

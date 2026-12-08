@@ -7,6 +7,8 @@
 .project-table { width: 100%; border-collapse: collapse; }
 .project-table th, .project-table td { padding: 4px 8px; border-bottom: 1px solid var(--ui-divider); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-table button { text-align: left; white-space: pre-wrap; }
+#focus-rows tr[aria-current="true"] { background: var(--ui-selection-bg, #dbeafe); outline: 2px solid var(--ui-accent, #2563eb); outline-offset: -2px; }
+#focus-rows tr[data-editing="true"] td:first-child::after { content: " · 编辑中"; }
 #translation-edit, #ai-draft { max-width: min(640px, 90vw); max-height: 85vh; overflow: auto; background: var(--ui-panel); color: var(--ui-text); border: 1px solid var(--ui-outline); border-radius: 8px; padding: 16px; }
 #ai-draft label, #translation-edit label { display: block; margin: 8px 0; }
 #ai-draft textarea, #translation-value { width: 100%; box-sizing: border-box; }

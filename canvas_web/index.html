@@ -725,6 +725,8 @@
           </select></label>
           <p id="generate-board-hint">选择设备使用的 LVGL 版本与目标板集成脚手架。此选择仅用于本次生成，不修改工程或预览。</p>
           <p id="generate-check" role="status"></p>
+          <label><input type="checkbox" id="generate-compile">导出时用随包 clang 编译预检</label>
+          <button type="button" id="compile-preflight">编译预检</button>
           <ul id="generate-findings"></ul>
           </section>
           <footer class="dialog-actions"><button type="submit" value="continue" id="generate-continue" class="primary" disabled>选择输出目录…</button>
@@ -970,6 +972,8 @@
       <section class="side-panel" data-panel="focus" aria-label="旋钮与按键焦点顺序">
         <div class="project-tools-bar">
           <button type="button" id="focus-auto-sort">按位置自动排序</button>
+          <button type="button" id="focus-ring">应用焦点外框</button>
+          <label><input type="checkbox" id="encoder-mode">模拟旋钮（运行模式）</label>
           <span id="focus-summary" class="panel-hint"></span>
         </div>
         <p class="panel-hint">控制生成的 <code>ui_page_*_register_group()</code>（LVGL 8/9 通用），决定无触摸旋钮（Encoder）与按键（Keypad）的切换顺序。</p>
@@ -987,7 +991,7 @@
       <label>快捷指令 <textarea id="ai-prompt" rows="3" placeholder="在 480×320 下生成空调控制页；或：将选中控件右移 8 像素，背景改为 #123456"></textarea></label>
       <label>草图 / 设计稿 <input type="file" id="ai-sketch" accept="image/png,image/jpeg" /></label>
       <button id="ai-reference">使用设计校对中的参考图</button>
-      <p class="panel-hint">纯离线工具，不连接外部大模型：支持草图色块布局、参考图选区对齐、空调页模板和选区坐标/配色微调。</p>
+      <p class="panel-hint">在本机按草图色块生成布局，或将选区对齐参考图。文字规则支持空调页模板、位移（如“右移 8”）和色值（如 #123456）。可先预览再应用。</p>
       <button id="ai-preview">生成补丁预览</button><output id="ai-status" role="status"></output>
       <figure id="ai-layout" hidden><figcaption>候选布局 · 近似预览</figcaption>
         <svg role="img" aria-label="改稿后的页面布局"><foreignObject width="100%" height="100%"><div id="ai-board" inert></div></foreignObject></svg>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from domain.generation import capability_backend, resolve_generation_target
+from domain.focus import focus_issues
 from domain.lvgl_targets import project_target, unsupported_widget_setting
 
 import json
@@ -409,6 +410,17 @@ def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> 
                    widget_id=row["widget_id"], revision=revision) for row in resource_report(project, resources)["warnings"]]
 
 
+def _focus_findings(project, revision):
+    for collection in ("pages", "components"):
+        for scope in project.get(collection, []):
+            name = scope["name"]
+            for index, code, message in focus_issues(scope):
+                yield _issue("warning", "focus", "focus." + code, message,
+                             dsl_path=f"/{collection}/{name}/widgets/{index}/focus_order",
+                             page_id=name if collection == "pages" else "component:" + name,
+                             widget_id=scope["widgets"][index]["id"], property="focus_order", revision=revision)
+
+
 def diagnose_project(
     spec: dict[str, Any],
     *,
@@ -470,6 +482,7 @@ def diagnose_project(
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
     if structure_issue is None:
+        findings.extend(_focus_findings(project, revision))
         findings.extend(_budget_findings(project, resources, revision))
 
     reachable = compute_reachable_pages(project)
@@ -597,7 +610,7 @@ def diagnose_project_incremental(
     # are immutable values; only the revision is refreshed for the new model.
     for issue in previous_issues:
         scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict" or issue.stage == "budget":
+        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict" or issue.stage in {"budget", "focus"}:
             continue
         findings.append(replace(issue, revision=revision))
 
@@ -621,6 +634,7 @@ def diagnose_project_incremental(
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
     findings.extend(_budget_findings(project, resources, revision))
+    findings.extend(_focus_findings(project, revision))
 
     unique = _unique(findings)
     if include_pass and not unique:

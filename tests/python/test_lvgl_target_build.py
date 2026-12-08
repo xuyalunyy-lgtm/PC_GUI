@@ -20,12 +20,27 @@ class DeviceSdkBuildTests(unittest.TestCase):
 
     def test_workbench_motion_and_multilingual_device_font(self):
         spec = {"framework": "lvgl", "initial_page": "home", "screen": {"width": 96, "height": 64},
-                "translations": {"en": {"title": "Air"}, "ja": {"title": "温かい"}},
+                "translations": {"en": {"title": "Air", "shortcut": "Shortcut", "pages.other.caption.text": "Settings",
+                    "pages.other.input.placeholder": "Name", "pages.other.flag.text": "Enabled",
+                    "choices": "Low\nHigh", "components.badge.props.caption": "Default",
+                    "pages.other.badge2.props.caption": "Override"}, "ja": {"title": "温かい"}},
+                "components": [{"name": "badge", "props": {"caption": "默认"}, "widgets": [
+                     {"id": "name", "type": "label", "text": "{{caption}}", "external_control": {"properties": ["text"]}}]}],
                 "pages": [{"name": "home", "widgets": [{"id": "go", "type": "button", "text_key": "title",
                            "text": "风速", "width": 80, "height": 30, "styles": [
                                {"state": "pressed", "part": "main", "props": {"transform_scale": 232}}],
                            "events": {"clicked": {"action": "navigate", "page": "other", "transition": "move_left", "duration_ms": 200}}}]},
-                          {"name": "other", "widgets": [{"id": "level", "type": "slider", "width": 70, "height": 12,
+                           {"name": "other", "widgets": [
+                            {"id": "caption", "type": "label", "text": "设置", "external_control": {"properties": ["text"]}},
+                            {"id": "shortcut", "type": "button", "text_key": "shortcut"},
+                            {"id": "input", "type": "textarea", "placeholder": "名称"},
+                            {"id": "flag", "type": "checkbox", "text": "开启"},
+                            {"id": "modes", "type": "dropdown", "text_key": "choices", "text": "低\n高"},
+                            {"id": "wheel", "type": "roller", "text_key": "choices", "text": "低\n高"},
+                            {"id": "tabs", "type": "tabview", "text_key": "choices", "text": "低\n高"},
+                            {"id": "badge1", "type": "component", "component": "badge"},
+                            {"id": "badge2", "type": "component", "component": "badge", "props": {"caption": "指定"}},
+                            {"id": "level", "type": "slider", "width": 70, "height": 12,
                            "animation": {"entry": "slide_left", "duration_ms": 100, "value_ms": 120}},
                            {"id": "update", "type": "button", "events": {
                                "clicked": {"action": "set", "target": "level", "property": "value", "value": 80}}},
@@ -37,8 +52,17 @@ class DeviceSdkBuildTests(unittest.TestCase):
                 if not profile:
                     self.skipTest(f"LVGL {target.release} SDK/toolchain not installed")
                 root = Path(tmp)
-                generate({**spec, "lvgl_version": target.major, "lvgl_release": target.release,
-                          "generator_api_version": target.max_generator_api}, root / "ui")
+                design = {**spec, "lvgl_version": target.major, "lvgl_release": target.release,
+                          "generator_api_version": target.max_generator_api}
+                if target.max_generator_api >= 4:
+                    points = [{"id": mode, "type": "string", "access": "read", "update": mode}
+                              for mode in ("push", "poll")]
+                    design["data_contract"] = {"version": 1, "points": points}
+                    other = spec["pages"][1]
+                    fields = [{"id": mode, "type": "label", "text": mode, "binding": {"text": mode}}
+                              for mode in ("push", "poll")]
+                    design["pages"] = [spec["pages"][0], {**other, "widgets": [*other["widgets"], *fields]}]
+                generate(design, root / "ui")
                 self.assertEqual(json.loads((root / "ui/ui_strings.json").read_bytes()), spec["translations"])
                 conf = root / "lv_conf.h"
                 conf.write_text("#define LV_USE_SNAPSHOT 1\n#define LV_MEM_SIZE (1024 * 1024)\n")

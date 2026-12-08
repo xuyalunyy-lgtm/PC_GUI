@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 import uuid
+from tempfile import TemporaryDirectory
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from application.editor_core import (
 from application.project_assets import migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_diagnostics import diagnose_project, has_errors
+from application.compile_check import CompileCheckError, check_generated_c
 from application.project_export import ExportVerificationError, prepare_export
 from application.project_starters import starter_project
 from domain.display_profile import project_for_display
@@ -58,6 +60,7 @@ class _ExportRequest:
     path: Path | None
     disk_digest: str | None
     resources: ProjectAssets
+    compile_check: bool = False
 
 
 class ProjectIO:
@@ -240,7 +243,7 @@ class ProjectIO:
     def _current_fingerprint(self, *, canonical_text: str | None = None) -> str:
         doc_rev = self._document.revision
         cached = getattr(self, "_cached_spec_fingerprint", None)
-        if cached is not None and cached[0] == doc_rev and cached[1] is self._document.spec:
+        if canonical_text is None and cached is not None and cached[0] == doc_rev and cached[1] is self._document.spec:
             return cached[2]
         if canonical_text is not None:
             digest = content_fingerprint(canonical_text)
@@ -770,8 +773,7 @@ class ProjectIO:
         if payload.get("board_target"):
             from codegen.board_scaffolds import normalize_board_target
             board = normalize_board_target(payload.get("board_target"))
-            if board != "generic_cmake":
-                updated = {**updated, "board_target": board}
+            updated = {**updated, "board_target": board}
         return updated
 
     def _preflight_export(self, payload: dict) -> dict:
@@ -795,7 +797,19 @@ class ProjectIO:
                                   else "保留 GIF 播放，设备需启用 LV_USE_GIF=1")
                         issues.append({"level": "warning", "page_id": scope,
                                        "widget_id": widget, "message": f"{asset}：{detail}"})
-            return {"ok": True, "issues": issues, "lvgl_release": release}
+            result = {"ok": True, "issues": issues, "lvgl_release": release}
+            if payload.get("compile_check") and not any(i["level"] == "error" for i in issues):
+                spec = {**spec, "lvgl_release": release}
+                with TemporaryDirectory(prefix="ui-compile-") as folder:
+                    root = Path(folder)
+                    generate(spec, root, preserve=False, resources=self._resources)
+                    try:
+                        check_generated_c(root, normalize_project(spec, copy_data=False))
+                    except CompileCheckError as exc:
+                        issues.extend(exc.issues)
+                    else:
+                        result["compile_check"] = "passed"
+            return result
         except (ValueError, TypeError, KeyError) as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -817,7 +831,8 @@ class ProjectIO:
         if "lvgl_release" in payload:
             resolve_generation_target(spec)
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
-                              spec, self._document_path, self._disk_fingerprint, self._resources)
+                               spec, self._document_path, self._disk_fingerprint, self._resources,
+                               bool(payload.get("compile_check")))
 
     def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
         release = project_target(request.spec).release
@@ -845,9 +860,13 @@ class ProjectIO:
                     # The picker also resolves major-only projects to a device SDK.
                     # Give the emitter the same target so it includes the device fonts.
                     spec = {**spec, "lvgl_release": release}
+                def compile_stage(stage):
+                    board_config = request.output / "lv_conf.h"
+                    check_generated_c(stage, normalize_project(spec, copy_data=False),
+                                      config=board_config if board_config.is_file() else None)
                 with prepare_export(request.output, spec,
                                     emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
-                                    verify=verify_source) as delivery:
+                                    verify=verify_source, compile_check=compile_stage if request.compile_check else None) as delivery:
                     with self._command_lock:
                         if (self._closing or self._document is not request.document or self._resources is not request.resources
                                 or self._document.revision != request.revision or self._document_path != request.path):
@@ -860,11 +879,14 @@ class ProjectIO:
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
                         self.status.configure(text=f"已生成文件：LVGL {release}" + (f"（含 {warnings} 个警告）" if warnings else ""))
                 return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
+                        **({"compile_check": "passed"} if request.compile_check else {}),
                         "warnings": warnings, "open_issues": bool(warnings) and project_issues_apply}
         except (OSError, ValueError) as exc:
             result = {"ok": False, "error": str(exc), "open_issues": project_issues_apply}
             if isinstance(exc, ExportVerificationError):
                 result["failed_files"] = exc.failed_files
+            if isinstance(exc, CompileCheckError):
+                result.update(issues=exc.issues, open_issues=True)
             if isinstance(exc, PublicationConflict):
                 result["conflict"] = True
         with self._command_lock:

@@ -148,6 +148,8 @@ int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generati
 /** Run 模式：JS 写入逻辑坐标 / 按键，由 LVGL indev read_cb 消费。 */
 void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pressed);
 void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed);
+void preview_host_focus_chain(preview_host_t *host, const uint32_t *handles, uint32_t count, uint32_t preferred);
+uint32_t preview_host_focused(preview_host_t *host);
 void preview_host_add_wheel(preview_host_t *host, int32_t diff);
 /** 弹出一条事件；返回 1 有数据，0 为空。旧 generation 由 JS 侧丢弃。 */
 int preview_host_poll_event(preview_host_t *host, uint32_t *generation, uint32_t *handle, int32_t *code, int32_t *value);

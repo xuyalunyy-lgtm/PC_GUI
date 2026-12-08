@@ -20,7 +20,9 @@ def required_lvgl_config(project: dict) -> list[str]:
             features.update(widget_features.get(kind, (kind.upper(),)))
             if any(event.get("transition") for event in (widget.get("events") or {}).values()):
                 features.update(("SNAPSHOT", image))
-            if kind in {"arc", "dropdown", "image", "roller", "textarea", "table"} or (kind == "button" and "text" in widget):
+            if kind in {"arc", "dropdown", "image", "roller", "textarea", "table"} or (
+                kind == "button" and ("text" in widget or (project.get("translations") and widget.get("text_key")))
+            ):
                 features.add("LABEL")
             if kind == "image" and str(widget.get("asset", "")).lower().endswith(".gif"):
                 if not v8 or project.get("lvgl8_gif_mode") != "first_frame":

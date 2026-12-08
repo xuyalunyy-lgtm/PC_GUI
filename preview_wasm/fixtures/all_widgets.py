@@ -362,6 +362,13 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
             lines.append(f"    /* skipped op: {name} */")
 
     tick = int((program.get("_fixture") or {}).get("tick_ms") or 32)
+    if focused := (program.get("_fixture") or {}).get("focused_widget"):
+        controls = sorted((op for op in program["ops"] if op["op"] == "create" and op.get("focusable")),
+                          key=lambda op: op.get("focus_order", float("inf")))
+        expected = next(op["handle"] for op in controls if op["object_id"] == focused)
+        handles = ", ".join(str(op["handle"]) for op in controls)
+        lines.extend([f"    preview_host_focus_chain(host, (uint32_t[]){{{handles}}}, {len(controls)}, 0);",
+                      f"    if (preview_host_focused(host) != {expected}) return 6;"])
     lines.extend([
         f"    preview_host_tick(host, {tick});",
         f"    rc = preview_host_commit(host, {gen});",

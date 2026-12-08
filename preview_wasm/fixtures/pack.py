@@ -21,6 +21,7 @@ class SsimFixture:
     masks: tuple[tuple[int, int, int, int], ...] = ()  # x,y,w,h 排除区域（GIF 等）
     wasm_only: bool = False  # 失败路径等只做 WASM 行为断言
     notes: str = ""
+    focused_widget: str = ""
 
 
 def _base(project: str, width: int, height: int, widgets: list[dict], **extra: Any) -> dict[str, Any]:
@@ -409,6 +410,13 @@ def all_fixtures() -> tuple[SsimFixture, ...]:
         fixture_flex_grid(),
         fixture_multi_component(),
         fixture_states(),
+        SsimFixture("focused", "旋钮焦点外框", "state", .999, 160, (160, 72),
+                    _base("focused", 160, 72, [
+                        {"id": "first", "type": "button", "x": 8, "y": 12, "width": 56, "height": 36, "focus_order": 2},
+                        {"id": "power", "type": "switch", "x": 88, "y": 12, "width": 56, "height": 32,
+                         "focus_order": 1, "styles": [{"state": "focused", "part": "main",
+                             "props": {"outline_color": "#FF00CC", "outline_width": 4, "outline_opa": 255}}]},
+                    ]), focused_widget="power"),
         fixture_gif_masked(),
         fixture_failure_paths(),
     )
@@ -426,6 +434,7 @@ def build_program(fixture: SsimFixture, *, generation: int = 1) -> dict[str, Any
         "masks": [list(item) for item in fixture.masks],
         "wasm_only": fixture.wasm_only,
         "notes": fixture.notes,
+        "focused_widget": fixture.focused_widget,
     }
     return payload
 

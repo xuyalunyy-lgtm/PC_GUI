@@ -12,6 +12,7 @@ from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
+from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, emit_router_locale, has_locale_binding, v2_component_locale_override
 from codegen.motion import emit_entry, emit_navigation, motion_header, uses_motion
 from codegen.device_requirements import compile_checks
 from codegen.ir import BindingIR, PageIR, PercentSize, PixelSize, ProjectIR, SizeExpr, WidgetIR
@@ -31,6 +32,7 @@ from codegen.runtime_state import (
 )
 from codegen.c_support import BEGIN, END, c_utf8_string
 from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
+from domain.focus import is_focusable
 from infrastructure.assets import materialize_dependencies
 from infrastructure.project_assets import ProjectAssets
 from domain.identifiers import image_safe_identifiers, image_symbol
@@ -123,7 +125,7 @@ def emit_controls_header(project: ProjectIR) -> str:
     header.line("#pragma once")
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
-    header.line("typedef struct ui_router_t ui_router_t;")
+    header.include_local("ui_common.h")
     header.blank()
     header.line("#ifdef __cplusplus")
     header.line('extern "C" {')
@@ -213,6 +215,7 @@ def emit_page_files(
     *,
     live_preview: bool = False,
     embed_font: bool = False,
+    catalog: LocaleCatalog | None = None,
 ) -> tuple[str, str]:
     type_name = f"ui_page_{page.name}_t"
     hooks_name = f"ui_page_{page.name}_hooks_t"
@@ -232,7 +235,6 @@ def emit_page_files(
     header.include_local("ui_common.h")
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
-    header.line("typedef struct ui_router_t ui_router_t;")
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
     header.line(f"#define {prefix}_IDENTITY 0x{_page_identity(page):08X}u")
@@ -274,6 +276,8 @@ def emit_page_files(
     header.line(f"const {hooks_name} *hooks;")
     header.line("void *user_data;")
     header.line("uint32_t identity;")
+    if project.translations:
+        emit_locale_binding_flags(header, page)
     header.line("bool initialized;")
     header.line("bool restoring_runtime_state;")
     header.end_block(";")
@@ -291,6 +295,8 @@ def emit_page_files(
         if bindings.get(kind):
             header.line(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {prefix.lower()}_{kind}_key_t key, {value_decl});")
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
+    if catalog:
+        header.line(f"void ui_page_{page.name}_apply_locale({type_name} *page);")
     emit_runtime_state_declarations(header, page, type_name)
 
     source = CWriter()
@@ -445,6 +451,7 @@ def emit_page_files(
         source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     parents = {None: "page->root"}
     for widget in page.widgets:
+        source.source_marker(widget.dsl_path, entity="widget", object_id=widget.user_id)
         parent_c = parents.get(widget.parent_id, "page->root")
         parent_is_flex = widget.parent_id in flex_parents
         skip_pos = parent_is_flex or widget.grid is not None or widget.type == "keyboard"
@@ -584,6 +591,8 @@ def emit_page_files(
         else:
             source.line(f"lv_keyboard_set_textarea(page->{kb.c_ident}, page->{textareas[0].c_ident});")
     source.line("page->initialized = true;")
+    if catalog:
+        source.line(f"ui_page_{page.name}_apply_locale(page);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);")
     source.line("return true;")
@@ -605,6 +614,8 @@ def emit_page_files(
     source.line(f"return (page && page->initialized && page->identity == {prefix}_IDENTITY) ? page->root : NULL;")
     source.end_block()
 
+    if catalog:
+        catalog.page_function(source, project, page)
     emit_runtime_state_functions(
         source,
         page,
@@ -660,6 +671,8 @@ def emit_page_files(
         source.end_block()
 
     def text_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
+        if catalog and has_locale_binding(widget):
+            w.line(f"page->locale_overrides.{widget.c_ident} = true;")
         setters = {
             "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "textarea": "lv_textarea_set_text",
             "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "button": None,
@@ -718,12 +731,9 @@ def emit_page_files(
     source.blank()
     source.begin_block(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group)")
     source.line(f"if (!page || !page->initialized || page->identity != {prefix}_IDENTITY || !group) return;")
-    default_focusable = {"button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea", "keyboard", "list", "table", "tabview", "tileview"}
     ordered = []
     for index, widget in enumerate(page.widgets):
-        explicit = widget.props.get("focusable")
-        is_focusable = bool(explicit) if explicit is not None else (widget.type in default_focusable)
-        if not is_focusable:
+        if not is_focusable({**widget.props, "type": widget.type}):
             continue
         raw_order = widget.props.get("focus_order")
         order_val = int(raw_order) if isinstance(raw_order, int) and not isinstance(raw_order, bool) else None
@@ -759,10 +769,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_sys("stdbool.h")
     header.include_sys("stddef.h")
     header.include_sys("stdint.h")
-    header.line("typedef struct ui_router_t ui_router_t;")
-    header.line("typedef struct ui_project_hooks_t ui_project_hooks_t;")
-    for page in project.pages:
-        header.line(f"typedef struct ui_page_{page.name}_t ui_page_{page.name}_t;")
+    header.include_local("ui_hooks.h")
     header.blank()
     header.begin_block("typedef enum")
     for page in project.pages:
@@ -813,6 +820,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.end_block(" active;")
     if has_snapshots:
         source.line(f"ui_route_snapshot_t *snapshots[{len(project.pages)}];")
+        if project.translations:
+            source.line(f"ui_locale_t snapshot_locales[{len(project.pages)}];")
     if controls:
         source.begin_block("struct")
         for page, widget, binding in controls:
@@ -939,6 +948,13 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->has_page = false;")
     source.end_block()
     source.blank()
+    def restore(target):
+        source.line(f"ui_route_restore(&router->active, &ui_route_layouts[{target}], router->snapshots[{target}]);")
+        if project.translations:
+            source.begin_block(f"if (router->snapshots[{target}] && router->snapshot_locales[{target}] != ui_i18n_get_locale())")
+            for p in project.pages:
+                source.line(f"if ({target} == UI_PAGE_ID_{p.name.upper()}) ui_page_{p.name}_apply_locale(&router->active.{p.name});")
+            source.end_block()
     source.begin_block("static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page)")
     source.line("if (!router) return false;")
     source.begin_block("switch (page)")
@@ -958,7 +974,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.line("router->current = page;")
         source.line("router->has_page = true;")
         if has_snapshots:
-            source.line("ui_route_restore(&router->active, &ui_route_layouts[page], router->snapshots[page]);")
+            restore("page")
         source.line("if (ui_router_apply_controls(router, page, false)) return true;")
         source.line("ui_router_deinit_active(router);")
         source.line("return false;")
@@ -970,6 +986,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("bool had_page = router->has_page;")
     if has_snapshots:
         source.line("if (had_page && !ui_route_capture(&router->active, &ui_route_layouts[previous], &router->snapshots[previous])) return false;")
+        if project.translations:
+            source.line("if (had_page) router->snapshot_locales[previous] = ui_i18n_get_locale();")
     source.line("ui_router_deinit_active(router);")
     source.begin_block("if (!ui_router_init_page(router, page))")
     if checked_assets:
@@ -981,7 +999,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     else:
         source.begin_block("if (had_page && ui_router_init_page(router, previous))")
         if has_snapshots:
-            source.line("ui_route_restore(&router->active, &ui_route_layouts[previous], router->snapshots[previous]);")
+            restore("previous")
         source.line("router->current = previous;")
         source.line("router->has_page = true;")
         source.line("ui_router_apply_controls(router, previous, false);")
@@ -989,7 +1007,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("return false;")
     source.end_block()
     if has_snapshots and not checked_assets:
-        source.line("ui_route_restore(&router->active, &ui_route_layouts[page], router->snapshots[page]);")
+        restore("page")
     source.line("if (action == UI_ROUTE_BACK) router->history_len--;")
     source.begin_block("else if (action == UI_ROUTE_PUSH && had_page)")
     source.line("if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }")
@@ -1125,6 +1143,7 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("ui_router_deinit(router);")
     source.line("if (owns_storage) free(router);")
     source.end_block()
+    emit_router_locale(header, source, project)
     return header.text(), source.text()
 
 
@@ -1132,6 +1151,7 @@ def emit_common_header() -> str:
     w = CWriter()
     w.comment("Shared generated UI types")
     w.line("#pragma once")
+    w.line("typedef struct ui_router_t ui_router_t;")
     w.blank()
     w.begin_block("typedef enum")
     w.line("UI_PAGE_LIFECYCLE_CREATE = 0,")
@@ -1312,7 +1332,8 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> N
                     f"LV_GRID_ALIGN_{cell.y_align.upper()}, {cell.row}, {cell.row_span});")
 
 
-def emit_component_files(component, *, embed_font: bool = False, version: str = "9") -> tuple[str, str]:
+def emit_component_files(component, *, embed_font: bool = False, version: str = "9",
+                         catalog: LocaleCatalog | None = None) -> tuple[str, str]:
     name = component.name
     external_bindings = [
         (widget, binding)
@@ -1342,6 +1363,11 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
     props_type = f"ui_component_{name}_props_t"
+    if catalog and any(v2_component_locale_override(widget) for widget in component.widgets):
+        header.comment("V2 component handles are LVGL objects. Reserve one flag on externally writable text widgets.")
+        header.line("#ifndef UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG")
+        header.line("#define UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG LV_OBJ_FLAG_USER_4")
+        header.line("#endif")
     header.begin_block(f"typedef struct")
     if component.props:
         for key in component.props:
@@ -1366,6 +1392,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    if catalog:
+        source.include_local("ui_i18n.h")
     if any(w.props.get("animation") for w in component.widgets):
         source.include_local("ui_motion.h")
     if version == "8":
@@ -1397,6 +1425,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     parents: dict[str | None, str] = {None: "root"}
     for widget in component.widgets:
         obj = local_names.get(widget.c_ident, widget.c_ident)
+        source.source_marker(widget.dsl_path, entity="component_widget", object_id=widget.user_id)
         parent_c = parents.get(widget.parent_id, "root")
         source.line(f"lv_obj_t *{obj} = {_widget_creation(widget, parent_c, version)};")
         source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
@@ -1471,6 +1500,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                     source.line(f"{setter}(widget, value);")
                 else:
                     source.line("return false;")
+            if catalog and v2_component_locale_override(widget):
+                source.line("lv_obj_add_flag(widget, UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG);")
         elif prop == "value":
             if widget.type == "arc":
                 source.line("lv_arc_set_value(widget, value);")
@@ -1494,6 +1525,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             source.line("lv_obj_set_style_text_color(widget, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
         source.line("return true;")
         source.end_block()
+    if catalog:
+        catalog.component_function(header, source, component, version, v2_access=component_widget_expr)
     return header.text(), source.text()
 
 
@@ -1634,6 +1667,9 @@ def generate_v2(
         lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"],
     )
     delivery = DeliveryCollector(out, dependency_paths)
+    catalog = LocaleCatalog(project_spec) if project.translations else None
+    if catalog:
+        catalog.emit(delivery)
     export_legacy_slots(out)
     if uses_motion(project_spec):
         delivery.write("ui_motion.h", motion_header())
@@ -1642,12 +1678,12 @@ def generate_v2(
         delivery.write("ui_lvgl8.h", HEADER)
 
     for page in project.pages:
-        header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font)
+        header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font, catalog=catalog)
         delivery.write(f"pages/ui_page_{page.name}.h", header)
         delivery.write(f"pages/ui_page_{page.name}.c", source)
 
     for component in project.components:
-        header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version)
+        header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version, catalog=catalog)
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source)
 
@@ -1655,7 +1691,8 @@ def generate_v2(
 
     router_h, router_c = emit_router_files(project)
     delivery.write("router/ui_router.h", router_h)
-    delivery.write("router/ui_router.c", compile_checks(device) + router_c)
+    delivery.write("lv_conf_ui_requirements.h", "#pragma once\n" + compile_checks(device))
+    delivery.write("router/ui_router.c", '#include "lv_conf_ui_requirements.h"\n' + router_c)
 
     delivery.write("ui_common.h", emit_common_header())
     delivery.write("ui_hooks.h", emit_hooks_header(project))

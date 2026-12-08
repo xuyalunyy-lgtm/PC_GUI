@@ -12,7 +12,8 @@ const Runtime = globalThis.LvglPreviewRuntime;
 function eventDispatchHarness(runtime, runMode) {
   const sent = [];
   const bridge = { options: { run_mode: runMode }, intent: (intent) => sent.push(intent) };
-  const sandbox = { runPointer: null, runInputSequence: 0, runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
+  const sandbox = { runPointer: null, encoderToggle: { checked: false }, encoderEdit: null, runInputSequence: 0,
+    runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
   vm.createContext(sandbox);
   const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
   const start = source.indexOf("  function dispatchWasmEvents(");
@@ -175,6 +176,63 @@ test("event polling reads a real LVGL input event from the compiled module", asy
   } finally {
     runtime.destroy();
   }
+});
+
+test("five-control encoder group wraps in DSL order and submits a slider only on Enter", async () => {
+  const dist = path.join(root, "preview_wasm/dist");
+  const runtime = new Runtime();
+  runtime.module = await require(path.join(dist, "lvgl_preview.js"))({ locateFile: name => path.join(dist, name) });
+  const controls = [["a", "button", 4], ["slider", "slider", 3], ["power", "switch", 1],
+    ["b", "button", 5], ["check", "checkbox", 2]];
+  const ops = controls.flatMap(([id, kind, rank], i) => [
+    { op: "create", handle: i + 1, object_id: id, kind, focusable: true, focus_order: rank },
+    { op: "attach", handle: i + 1, parent: 0 },
+    { op: "set_geometry", handle: i + 1, x: 10, y: 4 + 30 * i, w: 60, h: 18 },
+  ]);
+  const program = { version: 2, generation: 1, screen: { width: 110, height: 170 },
+    ops: [{ op: "reset" }, ...ops, { op: "set_value", handle: 2, min: 0, max: 10, value: 4 }, { op: "commit" }] };
+  const paintedFrame = { program, generation: 1, target: { runMode: true, page: "main", runEpoch: 4 } };
+  const sent = [], listeners = {}, highlights = [];
+  const toggle = { checked: true };
+  const window = { LvglPreviewRuntime: Runtime, CanvasBridgeClient: { options: { run_mode: true }, intent: msg => sent.push(msg) },
+    ProjectTools: { setFocusedWidget: (id, editing) => highlights.push([id, editing]) },
+    addEventListener: (type, handler) => { listeners[type] = handler; } };
+  const sandbox = vm.createContext({ previewRuntime: runtime, paintedFrame, runPointer: null, runInputSequence: 0, runValueSequence: 0,
+    canUseWasmInput: () => true, resumeWasmProgram() {}, document: { getElementById: () => toggle, querySelector: () => null }, window });
+  const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  vm.runInContext(section("  let runKey", "  function canvasPage") +
+    section("  function dispatchWasmEvents", "  function cancelRunInput") +
+    section('  window.addEventListener("keydown"', "  if (roots.stage)"), sandbox);
+  const press = (key, shiftKey = false) => {
+    const event = { key, shiftKey, preventDefault() {} };
+    listeners.keydown(event);
+    listeners.keyup(event);
+    return runtime.focusedId();
+  };
+  const values = () => sent.flatMap(batch => batch.events).filter(e => e.id === "slider" && e.event === "value_changed");
+  try {
+    await runtime.applyProgram(program, { interactive: true });
+    runtime.onEvents = events => sandbox.dispatchWasmEvents(events, paintedFrame);
+    toggle.onchange();
+    assert.equal(runtime.focusedId(), "power");
+    assert.deepEqual(highlights.at(-1), ["power", false]);
+    assert.deepEqual(Array.from({ length: 5 }, () => press("Tab")), ["check", "slider", "a", "b", "power"]);
+    assert.deepEqual(Array.from({ length: 5 }, () => press("Tab", true)), ["b", "a", "slider", "check", "power"]);
+    press(" ");
+    assert.equal(runtime.getValue("power"), 1);
+    press("Tab"); press("Tab"); press("Enter");
+    assert.deepEqual(highlights.at(-1), ["slider", true]);
+    press("ArrowRight");
+    assert.equal(runtime.getValue("slider"), 5);
+    assert.equal(values().length, 0);
+    press("Escape");
+    assert.equal(runtime.getValue("slider"), 4);
+    press(" "); press("ArrowLeft"); press("Enter");
+    assert.deepEqual(values().map(e => e.value), [3]);
+    assert.deepEqual(highlights.at(-1), ["slider", false]);
+    assert.equal(press("Tab"), "a");
+  } finally { runtime.destroy(); }
 });
 
 test("dirty redraw keeps other pixels and restores removed styles", async () => {

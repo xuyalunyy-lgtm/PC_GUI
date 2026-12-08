@@ -1,6 +1,7 @@
 /* Exercise the actual screen loader, state styles and delivered font on both SDKs. */
 #include "ui_generated.h"
 #include <stdio.h>
+#include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Failed: %s\n", #expr); return 1; } } while (0)
 #if LVGL_VERSION_MAJOR == 8
@@ -11,6 +12,13 @@ static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels)
 #define WIDGET(page, id) (ui_router_page_##page(router)->widgets.id)
 #define CLICK(obj) lv_obj_send_event(obj, LV_EVENT_CLICKED, NULL)
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels) { lv_display_flush_ready(display); }
+static unsigned reads;
+static bool read_point(void *context, const char *point, ui_data_value_t *value) {
+    ++reads;
+    if (strcmp(point, "poll") != 0) return false;
+    *value = (ui_data_value_t){ .type = UI_DATA_VALUE_STRING, .as.string = "polled" };
+    return true;
+}
 #endif
 static void tick(int count) {
     for (int i = 0; i < count; ++i) { lv_tick_inc(16); lv_timer_handler(); }
@@ -43,6 +51,9 @@ int main(void)
     lv_obj_t *button = ui_router_page_home(router)->widgets.go;
 #endif
     CHECK(button && display);
+    ui_router_set_locale(router, UI_LOCALE_EN);
+    CHECK(ui_i18n_get_locale() == UI_LOCALE_EN);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(button, 0)), "Air") == 0);
     const lv_font_t *font = lv_obj_get_style_text_font(button, LV_PART_MAIN);
     CHECK(font != LV_FONT_DEFAULT);
     lv_font_glyph_dsc_t glyph;
@@ -58,6 +69,49 @@ int main(void)
     lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
 #endif
     CHECK(ui_router_current_page(router) == UI_PAGE_ID_OTHER);
+    CHECK(strcmp(lv_label_get_text(WIDGET(other, caption)), "Settings") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, shortcut), 0)), "Shortcut") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge1), 0)), "Default") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge2), 0)), "Override") == 0);
+    CHECK(strcmp(lv_checkbox_get_text(WIDGET(other, flag)), "Enabled") == 0);
+    CHECK(strcmp(lv_textarea_get_placeholder_text(WIDGET(other, input)), "Name") == 0);
+    CHECK(strcmp(lv_dropdown_get_options(WIDGET(other, modes)), "Low\nHigh") == 0);
+    CHECK(strcmp(lv_roller_get_options(WIDGET(other, wheel)), "Low\nHigh") == 0);
+#if LVGL_VERSION_MAJOR == 8
+    CHECK(strcmp(lv_btnmatrix_get_btn_text(lv_tabview_get_tab_btns(WIDGET(other, tabs)), 1), "High") == 0);
+#else
+    lv_obj_t *tab = lv_obj_get_child(lv_tabview_get_tab_bar(WIDGET(other, tabs)), 1);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(tab, 0)), "High") == 0);
+#endif
+    lv_textarea_set_text(WIDGET(other, input), "operator");
+    lv_dropdown_set_selected(WIDGET(other, modes), 1);
+#if LVGL_VERSION_MAJOR == 8
+    CHECK(ui_control_other_caption_set_text(router, "device") == UI_CONTROL_OK);
+    CHECK(ui_component_badge_name_set_text(WIDGET(other, badge1), "component device"));
+#else
+    CHECK(ui_page_other_caption_set_text(ui_router_page_other(router), "device"));
+    CHECK(ui_component_badge_name_set_text(&ui_router_page_other(router)->components.badge1, "component device"));
+    const ui_data_port_t port = { .read = read_point };
+    ui_project_set_data_port(&project, &port);
+    ui_data_value_t pushed = { .type = UI_DATA_VALUE_STRING, .as.string = "pushed" };
+    ui_data_bindings_on_change(&project.data_bindings, "push", &pushed);
+    ui_project_process_data(&project, 1000);
+    CHECK(reads > 0 && strcmp(lv_label_get_text(WIDGET(other, poll)), "polled") == 0);
+    CHECK(strcmp(lv_label_get_text(WIDGET(other, push)), "pushed") == 0);
+    const unsigned previous_reads = reads;
+#endif
+    ui_router_set_locale(router, UI_LOCALE_JA);
+    CHECK(strcmp(lv_label_get_text(WIDGET(other, caption)), "device") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge1), 0)), "component device") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, badge2), 0)), ui_i18n_tr(UI_STR_PAGES_OTHER_BADGE2_PROPS_CAPTION)) == 0);
+#if LVGL_VERSION_MAJOR != 8
+    CHECK(reads == previous_reads);
+    CHECK(strcmp(lv_label_get_text(WIDGET(other, poll)), "polled") == 0);
+    CHECK(strcmp(lv_label_get_text(WIDGET(other, push)), "pushed") == 0);
+#endif
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(other, shortcut), 0)), "") == 0);
+    CHECK(strcmp(lv_textarea_get_text(WIDGET(other, input)), "operator") == 0);
+    CHECK(lv_dropdown_get_selected(WIDGET(other, modes)) == 1);
     CHECK(lv_obj_get_parent(ui_router_current_root(router)) == screen);
     tick(3);
 #if LVGL_VERSION_MAJOR == 8
@@ -74,6 +128,8 @@ int main(void)
     CHECK(lv_obj_get_style_anim_duration(ui_router_page_other(router)->widgets.level, LV_PART_MAIN) == 120);
 #endif
     CHECK(ui_router_back(router) && ui_router_current_page(router) == UI_PAGE_ID_HOME);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(WIDGET(home, go), 0)), ui_i18n_tr(UI_STR_TITLE)) == 0);
+    CHECK(strcmp(ui_i18n_tr(UI_STR_TITLE), "Air") != 0);
     CLICK(WIDGET(home, go));
     tick(3);
     CLICK(WIDGET(other, again));

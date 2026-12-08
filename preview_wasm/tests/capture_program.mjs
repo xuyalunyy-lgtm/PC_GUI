@@ -21,6 +21,10 @@ const program = JSON.parse(fs.readFileSync(programPath, "utf8"));
 const runtime = new globalThis.LvglPreviewRuntime();
 runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
 await runtime.applyProgram(program);
+if (program._fixture?.focused_widget) {
+  runtime.setFocusChain(program);
+  if (runtime.focusedId() !== program._fixture.focused_widget) throw new Error("wrong LVGL group focus");
+}
 runtime.module._js_preview_host_tick(runtime.host, tickMs);
 runtime.module._js_preview_host_commit(runtime.host, program.generation || 1);
 fs.writeFileSync(output, Buffer.from(runtime.copyFrame()));

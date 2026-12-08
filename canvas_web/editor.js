@@ -46,6 +46,7 @@
   let capabilityCatalog = null;
   let issueFilter = { error: true, warning: true, info: true };
   let latestIssues = [];
+  let compileFindings = [];
   let legacyAssetMigrationPending = false;
   let knownPages = [];
   let treeExpanded = {};
@@ -706,6 +707,7 @@
         if (item.page_id) bits.push("页面 " + item.page_id);
         if (item.widget_id) bits.push("控件 " + item.widget_id);
         if (item.property) bits.push("属性 " + item.property);
+        if (item.dsl_path) bits.push(item.dsl_path);
         if (item.code) bits.push(item.code);
         meta.textContent = bits.join(" · ");
         li.appendChild(meta);
@@ -780,16 +782,18 @@
     const findings = $("generate-findings");
     let sequence = 0;
     let checkedChoice = null;
-    async function checkTarget() {
+    async function checkTarget(compile = false) {
       const request = ++sequence;
       const choice = select.value;
       checkedChoice = null;
       proceed.disabled = true;
-      summary.textContent = "正在检查当前设计…";
+      summary.textContent = compile === true ? "正在用随包 clang 检查设备源码…" : "正在检查当前设计…";
       findings.replaceChildren();
       const flushed = await flushPendingEdits();
       if (request !== sequence || !dialog.open) return;
       const target = choice ? { lvgl_release: choice } : {};
+      if (boardSelect?.value) target.board_target = boardSelect.value;
+      if (compile === true) target.compile_check = true;
       const result = flushed.ok ? await commandAsync("preflight_export", { ...flushed.payload, ...target }) : flushed;
       if (request !== sequence || !dialog.open) return;
       if (!result.ok) {
@@ -799,6 +803,12 @@
       const errors = result.issues.filter(item => item.level === "error");
       const warnings = result.issues.filter(item => item.level === "warning");
       summary.textContent = `LVGL ${result.lvgl_release}：${errors.length ? "不能生成" : "可以生成"}（${errors.length} 个错误，${warnings.length} 个提醒）`;
+      if (result.compile_check === "passed") summary.textContent += " · 编译预检通过";
+      if (compile === true) {
+        compileFindings = errors.filter(item => item.stage === "compile");
+        if (compileFindings.length) openIssuesPanel();
+        renderIssues(result.issues);
+      }
       for (const item of [...errors, ...warnings]) {
         const row = document.createElement("li");
         const location = [item.page_id, item.widget_id].filter(Boolean).join(" / ");
@@ -826,16 +836,20 @@
       }
     }
     select.addEventListener("change", checkTarget);
+    $("compile-preflight").onclick = () => checkTarget(true);
+    boardSelect?.addEventListener("change", checkTarget);
     dialog.showModal();
     checkTarget();
     await closed;
     sequence++;
     select.removeEventListener("change", checkTarget);
+    boardSelect?.removeEventListener("change", checkTarget);
     if (boardSelect) boardSelect.removeEventListener("change", syncBoardHint);
     if (dialog.returnValue !== "continue" || checkedChoice !== select.value) return { ok: false, cancelled: true };
     const target = {
+      ...($("generate-compile").checked ? { compile_check: true } : {}),
       ...(select.value ? { lvgl_release: select.value } : {}),
-      ...(boardSelect && boardSelect.value && boardSelect.value !== "generic_cmake" ? { board_target: boardSelect.value } : {}),
+      ...(boardSelect?.value ? { board_target: boardSelect.value } : {}),
     };
     const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
     const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
@@ -849,9 +863,14 @@
     }
     const flushed = await flushPendingEdits();
     if (!flushed.ok) return flushed;
+    const exportRevision = lastUiState?.document_open_revision;
     if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
     const result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
     if (result && result.ok) {
+      if (compileFindings.length) {
+        compileFindings = [];
+        renderIssues(lastUiState?.issues);
+      }
       if (flushed.payload.dsl_text != null && $("dsl").value === flushed.payload.dsl_text) {
         dslUserEdited = false;
         syncDslEditor();
@@ -860,7 +879,13 @@
     } else if (result && result.error && $("status")) {
       $("status").textContent = "生成失败：" + result.error;
     }
-    if (result && result.open_issues) openIssuesPanel();
+    if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
+      openIssuesPanel();
+      if (result.issues) {
+        compileFindings = result.issues.filter(item => item.stage === "compile");
+        renderIssues(result.issues);
+      }
+    }
     return result;
   }
 
@@ -1834,6 +1859,7 @@
     if (!next || next.type !== "ui_state") return;
     const previous = lastUiState;
     lastUiState = next;
+    if (fieldsChanged(previous, next, "revision", "document_open_revision")) compileFindings = [];
     if (previous?.document_open_revision !== next.document_open_revision) recentProjectColors = [];
     try {
       if (typeof next.revision === "number") latestRevision = next.revision;
@@ -2017,7 +2043,8 @@
       }
       const widgets = $("widget-tree");
       if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) renderWidgetTree(next);
-      if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues")) renderIssues(next.issues);
+      if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues", "revision", "document_open_revision"))
+        renderIssues(compileFindings.length ? [...next.issues, ...compileFindings] : next.issues);
       if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands", "lvgl_release", "run_mode")) renderDataCenter(next);
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
@@ -3002,7 +3029,7 @@
   window.addEventListener("blur", hideContextMenu);
   window.addEventListener("resize", hideContextMenu);
 
-  const projectTools = window.createProjectTools({ $, commandAsync, getState: () => lastUiState, capturePropertyTarget,
+  const projectTools = window.ProjectTools = window.createProjectTools({ $, commandAsync, getState: () => lastUiState, capturePropertyTarget,
     preparePreviewEdits, askConfirm, selectionContextKey });
   relocateWorkspacePanels();
   const pagePanel = window.PagePanel && window.PagePanel.initialize(document, { onChange: (state) => {

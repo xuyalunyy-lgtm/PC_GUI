@@ -79,6 +79,11 @@ def _write_text(path: Path, content: str) -> Path:
 
 def _collect_compile_sources(out: Path, generated_paths: list[Path]) -> tuple[list[str], list[str]]:
     """Collect relative firmware C sources and include directories from emitted files."""
+    manifest = out / "ui_manifest.json"
+    if manifest.is_file():
+        build = json.loads(manifest.read_bytes()).get("build")
+        if build:
+            return build["sources"], build["include_dirs"]
     sources: list[str] = []
     include_dirs: set[str] = {"."}
     excluded_prefixes = ("test_support/", "preview/", "board/")
@@ -115,8 +120,8 @@ def _emit_esp_idf(
         f"dependencies:\n"
         f'  lvgl/lvgl: "{lvgl_constraint}"\n'
     )
-    src_lines = "\n".join(f'    "../../{item}"' for item in sources)
-    inc_lines = "\n".join(f'    "../../{item}"' if item != "." else '    "../.."' for item in include_dirs)
+    src_lines = "\n".join(f'    "{item}"' for item in sources)
+    inc_lines = "\n".join(f'    "{item}"' for item in include_dirs)
     idf_cmake = (
         f"# ESP-IDF component registration for {project_name} (LVGL {lvgl_major}, API v{api_version})\n"
         f"# Copy this file to replace the root CMakeLists.txt when dropping the exported folder\n"
@@ -144,7 +149,7 @@ def _emit_esp_idf(
         f"# ESP-IDF 集成指南（{project_name} / LVGL {lvgl_major}）\n\n"
         f"1. 将整个导出目录复制到 ESP-IDF 工程的 `components/{project_name}/`。\n"
         f"2. 用 `board/esp_idf/CMakeLists.txt` 覆盖组件根目录的 `CMakeLists.txt`（保留 `idf_component.yml`），再执行 `idf.py build`。\n"
-        f"3. 在持有 LVGL 锁（如 `lvgl_port_lock(0)`）后启动界面并可选挂载 Encoder 焦点组：\n\n"
+        f"3. 按 `lv_conf_ui_requirements.h` 在板端 `lv_conf.h` 中启用所需功能；在持有 LVGL 锁（如 `lvgl_port_lock(0)`）后启动界面并可选挂载 Encoder 焦点组：\n\n"
         f"```c\n#include \"ui_router.h\"\n#include \"ui_page_{initial_page}.h\"\n\n{init_snippet}\n```\n"
     )
     return [
@@ -160,6 +165,7 @@ def _emit_platformio(
     lvgl_major: str,
     initial_page: str,
     api_version: int,
+    sources: list[str],
     include_dirs: list[str],
 ) -> list[Path]:
     lvgl_ver = "^8.4.0" if lvgl_major == "8" else "^9.5.0"
@@ -175,13 +181,7 @@ def _emit_platformio(
             "srcDir": ".",
             "includeDir": ".",
             "srcFilter": [
-                "+<pages/*.c>",
-                "+<components/*.c>",
-                "+<router/*.c>",
-                "+<data/*.c>",
-                "+<dependencies/lvgl_assets/*.c>",
-                "+<dependencies/fonts/*.c>",
-                "+<user/*.c>",
+                *(f"+<{source}>" for source in sources),
                 "-<test_support/>",
                 "-<preview/>",
                 "-<board/>",
@@ -193,7 +193,7 @@ def _emit_platformio(
         f"# PlatformIO 集成指南（{project_name} / LVGL {lvgl_major}）\n\n"
         f"1. 将整个导出目录放入 PlatformIO 工程的 `lib/{project_name}/`。\n"
         f"2. `library.json` 已声明 `lvgl/lvgl` 依赖、头文件路径与源码过滤（自动排除 `test_support/`）。\n"
-        f"3. 在完成 LVGL 显示与输入设备初始化后，包含 `ui_router.h` 与 `ui_page_{initial_page}.h` 并初始化界面。\n"
+        f"3. 按 `lv_conf_ui_requirements.h` 配置 `lv_conf.h`。在完成 LVGL 显示与输入设备初始化后，包含 `ui_router.h` 与 `ui_page_{initial_page}.h` 并初始化界面。\n"
     )
     return [
         _write_text(out / "library.json", json.dumps(library_manifest, ensure_ascii=False, indent=2) + "\n"),
@@ -208,6 +208,7 @@ def _emit_stm32cubeide(
     initial_page: str,
     pages: list[str],
     api_version: int,
+    sources: list[str],
     include_dirs: list[str],
 ) -> list[Path]:
     page_includes = "\n".join(f'#include "ui_page_{name}.h"' for name in pages)
@@ -323,7 +324,8 @@ void ui_board_deinit(ui_board_app_t *app)
         f"{inc_bullets}\n"
         f"- `board/stm32cubeide`\n\n"
         f"3. 在 `lv_init()` 与显示/输入驱动初始化完成后调用 `ui_board_start(&g_ui, screen, encoder_group)`；若使用旋钮/按键，切页后调用 `ui_board_sync_focus_group(&g_ui)` 即可按编辑器配置的焦点顺序挂载 `lv_group_t`。\n"
-        f"4. 主循环按周期调用 `lv_timer_handler()`。\n"
+        f"4. 按 `lv_conf_ui_requirements.h` 配置 `lv_conf.h`，主循环按周期调用 `lv_timer_handler()`。\n\n"
+        "设备源码（另加本目录的 `ui_board_glue.c`）：\n" + "\n".join(f"- `{source}`" for source in sources) + "\n"
     )
     return [
         _write_text(out / "board/stm32cubeide/ui_board_glue.h", glue_h),
@@ -356,7 +358,7 @@ def emit_board_scaffold(
     if target == "esp_idf":
         return _emit_esp_idf(out, project_name, lvgl_major, initial_page, api_version, sources, include_dirs)
     if target == "platformio":
-        return _emit_platformio(out, project_name, lvgl_major, initial_page, api_version, include_dirs)
+        return _emit_platformio(out, project_name, lvgl_major, initial_page, api_version, sources, include_dirs)
     if target == "stm32cubeide":
-        return _emit_stm32cubeide(out, project_name, lvgl_major, initial_page, pages, api_version, include_dirs)
+        return _emit_stm32cubeide(out, project_name, lvgl_major, initial_page, pages, api_version, sources, include_dirs)
     return []

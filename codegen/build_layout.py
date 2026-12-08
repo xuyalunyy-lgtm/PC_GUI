@@ -46,12 +46,15 @@ def device_build(project: V2Project | V3Project, font_sources: Iterable[str] = (
     sources = [f"pages/ui_page_{page.name}.c" for page in project.pages]
     sources.extend(f"components/ui_component_{component.name}.c" for component in project.components)
     sources.extend(("router/ui_router.c", "user/ui_user_hooks.c"))
+    if project.translations:
+        sources.append("ui_i18n.c")
     includes = [".", "pages", "components", "router", "user"]
     widgets = (widget for scope in (*project.pages, *project.components) for widget in scope.widgets)
     if isinstance(project, V2Project):
         images = (w.props["asset"] for w in widgets if w.type == "image" and w.props.get("asset"))
     else:
         images = (w.asset for w in widgets if w.kind.value == "image" and w.asset)
+        sources.append("ui_styles.c")
         sources.extend(("data/ui_data_bindings.c", "user/ui_device_data_port.c", "user/ui_data_port_v2_compat.c"))
         includes.append("data")
     sources.extend(sorted({f"dependencies/lvgl_assets/{image_symbol(asset)}.c" for asset in images}))

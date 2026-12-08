@@ -210,7 +210,8 @@ _MODERN_FILE = re.compile(
     r"test_support/(?:ui_mock_data_port\.[ch]|ui_scenario_runner\.[ch]|ui_data_test_vectors\.json|scenario_to_c\.py)|"
     r"board/esp_idf/(?:CMakeLists\.txt|README_ESP_IDF\.md)|board/platformio/README_PLATFORMIO\.md|"
     r"board/stm32cubeide/(?:ui_board_glue\.[ch]|README_STM32CubeIDE\.md)|idf_component\.yml|library\.json|"
-    r"ui_(?:common|controls|generated|hooks|lvgl8)\.h|ui_(?:manifest|strings|warnings|budget_report|source_map)\.json|CMakeLists\.txt)\Z"
+    r"ui_(?:i18n|styles)\.[ch]|lv_conf_ui_requirements\.h|ui_(?:common|controls|generated|hooks|lvgl8|motion)\.h|"
+    r"ui_(?:manifest|strings|warnings|budget_report|source_map)\.json|CMakeLists\.txt)\Z"
 )
 
 
@@ -527,7 +528,8 @@ def _stage_files(stage: Path) -> dict[str, Path]:
 
 @contextmanager
 def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path]],
-                   verify: Callable[[Path], int] | None = None) -> Iterator[PreparedExport]:
+                   verify: Callable[[Path], int] | None = None,
+                   compile_check: Callable[[Path], None] | None = None) -> Iterator[PreparedExport]:
     """Yield byte-CAS intents and final paths; staged files live until context exit."""
     output = Path(os.path.abspath(output))
     recover_publication(output=output)
@@ -655,11 +657,19 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
             path.write_bytes(raw)
             files[output / name] = (None, path)
 
-        receipt = _json_bytes({"schema": _RECEIPT_SCHEMA, "files": dict(sorted(managed.items()))})
-        files[output / _RECEIPT] = (baseline.digests[_RECEIPT], receipt)
         if verify is not None:
             failed = [name for name in relative_paths if name not in users and staged[name].suffix in _CODE
                       and verify(staged[name]) != 0]
             if failed:
                 raise ExportVerificationError(failed)
+        if compile_check:
+            compile_check(stage)
+            manifest_path = staged[_MANIFEST]
+            checked = json.loads(manifest_path.read_bytes())
+            checked["compile_check"] = "passed"
+            raw = _json_bytes(checked)
+            manifest_path.write_bytes(raw)
+            managed[_MANIFEST] = _sha(raw)
+        receipt = _json_bytes({"schema": _RECEIPT_SCHEMA, "files": dict(sorted(managed.items()))})
+        files[output / _RECEIPT] = (baseline.digests[_RECEIPT], receipt)
         yield PreparedExport(files, [output / name for name in relative_paths])

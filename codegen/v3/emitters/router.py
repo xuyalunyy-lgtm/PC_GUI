@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.i18n import emit_router_locale
 from codegen.runtime_state import runtime_state_type_name
 from codegen.v3.ir import ProjectIR
 
@@ -15,6 +16,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
     header.include_local("ui_hooks.h")
+    if project.translations:
+        header.include_local("ui_i18n.h")
     header.include_local("data/ui_data_bindings.h")
     header.include_sys("stdbool.h")
     header.include_sys("stddef.h")
@@ -25,7 +28,6 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.line("#define UI_ROUTER_HISTORY_CAPACITY 16")
     header.line("#endif")
     header.blank()
-    header.line("typedef struct ui_router_t ui_router_t;")
     header.line("typedef struct ui_project_t ui_project_t;")
     header.blank()
     header.begin_block("typedef enum")
@@ -53,6 +55,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     header.end_block(" runtime;")
     header.line("uint8_t active_slot;")
     header.line("bool has_page;")
+    if project.translations:
+        header.line(f"ui_locale_t snapshot_locales[{len(project.pages)}];")
     header.end_block(";")
     header.blank()
     header.begin_block("struct ui_project_t")
@@ -99,6 +103,8 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     # Active page helpers
     source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
     source.line("if (!router || !router->has_page) return;")
+    if project.translations:
+        source.line("router->snapshot_locales[router->current] = ui_i18n_get_locale();")
     for page in project.pages:
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
@@ -204,6 +210,11 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
     source.line("router->current = page;")
     source.line("router->has_page = true;")
     source.line("ui_router_restore_page(router, page, pending);")
+    if project.translations:
+        for p in project.pages:
+            source.line(f"if (page == UI_PAGE_ID_{p.name.upper()} && router->runtime.{p.name}.captured && "
+                        f"router->snapshot_locales[page] != ui_i18n_get_locale()) "
+                        f"ui_page_{p.name}_apply_locale(&router->slots[pending].{p.name});")
     source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
     source.line("ui_router_show_page(router, page, pending);")
     source.line("return true;")
@@ -354,4 +365,5 @@ def emit_router_files(project: ProjectIR) -> tuple[str, str]:
         source.end_block()
         source.blank()
 
+    emit_router_locale(header, source, project)
     return header.text(), source.text()

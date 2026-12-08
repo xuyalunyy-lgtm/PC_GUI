@@ -133,7 +133,8 @@ class GenerationPolicyTests(unittest.TestCase):
         from application.editor_capabilities import property_support
         self.assertEqual(capability_backend("v4"), "v3")
         cap = {"properties": [{"name": "text", "wasm": "supported", "v2": "unsupported", "v3": "supported"}]}
-        with patch("application.editor_capabilities.widget_capability", return_value=cap):
+        with patch("application.editor_capabilities.widget_capability", return_value=cap), \
+             patch("application.editor_capabilities._PROP_SUPPORT_CACHE", {}):
             self.assertTrue(property_support("label", "text", generator="v4")["editable"])
             self.assertFalse(property_support("label", "text", generator="v2")["editable"])
 

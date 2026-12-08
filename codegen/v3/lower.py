@@ -5,6 +5,7 @@ from __future__ import annotations
 from domain.widget_content import widget_content
 
 import copy
+from functools import lru_cache
 from typing import Any
 
 from domain.data_binding_graph import route_projection
@@ -110,44 +111,41 @@ def _style_value(name: str, raw: Any, *, dsl_path: str) -> int | str | Color | f
 
 
 def _style_props(widget: dict[str, Any], dsl_path: str, cap: WidgetCapability) -> tuple[StyleProp, ...]:
-    props: list[StyleProp] = []
     style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
-    for name, raw in style.items():
+    rules = []
+    for index, entry in enumerate(widget.get("styles") or ()):
+        if not isinstance(entry, dict):
+            raise ValueError(f"styles[{index}] must be an object at {dsl_path}/styles/{index}")
+        values = entry.get("props") if isinstance(entry.get("props"), dict) else {}
+        rules.append((entry.get("part", "main"), entry.get("state", "default"), tuple(values.items())))
+    return _lower_style_rules(dsl_path, cap, tuple(style.items()), tuple(rules))
+
+
+@lru_cache(maxsize=2048)
+def _lower_style_rules(dsl_path, cap, style, rules) -> tuple[StyleProp, ...]:
+    """Cache immutable declarations; the key includes values, order, source path and capability."""
+    props: list[StyleProp] = []
+    for name, raw in style:
         # 兼容旧 DSL 的快捷颜色字段，同时在 IR 中统一成标准 bg_color + part。
         part = StylePart.INDICATOR if name == "indicator_color" else StylePart.KNOB if name == "knob_color" else StylePart.MAIN
         normalized_name = "bg_color" if name in {"indicator_color", "knob_color"} else str(name)
         if part not in cap.supported_parts:
             raise ValueError(f"widget '{cap.kind.value}' does not support style part '{part.value}' at {dsl_path}/style")
         prop_path = f"{dsl_path}/style/{name}"
-        props.append(StyleProp(
-            name=normalized_name,
-            value=_style_value(str(name), raw, dsl_path=prop_path),
-            part=part,
-            state=StyleState.DEFAULT,
-            source=ValueSource.STYLE,
-            dsl_path=prop_path,
-        ))
-    for index, entry in enumerate(widget.get("styles") or []):
-        if not isinstance(entry, dict):
-            raise ValueError(f"styles[{index}] must be an object at {dsl_path}/styles/{index}")
+        value = _style_value(normalized_name, raw, dsl_path=prop_path)
+        props.append(StyleProp(normalized_name, value, part, StyleState.DEFAULT, ValueSource.STYLE, prop_path))
+    for index, (raw_part, raw_state, rule_props) in enumerate(rules):
         rule_path = f"{dsl_path}/styles/{index}"
-        part = _enum(StylePart, entry.get("part", "main"), dsl_path=f"{rule_path}/part", default=StylePart.MAIN)
-        state = _enum(StyleState, entry.get("state", "default"), dsl_path=f"{rule_path}/state", default=StyleState.DEFAULT)
+        part = _enum(StylePart, raw_part, dsl_path=f"{rule_path}/part", default=StylePart.MAIN)
+        state = _enum(StyleState, raw_state, dsl_path=f"{rule_path}/state", default=StyleState.DEFAULT)
         if part not in cap.supported_parts:
             raise ValueError(
                 f"widget '{cap.kind.value}' does not support style part '{part.value}' at {rule_path}"
             )
-        rule_props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
-        for name, raw in rule_props.items():
+        for name, raw in rule_props:
             prop_path = f"{rule_path}/props/{name}"
-            props.append(StyleProp(
-                name=str(name),
-                value=_style_value(str(name), raw, dsl_path=prop_path),
-                part=part,
-                state=state,
-                source=ValueSource.STYLES_RULE,
-                dsl_path=prop_path,
-            ))
+            value = _style_value(name, raw, dsl_path=prop_path)
+            props.append(StyleProp(name, value, part, state, ValueSource.STYLES_RULE, prop_path))
     return tuple(props)
 
 

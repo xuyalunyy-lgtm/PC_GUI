@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from application.ai_design import propose
+from application.offline_design import propose
 from application.dsl_patch import apply_ops
 from application.editor_service import EditorService
 from application.project_diagnostics import diagnose_project, diagnose_project_incremental
@@ -90,7 +90,8 @@ class ProjectWorkbenchTests(unittest.TestCase):
             self.assertEqual(by_asset, {"icon.png": 512, "motion.gif": (path / "motion.gif").stat().st_size})
             self.assertEqual(report["ram"], report["pages"][0]["ram"])
             self.assertEqual(report["pages"][0]["animations"], 2)
-            self.assertEqual(report["flash"], sum(f["bytes"] for f in report["fonts"]) + sum(by_asset.values()))
+            self.assertEqual(report["flash"], sum(f["bytes"] for f in report["fonts"]) +
+                             sum(by_asset.values()) + report["styles"]["flash"])
             before = diagnose_project(spec, resources=assets)
             self.assertTrue({"budget.shadow", "budget.opacity", "budget.ram", "budget.flash"} <= {r.code for r in before})
             previous = deepcopy(spec)

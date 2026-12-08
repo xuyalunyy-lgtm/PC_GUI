@@ -42,6 +42,8 @@ PREVIEW_OPCODE_CODES = {
     "set_chart_series": 24, "set_tabs": 25, "set_table": 26,
 }
 PREVIEW_WIDGET_CODES = {kind.value: index for index, kind in enumerate(WidgetKind)}
+_PART_CODES = {part.value: index for index, part in enumerate(StylePart)}
+_STATE_CODES = {state.value: index for index, state in enumerate(StyleState)}
 PREVIEW_STYLE_CODES = {
     name: index for index, name in enumerate((
         "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
@@ -61,8 +63,8 @@ def _wire_op(op: dict[str, Any]) -> dict[str, Any]:
         result["kind_code"] = PREVIEW_WIDGET_CODES[result["kind"]]
     if result["op"] == "apply_style":
         result["style_code"] = PREVIEW_STYLE_CODES[result["name"]]
-        result["part_code"] = list(StylePart).index(StylePart(result["part"]))
-        result["state_code"] = list(StyleState).index(StyleState(result["state"]))
+        result["part_code"] = _PART_CODES[result["part"]]
+        result["state_code"] = _STATE_CODES[result["state"]]
     return result
 
 
@@ -309,6 +311,10 @@ class PreviewProgramEmitter:
                 "dsl_path": widget.dsl_path,
             })
 
+        # The exported page group only registers objects from the page scope.
+        self.ops[-1]["focusable"] = not scope and widget.focusable
+        if widget.focus_order is not None:
+            self.ops[-1]["focus_order"] = widget.focus_order
         if widget.entry:
             self.ops[-1].update(entry=widget.entry, duration_ms=widget.entry_ms)
         parent_handle = root_parent

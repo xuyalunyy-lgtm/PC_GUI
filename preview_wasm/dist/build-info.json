@@ -18,16 +18,16 @@
   "out_dir": "D:\\xuyl\\Agent_GUI\\preview_wasm\\dist",
   "artifacts": {
     "lvgl_preview.js": {
-      "bytes": 15435,
-      "sha256": "948ed9488cad338e4c20c8752901160f9f84506cd96cbbfa39ee74206fcf6bc7"
+      "bytes": 15771,
+      "sha256": "cee09c8a17c3e4525e46da81beaa9ce40474f0fbbf963738f58a5e6b344d4ff0"
     },
     "lvgl_preview.wasm": {
-      "bytes": 1676109,
-      "sha256": "6724d3ac8b068655097b0749d72c69a2207c098d5068ddc6e70c3923dd8080de"
+      "bytes": 1677086,
+      "sha256": "bff2985620a2feffaf7c5a42d3ce1d839f07c55c07d31de1e79634315b9381ea"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 73825,
-      "sha256": "9bbbd9c602770150e50ebe80accb4741c84508002656782947b293e1fc3c83cd"
+      "bytes": 74921,
+      "sha256": "aae9be3ec0780348b7b245083d8fa0f726e53ccfdbce5326ff3e71e33fa5cf79"
     }
   }
 }

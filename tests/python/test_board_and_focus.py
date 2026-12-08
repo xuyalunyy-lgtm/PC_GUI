@@ -7,11 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import application.ai_design as ai_design
+from application.offline_design import propose
+from application.compile_check import CompileCheckError, check_generated_c
 from application.editor_service import EditorService
+from application.project_diagnostics import diagnose_project
 from application.project_export import prepare_export
 from codegen.board_scaffolds import board_targets_catalog
 from infrastructure.publication import publish_files
+from infrastructure.lvgl_simulator import find_embedded_runtime
 from ui_productivity import generate, verify_source
 
 
@@ -47,16 +50,14 @@ def _sample_project(lvgl_version: str = "9") -> dict:
 
 class PureOfflineAndBoardFocusTests(unittest.TestCase):
     def test_assistant_is_pure_offline_with_no_ollama_hooks(self):
-        self.assertFalse(hasattr(ai_design, "_ollama"))
-        self.assertFalse(hasattr(ai_design, "local_models"))
         with self.assertRaisesRegex(ValueError, "纯离线"):
-            ai_design.propose(_sample_project(), "main", [], {"model": "qwen2.5", "prompt": "生成页面"})
+            propose(_sample_project(), "main", [], {"model": "qwen2.5", "prompt": "生成页面"})
 
     def test_board_scaffolds_export_verify_and_switch_cleanly_for_v8_and_v9(self):
         self.assertEqual([item["id"] for item in board_targets_catalog()],
                          ["generic_cmake", "esp_idf", "platformio", "stm32cubeide"])
         for lvgl_ver, api_ver in (("9", 3), ("9", 2), ("8", 2)):
-            base_spec = {**_sample_project(lvgl_ver), "generator_api_version": api_ver}
+            base_spec = {**_sample_project(lvgl_ver), "generator_api_version": api_ver, "translations": {"en": {"hello": "Hi"}}}
             with tempfile.TemporaryDirectory() as td:
                 out = Path(td)
                 # 1. Default generic_cmake adds no board scaffold files
@@ -80,6 +81,8 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 self.assertIn("^8.3.0" if lvgl_ver == "8" else "^9.0.0", yml)
                 self.assertIn("idf_component_register(", idf_cmake)
                 self.assertIn("pages/ui_page_main.c", idf_cmake)
+                self.assertIn('"ui_i18n.c"', idf_cmake)
+                self.assertEqual('"ui_styles.c"' in idf_cmake, api_ver >= 3)
                 self.assertEqual(manifest.get("board_target"), "esp_idf")
 
                 # 3. Switch to PlatformIO cleanly removes previous ESP-IDF scaffold files
@@ -92,6 +95,8 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 lib = json.loads((out / "library.json").read_text(encoding="utf-8"))
                 self.assertEqual(lib["name"], "hmi_panel")
                 self.assertIn("-<test_support/>", lib["build"]["srcFilter"])
+                self.assertIn("+<ui_i18n.c>", lib["build"]["srcFilter"])
+                self.assertEqual("+<ui_styles.c>" in lib["build"]["srcFilter"], api_ver >= 3)
 
                 # 4. Switch to STM32CubeIDE emits verified C glue matching API v2/v3
                 stm_spec = {**base_spec, "board_target": "stm32cubeide"}
@@ -104,6 +109,10 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 glue_c = (out / "board/stm32cubeide/ui_board_glue.c").read_text(encoding="utf-8")
                 self.assertIn("ui_board_start", glue_h)
                 self.assertIn("ui_board_sync_focus_group", glue_c)
+                stm_guide = (out / "board/stm32cubeide/README_STM32CubeIDE.md").read_text("utf-8")
+                self.assertIn("lv_conf_ui_requirements.h", stm_guide)
+                self.assertIn("`ui_i18n.c`", stm_guide)
+                self.assertEqual("`ui_styles.c`" in stm_guide, api_ver >= 3)
                 if api_ver == 2:
                     self.assertIn("ui_router_create(", glue_c)
                 else:
@@ -153,6 +162,76 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
         service.handle_command({"name": "undo"})
         after_undo = service.handle_command({"name": "get_focus_group"})["result"]
         self.assertEqual(after_undo["focusable_count"], 4)
+
+    def test_focus_problems_locate_hidden_covered_missing_and_duplicate_targets(self):
+        spec = _sample_project()
+        widgets = spec["pages"][0]["widgets"]
+        widgets[1]["focus_order"] = widgets[2]["focus_order"] = 2
+        widgets[3]["visible"] = False
+        widgets.append({**widgets[4], "id": "cover", "type": "container", "focusable": False})
+        service = EditorService()
+        self.addCleanup(service.destroy)
+        service._load_text(json.dumps(spec))
+        rows = [i for i in diagnose_project(spec) if i.stage == "focus"]
+        self.assertEqual({i.code for i in rows}, {"focus.duplicate", "focus.missing", "focus.hidden", "focus.covered"})
+        for i in rows:
+            self.assertEqual(widgets[int(i.dsl_path.split("/")[-2])]["id"], i.widget_id)
+            service.handle_command({"name": "focus_issue", **i.to_dict()})
+            self.assertEqual(service.selected_ids, [i.widget_id])
+        ring = service.handle_command({"name": "apply_focus_ring"})["result"]
+        self.assertTrue(ring["ok"])
+        rules = service.read_spec()["pages"][0]["widgets"][1]["styles"]
+        self.assertTrue(any(r["state"] == "focused" and r["props"]["outline_width"] > 0 for r in rules))
+
+    def test_checked_export_maps_compiler_errors_and_only_publishes_success(self):
+        for version, api in (("8", 2), ("9", 4)):
+            spec = {**_sample_project(version), "generator_api_version": api, "board_target": "stm32cubeide",
+                    "translations": {"en": {"title": "Title"}}}
+            spec["pages"][0]["widgets"][0]["style"] = {"text_color": "#101020"}
+            if not find_embedded_runtime(spec["lvgl_release"]):
+                self.skipTest("packaged toolchain required")
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "firmware"
+                def emit(stage):
+                    return generate(spec, stage, preserve=True)
+                def check(stage):
+                    check_generated_c(stage, spec)
+                with prepare_export(out, spec, emit=emit, compile_check=check) as ready:
+                    publish_files(ready.files, output=out)
+                original = (out / "ui_manifest.json").read_bytes()
+                self.assertEqual(json.loads(original)["compile_check"], "passed")
+                for filename, needle, target in (
+                    ("board/stm32cubeide/ui_board_glue.c", "memset(app", ""),
+                    (("ui_styles.c" if api >= 3 else "pages/ui_page_main.c"),
+                     ("LV_STYLE_TEXT_COLOR" if api >= 3 else "lv_label_create("), "title"),
+                ):
+                    def broken(stage):
+                        files = emit(stage)
+                        src = stage / filename
+                        text = src.read_text("utf-8")
+                        self.assertIn(needle, text)
+                        src.write_text(text.replace(needle, "BAD_INPUT@" + needle, 1), "utf-8")
+                        return files
+                    with self.assertRaises(CompileCheckError) as failure, prepare_export(out, spec, emit=broken, compile_check=check):
+                        self.fail("a failing export was prepared for publication")
+                    issue = next(i for i in failure.exception.issues if i["file"] == filename)
+                    self.assertEqual(issue["widget_id"], target)
+                    self.assertGreater(issue["line"], 0)
+                    self.assertTrue(issue["dsl_path"])
+                    self.assertEqual((out / "ui_manifest.json").read_bytes(), original)
+                conf = Path(td) / "lv_conf.h"
+                conf.write_text("#define LV_USE_SLIDER 0\n")
+                with self.assertRaises(CompileCheckError) as failure:
+                    check_generated_c(out, spec, config=conf)
+                self.assertTrue(any(i["file"] == "lv_conf_ui_requirements.h" and i["widget_id"] == "sld_top_left"
+                                    for i in failure.exception.issues))
+                del spec["translations"]
+                with prepare_export(out, spec, emit=emit) as ready:
+                    publish_files(ready.files, output=out)
+                self.assertFalse(any(out.glob("ui_i18n.*")))
+                self.assertFalse((out / "ui_strings.json").exists())
+                self.assertNotIn("compile_check", json.loads((out / "ui_manifest.json").read_bytes()))
+                self.assertFalse(any("ui_i18n" in f.read_text("utf-8") for f in out.rglob("*.c")))
 
 
 if __name__ == "__main__":

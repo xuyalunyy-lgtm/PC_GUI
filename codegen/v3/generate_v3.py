@@ -8,6 +8,7 @@ from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
 from codegen.cwriter import CWriter
+from codegen.i18n import LocaleCatalog
 from codegen.motion import motion_header, uses_motion
 from codegen.device_requirements import compile_checks
 from codegen.pipeline import (
@@ -20,6 +21,7 @@ from codegen.v3.ir import ProjectIR
 from codegen.v3.lower import lower_project
 from codegen.v3.emitters.pages import emit_page_files
 from codegen.v3.emitters.router import emit_router_files
+from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_files
 from codegen.v3.emitters.components import emit_component_files
 from codegen.v3.emitters.data import (
     data_test_vectors,
@@ -38,6 +40,7 @@ def emit_common_header() -> str:
     w = CWriter()
     w.comment("Shared generated UI types (Generator API v3)")
     w.line("#pragma once")
+    w.line("typedef struct ui_router_t ui_router_t;")
     w.include_sys("stdint.h")
     w.include_sys("stdbool.h")
     w.blank()
@@ -288,7 +291,13 @@ def generate_v3(
     )
 
     delivery = DeliveryCollector(out, dependency_paths)
-    if project_dict.get("translations"):
+    style_plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_lvgl_font)
+    style_h, style_c = emit_style_files(style_plan, embed_font=embed_lvgl_font)
+    delivery.write("ui_styles.h", style_h)
+    delivery.write("ui_styles.c", style_c, cache_text=True)
+    catalog = LocaleCatalog(project_dict) if ir.translations else None
+    if catalog:
+        catalog.emit(delivery)
         delivery.write_json("ui_strings.json", project_dict["translations"])
 
     common = emit_common_header()
@@ -311,18 +320,21 @@ def generate_v3(
     delivery.write("test_support/scenario_to_c.py", scenario_converter_script())
 
     for page in ir.pages:
-        header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font)
+        header, source = emit_page_files(ir, page, live_preview=live_preview, embed_font=embed_lvgl_font,
+                                         pool_plan=style_plan, catalog=catalog)
         delivery.write(f"pages/ui_page_{page.name}.h", header)
         delivery.write(f"pages/ui_page_{page.name}.c", source, cache_text=True)
 
     for component in ir.components:
-        header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font)
+        header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font, pool_plan=style_plan,
+                                              catalog=catalog)
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source, cache_text=True)
 
     rh, rc = emit_router_files(ir)
     delivery.write("router/ui_router.h", rh)
-    delivery.write("router/ui_router.c", compile_checks(device) + rc)
+    delivery.write("lv_conf_ui_requirements.h", "#pragma once\n" + compile_checks(device))
+    delivery.write("router/ui_router.c", '#include "lv_conf_ui_requirements.h"\n' + rc)
 
     hook_h, hook_c = emit_user_hooks_stub()
     port_h, port_c = emit_device_port_stub()
@@ -365,6 +377,7 @@ def generate_v3(
         source_texts=delivery.source_texts,
         resources_records=resources_records,
         context_budget=context_budget,
+        style_budget=style_plan.budget(ir),
     )
     delivery.paths.extend(quality_paths)
     generated_rel = delivery.inventory()

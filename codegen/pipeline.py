@@ -65,6 +65,9 @@ def emit_const_style_tables(
     pools: Mapping[str, Any],
     *,
     lvgl_version: str = "9",
+    external: bool = False,
+    embed_font: bool = False,
+    origins: Mapping[str, tuple[str, str]] | None = None,
 ) -> None:
     """Emit zero-RAM Flash/ROM const LVGL style tables shared by v2/v3/v4.
 
@@ -82,9 +85,21 @@ def emit_const_style_tables(
     source.line("#define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })")
     source.line("#endif")
     for name, props in pools.items():
+        if origins:
+            path, widget_id = origins[name]
+            source.source_marker(path, entity="style", object_id=widget_id)
         var = f"ui_style_{name}"
         source.begin_block(f"static const lv_style_const_prop_t {var}_props[] =")
         for key, value in _iter_pool_entries(props):
+            if key == "font_size":
+                size = int(value)
+                if not embed_font:
+                    source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+                font = f"ui_project_font_{size}" if embed_font else f"lv_font_montserrat_{size}"
+                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_TEXT_FONT), {{ .ptr = &{font} }} }},")
+                if not embed_font:
+                    source.line("#endif")
+                continue
             if key.endswith("_color"):
                 rgb = _rgb_int(value)
                 channels = f"0x{(rgb >> 16) & 255:02X}, 0x{(rgb >> 8) & 255:02X}, 0x{rgb & 255:02X}"
@@ -106,7 +121,8 @@ def emit_const_style_tables(
             source.line("LV_STYLE_CONST_PROPS_END")
         source.end_block(";")
         array_expr = f"{var}_props" if is_v8 else f"(void *){var}_props"
-        source.line(f"static LV_STYLE_CONST_INIT({var}, {array_expr});")
+        storage = "" if external else "static "
+        source.line(f"{storage}LV_STYLE_CONST_INIT({var}, {array_expr});")
     source.line("#undef UI_STYLE_PROPERTY")
     source.blank()
 
@@ -132,9 +148,10 @@ def format_line_array_json(payload: Mapping[str, Any], array_key: str) -> str:
             else:
                 lines.append(f"  {key_json}: [")
                 last_el = len(value) - 1
+                encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
                 for el_idx, elem in enumerate(value):
                     el_comma = "," if el_idx < last_el else ""
-                    lines.append("    " + json.dumps(elem, ensure_ascii=False, separators=(",", ":")) + el_comma)
+                    lines.append("    " + encode(elem) + el_comma)
                 lines.append(f"  ]{comma}")
         else:
             val_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -191,6 +208,15 @@ def prepare_generation_target(
         display_spec = dict(design)
     else:
         display_spec = normalize_project(display_spec, copy_data=False)
+    if display_spec.get("translations"):
+        # A text_key-only button still needs its own LVGL label.
+        for collection in ("pages", "components"):
+            scopes = display_spec.get(collection, [])
+            if any("text_key" in w and "text" not in w for s in scopes for w in s["widgets"]):
+                display_spec[collection] = [
+                    {**s, "widgets": [{**w, "text": ""} if "text_key" in w and "text" not in w else w
+                                      for w in s["widgets"]]} for s in scopes
+                ]
     device = device_manifest(design, display_spec)
     return PreparedGeneration(
         design_spec=design,

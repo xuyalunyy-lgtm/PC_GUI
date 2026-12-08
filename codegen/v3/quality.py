@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -217,8 +218,6 @@ def build_source_map(
 ) -> dict[str, Any]:
     """读取生成器写入的 source marker，精确生成 DSL→C 代码区段。"""
     entries: list[dict[str, Any]] = []
-    prefix = "/* @ui-source "
-    prefix_len = len(prefix)
 
     def scan_file(rel: str) -> None:
         norm = rel.replace("\\", "/")
@@ -229,19 +228,21 @@ def build_source_map(
             if not path.is_file():
                 return
             raw_text = path.read_text(encoding="utf-8")
-        lines = raw_text.splitlines()
         markers: list[tuple[int, dict[str, Any]]] = []
-        for index, text in enumerate(lines, 1):
-            stripped = text.strip()
-            if not stripped.startswith(prefix) or not stripped.endswith(" */"):
+        line_no, previous = 1, 0
+        for match in re.finditer(r"(?m)/\* @ui-source (.+?) \*/[ \t]*\r?$", raw_text):
+            line_start = raw_text.rfind("\n", 0, match.start()) + 1
+            if raw_text[line_start:match.start()].strip():
                 continue
+            line_no += raw_text.count("\n", previous, match.start())
+            previous = match.start()
             try:
-                payload = json.loads(stripped[prefix_len:-3])
+                payload = json.loads(match[1])
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
             if isinstance(payload, dict):
-                markers.append((index, payload))
-        total_lines = len(lines)
+                markers.append((line_no, payload))
+        total_lines = raw_text.count("\n") + int(not raw_text.endswith("\n"))
         marker_count = len(markers)
         for marker_index, (line_no, payload) in enumerate(markers):
             next_line = markers[marker_index + 1][0] if marker_index + 1 < marker_count else total_lines + 1
@@ -262,6 +263,7 @@ def build_source_map(
     for component in project.components:
         rel = f"components/ui_component_{component.name}.c"
         scan_file(rel)
+    scan_file("ui_styles.c")
 
     return {
         "schema": "ui_source_map.v1",
@@ -280,6 +282,7 @@ def write_quality_artifacts(
     source_texts: dict[str, str] | None = None,
     resources_records: tuple | None = None,
     context_budget: dict[str, Any] | None = None,
+    style_budget: dict | None = None,
 ) -> list[Path]:
     from codegen.pipeline import format_line_array_json
     from codegen.project_files import write_generated
@@ -289,6 +292,8 @@ def write_quality_artifacts(
     budget_ctx = context_budget if context_budget is not None else estimate_context_bytes(project)
     warnings = build_warning_report(project, resources=resources, image_dir=image_dir, resources_records=records)
     budget = build_budget_report(project, generated_files=generated, resources_records=records, context_budget=budget_ctx)
+    if style_budget is not None:
+        budget["styles"] = style_budget
     source_map = build_source_map(out_dir, project, source_texts=source_texts)
 
     paths: list[Path] = [

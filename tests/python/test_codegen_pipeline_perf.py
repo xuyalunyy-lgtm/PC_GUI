@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from application.editor_capabilities import editable_property_names, known_property_names, property_support
 from application.project_diagnostics import diagnose_project
+from application.resource_budget import resource_report
 from codegen.cwriter import CWriter
 from codegen.generate_v2 import generate_v2
 from codegen.pipeline import emit_const_style_tables, format_line_array_json
 from codegen.v3.generate_v3 import generate_v3
 from codegen.v4.generate_v4 import generate_v4
+from infrastructure.project_assets import ProjectAssets
 
 
 def _styled_project(*, include_second_page: bool = True, api_version: int = 3) -> dict:
@@ -160,20 +162,37 @@ class TestCodegenPipelineAndPerf(unittest.TestCase):
         for gen_fn, api in ((generate_v3, 3), (generate_v4, 4)):
             with self.subTest(api=api), tempfile.TemporaryDirectory() as td:
                 out = Path(td) / f"out_v{api}"
-                gen_fn(_styled_project(api_version=api), out)
+                spec = _styled_project(api_version=api)
+                rule = {"part": "knob", "state": "focused", "props": {"bg_color": "#3476A0"}}
+                indicator = {"part": "indicator", "state": "default", "props": {"bg_color": "#3476A0"}}
+                for scope in [*spec["pages"], *spec["components"]]:
+                    scope["widgets"].append({"id": "dial", "type": "slider", "styles": [rule, indicator],
+                                             "animation": {"value_ms": 100}})
+                gen_fn(spec, out)
                 page_c = (out / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
                 comp_c = (out / "components" / "ui_component_status_badge.c").read_text(encoding="utf-8")
 
-                for src in (page_c, comp_c):
-                    self.assertIn("static const lv_style_const_prop_t ui_style_", src)
-                    self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", src)
-                    self.assertNotIn("static lv_style_t ui_style_", src)
+                other = (out / "pages/ui_page_details.c").read_text("utf-8")
+                shared = (out / "ui_styles.c").read_text("utf-8")
+                header = (out / "ui_styles.h").read_text("utf-8")
+                symbol, = re.findall(r"&(\w+), LV_PART_KNOB \| LV_STATE_FOCUSED", comp_c)
+                track, = re.findall(r"&(\w+), LV_PART_INDICATOR\)", comp_c)
+                self.assertNotEqual(symbol, track)
+                for src in (page_c, comp_c, other):
+                    self.assertIn("&" + symbol, src)
+                    self.assertIn("&" + track, src)
+                    self.assertNotIn("lv_style_const_prop_t", src)
                     self.assertNotIn("lv_style_init(", src)
                     self.assertNotIn("ui_styles_init(", src)
 
-                # card_a and card_b share identical pooled style props -> only 2 pools total on home page
-                # (1 for card_a/card_b + 1 for btn_go)
-                self.assertEqual(page_c.count("static LV_STYLE_CONST_INIT("), 2)
+                self.assertIn(f"extern const lv_style_t {symbol};", header)
+                self.assertEqual(shared.count(f"LV_STYLE_CONST_INIT({symbol},"), 1)
+                self.assertEqual(shared.count("LV_STYLE_CONST_INIT("), 5)
+                exported = json.loads((out / "ui_budget_report.json").read_bytes())["styles"]
+                panel = resource_report(spec, ProjectAssets())["styles"]
+                self.assertEqual(exported, {key: panel[key] for key in exported})
+                self.assertEqual(exported["dynamic_inline"], 3)
+                self.assertEqual(exported["const_heap"], 0)
 
     def test_v3_warm_regeneration_preserves_mtimes_and_cleans_stale_pages(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -246,46 +265,15 @@ class TestCodegenPipelineAndPerf(unittest.TestCase):
             self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", page_c)
 
     def test_v3_const_styles_compile_against_bundled_lvgl95(self) -> None:
-        root = Path(__file__).resolve().parents[2]
-        runtime_candidates = [
-            root / "build" / "windows" / "dist" / "LVGLGui" / "runtime",
-            root / "build" / "release-src" / "runtime",
-        ]
-        lvgl9 = next((rt / "lvgl-9.5.0" for rt in runtime_candidates if (rt / "lvgl-9.5.0").is_dir()), None)
-        clang = None
-        for rt in runtime_candidates:
-            matches = sorted((rt / "toolchain").glob("llvm-mingw*/bin/clang.exe")) if (rt / "toolchain").is_dir() else []
-            if matches:
-                clang = matches[0]
-                break
-        if lvgl9 is None or clang is None:
+        from application.compile_check import check_generated_c
+        from infrastructure.lvgl_simulator import find_embedded_runtime
+        if not find_embedded_runtime("9.5.0"):
             self.skipTest("bundled LVGL 9.5 / clang not present in this checkout")
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "v3_compile"
-            generate_v3(_styled_project(api_version=3), out)
-            lv_conf = Path(td) / "lv_conf.h"
-            lv_conf.write_text("#define LV_CONF_INCLUDE_SIMPLE 1\n#define LV_COLOR_DEPTH 32\n", encoding="utf-8")
-            for rel in ("pages/ui_page_home.c", "components/ui_component_status_badge.c"):
-                cmd = [
-                    str(clang),
-                    "-fsyntax-only",
-                    "-std=c99",
-                    "-Wall",
-                    "-Wextra",
-                    "-Wno-unused-parameter",
-                    "-DLV_CONF_INCLUDE_SIMPLE",
-                    f"-I{td}",
-                    f"-I{lvgl9.parent}",
-                    f"-I{lvgl9}",
-                    f"-I{out}",
-                    f"-I{out / 'pages'}",
-                    f"-I{out / 'components'}",
-                    f"-I{out / 'router'}",
-                    f"-I{out / 'data'}",
-                    str(out / rel),
-                ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                self.assertEqual(proc.returncode, 0, f"clang failed on {rel}:\n{proc.stderr}")
+            spec = _styled_project(api_version=3)
+            generate_v3(spec, out)
+            check_generated_c(out, spec)
 
 
 if __name__ == "__main__":

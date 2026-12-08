@@ -22,12 +22,15 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
   const node = () => ({ replaceChildren() {}, appendChild() {} });
   const proceed = {};
   const elements = { "generate-target": dialog, "generate-lvgl": select, status: {},
-    "generate-findings": node(), "generate-continue": proceed, "generate-check": {} };
+    "generate-findings": node(), "generate-continue": proceed, "generate-check": {},
+    "generate-compile": { checked: false }, "compile-preflight": {} };
   const nextTick = () => new Promise(resolve => setImmediate(resolve));
   const slow = deferred();
   const calls = [];
+  let compiled = false, shown = [];
   const context = vm.createContext({
     $: id => elements[id],
+    compileFindings: [], openIssuesPanel() {}, renderIssues(items) { shown = items; },
     document: { createElement: node },
     Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
     lastUiState: { lvgl_release: "9.5.0", lvgl_targets: ["8.4.0", "9.5.0"] },
@@ -37,6 +40,12 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
       calls.push({ name, payload });
       if (name === "preflight_export") {
         if (calls.length === 1) return slow.promise;
+        if (payload.compile_check && !compiled) {
+          compiled = true;
+          return { ok: true, lvgl_release: "9.5.0", issues: [{ level: "error", stage: "compile",
+            file: "ui_styles.c", line: 12, dsl_path: "/pages/0/widgets/save/style", page_id: "main",
+            widget_id: "save", message: "ui_styles.c:12: expected identifier" }] };
+        }
         return { ok: true, lvgl_release: payload.lvgl_release || "9.5.0", issues: payload.lvgl_release === "8.4.0"
           ? [{ level: "error", message: "scale", widget_id: "scale1" }] : [{ level: "warning", message: "warning" }] };
       }
@@ -66,12 +75,39 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
   select.dispatchEvent(new Event("change"));
   await nextTick();
   assert.equal(proceed.disabled, false);
+  await elements["compile-preflight"].onclick();
+  assert.equal(proceed.disabled, true);
+  assert.equal(shown[0].widget_id, "save");
+  assert.equal(shown[0].line, 12);
+  assert.equal(calls.at(-1).payload.compile_check, true);
+  await elements["compile-preflight"].onclick();
+  assert.equal(proceed.disabled, false);
+  elements["generate-compile"].checked = true;
   dialog.returnValue = "continue";
   dialog.open = false;
   dialog.dispatchEvent(new Event("close"));
   await confirmed;
   assert.deepEqual(calls.slice(-2).map(c => c.name), ["pick_output_folder", "generate"]);
   assert.equal(calls.at(-1).payload.lvgl_release, "9.5.0");
+  assert.equal(calls.at(-1).payload.compile_check, true);
+});
+
+test("focus warnings in the Problems drawer navigate to their originating controls", async () => {
+  const host = { children: [], appendChild(n) { this.children.push(n); } }, sent = [];
+  const element = () => ({ appendChild(n) { (this.children ||= []).push(n); },
+    addEventListener(name, fn) { this[name] = fn; } });
+  const ctx = vm.createContext({ $: id => id === "issues" ? host : null, latestIssues: [], issueFilter: { warning: true },
+    normalizeIssueLevel: i => i.level, openIssuesPanel() {}, document: { createElement: element, querySelectorAll: () => [] },
+    commandAsync: async (name, item) => { sent.push([name, item]); return item; } });
+  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
+  vm.runInContext(source.slice(source.indexOf("  function renderIssues"), source.indexOf("  function commandAsync")), ctx);
+  const list = ["duplicate", "missing", "hidden", "covered"].map((kind, i) => ({
+    level: "warning", code: "focus." + kind, page_id: "main", widget_id: "w" + i,
+    dsl_path: `/pages/main/widgets/${i}/focus_order`, message: kind, property: "focus_order" }));
+  ctx.renderIssues(list);
+  for (const row of host.children) row.click();
+  assert.deepEqual(sent.map(([name, i]) => [name, i.page_id, i.widget_id, i.dsl_path]),
+    list.map(i => ["focus_issue", i.page_id, i.widget_id, i.dsl_path]));
 });
 
 function harness(adapter = {}) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.i18n import has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, WidgetKind
 from codegen.v3.ir import PageIR, WidgetIR
@@ -15,7 +16,7 @@ from codegen.v3.emitters._util import (
 )
 
 
-def emit_binding_setters(source: CWriter, page: PageIR) -> None:
+def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> None:
     type_name = page_type_name(page)
     prefix = page_prefix(page)
     bindings = collect_bindings(page)
@@ -25,6 +26,8 @@ def emit_binding_setters(source: CWriter, page: PageIR) -> None:
         source.blank()
         source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
         source.line("if (!page || !page->initialized) return false;")
+        if not bindings.get(kind):
+            source.line("(void)value;")
         source.begin_block("switch (key)")
         seen: set[str] = set()
         for widget, binding in bindings.get(kind, []):
@@ -45,6 +48,8 @@ def emit_binding_setters(source: CWriter, page: PageIR) -> None:
         source.end_block()
 
     def text_body(w: CWriter, widget: WidgetIR, binding) -> None:
+        if localized and has_locale_binding(widget):
+            w.line(f"page->locale_overrides.{widget.c_ident} = true;")
         obj = widget_access(widget)
         if widget.kind == WidgetKind.BUTTON and widget.button_label_ident:
             w.line(f"if (page->internal.{widget.button_label_ident}) lv_label_set_text(page->internal.{widget.button_label_ident}, value);")

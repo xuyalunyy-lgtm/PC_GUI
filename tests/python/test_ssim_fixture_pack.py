@@ -21,7 +21,7 @@ class SsimFixturePackTests(unittest.TestCase):
         ids = {item.id for item in fixtures}
         self.assertEqual(
             ids,
-            {"dark_cjk", "flex_grid", "multi_component", "states", "gif_masked", "failure_paths"},
+            {"dark_cjk", "flex_grid", "multi_component", "states", "focused", "gif_masked", "failure_paths"},
         )
         for item in fixtures:
             program = build_program(item)

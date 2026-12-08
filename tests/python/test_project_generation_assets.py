@@ -354,11 +354,12 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
                 build = manifest["build"]
                 self.assertEqual(build["target"], "ui_generated")
                 self.assertTrue((out / build["entry_header"]).is_file())
-                expected = {"pages/ui_page_home.c", "components/ui_component_card.c", "router/ui_router.c",
+                expected = {"ui_i18n.c", "pages/ui_page_home.c", "components/ui_component_card.c", "router/ui_router.c",
                             "user/ui_user_hooks.c", "dependencies/lvgl_assets/ui_img_placeholder.c",
                             "dependencies/lvgl_assets/ui_img___.c"}
                 includes = {".", "pages", "components", "router", "user"}
                 if api >= 3:
+                    expected.add("ui_styles.c")
                     expected.update(("data/ui_data_bindings.c", "user/ui_device_data_port.c", "user/ui_data_port_v2_compat.c"))
                     includes.add("data")
                 self.assertCountEqual(build["sources"], expected)

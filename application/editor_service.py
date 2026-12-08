@@ -962,6 +962,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
             "import_video": lambda: self._import_video(payload),
             "migrate_legacy_assets": lambda: self._migrate_legacy_assets(payload),
             "get_focus_group": self._command_get_focus_group,
+            "apply_focus_ring": self._command_apply_focus_ring,
             "set_focus_order": lambda: self._command_set_focus_order(payload),
             "set_widget_focusable": lambda: self._command_set_widget_focusable(payload),
             "apply_theme": lambda: self._command_apply_theme(payload),
@@ -1166,7 +1167,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO):
                 bool(self.run_mode), bool(self._edit_scope))
 
     def _preview_ai_patch(self, payload: dict) -> dict:
-        from application.ai_design import propose
+        from application.offline_design import propose
         result = {"command": "preview_ai_patch", "request_id": payload.get("request_id")}
         try:
             with self._command_lock:

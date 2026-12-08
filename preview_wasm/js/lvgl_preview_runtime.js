@@ -1540,6 +1540,28 @@
     this._keyDown = pressed;
   };
 
+  LvglPreviewRuntime.prototype.setFocusChain = function (program, preferred) {
+    if (!this.host || !program) return;
+    const controls = program.ops.filter(op => op.op === "create" && op.focusable)
+      .sort((a, b) => (a.focus_order ?? Infinity) - (b.focus_order ?? Infinity));
+    const ptr = controls.length ? this.module._malloc(controls.length * 4) : 0;
+    if (controls.length && !ptr) throw new Error("旋钮焦点表内存不足");
+    try {
+      if (ptr) this.module.HEAP32.set(controls.map(op => op.handle), ptr >> 2);
+      this.module._js_preview_host_focus_chain(this.host, ptr, controls.length, this._idToHandle[preferred] || 0);
+    } finally {
+      if (ptr) this.module._free(ptr);
+    }
+  };
+
+  LvglPreviewRuntime.prototype.focusedId = function () {
+    return this.host ? this._handleToId[this.module._js_preview_host_focused(this.host)] || "" : "";
+  };
+
+  LvglPreviewRuntime.prototype.setEncoderEditing = function (editing, restoreValue) {
+    this.module._js_preview_host_encoder_edit(this.host, Number(editing), Number(restoreValue != null), restoreValue || 0);
+  };
+
   LvglPreviewRuntime.prototype.addWheel = function (diff) {
     if (!this.module || !this.host || typeof this.module._js_preview_host_add_wheel !== "function") return;
     const delta = Number(diff) || 0;

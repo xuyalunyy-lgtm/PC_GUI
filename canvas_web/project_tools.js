@@ -12,6 +12,16 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   const prop = $("style-property"), part = $("style-part"), value = $("style-value");
   let styleState = "default", catalog, edit, budget, focusData, panelRequest = 0;
   let aiRequest = 0, aiDraft, reference;
+  let focusedWidget = "", encoderEditing = false;
+  function setFocusedWidget(id, editing) {
+    if (focusedWidget === id && encoderEditing === editing) return;
+    focusedWidget = id;
+    encoderEditing = editing;
+    for (const tr of $("focus-rows")?.children || []) {
+      tr.setAttribute("aria-current", String(!!id && tr.dataset.widget === id));
+      tr.dataset.editing = String(editing && tr.dataset.widget === id);
+    }
+  }
   const context = state => ({ revision: state.revision, asset_context_token: state.asset_context_token });
   const current = result => result && result.revision === getState()?.revision && result.asset_context_token === getState().asset_context_token;
   const status = (text, id = "status") => { $(id).textContent = text; };
@@ -163,6 +173,11 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     budget = report;
     const bytes = n => n == null ? "未知（未计入）" : `${(n / 1024).toFixed(1)} KiB`;
     $("budget-total").textContent = `Flash ${bytes(report.flash)} · 单页峰值 RAM ${bytes(report.ram)}`;
+    if (report.styles) {
+      const s = report.styles;
+      $("budget-total").textContent += ` · ${s.pool_count} 个常量样式池，${s.flash} B Flash（去重 ${s.flash_dedup_percent}%）` +
+        ` · 动态内联 ${s.dynamic_inline} 项 · 与逐项内联相比，峰值 RAM 节省 ${s.peak_ram_reduction} B · 常量样式本体堆增量 ${s.const_heap} B`;
+    }
     $("budget-flash").value = report.limits.flash_kb ?? "";
     $("budget-ram").value = report.limits.ram_kb ?? "";
     $("budget-save").disabled = !!getState().run_mode;
@@ -197,8 +212,12 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     const focusableIds = items.filter(item => item.focusable).map(item => item.id);
     if (summary) summary.textContent = `${data.page || ""} · ${focusableIds.length} / ${items.length} 个控件加入 lv_group`;
     if (autoBtn) autoBtn.disabled = readOnly || focusableIds.length < 2;
+    if ($("focus-ring")) $("focus-ring").disabled = readOnly || !focusableIds.length;
     rows.replaceChildren(...items.map(item => {
       const tr = document.createElement("tr");
+      tr.dataset.widget = item.id;
+      tr.setAttribute("aria-current", String(item.id === focusedWidget));
+      tr.dataset.editing = String(item.id === focusedWidget && encoderEditing);
       const rankTd = document.createElement("td");
       rankTd.textContent = item.group_index != null ? `#${item.group_index}` : "—";
       const chkTd = document.createElement("td");
@@ -251,6 +270,10 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
       if (res.ok) showFocusGroup(res);
     };
   }
+  if ($("focus-ring")) $("focus-ring").onclick = async () => {
+    const result = await send("apply_focus_ring", {});
+    if (result.ok) showFocusGroup(result);
+  };
 
   async function refreshPanel(name, locale) {
     const request = ++panelRequest;
@@ -356,5 +379,5 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
       if (layout?.drawer_open) refreshPanel(layout.drawer_panel);
     }
   }
-  return { sync, refreshPanel, openAI };
+  return { sync, refreshPanel, openAI, setFocusedWidget };
 };

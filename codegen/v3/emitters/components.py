@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
-from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_statics, emit_widget_styles
+from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan, emit_widget_styles
 from codegen.c_support import BEGIN, END, c_utf8_string
 from codegen.v3.emitters.widgets import configure_widget
 from codegen.widget_content import content_parent, emit_content
@@ -89,7 +90,7 @@ def _emit_component_binding_declarations(header: CWriter, component: ComponentIR
                 header.line(f"bool ui_component_{component.name}_{widget.c_ident}_set_{binding.kind.value}({type_name} *comp, {value_types[binding.kind]} value);")
 
 
-def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str) -> None:
+def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fake_page: PageIR, type_name: str, *, localized=False) -> None:
     bindings = collect_bindings(fake_page)
     prefix = _component_binding_prefix(component)
 
@@ -97,6 +98,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         source.blank()
         source.begin_block(f"bool ui_component_{component.name}_set_{kind}({type_name} *comp, {prefix.lower()}_{kind}_key_t key, {value_type} value)")
         source.line("if (!comp || !comp->initialized) return false;")
+        if not bindings.get(kind):
+            source.line("(void)value;")
         source.begin_block("switch (key)")
         seen: set[str] = set()
         for widget, binding in bindings.get(kind, []):
@@ -116,6 +119,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         source.end_block()
 
     def text_body(widget: WidgetIR, binding: Any) -> None:
+        if localized and has_locale_binding(widget):
+            source.line(f"comp->locale_overrides.{widget.c_ident} = true;")
         obj = _comp_widget_access(widget)
         if widget.kind == WidgetKind.BUTTON and widget.button_label_ident:
             source.line(f"if (comp->internal.{widget.button_label_ident}) lv_label_set_text(comp->internal.{widget.button_label_ident}, value);")
@@ -196,7 +201,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
             source.end_block()
 
 
-def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_font: bool = False) -> tuple[str, str]:
+def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_font: bool = False,
+                         pool_plan: StylePoolPlan | None = None, catalog: LocaleCatalog | None = None) -> tuple[str, str]:
     from codegen.v3.emitters.events import emit_component_event_callbacks, emit_component_event_registrations
     name = component.name
     type_name = f"ui_component_{name}_t"
@@ -208,16 +214,13 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         widgets=component.widgets,
         callback_names=(),
     )
-    pool_plan = build_style_pool_plan(fake_page)
-    pools = pool_plan.pools
+    pool_plan = pool_plan or build_style_pool_plan(component)
 
     header = CWriter()
     header.comment(f"Generated component API v{project.generator_api_version}: {name}")
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
-    if project.generator_api_version >= 4:
-        header.line("typedef struct ui_router_t ui_router_t;")
     header.blank()
     header.begin_block("typedef struct")
     if component.props:
@@ -254,6 +257,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         header.line("uint8_t _unused;")
     header.end_block(" internal;")
     header.line("bool initialized;")
+    if catalog:
+        emit_locale_binding_flags(header, component)
     header.end_block(f" {type_name};")
     header.blank()
     router_arg = "ui_router_t *router, " if project.generator_api_version >= 4 else ""
@@ -266,6 +271,10 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source = CWriter()
     source.comment(f"Generated component source v{project.generator_api_version}: {name}")
     source.include_local(f"ui_component_{name}.h")
+    if catalog:
+        source.include_local("ui_i18n.h")
+    if pool_plan.pools:
+        source.include_local("ui_styles.h")
     if embed_font:
         source.include_local("ui_project_font.h")
     if project.generator_api_version >= 4:
@@ -276,7 +285,6 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.line(BEGIN)
-    emit_style_statics(source, pools, lvgl_version=project.lvgl_version)
     if project.generator_api_version >= 4:
         emit_component_event_callbacks(source, component, project)
 
@@ -338,12 +346,10 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         emit_widget_styles(
             source,
             widget,
-            pools,
+            pool_plan,
             embed_font=embed_font,
             obj=visual,
             control=obj,
-            pool_plan=pool_plan,
-            lvgl_version=project.lvgl_version,
         )
 
     source.line(
@@ -366,6 +372,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source.blank()
     source.begin_block(f"UI_API bool ui_component_{name}_apply_props({type_name} *comp, const {props_type} *props)")
     source.line("if (!comp) return false;")
+    source.line("(void)props;")
     for widget in component.widgets:
         if widget.kind != WidgetKind.LABEL or widget.text is None:
             continue
@@ -385,6 +392,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source.line("return (comp && comp->initialized) ? comp->root : NULL;")
     source.end_block()
 
-    _emit_component_binding_setters(source, component, fake_page, type_name)
+    _emit_component_binding_setters(source, component, fake_page, type_name, localized=bool(catalog))
+    if catalog:
+        catalog.component_function(header, source, component, project.lvgl_version)
     source.line(END)
     return header.text(), source.text()

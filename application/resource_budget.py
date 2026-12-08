@@ -8,6 +8,7 @@ from unicodedata import east_asian_width
 from PIL import Image
 
 from domain.display_profile import project_for_display
+from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
 from domain.project import normalize_project, ordered_widgets, project_font_sizes
 from infrastructure.lvgl_simulator import project_text
@@ -57,11 +58,40 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     components = {c["name"]: c for c in project.get("components", [])}
     pages = []
     cache = {}
+    from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan
+    plan = StylePoolPlan()
+    refs = {}
+    inline_by_widget = {}
+    api = resolve_generation_target(project)
+    if api >= 3:
+        from codegen.v3.lower import lower_project
+        ir = lower_project(project, generator_api_version=api)
+        embed_font = bool(project.get("display_target") or project.get("lvgl_release"))
+        plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_font)
+        for prefix, scopes in (("", ir.pages), ("component:", ir.components)):
+            for scope in scopes:
+                for w in scope.widgets:
+                    refs[prefix + scope.name, w.object_id] = plan.references.get(w.dsl_path, ())
+                    inline_by_widget[prefix + scope.name, w.object_id] = plan.inline.get(w.dsl_path, 0)
+    elif api == 2:
+        from codegen.generate_v2 import _POOLED_STYLE_KEYS, _style_fingerprint
+        # API v2 pools only the default main style, separately in each page.
+        for page in project["pages"]:
+            for w in page["widgets"]:
+                props = {k: w["style"][k] for k in _POOLED_STYLE_KEYS if k in w.get("style", {})}
+                if props:
+                    key = page["name"] + ":" + _style_fingerprint(props)
+                    plan.pools[key] = props
+                    ref = [("main", "default", key)]
+                    plan.references[key + ":" + w["id"]] = refs[page["name"], w["id"]] = ref
+    style_budget = plan.budget()
+    inline_count = 0
 
     def measure(scope: dict, prefix: str, visiting: set[str]) -> Counter:
+        nonlocal inline_count
         if prefix in cache:
             return cache[prefix]
-        totals = Counter(objects=1, ram=128)
+        totals = Counter(objects=1, ram=128, saved_style_ram=0)
         width, height = (scope.get(k, screen[k]) for k in ("width", "height"))
         sizes = {}
         for w in ordered_widgets(list(scope.get("widgets", []))):
@@ -91,7 +121,22 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
                 totals.update(measure(components[name], "component:" + name, visiting | {name}))
                 count -= 1  # instance root already counted in its definition
             totals["objects"] += count
-            totals["ram"] += count * 128 + len(text.encode("utf-8")) + 16 * sum(map(len, styles)) + 48 * animated
+            attached = refs.get((prefix, wid), ())
+            prop_count = sum(len(s) for s in styles)
+            if api >= 3:
+                inline = inline_by_widget[prefix, wid]
+            else:
+                inline = prop_count - sum(len(plan.pools[key]) for _, _, key in attached)
+                inline += int(bool((w.get("animation") or {}).get("value_ms")))
+                external = w.get("external_control") or {}
+                dynamic = set((w.get("binding") or {}).keys())
+                if isinstance(external, dict):
+                    dynamic.update(external.get("properties", ()))
+                inline += len({"bg_color", "text_color"}.intersection(dynamic))
+            inline_count += inline
+            style_ram, saved = plan.object_ram(attached, inline)
+            totals["saved_style_ram"] += saved
+            totals["ram"] += count * 128 + len(text.encode("utf-8")) + style_ram + 48 * animated
         cache[prefix] = totals
         return totals
 
@@ -104,8 +149,12 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     # Uninstantiated components are exported too, so count their assets in Flash.
     for name, definition in components.items():
         measure(definition, "component:" + name, {name})
-    flash = sum(row["bytes"] for row in fonts) + sum(row["bytes"] or 0 for row in assets.values())
+    style_budget["dynamic_inline"] = inline_count
+    flash = sum(row["bytes"] for row in fonts) + sum(row["bytes"] or 0 for row in assets.values()) + style_budget["flash"]
     ram = max((p["ram"] for p in pages), default=0)
+    style_budget["page_ram_saved"] = {p["name"]: p["saved_style_ram"] for p in pages}
+    style_budget["ram_saved"] = max(style_budget["page_ram_saved"].values(), default=0)
+    style_budget["peak_ram_reduction"] = max((p["ram"] + p["saved_style_ram"] for p in pages), default=0) - ram
     limits = project.get("resource_budget") or {}
     for field, value, tip in (("flash", flash, "合并字号、裁切图片或缩小 GIF。"),
                               ("ram", ram, "减少同页对象、拆分页面或复用控件。")):
@@ -114,4 +163,4 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             warnings.append(dict(page_id="", widget_id="", code="budget." + field,
                                  message=f"{field.upper()} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
     return dict(fonts=fonts, assets=list(assets.values()), pages=pages, flash=flash, ram=ram,
-                limits=limits, warnings=warnings)
+                styles=style_budget, limits=limits, warnings=warnings)

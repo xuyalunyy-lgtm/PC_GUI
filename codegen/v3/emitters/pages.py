@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.i18n import LocaleCatalog, emit_locale_binding_flags
 from codegen.runtime_state import (
     emit_runtime_state_declarations,
     emit_runtime_state_functions,
@@ -26,7 +27,7 @@ from codegen.v3.emitters.bindings import (
     emit_external_control_wrappers,
 )
 from codegen.v3.emitters.events import emit_event_callbacks, emit_event_registrations
-from codegen.v3.emitters.styles import build_style_pool_plan, emit_style_statics
+from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan
 from codegen.v3.emitters.widgets import emit_all_widgets
 from codegen.c_support import BEGIN, END
 
@@ -47,7 +48,6 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     for widget in page.widgets:
         if widget.kind == WidgetKind.COMPONENT and widget.component_name:
             header.include_local(f"ui_component_{widget.component_name}.h")
-    header.line("typedef struct ui_router_t ui_router_t;")
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
 
@@ -110,8 +110,10 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line("bool initialized;")
     header.line("bool visible;")
     header.line("bool restoring_runtime_state;")
+    if project.translations:
+        emit_locale_binding_flags(header, page)
     header.end_block(";")
-    emit_runtime_state_header(header, page)
+    emit_runtime_state_header(header, page, localized=bool(project.translations))
 
     header.blank()
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
@@ -129,6 +131,8 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.line(f"bool ui_page_{page.name}_set_text_color({type_name} *page, {prefix.lower()}_text_color_key_t key, uint32_t color);")
     emit_external_control_declarations(header, page)
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
+    if project.translations:
+        header.line(f"void ui_page_{page.name}_apply_locale({type_name} *page);")
     emit_runtime_state_declarations(header, page, type_name)
     return header.text()
 
@@ -139,16 +143,19 @@ def emit_page_source(
     *,
     live_preview: bool = False,
     embed_font: bool = False,
+    pool_plan: StylePoolPlan | None = None,
+    catalog: LocaleCatalog | None = None,
 ) -> str:
     type_name = page_type_name(page)
-    pool_plan = build_style_pool_plan(page)
-    pools = pool_plan.pools
+    pool_plan = pool_plan or build_style_pool_plan(page)
     by_id = widgets_by_id(page)
 
     source = CWriter()
     source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
     source.include_local(f"ui_page_{page.name}.h")
     source.include_local("ui_router.h")
+    if pool_plan.pools:
+        source.include_local("ui_styles.h")
     source.include_sys("string.h")
     source.include_sys("stdbool.h")
     if embed_font:
@@ -186,7 +193,6 @@ def emit_page_source(
         source.end_block()
         source.blank()
 
-    emit_style_statics(source, pools, lvgl_version=project.lvgl_version)
     emit_event_callbacks(source, page, project)
 
     source.blank()
@@ -231,6 +237,8 @@ def emit_page_source(
             source.line(f"lv_keyboard_set_textarea({widget_access(kb)}, {widget_access(textareas[0])});")
 
     source.line("page->initialized = true;")
+    if catalog:
+        source.line(f"ui_page_{page.name}_apply_locale(page);")
     source.line("page->visible = false;")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);")
     source.line("return true;")
@@ -272,6 +280,7 @@ def emit_page_source(
         source,
         page,
         type_name,
+        localized=bool(catalog),
         widget_access=widget_access,
         button_label_access=lambda widget: (
             f"page->internal.{widget.button_label_ident}" if widget.button_label_ident else None
@@ -281,7 +290,9 @@ def emit_page_source(
         ),
     )
 
-    emit_binding_setters(source, page)
+    emit_binding_setters(source, page, localized=bool(catalog))
+    if catalog:
+        catalog.page_function(source, project, page)
     emit_external_control_wrappers(source, page)
 
     source.blank()
@@ -289,7 +300,7 @@ def emit_page_source(
     source.line("if (!page || !page->initialized || !group) return;")
     ordered = sorted(
         (w for w in page.widgets if w.focusable),
-        key=lambda item: (item.focus_order is None, item.focus_order if item.focus_order is not None else 0, item.sibling_index),
+        key=lambda item: (item.focus_order is None, item.focus_order or 0),
     )
     for widget in ordered:
         source.line(f"if ({widget_access(widget)}) lv_group_add_obj(group, {widget_access(widget)});")
@@ -304,8 +315,11 @@ def emit_page_files(
     *,
     live_preview: bool = False,
     embed_font: bool = False,
+    pool_plan: StylePoolPlan | None = None,
+    catalog: LocaleCatalog | None = None,
 ) -> tuple[str, str]:
     return (
         emit_page_header(project, page),
-        emit_page_source(project, page, live_preview=live_preview, embed_font=embed_font),
+        emit_page_source(project, page, live_preview=live_preview, embed_font=embed_font, pool_plan=pool_plan,
+                         catalog=catalog),
     )

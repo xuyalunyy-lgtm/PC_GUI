@@ -164,6 +164,44 @@
   let runInputSequence = 0;
   let runValueSequence = 0;
   let runKey = 0;
+  let encoderHost = null, encoderId = "", encoderEdit = null;
+  const encoderToggle = document.getElementById("encoder-mode");
+
+  function highlightEncoder() {
+    encoderId = previewRuntime?.focusedId() || "";
+    window.ProjectTools?.setFocusedWidget?.(encoderId, encoderEdit !== null);
+  }
+
+  function syncEncoder(frame) {
+    if (!encoderToggle?.checked || !frame?.target.runMode || !previewRuntime?.host) return;
+    if (encoderHost !== previewRuntime.host) {
+      previewRuntime.setFocusChain(frame.program, encoderId);
+      encoderHost = previewRuntime.host;
+    }
+    highlightEncoder();
+  }
+
+  function finishEncoderEdit(commit) {
+    if (!encoderEdit) return;
+    const { id, value, host } = encoderEdit;
+    encoderEdit = null;
+    if (host !== previewRuntime?.host) return;
+    const current = previewRuntime.getValue(id);
+    previewRuntime.setEncoderEditing(false, commit ? null : value);
+    if (commit && current !== value && canUseWasmInput()) {
+      sendWasmBatch([{ id, event: "value_changed", value: current }], paintedFrame.target);
+    }
+    highlightEncoder();
+    resumeWasmProgram();
+  }
+  if (encoderToggle) encoderToggle.onchange = () => {
+    if (encoderToggle.checked) syncEncoder(paintedFrame);
+    else {
+      finishEncoderEdit(false);
+      encoderHost = null;
+      window.ProjectTools?.setFocusedWidget?.("", false);
+    }
+  };
 
   function canvasPage(options, page) {
     const scope = options.edit_scope;
@@ -218,7 +256,7 @@
   function canApplyWasmFrame(frame) {
     // A program compiled from an intermediate echo may carry an older
     // absolute value than the one the user just committed in LVGL.
-    return !runPointer && !previewRuntime?.hasPressedInput()
+    return !runPointer && !encoderEdit && !previewRuntime?.hasPressedInput()
       && runValueSequence <= frame.inputSequence;
   }
 
@@ -248,6 +286,9 @@
     if (sameInputContext && runtimeRevision === previousRuntime) return true;
     if (!sameInputContext) {
       cancelRunInput();
+      encoderHost = null;
+      encoderId = "";
+      window.ProjectTools?.setFocusedWidget?.("", false);
       runInputSequence = options.run_input_sequence ?? 0;
       runValueSequence = 0;
     }
@@ -484,6 +525,7 @@
       }
       // LVGL already owns these pixels and the in-flight toggle animation.
       if (result.retained) paintedFrame = frame;
+      syncEncoder(frame);
       if (result.delta) perfStats.delta_count += 1;
       const warnings = result.warnings || [];
       if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
@@ -553,6 +595,8 @@
         if (text != null) value = text;
       }
       const row = { id, event: eventName, value };
+      if (encoderToggle?.checked && (eventName === "focused" || eventName === "defocused")) highlightEncoder();
+      if (encoderEdit?.id === id && eventName === "value_changed") continue;
       if (runPointer && eventName === "value_changed" && typeof value === "number") {
         runPointer.pendingValues.set(id, row);
         continue;
@@ -598,6 +642,7 @@
 
   function cancelRunInput(pointerOnly = false) {
     runPointer = null;
+    if (!pointerOnly && encoderEdit) finishEncoderEdit(false);
     if (!pointerOnly) runKey = 0;
     previewRuntime?.cancelInput(pointerOnly);
   }
@@ -614,6 +659,7 @@
     forwardRunPointer: function (ev, phase, pt) {
       if (phase === "down") {
         if (runPointer || !canUseWasmInput()) return false;
+        if (encoderEdit) finishEncoderEdit(false);
         runPointer = { id: ev.pointerId, host: previewRuntime.host, moved: false, pendingValues: new Map() };
       } else if (!runPointer || (ev && ev.pointerId !== runPointer.id)) {
         return false;
@@ -781,16 +827,43 @@
 
   window.addEventListener("keydown", function (ev) {
     if (!canUseWasmInput()) return;
-    const key = mapDomKeyToLvgl(ev);
+    if (ev.isComposing || ev.ctrlKey || ev.altKey || ev.metaKey || document.querySelector("dialog[open]") ||
+        (ev.target !== encoderToggle && (ev.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target?.tagName)))) return;
+    let key = mapDomKeyToLvgl(ev);
+    if (encoderToggle?.checked) {
+      const KEY = window.LvglPreviewRuntime.LV_KEY;
+      syncEncoder(paintedFrame);
+      const activate = ev.key === "Enter" || ev.key === " ";
+      if (activate && ev.repeat) { ev.preventDefault(); return; }
+      if (encoderEdit && (activate || ev.key === "Escape" || ev.key === "Tab")) {
+        finishEncoderEdit(activate);
+        if (ev.key !== "Tab") { ev.preventDefault(); return; }
+      } else if (activate) {
+        const kind = paintedFrame.program.ops.find(op => op.op === "create" && op.object_id === encoderId)?.kind;
+        if (["slider", "arc", "dropdown", "roller"].includes(kind)) {
+          encoderEdit = { id: encoderId, value: previewRuntime.getValue(encoderId), host: previewRuntime.host };
+          previewRuntime.setEncoderEditing(true);
+          highlightEncoder();
+          ev.preventDefault();
+          return;
+        }
+        key = KEY.ENTER;
+      }
+      if (!encoderEdit && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+        key = ev.key === "ArrowLeft" ? KEY.PREV : KEY.NEXT;
+      }
+    }
     if (!key) return;
     previewRuntime.setKey(key, true);
     runKey = key;
     previewRuntime.flushInput();
+    if (encoderToggle?.checked) highlightEncoder();
     ev.preventDefault();
   });
   window.addEventListener("keyup", function (ev) {
     if (!canUseWasmInput()) return;
-    const key = mapDomKeyToLvgl(ev);
+    let key = mapDomKeyToLvgl(ev);
+    if (encoderToggle?.checked && [" ", "ArrowLeft", "ArrowRight"].includes(ev.key)) key = runKey;
     if (!key || key !== runKey) return;
     previewRuntime.setKey(key, false);
     runKey = 0;

@@ -81,6 +81,7 @@ struct preview_host_t {
     lv_indev_t *keypad_indev;
     lv_indev_t *encoder_indev;
     lv_group_t *input_group;
+    bool configuring_group;
     int32_t pointer_x;
     int32_t pointer_y;
     bool pointer_pressed;
@@ -181,7 +182,7 @@ static uint32_t find_handle_by_obj(preview_host_t *host, const lv_obj_t *obj)
 
 static void push_event(preview_host_t *host, uint32_t handle, int32_t code, int32_t value)
 {
-    if(!host || handle == 0) return;
+    if(!host || host->configuring_group || handle == 0) return;
     uint32_t next = (host->event_tail + 1u) % PREVIEW_MAX_EVENTS;
     if(next == host->event_head) {
         /* 队列满：丢弃最旧事件，保证最新交互可送达。 */
@@ -315,6 +316,26 @@ static void bind_object_input(preview_host_t *host, preview_object_t *item)
        && item->kind != PREVIEW_WIDGET_LABEL) {
         lv_group_add_obj(host->input_group, item->obj);
     }
+}
+
+void preview_host_focus_chain(preview_host_t *host, const uint32_t *handles, uint32_t count, uint32_t preferred)
+{
+    if(!host || !host->input_group) return;
+    host->configuring_group = true;
+    lv_group_remove_all_objs(host->input_group);
+    lv_group_set_wrap(host->input_group, true);
+    for(uint32_t i = 0; i < count; ++i) {
+        preview_object_t *item = find_object(host, handles[i]);
+        if(item && item->obj) lv_group_add_obj(host->input_group, item->obj);
+    }
+    preview_object_t *item = find_object(host, preferred);
+    if(item && item->obj && lv_obj_get_group(item->obj) == host->input_group) lv_group_focus_obj(item->obj);
+    host->configuring_group = false;
+}
+
+uint32_t preview_host_focused(preview_host_t *host)
+{
+    return host && host->input_group ? find_handle_by_obj(host, lv_group_get_focused(host->input_group)) : 0;
 }
 
 static void release_object_resource(preview_object_t *item)
@@ -1569,6 +1590,32 @@ EXPORT uint32_t js_preview_host_height(preview_host_t *h) { return preview_host_
 EXPORT int js_preview_host_get_coords(preview_host_t *h, uint32_t id, int32_t *x, int32_t *y, int32_t *w, int32_t *he) { return preview_host_get_coords(h, id, x, y, w, he) ? 1 : 0; }
 EXPORT void js_preview_host_set_pointer(preview_host_t *h, int32_t x, int32_t y, int pressed) { preview_host_set_pointer(h, x, y, pressed); }
 EXPORT void js_preview_host_set_key(preview_host_t *h, uint32_t key, int pressed) { preview_host_set_key(h, key, pressed); }
+EXPORT void js_preview_host_focus_chain(preview_host_t *h, const uint32_t *handles, uint32_t count, uint32_t preferred)
+{
+    preview_host_focus_chain(h, handles, count, preferred);
+}
+
+EXPORT uint32_t js_preview_host_focused(preview_host_t *h)
+{
+    return preview_host_focused(h);
+}
+
+EXPORT void js_preview_host_encoder_edit(preview_host_t *h, int editing, int restore, int32_t value)
+{
+    if(!h || !h->input_group) return;
+    preview_object_t *item = find_object(h, js_preview_host_focused(h));
+    if(!item) return;
+    if(restore) {
+        switch(item->kind) {
+            case PREVIEW_WIDGET_SLIDER: lv_slider_set_value(item->obj, value, LV_ANIM_OFF); break;
+            case PREVIEW_WIDGET_ARC: lv_arc_set_value(item->obj, value); break;
+            case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_selected(item->obj, value); break;
+            case PREVIEW_WIDGET_ROLLER: lv_roller_set_selected(item->obj, value, LV_ANIM_OFF); break;
+            default: break;
+        }
+    }
+    lv_group_set_editing(h->input_group, editing != 0);
+}
 EXPORT void js_preview_host_add_wheel(preview_host_t *h, int32_t diff) { preview_host_add_wheel(h, diff); }
 EXPORT int js_preview_host_poll_event(preview_host_t *h, uint32_t *g, uint32_t *id, int32_t *code, int32_t *value) { return preview_host_poll_event(h, g, id, code, value); }
 EXPORT int js_preview_host_get_value(preview_host_t *h, uint32_t id) { return preview_host_get_value(h, id); }

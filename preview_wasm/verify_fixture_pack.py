@@ -149,6 +149,12 @@ def verify_fixture(fixture: SsimFixture, *, with_native: bool = True) -> dict:
     _capture_native(fixture, program, native_raw, profile)
     if native_raw.stat().st_size != expected:
         raise RuntimeError(f"{fixture.id}: native rgba size {native_raw.stat().st_size} != {expected}")
+    if fixture.focused_widget:
+        for capture in (native_raw, wasm_raw):
+            image = Image.frombytes("RGBA", (width, height), capture.read_bytes())
+            colors = image.convert("RGB").getcolors(width * height)
+            if not any(count >= 32 and color == (255, 0, 204) for count, color in colors):
+                raise AssertionError(f"{capture}: missing focused outline pixels")
     native_png = out_dir / "native-source.png"
     wasm_png = out_dir / "wasm-source.png"
     Image.frombytes("RGBA", (width, height), native_raw.read_bytes()).save(native_png)

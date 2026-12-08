@@ -1,8 +1,4 @@
-"""Pure offline design proposals (sketch regions, reference alignment, quick tweaks).
-
-All output is validated editable DSL, never executable code, and makes zero network
-or external LLM calls.
-"""
+"""Editable DSL proposals from local sketch regions, templates and text rules."""
 from __future__ import annotations
 
 import base64
@@ -99,7 +95,7 @@ def propose(project: dict, page_name: str, selected: list[str], payload: dict) -
         if not (16 <= min(width, height) and max(width, height) <= 4096):
             raise ValueError("画布宽高应在 16–4096 像素之间")
     if model:
-        raise ValueError("本工具为纯离线编辑器，不内置连接外部大模型；请使用离线草图/快捷改稿，或直接通过工程 JSON 与外部工具协作")
+        raise ValueError("纯离线草图和规则改稿不接受 model 参数；请选择草图色块、空调模板或位移/配色规则")
     if image:
         bg, boxes = _regions(image, width, height)
         if not boxes:

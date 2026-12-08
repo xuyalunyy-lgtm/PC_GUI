@@ -8,6 +8,7 @@ and generated C code (LVGL 8.4 / 9.5) stay visually aligned.
 from __future__ import annotations
 
 import copy
+from domain.focus import is_focusable
 from dataclasses import dataclass
 from typing import Any
 
@@ -243,6 +244,10 @@ def _upsert_style_rule(widget: dict[str, Any], part: str, state: str, props: dic
     widget["styles"] = rules
 
 
+def apply_focus_ring(widget, color):
+    _upsert_style_rule(widget, "main", "focused", {"outline_width": 3, "outline_color": color, "outline_opa": 255})
+
+
 def apply_theme_to_widget(
     widget: dict[str, Any],
     theme: LvglThemePreset,
@@ -251,6 +256,8 @@ def apply_theme_to_widget(
 ) -> None:
     """Apply an LVGL theme preset onto a single widget using standard DSL fields."""
     wtype = str(widget.get("type") or "")
+    if is_focusable(widget):
+        apply_focus_ring(widget, theme.accent)
     if wtype in {"image", "component", "keyboard"}:
         return
     if wtype == "container" and widget.get("native_mp4"):

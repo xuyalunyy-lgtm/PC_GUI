@@ -12,8 +12,9 @@ from application.editor_core import PAGE_PARENT_LABEL, WIDGET_TYPE_LABELS
 from application.project_changes import apply_change, plan_prevalidated_change
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import migrate_project_to_v2, parse_binding
+from domain.focus import is_focusable
+from domain.layout_engine import resolve_page_layout
 from domain.project import (
-    widget_abs_xy,
     CONTAINER_TYPES,
     STYLE_PROPERTIES, STYLE_STATES,
     descendant_ids,
@@ -713,37 +714,49 @@ class InspectorOps:
                 mixed.append(key)
         return mixed
 
-    _DEFAULT_FOCUSABLE_TYPES = frozenset({
-        "button", "switch", "checkbox", "slider", "dropdown", "roller",
-        "textarea", "keyboard", "list", "table", "tabview", "tileview",
-    })
+    def _command_apply_focus_ring(self):
+        from domain.lvgl_themes import active_theme_id, apply_focus_ring, get_theme_preset
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读"}
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        theme = get_theme_preset(active_theme_id(spec, self.current_page) or "lvgl9_light")
+        for w in widgets:
+            if is_focusable(w):
+                apply_focus_ring(w, theme.accent if theme else "#2196F3")
+        self._write_project_page_widgets(spec, widgets)
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        return self._command_get_focus_group()
 
     def _focus_group_items(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         widgets = self._active_widgets(spec)
+        geometry = resolve_page_layout(spec, {"widgets": widgets}, copy_data=False).widgets
+        source = {w["id"]: w for w in widgets}
         focusable_rows: list[tuple[bool, int, int, dict[str, Any]]] = []
         non_focusable_rows: list[tuple[int, dict[str, Any]]] = []
-        for idx, widget in enumerate(widgets):
-            wid = str(widget.get("id") or "")
-            if not wid:
-                continue
+        # The snapshot is in LVGL creation order (parents, then their children).
+        for idx, (wid, rect) in enumerate(geometry.items()):
+            widget = source[wid]
             wtype = str(widget.get("type") or "")
             explicit = widget.get("focusable")
-            is_focusable = bool(explicit) if isinstance(explicit, bool) else (wtype in self._DEFAULT_FOCUSABLE_TYPES)
+            focusable = is_focusable(widget)
             raw_order = widget.get("focus_order")
             order_val = int(raw_order) if isinstance(raw_order, int) and not isinstance(raw_order, bool) else None
-            ax, ay = widget_abs_xy(widget, widgets)
             label = str(widget.get("text") or "").splitlines()[0][:24] if widget.get("text") else ""
             item = {
                 "id": wid,
                 "type": wtype,
                 "label": label,
-                "focusable": is_focusable,
+                "focusable": focusable,
                 "explicit_focusable": explicit if isinstance(explicit, bool) else None,
                 "focus_order": order_val,
-                "x": int(round(ax)),
-                "y": int(round(ay)),
+                "x": rect.x,
+                "y": rect.y,
             }
-            if is_focusable:
+            if focusable:
                 focusable_rows.append((order_val is None, order_val if order_val is not None else 0, idx, item))
             else:
                 non_focusable_rows.append((idx, item))
@@ -801,7 +814,7 @@ class InspectorOps:
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        state_text = "已加入焦点组" if target.get("focusable", str(target.get("type")) in self._DEFAULT_FOCUSABLE_TYPES) else "已移出焦点组"
+        state_text = "已加入焦点组" if is_focusable(target) else "已移出焦点组"
         self.status.configure(text=f"{wid} {state_text}（Encoder / Keypad lv_group）")
         return self._command_get_focus_group()
 
