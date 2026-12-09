@@ -3,17 +3,44 @@
   "project": "lvgl_control_gallery",
   "framework": "lvgl",
   "lvgl_version": "9",
-  "screen": {"width": 480, "height": 320},
+  "screen": {
+    "width": 480,
+    "height": 320
+  },
   "initial_page": "basic",
   "components": [
     {
       "name": "status_card",
-      "width": 108,
-      "height": 56,
-      "props": {"title": "状态"},
+      "width": 96,
+      "height": 60,
+      "props": {
+        "title": "状态"
+      },
       "widgets": [
-        {"id": "caption", "type": "label", "text": "{{title}}", "x": 8, "y": 8, "width": 92, "height": 18},
-        {"id": "detail", "type": "label", "text": "组件实例", "x": 8, "y": 30, "width": 92, "height": 18}
+        {
+          "id": "caption",
+          "type": "label",
+          "text": "{{title}}",
+          "x": 8,
+          "y": 8,
+          "width": 80,
+          "height": 20,
+          "style": {
+            "text_color": "#0F172A"
+          }
+        },
+        {
+          "id": "detail",
+          "type": "label",
+          "text": "组件实例",
+          "x": 8,
+          "y": 32,
+          "width": 80,
+          "height": 18,
+          "style": {
+            "text_color": "#475569"
+          }
+        }
       ]
     }
   ],
@@ -21,78 +48,948 @@
     {
       "name": "basic",
       "widgets": [
-        {"id": "title", "type": "label", "text": "基础交互控件", "x": 16, "y": 12, "width": 220, "height": 28, "style": {"font_size": 18}},
-        {"id": "next", "type": "button", "text": "输入与选择 →", "x": 330, "y": 10, "width": 130, "height": 34, "focus_order": 3, "events": {"clicked": {"action": "navigate", "page": "input"}}},
-        {"id": "save", "type": "button", "text": "按钮", "x": 16, "y": 58, "width": 100, "height": 36, "focus_order": 4, "external_control": {"properties": ["text", "visible", "enabled"]}},
-        {"id": "enable", "type": "switch", "x": 134, "y": 63, "width": 50, "height": 26, "checked": true, "focus_order": 1},
-        {"id": "accept", "type": "checkbox", "text": "复选框", "x": 204, "y": 63, "width": 110, "height": 26, "checked": true, "focus_order": 2},
-        {"id": "volume", "type": "slider", "x": 16, "y": 122, "width": 228, "height": 10, "focus_order": 5, "min_value": 0, "max_value": 100, "value": 65},
-        {"id": "progress", "type": "bar", "x": 16, "y": 164, "width": 228, "height": 10, "min_value": 0, "max_value": 100, "value": 60},
-        {"id": "temperature", "type": "arc", "x": 310, "y": 90, "width": 104, "height": 104, "min_value": 0, "max_value": 100, "value": 72},
-        {"id": "panel", "type": "container", "x": 16, "y": 208, "width": 448, "height": 96, "style": {"bg_color": "#FFFFFF", "border_color": "#E2E8F0", "border_width": 1, "radius": 10}},
-        {"id": "hint", "type": "label", "parent": "panel", "text": "容器子控件", "x": 14, "y": 10, "width": 120, "height": 22},
-        {"id": "panel_btn", "type": "button", "parent": "panel", "text": "子按钮", "x": 14, "y": 44, "width": 92, "height": 36, "focus_order": 6},
-        {"id": "panel_led", "type": "led", "parent": "panel", "x": 126, "y": 50, "width": 24, "height": 24, "checked": true},
-        {"id": "panel_spin", "type": "spinner", "parent": "panel", "x": 196, "y": 40, "width": 44, "height": 44}
-      ]
+        {
+          "id": "title",
+          "type": "label",
+          "text": "基础交互控件",
+          "x": 16,
+          "y": 12,
+          "width": 260,
+          "height": 28,
+          "style": {
+            "font_size": 18,
+            "text_color": "#0F172A"
+          }
+        },
+        {
+          "id": "next",
+          "type": "button",
+          "text": "输入与选择 →",
+          "x": 330,
+          "y": 10,
+          "width": 130,
+          "height": 34,
+          "focus_order": 3,
+          "style": {
+            "bg_color": "#2563EB",
+            "text_color": "#FFFFFF",
+            "radius": 8
+          },
+          "styles": [
+            {
+              "part": "main",
+              "state": "pressed",
+              "props": {
+                "bg_color": "#1D4ED8"
+              }
+            }
+          ],
+          "events": {
+            "clicked": {
+              "action": "navigate",
+              "page": "input"
+            }
+          }
+        },
+        {
+          "id": "save",
+          "type": "button",
+          "text": "保存参数",
+          "x": 16,
+          "y": 56,
+          "width": 104,
+          "height": 36,
+          "focus_order": 4,
+          "style": {
+            "bg_color": "#0F766E",
+            "text_color": "#FFFFFF",
+            "radius": 8
+          },
+          "styles": [
+            {
+              "part": "main",
+              "state": "pressed",
+              "props": {
+                "bg_color": "#115E59"
+              }
+            }
+          ],
+          "external_control": {
+            "properties": [
+              "text",
+              "visible",
+              "enabled"
+            ]
+          }
+        },
+        {
+          "id": "enable",
+          "type": "switch",
+          "x": 138,
+          "y": 61,
+          "width": 52,
+          "height": 26,
+          "checked": true,
+          "focus_order": 1,
+          "style": {
+            "indicator_color": "#2563EB"
+          }
+        },
+        {
+          "id": "accept",
+          "type": "checkbox",
+          "text": "启用联动",
+          "x": 206,
+          "y": 62,
+          "width": 108,
+          "height": 26,
+          "checked": true,
+          "focus_order": 2,
+          "style": {
+            "text_color": "#1E293B"
+          }
+        },
+        {
+          "id": "volume_lbl",
+          "type": "label",
+          "text": "输出功率 65%",
+          "x": 16,
+          "y": 102,
+          "width": 228,
+          "height": 18,
+          "style": {
+            "text_color": "#475569"
+          }
+        },
+        {
+          "id": "volume",
+          "type": "slider",
+          "x": 16,
+          "y": 126,
+          "width": 228,
+          "height": 12,
+          "focus_order": 5,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 65,
+          "style": {
+            "indicator_color": "#2563EB",
+            "knob_color": "#1D4ED8"
+          }
+        },
+        {
+          "id": "progress_lbl",
+          "type": "label",
+          "text": "任务进度 60%",
+          "x": 16,
+          "y": 148,
+          "width": 228,
+          "height": 18,
+          "style": {
+            "text_color": "#475569"
+          }
+        },
+        {
+          "id": "progress",
+          "type": "bar",
+          "x": 16,
+          "y": 172,
+          "width": 228,
+          "height": 12,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 60,
+          "style": {
+            "bg_color": "#CBD5E1",
+            "indicator_color": "#0EA5E9",
+            "radius": 6
+          }
+        },
+        {
+          "id": "temperature",
+          "type": "arc",
+          "text": "72°C",
+          "x": 330,
+          "y": 60,
+          "width": 118,
+          "height": 118,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 72,
+          "style": {
+            "indicator_color": "#F97316",
+            "knob_color": "#EA580C"
+          }
+        },
+        {
+          "id": "panel",
+          "type": "container",
+          "x": 16,
+          "y": 198,
+          "width": 448,
+          "height": 108,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 10
+          }
+        },
+        {
+          "id": "hint",
+          "type": "label",
+          "parent": "panel",
+          "text": "容器嵌套 · 按钮 / 指示灯 / 等待",
+          "x": 14,
+          "y": 10,
+          "width": 260,
+          "height": 22,
+          "style": {
+            "text_color": "#334155"
+          }
+        },
+        {
+          "id": "panel_btn",
+          "type": "button",
+          "parent": "panel",
+          "text": "触发自检",
+          "x": 14,
+          "y": 46,
+          "width": 104,
+          "height": 36,
+          "focus_order": 6,
+          "style": {
+            "bg_color": "#334155",
+            "text_color": "#FFFFFF",
+            "radius": 8
+          },
+          "styles": [
+            {
+              "part": "main",
+              "state": "pressed",
+              "props": {
+                "bg_color": "#1E293B"
+              }
+            }
+          ]
+        },
+        {
+          "id": "panel_led",
+          "type": "led",
+          "parent": "panel",
+          "x": 142,
+          "y": 52,
+          "width": 24,
+          "height": 24,
+          "checked": true,
+          "style": {
+            "bg_color": "#10B981"
+          }
+        },
+        {
+          "id": "panel_led_lbl",
+          "type": "label",
+          "parent": "panel",
+          "text": "运行正常",
+          "x": 176,
+          "y": 54,
+          "width": 84,
+          "height": 20,
+          "style": {
+            "text_color": "#0F766E"
+          }
+        },
+        {
+          "id": "panel_spin",
+          "type": "spinner",
+          "parent": "panel",
+          "x": 280,
+          "y": 40,
+          "width": 46,
+          "height": 46,
+          "style": {
+            "indicator_color": "#2563EB"
+          }
+        },
+        {
+          "id": "panel_spin_lbl",
+          "type": "label",
+          "parent": "panel",
+          "text": "采样同步中",
+          "x": 336,
+          "y": 54,
+          "width": 98,
+          "height": 20,
+          "style": {
+            "text_color": "#64748B"
+          }
+        }
+      ],
+      "bg_color": "#F1F5F9"
     },
     {
       "name": "input",
       "widgets": [
-        {"id": "title", "type": "label", "text": "输入与选择控件", "x": 16, "y": 12, "width": 220, "height": 28, "style": {"font_size": 18}},
-        {"id": "back", "type": "button", "text": "← 基础", "x": 300, "y": 10, "width": 76, "height": 34, "focus_order": 4, "events": {"clicked": {"action": "back"}}},
-        {"id": "next", "type": "button", "text": "数据布局 →", "x": 384, "y": 10, "width": 80, "height": 34, "focus_order": 5, "events": {"clicked": {"action": "navigate", "page": "data"}}},
-        {"id": "mode", "type": "dropdown", "text": "节能\n标准\n性能", "x": 16, "y": 60, "width": 130, "height": 36, "focus_order": 1},
-        {"id": "time", "type": "roller", "text": "08:00\n09:00\n10:00\n11:00", "x": 170, "y": 58, "width": 100, "height": 86, "focus_order": 2},
-        {"id": "name_input", "type": "textarea", "text": "在此输入", "x": 16, "y": 166, "width": 254, "height": 42, "focus_order": 3},
-        {"id": "keyboard", "type": "keyboard", "target": "name_input", "x": 0, "y": 180, "width": 480, "height": 140, "focus_order": 6},
-        {"id": "state_led", "type": "led", "x": 320, "y": 76, "width": 24, "height": 24, "checked": true},
-        {"id": "loading", "type": "spinner", "x": 376, "y": 62, "width": 52, "height": 52},
-        {"id": "setpoint", "type": "spinbox", "x": 300, "y": 164, "width": 130, "height": 40, "focus_order": 7, "value": 684, "max_value": 9999, "digits": 4, "separator": 3},
-        {"id": "divider", "type": "line", "x": 16, "y": 226, "width": 426, "height": 8, "points": [[0, 6], [160, 6], [166, 0], [420, 0]], "style": {"line_color": "#7897AB", "line_width": 2}},
-        {"id": "unit_reading", "type": "spangroup", "x": 16, "y": 250, "width": 160, "height": 40, "spans": [{"text": "68.4", "font_size": 24}, {"text": " kPa", "color": "#607882", "font_size": 14}]}
-      ]
+        {
+          "id": "title",
+          "type": "label",
+          "text": "输入与选择控件",
+          "x": 16,
+          "y": 12,
+          "width": 256,
+          "height": 28,
+          "style": {
+            "font_size": 18,
+            "text_color": "#0F172A"
+          }
+        },
+        {
+          "id": "back",
+          "type": "button",
+          "text": "← 基础",
+          "x": 294,
+          "y": 10,
+          "width": 80,
+          "height": 34,
+          "focus_order": 4,
+          "style": {
+            "bg_color": "#E2E8F0",
+            "text_color": "#0F172A",
+            "radius": 8
+          },
+          "events": {
+            "clicked": {
+              "action": "back"
+            }
+          }
+        },
+        {
+          "id": "next",
+          "type": "button",
+          "text": "数据 →",
+          "x": 380,
+          "y": 10,
+          "width": 84,
+          "height": 34,
+          "focus_order": 5,
+          "style": {
+            "bg_color": "#2563EB",
+            "text_color": "#FFFFFF",
+            "radius": 8
+          },
+          "events": {
+            "clicked": {
+              "action": "navigate",
+              "page": "data"
+            }
+          }
+        },
+        {
+          "id": "mode",
+          "type": "dropdown",
+          "text": "节能\n标准\n性能",
+          "x": 16,
+          "y": 56,
+          "width": 136,
+          "height": 36,
+          "focus_order": 1,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 6
+          }
+        },
+        {
+          "id": "time",
+          "type": "roller",
+          "text": "08:00\n09:00\n10:00\n11:00",
+          "x": 168,
+          "y": 56,
+          "width": 108,
+          "height": 92,
+          "focus_order": 2,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 6
+          }
+        },
+        {
+          "id": "state_led",
+          "type": "led",
+          "x": 304,
+          "y": 74,
+          "width": 24,
+          "height": 24,
+          "checked": true,
+          "style": {
+            "bg_color": "#22C55E"
+          }
+        },
+        {
+          "id": "loading",
+          "type": "spinner",
+          "x": 356,
+          "y": 60,
+          "width": 52,
+          "height": 52,
+          "style": {
+            "indicator_color": "#2563EB"
+          }
+        },
+        {
+          "id": "name_input",
+          "type": "textarea",
+          "text": "在此输入",
+          "placeholder": "请输入设备名称",
+          "x": 16,
+          "y": 162,
+          "width": 260,
+          "height": 42,
+          "focus_order": 3,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 6
+          }
+        },
+        {
+          "id": "setpoint",
+          "type": "spinbox",
+          "x": 294,
+          "y": 162,
+          "width": 170,
+          "height": 42,
+          "focus_order": 7,
+          "value": 684,
+          "min_value": 0,
+          "max_value": 9999,
+          "digits": 4,
+          "separator": 3,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 6
+          }
+        },
+        {
+          "id": "divider",
+          "type": "line",
+          "x": 16,
+          "y": 220,
+          "width": 448,
+          "height": 10,
+          "points": [
+            [
+              0,
+              6
+            ],
+            [
+              176,
+              6
+            ],
+            [
+              184,
+              1
+            ],
+            [
+              444,
+              1
+            ]
+          ],
+          "style": {
+            "line_color": "#64748B",
+            "line_width": 2
+          }
+        },
+        {
+          "id": "unit_reading",
+          "type": "spangroup",
+          "x": 16,
+          "y": 244,
+          "width": 260,
+          "height": 44,
+          "spans": [
+            {
+              "text": "68.4",
+              "color": "#0F172A",
+              "font_size": 24
+            },
+            {
+              "text": " kPa  ",
+              "color": "#475569",
+              "font_size": 14
+            },
+            {
+              "text": "稳定",
+              "color": "#059669",
+              "font_size": 14
+            }
+          ]
+        },
+        {
+          "id": "keyboard",
+          "type": "keyboard",
+          "target": "name_input",
+          "x": 0,
+          "y": 180,
+          "width": 480,
+          "height": 140,
+          "focus_order": 6
+        }
+      ],
+      "bg_color": "#F1F5F9"
     },
     {
       "name": "data",
       "widgets": [
-        {"id": "title", "type": "label", "text": "数据、页面与布局控件", "x": 16, "y": 12, "width": 250, "height": 28, "style": {"font_size": 16}},
-        {"id": "back", "type": "button", "text": "← 返回", "x": 286, "y": 10, "width": 84, "height": 34, "events": {"clicked": {"action": "back"}}},
-        {"id": "next", "type": "button", "text": "图片组件 →", "x": 376, "y": 10, "width": 88, "height": 34, "events": {"clicked": {"action": "navigate", "page": "extra"}}},
-        {"id": "list", "type": "list", "x": 16, "y": 58, "width": 120, "height": 100, "style": {"bg_color": "#FFFFFF", "border_width": 1, "border_color": "#D7DEE9"}},
-        {"id": "list_item", "type": "label", "parent": "list", "text": "列表子项", "x": 8, "y": 8, "width": 100, "height": 20},
-        {"id": "list_item_2", "type": "button", "parent": "list", "text": "列表按钮", "x": 8, "y": 36, "width": 100, "height": 28},
-        {"id": "table", "type": "table", "x": 152, "y": 58, "width": 150, "height": 100, "style": {"bg_color": "#FFFFFF", "border_width": 1, "border_color": "#D7DEE9"}},
-        {"id": "table_cell", "type": "label", "parent": "table", "text": "表格子项", "x": 8, "y": 8, "width": 120, "height": 20},
-        {"id": "chart", "type": "chart", "x": 318, "y": 58, "width": 146, "height": 100},
-        {"id": "tabs", "type": "tabview", "text": "页签", "x": 16, "y": 176, "width": 160, "height": 120, "style": {"bg_color": "#FFFFFF", "border_width": 1, "border_color": "#D7DEE9"}},
-        {"id": "tab_body", "type": "label", "parent": "tabs", "text": "标签页子控件", "x": 10, "y": 36, "width": 140, "height": 22},
-        {"id": "tiles", "type": "tileview", "x": 192, "y": 176, "width": 130, "height": 120, "style": {"bg_color": "#FFFFFF", "border_width": 1, "border_color": "#D7DEE9"}},
-        {"id": "tile_body", "type": "label", "parent": "tiles", "text": "平铺子项", "x": 10, "y": 12, "width": 108, "height": 22},
-        {"id": "scale", "type": "scale", "x": 338, "y": 184, "width": 120, "height": 36},
-        {"id": "meter", "type": "meter", "x": 360, "y": 230, "width": 80, "height": 64}
-      ]
+        {
+          "id": "title",
+          "type": "label",
+          "text": "数据、图表与导航控件",
+          "x": 16,
+          "y": 12,
+          "width": 256,
+          "height": 28,
+          "style": {
+            "font_size": 16,
+            "text_color": "#0F172A"
+          }
+        },
+        {
+          "id": "back",
+          "type": "button",
+          "text": "← 输入",
+          "x": 284,
+          "y": 10,
+          "width": 84,
+          "height": 34,
+          "style": {
+            "bg_color": "#E2E8F0",
+            "text_color": "#0F172A",
+            "radius": 8
+          },
+          "events": {
+            "clicked": {
+              "action": "back"
+            }
+          }
+        },
+        {
+          "id": "next",
+          "type": "button",
+          "text": "图片组件 →",
+          "x": 374,
+          "y": 10,
+          "width": 90,
+          "height": 34,
+          "style": {
+            "bg_color": "#2563EB",
+            "text_color": "#FFFFFF",
+            "radius": 8
+          },
+          "events": {
+            "clicked": {
+              "action": "navigate",
+              "page": "extra"
+            }
+          }
+        },
+        {
+          "id": "list",
+          "type": "list",
+          "x": 16,
+          "y": 56,
+          "width": 126,
+          "height": 106,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_width": 1,
+            "border_color": "#CBD5E1",
+            "radius": 8
+          }
+        },
+        {
+          "id": "list_item",
+          "type": "label",
+          "parent": "list",
+          "text": "实时监测",
+          "x": 8,
+          "y": 8,
+          "width": 104,
+          "height": 20,
+          "style": {
+            "text_color": "#334155"
+          }
+        },
+        {
+          "id": "list_item_2",
+          "type": "button",
+          "parent": "list",
+          "text": "导出记录",
+          "x": 8,
+          "y": 36,
+          "width": 104,
+          "height": 30,
+          "style": {
+            "bg_color": "#EFF6FF",
+            "text_color": "#1D4ED8",
+            "radius": 6
+          }
+        },
+        {
+          "id": "table",
+          "type": "table",
+          "text": "通道|数值\n温度|24.5°C\n湿度|52%",
+          "x": 154,
+          "y": 56,
+          "width": 154,
+          "height": 106,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_width": 1,
+            "border_color": "#CBD5E1",
+            "radius": 8
+          }
+        },
+        {
+          "id": "chart",
+          "type": "chart",
+          "samples": [
+            22,
+            34,
+            29,
+            48,
+            56,
+            51,
+            68,
+            74
+          ],
+          "x": 320,
+          "y": 56,
+          "width": 144,
+          "height": 106,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_width": 1,
+            "border_color": "#CBD5E1",
+            "radius": 8,
+            "indicator_color": "#2563EB"
+          }
+        },
+        {
+          "id": "tabs",
+          "type": "tabview",
+          "text": "概览\n参数\n日志",
+          "x": 16,
+          "y": 174,
+          "width": 170,
+          "height": 130,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_width": 1,
+            "border_color": "#CBD5E1",
+            "radius": 8
+          }
+        },
+        {
+          "id": "tab_body",
+          "type": "label",
+          "parent": "tabs",
+          "text": "点击上方页签切换",
+          "x": 10,
+          "y": 12,
+          "width": 146,
+          "height": 24,
+          "style": {
+            "text_color": "#334155"
+          }
+        },
+        {
+          "id": "tiles",
+          "type": "tileview",
+          "x": 198,
+          "y": 174,
+          "width": 126,
+          "height": 130,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_width": 1,
+            "border_color": "#CBD5E1",
+            "radius": 8
+          }
+        },
+        {
+          "id": "tile_body",
+          "type": "label",
+          "parent": "tiles",
+          "text": "平铺视图区域",
+          "x": 10,
+          "y": 14,
+          "width": 104,
+          "height": 24,
+          "style": {
+            "text_color": "#334155"
+          }
+        },
+        {
+          "id": "scale",
+          "type": "scale",
+          "x": 336,
+          "y": 178,
+          "width": 128,
+          "height": 42
+        },
+        {
+          "id": "meter",
+          "type": "meter",
+          "x": 356,
+          "y": 228,
+          "width": 88,
+          "height": 76
+        }
+      ],
+      "bg_color": "#F1F5F9"
     },
     {
       "name": "extra",
       "widgets": [
-        {"id": "title", "type": "label", "text": "图片、容器与组件", "x": 16, "y": 12, "width": 260, "height": 28, "style": {"font_size": 18}},
-        {"id": "back", "type": "button", "text": "← 数据", "x": 380, "y": 10, "width": 84, "height": 34, "events": {"clicked": {"action": "back"}}},
-        {"id": "hero", "type": "image", "asset": "placeholder.png", "image_align": "contain", "x": 16, "y": 56, "width": 120, "height": 88},
-        {"id": "hero_caption", "type": "label", "text": "静态 PNG", "x": 16, "y": 150, "width": 120, "height": 22},
-        {"id": "box", "type": "custom_container", "x": 152, "y": 56, "width": 200, "height": 150, "scrollable": true, "style": {"bg_color": "#EEF3F8", "border_color": "#3478C9", "border_width": 1, "radius": 8}},
-        {"id": "box_title", "type": "label", "parent": "box", "text": "自定义容器", "x": 10, "y": 8, "width": 176, "height": 22},
-        {"id": "box_slider", "type": "slider", "parent": "box", "x": 10, "y": 46, "width": 176, "height": 10, "min_value": 0, "max_value": 100, "value": 40},
-        {"id": "box_btn", "type": "button", "parent": "box", "text": "容器按钮", "x": 10, "y": 78, "width": 100, "height": 32},
-        {"id": "box_check", "type": "checkbox", "parent": "box", "text": "子选项", "x": 10, "y": 116, "width": 120, "height": 24, "checked": false},
-        {"id": "card", "type": "component", "component": "status_card", "props": {"title": "运行中"}, "x": 368, "y": 56, "width": 96, "height": 56},
-        {"id": "inner", "type": "container", "x": 16, "y": 186, "width": 448, "height": 118, "style": {"bg_color": "#F3F5F7", "radius": 8, "pad_all": 8}},
-        {"id": "inner_arc", "type": "arc", "parent": "inner", "x": 12, "y": 16, "width": 72, "height": 72, "value": 55},
-        {"id": "inner_bar", "type": "bar", "parent": "inner", "x": 100, "y": 26, "width": 160, "height": 10, "value": 80},
-        {"id": "inner_drop", "type": "dropdown", "parent": "inner", "text": "A\nB\nC", "x": 100, "y": 52, "width": 120, "height": 32},
-        {"id": "anim", "type": "image", "parent": "inner", "asset": "demo.gif", "image_align": "contain", "x": 280, "y": 8, "width": 148, "height": 72},
-        {"id": "anim_caption", "type": "label", "parent": "inner", "text": "GIF 已嵌入", "x": 280, "y": 84, "width": 148, "height": 22}
-      ]
+        {
+          "id": "title",
+          "type": "label",
+          "text": "图片、容器与组件",
+          "x": 16,
+          "y": 12,
+          "width": 270,
+          "height": 28,
+          "style": {
+            "font_size": 18,
+            "text_color": "#0F172A"
+          }
+        },
+        {
+          "id": "back",
+          "type": "button",
+          "text": "← 数据",
+          "x": 380,
+          "y": 10,
+          "width": 84,
+          "height": 34,
+          "style": {
+            "bg_color": "#E2E8F0",
+            "text_color": "#0F172A",
+            "radius": 8
+          },
+          "events": {
+            "clicked": {
+              "action": "back"
+            }
+          }
+        },
+        {
+          "id": "hero",
+          "type": "image",
+          "asset": "placeholder.png",
+          "image_align": "contain",
+          "x": 16,
+          "y": 52,
+          "width": 120,
+          "height": 92
+        },
+        {
+          "id": "hero_caption",
+          "type": "label",
+          "text": "静态 PNG 资源",
+          "x": 16,
+          "y": 150,
+          "width": 120,
+          "height": 22,
+          "style": {
+            "text_color": "#475569"
+          }
+        },
+        {
+          "id": "box",
+          "type": "custom_container",
+          "x": 148,
+          "y": 52,
+          "width": 208,
+          "height": 130,
+          "scrollable": true,
+          "style": {
+            "bg_color": "#EFF6FF",
+            "border_color": "#3B82F6",
+            "border_width": 1,
+            "radius": 8
+          }
+        },
+        {
+          "id": "box_title",
+          "type": "label",
+          "parent": "box",
+          "text": "自定义滚动容器",
+          "x": 10,
+          "y": 8,
+          "width": 184,
+          "height": 20,
+          "style": {
+            "text_color": "#1E3A8A"
+          }
+        },
+        {
+          "id": "box_slider",
+          "type": "slider",
+          "parent": "box",
+          "x": 10,
+          "y": 36,
+          "width": 184,
+          "height": 10,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 40,
+          "style": {
+            "indicator_color": "#2563EB"
+          }
+        },
+        {
+          "id": "box_btn",
+          "type": "button",
+          "parent": "box",
+          "text": "容器按钮",
+          "x": 10,
+          "y": 58,
+          "width": 96,
+          "height": 30,
+          "style": {
+            "bg_color": "#2563EB",
+            "text_color": "#FFFFFF",
+            "radius": 6
+          }
+        },
+        {
+          "id": "box_check",
+          "type": "checkbox",
+          "parent": "box",
+          "text": "允许自动刷新",
+          "x": 10,
+          "y": 96,
+          "width": 140,
+          "height": 24,
+          "checked": true
+        },
+        {
+          "id": "card",
+          "type": "component",
+          "component": "status_card",
+          "props": {
+            "title": "运行中"
+          },
+          "x": 368,
+          "y": 52,
+          "width": 96,
+          "height": 60
+        },
+        {
+          "id": "card_2",
+          "type": "component",
+          "component": "status_card",
+          "props": {
+            "title": "待机中"
+          },
+          "x": 368,
+          "y": 120,
+          "width": 96,
+          "height": 60
+        },
+        {
+          "id": "inner",
+          "type": "container",
+          "x": 16,
+          "y": 192,
+          "width": 448,
+          "height": 116,
+          "style": {
+            "bg_color": "#FFFFFF",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 10
+          }
+        },
+        {
+          "id": "inner_arc",
+          "type": "arc",
+          "parent": "inner",
+          "text": "55%",
+          "x": 14,
+          "y": 20,
+          "width": 76,
+          "height": 76,
+          "value": 55,
+          "style": {
+            "indicator_color": "#0EA5E9"
+          }
+        },
+        {
+          "id": "inner_bar",
+          "type": "bar",
+          "parent": "inner",
+          "x": 106,
+          "y": 26,
+          "width": 156,
+          "height": 12,
+          "value": 80,
+          "style": {
+            "bg_color": "#E2E8F0",
+            "indicator_color": "#10B981",
+            "radius": 6
+          }
+        },
+        {
+          "id": "inner_drop",
+          "type": "dropdown",
+          "parent": "inner",
+          "text": "通道 A\n通道 B\n通道 C",
+          "x": 106,
+          "y": 54,
+          "width": 156,
+          "height": 36,
+          "style": {
+            "bg_color": "#F8FAFC",
+            "border_color": "#CBD5E1",
+            "border_width": 1,
+            "radius": 6
+          }
+        },
+        {
+          "id": "anim",
+          "type": "image",
+          "parent": "inner",
+          "asset": "demo.gif",
+          "image_align": "contain",
+          "x": 280,
+          "y": 10,
+          "width": 150,
+          "height": 74
+        },
+        {
+          "id": "anim_caption",
+          "type": "label",
+          "parent": "inner",
+          "text": "动态 GIF 已嵌入",
+          "x": 280,
+          "y": 88,
+          "width": 150,
+          "height": 20,
+          "style": {
+            "text_color": "#475569"
+          }
+        }
+      ],
+      "bg_color": "#F1F5F9"
     }
   ]
 }

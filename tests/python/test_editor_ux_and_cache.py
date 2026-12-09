@@ -214,6 +214,26 @@ class EditorUxAndCacheTests(unittest.TestCase):
         finally:
             svc.shutdown_lifecycle()
 
+    def test_control_gallery_covers_all_widgets_cleanly_without_overlap(self) -> None:
+        from application.project_diagnostics import diagnose_project
+        from domain.widget_schema import ALL_WIDGET_TYPES
+
+        root = Path(__file__).resolve().parents[2]
+        spec = json.loads((root / "examples" / "lvgl_control_gallery.json").read_text(encoding="utf-8"))
+        used = {w["type"] for pg in spec["pages"] for w in pg["widgets"]}
+        self.assertEqual(used, ALL_WIDGET_TYPES)
+        self.assertEqual(diagnose_project(spec, image_dir=root / "images"), [])
+        for page in spec["pages"]:
+            top_level = [w for w in page["widgets"] if not w.get("parent") and w.get("type") != "keyboard"]
+            for i, a in enumerate(top_level):
+                ax1, ay1 = int(a["x"]), int(a["y"])
+                ax2, ay2 = ax1 + int(a["width"]), ay1 + int(a["height"])
+                for b in top_level[i + 1:]:
+                    bx1, by1 = int(b["x"]), int(b["y"])
+                    bx2, by2 = bx1 + int(b["width"]), by1 + int(b["height"])
+                    overlaps = ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2
+                    self.assertFalse(overlaps, f"Overlap on {page['name']}: {a['id']} vs {b['id']}")
+
 
 if __name__ == "__main__":
     unittest.main()
