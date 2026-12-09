@@ -2,6 +2,8 @@
 """Structured C source writer for generated LVGL files."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from dataclasses import dataclass, field
 
@@ -64,6 +66,15 @@ class CWriter:
     def end_block(self, suffix: str = "") -> None:
         self._indent = self._indent_level - 1
         self._lines.append(f"{self._indent_prefix}}}{suffix}")
+
+    @contextmanager
+    def block(self, header: str, *, suffix: str = "") -> Iterator[None]:
+        """Open a braced C block and always close it with matching indentation."""
+        self.begin_block(header)
+        try:
+            yield
+        finally:
+            self.end_block(suffix)
 
     def include_sys(self, name: str) -> None:
         self.line(f"#include <{name}>")

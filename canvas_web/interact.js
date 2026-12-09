@@ -21,11 +21,13 @@
     pendingPoint: null,
     cycleKey: "",
     cycleIndex: 0,
+    hoveredId: null,
 
     bind(roots) {
       this.roots = roots;
       const stage = roots.stage;
       stage.addEventListener("pointerdown", (ev) => this.onDown(ev));
+      stage.addEventListener("pointerleave", () => this.clearHover());
       stage.addEventListener("dblclick", (ev) => this.onDblClick(ev));
       stage.addEventListener("contextmenu", (ev) => this.onContextMenu(ev));
       window.addEventListener("pointermove", (ev) => this.onMove(ev));
@@ -106,8 +108,35 @@
         this.sceneNodesRef = nodes;
         this.rebuildSpatialIndex();
       }
+      if (this.hoveredId && !this.getNode(this.hoveredId)) this.clearHover();
       if (global.CanvasRenderer && global.CanvasRenderer.updateEditScope) {
         global.CanvasRenderer.updateEditScope(this.roots, scene && scene.edit_scope);
+      }
+    },
+
+    clearHover() {
+      if (this.hoveredId == null) return;
+      this.hoveredId = null;
+      if (global.CanvasRenderer && typeof global.CanvasRenderer.updateHover === "function") {
+        global.CanvasRenderer.updateHover(this.scene, this.roots, null);
+      }
+    },
+
+    _updateHoverFromEvent(ev) {
+      if (!this.scene || !this.roots || !this.roots.stage) return;
+      const runMode = !!(global.CanvasBridgeClient && global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
+      if (runMode) {
+        this.clearHover();
+        return;
+      }
+      const metrics = this._stageMetrics();
+      const pt = this.localPoint(ev, metrics.rect, metrics.scale);
+      const hit = this.hitTest(pt.x, pt.y);
+      const nextId = hit ? hit.id : null;
+      if (nextId === this.hoveredId) return;
+      this.hoveredId = nextId;
+      if (global.CanvasRenderer && typeof global.CanvasRenderer.updateHover === "function") {
+        global.CanvasRenderer.updateHover(this.scene, this.roots, nextId);
       }
     },
 
@@ -250,6 +279,7 @@
 
     onDown(ev) {
       if (!this.scene) return;
+      this.clearHover();
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
       if (runMode && (ev.button !== 0 || ev.isPrimary === false)) return;
       const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
@@ -501,7 +531,16 @@
     },
 
     onMove(ev) {
-      if (!this.drag || !this.scene) return;
+      if (!this.scene) return;
+      if (!this.drag) {
+        if (ev && ev.target && this.roots && this.roots.stage && typeof this.roots.stage.contains === "function"
+            && this.roots.stage.contains(ev.target)) {
+          this._updateHoverFromEvent(ev);
+        } else if (this.hoveredId != null) {
+          this.clearHover();
+        }
+        return;
+      }
       if (this.drag.pointerId != null && ev.pointerId != null && ev.pointerId !== this.drag.pointerId) return;
       if (this.drag.mode !== "wasm_pointer" && typeof ev.buttons === "number" && ev.buttons === 0
           && (ev.pointerType === "mouse" || ev.isTrusted === true)) {

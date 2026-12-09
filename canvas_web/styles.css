@@ -154,6 +154,27 @@ body.is-previewing #assist { display: none; }
   pointer-events: auto;
   cursor: move;
 }
+.hover-box {
+  position: absolute;
+  outline: 1px dashed rgba(56, 189, 248, 0.85);
+  background: rgba(56, 189, 248, 0.06);
+  pointer-events: none;
+  z-index: 29;
+}
+.hover-box-tag {
+  position: absolute;
+  left: 0;
+  top: -16px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: #fff;
+  background: rgba(14, 116, 144, 0.9);
+  white-space: nowrap;
+  transform: scale(var(--handle-unscale, 1));
+  transform-origin: left bottom;
+}
 .sel-handle {
   position: absolute;
   width: 7px;

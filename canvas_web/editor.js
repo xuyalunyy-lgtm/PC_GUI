@@ -961,6 +961,89 @@
     }
   }
 
+  let welcomeDismissed = false;
+  const WELCOME_PREF_KEY = "lvglgui.showWelcome";
+  function shouldShowWelcomeOnStart() {
+    if (welcomeDismissed) return false;
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      if (params.get("automation")) return false;
+      if (window.localStorage && window.localStorage.getItem(WELCOME_PREF_KEY) === "0") return false;
+    } catch (_err) {}
+    return true;
+  }
+  function closeWelcome() {
+    welcomeDismissed = true;
+    const el = $("welcome-overlay");
+    if (el) el.hidden = true;
+  }
+  function openWelcome(state) {
+    const el = $("welcome-overlay");
+    if (!el) return;
+    renderWelcomeContent(state || lastUiState);
+    el.hidden = false;
+  }
+  function renderWelcomeContent(state) {
+    const startersHost = $("welcome-starters");
+    if (startersHost && state && Array.isArray(state.project_starters)) {
+      startersHost.replaceChildren(...state.project_starters.map((starter) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = starter.label;
+        btn.addEventListener("click", async () => {
+          closeWelcome();
+          if (!(await ensureSavedOrDiscard("新建前请处理未保存修改。"))) return;
+          await commandAsync("new_project", { discard: true, starter: starter.id });
+        });
+        return btn;
+      }));
+    }
+    const recentHost = $("welcome-recent-list");
+    if (recentHost) {
+      const items = (state && Array.isArray(state.recent_projects)) ? state.recent_projects : [];
+      if (!items.length) {
+        const empty = document.createElement("p");
+        empty.className = "welcome-recent-empty";
+        empty.textContent = "暂无最近打开的工程，可新建模板或打开已有 JSON 工程。";
+        recentHost.replaceChildren(empty);
+      } else {
+        recentHost.replaceChildren(...items.slice(0, 8).map((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "welcome-recent-item";
+          btn.title = item.path;
+          const nameEl = document.createElement("span");
+          nameEl.className = "welcome-recent-name";
+          nameEl.textContent = item.name || item.path;
+          const pathEl = document.createElement("span");
+          pathEl.className = "welcome-recent-path";
+          pathEl.textContent = item.path;
+          btn.append(nameEl, pathEl);
+          btn.addEventListener("click", async () => {
+            closeWelcome();
+            await openRecentProject(item.path);
+          });
+          return btn;
+        }));
+      }
+    }
+    const toggle = $("welcome-show-on-start");
+    if (toggle) {
+      try {
+        toggle.checked = !(window.localStorage && window.localStorage.getItem(WELCOME_PREF_KEY) === "0");
+      } catch (_err) { toggle.checked = true; }
+    }
+  }
+  if ($("welcome-close")) $("welcome-close").addEventListener("click", closeWelcome);
+  if ($("welcome-dismiss")) $("welcome-dismiss").addEventListener("click", closeWelcome);
+  if ($("welcome-open")) $("welcome-open").addEventListener("click", async () => { closeWelcome(); await openProject(); });
+  if ($("welcome-example")) $("welcome-example").addEventListener("click", async () => { closeWelcome(); await loadExample(); });
+  if ($("welcome-show-on-start")) {
+    $("welcome-show-on-start").addEventListener("change", (ev) => {
+      try { window.localStorage?.setItem(WELCOME_PREF_KEY, ev.target.checked ? "1" : "0"); } catch (_err) {}
+    });
+  }
+
   function renderRecentProjects(items) {
     const host = $("recent-projects-menu");
     if (!host) return;
@@ -1979,6 +2062,11 @@
       safeRender("标题栏", () => updateFileTitle(next));
       if (fieldsChanged(previous, next, "recent_projects")) {
         safeRender("最近工程", () => renderRecentProjects(next.recent_projects));
+        if (!welcomeDismissed && !next.document_path && shouldShowWelcomeOnStart() && $("welcome-overlay")) {
+          openWelcome(next);
+        } else if ($("welcome-overlay") && !$("welcome-overlay").hidden) {
+          renderWelcomeContent(next);
+        }
       }
       if (!previous || next.legacy_assets !== previous.legacy_assets
           || next.desktop_file_io !== previous.desktop_file_io || next.asset_context_token !== previous.asset_context_token) {
@@ -3050,6 +3138,7 @@
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
       { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, unavailable: desktopOnly, run: () => saveProject(true) },
       { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
+      { id: "welcome", label: "显示欢迎页", keywords: ["欢迎", "最近工程", "起始页", "welcome"], run: () => openWelcome(lastUiState) },
       { id: "pack-project", label: "导出离线工程包", keywords: "lvglproj.zip 图片 字体 翻译", unavailable: desktopOnly, run: async () => {
         const flushed = await flushPendingEdits();
         return flushed.ok ? commandAsync("pack_project", flushed.payload) : flushed;
@@ -3941,6 +4030,7 @@
       hideContextMenu();
       const openMenu = document.querySelector('.toolbar-more[open]');
       if (openMenu) { openMenu.open = false; openMenu.querySelector('summary').focus(); ev.preventDefault(); return; }
+      if ($("welcome-overlay") && !$("welcome-overlay").hidden) { closeWelcome(); ev.preventDefault(); return; }
       const overlays = ["binding-wizard", "value-source-popover", "command-palette", "status-diagnostics-popover", "add-widget-popover", "bottom-drawer"];
       for (const id of overlays) {
         const overlay = $(id);

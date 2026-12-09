@@ -66,6 +66,102 @@ class _ExportRequest:
 
 
 class ProjectIO:
+    def _prepare_unlocked_file_pick(self, name: str, payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Run blocking Tk file/folder pickers OUTSIDE self._command_lock so concurrent reads/previews never stall."""
+        if not isinstance(payload, dict):
+            return payload, None
+        if name == "open_file" and not payload.get("path"):
+            with self._command_lock:
+                if not self._desktop_file_io or self._guard_dirty_replace(payload):
+                    return payload, None
+                initial = self._document_path.parent if self._document_path else Path.home()
+            chosen = pick_open_json_file(title="打开 DSL", initialdir=initial)
+            if chosen is None:
+                with self._command_lock:
+                    self.status.configure(text="已取消打开")
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "path": str(chosen)}, None
+
+        if name in {"save", "save_as", "save_text"} and not payload.get("_picked_save_path"):
+            save_as = name == "save_as"
+            with self._command_lock:
+                if not self._desktop_file_io:
+                    return payload, None
+                need_pick = save_as or self._document_path is None
+                if not need_pick:
+                    return payload, None
+                path = self._document_path
+                initialdir = path.parent if path else Path.home()
+                initialfile = path.name if path else "project.json"
+            chosen = pick_save_json_file(
+                title="另存为" if need_pick else "保存 DSL",
+                initialdir=initialdir,
+                initialfile=initialfile,
+            )
+            if chosen is None:
+                with self._command_lock:
+                    self.status.configure(text="已取消保存")
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "_picked_save_path": str(chosen)}, None
+
+        if name == "generate" and not payload.get("folder"):
+            with self._command_lock:
+                if not self._desktop_file_io or self._on_ui is not None:
+                    return payload, None
+                default_dir = Path(
+                    self.last_export_settings.get("folder")
+                    or (str(self._document_path.parent / "generated") if self._document_path else str(DEFAULT_GENERATED_DIR))
+                )
+            picker_start = default_dir if default_dir.is_dir() else (default_dir.parent if default_dir.parent.is_dir() else DEFAULT_GENERATED_DIR)
+            chosen = pick_directory(title="选择生成目录", initialdir=picker_start)
+            if chosen is None:
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "folder": str(chosen)}, None
+
+        if name == "unpack_project" and not payload.get("_picked_archive_src"):
+            with self._command_lock:
+                if not self._desktop_file_io or self._guard_dirty_replace(payload):
+                    return payload, None
+                start = self._resources.project_dir or Path.home()
+            src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
+            dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
+            if not dest:
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "_picked_archive_src": str(src), "_picked_archive_dest": str(dest)}, None
+
+        if name == "pack_project" and not payload.get("_picked_archive_dst"):
+            with self._command_lock:
+                if not self._desktop_file_io:
+                    return payload, None
+                start = self._resources.project_dir or Path.home()
+                init_file = (self._document_path.stem if self._document_path else "project") + ".lvglproj.zip"
+            dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip", initialfile=init_file)
+            if not dst:
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "_picked_archive_dst": str(dst)}, None
+
+        if name == "set_asset_settings" and payload.get("import_font") and not payload.get("_picked_font"):
+            with self._command_lock:
+                if not self._desktop_file_io or not self._resources.project_dir:
+                    return payload, None
+                start = self._resources.project_dir
+            src = pick_open_file(title="导入项目字体", initialdir=start, filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
+            if not src:
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "_picked_font": str(src)}, None
+
+        if name == "import_video" and not payload.get("_picked_video"):
+            with self._command_lock:
+                if not self._desktop_file_io or not self._resources.project_dir:
+                    return payload, None
+                start = self._document_path.parent if self._document_path else Path.home()
+            chosen = pick_open_file(title="选择 MP4 视频", initialdir=start, filetypes=[("MP4 视频", "*.mp4")])
+            if chosen is None:
+                return payload, {"ok": False, "cancelled": True}
+            return {**payload, "_picked_video": str(chosen)}, None
+
+        return payload, None
+
     def _project_archive(self, payload, *, unpack):
         from application.project_archive import pack_project, unpack_project
         if not self._desktop_file_io:
@@ -75,16 +171,23 @@ class ProjectIO:
             blocked = self._guard_dirty_replace(payload)
             if blocked:
                 return blocked
-            src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
-            dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
+            if payload.get("_picked_archive_src") and payload.get("_picked_archive_dest"):
+                src = Path(str(payload["_picked_archive_src"]))
+                dest = Path(str(payload["_picked_archive_dest"]))
+            else:
+                src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
+                dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
             if dest:
                 return self._command_open_file({**payload, "path": str(unpack_project(src, dest))})
         else:
             flushed = self._flush_pending_edits(payload)
             if not flushed.get("ok"):
                 return flushed
-            dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip",
-                                     initialfile=(self._document_path.stem if self._document_path else "project") + ".lvglproj.zip")
+            if payload.get("_picked_archive_dst"):
+                dst = Path(str(payload["_picked_archive_dst"]))
+            else:
+                dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip",
+                                         initialfile=(self._document_path.stem if self._document_path else "project") + ".lvglproj.zip")
             if dst:
                 return {"ok": True, "path": str(pack_project(self._document.spec, self._resources, dst))}
         return {"ok": False, "cancelled": True}
@@ -105,8 +208,10 @@ class ProjectIO:
             if payload.get("import_font"):
                 if not self._desktop_file_io or not self._resources.project_dir:
                     raise ValueError("请先保存工程，再导入本地字体")
-                src = pick_open_file(title="导入项目字体", initialdir=self._resources.project_dir,
-                                     filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
+                src = Path(str(payload["_picked_font"])) if payload.get("_picked_font") else pick_open_file(
+                    title="导入项目字体", initialdir=self._resources.project_dir,
+                    filetypes=[("TrueType / OpenType", "*.ttf *.otf")],
+                )
                 if not src:
                     return {"ok": False, "cancelled": True}
                 from PIL import ImageFont
@@ -224,8 +329,10 @@ class ProjectIO:
         resolve_generation_target(spec)
         self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
-        chosen = pick_open_file(title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
-                                filetypes=[("MP4 视频", "*.mp4")])
+        chosen = Path(str(payload["_picked_video"])) if payload.get("_picked_video") else pick_open_file(
+            title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
+            filetypes=[("MP4 视频", "*.mp4")],
+        )
         if chosen is None:
             return {"ok": False, "cancelled": True}
         video["native_mp4"] = import_project_mp4(self._resources.project_dir, chosen)
@@ -599,13 +706,16 @@ class ProjectIO:
 
         path = self._document_path
         if save_as or path is None:
-            initialdir = path.parent if path else Path.home()
-            initialfile = path.name if path else "project.json"
-            chosen = pick_save_json_file(
-                title="另存为" if save_as or path is None else "保存 DSL",
-                initialdir=initialdir,
-                initialfile=initialfile,
-            )
+            if payload.get("_picked_save_path"):
+                chosen = Path(str(payload["_picked_save_path"]))
+            else:
+                initialdir = path.parent if path else Path.home()
+                initialfile = path.name if path else "project.json"
+                chosen = pick_save_json_file(
+                    title="另存为" if save_as or path is None else "保存 DSL",
+                    initialdir=initialdir,
+                    initialfile=initialfile,
+                )
             if chosen is None:
                 self.status.configure(text="已取消保存")
                 return {"ok": False, "cancelled": True}

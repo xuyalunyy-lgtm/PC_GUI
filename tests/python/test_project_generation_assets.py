@@ -360,8 +360,8 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
                             "user/ui_user_hooks.c", "dependencies/lvgl_assets/ui_img_placeholder.c",
                             "dependencies/lvgl_assets/ui_img___.c"}
                 includes = {".", "pages", "components", "router", "user"}
+                expected.add("ui_styles.c")
                 if api >= 3:
-                    expected.add("ui_styles.c")
                     expected.update(("data/ui_data_bindings.c", "user/ui_device_data_port.c", "user/ui_data_port_v2_compat.c"))
                     includes.add("data")
                 self.assertCountEqual(build["sources"], expected)

@@ -925,6 +925,20 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             return self._preview_ai_patch(command.get("payload") or command)
         started = time.perf_counter()
         try:
+            name = str(command.get("name") or command.get("type") or "")
+            raw_payload = command.get("payload") if isinstance(command.get("payload"), dict) else command
+            updated_payload, early_cancel = self._prepare_unlocked_file_pick(name, raw_payload)
+            if early_cancel is not None:
+                with self._command_lock:
+                    request_id = raw_payload.get("request_id") if isinstance(raw_payload, dict) else None
+                    result = {"command": name, **early_cancel, "request_id": request_id}
+                    self._last_command_result = result
+                    return {"ok": bool(result.get("ok")), "result": result, "state": self.ui_state(lean=True)}
+            if updated_payload is not raw_payload:
+                if isinstance(command.get("payload"), dict):
+                    command = {**command, "payload": updated_payload}
+                else:
+                    command = updated_payload
             with self._command_lock:
                 return self._handle_command_locked(command, for_host=for_host)
         finally:

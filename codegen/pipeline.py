@@ -89,39 +89,38 @@ def emit_const_style_tables(
             path, widget_id = origins[name]
             source.source_marker(path, entity="style", object_id=widget_id)
         var = f"ui_style_{name}"
-        source.begin_block(f"static const lv_style_const_prop_t {var}_props[] =")
-        for key, value in _iter_pool_entries(props):
-            if key == "font_size":
-                size = int(value)
-                if not embed_font:
-                    source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
-                font = f"ui_project_font_{size}" if embed_font else f"lv_font_montserrat_{size}"
-                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_TEXT_FONT), {{ .ptr = &{font} }} }},")
-                if not embed_font:
-                    source.line("#endif")
-                continue
-            if key.endswith("_color"):
-                rgb = _rgb_int(value)
-                channels = f"0x{(rgb >> 16) & 255:02X}, 0x{(rgb >> 8) & 255:02X}, 0x{rgb & 255:02X}"
-                field_expr = f".color = LV_COLOR_MAKE({channels})"
-            elif key == "bg_grad_dir":
-                field_expr = f".num = LV_GRAD_DIR_{value.upper()}"
-            elif key == "text_align":
-                token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
-                if not token:
-                    raise ValueError(f"unsupported text_align '{value}'")
-                field_expr = f".num = {token}"
-            else:
-                field_expr = f".num = {int(value)}"
-            if key == "pad_all":
-                prop_keys = ("pad_left", "pad_right", "pad_top", "pad_bottom")
-            else:
-                prop_keys = (lvgl_style_prop_name(key, lvgl_version),)
-            for prop_key in prop_keys:
-                source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop_key.upper()}), {{ {field_expr} }} }},")
-        if not is_v8:
-            source.line("LV_STYLE_CONST_PROPS_END")
-        source.end_block(";")
+        with source.block(f"static const lv_style_const_prop_t {var}_props[] =", suffix=";"):
+            for key, value in _iter_pool_entries(props):
+                if key == "font_size":
+                    size = int(value)
+                    if not embed_font:
+                        source.line(f"#if defined(LV_FONT_MONTSERRAT_{size}) && LV_FONT_MONTSERRAT_{size}")
+                    font = f"ui_project_font_{size}" if embed_font else f"lv_font_montserrat_{size}"
+                    source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_TEXT_FONT), {{ .ptr = &{font} }} }},")
+                    if not embed_font:
+                        source.line("#endif")
+                    continue
+                if key.endswith("_color"):
+                    rgb = _rgb_int(value)
+                    channels = f"0x{(rgb >> 16) & 255:02X}, 0x{(rgb >> 8) & 255:02X}, 0x{rgb & 255:02X}"
+                    field_expr = f".color = LV_COLOR_MAKE({channels})"
+                elif key == "bg_grad_dir":
+                    field_expr = f".num = LV_GRAD_DIR_{value.upper()}"
+                elif key == "text_align":
+                    token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
+                    if not token:
+                        raise ValueError(f"unsupported text_align '{value}'")
+                    field_expr = f".num = {token}"
+                else:
+                    field_expr = f".num = {int(value)}"
+                if key == "pad_all":
+                    prop_keys = ("pad_left", "pad_right", "pad_top", "pad_bottom")
+                else:
+                    prop_keys = (lvgl_style_prop_name(key, lvgl_version),)
+                for prop_key in prop_keys:
+                    source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_{prop_key.upper()}), {{ {field_expr} }} }},")
+            if not is_v8:
+                source.line("LV_STYLE_CONST_PROPS_END")
         array_expr = f"{var}_props" if is_v8 else f"(void *){var}_props"
         storage = "" if external else "static "
         source.line(f"{storage}LV_STYLE_CONST_INIT({var}, {array_expr});")

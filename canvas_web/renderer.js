@@ -739,6 +739,35 @@
     }
   }
 
+  function updateHover(scene, roots, hoveredId) {
+    if (!roots || !roots.selection) return;
+    const selection = roots.selection;
+    const runMode = !!(window.CanvasBridgeClient && window.CanvasBridgeClient.options && window.CanvasBridgeClient.options.run_mode);
+    let box = selection.__hoverBox || null;
+    const selected = scene && Array.isArray(scene.selected_ids) ? scene.selected_ids : [];
+    const node = (!runMode && scene && hoveredId && !selected.includes(hoveredId))
+      ? sceneNodesById(scene).get(hoveredId)
+      : null;
+    if (!node || node.hidden) {
+      if (box) box.hidden = true;
+      return;
+    }
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "hover-box";
+      const tag = document.createElement("span");
+      tag.className = "hover-box-tag";
+      box.appendChild(tag);
+      box.__tag = tag;
+      selection.appendChild(box);
+      selection.__hoverBox = box;
+    }
+    box.hidden = false;
+    box.dataset.id = node.id;
+    if (box.__tag && box.__tag.textContent !== node.id) box.__tag.textContent = node.id;
+    updateRect(box, node);
+  }
+
   function updateMarquee(roots, rect) {
     let box = roots.selection.querySelector(":scope > .selection-marquee");
     if (!rect) {
@@ -867,7 +896,12 @@
     const aw = Math.max(40, (wrap ? wrap.clientWidth : 320) - pad);
     const toolbar = document.getElementById("canvas-toolbar");
     const ah = Math.max(40, (wrap ? wrap.clientHeight : 240) - pad * 2 - (toolbar ? toolbar.offsetHeight : 0));
-    const fitScale = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
+    const dpr = Math.max(1, Number(global.devicePixelRatio) || 1);
+    const rawFit = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
+    // Snap auto-fit to exact integer physical device pixels when possible (fixes 125%/150% Windows DPI shimmer).
+    const fitScale = rawFit * dpr >= 1
+      ? Math.max(0.15, Math.floor(rawFit * dpr) / dpr)
+      : Math.max(0.15, Math.floor(rawFit * 20) / 20);
     const scale = zoomOverride == null ? fitScale : Math.max(0.15, Math.min(Number(zoomOverride) || fitScale, 4));
     if (slot) {
       slot.style.width = Math.round(sw * scale) + "px";
@@ -881,6 +915,11 @@
     stage.style.transform = "scale(" + scale + ")";
     stage.style.setProperty("--handle-unscale", String(1 / scale));
     stage.dataset.scale = String(scale);
+    stage.dataset.dpr = String(dpr);
+    const physScale = scale * dpr;
+    const exactPixel = Math.abs(physScale - Math.round(physScale)) < 0.02;
+    const lvglCanvas = document.getElementById("lvgl-canvas");
+    if (lvglCanvas) lvglCanvas.style.imageRendering = exactPixel ? "pixelated" : "auto";
   }
 
   function setZoom(value) {
@@ -903,6 +942,7 @@
     updateInteraction,
     updateSelectionOnly: updateSelection,
     updateTransientNode,
+    updateHover,
     updateMarquee,
     updateLayoutTarget,
     updateSnapGuides,

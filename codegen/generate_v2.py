@@ -54,6 +54,43 @@ from domain.identifiers import image_safe_identifiers, image_symbol
 from codegen.names import enum_token as _enum_token
 
 
+def _collect_project_style_pool(project: ProjectIR) -> dict[str, dict[str, Any]]:
+    pooled: dict[str, dict[str, Any]] = {}
+    for scope in (*project.pages, *project.components):
+        for widget in scope.widgets:
+            if not widget.style:
+                continue
+            for style_props in (widget.style.props, *(rule.props for rule in widget.style.rules)):
+                if not style_props:
+                    continue
+                props = {k: style_props[k] for k in _POOLED_STYLE_KEYS if k in style_props and not is_token(style_props[k])}
+                if props:
+                    register_pooled_style(pooled, props)
+    return pooled
+
+
+def emit_project_styles_files(project: ProjectIR, pooled: dict[str, dict[str, Any]]) -> tuple[str, str]:
+    header = CWriter()
+    header.comment(f"Generated project-wide const style pool v{project.generator_api_version}")
+    header.line("#pragma once")
+    header.include_local("lvgl.h")
+    header.blank()
+    for key in pooled:
+        header.line(f"extern const lv_style_t ui_style_{key};")
+
+    source = CWriter()
+    source.comment(f"Generated project-wide const style pool v{project.generator_api_version}")
+    source.include_local("ui_styles.h")
+    source.blank()
+    source.line(BEGIN)
+    if pooled:
+        emit_const_style_tables(source, pooled, lvgl_version=project.lvgl_version, external=True)
+    else:
+        source.line("/* No pooled static styles in this project. */")
+    source.line(END)
+    return header.text(), source.text()
+
+
 def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:
     emit_const_style_tables(source, pools, lvgl_version=lvgl_version)
 
@@ -176,6 +213,7 @@ def emit_page_files(
     live_preview: bool = False,
     embed_font: bool = False,
     catalog: LocaleCatalog | None = None,
+    style_pool: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
     type_name = f"ui_page_{page.name}_t"
     hooks_name = f"ui_page_{page.name}_hooks_t"
@@ -316,8 +354,9 @@ def emit_page_files(
         source.end_block()
         source.end_block()
         source.blank()
-    # style pool by fingerprint (default + all state/part rules in ROM)
-    pooled: dict[str, dict[str, Any]] = {}
+    # style pool: reuse project-wide deduplicated ui_styles.h/.c when provided, else fall back to page-local
+    local_pooled: dict[str, dict[str, Any]] = {}
+    page_uses_pooled = False
     for widget in page.widgets:
         if not widget.style:
             continue
@@ -327,8 +366,14 @@ def emit_page_files(
                 continue
             props = {key: style_props[key] for key in _POOLED_STYLE_KEYS if key in style_props and not is_token(style_props[key])}
             if props:
-                register_pooled_style(pooled, props)
-    _emit_const_styles(source, pooled, project.lvgl_version)
+                page_uses_pooled = True
+                if style_pool is None:
+                    register_pooled_style(local_pooled, props)
+    pooled = style_pool if style_pool is not None else local_pooled
+    if page_uses_pooled and style_pool is not None:
+        source.include_local("ui_styles.h")
+    elif local_pooled:
+        _emit_const_styles(source, local_pooled, project.lvgl_version)
     # event callbacks
     for widget in page.widgets:
         for event in widget.events:
@@ -1352,13 +1397,24 @@ def generate_v2(
         from codegen.lvgl8 import HEADER
         delivery.write("ui_lvgl8.h", HEADER)
 
+    project_styles = _collect_project_style_pool(project)
+    styles_h, styles_c = emit_project_styles_files(project, project_styles)
+    delivery.write("ui_styles.h", styles_h)
+    delivery.write("ui_styles.c", styles_c)
+
     for page in project.pages:
-        header, source = emit_page_files(project, page, live_preview=live_preview, embed_font=embed_lvgl_font, catalog=catalog)
+        header, source = emit_page_files(
+            project, page, live_preview=live_preview, embed_font=embed_lvgl_font,
+            catalog=catalog, style_pool=project_styles,
+        )
         delivery.write(f"pages/ui_page_{page.name}.h", header)
         delivery.write(f"pages/ui_page_{page.name}.c", source)
 
     for component in project.components:
-        header, source = emit_component_files(component, embed_font=embed_lvgl_font, version=project.lvgl_version, catalog=catalog)
+        header, source = emit_component_files(
+            component, embed_font=embed_lvgl_font, version=project.lvgl_version,
+            catalog=catalog, style_pool=project_styles,
+        )
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source)
 

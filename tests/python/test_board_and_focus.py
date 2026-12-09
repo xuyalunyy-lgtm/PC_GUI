@@ -82,7 +82,7 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 self.assertIn("idf_component_register(", idf_cmake)
                 self.assertIn("pages/ui_page_main.c", idf_cmake)
                 self.assertIn('"ui_i18n.c"', idf_cmake)
-                self.assertEqual('"ui_styles.c"' in idf_cmake, api_ver >= 3)
+                self.assertIn('"ui_styles.c"', idf_cmake)
                 self.assertEqual(manifest.get("board_target"), "esp_idf")
 
                 # 3. Switch to PlatformIO cleanly removes previous ESP-IDF scaffold files
@@ -96,7 +96,7 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 self.assertEqual(lib["name"], "hmi_panel")
                 self.assertIn("-<test_support/>", lib["build"]["srcFilter"])
                 self.assertIn("+<ui_i18n.c>", lib["build"]["srcFilter"])
-                self.assertEqual("+<ui_styles.c>" in lib["build"]["srcFilter"], api_ver >= 3)
+                self.assertIn("+<ui_styles.c>", lib["build"]["srcFilter"])
 
                 # 4. Switch to STM32CubeIDE emits verified C glue matching API v2/v3
                 stm_spec = {**base_spec, "board_target": "stm32cubeide"}
@@ -112,7 +112,7 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 stm_guide = (out / "board/stm32cubeide/README_STM32CubeIDE.md").read_text("utf-8")
                 self.assertIn("lv_conf_ui_requirements.h", stm_guide)
                 self.assertIn("`ui_i18n.c`", stm_guide)
-                self.assertEqual("`ui_styles.c`" in stm_guide, api_ver >= 3)
+                self.assertIn("`ui_styles.c`", stm_guide)
                 if api_ver == 2:
                     self.assertIn("ui_router_create(", glue_c)
                 else:

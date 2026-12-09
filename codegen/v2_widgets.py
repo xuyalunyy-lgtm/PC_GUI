@@ -226,7 +226,8 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> N
 
 
 def emit_component_files(component, *, embed_font: bool = False, version: str = "9",
-                         catalog: LocaleCatalog | None = None) -> tuple[str, str]:
+                         catalog: LocaleCatalog | None = None,
+                         style_pool: dict[str, dict[str, Any]] | None = None) -> tuple[str, str]:
     name = component.name
     external_bindings = [
         (widget, binding)
@@ -304,9 +305,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         [*(widget.c_ident for widget in component.widgets), *label_names.values()], image_assets,
         reserved=("w", "h", "props", "chart_series", "chart_samples", "sample_index"),
     )
-    for symbol in image_assets:
-        source.line(f"LV_IMAGE_DECLARE({symbol});")
-    comp_pooled: dict[str, dict[str, Any]] = {}
+    uses_pooled_styles = False
+    local_pooled: dict[str, dict[str, Any]] = {}
     for widget in component.widgets:
         if not widget.style:
             continue
@@ -315,9 +315,16 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 continue
             props = {k: style_props[k] for k in _POOLED_STYLE_KEYS if k in style_props and not is_token(style_props[k])}
             if props:
-                register_pooled_style(comp_pooled, props)
-    if comp_pooled:
-        emit_const_style_tables(source, comp_pooled, lvgl_version=version)
+                uses_pooled_styles = True
+                if style_pool is None:
+                    register_pooled_style(local_pooled, props)
+    if uses_pooled_styles and style_pool is not None:
+        source.include_local("ui_styles.h")
+    for symbol in image_assets:
+        source.line(f"LV_IMAGE_DECLARE({symbol});")
+    comp_pooled = style_pool if style_pool is not None else local_pooled
+    if local_pooled:
+        emit_const_style_tables(source, local_pooled, lvgl_version=version)
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
     source.line("(void)props;")

@@ -261,8 +261,10 @@ class TestCodegenPipelineAndPerf(unittest.TestCase):
             spec = _styled_project(api_version=2)
             generate_v2(spec, out_v2)
             page_c = (out_v2 / "pages" / "ui_page_home.c").read_text(encoding="utf-8")
-            self.assertIn("static const lv_style_const_prop_t ui_style_", page_c)
-            self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", page_c)
+            styles_c = (out_v2 / "ui_styles.c").read_text(encoding="utf-8")
+            self.assertIn('#include "ui_styles.h"', page_c)
+            self.assertIn("static const lv_style_const_prop_t ui_style_", styles_c)
+            self.assertIn("LV_STYLE_CONST_INIT(ui_style_", styles_c)
 
     def test_v3_const_styles_compile_against_bundled_lvgl95(self) -> None:
         from application.compile_check import check_generated_c

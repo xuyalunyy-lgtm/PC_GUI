@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Lower validated DSL into ProjectIR."""
+"""Lower validated DSL into ProjectIR via the unified typed v3 IR lowerer.
+
+v2 preserves its public C API surface (``ui_page_<name>_t``, ``ui_router_t``,
+``ui_controls.h``) while delegating all widget, style, layout, event, binding,
+and presentation lowering to ``codegen.v3.lower.lower_project`` so there is a
+single source of truth for IR normalization across v2/v3/v4.
+"""
 from __future__ import annotations
-from domain.presentation import overlay_specs, palettes, theme_slots
-from domain.component_props import visual_props
 
-from domain.widget_content import widget_content
-
-import re
 from typing import Any
 
 from codegen.ir import (
-    AssetIR,
     AutoSize,
     BindingIR,
     ComponentIR,
@@ -27,216 +27,290 @@ from codegen.ir import (
     StyleRuleIR,
     WidgetIR,
 )
-from codegen.names import CNameRegistry
-from domain.project import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
-from domain.widget_schema import container_needs_visual_frame
+from codegen.v3.enums import EventAction, LayoutKind, StylePart, StyleState
+from codegen.v3.ir import (
+    ComponentIR as V3ComponentIR,
+    EventIR as V3EventIR,
+    PageIR as V3PageIR,
+    ProjectIR as V3ProjectIR,
+    WidgetIR as V3WidgetIR,
+)
+from codegen.v3.lower import lower_project as lower_v3_project, parse_size as _v3_parse_size
+from codegen.v3.types import (
+    AutoSize as V3AutoSize,
+    Color as V3Color,
+    ContentSize as V3ContentSize,
+    EventActionCallback,
+    EventActionCommand,
+    EventActionNavigate,
+    EventActionSet,
+    EventActionShowHide,
+    EventActionToggle,
+    FlexLayout as V3FlexLayout,
+    GridCell as V3GridCell,
+    GridLayout as V3GridLayout,
+    GridTrack as V3GridTrack,
+    PercentSize as V3PercentSize,
+    PixelSize as V3PixelSize,
+    SizeExpr as V3SizeExpr,
+    StyleProp as V3StyleProp,
+)
+
+
+def _adapt_size(size: V3SizeExpr) -> SizeExpr:
+    if isinstance(size, V3PixelSize):
+        return PixelSize(size.value)
+    if isinstance(size, V3PercentSize):
+        return PercentSize(size.value)
+    if isinstance(size, V3ContentSize):
+        return ContentSize()
+    return AutoSize()
 
 
 def parse_size(value: Any) -> SizeExpr:
-    if isinstance(value, bool):
-        raise ValueError("size must not be a boolean")
-    if isinstance(value, (int, float)):
-        return PixelSize(int(value))
-    text = str(value or "").strip().lower()
-    if text in {"content"}:
-        return ContentSize()
-    if text in {"auto", ""}:
-        return AutoSize()
-    if text.endswith("%"):
-        return PercentSize(float(text[:-1]))
-    return PixelSize(int(float(text)))
+    return _adapt_size(_v3_parse_size(value))
 
 
-def _style_ir(widget: dict[str, Any], dsl_path: str) -> StyleIR | None:
-    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
-    rules: list[StyleRuleIR] = []
-    for index, entry in enumerate(widget.get("styles") or []):
-        if not isinstance(entry, dict):
-            continue
-        props = entry.get("props") if isinstance(entry.get("props"), dict) else {}
-        rules.append(StyleRuleIR(
-            part=str(entry.get("part", "main")),
-            state=str(entry.get("state", "default")),
-            props=dict(props),
+def _style_value(prop: V3StyleProp) -> Any:
+    if isinstance(prop.value, V3Color):
+        return f"#{prop.value.rgb:06X}"
+    return prop.value
+
+
+def _adapt_style(style_props: tuple[V3StyleProp, ...], dsl_path: str) -> StyleIR | None:
+    if not style_props:
+        return None
+    default_props: dict[str, Any] = {}
+    rule_order: list[tuple[str, str]] = []
+    rule_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    for prop in style_props:
+        if prop.part == StylePart.MAIN and prop.state == StyleState.DEFAULT:
+            default_props[prop.name] = _style_value(prop)
+        else:
+            key = (prop.part.value, prop.state.value)
+            if key not in rule_buckets:
+                rule_order.append(key)
+                rule_buckets[key] = {}
+            rule_buckets[key][prop.name] = _style_value(prop)
+    rules = tuple(
+        StyleRuleIR(
+            part=part,
+            state=state,
+            props=rule_buckets[(part, state)],
             dsl_path=f"{dsl_path}/styles/{index}",
-        ))
-    if not style and not rules:
+        )
+        for index, (part, state) in enumerate(rule_order)
+    )
+    return StyleIR(props=default_props, rules=rules, dsl_path=f"{dsl_path}/style")
+
+
+def _format_grid_track(track: V3GridTrack) -> str:
+    if track.kind == "content":
+        return "content"
+    if track.kind == "fr":
+        return f"{track.value}fr"
+    return str(track.value)
+
+
+def _adapt_layout(widget: V3WidgetIR) -> LayoutIR | None:
+    if widget.layout is None or widget.layout_kind == LayoutKind.ABSOLUTE:
         return None
-    return StyleIR(props=dict(style), rules=tuple(rules), dsl_path=f"{dsl_path}/style")
+    if isinstance(widget.layout, V3FlexLayout):
+        props: dict[str, Any] = {
+            "type": "flex",
+            "flow": widget.layout.flow.value,
+            "main_place": widget.layout.main_place.value,
+            "cross_place": widget.layout.cross_place.value,
+            "track_place": widget.layout.track_place.value,
+        }
+        if widget.layout.row_gap:
+            props["row_gap"] = widget.layout.row_gap
+        if widget.layout.column_gap:
+            props["column_gap"] = widget.layout.column_gap
+        return LayoutIR(type="flex", props=props, dsl_path=widget.layout.dsl_path)
+    if isinstance(widget.layout, V3GridLayout):
+        props = {
+            "type": "grid",
+            "columns": [_format_grid_track(t) for t in widget.layout.columns],
+            "rows": [_format_grid_track(t) for t in widget.layout.rows],
+        }
+        if widget.layout.row_gap:
+            props["row_gap"] = widget.layout.row_gap
+        if widget.layout.column_gap:
+            props["column_gap"] = widget.layout.column_gap
+        return LayoutIR(type="grid", props=props, dsl_path=widget.layout.dsl_path)
+    return None
 
 
-def _layout_ir(widget: dict[str, Any], dsl_path: str) -> LayoutIR | None:
-    layout = widget.get("layout")
-    if not isinstance(layout, dict) or layout.get("type") not in {"flex", "grid"}:
-        return None
-    return LayoutIR(type=str(layout["type"]), props=dict(layout), dsl_path=f"{dsl_path}/layout")
-
-
-def _grid_ir(widget: dict[str, Any], dsl_path: str) -> GridCellIR | None:
-    grid = widget.get("grid")
-    if not isinstance(grid, dict):
+def _adapt_grid_cell(cell: V3GridCell | None) -> GridCellIR | None:
+    if cell is None:
         return None
     return GridCellIR(
-        column=int(grid.get("column", 0)),
-        row=int(grid.get("row", 0)),
-        column_span=int(grid.get("column_span", 1)),
-        row_span=int(grid.get("row_span", 1)),
-        x_align=str(grid.get("x_align", "start")),
-        y_align=str(grid.get("y_align", "start")),
-        dsl_path=f"{dsl_path}/grid",
+        column=cell.column,
+        row=cell.row,
+        column_span=cell.column_span,
+        row_span=cell.row_span,
+        x_align=cell.x_align.value,
+        y_align=cell.y_align.value,
+        dsl_path=cell.dsl_path,
     )
 
 
-def _events(widget: dict[str, Any], dsl_path: str) -> tuple[EventIR, ...]:
-    events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
-    items: list[EventIR] = []
-    for name, event in events.items():
-        if not isinstance(event, dict):
-            continue
-        items.append(EventIR(
-            name=str(name),
-            action=str(event.get("action", "")),
-            payload={key: value for key, value in event.items() if key != "action"},
-            dsl_path=f"{dsl_path}/events/{name}",
-        ))
-    return tuple(items)
+def _adapt_event(event: V3EventIR) -> EventIR:
+    payload: dict[str, Any] = {}
+    ep = event.payload
+    if isinstance(ep, EventActionNavigate):
+        payload["page"] = ep.page
+        if ep.transition:
+            payload["transition"] = ep.transition
+        if ep.duration_ms != 250:
+            payload["duration_ms"] = ep.duration_ms
+    elif isinstance(ep, EventActionSet):
+        payload["target"] = ep.target
+        payload["property"] = ep.property
+        if ep.value is not None:
+            payload["value"] = ep.value
+    elif isinstance(ep, EventActionToggle):
+        payload["target"] = ep.target
+    elif isinstance(ep, EventActionShowHide):
+        payload["target"] = ep.target
+    elif isinstance(ep, EventActionCallback):
+        payload["name"] = ep.name
+    elif isinstance(ep, EventActionCommand):
+        payload["command"] = ep.command
+        if ep.payload is not None:
+            payload["payload"] = ep.payload
+    return EventIR(
+        name=event.kind.value,
+        action=event.action.value,
+        payload=payload,
+        dsl_path=event.dsl_path,
+    )
 
 
-def _bindings(widget: dict[str, Any], dsl_path: str) -> tuple[BindingIR, ...]:
-    binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
-    items = [
-        BindingIR(prop=str(prop), key=str(key), dsl_path=f"{dsl_path}/binding/{prop}")
-        for prop, key in binding.items()
-    ]
-    properties = selected_external_control_properties(widget)
-    if properties:
-        existing = {item.prop for item in items}
-        items.extend(
-            BindingIR(prop=prop, key=str(widget.get("id") or ""), dsl_path=f"{dsl_path}/external_control/{prop}")
-            for prop in properties if prop not in existing
-        )
-    return tuple(items)
+def _adapt_widget(w: V3WidgetIR) -> WidgetIR:
+    props: dict[str, Any] = {}
+    if w.text is not None:
+        props["text"] = w.text
+    if w.value is not None:
+        props["value"] = w.value
+    if w.min_value is not None:
+        props["min_value"] = w.min_value
+    if w.max_value is not None:
+        props["max_value"] = w.max_value
+    if w.checked is not None:
+        props["checked"] = w.checked
+    if w.asset is not None:
+        props["asset"] = w.asset
+    if w.image_align is not None:
+        props["image_align"] = w.image_align
+    if w.image_scale != 256:
+        props["image_scale"] = w.image_scale
+    if w.component_name is not None:
+        props["component"] = w.component_name
+    if w.component_props:
+        props["props"] = dict(w.component_props)
+    if w.target is not None:
+        props["target"] = w.target
+    if w.placeholder is not None:
+        props["placeholder"] = w.placeholder
+    if w.scrollable:
+        props["scrollable"] = True
+    props["focusable"] = w.focusable
+    if w.focus_order is not None:
+        props["focus_order"] = w.focus_order
+    if w.entry or w.value_ms:
+        anim: dict[str, Any] = {}
+        if w.entry:
+            anim["entry"] = w.entry
+            anim["duration_ms"] = w.entry_ms
+        if w.value_ms:
+            anim["value_ms"] = w.value_ms
+        props["animation"] = anim
+    for policy_key, policy_val in w.scroll_policy:
+        props[policy_key] = policy_val
+
+    bindings = tuple(
+        BindingIR(prop=b.kind.value, key=b.key, dsl_path=b.dsl_path)
+        for b in w.bindings
+    )
+    return WidgetIR(
+        dsl_path=w.dsl_path,
+        user_id=w.object_id,
+        c_ident=w.c_ident,
+        type=w.kind.value,
+        parent_id=w.parent_id,
+        sibling_index=w.sibling_index,
+        x=_adapt_size(w.x),
+        y=_adapt_size(w.y),
+        width=_adapt_size(w.width),
+        height=_adapt_size(w.height),
+        style=_adapt_style(w.style_props, w.dsl_path),
+        layout=_adapt_layout(w),
+        grid=_adapt_grid_cell(w.grid),
+        events=tuple(_adapt_event(e) for e in w.events),
+        bindings=bindings,
+        props=props,
+        needs_visual_frame=w.visual_ident is not None,
+        needs_button_label=w.button_label_ident is not None,
+        needs_arc_label=w.arc_label_ident is not None,
+        visual_ident=w.visual_ident,
+        button_label_ident=w.button_label_ident,
+        arc_label_ident=w.arc_label_ident,
+        content=w.content,
+    )
 
 
-_container_needs_visual_frame = container_needs_visual_frame
+def _adapt_page(page: V3PageIR) -> PageIR:
+    bg = f"#{page.bg_color.rgb:06X}" if isinstance(page.bg_color, V3Color) else (str(page.bg_color) if page.bg_color else None)
+    return PageIR(
+        dsl_path=page.dsl_path,
+        name=page.name,
+        c_ident=page.c_ident,
+        widgets=tuple(_adapt_widget(w) for w in page.widgets),
+        callback_names=page.callback_names,
+        bg_color=bg,
+        timelines=page.timelines,
+    )
 
 
-def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CNameRegistry) -> tuple[WidgetIR, ...]:
-    ordered = ordered_widgets(list(widgets))
-    parent_ids = {widget_parent_id(w) for w in ordered if widget_parent_id(w)}
-    sibling_counters: dict[str | None, int] = {}
-    result: list[WidgetIR] = []
-    for widget in ordered:
-        wid = str(widget.get("id"))
-        dsl_path = f"{path_prefix}/widgets/{wid}"
-        parent = widget_parent_id(widget)
-        sibling_index = sibling_counters.get(parent, 0)
-        sibling_counters[parent] = sibling_index + 1
-        c_ident = registry.must_register(wid, owner_id=wid, dsl_path=dsl_path)
-        wtype = str(widget.get("type"))
-        needs_visual = _container_needs_visual_frame(widget, wid in parent_ids)
-        needs_button = wtype == "button" and "text" in widget
-        needs_arc = wtype == "arc"
-        visual = registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual") if needs_visual else None
-        button_label = registry.register(f"{wid}_label", owner_id=f"{wid}_label", dsl_path=f"{dsl_path}/button_label") if needs_button else None
-        arc_label = registry.register(f"{wid}_label", owner_id=f"{wid}_arc_label", dsl_path=f"{dsl_path}/arc_label") if needs_arc else None
-        result.append(WidgetIR(
-            dsl_path=dsl_path,
-            user_id=wid,
-            c_ident=c_ident,
-            type=wtype,
-            parent_id=parent,
-            sibling_index=sibling_index,
-            x=parse_size(widget.get("x", 0)),
-            y=parse_size(widget.get("y", 0)),
-            width=parse_size(widget.get("width", 0)),
-            height=parse_size(widget.get("height", 0)),
-            style=_style_ir(widget, dsl_path),
-            layout=_layout_ir(widget, dsl_path),
-            grid=_grid_ir(widget, dsl_path),
-            events=_events(widget, dsl_path),
-            bindings=_bindings(widget, dsl_path),
-            props={key: value for key, value in widget.items() if key not in {
-                "id", "type", "parent", "x", "y", "width", "height", "style", "styles",
-                "layout", "grid", "events", "binding", "external_control",
-            }},
-            needs_visual_frame=needs_visual,
-            needs_button_label=needs_button,
-            needs_arc_label=needs_arc,
-            visual_ident=visual,
-            button_label_ident=button_label,
-            arc_label_ident=arc_label,
-            content=widget_content(widget),
-        ))
-    return tuple(result)
+def _adapt_component(comp: V3ComponentIR) -> ComponentIR:
+    return ComponentIR(
+        dsl_path=comp.dsl_path,
+        name=comp.name,
+        c_ident=comp.c_ident,
+        width=comp.width,
+        height=comp.height,
+        props=dict(comp.props),
+        widgets=tuple(_adapt_widget(w) for w in comp.widgets),
+        plain_root=comp.plain_root,
+        visual_props=comp.visual_props,
+    )
 
 
 def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> ProjectIR:
-    project = normalize_project(spec)
-    registry = CNameRegistry()
-    pages: list[PageIR] = []
-    for page_index, page in enumerate(project.get("pages") or []):
-        name = str(page.get("name"))
-        dsl_path = f"/pages/{page_index}"
-        page_ident = registry.must_register(f"page_{name}", owner_id=f"page:{name}", dsl_path=dsl_path)
-        widgets = _lower_widgets(list(page.get("widgets") or []), dsl_path, CNameRegistry())
-        callbacks = sorted({
-            str(event.payload.get("name"))
-            for widget in widgets
-            for event in widget.events
-            if event.action == "callback" and event.payload.get("name")
-        })
-        page_style = page.get("style") if isinstance(page.get("style"), dict) else {}
-        project_style = project.get("style") if isinstance(project.get("style"), dict) else {}
-        screen_dict = project.get("screen") if isinstance(project.get("screen"), dict) else {}
-        raw_bg = page_style.get("bg_color") or project_style.get("bg_color") or screen_dict.get("bg_color")
-        pages.append(PageIR(
-            dsl_path=dsl_path,
-            name=name,
-            c_ident=page_ident,
-            widgets=widgets,
-            callback_names=tuple(callbacks),
-            bg_color=str(raw_bg) if raw_bg else None,
-            timelines=tuple(page.get("timelines", ())),
-        ))
-    components: list[ComponentIR] = []
-    for comp_index, component in enumerate(project.get("components") or []):
-        name = str(component.get("name"))
-        dsl_path = f"/components/{comp_index}"
-        c_ident = registry.must_register(f"comp_{name}", owner_id=f"comp:{name}", dsl_path=dsl_path)
-        props = component.get("props") if isinstance(component.get("props"), dict) else {}
-        components.append(ComponentIR(
-            dsl_path=dsl_path,
-            name=name,
-            c_ident=c_ident,
-            width=int(component.get("width") or 0),
-            height=int(component.get("height") or 0),
-            props={str(key): str(value) for key, value in props.items()},
-            widgets=_lower_widgets(list(component.get("widgets") or []), dsl_path, CNameRegistry()),
-            plain_root=bool(component.get("plain_root")),
-            visual_props=visual_props(component),
-        ))
-    screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
-    raw_cap = project.get("control_text_capacity")
-    if raw_cap is None and isinstance(project.get("data_contract"), dict):
-        raw_cap = (project["data_contract"].get("runtime") or {}).get("string_capacity")
+    v3: V3ProjectIR = lower_v3_project(spec, generator_api_version=3)
+    raw_cap = spec.get("control_text_capacity")
+    if raw_cap is None and isinstance(spec.get("data_contract"), dict):
+        raw_cap = (spec["data_contract"].get("runtime") or {}).get("string_capacity")
     try:
-        text_cap = max(16, min(4096, int(raw_cap))) if raw_cap is not None else 256
+        text_cap = max(16, min(4096, int(raw_cap))) if raw_cap is not None else v3.string_capacity
     except (TypeError, ValueError):
-        text_cap = 256
+        text_cap = v3.string_capacity
     return ProjectIR(
-        control_text_capacity=text_cap,
-        palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),
-        overlays=overlay_specs(project) if project.get("overlays") else (),
-        project=str(project.get("project") or project.get("initial_page") or "ui_project"),
-        framework=str(project.get("framework") or "lvgl"),
-        lvgl_version=str(project.get("lvgl_version") or "9"),
-        screen_width=int(screen.get("width") or 320),
-        screen_height=int(screen.get("height") or 240),
-        initial_page=str(project.get("initial_page") or pages[0].name),
-        pages=tuple(pages),
-        components=tuple(components),
-        model=dict(project.get("model") or {}),
-        translations={str(k): dict(v) for k, v in (project.get("translations") or {}).items()},
+        project=v3.project,
+        framework=v3.framework,
+        lvgl_version=v3.lvgl_version,
+        screen_width=v3.screen_width,
+        screen_height=v3.screen_height,
+        initial_page=v3.initial_page,
+        pages=tuple(_adapt_page(p) for p in v3.pages),
+        components=tuple(_adapt_component(c) for c in v3.components),
+        model=dict(v3.model),
+        translations={lang: dict(entries) for lang, entries in v3.translations},
         generator_api_version=generator_api_version,
+        palettes=v3.palettes,
+        theme_slots=v3.theme_slots,
+        overlays=v3.overlays,
+        control_text_capacity=text_cap,
     )

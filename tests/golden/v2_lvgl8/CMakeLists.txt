@@ -7,6 +7,7 @@ add_library(ui_generated STATIC
     "pages/ui_page_detail.c"
     "router/ui_router.c"
     "user/ui_user_hooks.c"
+    "ui_styles.c"
     "dependencies/fonts/ui_project_font_14.c"
 )
 target_include_directories(ui_generated PUBLIC

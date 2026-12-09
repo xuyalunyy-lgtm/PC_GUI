@@ -38,21 +38,40 @@
       return el;
     };
     const pages = spec.pages.map(p => p.name);
-    const left = [...new Set([...pages, ...edges.map(e => e.from)])];
-    const right = [...new Set([...pages, ...edges.map(e => e.to)])];
-    const y = i => 34 + 42 * i;
-    const height = y(Math.max(left.length, right.length));
-    const svg = element("svg", {viewBox: `0 0 580 ${height}`, role: "img", "aria-label": "左侧为来源，箭头指向右侧目的地"});
+    const nodes = [...new Set([...pages, ...edges.map(e => e.from), ...edges.map(e => e.to)])];
+    const cols = Math.min(3, Math.max(1, nodes.length));
+    const boxW = 152, boxH = 34, gapX = 48, gapY = 44, padX = 20, padY = 24;
+    const pos = new Map();
+    nodes.forEach((name, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      pos.set(name, { x: padX + col * (boxW + gapX), y: padY + row * (boxH + gapY) });
+    });
+    const rows = Math.max(1, Math.ceil(nodes.length / cols));
+    const width = padX * 2 + cols * boxW + Math.max(0, cols - 1) * gapX;
+    const height = padY * 2 + rows * boxH + Math.max(0, rows - 1) * gapY;
+    const svg = element("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "页面导航拓扑图" });
     for (const edge of edges) {
-      const a = y(left.indexOf(edge.from)), b = y(right.indexOf(edge.to));
-      const path = element("path", {d: `M 182 ${a} C 285 ${a}, 295 ${b}, 396 ${b}`, class: "route-curve"});
-      path.append(element("title", {}, edge.label)); svg.append(path);
-      svg.append(element("path", {d: `M 390 ${b - 4} l 7 4 -7 4`, class: "route-curve"}));
+      const a = pos.get(edge.from), b = pos.get(edge.to);
+      if (!a || !b) continue;
+      const x1 = a.x + boxW / 2, y1 = a.y + boxH / 2;
+      const x2 = b.x + boxW / 2, y2 = b.y + boxH / 2;
+      const dx = x2 - x1, dy = y2 - y1;
+      const mx = (x1 + x2) / 2 - dy * 0.18;
+      const my = (y1 + y2) / 2 + dx * 0.18;
+      const path = element("path", { d: `M ${x1} ${y1} Q ${mx} ${my}, ${x2} ${y2}`, class: "route-curve" });
+      path.append(element("title", {}, edge.label));
+      svg.append(path);
     }
-    for (const [names, x] of [[left, 4], [right, 398]]) names.forEach((name, i) => {
-      svg.append(element("rect", {x, y: y(i) - 14, width: 178, height: 29, rx: 6, class: name === current ? "route-current" : "route-node"}));
-      const label = element("text", {x: x + 8, y: y(i) + 5}, (name === spec.initial_page ? "⌂ " : "") + name);
-      label.append(element("title", {}, name)); svg.append(label);
+    nodes.forEach((name) => {
+      const p = pos.get(name);
+      svg.append(element("rect", {
+        x: p.x, y: p.y, width: boxW, height: boxH, rx: 7,
+        class: name === current ? "route-current" : "route-node",
+      }));
+      const label = element("text", { x: p.x + 10, y: p.y + 21 }, (name === spec.initial_page ? "⌂ " : "") + name);
+      label.append(element("title", {}, name));
+      svg.append(label);
     });
     $("route-map-drawing").replaceChildren(svg);
   }

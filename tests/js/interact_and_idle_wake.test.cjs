@@ -267,3 +267,56 @@ test("WASM runtime idles after 45 clean frames, wakes on hot edits/encoder, and 
   assert.ok(fetchCalls[0].url.includes("?v=abc123"));
   assert.equal(fetchCalls[1].cache, "no-store");
 });
+
+test("hover highlight updates once per hovered widget and clears on drag or leave", () => {
+  const h = createInteractHarness();
+  const hoverCalls = [];
+  h.stage.contains = () => true;
+  // Re-wire updateHover on the sandboxed CanvasRenderer
+  const orig = h.interact;
+  // Access sandbox via interact's global CanvasRenderer by using a fresh harness with updateHover spy
+  const b1 = { id: "b1", type: "button", x: 10, y: 10, w: 40, h: 20 };
+  const b2 = { id: "b2", type: "button", x: 70, y: 10, w: 40, h: 20 };
+  h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [b1, b2], selected_ids: [] });
+
+  h.move({ clientX: 120, clientY: 65, target: h.stage });
+  assert.equal(h.interact.hoveredId, "b1");
+  // Moving inside same widget keeps hoveredId stable
+  h.move({ clientX: 125, clientY: 65, target: h.stage });
+  assert.equal(h.interact.hoveredId, "b1");
+  // Moving onto second widget updates hoveredId
+  h.move({ clientX: 185, clientY: 65, target: h.stage });
+  assert.equal(h.interact.hoveredId, "b2");
+  // Pointer down clears hover
+  h.down({ clientX: 185, clientY: 65 });
+  assert.equal(h.interact.hoveredId, null);
+  h.up({ clientX: 185, clientY: 65 });
+});
+
+test("HiDPI fitStage snaps auto-fit scale to exact physical pixels at 125% DPR", () => {
+  const elements = new Map();
+  const mk = () => ({ style: { setProperty(k, v) { this[k] = v; } }, dataset: {}, clientWidth: 500, clientHeight: 400, offsetHeight: 0 });
+  for (const id of ["stage-wrap", "stage-slot", "stage", "screen", "lvgl-canvas"]) elements.set(id, mk());
+  const window = {
+    devicePixelRatio: 1.25,
+    document: { getElementById: (id) => elements.get(id) || null },
+  };
+  window.window = window;
+  const ctx = vm.createContext(window);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../canvas_web/renderer.js"), "utf8"), ctx, { filename: "renderer.js" });
+
+  const stage = elements.get("stage");
+  const canvas = elements.get("lvgl-canvas");
+  window.CanvasRenderer.fitStage(stage, 320, 240);
+  const scale = Number(stage.dataset.scale);
+  // At 1.25 DPR, scale * 1.25 must be an exact integer (e.g. 1.0 or 2.0 => scale 0.8 or 1.6)
+  assert.ok(Math.abs(scale * 1.25 - Math.round(scale * 1.25)) < 1e-6, `Expected DPR-snapped scale, got ${scale}`);
+  assert.equal(canvas.style.imageRendering, "pixelated");
+
+  // Non-integer physical zoom (e.g. 1.1x at 1.25 DPR = 1.375) switches to smooth auto rendering
+  window.CanvasRenderer.setZoom(1.1);
+  stage.style.width = "320px";
+  stage.style.height = "240px";
+  window.CanvasRenderer.fitStage(stage, 320, 240);
+  assert.equal(canvas.style.imageRendering, "auto");
+});

@@ -1117,6 +1117,36 @@
       </div>
     </div>
   </div>
+  <div id="welcome-overlay" hidden>
+    <div class="app-modal-card welcome-card" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+      <header class="popover-head welcome-head">
+        <div>
+          <h2 id="welcome-title">欢迎使用 LVGLGui</h2>
+          <p class="welcome-subtitle">纯离线嵌入式 LVGL 界面设计器（LVGL 8.4 / 9.5 · WASM 实时预览 · 目标板导出）</p>
+        </div>
+        <button type="button" id="welcome-close">继续当前画布</button>
+      </header>
+      <div class="welcome-grid">
+        <section class="welcome-col">
+          <h3>快速开始</h3>
+          <div class="welcome-actions">
+            <button type="button" id="welcome-open" class="primary">打开已有工程…</button>
+            <button type="button" id="welcome-example">浏览全控件示例画廊</button>
+          </div>
+          <h4>新建工程模板</h4>
+          <div id="welcome-starters" class="welcome-starters"></div>
+        </section>
+        <section class="welcome-col">
+          <h3>最近工程</h3>
+          <div id="welcome-recent-list" class="welcome-recent-list"></div>
+        </section>
+      </div>
+      <footer class="welcome-foot">
+        <label class="welcome-toggle"><input type="checkbox" id="welcome-show-on-start" checked /> 启动时显示欢迎页</label>
+        <button type="button" id="welcome-dismiss">进入编辑器</button>
+      </footer>
+    </div>
+  </div>
   <div id="confirm-modal" hidden>
     <div class="app-modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-hint">
       <h3 id="confirm-modal-title">确认</h3>

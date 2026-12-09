@@ -30,6 +30,8 @@
     "ui_generated.h",
     "ui_hooks.h",
     "ui_manifest.json",
+    "ui_styles.c",
+    "ui_styles.h",
     "user/ui_user_hooks.c",
     "user/ui_user_hooks.h"
   ],
@@ -41,6 +43,7 @@
       "pages/ui_page_detail.c",
       "router/ui_router.c",
       "user/ui_user_hooks.c",
+      "ui_styles.c",
       "dependencies/fonts/ui_project_font_14.c"
     ],
     "include_dirs": [

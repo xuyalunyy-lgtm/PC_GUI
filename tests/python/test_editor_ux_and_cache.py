@@ -401,13 +401,17 @@ class EditorUxAndCacheTests(unittest.TestCase):
             out = Path(tmp)
             generate_v2(spec, out)
             page_c = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
-            # Default token style and pressed ROM const style coexist cleanly without local override conflict
+            # Default token style and pressed ROM const style coexist cleanly via project-wide ui_styles.c
+            styles_c = (out / "ui_styles.c").read_text(encoding="utf-8")
+            styles_h = (out / "ui_styles.h").read_text(encoding="utf-8")
+            self.assertIn('#include "ui_styles.h"', page_c)
             self.assertIn("ui_style_token_bg_color__primary", page_c)
             self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", page_c)
-            self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", page_c)
-            # Component default & pressed styles are also pooled in ROM const styles
+            self.assertIn("LV_STYLE_CONST_INIT(ui_style_", styles_c)
+            self.assertIn("extern const lv_style_t ui_style_", styles_h)
+            # Component default & pressed styles share the same project-wide ROM const style pool
             comp_c = (out / "components" / "ui_component_badge.c").read_text(encoding="utf-8")
-            self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", comp_c)
+            self.assertIn('#include "ui_styles.h"', comp_c)
             self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", comp_c)
             self.assertNotIn("lv_obj_set_style_bg_color(pill, lv_color_hex(0x0284C7)", comp_c)
 
@@ -563,6 +567,107 @@ class EditorUxAndCacheTests(unittest.TestCase):
             any(i.code == "codegen.control_field_collision" and i.widget_id == "c" for i in hyphen_issues),
             hyphen_issues,
         )
+
+    def test_cwriter_block_context_manager_and_exception_safety(self) -> None:
+        from codegen.cwriter import CWriter
+
+        w = CWriter()
+        with w.block("static void demo(void)"):
+            with w.block("if (ok)"):
+                w.line("return;")
+        self.assertEqual(w.text(), "static void demo(void) {\n    if (ok) {\n        return;\n    }\n}\n")
+
+        w2 = CWriter()
+        with self.assertRaises(RuntimeError):
+            with w2.block("typedef struct", suffix=" foo_t;"):
+                w2.line("int x;")
+                raise RuntimeError("abort")
+        self.assertEqual(w2._indent, 0)
+        self.assertIn("} foo_t;", w2.text())
+
+    def test_v2_project_wide_style_pool_deduplicates_across_pages_and_components(self) -> None:
+        from codegen.generate_v2 import generate_v2
+
+        shared_style = {"bg_color": "#1E293B", "radius": 10, "border_color": "#38BDF8", "border_width": 1}
+        spec = normalize_project({
+            "project": "dedup_styles",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "lvgl_release": "9.5.0",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "p1",
+            "components": [{
+                "name": "chip",
+                "width": 80, "height": 30,
+                "widgets": [{"id": "bg", "type": "container", "x": 0, "y": 0, "width": 80, "height": 30, "style": shared_style}],
+            }],
+            "pages": [
+                {"name": "p1", "widgets": [{"id": "c1", "type": "container", "x": 0, "y": 0, "width": 100, "height": 40, "style": shared_style}]},
+                {"name": "p2", "widgets": [{"id": "c2", "type": "container", "x": 0, "y": 0, "width": 100, "height": 40, "style": shared_style}]},
+            ],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            generate_v2(spec, out)
+            styles_c = (out / "ui_styles.c").read_text(encoding="utf-8")
+            self.assertEqual(styles_c.count("LV_STYLE_CONST_INIT(ui_style_"), 1)
+            for rel in ("pages/ui_page_p1.c", "pages/ui_page_p2.c", "components/ui_component_chip.c"):
+                src = (out / rel).read_text(encoding="utf-8")
+                self.assertIn('#include "ui_styles.h"', src, rel)
+                self.assertNotIn("LV_STYLE_CONST_INIT(", src, rel)
+
+    def test_tk_file_dialog_runs_outside_command_lock(self) -> None:
+        import threading
+
+        svc = editor_service.EditorService()
+        dialog_open = threading.Event()
+        release_dialog = threading.Event()
+        open_result: dict = {}
+
+        def fake_open_dialog(**_kwargs):
+            dialog_open.set()
+            release_dialog.wait(timeout=5)
+            return None
+
+        try:
+            with mock.patch("application.project_io.pick_open_json_file", side_effect=fake_open_dialog):
+                worker = threading.Thread(
+                    target=lambda: open_result.update(svc.handle_command({"name": "open_file", "payload": {"discard": True}}))
+                )
+                worker.start()
+                self.assertTrue(dialog_open.wait(timeout=5), "dialog never opened")
+                # While the Tk dialog is open, _command_lock MUST NOT be held
+                acquired = svc._command_lock.acquire(blocking=False)
+                self.assertTrue(acquired, "Tk file dialog blocked _command_lock!")
+                svc._command_lock.release()
+                # Concurrent commands complete immediately without waiting for the dialog
+                val_res = svc.handle_command({"name": "validate", "payload": {}})
+                self.assertTrue(val_res["ok"])
+                release_dialog.set()
+                worker.join(timeout=5)
+            self.assertTrue(open_result["result"].get("cancelled"))
+        finally:
+            release_dialog.set()
+            svc.shutdown_lifecycle()
+
+    def test_v2_lowering_uses_v3_typed_ir_lowerer(self) -> None:
+        import codegen.lower as v2_lower
+
+        spec = normalize_project({
+            "project": "v2_on_v3",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "btn", "type": "button", "x": 10, "y": 10, "width": 80, "height": 30, "text": "Go"}
+            ]}],
+        })
+        with mock.patch.object(v2_lower, "lower_v3_project", wraps=v2_lower.lower_v3_project) as spy:
+            ir = v2_lower.lower_project(spec, generator_api_version=2)
+        spy.assert_called_once()
+        self.assertEqual(ir.generator_api_version, 2)
+        self.assertEqual(ir.pages[0].widgets[0].user_id, "btn")
 
 if __name__ == "__main__":
     unittest.main()

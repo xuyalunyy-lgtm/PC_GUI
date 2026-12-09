@@ -1818,12 +1818,79 @@ body.is-placing #workspace #stage-wrap {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#presentation-dialog, #route-map { width: min(680px, 92vw); max-height: 85vh; overflow: auto; }
+/* Unified shell across every native <dialog> so none fall back to harsh UA defaults. */
+dialog {
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-divider);
+  border-radius: var(--ui-radius-panel);
+  box-shadow: 0 20px 52px rgb(0 0 0 / 42%);
+}
+dialog::backdrop { background: var(--ui-backdrop); }
+#presentation-dialog, #route-map {
+  width: min(680px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  padding: 16px 20px;
+}
 #presentation-dialog details { margin-block: .7em; }
-#presentation-dialog textarea { width: 100%; box-sizing: border-box; font-family: monospace; }
-#route-map-drawing { max-height: 50vh; overflow: auto; }
+#presentation-dialog textarea {
+  width: 100%; box-sizing: border-box; font-family: monospace;
+  color: var(--ui-text); background: var(--ui-field);
+  border: 1px solid var(--ui-divider); border-radius: var(--ui-radius); padding: 6px 8px;
+}
+#route-map-history { margin: 8px 0 12px; color: var(--ui-muted); font-size: 12px; }
+#route-map-drawing {
+  max-height: 50vh; overflow: auto; padding: 12px;
+  background: var(--ui-panel); border: 1px solid var(--ui-divider); border-radius: var(--ui-radius);
+}
 #route-map-drawing svg { display: block; width: 100%; }
-#route-map-drawing text { fill: currentColor; font: 14px sans-serif; }
+#route-map-drawing .route-node { fill: var(--ui-field); stroke: var(--ui-outline); stroke-width: 1.5; }
+#route-map-drawing .route-current { fill: var(--ui-selected); stroke: var(--ui-primary); stroke-width: 2; }
+#route-map-drawing .route-curve { fill: none; stroke: var(--ui-primary); stroke-width: 1.75; opacity: 0.85; }
+#route-map-drawing text { fill: var(--ui-text); font: 13px sans-serif; }
+#route-map-edges { margin: 12px 0 0; padding-left: 18px; font-size: 12px; color: var(--ui-muted); display: grid; gap: 4px; }
+
+/* Welcome overlay */
+#welcome-overlay {
+  position: fixed; inset: 0; z-index: 95;
+  display: grid; place-items: center; padding: 24px;
+  background: var(--ui-backdrop);
+}
+#welcome-overlay[hidden] { display: none; }
+.welcome-card {
+  width: min(760px, 94vw); max-height: 86vh; overflow: auto;
+  padding: 20px 24px; display: grid; gap: 16px;
+}
+.welcome-head { padding-bottom: 12px; border-bottom: 1px solid var(--ui-divider); align-items: flex-start; }
+.welcome-head h2 { margin: 0 0 4px; font-size: 19px; }
+.welcome-subtitle { margin: 0; font-size: 12px; color: var(--ui-muted); }
+.welcome-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.welcome-col h3 { margin: 0 0 10px; font-size: 14px; }
+.welcome-col h4 { margin: 14px 0 8px; font-size: 12px; color: var(--ui-muted); font-weight: 600; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-starters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.welcome-starters button {
+  padding: 9px 10px; text-align: left; font-size: 12px;
+  background: var(--ui-field); color: var(--ui-text);
+  border: 1px solid var(--ui-divider); border-radius: var(--ui-radius); cursor: pointer;
+}
+.welcome-starters button:hover { border-color: var(--ui-primary); background: var(--ui-hover); }
+.welcome-recent-list { display: grid; gap: 6px; max-height: 240px; overflow: auto; }
+.welcome-recent-item {
+  display: grid; gap: 2px; padding: 8px 10px; text-align: left;
+  background: var(--ui-field); color: var(--ui-text);
+  border: 1px solid var(--ui-divider); border-radius: var(--ui-radius); cursor: pointer;
+}
+.welcome-recent-item:hover { border-color: var(--ui-primary); background: var(--ui-hover); }
+.welcome-recent-name { font-size: 13px; font-weight: 600; }
+.welcome-recent-path { font-size: 11px; color: var(--ui-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-recent-empty { margin: 0; font-size: 12px; color: var(--ui-muted); }
+.welcome-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-top: 12px; border-top: 1px solid var(--ui-divider);
+}
+.welcome-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ui-muted); cursor: pointer; }
 .route-node, .route-current { fill: transparent; stroke: currentColor; }
 .route-current { stroke: #178bca; stroke-width: 3px; }
 .route-curve { fill: none; stroke: #5292ac; stroke-width: 1.7px; }

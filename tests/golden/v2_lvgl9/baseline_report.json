@@ -4,8 +4,8 @@
   "lvgl_release": "9.5.0",
   "files": {
     "CMakeLists.txt": {
-      "bytes": 688,
-      "sha256": "d2027f70b5de7971d943a7ddc4dd8c66cab7008fd8fedf7cafb9ed6226e5b9e5"
+      "bytes": 706,
+      "sha256": "b6c2c962d1365fb1eb39abba0a372ab8cff9c31e7e1738b3fda2184fd5a8bec7"
     },
     "dependencies/fonts/ui_project_font.chars.txt": {
       "bytes": 257,
@@ -32,8 +32,8 @@
       "sha256": "76d202674c866af1d180ebabcc26ab7e835c7ac5b98bc17b6b944b1d4b80ffcc"
     },
     "pages/ui_page_main.c": {
-      "bytes": 12329,
-      "sha256": "a32e9d818ec3770f343f3f76e47d383818c4accb95d8487df4d0ac4b749add39"
+      "bytes": 9369,
+      "sha256": "5df2bfaf68e77d4357ec537e5101e09c7950d20b6c8cdeb2d8def3320b910c0d"
     },
     "pages/ui_page_main.h": {
       "bytes": 2196,
@@ -64,8 +64,16 @@
       "sha256": "186cacbca7d4c8fc1af56fef17ce32b3dbbdacdc4d00fd1a4cb537480726c30d"
     },
     "ui_manifest.json": {
-      "bytes": 2075,
-      "sha256": "0899f528a7da8229bdc9f52edb54a6df0c4b462f97b9a4a4872a09fafd168867"
+      "bytes": 2134,
+      "sha256": "588f921699cc7d4da2b38ebec8f0275f8da253e45a0ed12e0fdcae3bbb3b841d"
+    },
+    "ui_styles.c": {
+      "bytes": 3105,
+      "sha256": "362aaa727a716f453632a51895e9a99ee12cf8359e388f5fe976f546b9367511"
+    },
+    "ui_styles.h": {
+      "bytes": 363,
+      "sha256": "ea851a23b771fd4f9c0595120e631ffba51d4e2ff4b5c6cfb33014427a3fcd4e"
     },
     "user/ui_user_hooks.c": {
       "bytes": 203,
