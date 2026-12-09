@@ -13,7 +13,9 @@ from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
 from codegen.motion import emit_entry
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
+from codegen.widget_emit_shared import emit_text_options_widget
 from domain.identifiers import image_safe_identifiers, image_symbol
+from domain.widget_schema import WIDGET_SCHEMAS
 
 
 def _size_expr(size: SizeExpr) -> str:
@@ -33,29 +35,14 @@ def _style_fingerprint(props: dict[str, Any]) -> str:
 
 
 def _creator(widget: WidgetIR, lvgl_version: str) -> str:
-    button = "lv_btn_create" if lvgl_version == "8" else "lv_button_create"
-    image = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
-    mapping = {
-        "label": "lv_label_create", "button": button, "slider": "lv_slider_create",
-        "bar": "lv_bar_create", "arc": "lv_arc_create", "switch": "lv_switch_create",
-        "checkbox": "lv_checkbox_create", "dropdown": "lv_dropdown_create",
-        "roller": "lv_roller_create", "textarea": "lv_textarea_create",
-        "keyboard": "lv_keyboard_create", "list": "lv_list_create", "table": "lv_table_create",
-        "tabview": "lv_tabview_create", "tileview": "lv_tileview_create",
-        "chart": "lv_chart_create", "scale": "lv_scale_create", "meter": "lv_scale_create",
-        "spinner": "lv_spinner_create", "led": "lv_led_create", "image": image,
-        "container": "lv_obj_create", "custom_container": "lv_obj_create", "component": "lv_obj_create",
-        "spinbox": "lv_spinbox_create", "line": "lv_line_create", "spangroup": "lv_spangroup_create",
-    }
-    if lvgl_version == "8":
-        mapping.update(image="ui_image_box_create", meter="ui_meter_create")
-    elif widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
+    if lvgl_version != "8" and widget.type == "image" and str(widget.props.get("asset", "")).lower().endswith(".gif"):
         return "lv_gif_create"
     if widget.props.get("component"):
         return f"comp_{widget.props['component']}_create"
-    if widget.type not in mapping:
+    schema = WIDGET_SCHEMAS.get(widget.type)
+    if schema is None:
         raise ValueError(f"unsupported widget type '{widget.type}' at {widget.dsl_path}")
-    return mapping[widget.type]
+    return schema.creator_v8 if lvgl_version == "8" else schema.creator_v9
 
 
 def _widget_creation(widget: WidgetIR, parent: str, version: str) -> str:
@@ -342,13 +329,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             source.line(f"if (!{label_ident}) {{ lv_obj_delete(root); return NULL; }}")
             source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
             source.line(f"lv_obj_center({label_ident});")
-        if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
-            setters = {
-                "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options",
-                "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
-            }
-            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
-            source.line(f"{setters[widget.type]}({obj}, {c_utf8_string(str(widget.props['text']))}{extra});")
+        if "text" in widget.props:
+            emit_text_options_widget(source, widget.type, obj, text=str(widget.props["text"]))
     if component.visual_props:
         source.line(f"if (!ui_component_{name}_apply_props(root, props)) {{ lv_obj_delete(root); return NULL; }}")
     source.line("return root;")

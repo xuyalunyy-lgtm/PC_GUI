@@ -1,8 +1,7 @@
 """The explicit keypad/encoder group in the device DSL."""
-DEFAULT_FOCUSABLE = frozenset({
-    "button", "switch", "checkbox", "slider", "dropdown", "roller", "textarea",
-    "keyboard", "list", "table", "tabview", "tileview", "spinbox",
-})
+from domain.widget_schema import DEFAULT_FOCUSABLE_TYPES
+
+DEFAULT_FOCUSABLE = DEFAULT_FOCUSABLE_TYPES
 
 
 def is_focusable(widget: dict) -> bool:

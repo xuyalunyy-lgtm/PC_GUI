@@ -5,6 +5,12 @@ from __future__ import annotations
 from codegen.cwriter import CWriter
 from codegen.component_props import instance_fields
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
+from codegen.widget_emit_shared import (
+    emit_keyboard_config,
+    emit_range_widget,
+    emit_text_options_widget,
+    emit_textarea_config,
+)
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR, WidgetIR
@@ -159,44 +165,18 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
         mn = widget.min_value if widget.min_value is not None else 0
         mx = widget.max_value if widget.max_value is not None else 100
         val = widget.value if widget.value is not None else mn
-        source.line(f"lv_{widget.kind.value}_set_range({obj}, {mn}, {mx});")
-        if widget.kind == WidgetKind.ARC:
-            source.line(f"lv_arc_set_value({obj}, {val});")
-            if widget.arc_label_ident:
-                label = internal(widget.arc_label_ident)
-                label_text = widget.text if widget.text is not None else str(val)
-                source.line(f"{label} = lv_label_create({obj});")
-                source.line(f"lv_label_set_text({label}, {c_utf8_string(label_text)});")
-                source.line(f"lv_obj_center({label});")
-        else:
-            source.line(f"lv_{widget.kind.value}_set_value({obj}, {val}, LV_ANIM_OFF);")
-        if widget.kind == WidgetKind.BAR:
-            source.line(f"lv_obj_remove_flag({obj}, LV_OBJ_FLAG_CLICKABLE);")
-    if widget.kind in {WidgetKind.CHECKBOX, WidgetKind.DROPDOWN, WidgetKind.ROLLER, WidgetKind.TEXTAREA} and widget.text is not None:
-        setters = {
-            WidgetKind.CHECKBOX: "lv_checkbox_set_text",
-            WidgetKind.DROPDOWN: "lv_dropdown_set_options",
-            WidgetKind.ROLLER: "lv_roller_set_options",
-            WidgetKind.TEXTAREA: "lv_textarea_set_text",
-        }
-        extra = ", LV_ROLLER_MODE_NORMAL" if widget.kind == WidgetKind.ROLLER else ""
-        source.line(f"{setters[widget.kind]}({obj}, {c_utf8_string(widget.text)}{extra});")
-    if widget.kind == WidgetKind.DROPDOWN and widget.value is not None:
-        source.line(f"lv_dropdown_set_selected({obj}, {max(0, int(widget.value))});")
-    if widget.kind == WidgetKind.ROLLER and widget.value is not None:
-        source.line(f"lv_roller_set_selected({obj}, {max(0, int(widget.value))}, LV_ANIM_OFF);")
+        emit_range_widget(
+            source, widget.kind.value, obj,
+            min_value=mn, max_value=mx, value=val,
+            arc_label_expr=internal(widget.arc_label_ident) if widget.arc_label_ident else None,
+            arc_label_text=widget.text,
+        )
+    emit_text_options_widget(source, widget.kind.value, obj, text=widget.text, selected=widget.value)
     if widget.kind == WidgetKind.TEXTAREA:
         height_px = widget.height.value if isinstance(widget.height, PixelSize) else 0
-        if height_px and height_px <= 56:
-            source.line(f"lv_textarea_set_one_line({obj}, true);")
-        if widget.placeholder:
-            source.line(f"lv_textarea_set_placeholder_text({obj}, {c_utf8_string(widget.placeholder)});")
+        emit_textarea_config(source, obj, height_px=height_px, placeholder=widget.placeholder)
     if widget.kind == WidgetKind.KEYBOARD:
-        kb_h = max(widget.height.value if isinstance(widget.height, PixelSize) else 120, 120)
-        source.line(f"lv_obj_set_size({obj}, LV_PCT(100), {kb_h});")
-        source.line(f"lv_obj_align({obj}, LV_ALIGN_BOTTOM_MID, 0, 0);")
-        source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_FLOATING);")
-        source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+        emit_keyboard_config(source, obj, height_px=widget.height.value if isinstance(widget.height, PixelSize) else 120)
     emit_initial_state(source, obj, widget.kind.value, widget.checked, widget.value)
 
 

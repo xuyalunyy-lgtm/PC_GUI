@@ -7,6 +7,12 @@ from codegen.v2_widgets import (
     _emit_widget_style_rules, _size_expr, _widget_creation, emit_component_files,
 )
 from codegen.widget_content import content_parent, emit_content, emit_initial_state
+from codegen.widget_emit_shared import (
+    emit_keyboard_config,
+    emit_range_widget,
+    emit_text_options_widget,
+    emit_textarea_config,
+)
 from codegen.theme_tokens import is_token, mark_style
 from codegen import presentation
 
@@ -487,48 +493,31 @@ def emit_page_files(
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))
             val = int(widget.props.get("value", mn))
-            source.line(f"lv_{widget.type}_set_range(page->{widget.c_ident}, {mn}, {mx});")
-            if widget.type == "arc":
-                source.line(f"lv_arc_set_value(page->{widget.c_ident}, {val});")
-                label_text = str(widget.props["text"]) if "text" in widget.props else str(val)
-                if widget.arc_label_ident:
-                    source.line("{")
-                    source._indent += 1
-                    source.line(f"page->{widget.arc_label_ident} = lv_label_create(page->{widget.c_ident});")
-                    source.line(f"if (!page->{widget.arc_label_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
-                    source.line(f"lv_label_set_text(page->{widget.arc_label_ident}, {c_utf8_string(label_text)});")
-                    source.line(f"lv_obj_center(page->{widget.arc_label_ident});")
-                    source._indent -= 1
-                    source.line("}")
-            else:
-                source.line(f"lv_{widget.type}_set_value(page->{widget.c_ident}, {val}, LV_ANIM_OFF);")
-            if widget.type == "bar":
-                source.line(f"lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_CLICKABLE);")
-        if widget.type in {"checkbox", "dropdown", "roller", "textarea"} and "text" in widget.props:
-            setters = {
-                "checkbox": "lv_checkbox_set_text", "dropdown": "lv_dropdown_set_options",
-                "roller": "lv_roller_set_options", "textarea": "lv_textarea_set_text",
-            }
-            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
-            source.line(f"{setters[widget.type]}(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))}{extra});")
-        if widget.type == "dropdown" and widget.props.get("value") is not None:
-            source.line(f"lv_dropdown_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))});")
-        if widget.type == "roller" and widget.props.get("value") is not None:
-            source.line(f"lv_roller_set_selected(page->{widget.c_ident}, {max(0, int(widget.props['value']))}, LV_ANIM_OFF);")
+            emit_range_widget(
+                source, widget.type, f"page->{widget.c_ident}",
+                min_value=mn, max_value=mx, value=val,
+                arc_label_expr=f"page->{widget.arc_label_ident}" if widget.arc_label_ident else None,
+                arc_label_text=str(widget.props["text"]) if "text" in widget.props else None,
+                arc_label_fail=f"ui_page_{page.name}_deinit(page); return false;",
+            )
+        emit_text_options_widget(
+            source, widget.type, f"page->{widget.c_ident}",
+            text=str(widget.props["text"]) if "text" in widget.props else None,
+            selected=widget.props.get("value"),
+        )
         emit_content(source, f"page->{widget.c_ident}", widget.content, version=project.lvgl_version, embed_font=embed_font,
                      value=widget.props.get("value"), failure=f"ui_page_{page.name}_deinit(page); return false;")
         if widget.type == "textarea":
             height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
-            if height_px and height_px <= 56:
-                source.line(f"lv_textarea_set_one_line(page->{widget.c_ident}, true);")
-            if widget.props.get("placeholder"):
-                source.line(f"lv_textarea_set_placeholder_text(page->{widget.c_ident}, {c_utf8_string(str(widget.props['placeholder']))});")
+            emit_textarea_config(
+                source, f"page->{widget.c_ident}", height_px=height_px,
+                placeholder=str(widget.props["placeholder"]) if widget.props.get("placeholder") else None,
+            )
         if widget.type == "keyboard":
-            kb_h = max(int(getattr(widget.height, "value", 120) or 120), 120)
-            source.line(f"lv_obj_set_size(page->{widget.c_ident}, LV_PCT(100), {kb_h});")
-            source.line(f"lv_obj_align(page->{widget.c_ident}, LV_ALIGN_BOTTOM_MID, 0, 0);")
-            source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_FLOATING);")
-            source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+            emit_keyboard_config(
+                source, f"page->{widget.c_ident}",
+                height_px=int(getattr(widget.height, "value", 120) or 120),
+            )
         emit_initial_state(source, f"page->{widget.c_ident}", widget.type, widget.props.get("checked"), widget.props.get("value"))
         _emit_layout(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
         if widget.style and widget.style.props:

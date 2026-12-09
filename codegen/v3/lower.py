@@ -54,6 +54,7 @@ from codegen.v3.types import (
     frozen_map,
 )
 from domain.project import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
+from domain.widget_schema import container_needs_visual_frame
 
 _COLOR_STYLE_KEYS = frozenset({
     "bg_color", "text_color", "border_color", "outline_color", "shadow_color", "arc_color",
@@ -392,13 +393,7 @@ def _lower_widgets(
             if field in widget:
                 warnings.append(f"editor-only field '{field}' ignored at {dsl_path}/{field}")
 
-        style_dict = widget.get("style") if isinstance(widget.get("style"), dict) else {}
-        needs_visual = (
-            cap.needs_visual_frame
-            and (wid in parent_ids)
-            and not (style_dict.get("border_width") == 0 and style_dict.get("pad_all") == 0
-                     and not widget.get("styles") and not widget.get("layout"))
-        )
+        needs_visual = cap.needs_visual_frame and container_needs_visual_frame(widget, wid in parent_ids)
         visual = (
             registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual")
             if needs_visual else None

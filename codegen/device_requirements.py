@@ -1,29 +1,25 @@
 """Board integration requirements for the projected LVGL export."""
 from domain.lvgl_targets import project_target
+from domain.widget_schema import LABEL_FEATURE_WIDGET_TYPES, WIDGET_SCHEMAS
 
 
 def required_lvgl_config(project: dict) -> list[str]:
     v8 = project_target(project).major == "8"
-    button, matrix, image = ("BTN", "BTNMATRIX", "IMG") if v8 else ("BUTTON", "BUTTONMATRIX", "IMAGE")
-    widget_features = {
-        "button": (button,), "image": (image,), "meter": ("METER" if v8 else "SCALE",),
-        "slider": ("SLIDER", "BAR"), "spinner": ("SPINNER", "ARC"),
-        "keyboard": ("KEYBOARD", matrix, "TEXTAREA", "LABEL"),
-        "tabview": ("TABVIEW", "FLEX", matrix) if v8 else ("TABVIEW", "FLEX", button, "LABEL"),
-        "list": ("LIST", "FLEX", button, "LABEL"),
-        "spinbox": ("SPINBOX", "TEXTAREA", "LABEL"), "spangroup": ("SPAN",),
-        "container": (), "custom_container": (), "component": (),
-    }
+    button, image = ("BTN", "IMG") if v8 else ("BUTTON", "IMAGE")
     features = set()
     if project.get("overlays"):
         features.update(("LABEL", button))
     for scope in (*project["pages"], *project.get("components", [])):
         for widget in scope.get("widgets", []):
             kind = widget["type"]
-            features.update(widget_features.get(kind, (kind.upper(),)))
+            schema = WIDGET_SCHEMAS.get(kind)
+            if schema is not None:
+                features.update(schema.lvgl_use_v8 if v8 else schema.lvgl_use_v9)
+            else:
+                features.add(kind.upper())
             if widget.get("events") and any(event.get("transition") for event in widget["events"].values()):
                 features.update(("SNAPSHOT", image))
-            if kind in {"arc", "dropdown", "image", "roller", "textarea", "table"} or (
+            if kind in LABEL_FEATURE_WIDGET_TYPES or (
                 kind == "button" and ("text" in widget or (project.get("translations") and widget.get("text_key")))
             ):
                 features.add("LABEL")

@@ -11,13 +11,10 @@ from domain.identifiers import c_ident, image_symbol
 from domain.generator_versions import parse_api_version
 from domain.lvgl_targets import project_target
 from domain.presentation import GRADIENTS, SNAP, SCROLLBARS, color_ref, validate_presentation
+from domain.widget_schema import ALL_WIDGET_TYPES, WIDGET_SCHEMAS
 
 
-WIDGET_TYPES = frozenset({
-    "label", "button", "slider", "image", "container", "custom_container", "component",
-    "switch", "checkbox", "bar", "arc", "dropdown", "roller", "textarea", "keyboard",
-    "list", "table", "tabview", "tileview", "chart", "scale", "meter", "spinner", "led", "spinbox", "line", "spangroup",
-})
+WIDGET_TYPES = ALL_WIDGET_TYPES
 
 
 EVENT_CODES = {
@@ -63,18 +60,9 @@ MAX_FONT_SIZE = 128
 
 def external_control_properties(widget_type: str) -> tuple[str, ...]:
     """Return the explicit, stable UI properties that can have generated APIs."""
-    properties = ["visible", "enabled", "bg_color", "text_color"]
-    if widget_type in {"label", "button", "checkbox", "textarea"}:
-        properties.append("text")
-    if widget_type in {"dropdown", "roller"}:
-        properties.append("options")
-    if widget_type in {"slider", "bar", "arc", "spinbox"}:
-        properties.append("value")
-    if widget_type in {"switch", "checkbox"}:
-        properties.append("checked")
-    if widget_type == "image":
-        properties.append("asset")
-    return tuple(properties)
+    schema = WIDGET_SCHEMAS.get(widget_type)
+    extra = schema.external_control_extra if schema else ()
+    return ("visible", "enabled", "bg_color", "text_color", *extra)
 
 
 def selected_external_control_properties(widget: dict[str, Any]) -> tuple[str, ...]:

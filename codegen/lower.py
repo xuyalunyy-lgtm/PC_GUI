@@ -29,6 +29,7 @@ from codegen.ir import (
 )
 from codegen.names import CNameRegistry
 from domain.project import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
+from domain.widget_schema import container_needs_visual_frame
 
 
 def parse_size(value: Any) -> SizeExpr:
@@ -117,16 +118,7 @@ def _bindings(widget: dict[str, Any], dsl_path: str) -> tuple[BindingIR, ...]:
     return tuple(items)
 
 
-def _container_needs_visual_frame(widget: dict[str, Any], has_children: bool) -> bool:
-    if str(widget.get("type")) != "container":
-        return False
-    if not has_children:
-        return False
-    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
-    if (style.get("border_width") == 0 and style.get("pad_all") == 0
-            and not widget.get("styles") and not widget.get("layout")):
-        return False
-    return True
+_container_needs_visual_frame = container_needs_visual_frame
 
 
 def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CNameRegistry) -> tuple[WidgetIR, ...]:
