@@ -1,0 +1,79 @@
+{
+  "case": "v2_lvgl9",
+  "generator_api_version": 2,
+  "lvgl_release": "9.5.0",
+  "files": {
+    "CMakeLists.txt": {
+      "bytes": 688,
+      "sha256": "d2027f70b5de7971d943a7ddc4dd8c66cab7008fd8fedf7cafb9ed6226e5b9e5"
+    },
+    "dependencies/fonts/ui_project_font.chars.txt": {
+      "bytes": 257,
+      "sha256": "d139ad678ddbc64bade4c7951e7bf150183d35a2332d62ca6ef555b64ce9fb8d"
+    },
+    "dependencies/fonts/ui_project_font.h": {
+      "bytes": 117,
+      "sha256": "fbd38ff68dc04131948efb28b76cca091121bd1bbe5e775ba7e9561b6233333e"
+    },
+    "dependencies/fonts/ui_project_font_14.c": {
+      "bytes": 9280,
+      "sha256": "79d6ff9ea7e62de5d6f695cbf4d9d20ff70da18b8d2a68024fc00597f3d57e75"
+    },
+    "lv_conf_ui_requirements.h": {
+      "bytes": 506,
+      "sha256": "63d63e1ef77c31a1e2dca5c34a1f5652a81b626b9e77a5bf6ab0be49019b7880"
+    },
+    "pages/ui_page_detail.c": {
+      "bytes": 5823,
+      "sha256": "591d32980d2fe8cfb1f67fd0f61aab6fc4e8865aa0c5f99adb60be3072cc80e9"
+    },
+    "pages/ui_page_detail.h": {
+      "bytes": 1585,
+      "sha256": "76d202674c866af1d180ebabcc26ab7e835c7ac5b98bc17b6b944b1d4b80ffcc"
+    },
+    "pages/ui_page_main.c": {
+      "bytes": 12233,
+      "sha256": "972ac14780e2ed689aa4f4b363c58b12292da74327738e0feb4db4fb156c4d51"
+    },
+    "pages/ui_page_main.h": {
+      "bytes": 2196,
+      "sha256": "095a5a8288ede23ab19a4df4ceb22cd5a949f1bf2af6f5473550723306877e93"
+    },
+    "router/ui_router.c": {
+      "bytes": 15494,
+      "sha256": "82614e340daebbc0c9d8146cc626c4d3514fb64af6da06873a6d7c2b16157a07"
+    },
+    "router/ui_router.h": {
+      "bytes": 1040,
+      "sha256": "1fbad9ee82fe1a04386dafdcfa1950a5aaf53bf177c2187ed280dbf8397fe82d"
+    },
+    "ui_common.h": {
+      "bytes": 244,
+      "sha256": "e4a47a869bd3759a8b9144c73a0e337b0619e78f04c766b913850e927c06b636"
+    },
+    "ui_controls.h": {
+      "bytes": 763,
+      "sha256": "ccdd5849b1aa6a07ba6f1bb625f3692307d04b58432fac72be6af1008a370889"
+    },
+    "ui_generated.h": {
+      "bytes": 193,
+      "sha256": "e5074c66d3544321c0f1963f62aa4bdb5fc74960ece25c516241bd6e32011ad7"
+    },
+    "ui_hooks.h": {
+      "bytes": 292,
+      "sha256": "186cacbca7d4c8fc1af56fef17ce32b3dbbdacdc4d00fd1a4cb537480726c30d"
+    },
+    "ui_manifest.json": {
+      "bytes": 2075,
+      "sha256": "0899f528a7da8229bdc9f52edb54a6df0c4b462f97b9a4a4872a09fafd168867"
+    },
+    "user/ui_user_hooks.c": {
+      "bytes": 203,
+      "sha256": "af2c617cad0df792ad595961875a75dc07c2b567f29a7a851a820c99699fab11"
+    },
+    "user/ui_user_hooks.h": {
+      "bytes": 162,
+      "sha256": "8137e73163c6882d9ff1c843b68136de1c8677ad72e283419e78aa30e81855c9"
+    }
+  }
+}

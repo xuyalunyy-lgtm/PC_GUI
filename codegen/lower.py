@@ -117,8 +117,21 @@ def _bindings(widget: dict[str, Any], dsl_path: str) -> tuple[BindingIR, ...]:
     return tuple(items)
 
 
+def _container_needs_visual_frame(widget: dict[str, Any], has_children: bool) -> bool:
+    if str(widget.get("type")) != "container":
+        return False
+    if not has_children:
+        return False
+    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+    if (style.get("border_width") == 0 and style.get("pad_all") == 0
+            and not widget.get("styles") and not widget.get("layout")):
+        return False
+    return True
+
+
 def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CNameRegistry) -> tuple[WidgetIR, ...]:
     ordered = ordered_widgets(list(widgets))
+    parent_ids = {widget_parent_id(w) for w in ordered if widget_parent_id(w)}
     sibling_counters: dict[str | None, int] = {}
     result: list[WidgetIR] = []
     for widget in ordered:
@@ -129,7 +142,7 @@ def _lower_widgets(widgets: list[dict[str, Any]], path_prefix: str, registry: CN
         sibling_counters[parent] = sibling_index + 1
         c_ident = registry.must_register(wid, owner_id=wid, dsl_path=dsl_path)
         wtype = str(widget.get("type"))
-        needs_visual = wtype == "container"
+        needs_visual = _container_needs_visual_frame(widget, wid in parent_ids)
         needs_button = wtype == "button" and "text" in widget
         needs_arc = wtype == "arc"
         visual = registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual") if needs_visual else None
@@ -212,7 +225,15 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
             visual_props=visual_props(component),
         ))
     screen = project.get("screen") if isinstance(project.get("screen"), dict) else {}
+    raw_cap = project.get("control_text_capacity")
+    if raw_cap is None and isinstance(project.get("data_contract"), dict):
+        raw_cap = (project["data_contract"].get("runtime") or {}).get("string_capacity")
+    try:
+        text_cap = max(16, min(4096, int(raw_cap))) if raw_cap is not None else 256
+    except (TypeError, ValueError):
+        text_cap = 256
     return ProjectIR(
+        control_text_capacity=text_cap,
         palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),
         overlays=overlay_specs(project) if project.get("overlays") else (),
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),

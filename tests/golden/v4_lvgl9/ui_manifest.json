@@ -1,0 +1,233 @@
+{
+  "generator_api_version": 4,
+  "project": "industrial_panel",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "lvgl_release": "9.5.0",
+  "design_screen": {
+    "width": 320,
+    "height": 240
+  },
+  "target_screen": {
+    "width": 320,
+    "height": 240
+  },
+  "required_lvgl_config": [
+    "LV_USE_BAR",
+    "LV_USE_BUTTON",
+    "LV_USE_DROPDOWN",
+    "LV_USE_LABEL",
+    "LV_USE_SLIDER"
+  ],
+  "lvgl_version_range": [
+    "9",
+    "9.5.x"
+  ],
+  "screen": {
+    "width": 320,
+    "height": 240
+  },
+  "initial_page": "main",
+  "pages": [
+    "main",
+    "detail"
+  ],
+  "components": [
+    "metric_badge"
+  ],
+  "generated_files": [
+    "CMakeLists.txt",
+    "components/ui_component_metric_badge.c",
+    "components/ui_component_metric_badge.h",
+    "data/ui_data_bindings.c",
+    "data/ui_data_bindings.h",
+    "data/ui_data_port.h",
+    "dependencies/fonts/ui_project_font.chars.txt",
+    "dependencies/fonts/ui_project_font.h",
+    "dependencies/fonts/ui_project_font_14.c",
+    "lv_conf_ui_requirements.h",
+    "pages/ui_page_detail.c",
+    "pages/ui_page_detail.h",
+    "pages/ui_page_main.c",
+    "pages/ui_page_main.h",
+    "preview/preview_program.json",
+    "router/ui_router.c",
+    "router/ui_router.h",
+    "test_support/scenario_to_c.py",
+    "test_support/ui_data_test_vectors.json",
+    "test_support/ui_mock_data_port.c",
+    "test_support/ui_mock_data_port.h",
+    "test_support/ui_scenario_runner.c",
+    "test_support/ui_scenario_runner.h",
+    "ui_budget_report.json",
+    "ui_common.h",
+    "ui_generated.h",
+    "ui_hooks.h",
+    "ui_manifest.json",
+    "ui_source_map.json",
+    "ui_styles.c",
+    "ui_styles.h",
+    "ui_warnings.json",
+    "user/ui_data_port_v2_compat.c",
+    "user/ui_data_port_v2_compat.h",
+    "user/ui_device_data_port.c",
+    "user/ui_device_data_port.h",
+    "user/ui_user_hooks.c",
+    "user/ui_user_hooks.h",
+    "user/v2_to_v3_migration_report.json"
+  ],
+  "build": {
+    "target": "ui_generated",
+    "entry_header": "ui_generated.h",
+    "sources": [
+      "pages/ui_page_main.c",
+      "pages/ui_page_detail.c",
+      "components/ui_component_metric_badge.c",
+      "router/ui_router.c",
+      "user/ui_user_hooks.c",
+      "ui_styles.c",
+      "data/ui_data_bindings.c",
+      "user/ui_device_data_port.c",
+      "user/ui_data_port_v2_compat.c",
+      "dependencies/fonts/ui_project_font_14.c"
+    ],
+    "include_dirs": [
+      ".",
+      "pages",
+      "components",
+      "router",
+      "user",
+      "data",
+      "dependencies/fonts"
+    ]
+  },
+  "bindings": {
+    "main": {
+      "text": {
+        "title": "UI_PAGE_MAIN_TEXT_TITLE"
+      },
+      "value": {
+        "speed_slider__value": "UI_PAGE_MAIN_VALUE_SPEED_SLIDER_VALUE"
+      },
+      "checked": {},
+      "visible": {}
+    },
+    "detail": {
+      "text": {},
+      "value": {},
+      "checked": {},
+      "visible": {}
+    }
+  },
+  "data_contract": {
+    "version": 2,
+    "runtime": {
+      "string_capacity": 256,
+      "event_queue_capacity": 32,
+      "command_queue_capacity": 32
+    },
+    "points": [
+      {
+        "id": "motor_speed",
+        "type": "number",
+        "access": "read",
+        "update": "push",
+        "ownership": "external",
+        "priority": "data",
+        "default": null,
+        "unit": "",
+        "description": "",
+        "declared": true,
+        "subscription": "session",
+        "interval_ms": 1000
+      }
+    ],
+    "routes": [
+      {
+        "route_id": "main/speed_slider/value",
+        "page": "main",
+        "instance_path": "",
+        "widget": "speed_slider",
+        "effective_widget_id": "speed_slider",
+        "property": "value",
+        "target": "main/speed_slider/value",
+        "point": "motor_speed",
+        "port": null,
+        "mode": "read",
+        "transform": {
+          "read": [],
+          "write": []
+        },
+        "priority": "data",
+        "legacy": false,
+        "source": "page",
+        "component": null
+      }
+    ],
+    "expanded_routes": [
+      {
+        "route_id": "main/speed_slider/value",
+        "page": "main",
+        "instance_path": "",
+        "widget_id": "speed_slider",
+        "effective_widget_id": "speed_slider",
+        "property": "value",
+        "target": "main/speed_slider/value",
+        "point": "motor_speed",
+        "port": null,
+        "mode": "read",
+        "transform": {
+          "read": [],
+          "write": []
+        },
+        "source": "page",
+        "component": null
+      }
+    ],
+    "commands": [],
+    "component_ports": []
+  },
+  "resources": [],
+  "context_budget": {
+    "pages": {
+      "main": {
+        "widget_ptrs": 6,
+        "internal_ptrs": 1,
+        "component_slots": 1,
+        "pointer_fields": 11
+      },
+      "detail": {
+        "widget_ptrs": 2,
+        "internal_ptrs": 1,
+        "component_slots": 0,
+        "pointer_fields": 7
+      }
+    },
+    "router": {
+      "history_capacity": 16,
+      "slots": 2,
+      "page_unions": 2
+    },
+    "pointer_unit": 1
+  },
+  "warnings": [],
+  "wasm_preview": {
+    "status": "emitter_ready",
+    "protocol_version": 1,
+    "program_ops": 63,
+    "editor_only": true,
+    "not_a_delivery_dependency": true
+  },
+  "delivery": {
+    "runtime_dependencies": [
+      "lvgl"
+    ],
+    "simulator_dependency": false,
+    "device_port": "user/ui_device_data_port.c",
+    "test_vectors": "test_support/ui_data_test_vectors.json"
+  },
+  "input": {
+    "requires_driver": false
+  },
+  "languages": []
+}

@@ -1,0 +1,163 @@
+{
+  "case": "v4_lvgl9",
+  "generator_api_version": 4,
+  "lvgl_release": "9.5.0",
+  "files": {
+    "CMakeLists.txt": {
+      "bytes": 889,
+      "sha256": "c18e974e502c7b8434fe71d0fe625056fa2c7ffa05fbee76448529dcf09ccee4"
+    },
+    "components/ui_component_metric_badge.c": {
+      "bytes": 4184,
+      "sha256": "e1f98c08ed5f95b3a1418d877d75d8fee4e576b268543f52df8d6f401154cb7a"
+    },
+    "components/ui_component_metric_badge.h": {
+      "bytes": 3114,
+      "sha256": "0f618d6150ae4148b056f3e7e5551b4f2304e481dfb9e4f68025b1160184304e"
+    },
+    "data/ui_data_bindings.c": {
+      "bytes": 30400,
+      "sha256": "eb39cdc0d2f3d2c3920d802aa309390f5df7d037a8b9520bb42bbf0e075e1e77"
+    },
+    "data/ui_data_bindings.h": {
+      "bytes": 5721,
+      "sha256": "24020579813ee30c2353a350efb07ea5b96ad6deae1323f319e61e561bca3dd1"
+    },
+    "data/ui_data_port.h": {
+      "bytes": 4271,
+      "sha256": "918756b2efb4b488addbf024c59e7bff78825991b65157a395ecf830d669807e"
+    },
+    "dependencies/fonts/ui_project_font.chars.txt": {
+      "bytes": 347,
+      "sha256": "530323f51f944c4479720eaaef313508a104752e79690375c598283dbc13d21c"
+    },
+    "dependencies/fonts/ui_project_font.h": {
+      "bytes": 117,
+      "sha256": "fbd38ff68dc04131948efb28b76cca091121bd1bbe5e775ba7e9561b6233333e"
+    },
+    "dependencies/fonts/ui_project_font_14.c": {
+      "bytes": 13262,
+      "sha256": "05d2b3318c02d5cc14ebe294e9ebc1d0b90ec96c92ff0f85b2f0a59aba7e99fa"
+    },
+    "lv_conf_ui_requirements.h": {
+      "bytes": 506,
+      "sha256": "63d63e1ef77c31a1e2dca5c34a1f5652a81b626b9e77a5bf6ab0be49019b7880"
+    },
+    "pages/ui_page_detail.c": {
+      "bytes": 8237,
+      "sha256": "f252e9b45f4ba22beeaf5c31cfcd2f2cdfc772527c6d684a7e5a2778f938abb1"
+    },
+    "pages/ui_page_detail.h": {
+      "bytes": 3284,
+      "sha256": "6e795b60402f890cbf04c45341a8715dd0ef81fb2a58e07aabd2789f366da3ce"
+    },
+    "pages/ui_page_main.c": {
+      "bytes": 12648,
+      "sha256": "d9debf15d942d530e09a4255ccededa96bd73364f93f39804e417980b8ee224a"
+    },
+    "pages/ui_page_main.h": {
+      "bytes": 3679,
+      "sha256": "a4b869f379337be1b9a9efc469ebc150a46c143c15782bcf49d3771f29e29d2b"
+    },
+    "preview/preview_program.json": {
+      "bytes": 10372,
+      "sha256": "92a7e7ba9ca0444dccdaaf7e883b5218dc9cfe3eece3bf41c5a8aa1c30ae57c9"
+    },
+    "router/ui_router.c": {
+      "bytes": 9037,
+      "sha256": "55af44d9038550833521f17a9c64f3beba2efadca6523c2465bb31ba8ff36baa"
+    },
+    "router/ui_router.h": {
+      "bytes": 2657,
+      "sha256": "170d48c2b0efc6628a6579e05c5460c7aefc3c51f8d8698f48e5d36e726a0e62"
+    },
+    "test_support/scenario_to_c.py": {
+      "bytes": 2242,
+      "sha256": "e6e3be2609a483c5f101d6ceb36f83d8208aa5ab0d8e2205ecd1cecedd12a065"
+    },
+    "test_support/ui_data_test_vectors.json": {
+      "bytes": 2073,
+      "sha256": "cd34e651d92191c7bee1e9899456bd854afff9c6daca6bf6f4d0a838354e38f8"
+    },
+    "test_support/ui_mock_data_port.c": {
+      "bytes": 8596,
+      "sha256": "dc307e374fe006147256b8bac79c87469ddaf7db89a46839950423c9d9c25a26"
+    },
+    "test_support/ui_mock_data_port.h": {
+      "bytes": 1950,
+      "sha256": "42ea2a5ce8df85140c6da4231929ec842b4b3540c8914fda8b96097f9073e3f8"
+    },
+    "test_support/ui_scenario_runner.c": {
+      "bytes": 1270,
+      "sha256": "2e4c135fbb51851d905741b94ea4de05489c4f848d040456642a6a87e2196a60"
+    },
+    "test_support/ui_scenario_runner.h": {
+      "bytes": 2132,
+      "sha256": "ca566dc6b6b9560dd0dbb60f941da69c364165045c4deaa9c6dcb307e9862d01"
+    },
+    "ui_budget_report.json": {
+      "bytes": 2069,
+      "sha256": "ce80c25e4ed2be450eedd802f7a0413a8a7748e00517e443268cbf42a3454654"
+    },
+    "ui_common.h": {
+      "bytes": 481,
+      "sha256": "ec09ea2e59ef77ce00b3e26af2e448107da29f282fc7f86a5f793aaff2badbb9"
+    },
+    "ui_generated.h": {
+      "bytes": 247,
+      "sha256": "99a2de60b4dec05a29f1d4b122cda6a82226b1094caaef21233f37e484cf1e45"
+    },
+    "ui_hooks.h": {
+      "bytes": 297,
+      "sha256": "06b8866a1e1baa5c90c261b4b72abac6fae51e7a2c6178d52e7586352219f425"
+    },
+    "ui_manifest.json": {
+      "bytes": 5439,
+      "sha256": "914787daf20812ae8ccd367b31a72e5e0f6c4fbc7694b9963d8261759091107c"
+    },
+    "ui_source_map.json": {
+      "bytes": 3352,
+      "sha256": "914f7cd51a04c6b0e6d4829d76d7b3b332c52f5d8a7b511cc1d718e26024dfe6"
+    },
+    "ui_styles.c": {
+      "bytes": 4096,
+      "sha256": "65f9fd257fbc75fc8bd64f3d124290f99139e048f33f007c24f4438f86465d0c"
+    },
+    "ui_styles.h": {
+      "bytes": 388,
+      "sha256": "877c1f58f69b30949bf8c228fad835fdf3ab2108ac63bacd23aaf2e4dae645ae"
+    },
+    "ui_warnings.json": {
+      "bytes": 137,
+      "sha256": "78f786415ee7aa7f2e70745810774cfb5e2712544ec244b09b0ce9c4c29e0675"
+    },
+    "user/ui_data_port_v2_compat.c": {
+      "bytes": 1769,
+      "sha256": "8479e93009291e918dfae910232a3b1a10912bdf8e74cf5d6f5e8249e4b484d7"
+    },
+    "user/ui_data_port_v2_compat.h": {
+      "bytes": 1076,
+      "sha256": "53b7ab2274df8fbb712b6b85ed0def6987931538eb353b6ded591553cfecde38"
+    },
+    "user/ui_device_data_port.c": {
+      "bytes": 579,
+      "sha256": "33b59194ca94d66d8e8df514508631237138fad12c90250dd9a0b9a06778a173"
+    },
+    "user/ui_device_data_port.h": {
+      "bytes": 277,
+      "sha256": "35de3764cb04482448cec14b524316744593ebafcea766dbebec8eeadbcaa61e"
+    },
+    "user/ui_user_hooks.c": {
+      "bytes": 203,
+      "sha256": "af2c617cad0df792ad595961875a75dc07c2b567f29a7a851a820c99699fab11"
+    },
+    "user/ui_user_hooks.h": {
+      "bytes": 162,
+      "sha256": "8137e73163c6882d9ff1c843b68136de1c8677ad72e283419e78aa30e81855c9"
+    },
+    "user/v2_to_v3_migration_report.json": {
+      "bytes": 1315,
+      "sha256": "dbfe64d82c0f526656528da4e45c172b7c6932a9820cf8af2e515800ed1bde71"
+    }
+  }
+}

@@ -36,13 +36,56 @@ class _OutboundMessage:
         return cls(payload, json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
+def _apply_widgets_patch_py(rows: list[dict[str, Any]], patch: dict[str, Any]) -> list[dict[str, Any]]:
+    removed = set(patch.get("removed") or ())
+    by_id = {str(w["id"]): w for w in rows if isinstance(w, dict) and w.get("id") and str(w["id"]) not in removed}
+    order = [str(w["id"]) for w in rows if isinstance(w, dict) and w.get("id") and str(w["id"]) not in removed]
+    for w in patch.get("upserted") or ():
+        wid = str(w["id"])
+        if wid not in by_id:
+            order.append(wid)
+        by_id[wid] = w
+    if isinstance(patch.get("order"), list):
+        order = [str(wid) for wid in patch["order"] if str(wid) in by_id]
+    return [by_id[wid] for wid in order if wid in by_id]
+
+
 def _merge_transient_message(older: dict[str, Any], newer: dict[str, Any]) -> dict[str, Any]:
     """Merge coalescible messages without dropping independent fields."""
     kind = str(newer.get("type") or "")
     if kind == "ui_delta":
         merged = dict(newer)
-        merged_changes = dict(older.get("changes") or {})
-        merged_changes.update(newer.get("changes") or {})
+        older_changes = dict(older.get("changes") or {})
+        newer_changes = dict(newer.get("changes") or {})
+        merged_changes = dict(older_changes)
+        merged_changes.update(newer_changes)
+        if "widgets" in newer_changes:
+            merged_changes.pop("widgets_patch", None)
+        elif "widgets_patch" in newer_changes:
+            if isinstance(older_changes.get("widgets"), list):
+                merged_changes["widgets"] = _apply_widgets_patch_py(
+                    older_changes["widgets"], newer_changes["widgets_patch"]
+                )
+                merged_changes.pop("widgets_patch", None)
+            elif isinstance(older_changes.get("widgets_patch"), dict):
+                old_p = older_changes["widgets_patch"]
+                new_p = newer_changes["widgets_patch"]
+                upserted = {str(w["id"]): w for w in (old_p.get("upserted") or ()) if isinstance(w, dict) and w.get("id")}
+                removed = set(old_p.get("removed") or ())
+                for wid in (new_p.get("removed") or ()):
+                    upserted.pop(str(wid), None)
+                    removed.add(str(wid))
+                for w in (new_p.get("upserted") or ()):
+                    if isinstance(w, dict) and w.get("id"):
+                        wid = str(w["id"])
+                        removed.discard(wid)
+                        upserted[wid] = w
+                combined: dict[str, Any] = {"upserted": list(upserted.values()), "removed": sorted(removed)}
+                if "order" in new_p:
+                    combined["order"] = list(new_p["order"])
+                elif "order" in old_p:
+                    combined["order"] = [wid for wid in old_p["order"] if wid not in removed]
+                merged_changes["widgets_patch"] = combined
         merged["changes"] = merged_changes
         merged["base_revision"] = older.get("base_revision")
         merged["base_projection_sequence"] = older.get("base_projection_sequence")

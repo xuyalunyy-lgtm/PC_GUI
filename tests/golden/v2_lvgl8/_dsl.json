@@ -1,0 +1,151 @@
+{
+  "project": "industrial_panel",
+  "framework": "lvgl",
+  "control_text_capacity": 96,
+  "screen": {
+    "width": 320,
+    "height": 240
+  },
+  "initial_page": "main",
+  "pages": [
+    {
+      "name": "main",
+      "widgets": [
+        {
+          "id": "card_bg",
+          "type": "container",
+          "x": 8,
+          "y": 8,
+          "width": 304,
+          "height": 90,
+          "style": {
+            "bg_color": "#1E293B",
+            "border_color": "#334155",
+            "border_width": 1,
+            "radius": 8,
+            "pad_all": 8
+          }
+        },
+        {
+          "id": "parent_box",
+          "type": "container",
+          "x": 8,
+          "y": 106,
+          "width": 304,
+          "height": 124,
+          "style": {
+            "bg_color": "#0F172A",
+            "border_width": 0,
+            "pad_all": 0
+          }
+        },
+        {
+          "id": "title",
+          "type": "label",
+          "parent": "parent_box",
+          "x": 12,
+          "y": 8,
+          "width": 160,
+          "height": 24,
+          "text": "Status",
+          "style": {
+            "text_color": "#F8FAFC"
+          },
+          "external_control": {
+            "properties": [
+              "text"
+            ]
+          }
+        },
+        {
+          "id": "power_btn",
+          "type": "button",
+          "parent": "parent_box",
+          "x": 12,
+          "y": 44,
+          "width": 110,
+          "height": 36,
+          "text": "Start",
+          "style": {
+            "bg_color": "#2563EB",
+            "text_color": "#FFFFFF",
+            "radius": 6
+          },
+          "styles": [
+            {
+              "part": "main",
+              "state": "pressed",
+              "props": {
+                "bg_color": "#1D4ED8",
+                "radius": 6
+              }
+            },
+            {
+              "part": "main",
+              "state": "disabled",
+              "props": {
+                "bg_color": "#475569",
+                "opa": 160
+              }
+            }
+          ],
+          "events": {
+            "clicked": {
+              "action": "navigate",
+              "page": "detail"
+            }
+          }
+        },
+        {
+          "id": "speed_slider",
+          "type": "slider",
+          "parent": "parent_box",
+          "x": 140,
+          "y": 54,
+          "width": 140,
+          "height": 18,
+          "min_value": 0,
+          "max_value": 100,
+          "value": 45,
+          "binding": {
+            "value": "motor_speed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "detail",
+      "widgets": [
+        {
+          "id": "back_btn",
+          "type": "button",
+          "x": 16,
+          "y": 16,
+          "width": 90,
+          "height": 32,
+          "text": "Back",
+          "events": {
+            "clicked": {
+              "action": "back"
+            }
+          }
+        },
+        {
+          "id": "mode_dd",
+          "type": "dropdown",
+          "x": 16,
+          "y": 64,
+          "width": 140,
+          "height": 34,
+          "options": "Auto\nManual\nEco",
+          "value": 1
+        }
+      ]
+    }
+  ],
+  "lvgl_version": "8",
+  "lvgl_release": "8.4.0",
+  "generator_api_version": 2,
+  "schema_version": 2,
+  "model": {}
+}

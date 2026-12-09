@@ -1,0 +1,10 @@
+{
+  "schema": "ui_warnings.v1",
+  "counts": {
+    "blocking": 0,
+    "degraded": 0,
+    "advice": 0,
+    "total": 0
+  },
+  "items": []
+}

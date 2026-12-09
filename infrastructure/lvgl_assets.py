@@ -21,6 +21,7 @@ from struct import error as StructError
 from uuid import uuid4
 
 from domain.identifiers import image_symbol
+from infrastructure.paths import PREVIEW_CACHE_DIR
 
 try:
     from PIL import Image, ImageSequence
@@ -44,6 +45,25 @@ class LvglAsset:
     frame_count: int
     animated_gif: bool
     gif_scaled: bool
+
+
+def _export_image_cache_dir() -> Path | None:
+    raw = os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR")
+    if raw == "0":
+        return None
+    return (Path(raw) if raw else PREVIEW_CACHE_DIR / "export_cache") / "images"
+
+
+def _copy_if_changed(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file() and filecmp.cmp(src, dst, shallow=False):
+        return
+    staged = dst.with_name(f".cache-{uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, staged)
+        staged.replace(dst)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _write_if_changed(path: Path, content: str) -> None:
@@ -238,6 +258,28 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
                                          cached_frames, bool(cached["animated_gif"]), bool(cached["gif_scaled"]))
                 except (TypeError, ValueError, KeyError):
                     pass
+            cache_dir = _export_image_cache_dir()
+            cache_key = hashlib.sha256(
+                f"v={ASSET_CONVERTER_VERSION}|lvgl={lvgl_version}|gif={native_gif}|maxw={gif_max_width}|"
+                f"fmt={fmt}|sym={symbol}|name={source.name}|src={source_hash}".encode("utf-8")
+            ).hexdigest()
+            cache_c = (cache_dir / f"{cache_key}.c") if cache_dir is not None else None
+            cache_meta = (cache_dir / f"{cache_key}.meta.json") if cache_dir is not None else None
+            if cache_c is not None and cache_meta is not None and cache_c.is_file() and cache_meta.is_file():
+                try:
+                    global_cached = json.loads(cache_meta.read_text(encoding="utf-8"))
+                    cached_frames = int(global_cached["frame_count"])
+                    if (global_cached.get("source_hash") == source_hash
+                            and global_cached.get("pixel_format", "ARGB8888") == fmt
+                            and global_cached.get("lvgl_version", "9") == lvgl_version
+                            and global_cached.get("gif_max_width") == gif_max_width
+                            and global_cached.get("version") == _converter_version(native_gif, cached_frames, lvgl_version)):
+                        _copy_if_changed(cache_c, output)
+                        _copy_if_changed(cache_meta, metadata_path)
+                        return LvglAsset(source, output, symbol, int(global_cached["width"]), int(global_cached["height"]),
+                                         cached_frames, bool(global_cached["animated_gif"]), bool(global_cached["gif_scaled"]))
+                except (OSError, TypeError, ValueError, KeyError):
+                    pass
 
             width, height = opened.size
             if native_gif and lvgl_version == "8":
@@ -269,6 +311,12 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         _write_if_changed(metadata_path, json.dumps({"version": converter_version, "source_hash": source_hash,
             "lvgl_version": lvgl_version, "gif_max_width": gif_max_width, "width": width, "height": height,
             "frame_count": frame_count, "animated_gif": False, "gif_scaled": False}, sort_keys=True) + "\n")
+        if cache_c is not None and cache_meta is not None:
+            try:
+                _copy_if_changed(output, cache_c)
+                _copy_if_changed(metadata_path, cache_meta)
+            except OSError:
+                pass
         return LvglAsset(source, output, symbol, width, height, frame_count, False, False)
 
     if native_gif:
@@ -297,6 +345,12 @@ const {descriptor} {symbol} = {{
             **({"lvgl_version": "8"} if lvgl_version == "8" else {}),
             "gif_max_width": gif_max_width, "width": width, "height": height, "frame_count": frame_count,
             "animated_gif": animated_gif, "gif_scaled": gif_scaled}, sort_keys=True) + "\n")
+        if cache_c is not None and cache_meta is not None:
+            try:
+                _copy_if_changed(output, cache_c)
+                _copy_if_changed(metadata_path, cache_meta)
+            except OSError:
+                pass
         return result
 
     stride, size = pixel_layout(width, height, fmt)
@@ -321,6 +375,12 @@ const lv_image_dsc_t {symbol} = {{
         "gif_max_width": gif_max_width, "width": width, "height": height, "frame_count": frame_count,
         **({"pixel_format": fmt} if fmt != "ARGB8888" else {}),
         "animated_gif": False, "gif_scaled": False}, sort_keys=True) + "\n")
+    if cache_c is not None and cache_meta is not None:
+        try:
+            _copy_if_changed(output, cache_c)
+            _copy_if_changed(metadata_path, cache_meta)
+        except OSError:
+            pass
     return result
 
 

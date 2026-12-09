@@ -153,3 +153,4 @@ class ProjectIR:
     palettes: dict = field(default_factory=dict)
     theme_slots: tuple = ()
     overlays: tuple = ()
+    control_text_capacity: int = 256

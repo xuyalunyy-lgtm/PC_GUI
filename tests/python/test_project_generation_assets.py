@@ -73,6 +73,8 @@ static inline void lv_image_set_src(lv_obj_t *obj, const void *src) { obj->src =
 static inline void lv_label_set_text(lv_obj_t *obj, const char *text) { obj->text = text; }
 static inline int lv_event_get_code(lv_event_t *event) { return *event; }
 static inline void lv_obj_delete(lv_obj_t *obj) { free(obj); }
+#define lv_malloc malloc
+#define lv_free free
 #define lv_obj_remove_style_all(...) ((void)0)
 #define lv_obj_set_size(...) ((void)0)
 #define lv_obj_set_pos(...) ((void)0)

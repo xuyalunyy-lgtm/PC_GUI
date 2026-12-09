@@ -778,6 +778,24 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     if manifest_ok and header_ok and required and all(path.is_file() for path in required):
         return (dest_c_files[0] if need_c else dest_bin_files[0])
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
+    font_cache_dir: Path | None = None
+    if converter_ready and os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") != "0":
+        from infrastructure.paths import PREVIEW_CACHE_DIR
+        cache_base = Path(os.environ["AGENT_GUI_EXPORT_CACHE_DIR"]) if os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") else (PREVIEW_CACHE_DIR / "export_cache")
+        font_digest = _sha256_file(font) if font.is_file() else ""
+        cache_key = hashlib.sha256((cache_manifest + f"# font_sha256: {font_digest}\n").encode("utf-8")).hexdigest()
+        font_cache_dir = cache_base / "fonts" / cache_key
+        cached_manifest_file = font_cache_dir / "ui_project_font.chars.txt"
+        cached_expected = [font_cache_dir / p.name for p in required] + ([font_cache_dir / header.name] if need_c else [])
+        if (cached_manifest_file.is_file()
+                and cached_manifest_file.read_text(encoding="utf-8") == cache_manifest
+                and all(p.is_file() for p in cached_expected)):
+            for src_f, dst_f in zip([font_cache_dir / p.name for p in required], required):
+                shutil.copy2(src_f, dst_f)
+            if need_c:
+                shutil.copy2(font_cache_dir / header.name, header)
+            _write_text_if_changed(chars_path, cache_manifest)
+            return (dest_c_files[0] if need_c else dest_bin_files[0])
     if not converter_ready:
         if settings:
             raise ValueError("生成工程自定义字库需要字体文件和随包 lv_font_conv")
@@ -817,6 +835,17 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
             if stale.name not in wanted_bins:
                 stale.unlink()
     _write_text_if_changed(chars_path, cache_manifest)
+    if font_cache_dir is not None:
+        try:
+            font_cache_dir.mkdir(parents=True, exist_ok=True)
+            for dst_f in required:
+                if dst_f.is_file():
+                    shutil.copy2(dst_f, font_cache_dir / dst_f.name)
+            if need_c and header.is_file():
+                shutil.copy2(header, font_cache_dir / header.name)
+            _write_text_if_changed(font_cache_dir / "ui_project_font.chars.txt", cache_manifest)
+        except OSError:
+            pass
     if need_c:
         return dest_c_files[0]
     return dest_bin_files[0] if dest_bin_files else None

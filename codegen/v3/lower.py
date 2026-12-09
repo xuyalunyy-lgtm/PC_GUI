@@ -372,6 +372,7 @@ def _lower_widgets(
     stable_keys: bool = False,
 ) -> tuple[WidgetIR, ...]:
     ordered = ordered_widgets(list(widgets))
+    parent_ids = {widget_parent_id(w) for w in ordered if widget_parent_id(w)}
     sibling_counters: dict[str | None, int] = {}
     result: list[WidgetIR] = []
     for widget in ordered:
@@ -391,9 +392,16 @@ def _lower_widgets(
             if field in widget:
                 warnings.append(f"editor-only field '{field}' ignored at {dsl_path}/{field}")
 
+        style_dict = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+        needs_visual = (
+            cap.needs_visual_frame
+            and (wid in parent_ids)
+            and not (style_dict.get("border_width") == 0 and style_dict.get("pad_all") == 0
+                     and not widget.get("styles") and not widget.get("layout"))
+        )
         visual = (
             registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual")
-            if cap.needs_visual_frame else None
+            if needs_visual else None
         )
         button_label = (
             registry.register(f"{wid}_label", owner_id=f"{wid}_label", dsl_path=f"{dsl_path}/button_label")

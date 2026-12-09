@@ -248,7 +248,31 @@
           this.requestUiSync();
           return;
         }
-        this.uiProjection = Object.assign({}, this.uiProjection || {}, message.changes || {}, {
+        const incomingChanges = Object.assign({}, message.changes || {});
+        if (incomingChanges.widgets_patch && Array.isArray(this.uiProjection && this.uiProjection.widgets)) {
+          const patch = incomingChanges.widgets_patch;
+          const removed = new Set(patch.removed || []);
+          const byId = new Map();
+          const order = [];
+          for (const w of this.uiProjection.widgets) {
+            if (!w || !w.id || removed.has(w.id)) continue;
+            byId.set(w.id, w);
+            order.push(w.id);
+          }
+          for (const w of (patch.upserted || [])) {
+            if (!w || !w.id) continue;
+            if (!byId.has(w.id)) order.push(w.id);
+            byId.set(w.id, w);
+          }
+          const finalOrder = Array.isArray(patch.order) ? patch.order : order;
+          const nextWidgets = [];
+          for (const id of finalOrder) {
+            if (byId.has(id)) nextWidgets.push(byId.get(id));
+          }
+          incomingChanges.widgets = nextWidgets;
+          delete incomingChanges.widgets_patch;
+        }
+        this.uiProjection = Object.assign({}, this.uiProjection || {}, incomingChanges, {
           type: "ui_state", protocol: 2, revision: message.revision,
           projection_sequence: message.projection_sequence,
         });

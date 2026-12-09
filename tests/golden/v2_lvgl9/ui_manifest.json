@@ -1,0 +1,101 @@
+{
+  "generator_api_version": 2,
+  "project": "industrial_panel",
+  "framework": "lvgl",
+  "lvgl_version": "9",
+  "screen": {
+    "width": 320,
+    "height": 240
+  },
+  "initial_page": "main",
+  "pages": [
+    "main",
+    "detail"
+  ],
+  "components": [],
+  "generated_files": [
+    "CMakeLists.txt",
+    "dependencies/fonts/ui_project_font.chars.txt",
+    "dependencies/fonts/ui_project_font.h",
+    "dependencies/fonts/ui_project_font_14.c",
+    "lv_conf_ui_requirements.h",
+    "pages/ui_page_detail.c",
+    "pages/ui_page_detail.h",
+    "pages/ui_page_main.c",
+    "pages/ui_page_main.h",
+    "router/ui_router.c",
+    "router/ui_router.h",
+    "ui_common.h",
+    "ui_controls.h",
+    "ui_generated.h",
+    "ui_hooks.h",
+    "ui_manifest.json",
+    "user/ui_user_hooks.c",
+    "user/ui_user_hooks.h"
+  ],
+  "build": {
+    "target": "ui_generated",
+    "entry_header": "ui_generated.h",
+    "sources": [
+      "pages/ui_page_main.c",
+      "pages/ui_page_detail.c",
+      "router/ui_router.c",
+      "user/ui_user_hooks.c",
+      "dependencies/fonts/ui_project_font_14.c"
+    ],
+    "include_dirs": [
+      ".",
+      "pages",
+      "components",
+      "router",
+      "user",
+      "dependencies/fonts"
+    ]
+  },
+  "bindings": {
+    "main": {
+      "text": {
+        "title": "UI_PAGE_MAIN_TEXT_TITLE"
+      },
+      "value": {
+        "motor_speed": "UI_PAGE_MAIN_VALUE_MOTOR_SPEED"
+      },
+      "checked": {},
+      "visible": {},
+      "enabled": {},
+      "asset": {},
+      "bg_color": {},
+      "text_color": {}
+    },
+    "detail": {
+      "text": {},
+      "value": {},
+      "checked": {},
+      "visible": {},
+      "enabled": {},
+      "asset": {},
+      "bg_color": {},
+      "text_color": {}
+    }
+  },
+  "input": {
+    "requires_driver": false
+  },
+  "languages": [],
+  "lvgl_release": "9.5.0",
+  "design_screen": {
+    "width": 320,
+    "height": 240
+  },
+  "target_screen": {
+    "width": 320,
+    "height": 240
+  },
+  "required_lvgl_config": [
+    "LV_USE_BAR",
+    "LV_USE_BUTTON",
+    "LV_USE_DROPDOWN",
+    "LV_USE_LABEL",
+    "LV_USE_SLIDER"
+  ]
+}

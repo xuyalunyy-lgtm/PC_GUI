@@ -457,6 +457,13 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             return current
         changes = {key: value for key, value in state.items() if key not in previous or previous[key] != value}
         self._last_ui_projection = {**previous, **changes, "projection_sequence": self._ui_projection_sequence}
+        if ("widgets" in changes and isinstance(previous.get("widgets"), list)
+                and isinstance(changes["widgets"], list) and len(changes["widgets"]) >= 8):
+            patch = self._diff_widget_rows(previous["widgets"], changes["widgets"])
+            if patch is not None:
+                changes = dict(changes)
+                changes.pop("widgets", None)
+                changes["widgets_patch"] = patch
         return {
             "type": "ui_delta",
             "protocol": 2,
@@ -466,6 +473,35 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "projection_sequence": current.get("projection_sequence"),
             "changes": changes,
         }
+
+    @staticmethod
+    def _diff_widget_rows(prev_rows: list[Any], next_rows: list[Any]) -> dict[str, Any] | None:
+        prev_by_id: dict[str, dict[str, Any]] = {}
+        prev_order: list[str] = []
+        for row in prev_rows:
+            if not isinstance(row, dict) or not row.get("id"):
+                return None
+            wid = str(row["id"])
+            prev_by_id[wid] = row
+            prev_order.append(wid)
+        next_by_id: dict[str, dict[str, Any]] = {}
+        next_order: list[str] = []
+        upserted: list[dict[str, Any]] = []
+        for row in next_rows:
+            if not isinstance(row, dict) or not row.get("id"):
+                return None
+            wid = str(row["id"])
+            next_by_id[wid] = row
+            next_order.append(wid)
+            if prev_by_id.get(wid) != row:
+                upserted.append(row)
+        removed = [wid for wid in prev_order if wid not in next_by_id]
+        if len(upserted) + len(removed) >= max(1, len(next_rows) // 2):
+            return None
+        patch: dict[str, Any] = {"upserted": upserted, "removed": removed}
+        if next_order != prev_order:
+            patch["order"] = next_order
+        return patch
 
     def _emit_ui(
         self,

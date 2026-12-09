@@ -63,6 +63,9 @@
   let treeSelectedIds = [];
   let treeSelection = new Set();
   let lastTreeStructureKey = "";
+  let lastTreeFilter = "";
+  let treeExpandedVersion = 0;
+  let lastTreeExpandedVersion = -1;
   let dslUserEdited = false;
   let dslSyncedRevision = -1;
   let codeRefreshTimer = 0;
@@ -305,7 +308,20 @@
       lastTreeStructureKey = "";
       if ($("widget-search")) $("widget-search").value = "";
     }
-    lastTreeWidgets = next.widgets || [];
+    const nextWidgets = next.widgets || [];
+    if (nextWidgets === lastTreeWidgets
+        && treeFilter === lastTreeFilter
+        && treeExpandedVersion === lastTreeExpandedVersion
+        && lastTreeStructureKey
+        && host.querySelector(".widget-tree-row")) {
+      treeSelectedIds = Array.isArray(next.selected_ids) ? next.selected_ids.slice() : [];
+      treeSelection = new Set(treeSelectedIds);
+      updateTreeSelectionOnly(host, treeSelectedIds);
+      return;
+    }
+    lastTreeWidgets = nextWidgets;
+    lastTreeFilter = treeFilter;
+    lastTreeExpandedVersion = treeExpandedVersion;
     const forest = buildWidgetForest(lastTreeWidgets);
     $("tree-count").textContent = String(lastTreeWidgets.length);
     const hasBranches = lastTreeWidgets.some((item) => item.parent);
@@ -371,6 +387,7 @@
         toggle.addEventListener("click", (ev) => {
           ev.stopPropagation();
           treeExpanded[widget.id] = !(expanded[widget.id] !== false);
+          treeExpandedVersion += 1;
           lastTreeStructureKey = "";
           renderWidgetTree(lastUiState || next);
         });

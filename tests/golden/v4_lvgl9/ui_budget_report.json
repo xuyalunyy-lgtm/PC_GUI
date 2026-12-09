@@ -1,0 +1,79 @@
+{
+  "schema": "ui_budget.v1",
+  "assumptions": {
+    "pointer_bytes": 4,
+    "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
+    "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
+    "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
+    "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定"
+  },
+  "counts": {
+    "pages": 2,
+    "widgets": 8,
+    "components": 1,
+    "images": 0,
+    "data_points": 1,
+    "data_routes": 2,
+    "generated_c_files": 12
+  },
+  "rom_estimate_bytes": {
+    "generated_sources": 124640,
+    "note": "未含 LVGL / 图片 / 字体 bin"
+  },
+  "ram_estimate_bytes": {
+    "static_context": 144,
+    "data_bindings_context": 32,
+    "data_binding_cache_entry": 20,
+    "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆"
+  },
+  "data_port": {
+    "transport_dependency": "none; application supplies ui_data_port_t callbacks",
+    "test_adapter": "test_support/ui_mock_data_port.c is not linked into ui_generated",
+    "points": [
+      {
+        "id": "motor_speed",
+        "type": "number",
+        "access": "read",
+        "update": "push",
+        "declared": true
+      }
+    ]
+  },
+  "context_budget": {
+    "pages": {
+      "main": {
+        "widget_ptrs": 6,
+        "internal_ptrs": 1,
+        "component_slots": 1,
+        "pointer_fields": 11
+      },
+      "detail": {
+        "widget_ptrs": 2,
+        "internal_ptrs": 1,
+        "component_slots": 0,
+        "pointer_fields": 7
+      }
+    },
+    "router": {
+      "history_capacity": 16,
+      "slots": 2,
+      "page_unions": 2
+    },
+    "pointer_unit": 1
+  },
+  "resources": [],
+  "styles": {
+    "pool_count": 7,
+    "references": 7,
+    "flash": 324,
+    "flash_before_dedup": 324,
+    "dynamic_inline": 9,
+    "flash_dedup_percent": 0.0,
+    "const_heap": 0,
+    "page_ram_saved": {
+      "main": 312,
+      "detail": 0
+    },
+    "ram_saved": 312
+  }
+}

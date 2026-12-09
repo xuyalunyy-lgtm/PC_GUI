@@ -127,7 +127,7 @@ def emit_controls_header(project: ProjectIR) -> str:
     header.line("#endif")
     header.blank()
     header.line("#ifndef UI_CONTROL_TEXT_CAPACITY")
-    header.line("#define UI_CONTROL_TEXT_CAPACITY 256")
+    header.line(f"#define UI_CONTROL_TEXT_CAPACITY {int(project.control_text_capacity)}")
     header.line("#endif")
     header.blank()
     header.begin_block("typedef enum")
@@ -316,14 +316,18 @@ def emit_page_files(
         source.end_block()
         source.end_block()
         source.blank()
-    # style pool by fingerprint
+    # style pool by fingerprint (default + all state/part rules in ROM)
     pooled: dict[str, dict[str, Any]] = {}
     for widget in page.widgets:
-        if not widget.style or not widget.style.props:
+        if not widget.style:
             continue
-        props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}
-        if props:
-            pooled[_style_fingerprint(props)] = props
+        style_dicts = [widget.style.props, *(rule.props for rule in widget.style.rules)]
+        for style_props in style_dicts:
+            if not style_props:
+                continue
+            props = {key: style_props[key] for key in _POOLED_STYLE_KEYS if key in style_props and not is_token(style_props[key])}
+            if props:
+                pooled[_style_fingerprint(props)] = props
     _emit_const_styles(source, pooled, project.lvgl_version)
     # event callbacks
     for widget in page.widgets:
@@ -1033,9 +1037,9 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.end_block()
     source.blank()
     source.begin_block("ui_router_t *ui_router_create(lv_obj_t *parent, const ui_project_hooks_t *hooks, void *user_data)")
-    source.line("ui_router_t *router = malloc(sizeof(*router));")
+    source.line("ui_router_t *router = lv_malloc(sizeof(*router));")
     source.line("if (!router) return NULL;")
-    source.line("if (!ui_router_init_in_place(router, sizeof(*router), parent, hooks, user_data)) { free(router); return NULL; }")
+    source.line("if (!ui_router_init_in_place(router, sizeof(*router), parent, hooks, user_data)) { lv_free(router); return NULL; }")
     source.line("router->owns_storage = true;")
     source.line("return router;")
     source.end_block()
@@ -1135,7 +1139,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.line("if (!router) return;")
     source.line("bool owns_storage = router->owns_storage;")
     source.line("ui_router_deinit(router);")
-    source.line("if (owns_storage) free(router);")
+    source.line("if (owns_storage) lv_free(router);")
     source.end_block()
     emit_router_locale(header, source, project)
     return header.text(), source.text()

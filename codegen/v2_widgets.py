@@ -1,6 +1,8 @@
 """Stable API v2 widget and component emission for LVGL 8/9."""
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from codegen.c_support import c_utf8_string
@@ -23,6 +25,11 @@ def _size_expr(size: SizeExpr) -> str:
 
 
 _POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+
+
+def _style_fingerprint(props: dict[str, Any]) -> str:
+    payload = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
 def _creator(widget: WidgetIR, lvgl_version: str) -> str:
@@ -117,6 +124,13 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, v
         selector = f"LV_PART_{part.upper()}"
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
+        if pooled and index > 0:
+            rule_pooled = {k: props[k] for k in _POOLED_STYLE_KEYS if k in props and not is_token(props[k])}
+            if rule_pooled:
+                style_ref = f"&ui_style_{_style_fingerprint(rule_pooled)}"
+                if version == "8":
+                    style_ref = f"(lv_style_t *){style_ref}"
+                source.line(f"lv_obj_add_style({obj}, {style_ref}, {selector});")
         for key, value in props.items():
             if is_token(value):
                 if key in ("indicator_color", "knob_color"):
@@ -124,7 +138,7 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, v
                 else:
                     mark_style(source, obj, key, value, selector)
                 continue
-            if key == "font_family" or (pooled and index == 0 and key in _POOLED_STYLE_KEYS):
+            if key == "font_family" or (pooled and key in _POOLED_STYLE_KEYS):
                 continue
             if key == "font_size":
                 size = int(value)

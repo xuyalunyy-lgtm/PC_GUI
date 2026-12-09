@@ -1,0 +1,83 @@
+{
+  "case": "v2_lvgl8",
+  "generator_api_version": 2,
+  "lvgl_release": "8.4.0",
+  "files": {
+    "CMakeLists.txt": {
+      "bytes": 688,
+      "sha256": "d2027f70b5de7971d943a7ddc4dd8c66cab7008fd8fedf7cafb9ed6226e5b9e5"
+    },
+    "dependencies/fonts/ui_project_font.chars.txt": {
+      "bytes": 257,
+      "sha256": "d139ad678ddbc64bade4c7951e7bf150183d35a2332d62ca6ef555b64ce9fb8d"
+    },
+    "dependencies/fonts/ui_project_font.h": {
+      "bytes": 117,
+      "sha256": "fbd38ff68dc04131948efb28b76cca091121bd1bbe5e775ba7e9561b6233333e"
+    },
+    "dependencies/fonts/ui_project_font_14.c": {
+      "bytes": 9280,
+      "sha256": "79d6ff9ea7e62de5d6f695cbf4d9d20ff70da18b8d2a68024fc00597f3d57e75"
+    },
+    "lv_conf_ui_requirements.h": {
+      "bytes": 500,
+      "sha256": "65e8d1465322a5cc115e3641636ed1eaaf26ee7dd10429d9d5416a25aefe53a6"
+    },
+    "pages/ui_page_detail.c": {
+      "bytes": 5842,
+      "sha256": "81add5c5136f74d603b8ed24429ef2288cf3e7e7aca2a973bfa92613c795a194"
+    },
+    "pages/ui_page_detail.h": {
+      "bytes": 1585,
+      "sha256": "76d202674c866af1d180ebabcc26ab7e835c7ac5b98bc17b6b944b1d4b80ffcc"
+    },
+    "pages/ui_page_main.c": {
+      "bytes": 12114,
+      "sha256": "6bf525aab42fe07381828c34e38394c9921908923c192741a7769efd69f666d8"
+    },
+    "pages/ui_page_main.h": {
+      "bytes": 2196,
+      "sha256": "095a5a8288ede23ab19a4df4ceb22cd5a949f1bf2af6f5473550723306877e93"
+    },
+    "router/ui_router.c": {
+      "bytes": 15516,
+      "sha256": "f0c2fc646a8b79c118cea0d2a65f48612ea99a06bb0492f53856c0a3a32f0f14"
+    },
+    "router/ui_router.h": {
+      "bytes": 1040,
+      "sha256": "1fbad9ee82fe1a04386dafdcfa1950a5aaf53bf177c2187ed280dbf8397fe82d"
+    },
+    "ui_common.h": {
+      "bytes": 244,
+      "sha256": "e4a47a869bd3759a8b9144c73a0e337b0619e78f04c766b913850e927c06b636"
+    },
+    "ui_controls.h": {
+      "bytes": 763,
+      "sha256": "ccdd5849b1aa6a07ba6f1bb625f3692307d04b58432fac72be6af1008a370889"
+    },
+    "ui_generated.h": {
+      "bytes": 193,
+      "sha256": "e5074c66d3544321c0f1963f62aa4bdb5fc74960ece25c516241bd6e32011ad7"
+    },
+    "ui_hooks.h": {
+      "bytes": 292,
+      "sha256": "186cacbca7d4c8fc1af56fef17ce32b3dbbdacdc4d00fd1a4cb537480726c30d"
+    },
+    "ui_lvgl8.h": {
+      "bytes": 4963,
+      "sha256": "64ceb00643d5bb1052d80a7a2c7a6eb474c65ea1318ba27cd4154e0f2e3cdd13"
+    },
+    "ui_manifest.json": {
+      "bytes": 2090,
+      "sha256": "6a9dc512d24bec38197511dadecaf5d86b6902fd2f03df3c08b238a7dc405e4d"
+    },
+    "user/ui_user_hooks.c": {
+      "bytes": 203,
+      "sha256": "af2c617cad0df792ad595961875a75dc07c2b567f29a7a851a820c99699fab11"
+    },
+    "user/ui_user_hooks.h": {
+      "bytes": 162,
+      "sha256": "8137e73163c6882d9ff1c843b68136de1c8677ad72e283419e78aa30e81855c9"
+    }
+  }
+}

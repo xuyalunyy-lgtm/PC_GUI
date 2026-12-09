@@ -1,0 +1,31 @@
+# UI font manifest; generated from visible DSL text
+# glyphs: 26
+# sizes: 14
+U+0020	<space>
+U+0032	2
+U+0034	4
+U+0041	A
+U+0042	B
+U+0043	C
+U+0045	E
+U+004D	M
+U+0053	S
+U+0054	T
+U+0061	a
+U+0063	c
+U+0065	e
+U+0069	i
+U+006B	k
+U+006C	l
+U+006D	m
+U+006E	n
+U+006F	o
+U+0070	p
+U+0072	r
+U+0073	s
+U+0074	t
+U+0075	u
+U+007B	{
+U+007D	}
+# formats: lvgl
+# default: 14

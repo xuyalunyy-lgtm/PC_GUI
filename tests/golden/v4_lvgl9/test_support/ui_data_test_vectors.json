@@ -1,0 +1,96 @@
+{
+  "version": 2,
+  "runtime": {
+    "string_capacity": 256,
+    "event_queue_capacity": 32,
+    "command_queue_capacity": 32
+  },
+  "points": [
+    {
+      "id": "motor_speed",
+      "type": "number",
+      "access": "read",
+      "update": "push",
+      "ownership": "external",
+      "default": null
+    }
+  ],
+  "routes": [
+    {
+      "page": "main",
+      "instance_path": "",
+      "widget": "speed_slider",
+      "property": "value",
+      "point": "motor_speed",
+      "port": null,
+      "mode": "read",
+      "transform": {
+        "read": [],
+        "write": []
+      }
+    }
+  ],
+  "state_vectors": [
+    {
+      "id": "external_confirm",
+      "ownership": "external",
+      "steps": [
+        "device(10,#10)",
+        "write(20,#11)",
+        "device(30,#12)",
+        "ack(20,#11)"
+      ],
+      "expected": {
+        "display": "device:30",
+        "late_ack": "discard_value"
+      }
+    },
+    {
+      "id": "ui_release",
+      "ownership": "ui",
+      "steps": [
+        "device(10,#10)",
+        "write(20,#11)",
+        "device(30,#12)",
+        "ack(20,#11)",
+        "release"
+      ],
+      "expected": {
+        "before_release": "ui:20",
+        "after_release": "device:30"
+      }
+    },
+    {
+      "id": "last_write_wins",
+      "ownership": "last_write_wins",
+      "steps": [
+        "device(1,#1)",
+        "write(2,#2)",
+        "device(3,#3)",
+        "ack(2,#2)"
+      ],
+      "expected": {
+        "display": "device:3",
+        "late_ack": "discard_value"
+      }
+    },
+    {
+      "id": "write_rejected",
+      "ownership": "external",
+      "steps": [
+        "device(10,#1)",
+        "write(20,#2)",
+        "reject(#2)"
+      ],
+      "expected": {
+        "display": "device:10",
+        "retry": "available"
+      }
+    }
+  ],
+  "notes": [
+    "Replay points through ui_data_port_t; no PC simulator is required.",
+    "v2 writes carry session_id, point_sequence and request_id; v1 write() is a synchronous acceptance adapter.",
+    "Strings are copied into a 256-byte generated cache and overlong input is rejected."
+  ]
+}
