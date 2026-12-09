@@ -669,5 +669,135 @@ class EditorUxAndCacheTests(unittest.TestCase):
         self.assertEqual(ir.generator_api_version, 2)
         self.assertEqual(ir.pages[0].widgets[0].user_id, "btn")
 
+    def test_canvas_http_preferred_port_and_ephemeral_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            web_root = Path(tmp)
+            (web_root / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            probe = CanvasHttpBridge(web_root)
+            probe.start()
+            chosen_port = probe.port
+            probe.stop()
+
+            first = CanvasHttpBridge(web_root, preferred_port=chosen_port)
+            second = CanvasHttpBridge(web_root, preferred_port=chosen_port)
+            try:
+                first.start()
+                self.assertEqual(first.port, chosen_port)
+                second.start()
+                self.assertNotEqual(second.port, first.port)
+                self.assertGreater(second.port, 0)
+            finally:
+                second.stop()
+                first.stop()
+
+    def test_welcome_preference_persists_in_workspace_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_file = Path(tmp) / "settings.json"
+            with mock.patch.object(editor_service, "SETTINGS_PATH", settings_file):
+                svc1 = editor_service.EditorService()
+                try:
+                    self.assertTrue(svc1._workspace_layout.get("show_welcome"))
+                    svc1.handle_command({"name": "set_workspace_layout", "payload": {"show_welcome": False}})
+                    self.assertFalse(svc1._workspace_layout.get("show_welcome"))
+                finally:
+                    svc1.shutdown_lifecycle()
+
+                svc2 = editor_service.EditorService()
+                try:
+                    self.assertFalse(svc2._workspace_layout.get("show_welcome"))
+                    self.assertFalse(svc2.ui_state(include_scene=False, include_code=False)["workspace_layout"]["show_welcome"])
+                finally:
+                    svc2.shutdown_lifecycle()
+
+    def test_concurrent_file_dialog_mutex_rejects_second_dialog(self) -> None:
+        import threading
+
+        svc = editor_service.EditorService()
+        dialog_open = threading.Event()
+        release_dialog = threading.Event()
+        first_result: dict = {}
+
+        def fake_open_dialog(**_kwargs):
+            dialog_open.set()
+            release_dialog.wait(timeout=5)
+            return None
+
+        try:
+            with mock.patch("application.project_io.pick_open_json_file", side_effect=fake_open_dialog),                  mock.patch("application.project_io.pick_save_json_file") as save_picker:
+                worker = threading.Thread(
+                    target=lambda: first_result.update(svc.handle_command({"name": "open_file", "payload": {"discard": True}}))
+                )
+                worker.start()
+                self.assertTrue(dialog_open.wait(timeout=5))
+                second = svc.handle_command({"name": "save_as", "payload": {}})
+                self.assertFalse(second["ok"])
+                self.assertTrue(second["result"].get("busy"))
+                self.assertTrue(second["result"].get("cancelled"))
+                save_picker.assert_not_called()
+                release_dialog.set()
+                worker.join(timeout=5)
+            self.assertTrue(first_result["result"].get("cancelled"))
+        finally:
+            release_dialog.set()
+            svc.shutdown_lifecycle()
+
+    def test_project_id_backfill_on_open_and_regenerate_on_save_as(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_path = root / "legacy_proj.json"
+            copy_path = root / "copied_proj.json"
+            out_dir = root / "generated"
+            legacy_spec = {
+                "project": "shared_name",
+                "framework": "lvgl",
+                "lvgl_version": "9",
+                "lvgl_release": "9.5.0",
+                "screen": {"width": 320, "height": 240},
+                "initial_page": "main",
+                "pages": [{"name": "main", "widgets": [
+                    {"id": "title", "type": "label", "x": 10, "y": 10, "width": 120, "height": 24, "text": "A"}
+                ]}],
+            }
+            legacy_path.write_text(json.dumps(legacy_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            svc = editor_service.EditorService()
+            try:
+                # Example opened on startup already has a generated project_id
+                self.assertTrue(str(svc._document.spec.get("project_id") or "").strip())
+
+                # Opening legacy file without project_id backfills a stable ID in memory without dirtying or rewriting disk
+                res_open = svc.handle_command({"name": "open_file", "payload": {"path": str(legacy_path), "discard": True}})
+                self.assertTrue(res_open["ok"])
+                self.assertFalse(svc._dirty)
+                id_first_open = str(svc._document.spec.get("project_id") or "")
+                self.assertEqual(len(id_first_open), 16)
+                self.assertNotIn("project_id", json.loads(legacy_path.read_text(encoding="utf-8")))
+
+                # Reopening the same legacy file yields the exact same deterministic project_id
+                res_reopen = svc.handle_command({"name": "open_file", "payload": {"path": str(legacy_path), "discard": True}})
+                self.assertTrue(res_reopen["ok"])
+                self.assertEqual(svc._document.spec.get("project_id"), id_first_open)
+
+                # Exporting original writes receipt with id_first_open
+                import os
+                with mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+                    exp1 = svc.generate_files(str(out_dir))
+                    self.assertTrue(exp1["ok"], exp1)
+
+                    # Save-As to a new path generates a brand-new distinct project_id
+                    res_copy = svc._command_save({"_picked_save_path": str(copy_path)}, save_as=True)
+                    self.assertTrue(res_copy["ok"], res_copy)
+                    copy_id = str(svc._document.spec.get("project_id") or "")
+                    self.assertEqual(len(copy_id), 16)
+                    self.assertNotEqual(copy_id, id_first_open)
+                    self.assertEqual(json.loads(copy_path.read_text(encoding="utf-8")).get("project_id"), copy_id)
+
+                    # Exporting the Save-As copy into original's folder is blocked as a foreign project!
+                    exp2 = svc.generate_files(str(out_dir))
+                    self.assertFalse(exp2["ok"])
+                    self.assertTrue(exp2.get("project_mismatch"))
+            finally:
+                svc.shutdown_lifecycle()
+
 if __name__ == "__main__":
     unittest.main()

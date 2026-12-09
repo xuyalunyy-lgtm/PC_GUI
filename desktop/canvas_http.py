@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -108,6 +109,23 @@ def _is_within(root: Path, candidate: Path) -> bool:
         return False
 
 
+DEFAULT_PREFERRED_PORT = 18765
+
+
+class _ExclusiveLocalHTTPServer(ThreadingHTTPServer):
+    """Localhost HTTP server that prevents silent dual-bind on Windows."""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
 class CanvasHttpBridge:
     """Serve the canvas and its active project assets and relay JSON messages."""
 
@@ -117,6 +135,7 @@ class CanvasHttpBridge:
         *,
         on_message: MessageHandler | None = None,
         extra_roots: dict[str, Path] | None = None,
+        preferred_port: int | None = None,
     ) -> None:
         self.web_root = Path(web_root).resolve()
         self.on_message = on_message
@@ -132,6 +151,7 @@ class CanvasHttpBridge:
         self._outbound_condition = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._preferred_port = int(preferred_port) if preferred_port and int(preferred_port) > 0 else None
         self.port = 0
         self._control_token = secrets.token_urlsafe(32)
         self._lock = threading.Lock()
@@ -469,8 +489,17 @@ class CanvasHttpBridge:
                         return
                 self._send(200, b'{"ok":true}', "application/json")
 
-        # Bind ephemeral port on localhost only.
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # Prefer fixed localhost port when configured so persistent WebView2 cache
+        # hits across launches; fall back cleanly to an ephemeral port if occupied.
+        server: ThreadingHTTPServer | None = None
+        if self._preferred_port is not None:
+            try:
+                server = _ExclusiveLocalHTTPServer(("127.0.0.1", self._preferred_port), Handler)
+            except OSError:
+                server = None
+        if server is None:
+            server = _ExclusiveLocalHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = server
         self.port = int(self._server.server_address[1])
         authority = f"127.0.0.1:{self.port}"
         origin = f"http://{authority}"

@@ -898,11 +898,14 @@
     const ah = Math.max(40, (wrap ? wrap.clientHeight : 240) - pad * 2 - (toolbar ? toolbar.offsetHeight : 0));
     const dpr = Math.max(1, Number(global.devicePixelRatio) || 1);
     const rawFit = Math.max(0.15, Math.min(aw / sw, ah / sh, 2));
-    // Snap auto-fit to exact integer physical device pixels when possible (fixes 125%/150% Windows DPI shimmer).
+    // Snap auto-fit to half-integer physical pixel steps (>= 1.0 physical px) so e.g. 1.75x fits at 1.5x instead of dropping to 1.0x.
     const fitScale = rawFit * dpr >= 1
-      ? Math.max(0.15, Math.floor(rawFit * dpr) / dpr)
+      ? Math.max(0.15, Math.floor(rawFit * dpr * 2) / (dpr * 2))
       : Math.max(0.15, Math.floor(rawFit * 20) / 20);
-    const scale = zoomOverride == null ? fitScale : Math.max(0.15, Math.min(Number(zoomOverride) || fitScale, 4));
+    // Manual zoom stops are expressed in physical device pixels (100% = 1:1 physical pixel, 200% = 2:1)
+    // so 100%/200%/300%/400% stay crisp ("pixelated") even under 125%/150% Windows display scaling.
+    const manualPhys = Math.max(0.25, Math.min(Number(zoomOverride) || 1, 4));
+    const scale = zoomOverride == null ? fitScale : Math.max(0.1, Math.min(manualPhys / dpr, 4));
     if (slot) {
       slot.style.width = Math.round(sw * scale) + "px";
       slot.style.height = Math.round(sh * scale) + "px";
@@ -914,9 +917,10 @@
     stage.style.transformOrigin = "top left";
     stage.style.transform = "scale(" + scale + ")";
     stage.style.setProperty("--handle-unscale", String(1 / scale));
+    const physScale = scale * dpr;
     stage.dataset.scale = String(scale);
     stage.dataset.dpr = String(dpr);
-    const physScale = scale * dpr;
+    stage.dataset.physicalScale = String(physScale);
     const exactPixel = Math.abs(physScale - Math.round(physScale)) < 0.02;
     const lvglCanvas = document.getElementById("lvgl-canvas");
     if (lvglCanvas) lvglCanvas.style.imageRendering = exactPixel ? "pixelated" : "auto";

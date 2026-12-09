@@ -268,55 +268,95 @@ test("WASM runtime idles after 45 clean frames, wakes on hot edits/encoder, and 
   assert.equal(fetchCalls[1].cache, "no-store");
 });
 
-test("hover highlight updates once per hovered widget and clears on drag or leave", () => {
+test("hover highlight coalesces burst pointermove into one rAF hit-test and clears on drag or leave", () => {
   const h = createInteractHarness();
-  const hoverCalls = [];
   h.stage.contains = () => true;
-  // Re-wire updateHover on the sandboxed CanvasRenderer
-  const orig = h.interact;
-  // Access sandbox via interact's global CanvasRenderer by using a fresh harness with updateHover spy
+  let rectReads = 0;
+  const origRect = h.stage.getBoundingClientRect;
+  h.stage.getBoundingClientRect = () => {
+    rectReads += 1;
+    return origRect();
+  };
   const b1 = { id: "b1", type: "button", x: 10, y: 10, w: 40, h: 20 };
   const b2 = { id: "b2", type: "button", x: 70, y: 10, w: 40, h: 20 };
   h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [b1, b2], selected_ids: [] });
 
+  // Multiple pointermove events in the same frame perform zero synchronous layout reads
   h.move({ clientX: 120, clientY: 65, target: h.stage });
-  assert.equal(h.interact.hoveredId, "b1");
-  // Moving inside same widget keeps hoveredId stable
+  h.move({ clientX: 122, clientY: 65, target: h.stage });
   h.move({ clientX: 125, clientY: 65, target: h.stage });
+  assert.equal(rectReads, 0);
+  assert.equal(h.interact.hoveredId, null);
+
+  // Flushing rAF reads layout exactly once and resolves hovered widget
+  h.flushRaf();
+  assert.equal(rectReads, 1);
   assert.equal(h.interact.hoveredId, "b1");
-  // Moving onto second widget updates hoveredId
+
+  // Moving onto second widget coalesces to one more layout read on next frame
+  h.move({ clientX: 182, clientY: 65, target: h.stage });
   h.move({ clientX: 185, clientY: 65, target: h.stage });
+  h.flushRaf();
+  assert.equal(rectReads, 2);
   assert.equal(h.interact.hoveredId, "b2");
-  // Pointer down clears hover
+
+  // Pointer down cancels pending hover and clears active hover immediately
+  h.move({ clientX: 120, clientY: 65, target: h.stage });
   h.down({ clientX: 185, clientY: 65 });
   assert.equal(h.interact.hoveredId, null);
+  assert.equal(h.interact.hoverRaf, 0);
   h.up({ clientX: 185, clientY: 65 });
 });
 
-test("HiDPI fitStage snaps auto-fit scale to exact physical pixels at 125% DPR", () => {
-  const elements = new Map();
-  const mk = () => ({ style: { setProperty(k, v) { this[k] = v; } }, dataset: {}, clientWidth: 500, clientHeight: 400, offsetHeight: 0 });
-  for (const id of ["stage-wrap", "stage-slot", "stage", "screen", "lvgl-canvas"]) elements.set(id, mk());
-  const window = {
-    devicePixelRatio: 1.25,
-    document: { getElementById: (id) => elements.get(id) || null },
-  };
-  window.window = window;
-  const ctx = vm.createContext(window);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../canvas_web/renderer.js"), "utf8"), ctx, { filename: "renderer.js" });
+test("HiDPI fitStage supports half-integer auto-fit and crisp physical 100%/200% zoom at 125%/150% DPR", () => {
+  function mountRenderer(dpr, wrapW, wrapH) {
+    const elements = new Map();
+    const mk = () => ({ style: { setProperty(k, v) { this[k] = v; } }, dataset: {}, clientWidth: wrapW, clientHeight: wrapH, offsetHeight: 0 });
+    for (const id of ["stage-wrap", "stage-slot", "stage", "screen", "lvgl-canvas"]) elements.set(id, mk());
+    const win = {
+      devicePixelRatio: dpr,
+      document: { getElementById: (id) => elements.get(id) || null },
+    };
+    win.window = win;
+    const ctx = vm.createContext(win);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../../canvas_web/renderer.js"), "utf8"), ctx, { filename: "renderer.js" });
+    return { win, stage: elements.get("stage"), canvas: elements.get("lvgl-canvas") };
+  }
 
-  const stage = elements.get("stage");
-  const canvas = elements.get("lvgl-canvas");
-  window.CanvasRenderer.fitStage(stage, 320, 240);
-  const scale = Number(stage.dataset.scale);
-  // At 1.25 DPR, scale * 1.25 must be an exact integer (e.g. 1.0 or 2.0 => scale 0.8 or 1.6)
-  assert.ok(Math.abs(scale * 1.25 - Math.round(scale * 1.25)) < 1e-6, `Expected DPR-snapped scale, got ${scale}`);
-  assert.equal(canvas.style.imageRendering, "pixelated");
+  // 1. Standard 1x screen with 1.75x available space fits at 1.5x (half-integer) instead of dropping to 1.0x
+  const r1 = mountRenderer(1.0, 584, 468);
+  r1.win.CanvasRenderer.fitStage(r1.stage, 320, 240);
+  assert.equal(Number(r1.stage.dataset.scale), 1.5);
+  assert.equal(Number(r1.stage.dataset.physicalScale), 1.5);
+  assert.equal(r1.canvas.style.imageRendering, "auto");
 
-  // Non-integer physical zoom (e.g. 1.1x at 1.25 DPR = 1.375) switches to smooth auto rendering
-  window.CanvasRenderer.setZoom(1.1);
-  stage.style.width = "320px";
-  stage.style.height = "240px";
-  window.CanvasRenderer.fitStage(stage, 320, 240);
-  assert.equal(canvas.style.imageRendering, "auto");
+  // 2. 125% Windows DPR: 100% and 200% manual zoom render at exact 1:1 / 2:1 physical pixels ("pixelated")
+  const r125 = mountRenderer(1.25, 500, 400);
+  r125.win.CanvasRenderer.fitStage(r125.stage, 320, 240);
+  const autoPhys = Number(r125.stage.dataset.physicalScale);
+  assert.ok(Math.abs(autoPhys * 2 - Math.round(autoPhys * 2)) < 1e-6, `Expected half-integer physical fit, got ${autoPhys}`);
+
+  r125.win.CanvasRenderer.setZoom(1.0);
+  r125.win.CanvasRenderer.fitStage(r125.stage, 320, 240);
+  assert.ok(Math.abs(Number(r125.stage.dataset.scale) - 0.8) < 1e-6);
+  assert.ok(Math.abs(Number(r125.stage.dataset.physicalScale) - 1.0) < 1e-6);
+  assert.equal(r125.canvas.style.imageRendering, "pixelated");
+
+  r125.win.CanvasRenderer.setZoom(2.0);
+  r125.win.CanvasRenderer.fitStage(r125.stage, 320, 240);
+  assert.ok(Math.abs(Number(r125.stage.dataset.scale) - 1.6) < 1e-6);
+  assert.ok(Math.abs(Number(r125.stage.dataset.physicalScale) - 2.0) < 1e-6);
+  assert.equal(r125.canvas.style.imageRendering, "pixelated");
+
+  // 3. 150% Windows DPR: 100% is exact 1:1 physical ("pixelated"), 150% is smooth ("auto")
+  const r150 = mountRenderer(1.5, 600, 480);
+  r150.win.CanvasRenderer.setZoom(1.0);
+  r150.win.CanvasRenderer.fitStage(r150.stage, 320, 240);
+  assert.ok(Math.abs(Number(r150.stage.dataset.physicalScale) - 1.0) < 1e-6);
+  assert.equal(r150.canvas.style.imageRendering, "pixelated");
+
+  r150.win.CanvasRenderer.setZoom(1.5);
+  r150.win.CanvasRenderer.fitStage(r150.stage, 320, 240);
+  assert.ok(Math.abs(Number(r150.stage.dataset.physicalScale) - 1.5) < 1e-6);
+  assert.equal(r150.canvas.style.imageRendering, "auto");
 });

@@ -15,6 +15,7 @@ from typing import Any
 
 from application.document_lifecycle import (
     canonical_dsl_text,
+    FILE_DIALOG_LOCK,
     pick_open_file,
     pick_open_json_file,
     pick_save_json_file,
@@ -66,6 +67,15 @@ class _ExportRequest:
 
 
 class ProjectIO:
+    @staticmethod
+    def _run_exclusive_picker(picker):
+        if not FILE_DIALOG_LOCK.acquire(blocking=False):
+            return None, {"ok": False, "busy": True, "cancelled": True, "error": "已有文件对话框打开，请先完成或取消当前操作"}
+        try:
+            return picker(), None
+        finally:
+            FILE_DIALOG_LOCK.release()
+
     def _prepare_unlocked_file_pick(self, name: str, payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Run blocking Tk file/folder pickers OUTSIDE self._command_lock so concurrent reads/previews never stall."""
         if not isinstance(payload, dict):
@@ -75,7 +85,9 @@ class ProjectIO:
                 if not self._desktop_file_io or self._guard_dirty_replace(payload):
                     return payload, None
                 initial = self._document_path.parent if self._document_path else Path.home()
-            chosen = pick_open_json_file(title="打开 DSL", initialdir=initial)
+            chosen, busy = self._run_exclusive_picker(lambda: pick_open_json_file(title="打开 DSL", initialdir=initial))
+            if busy is not None:
+                return payload, busy
             if chosen is None:
                 with self._command_lock:
                     self.status.configure(text="已取消打开")
@@ -93,11 +105,13 @@ class ProjectIO:
                 path = self._document_path
                 initialdir = path.parent if path else Path.home()
                 initialfile = path.name if path else "project.json"
-            chosen = pick_save_json_file(
+            chosen, busy = self._run_exclusive_picker(lambda: pick_save_json_file(
                 title="另存为" if need_pick else "保存 DSL",
                 initialdir=initialdir,
                 initialfile=initialfile,
-            )
+            ))
+            if busy is not None:
+                return payload, busy
             if chosen is None:
                 with self._command_lock:
                     self.status.configure(text="已取消保存")
@@ -113,7 +127,9 @@ class ProjectIO:
                     or (str(self._document_path.parent / "generated") if self._document_path else str(DEFAULT_GENERATED_DIR))
                 )
             picker_start = default_dir if default_dir.is_dir() else (default_dir.parent if default_dir.parent.is_dir() else DEFAULT_GENERATED_DIR)
-            chosen = pick_directory(title="选择生成目录", initialdir=picker_start)
+            chosen, busy = self._run_exclusive_picker(lambda: pick_directory(title="选择生成目录", initialdir=picker_start))
+            if busy is not None:
+                return payload, busy
             if chosen is None:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "folder": str(chosen)}, None
@@ -123,8 +139,14 @@ class ProjectIO:
                 if not self._desktop_file_io or self._guard_dirty_replace(payload):
                     return payload, None
                 start = self._resources.project_dir or Path.home()
-            src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
-            dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
+            def _pick_unpack():
+                src_picked = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
+                dest_picked = pick_directory(title="展开工程到目录", initialdir=start) if src_picked else None
+                return src_picked, dest_picked
+            picked, busy = self._run_exclusive_picker(_pick_unpack)
+            if busy is not None:
+                return payload, busy
+            src, dest = picked
             if not dest:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_archive_src": str(src), "_picked_archive_dest": str(dest)}, None
@@ -135,7 +157,11 @@ class ProjectIO:
                     return payload, None
                 start = self._resources.project_dir or Path.home()
                 init_file = (self._document_path.stem if self._document_path else "project") + ".lvglproj.zip"
-            dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip", initialfile=init_file)
+            dst, busy = self._run_exclusive_picker(
+                lambda: pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip", initialfile=init_file)
+            )
+            if busy is not None:
+                return payload, busy
             if not dst:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_archive_dst": str(dst)}, None
@@ -145,7 +171,11 @@ class ProjectIO:
                 if not self._desktop_file_io or not self._resources.project_dir:
                     return payload, None
                 start = self._resources.project_dir
-            src = pick_open_file(title="导入项目字体", initialdir=start, filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
+            src, busy = self._run_exclusive_picker(
+                lambda: pick_open_file(title="导入项目字体", initialdir=start, filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
+            )
+            if busy is not None:
+                return payload, busy
             if not src:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_font": str(src)}, None
@@ -155,7 +185,11 @@ class ProjectIO:
                 if not self._desktop_file_io or not self._resources.project_dir:
                     return payload, None
                 start = self._document_path.parent if self._document_path else Path.home()
-            chosen = pick_open_file(title="选择 MP4 视频", initialdir=start, filetypes=[("MP4 视频", "*.mp4")])
+            chosen, busy = self._run_exclusive_picker(
+                lambda: pick_open_file(title="选择 MP4 视频", initialdir=start, filetypes=[("MP4 视频", "*.mp4")])
+            )
+            if busy is not None:
+                return payload, busy
             if chosen is None:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_video": str(chosen)}, None
@@ -723,7 +757,15 @@ class ProjectIO:
 
         path = path.absolute()
         revision = self._document.revision
-        data = canonical_dsl_text(self._document.spec).encode("utf-8")
+        prev_path = self._document_path
+        is_save_as_copy = bool(save_as and prev_path is not None and path != prev_path)
+        existing_id = str(self._document.spec.get("project_id") or "").strip()
+        new_project_id: str | None = None
+        spec_to_save = self._document.spec
+        if is_save_as_copy or not existing_id:
+            new_project_id = uuid.uuid4().hex[:16]
+            spec_to_save = {**self._document.spec, "project_id": new_project_id}
+        data = canonical_dsl_text(spec_to_save).encode("utf-8")
         fingerprint_before_write = hashlib.sha256(data).hexdigest()
         target = self._resources if path == self._document_path else replace(
             self._resources, image_dir=path.parent / "images", token=uuid.uuid4().hex,
@@ -734,7 +776,7 @@ class ProjectIO:
             if path == self._document_path and not payload.get("force_overwrite") and expected != self._disk_fingerprint:
                 self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
                 return {"ok": False, "conflict": True, "path": str(path), "message": self.status.cget("text")}
-            files = portable_asset_intents(self._document.spec, self._resources, target)
+            files = portable_asset_intents(spec_to_save, self._resources, target)
             if path in files:
                 raise AssetConflict(f"工程路径与图片冲突: {path}")
             files[path] = (expected, data)
@@ -750,6 +792,11 @@ class ProjectIO:
             return {"ok": False, "error": str(exc)}
 
         # 保存期间若文档又变了，基线只对齐已写入内容，保留未保存标记。
+        if new_project_id is not None and self._document.revision == revision:
+            self._document.spec["project_id"] = new_project_id
+            self._cached_spec_fingerprint = None
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", canonical_dsl_text(self._document.spec))
         self._document_path = path
         if target is not self._resources:
             self._set_project_assets(target)
@@ -826,6 +873,7 @@ class ProjectIO:
             project = normalize_project(draft.document)
             validate_spec(project)
             path = Path(draft.document_path).absolute() if draft.document_path else None
+            self._ensure_project_id(project, path)
             if path is not None:
                 recover_publication(document=path)
             resources = self._resources_for_document(path)
@@ -903,10 +951,22 @@ class ProjectIO:
         folder = path.absolute().parent / "images" if path is not None else self._recovery.asset_workspace(uuid.uuid4().hex)
         return replace(self._resources, image_dir=folder, token=uuid.uuid4().hex)
 
+    @staticmethod
+    def _ensure_project_id(project: dict[str, Any], path: Path | None) -> None:
+        if str(project.get("project_id") or "").strip():
+            return
+        if path is not None:
+            resolved = Path(path).resolve().as_posix().casefold()
+            project["project_id"] = hashlib.sha256(f"legacy-project:{resolved}".encode("utf-8")).hexdigest()[:16]
+        else:
+            digest = hashlib.sha256(f"legacy-content:{canonical_dsl_text(project)}".encode("utf-8")).hexdigest()[:16]
+            project["project_id"] = digest
+
     def _load_text(self, content: str, *, path: Path | None = None, mark_saved: bool = True,
                    disk_digest: str | None = None) -> None:
         # 先读取校验，再替换文档；失败不得清空现有工程。
         project = self._parse_and_validate_project(content)
+        self._ensure_project_id(project, path)
         self._set_project_assets(self._resources_for_document(path))
         self._apply_validated_project(project, keep_history=False)
         if mark_saved:
@@ -919,7 +979,8 @@ class ProjectIO:
         self._document.json_error = None
 
     def new_blank_project(self) -> None:
-        self._load_text(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n", path=None, mark_saved=True)
+        project = {**empty_project(), "project_id": uuid.uuid4().hex[:16]}
+        self._load_text(json.dumps(project, ensure_ascii=False, indent=2) + "\n", path=None, mark_saved=True)
         self.status.configure(text="已新建空白工程")
 
     def _import_json_from_editor(self) -> None:

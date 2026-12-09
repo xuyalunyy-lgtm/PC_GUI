@@ -261,6 +261,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "drawer_height": 240,
             "page_panel_height": 260,
             "page_panel_collapsed": False,
+            "show_welcome": True,
         }
         self.last_generated_dir: Path | None = None
         self.recent_projects: list[str] = []
@@ -1286,6 +1287,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 )
                 if not isinstance(self._workspace_layout.get("page_panel_collapsed"), bool):
                     self._workspace_layout["page_panel_collapsed"] = False
+                self._workspace_layout["show_welcome"] = bool(self._workspace_layout.get("show_welcome", True))
                 # Normalize values loaded from hand-edited/older settings so a
                 # malformed width cannot make the inspector disappear or starve
                 # the canvas.  Persist once so the next launch is deterministic.
@@ -1304,6 +1306,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         )
         if not isinstance(self._workspace_layout.get("page_panel_collapsed"), bool):
             self._workspace_layout["page_panel_collapsed"] = False
+        self._workspace_layout["show_welcome"] = bool(self._workspace_layout.get("show_welcome", True))
         payload = {
             "workspace_layout": dict(self._workspace_layout),
             "recent_projects": list(self.recent_projects),
@@ -1469,6 +1472,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             )
         if isinstance(layout.get("page_panel_collapsed"), bool):
             self._workspace_layout["page_panel_collapsed"] = layout["page_panel_collapsed"]
+        if "show_welcome" in layout:
+            self._workspace_layout["show_welcome"] = bool(layout["show_welcome"])
         for key in ("left_width", "right_width", "zoom", "drawer_height", "layout_version"):
             if key in layout:
                 try:

@@ -689,8 +689,32 @@
     }
   }
 
+  let fileDialogActive = false;
+  function isFileDialogCommand(name, payload) {
+    if (!desktopFileIo && name !== "pick_output_folder") return false;
+    if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project" || name === "import_video") return true;
+    if (name === "open_file") return !(payload && payload.path);
+    if (name === "save_as") return !(payload && payload._picked_save_path);
+    if (name === "save") return !(lastUiState && lastUiState.document_path) && !(payload && payload._picked_save_path);
+    if (name === "set_asset_settings") return !!(payload && payload.import_font);
+    return false;
+  }
+
   function commandAsync(name, payload) {
-    return commandClient.commandAsync(name, payload);
+    if (!isFileDialogCommand(name, payload)) {
+      return commandClient.commandAsync(name, payload);
+    }
+    if (fileDialogActive) {
+      return Promise.resolve({ ok: false, busy: true, cancelled: true, error: "已有文件对话框打开，请先完成或取消当前操作" });
+    }
+    fileDialogActive = true;
+    const appEl = typeof $ === "function" ? $("app") : null;
+    const prevInert = appEl ? !!appEl.inert : false;
+    if (appEl) appEl.inert = true;
+    return Promise.resolve(commandClient.commandAsync(name, payload)).finally(() => {
+      fileDialogActive = false;
+      if (appEl) appEl.inert = prevInert;
+    });
   }
 
   function sdkOptions() {
@@ -962,15 +986,16 @@
   }
 
   let welcomeDismissed = false;
-  const WELCOME_PREF_KEY = "lvglgui.showWelcome";
-  function shouldShowWelcomeOnStart() {
+  function shouldShowWelcomeOnStart(state) {
     if (welcomeDismissed) return false;
     try {
       const params = new URLSearchParams(window.location.search || "");
       if (params.get("automation")) return false;
-      if (window.localStorage && window.localStorage.getItem(WELCOME_PREF_KEY) === "0") return false;
     } catch (_err) {}
-    return true;
+    const pref = state && state.workspace_layout && typeof state.workspace_layout.show_welcome === "boolean"
+      ? state.workspace_layout.show_welcome
+      : workspaceLayout.show_welcome;
+    return pref !== false;
   }
   function closeWelcome() {
     welcomeDismissed = true;
@@ -1029,9 +1054,10 @@
     }
     const toggle = $("welcome-show-on-start");
     if (toggle) {
-      try {
-        toggle.checked = !(window.localStorage && window.localStorage.getItem(WELCOME_PREF_KEY) === "0");
-      } catch (_err) { toggle.checked = true; }
+      const pref = state && state.workspace_layout && typeof state.workspace_layout.show_welcome === "boolean"
+        ? state.workspace_layout.show_welcome
+        : workspaceLayout.show_welcome;
+      toggle.checked = pref !== false;
     }
   }
   if ($("welcome-close")) $("welcome-close").addEventListener("click", closeWelcome);
@@ -1040,7 +1066,8 @@
   if ($("welcome-example")) $("welcome-example").addEventListener("click", async () => { closeWelcome(); await loadExample(); });
   if ($("welcome-show-on-start")) {
     $("welcome-show-on-start").addEventListener("change", (ev) => {
-      try { window.localStorage?.setItem(WELCOME_PREF_KEY, ev.target.checked ? "1" : "0"); } catch (_err) {}
+      workspaceLayout.show_welcome = !!ev.target.checked;
+      persistWorkspaceLayout(true);
     });
   }
 
@@ -2062,7 +2089,7 @@
       safeRender("标题栏", () => updateFileTitle(next));
       if (fieldsChanged(previous, next, "recent_projects")) {
         safeRender("最近工程", () => renderRecentProjects(next.recent_projects));
-        if (!welcomeDismissed && !next.document_path && shouldShowWelcomeOnStart() && $("welcome-overlay")) {
+        if (!welcomeDismissed && !next.document_path && shouldShowWelcomeOnStart(next) && $("welcome-overlay")) {
           openWelcome(next);
         } else if ($("welcome-overlay") && !$("welcome-overlay").hidden) {
           renderWelcomeContent(next);
@@ -3934,8 +3961,9 @@
         const stage = $("stage");
         const oldRect = stage.getBoundingClientRect();
         const oldScale = Number(stage.dataset.scale) || 1;
+        const oldPhysScale = Number(stage.dataset.physicalScale) || (oldScale * (Number(stage.dataset.dpr) || 1));
         const point = { x: (pending.clientX - oldRect.left) / oldScale, y: (pending.clientY - oldRect.top) / oldScale };
-        const zoom = stepZoomStop(oldScale * 100, pending.steps);
+        const zoom = stepZoomStop(oldPhysScale * 100, pending.steps);
         if (mode) mode.value = "manual";
         if (input) {
           input.value = String(zoom);
@@ -3989,6 +4017,10 @@
 
   window.addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented) return;
+    if (fileDialogActive) {
+      ev.preventDefault();
+      return;
+    }
     if (ev.isComposing || ev.keyCode === 229) {
       if (ev.key === "F5") ev.preventDefault();
       return;
@@ -4114,6 +4146,7 @@
     drawer_height: 240,
     page_panel_collapsed: false,
     page_panel_height: 260,
+    show_welcome: true,
   };
   window.__workspaceLayout = workspaceLayout;
   let layoutSaveTimer = null;
@@ -4173,6 +4206,8 @@
       zoomPct.disabled = (workspaceLayout.zoom_mode || "fit") === "fit";
       $("manual-zoom").hidden = zoomPct.disabled;
     }
+    const welcomeToggle = $("welcome-show-on-start");
+    if (welcomeToggle) welcomeToggle.checked = workspaceLayout.show_welcome !== false;
     if (incomingVersion < 2) persistWorkspaceLayout();
     if (window.CanvasRenderer && typeof window.CanvasRenderer.setZoom === "function") {
       window.CanvasRenderer.setZoom(workspaceLayout.zoom_mode === "fit" ? "fit" : (Number(workspaceLayout.zoom) || 100) / 100);
@@ -4194,17 +4229,22 @@
     }
   }
 
-  function persistWorkspaceLayout() {
+  function persistWorkspaceLayout(immediate = false) {
     clearTimeout(layoutSaveTimer);
     const sequence = ++layoutSaveSequence;
     layoutSavePending = true;
-    layoutSaveTimer = setTimeout(async () => {
+    const flush = async () => {
       layoutSaveTimer = null;
       const result = await commandAsync("set_workspace_layout", { workspace_layout: Object.assign({}, workspaceLayout) });
       if (sequence !== layoutSaveSequence) return;
       layoutSavePending = false;
       if (!result.ok) $("status").textContent = "布局设置保存失败：" + (result.error || "请重试");
-    }, 150);
+    };
+    if (immediate) {
+      void flush();
+    } else {
+      layoutSaveTimer = setTimeout(flush, 150);
+    }
   }
   window.__persistWorkspaceLayout = persistWorkspaceLayout;
   $("workspace-theme").addEventListener("change", (event) => {

@@ -22,6 +22,8 @@
     cycleKey: "",
     cycleIndex: 0,
     hoveredId: null,
+    hoverRaf: 0,
+    pendingHoverPoint: null,
 
     bind(roots) {
       this.roots = roots;
@@ -115,11 +117,28 @@
     },
 
     clearHover() {
+      this.pendingHoverPoint = null;
+      if (this.hoverRaf) {
+        global.cancelAnimationFrame(this.hoverRaf);
+        this.hoverRaf = 0;
+      }
       if (this.hoveredId == null) return;
       this.hoveredId = null;
       if (global.CanvasRenderer && typeof global.CanvasRenderer.updateHover === "function") {
         global.CanvasRenderer.updateHover(this.scene, this.roots, null);
       }
+    },
+
+    _scheduleHoverUpdate(ev) {
+      this.pendingHoverPoint = { clientX: ev.clientX, clientY: ev.clientY };
+      if (this.hoverRaf) return;
+      this.hoverRaf = global.requestAnimationFrame(() => {
+        this.hoverRaf = 0;
+        const point = this.pendingHoverPoint;
+        this.pendingHoverPoint = null;
+        if (!point || this.drag) return;
+        this._updateHoverFromEvent(point);
+      });
     },
 
     _updateHoverFromEvent(ev) {
@@ -535,8 +554,8 @@
       if (!this.drag) {
         if (ev && ev.target && this.roots && this.roots.stage && typeof this.roots.stage.contains === "function"
             && this.roots.stage.contains(ev.target)) {
-          this._updateHoverFromEvent(ev);
-        } else if (this.hoveredId != null) {
+          this._scheduleHoverUpdate(ev);
+        } else if (this.hoveredId != null || this.hoverRaf || this.pendingHoverPoint) {
           this.clearHover();
         }
         return;

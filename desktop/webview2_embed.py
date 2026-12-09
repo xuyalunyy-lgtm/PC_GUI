@@ -19,7 +19,7 @@ from ctypes.wintypes import BOOL, DWORD, HWND, LPARAM
 from pathlib import Path
 from typing import Any, Callable
 
-from desktop.canvas_http import CanvasHttpBridge
+from desktop.canvas_http import CanvasHttpBridge, DEFAULT_PREFERRED_PORT
 from infrastructure.paths import PREVIEW_CACHE_DIR, RESOURCE_ROOT
 from infrastructure.project_assets import ProjectAssets
 
@@ -325,7 +325,22 @@ class WebView2Host:
         self._edge_proc: subprocess.Popen[str] | None = None
         self._edge_hwnd: int | None = None
         self._embedded = False
-        self._http = CanvasHttpBridge(canvas_web_directory(), on_message=self._on_http_message)
+        preferred_port: int | None = None
+        if not use_ephemeral:
+            raw_port = os.environ.get("AGENT_GUI_HTTP_PORT", "").strip()
+            if raw_port:
+                try:
+                    parsed_port = int(raw_port)
+                    preferred_port = parsed_port if parsed_port > 0 else None
+                except ValueError:
+                    preferred_port = DEFAULT_PREFERRED_PORT
+            else:
+                preferred_port = DEFAULT_PREFERRED_PORT
+        self._http = CanvasHttpBridge(
+            canvas_web_directory(),
+            on_message=self._on_http_message,
+            preferred_port=preferred_port,
+        )
         preview_root = RESOURCE_ROOT / "preview_wasm"
         if preview_root.is_dir():
             self._http.set_extra_root("preview_wasm", preview_root)
