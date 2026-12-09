@@ -75,7 +75,7 @@ static inline bool ui_overlay_mount(ui_overlay_t *o, ui_overlay_t **top, lv_obj_
     ui_overlay_clear(o->panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_opa(o->panel, LV_OPA_COVER, 0);
     if (font) lv_obj_set_style_text_font(o->panel, font, 0);
-    if (*text) {
+    if (text && *text) {
         lv_obj_t *label = lv_label_create(o->panel);
         if (!label) return false;
         lv_label_set_text(label, text);
