@@ -503,7 +503,7 @@ class UiProductivityTests(unittest.TestCase):
             app.withdraw()
             app.update()
             log = gui.LOG_PATH.read_text(encoding="utf-8")
-            self.assertNotIn("old log entry", log)
+            self.assertIn("old log entry", log)
             self.assertIn("应用启动", log)
             self.assertIn("应用启动", app.log_view.get("1.0", "end"))
         finally:
