@@ -779,11 +779,13 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         return (dest_c_files[0] if need_c else dest_bin_files[0])
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
     font_cache_dir: Path | None = None
-    if converter_ready and os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") != "0":
+    if (converter_ready and os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") != "0"
+            and font.stat().st_size >= 1024 and Path(converter).stat().st_size >= 256):
         from infrastructure.paths import PREVIEW_CACHE_DIR
         cache_base = Path(os.environ["AGENT_GUI_EXPORT_CACHE_DIR"]) if os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") else (PREVIEW_CACHE_DIR / "export_cache")
-        font_digest = _sha256_file(font) if font.is_file() else ""
-        cache_key = hashlib.sha256((cache_manifest + f"# font_sha256: {font_digest}\n").encode("utf-8")).hexdigest()
+        font_digest = _sha256_file(font)
+        conv_digest = _sha256_file(Path(converter))
+        cache_key = hashlib.sha256((cache_manifest + f"# font_sha256: {font_digest}\n# conv_sha256: {conv_digest}\n").encode("utf-8")).hexdigest()
         font_cache_dir = cache_base / "fonts" / cache_key
         cached_manifest_file = font_cache_dir / "ui_project_font.chars.txt"
         cached_expected = [font_cache_dir / p.name for p in required] + ([font_cache_dir / header.name] if need_c else [])
