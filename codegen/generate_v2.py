@@ -39,9 +39,7 @@ from codegen.pipeline import (
 from codegen.project_files import write_generated as _write
 from codegen.runtime_state import (
     emit_route_snapshots,
-    emit_runtime_state_declarations,
-    emit_runtime_state_functions,
-    emit_runtime_state_header,
+    has_mutable_route_widgets,
 )
 from codegen.c_support import BEGIN, END, c_utf8_string
 from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
@@ -74,9 +72,9 @@ def emit_project_styles_files(project: ProjectIR, pooled: dict[str, dict[str, An
     header.comment(f"Generated project-wide const style pool v{project.generator_api_version}")
     header.line("#pragma once")
     header.include_local("lvgl.h")
-    header.blank()
-    for key in pooled:
-        header.line(f"extern const lv_style_t ui_style_{key};")
+    with header.cpp_guard():
+        for key in pooled:
+            header.line(f"extern const lv_style_t ui_style_{key};")
 
     source = CWriter()
     source.comment(f"Generated project-wide const style pool v{project.generator_api_version}")
@@ -233,6 +231,7 @@ def emit_page_files(
     header.include_local("ui_common.h")
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
+    header.begin_cpp_guard()
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
     header.line(f"#define {prefix}_IDENTITY 0x{_page_identity(page):08X}u")
@@ -285,7 +284,6 @@ def emit_page_files(
     header.line("bool initialized;")
     header.line("bool restoring_runtime_state;")
     header.end_block(";")
-    emit_runtime_state_header(header, page)
     header.blank()
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")
     header.line(f"void ui_page_{page.name}_deinit({type_name} *page);")
@@ -301,7 +299,7 @@ def emit_page_files(
     header.line(f"void ui_page_{page.name}_register_group({type_name} *page, lv_group_t *group);")
     if catalog:
         header.line(f"void ui_page_{page.name}_apply_locale({type_name} *page);")
-    emit_runtime_state_declarations(header, page, type_name)
+    header.end_cpp_guard()
 
     source = CWriter()
     source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
@@ -428,7 +426,7 @@ def emit_page_files(
                     elif prop == "text":
                         text = c_utf8_string(str(value))
                         if target.type == "label":
-                            source.line(f"lv_label_set_text({obj}, {text});")
+                            source.line(f"lv_label_set_text_static({obj}, {text});")
                         elif target.type == "checkbox":
                             source.line(f"lv_checkbox_set_text({obj}, {text});")
                         elif target.type == "dropdown":
@@ -438,7 +436,7 @@ def emit_page_files(
                         elif target.type == "textarea":
                             source.line(f"lv_textarea_set_text({obj}, {text});")
                         elif target.type == "button" and target.button_label_ident:
-                            source.line(f"if (page->{target.button_label_ident}) lv_label_set_text(page->{target.button_label_ident}, {text});")
+                            source.line(f"if (page->{target.button_label_ident}) lv_label_set_text_static(page->{target.button_label_ident}, {text});")
                     elif prop == "opa":
                         source.line(f"lv_obj_set_style_opa({obj}, {int(value)}, LV_PART_MAIN);")
             source.end_block()
@@ -468,6 +466,7 @@ def emit_page_files(
         source.line("lv_obj_set_style_text_font(page->root, &ui_project_font, LV_PART_MAIN);")
         source.line("lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);")
     parents = {None: "page->root"}
+    has_fail = bool(page.widgets)
     for widget in page.widgets:
         source.source_marker(widget.dsl_path, entity="widget", object_id=widget.user_id)
         parent_c = parents.get(widget.parent_id, "page->root")
@@ -475,7 +474,7 @@ def emit_page_files(
         skip_pos = parent_is_flex or widget.grid is not None or widget.type == "keyboard"
         if widget.needs_visual_frame and widget.visual_ident:
             source.line(f"page->{widget.visual_ident} = lv_obj_create({parent_c});")
-            source.line(f"if (!page->{widget.visual_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
+            source.line(f"if (!page->{widget.visual_ident}) goto fail;")
             if not skip_pos:
                 source.line(f"lv_obj_set_pos(page->{widget.visual_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
             source.line(f"lv_obj_set_size(page->{widget.visual_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
@@ -498,7 +497,7 @@ def emit_page_files(
                 )
         else:
             source.line(f"page->{widget.c_ident} = {_widget_creation(widget, parent_c, project.lvgl_version)};")
-        source.line(f"if (!page->{widget.c_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
+        source.line(f"if (!page->{widget.c_ident}) goto fail;")
         if widget.needs_visual_frame and widget.visual_ident:
             source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
             source.line(f"lv_obj_set_style_pad_all(page->{widget.c_ident}, 0, LV_PART_MAIN);")
@@ -513,13 +512,13 @@ def emit_page_files(
             else:
                 source.line(f"lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_SCROLLABLE);")
         if widget.type == "label" and "text" in widget.props:
-            source.line(f"lv_label_set_text(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))});")
+            source.line(f"lv_label_set_text_static(page->{widget.c_ident}, {c_utf8_string(str(widget.props['text']))});")
         if widget.needs_button_label and widget.button_label_ident:
             source.line("{")
             source._indent += 1
             source.line(f"page->{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
-            source.line(f"if (!page->{widget.button_label_ident}) {{ ui_page_{page.name}_deinit(page); return false; }}")
-            source.line(f"lv_label_set_text(page->{widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
+            source.line(f"if (!page->{widget.button_label_ident}) goto fail;")
+            source.line(f"lv_label_set_text_static(page->{widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
             source.line(f"lv_obj_center(page->{widget.button_label_ident});")
             source._indent -= 1
             source.line("}")
@@ -527,7 +526,7 @@ def emit_page_files(
             bound_init = next((asset_initializers[b.key] for b in widget.bindings
                                if b.prop == "asset" and b.key in asset_initializers), None)
             _emit_image_source(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
-                               on_failure=f"ui_page_{page.name}_deinit(page); return false;", bound_init=bound_init)
+                               on_failure="goto fail;", bound_init=bound_init)
         if widget.type in {"slider", "bar", "arc"}:
             mn = int(widget.props.get("min_value", 0))
             mx = int(widget.props.get("max_value", 100))
@@ -537,7 +536,7 @@ def emit_page_files(
                 min_value=mn, max_value=mx, value=val,
                 arc_label_expr=f"page->{widget.arc_label_ident}" if widget.arc_label_ident else None,
                 arc_label_text=str(widget.props["text"]) if "text" in widget.props else None,
-                arc_label_fail=f"ui_page_{page.name}_deinit(page); return false;",
+                arc_label_fail="goto fail;",
             )
         emit_text_options_widget(
             source, widget.type, f"page->{widget.c_ident}",
@@ -545,7 +544,7 @@ def emit_page_files(
             selected=widget.props.get("value"),
         )
         emit_content(source, f"page->{widget.c_ident}", widget.content, version=project.lvgl_version, embed_font=embed_font,
-                     value=widget.props.get("value"), failure=f"ui_page_{page.name}_deinit(page); return false;")
+                     value=widget.props.get("value"), failure="goto fail;")
         if widget.type == "textarea":
             height_px = int(getattr(widget.height, "value", 0) or 0) if isinstance(widget.height, PixelSize) else 0
             emit_textarea_config(
@@ -567,8 +566,8 @@ def emit_page_files(
                     # v8 supports const styles but its attachment API lacks const.
                     style = f"(lv_style_t *){style}"
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
-        if embed_font and widget.type != "keyboard" and not (widget.style and "font_size" in widget.style.props):
-            source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
+        if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
+            source.line(f"if (lv_dropdown_get_list(page->{widget.c_ident})) lv_obj_set_style_text_font(lv_dropdown_get_list(page->{widget.c_ident}), &ui_project_font, LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version)
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
@@ -598,6 +597,12 @@ def emit_page_files(
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);")
     source.line("return true;")
+    if has_fail:
+        source._indent -= 1
+        source.line("fail:")
+        source._indent += 1
+        source.line(f"ui_page_{page.name}_deinit(page);")
+        source.line("return false;")
     source.end_block()
 
     source.blank()
@@ -618,19 +623,6 @@ def emit_page_files(
 
     if catalog:
         catalog.page_function(source, project, page)
-    emit_runtime_state_functions(
-        source,
-        page,
-        type_name,
-        widget_access=lambda widget: f"page->{widget.c_ident}",
-        button_label_access=lambda widget: (
-            f"page->{widget.button_label_ident}" if widget.button_label_ident else None
-        ),
-        arc_label_access=lambda widget: (
-            f"page->{widget.arc_label_ident}" if widget.arc_label_ident else None
-        ),
-        page_validity=f"page->initialized && page->identity == {prefix}_IDENTITY",
-    )
 
     def emit_setter(kind: str, key_type: str, value_type: str, body_builder) -> None:
         if not bindings.get(kind):
@@ -752,7 +744,7 @@ def emit_page_files(
 def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str]:
     controls = _project_external_controls(project)
     checked_assets = project.lvgl_version == "8" and any(b.prop == "asset" for _, _, b in controls)
-    has_snapshots = any(page.widgets for page in project.pages)
+    has_snapshots = has_mutable_route_widgets(project)
     controls_by_page: dict[str, list[tuple[WidgetIR, BindingIR]]] = {}
     for page, widget, binding in controls:
         controls_by_page.setdefault(page.name, []).append((widget, binding))
@@ -798,6 +790,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         header.include_local("ui_overlay.h")
     if any(p.timelines for p in project.pages):
         header.include_local("ui_timeline.h")
+    header.begin_cpp_guard()
     presentation.router_interface(header, project)
     header.blank()
     header.begin_block("typedef enum")
@@ -1191,6 +1184,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.line("if (owns_storage) lv_free(router);")
     source.end_block()
     emit_router_locale(header, source, project)
+    header.end_cpp_guard()
     return header.text(), source.text()
 
 
@@ -1198,14 +1192,15 @@ def emit_common_header() -> str:
     w = CWriter()
     w.comment("Shared generated UI types")
     w.line("#pragma once")
-    w.line("typedef struct ui_router_t ui_router_t;")
-    w.blank()
-    w.begin_block("typedef enum")
-    w.line("UI_PAGE_LIFECYCLE_CREATE = 0,")
-    w.line("UI_PAGE_LIFECYCLE_SHOW,")
-    w.line("UI_PAGE_LIFECYCLE_HIDE,")
-    w.line("UI_PAGE_LIFECYCLE_DESTROY")
-    w.end_block(" ui_page_lifecycle_t;")
+    with w.cpp_guard():
+        w.line("typedef struct ui_router_t ui_router_t;")
+        w.blank()
+        w.begin_block("typedef enum")
+        w.line("UI_PAGE_LIFECYCLE_CREATE = 0,")
+        w.line("UI_PAGE_LIFECYCLE_SHOW,")
+        w.line("UI_PAGE_LIFECYCLE_HIDE,")
+        w.line("UI_PAGE_LIFECYCLE_DESTROY")
+        w.end_block(" ui_page_lifecycle_t;")
     return w.text()
 
 
@@ -1215,13 +1210,13 @@ def emit_hooks_header(project: ProjectIR) -> str:
     w.line("#pragma once")
     for page in project.pages:
         w.include_local(f"ui_page_{page.name}.h")
-    w.blank()
-    w.begin_block("typedef struct ui_project_hooks_t")
-    for page in project.pages:
-        w.line(f"ui_page_{page.name}_hooks_t {page.name};")
-    w.end_block(" ui_project_hooks_t;")
-    w.blank()
-    w.line("void ui_user_hooks_configure(ui_project_hooks_t *hooks);")
+    with w.cpp_guard():
+        w.begin_block("typedef struct ui_project_hooks_t")
+        for page in project.pages:
+            w.line(f"ui_page_{page.name}_hooks_t {page.name};")
+        w.end_block(" ui_project_hooks_t;")
+        w.blank()
+        w.line("void ui_user_hooks_configure(ui_project_hooks_t *hooks);")
     return w.text()
 
 
@@ -1295,6 +1290,8 @@ def emit_ui_generated_header(project: ProjectIR) -> str:
         w.include_local(f"ui_page_{page.name}.h")
     for component in project.components:
         w.include_local(f"ui_component_{component.name}.h")
+    with w.cpp_guard():
+        pass
     return w.text()
 
 

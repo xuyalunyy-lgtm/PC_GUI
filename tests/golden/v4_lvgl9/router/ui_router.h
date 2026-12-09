@@ -9,6 +9,10 @@
 #include "ui_page_main.h"
 #include "ui_page_detail.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifndef UI_ROUTER_HISTORY_CAPACITY
 #define UI_ROUTER_HISTORY_CAPACITY 16
 #endif
@@ -70,3 +74,7 @@ UI_API bool ui_router_has_page(const ui_router_t *router);
 UI_API ui_data_bindings_t *ui_router_data_bindings(ui_router_t *router);
 UI_API ui_page_main_t *ui_router_page_main(ui_router_t *router);
 UI_API ui_page_detail_t *ui_router_page_detail(ui_router_t *router);
+
+#ifdef __cplusplus
+}
+#endif

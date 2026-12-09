@@ -7,3 +7,11 @@
 #include "ui_page_main.h"
 #include "ui_page_detail.h"
 #include "ui_component_metric_badge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifdef __cplusplus
+}
+#endif

@@ -5,6 +5,10 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum { UI_FADE = 1, UI_MOVE_LEFT, UI_MOVE_RIGHT, UI_OVER_LEFT, UI_OVER_RIGHT };
 
 static inline void ui_motion_x(void *obj, int32_t value)
@@ -129,3 +133,7 @@ static inline void ui_motion_present(lv_obj_t *old_pixels, lv_obj_t *page, int k
     lv_screen_load_anim(screen, effects[kind], ms, 0, true);
 #endif
 }
+
+#ifdef __cplusplus
+}
+#endif

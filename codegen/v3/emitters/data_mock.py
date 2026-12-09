@@ -17,7 +17,7 @@ def emit_mock_data_port(project: ProjectIR) -> tuple[str, str]:
     header.line("#pragma once")
     header.include_local("ui_data_port.h")
     header.include_sys("stddef.h")
-    header.blank()
+    header.begin_cpp_guard()
     header.line(f"#define UI_MOCK_DATA_STRING_CAPACITY {max(2, int(getattr(project, 'string_capacity', 256) or 256))}u")
     header.begin_block("typedef struct ui_mock_data_entry_t")
     header.line("const char *point;")
@@ -255,6 +255,7 @@ def emit_mock_data_port(project: ProjectIR) -> tuple[str, str]:
     source.line("if (mock->command_ack) mock->command_ack(mock->command_ack_context, &request, !mock->reject_commands, NULL);")
     source.line("return true;")
     source.end_block()
+    header.end_cpp_guard()
     return header.text(), source.text()
 
 

@@ -3,6 +3,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #if LVGL_VERSION_MAJOR != 8
 #error "This UI was generated for LVGL 8"
 #endif
@@ -124,5 +128,9 @@ failed:
 static inline bool ui_image_set_src(lv_obj_t *box, const void *src) {
     ui_image_update_t update = {box, NULL};
     return ui_images_set_src(&update, 1, src);
+}
+#endif
+
+#ifdef __cplusplus
 }
 #endif

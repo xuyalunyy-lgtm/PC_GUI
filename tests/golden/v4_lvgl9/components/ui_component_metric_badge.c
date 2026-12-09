@@ -20,9 +20,8 @@ UI_API bool ui_component_metric_badge_init(ui_component_metric_badge_t *comp, ui
     if (!comp->widgets.lbl) { ui_component_metric_badge_deinit(comp); return false; }
     lv_obj_set_pos(comp->widgets.lbl, 6, 10);
     lv_obj_set_size(comp->widgets.lbl, 108, 24);
-    lv_label_set_text(comp->widgets.lbl, "{caption}");
+    lv_label_set_text_static(comp->widgets.lbl, "{caption}");
     lv_obj_add_style(comp->widgets.lbl, &ui_style_d152860ec5abfb58, LV_PART_MAIN);
-    lv_obj_set_style_text_font(comp->widgets.lbl, &ui_project_font, LV_PART_MAIN);
     if (!ui_component_metric_badge_apply_props(comp, props)) { ui_component_metric_badge_deinit(comp); return false; }
     comp->initialized = true;
     return true;

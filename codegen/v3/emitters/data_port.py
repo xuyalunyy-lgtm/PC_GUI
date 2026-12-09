@@ -39,7 +39,7 @@ def emit_data_port_header(*, api_version: int = 3) -> str:
     w.line("#pragma once")
     w.include_sys("stdbool.h")
     w.include_sys("stdint.h")
-    w.blank()
+    w.begin_cpp_guard()
     w.begin_block("typedef enum")
     w.line("UI_DATA_VALUE_NUMBER = 0,")
     w.line("UI_DATA_VALUE_BOOLEAN,")
@@ -120,12 +120,13 @@ def emit_data_port_header(*, api_version: int = 3) -> str:
     w.line("bool (*subscribe_sample_point)(void *context, const char *point, ui_data_sample_cb_t callback, void *callback_context);")
     w.line("void (*unsubscribe_sample_point)(void *context, const char *point, ui_data_sample_cb_t callback, void *callback_context);")
     w.end_block(" ui_data_port_t;")
+    w.end_cpp_guard()
     return w.text()
 
 
 def emit_device_port_stub() -> tuple[str, str]:
     """A preserved user integration seam for the board/application layer."""
-    header = """#pragma once\n#include \"ui_data_port.h\"\n\n/*\n * Populate this port with your board, fieldbus, network or application model.\n * The generated UI never includes a simulator or transport implementation.\n */\nvoid ui_device_data_port_init(ui_data_port_t *port, void *device_context);\n"""
+    header = """#pragma once\n#include \"ui_data_port.h\"\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n/*\n * Populate this port with your board, fieldbus, network or application model.\n * The generated UI never includes a simulator or transport implementation.\n */\nvoid ui_device_data_port_init(ui_data_port_t *port, void *device_context);\n\n#ifdef __cplusplus\n}\n#endif\n"""
     source = """#include \"ui_device_data_port.h\"\n#include <string.h>\n\nvoid ui_device_data_port_init(ui_data_port_t *port, void *device_context)\n{\n    if (!port) return;\n    memset(port, 0, sizeof(*port));\n    port->context = device_context;\n    /* v2 compatibility: add read/write/subscribe callbacks for a synchronous\n       port. A successful write() is treated as immediate acceptance. */\n    /* v3: prefer write_async, command_async, point subscriptions and the\n       metadata sample callback; acknowledgements carry independent request\n       ordering and never touch page internals. */\n}\n"""
     return header, source
 

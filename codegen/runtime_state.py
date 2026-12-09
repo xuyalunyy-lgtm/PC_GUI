@@ -37,8 +37,48 @@ def _tracks_value(widget: Any) -> bool:
     return _kind(widget) in {"slider", "bar", "arc", "spinbox", "dropdown", "roller"}
 
 
+_INTERACTIVE_ROUTE_KINDS = frozenset({
+    "switch", "checkbox", "slider", "arc", "spinbox", "dropdown", "roller", "textarea",
+})
+_MUTATING_EVENT_ACTIONS = frozenset({"show", "hide", "toggle", "set"})
+
+
 def _tracks_text(widget: Any) -> bool:
-    return _kind(widget) in {"label", "textarea"} or bool(getattr(widget, "button_label_ident", None))
+    return (
+        _kind(widget) in {"label", "textarea"}
+        or bool(getattr(widget, "button_label_ident", None))
+        or bool(getattr(widget, "arc_label_ident", None))
+    )
+
+
+def _page_event_targets(page: Any) -> set[str]:
+    targets: set[str] = set()
+    for widget in getattr(page, "widgets", ()) or ():
+        for event in getattr(widget, "events", ()) or ():
+            if getattr(event, "action", None) in _MUTATING_EVENT_ACTIONS:
+                target = (getattr(event, "payload", None) or {}).get("target")
+                if target:
+                    targets.add(str(target))
+    return targets
+
+
+def mutable_route_widgets(page: Any) -> list[Any]:
+    """Return only widgets whose runtime state can change after page creation."""
+    targets = _page_event_targets(page)
+    result: list[Any] = []
+    for widget in getattr(page, "widgets", ()) or ():
+        kind = _kind(widget)
+        if (
+            kind in _INTERACTIVE_ROUTE_KINDS
+            or bool(getattr(widget, "bindings", None))
+            or str(getattr(widget, "user_id", "") or "") in targets
+        ):
+            result.append(widget)
+    return result
+
+
+def has_mutable_route_widgets(project: ProjectIR) -> bool:
+    return any(mutable_route_widgets(page) for page in project.pages)
 
 
 def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = False) -> None:
@@ -103,12 +143,7 @@ def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str 
         source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value, LV_ANIM_OFF);")
     elif kind in {"arc", "spinbox"}:
         source.line(f"if ({obj}) lv_{kind}_set_value({obj}, state->{ident}_value);")
-        if arc_label:
-            source.begin_block(f"if ({arc_label})")
-            source.line("char buf[16];")
-            source.line(f"lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->{ident}_value);")
-            source.line(f"lv_label_set_text({arc_label}, buf);")
-            source.end_block()
+        _ = arc_label
     elif kind == "dropdown":
         source.line(f"if ({obj}) lv_dropdown_set_selected({obj}, (uint32_t)state->{ident}_value);")
     elif kind == "roller":
@@ -130,7 +165,9 @@ def emit_runtime_state_functions(
     state_type = runtime_state_type_name(page)
     text_widgets = {
         widget.c_ident: (
-            button_label_access(widget) or widget_access(widget),
+            button_label_access(widget)
+            or (arc_label_access(widget) if arc_label_access else None)
+            or widget_access(widget),
             f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_get_text",
             f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_set_text",
         ) for widget in page.widgets if _tracks_text(widget)
@@ -191,27 +228,39 @@ def emit_runtime_state_functions(
 
 
 def _route_kind(widget: WidgetIR) -> str:
+    if _tracks_value(widget):
+        return widget.type
     if _tracks_text(widget):
         return "textarea" if widget.type == "textarea" else "label"
     if _tracks_checked(widget):
         return "checked"
-    return widget.type if _tracks_value(widget) else "plain"
+    return "plain"
 
 
 def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     """Emit the v2 router's private state codec and constant page layouts."""
-    widgets = [widget for page in project.pages for widget in page.widgets]
+    page_widgets = {page.name: mutable_route_widgets(page) for page in project.pages}
+    widgets = [widget for page in project.pages for widget in page_widgets[page.name]]
+    if not widgets:
+        return
     kinds = {_route_kind(widget) for widget in widgets}
     value_kinds = sorted({widget.type for widget in widgets if _tracks_value(widget)})
     text_kinds = sorted(kinds & {"label", "textarea"})
-    # Labels retain their bounded snapshot. Editable text must survive navigation
-    # in full; both the sizing pass and the copy pass use this same limit.
-    text_capacity = {
-        ("label",): "UI_PAGE_RUNTIME_TEXT_CAPACITY",
-        ("textarea",): "SIZE_MAX",
-        ("label", "textarea"): "widget->kind == UI_ROUTE_TEXTAREA ? SIZE_MAX : UI_PAGE_RUNTIME_TEXT_CAPACITY",
-    }.get(tuple(text_kinds))
-    arc_labels = any(widget.arc_label_ident for widget in widgets)
+    arc_labels = any(widget.type == "arc" and widget.arc_label_ident for widget in widgets)
+    has_label_text = "label" in text_kinds or arc_labels
+    has_text_stream = bool(text_kinds) or arc_labels
+    if has_label_text and "textarea" in text_kinds:
+        text_capacity = "widget->kind == UI_ROUTE_TEXTAREA ? SIZE_MAX : UI_PAGE_RUNTIME_TEXT_CAPACITY"
+    elif "textarea" in text_kinds:
+        text_capacity = "SIZE_MAX"
+    elif has_label_text:
+        text_capacity = "UI_PAGE_RUNTIME_TEXT_CAPACITY"
+    else:
+        text_capacity = None
+    if has_label_text:
+        source.line("#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY")
+        source.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {RUNTIME_TEXT_CAPACITY}")
+        source.line("#endif")
     source.begin_block("typedef enum")
     for kind in sorted(kinds):
         source.line(f"UI_ROUTE_{kind.upper()},")
@@ -234,12 +283,13 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     source.end_block(" ui_route_snapshot_t;")
     source.line("enum { UI_ROUTE_VISIBLE = 1u, UI_ROUTE_IS_CHECKED = 2u };")
     for page in project.pages:
-        if not page.widgets:
+        tracked = page_widgets[page.name]
+        if not tracked:
             continue
         page_type = f"ui_page_{page.name}_t"
         source.blank()
         source.begin_block(f"static const ui_route_widget_t ui_route_widgets_{page.name}[] =")
-        for widget in page.widgets:
+        for widget in tracked:
             label = widget.button_label_ident or widget.arc_label_ident
             offset = f"offsetof({page_type}, {label})" if label else "0u"
             source.line(f"{{offsetof({page_type}, {widget.c_ident}), {offset}, UI_ROUTE_{_route_kind(widget).upper()}}},")
@@ -247,40 +297,48 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     source.blank()
     source.begin_block(f"static const ui_route_layout_t ui_route_layouts[{len(project.pages)}] =")
     for page in project.pages:
-        if page.widgets:
-            count = sum(_tracks_value(widget) for widget in page.widgets)
-            source.line(f"[UI_PAGE_ID_{page.name.upper()}] = {{ui_route_widgets_{page.name}, {len(page.widgets)}u, {count}u, "
+        tracked = page_widgets[page.name]
+        if tracked:
+            count = sum(_tracks_value(widget) for widget in tracked)
+            source.line(f"[UI_PAGE_ID_{page.name.upper()}] = {{ui_route_widgets_{page.name}, {len(tracked)}u, {count}u, "
                         f"offsetof(ui_page_{page.name}_t, restoring_runtime_state)}},")
     source.end_block(";")
     source.blank()
     source.begin_block("static lv_obj_t *ui_route_object(const void *page, size_t offset)")
     source.line("return *(lv_obj_t *const *)((const unsigned char *)page + offset);")
     source.end_block()
-    if text_kinds:
+    if has_text_stream:
         source.blank()
         _emit_text_length(source)
         source.blank()
         source.begin_block("static const char *ui_route_text(const void *page, const ui_route_widget_t *widget, lv_obj_t *obj)")
-        if "label" in text_kinds:
+        if has_label_text:
             source.line("if (widget->label_offset) obj = ui_route_object(page, widget->label_offset);")
         else:
             source.line("(void)page;")
             source.line("(void)widget;")
         source.line("if (!obj) return NULL;")
-        if len(text_kinds) == 2:
+        if "textarea" in text_kinds and has_label_text:
             source.line("if (widget->kind == UI_ROUTE_TEXTAREA) return lv_textarea_get_text(obj);")
-        source.line(f"return lv_{text_kinds[0]}_get_text(obj);")
+            source.line("return lv_label_get_text(obj);")
+        elif "textarea" in text_kinds:
+            source.line("return lv_textarea_get_text(obj);")
+        else:
+            source.line("return lv_label_get_text(obj);")
         source.end_block()
 
     source.blank()
     source.begin_block("static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, ui_route_snapshot_t **saved)")
     source.line("if (!layout->count) return true;")
     source.line("size_t bytes = sizeof(ui_route_snapshot_t) + layout->value_count * sizeof(int32_t) + layout->count;")
-    if text_kinds:
+    if has_text_stream:
         source.comment("Size first so a failed allocation leaves the active page and snapshot untouched.")
         source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
         source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
-        source.line(f"if ({' && '.join(f'widget->kind != UI_ROUTE_{kind.upper()}' for kind in text_kinds)}) continue;")
+        text_conds = [f"widget->kind == UI_ROUTE_{kind.upper()}" for kind in text_kinds]
+        if arc_labels:
+            text_conds.append("(widget->kind == UI_ROUTE_ARC && widget->label_offset != 0u)")
+        source.line(f"if (!({' || '.join(text_conds)})) continue;")
         source.line("const char *value = ui_route_text(page, widget, ui_route_object(page, widget->object_offset));")
         source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
         source.line("if (length >= SIZE_MAX - bytes) return false;")
@@ -297,7 +355,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     if value_kinds:
         source.line("int32_t *value_slot = state->values;")
     source.line("unsigned char *flags = (unsigned char *)state + offsetof(ui_route_snapshot_t, values) + layout->value_count * sizeof(int32_t);")
-    if text_kinds:
+    if has_text_stream:
         source.line("char *text = (char *)(flags + layout->count);")
     source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
     source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
@@ -311,9 +369,22 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
             source.line("    break;")
         for kind in value_kinds:
             prop = "selected" if kind in {"dropdown", "roller"} else "value"
-            source.line(f"case UI_ROUTE_{kind.upper()}:")
-            source.line(f"    *value_slot++ = obj ? (int32_t)lv_{kind}_get_{prop}(obj) : 0;")
-            source.line("    break;")
+            if kind == "arc" and arc_labels:
+                source.begin_block("case UI_ROUTE_ARC:")
+                source.line("*value_slot++ = obj ? (int32_t)lv_arc_get_value(obj) : 0;")
+                source.begin_block("if (widget->label_offset)")
+                source.line("const char *value = ui_route_text(page, widget, obj);")
+                source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
+                source.line("if (length) memcpy(text, value, length);")
+                source.line("text[length] = '\\0';")
+                source.line("text += length + 1u;")
+                source.end_block()
+                source.line("break;")
+                source.end_block()
+            else:
+                source.line(f"case UI_ROUTE_{kind.upper()}:")
+                source.line(f"    *value_slot++ = obj ? (int32_t)lv_{kind}_get_{prop}(obj) : 0;")
+                source.line("    break;")
         for kind in text_kinds[:-1]:
             source.line(f"case UI_ROUTE_{kind.upper()}:")
         if text_kinds:
@@ -341,7 +412,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     if value_kinds:
         source.line("const int32_t *value_slot = state->values;")
     source.line("const unsigned char *flags = (const unsigned char *)state + offsetof(ui_route_snapshot_t, values) + layout->value_count * sizeof(int32_t);")
-    if text_kinds:
+    if has_text_stream:
         source.line("const char *text = (const char *)(flags + layout->count);")
     source.begin_block("for (size_t i = 0; i < layout->count; ++i)")
     source.line("const ui_route_widget_t *widget = &layout->widgets[i];")
@@ -363,10 +434,13 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
                 source.begin_block("    if (widget->label_offset)")
                 source.line("lv_obj_t *label = ui_route_object(page, widget->label_offset);")
                 source.begin_block("if (label)")
-                source.line("char buf[16];")
-                source.line('lv_snprintf(buf, sizeof(buf), "%d", (int)*value_slot);')
-                source.line("lv_label_set_text(label, buf);")
+                source.line("#if !LV_USE_TRANSLATION && !LV_USE_ARABIC_PERSIAN_CHARS")
+                source.line("const char *current = lv_label_get_text(label);")
+                source.line("if (!current || strcmp(current, text) != 0 || lv_label_get_long_mode(label) == LV_LABEL_LONG_DOT)")
+                source.line("#endif")
+                source.line("    lv_label_set_text(label, text);")
                 source.end_block()
+                source.line("text += strlen(text) + 1u;")
                 source.end_block()
             source.line("    value_slot++;")
             source.line("    break;")

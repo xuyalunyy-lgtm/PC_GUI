@@ -3,6 +3,10 @@
 #include "lvgl.h"
 #include "ui_common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     const char *caption;
 } ui_component_metric_badge_props_t;
@@ -70,3 +74,7 @@ bool ui_component_metric_badge_set_enabled(ui_component_metric_badge_t *comp, ui
 bool ui_component_metric_badge_set_asset(ui_component_metric_badge_t *comp, ui_component_metric_badge_asset_key_t key, const void *asset);
 bool ui_component_metric_badge_set_bg_color(ui_component_metric_badge_t *comp, ui_component_metric_badge_bg_color_key_t key, uint32_t color);
 bool ui_component_metric_badge_set_text_color(ui_component_metric_badge_t *comp, ui_component_metric_badge_text_color_key_t key, uint32_t color);
+
+#ifdef __cplusplus
+}
+#endif

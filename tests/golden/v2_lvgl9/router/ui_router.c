@@ -7,10 +7,12 @@
 #include "ui_page_main.h"
 #include "ui_page_detail.h"
 
+#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
+#define UI_PAGE_RUNTIME_TEXT_CAPACITY 256
+#endif
 typedef enum {
     UI_ROUTE_DROPDOWN,
     UI_ROUTE_LABEL,
-    UI_ROUTE_PLAIN,
     UI_ROUTE_SLIDER,
 } ui_route_kind_t;
 typedef struct {
@@ -32,21 +34,17 @@ typedef struct {
 enum { UI_ROUTE_VISIBLE = 1u, UI_ROUTE_IS_CHECKED = 2u };
 
 static const ui_route_widget_t ui_route_widgets_main[] = {
-    {offsetof(ui_page_main_t, card_bg), 0u, UI_ROUTE_PLAIN},
-    {offsetof(ui_page_main_t, parent_box), 0u, UI_ROUTE_PLAIN},
     {offsetof(ui_page_main_t, title), 0u, UI_ROUTE_LABEL},
-    {offsetof(ui_page_main_t, power_btn), offsetof(ui_page_main_t, power_btn_label), UI_ROUTE_LABEL},
     {offsetof(ui_page_main_t, speed_slider), 0u, UI_ROUTE_SLIDER},
 };
 
 static const ui_route_widget_t ui_route_widgets_detail[] = {
-    {offsetof(ui_page_detail_t, back_btn), offsetof(ui_page_detail_t, back_btn_label), UI_ROUTE_LABEL},
     {offsetof(ui_page_detail_t, mode_dd), 0u, UI_ROUTE_DROPDOWN},
 };
 
 static const ui_route_layout_t ui_route_layouts[2] = {
-    [UI_PAGE_ID_MAIN] = {ui_route_widgets_main, 5u, 1u, offsetof(ui_page_main_t, restoring_runtime_state)},
-    [UI_PAGE_ID_DETAIL] = {ui_route_widgets_detail, 2u, 1u, offsetof(ui_page_detail_t, restoring_runtime_state)},
+    [UI_PAGE_ID_MAIN] = {ui_route_widgets_main, 2u, 1u, offsetof(ui_page_main_t, restoring_runtime_state)},
+    [UI_PAGE_ID_DETAIL] = {ui_route_widgets_detail, 1u, 1u, offsetof(ui_page_detail_t, restoring_runtime_state)},
 };
 
 static lv_obj_t *ui_route_object(const void *page, size_t offset) {
@@ -73,7 +71,7 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
     /* Size first so a failed allocation leaves the active page and snapshot untouched. */
     for (size_t i = 0; i < layout->count; ++i) {
         const ui_route_widget_t *widget = &layout->widgets[i];
-        if (widget->kind != UI_ROUTE_LABEL) continue;
+        if (!(widget->kind == UI_ROUTE_LABEL)) continue;
         const char *value = ui_route_text(page, widget, ui_route_object(page, widget->object_offset));
         size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);
         if (length >= SIZE_MAX - bytes) return false;
@@ -109,7 +107,6 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
                 text += length + 1u;
                 break;
             }
-            case UI_ROUTE_PLAIN: break;
         }
         flags[i] = bits;
     }
@@ -148,7 +145,6 @@ static void ui_route_restore(void *page, const ui_route_layout_t *layout, const 
                 text += strlen(text) + 1u;
                 break;
             }
-            case UI_ROUTE_PLAIN: break;
         }
     }
     *restoring = false;

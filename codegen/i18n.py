@@ -84,16 +84,17 @@ class LocaleCatalog:
     def emit(self, delivery):
         h, c = CWriter(), CWriter()
         h.line("#pragma once")
-        for tokens, count, name in ((self.locales, "UI_LOCALE_COUNT", "ui_locale_t"),
-                                    (self.columns, "UI_STR_COUNT", "ui_str_id_t")):
-            h.begin_block("typedef enum")
-            for token in tokens:
-                h.line(token + ",")
-            h.line(count)
-            h.end_block(f" {name};")
-        h.line("void ui_i18n_set_locale(ui_locale_t locale);")
-        h.line("ui_locale_t ui_i18n_get_locale(void);")
-        h.line("const char *ui_i18n_tr(ui_str_id_t id);")
+        with h.cpp_guard():
+            for tokens, count, name in ((self.locales, "UI_LOCALE_COUNT", "ui_locale_t"),
+                                        (self.columns, "UI_STR_COUNT", "ui_str_id_t")):
+                h.begin_block("typedef enum")
+                for token in tokens:
+                    h.line(token + ",")
+                h.line(count)
+                h.end_block(f" {name};")
+            h.line("void ui_i18n_set_locale(ui_locale_t locale);")
+            h.line("ui_locale_t ui_i18n_get_locale(void);")
+            h.line("const char *ui_i18n_tr(ui_str_id_t id);")
         c.include_local("ui_i18n.h")
         c.line("static ui_locale_t current_locale = UI_LOCALE_SOURCE;")
         c.begin_block("static const char * const strings[UI_LOCALE_COUNT][UI_STR_COUNT] =")
@@ -136,7 +137,8 @@ class LocaleCatalog:
                 c.line(f"{rename}({obj}, {i}, ui_i18n_tr({title}));")
         elif text:
             if kind in ("button", "label") and label:
-                c.line(f"lv_label_set_text({label}, {text});")
+                setter = "lv_label_set_text" if "props->" in text else "lv_label_set_text_static"
+                c.line(f"{setter}({label}, {text});")
             elif kind == "checkbox":
                 c.line(f"lv_checkbox_set_text({obj}, {text});")
             elif kind in ("dropdown", "roller"):

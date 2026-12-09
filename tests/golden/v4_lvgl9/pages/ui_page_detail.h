@@ -4,6 +4,11 @@
 #include "ui_common.h"
 #include <stdbool.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct ui_page_detail_t ui_page_detail_t;
 typedef struct ui_page_detail_hooks_t ui_page_detail_hooks_t;
 
@@ -91,3 +96,7 @@ bool ui_page_detail_set_text_color(ui_page_detail_t *page, ui_page_detail_text_c
 void ui_page_detail_register_group(ui_page_detail_t *page, lv_group_t *group);
 void ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state);
 void ui_page_detail_restore_runtime_state(ui_page_detail_t *page, const ui_page_detail_runtime_state_t *state);
+
+#ifdef __cplusplus
+}
+#endif

@@ -29,7 +29,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     header.include_sys("stddef.h")
     for page in project.pages:
         header.include_local(f"ui_page_{page.name}.h")
-    header.blank()
+    header.begin_cpp_guard()
     header.line("#ifndef UI_ROUTER_HISTORY_CAPACITY")
     header.line("#define UI_ROUTER_HISTORY_CAPACITY 16")
     header.line("#endif")
@@ -387,4 +387,5 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         source.blank()
 
     emit_router_locale(header, source, project)
+    header.end_cpp_guard()
     return header.text(), source.text()

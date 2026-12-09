@@ -148,7 +148,7 @@ def _emit_set_text(source: CWriter, target: WidgetIR, obj: str, value: str, dsl_
 
     lit = c_utf8_string(value)
     if target.kind == WidgetKind.LABEL:
-        source.line(f"lv_label_set_text({obj}, {lit});")
+        source.line(f"lv_label_set_text_static({obj}, {lit});")
     elif target.kind == WidgetKind.TEXTAREA:
         source.line(f"lv_textarea_set_text({obj}, {lit});")
     elif target.kind == WidgetKind.DROPDOWN:
@@ -158,7 +158,7 @@ def _emit_set_text(source: CWriter, target: WidgetIR, obj: str, value: str, dsl_
     elif target.kind == WidgetKind.CHECKBOX:
         source.line(f"lv_checkbox_set_text({obj}, {lit});")
     elif target.kind == WidgetKind.BUTTON and target.button_label_ident:
-        source.line(f"if ({owner}->internal.{target.button_label_ident}) lv_label_set_text({owner}->internal.{target.button_label_ident}, {lit});")
+        source.line(f"if ({owner}->internal.{target.button_label_ident}) lv_label_set_text_static({owner}->internal.{target.button_label_ident}, {lit});")
     else:
         raise ValueError(f"set text unsupported for '{target.kind.value}' at {dsl_path}")
 

@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     UI_DATA_VALUE_NUMBER = 0,
     UI_DATA_VALUE_BOOLEAN,
@@ -83,3 +87,7 @@ typedef struct ui_data_port_t {
     bool (*subscribe_sample_point)(void *context, const char *point, ui_data_sample_cb_t callback, void *callback_context);
     void (*unsubscribe_sample_point)(void *context, const char *point, ui_data_sample_cb_t callback, void *callback_context);
 } ui_data_port_t;
+
+#ifdef __cplusplus
+}
+#endif

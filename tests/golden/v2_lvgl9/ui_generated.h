@@ -6,3 +6,11 @@
 #include "ui_controls.h"
 #include "ui_page_main.h"
 #include "ui_page_detail.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifdef __cplusplus
+}
+#endif

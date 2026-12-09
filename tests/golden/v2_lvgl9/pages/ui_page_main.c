@@ -31,56 +31,54 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_style_text_opa(page->root, LV_OPA_COVER, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/card_bg","entity":"widget","object_id":"card_bg"} */
     page->card_bg = lv_obj_create(page->root);
-    if (!page->card_bg) { ui_page_main_deinit(page); return false; }
+    if (!page->card_bg) goto fail;
     lv_obj_set_pos(page->card_bg, 8, 8);
     lv_obj_set_size(page->card_bg, 304, 90);
     lv_obj_remove_flag(page->card_bg, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_style(page->card_bg, &ui_style_1f380ffd3655, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->card_bg, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/parent_box","entity":"widget","object_id":"parent_box"} */
     page->parent_box = lv_obj_create(page->root);
-    if (!page->parent_box) { ui_page_main_deinit(page); return false; }
+    if (!page->parent_box) goto fail;
     lv_obj_set_pos(page->parent_box, 8, 106);
     lv_obj_set_size(page->parent_box, 304, 124);
     lv_obj_remove_flag(page->parent_box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_style(page->parent_box, &ui_style_db6a433395f7, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->parent_box, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/title","entity":"widget","object_id":"title"} */
     page->title = lv_label_create(page->parent_box);
-    if (!page->title) { ui_page_main_deinit(page); return false; }
+    if (!page->title) goto fail;
     lv_obj_set_pos(page->title, 12, 8);
     lv_obj_set_size(page->title, 160, 24);
-    lv_label_set_text(page->title, "Status");
+    lv_label_set_text_static(page->title, "Status");
     lv_obj_add_style(page->title, &ui_style_543c6e8d89eb, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->title, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/power_btn","entity":"widget","object_id":"power_btn"} */
     page->power_btn = lv_button_create(page->parent_box);
-    if (!page->power_btn) { ui_page_main_deinit(page); return false; }
+    if (!page->power_btn) goto fail;
     lv_obj_set_pos(page->power_btn, 12, 44);
     lv_obj_set_size(page->power_btn, 110, 36);
     {
         page->power_btn_label = lv_label_create(page->power_btn);
-        if (!page->power_btn_label) { ui_page_main_deinit(page); return false; }
-        lv_label_set_text(page->power_btn_label, "Start");
+        if (!page->power_btn_label) goto fail;
+        lv_label_set_text_static(page->power_btn_label, "Start");
         lv_obj_center(page->power_btn_label);
     }
     lv_obj_add_style(page->power_btn, &ui_style_4cc353fd65f7, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->power_btn, &ui_project_font, LV_PART_MAIN);
     lv_obj_add_style(page->power_btn, &ui_style_7ea8dd10fa56, LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_add_style(page->power_btn, &ui_style_bf4f3c2017cc, LV_PART_MAIN | LV_STATE_DISABLED);
     lv_obj_add_event_cb(page->power_btn, power_btn_clicked_event_cb, LV_EVENT_CLICKED, page);
     /* @ui-source {"dsl_path":"/pages/0/widgets/speed_slider","entity":"widget","object_id":"speed_slider"} */
     page->speed_slider = lv_slider_create(page->parent_box);
-    if (!page->speed_slider) { ui_page_main_deinit(page); return false; }
+    if (!page->speed_slider) goto fail;
     lv_obj_set_pos(page->speed_slider, 140, 54);
     lv_obj_set_size(page->speed_slider, 140, 18);
     lv_slider_set_range(page->speed_slider, 0, 100);
     lv_slider_set_value(page->speed_slider, 45, LV_ANIM_OFF);
-    lv_obj_set_style_text_font(page->speed_slider, &ui_project_font, LV_PART_MAIN);
     page->initialized = true;
     if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);
     if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);
     return true;
+fail:
+    ui_page_main_deinit(page);
+    return false;
 }
 
 void ui_page_main_deinit(ui_page_main_t *page) {
@@ -95,53 +93,6 @@ void ui_page_main_deinit(ui_page_main_t *page) {
 
 lv_obj_t *ui_page_main_root(ui_page_main_t *page) {
     return (page && page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY) ? page->root : NULL;
-}
-
-static size_t ui_snapshot_text_length(const char *value, size_t capacity) {
-    if (!value) return 0u;
-    size_t length = 0u;
-    while (length < capacity - 1u && value[length] != '\0') length++;
-    while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;
-    return length;
-}
-
-static bool ui_capture_text(char *dest, size_t capacity, const char *value) {
-    size_t length = ui_snapshot_text_length(value, capacity);
-    if (length) memcpy(dest, value, length);
-    dest[length] = '\0';
-    return value && value[length] != '\0';
-}
-
-void ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state) {
-    if (!page || !(page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY) || !state) return;
-    if (page->card_bg) state->card_bg_visible = !lv_obj_has_flag(page->card_bg, LV_OBJ_FLAG_HIDDEN);
-    if (page->parent_box) state->parent_box_visible = !lv_obj_has_flag(page->parent_box, LV_OBJ_FLAG_HIDDEN);
-    if (page->title) state->title_visible = !lv_obj_has_flag(page->title, LV_OBJ_FLAG_HIDDEN);
-    if (page->title) state->title_text_truncated = ui_capture_text(state->title_text, sizeof(state->title_text), lv_label_get_text(page->title));
-    if (page->power_btn) state->power_btn_visible = !lv_obj_has_flag(page->power_btn, LV_OBJ_FLAG_HIDDEN);
-    if (page->power_btn_label) state->power_btn_text_truncated = ui_capture_text(state->power_btn_text, sizeof(state->power_btn_text), lv_label_get_text(page->power_btn_label));
-    if (page->speed_slider) state->speed_slider_visible = !lv_obj_has_flag(page->speed_slider, LV_OBJ_FLAG_HIDDEN);
-    if (page->speed_slider) state->speed_slider_value = lv_slider_get_value(page->speed_slider);
-    state->captured = true;
-}
-
-static void ui_restore_visible(lv_obj_t *obj, bool visible) {
-    if (!obj) return;
-    if (visible) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-}
-void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main_runtime_state_t *state) {
-    if (!page || !(page->initialized && page->identity == UI_PAGE_MAIN_IDENTITY) || !state || !state->captured) return;
-    page->restoring_runtime_state = true;
-    ui_restore_visible(page->card_bg, state->card_bg_visible);
-    ui_restore_visible(page->parent_box, state->parent_box_visible);
-    ui_restore_visible(page->title, state->title_visible);
-    if (page->title) lv_label_set_text(page->title, state->title_text);
-    ui_restore_visible(page->power_btn, state->power_btn_visible);
-    if (page->power_btn_label) lv_label_set_text(page->power_btn_label, state->power_btn_text);
-    ui_restore_visible(page->speed_slider, state->speed_slider_visible);
-    if (page->speed_slider) lv_slider_set_value(page->speed_slider, state->speed_slider_value, LV_ANIM_OFF);
-    page->restoring_runtime_state = false;
 }
 
 bool ui_page_main_set_text(ui_page_main_t *page, ui_page_main_text_key_t key, const char * value) {

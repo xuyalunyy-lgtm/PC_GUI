@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     UI_DATA_SOURCE_DESIGN = 0,
     UI_DATA_SOURCE_PAGE,
@@ -141,3 +145,7 @@ uint32_t ui_data_bindings_dropped_events(const ui_data_bindings_t *bindings);
 uint32_t ui_data_bindings_dropped_commands(const ui_data_bindings_t *bindings);
 bool ui_data_bindings_command(ui_data_bindings_t *bindings, const char *command, const ui_data_value_t *payload);
 void ui_data_bindings_set_command_ack_handler(ui_data_bindings_t *bindings, ui_data_command_ack_cb_t callback, void *callback_context);
+
+#ifdef __cplusplus
+}
+#endif

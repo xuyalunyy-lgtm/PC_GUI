@@ -92,7 +92,13 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
     default = project_font_symbol(project_default_font_size(spec))
     if converted:
         externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
-        return f"#pragma once\n#include \"lvgl.h\"\n{externs}\n#define ui_project_font {default}\n"
+        return (
+            "#pragma once\n#include \"lvgl.h\"\n\n"
+            "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
+            f"{externs}\n\n"
+            "#ifdef __cplusplus\n}\n#endif\n\n"
+            f"#define ui_project_font {default}\n"
+        )
     fallback = "(*LV_FONT_DEFAULT)" if project_target(spec).major == "8" else "lv_font_source_han_sans_sc_14_cjk"
     aliases = "\n".join(f"#define {project_font_symbol(size)} {fallback}" for size in sizes)
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"

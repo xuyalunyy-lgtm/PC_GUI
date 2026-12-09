@@ -284,7 +284,7 @@ class CodegenV3IrTests(unittest.TestCase):
             self.assertIn("lv_obj_remove_flag(page->widgets.title, LV_OBJ_FLAG_HIDDEN);", source)
             self.assertIn("lv_obj_add_state(page->widgets.enabled, LV_STATE_CHECKED);", source)
             self.assertIn("lv_slider_set_value(page->widgets.level, 42, LV_ANIM_OFF);", source)
-            self.assertIn('lv_label_set_text(page->widgets.title, "Done");', source)
+            self.assertIn('lv_label_set_text_static(page->widgets.title, "Done");', source)
             self.assertIn("lv_obj_set_style_opa(page->widgets.title, 128, LV_PART_MAIN);", source)
 
     def test_generate_v3_preserves_runtime_state_when_router_rebuilds_a_page(self) -> None:

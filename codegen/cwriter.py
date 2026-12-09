@@ -82,6 +82,27 @@ class CWriter:
     def include_local(self, name: str) -> None:
         self.line(f'#include "{name}"')
 
+    def begin_cpp_guard(self) -> None:
+        self.blank()
+        self.line("#ifdef __cplusplus")
+        self.line('extern "C" {')
+        self.line("#endif")
+        self.blank()
+
+    def end_cpp_guard(self) -> None:
+        self.blank()
+        self.line("#ifdef __cplusplus")
+        self.line("}")
+        self.line("#endif")
+
+    @contextmanager
+    def cpp_guard(self) -> Iterator[None]:
+        self.begin_cpp_guard()
+        try:
+            yield
+        finally:
+            self.end_cpp_guard()
+
     def text(self) -> str:
         body = "\n".join(self._lines)
         if body and not body.endswith("\n"):

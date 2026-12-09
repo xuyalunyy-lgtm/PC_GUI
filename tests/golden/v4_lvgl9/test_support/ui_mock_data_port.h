@@ -3,6 +3,10 @@
 #include "ui_data_port.h"
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define UI_MOCK_DATA_STRING_CAPACITY 256u
 typedef struct ui_mock_data_entry_t {
     const char *point;
@@ -44,3 +48,7 @@ void ui_mock_data_port_set_write_behavior(ui_mock_data_port_t *mock, bool reject
 bool ui_mock_data_port_confirm_pending(ui_mock_data_port_t *mock);
 void ui_mock_data_port_set_command_behavior(ui_mock_data_port_t *mock, bool reject_commands, bool delay_commands);
 bool ui_mock_data_port_confirm_command(ui_mock_data_port_t *mock);
+
+#ifdef __cplusplus
+}
+#endif

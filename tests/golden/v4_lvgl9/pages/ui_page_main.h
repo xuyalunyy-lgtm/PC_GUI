@@ -5,6 +5,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "ui_component_metric_badge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct ui_page_main_t ui_page_main_t;
 typedef struct ui_page_main_hooks_t ui_page_main_hooks_t;
 
@@ -105,3 +110,7 @@ bool ui_page_main_title_set_text(ui_page_main_t *page, const char * value);
 void ui_page_main_register_group(ui_page_main_t *page, lv_group_t *group);
 void ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state);
 void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main_runtime_state_t *state);
+
+#ifdef __cplusplus
+}
+#endif

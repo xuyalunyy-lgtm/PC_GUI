@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <string.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #if LVGL_VERSION_MAJOR == 8
 #define ui_overlay_delete lv_obj_del
 #define ui_overlay_clear lv_obj_clear_flag
@@ -156,7 +160,7 @@ static inline bool ui_overlay_show(ui_overlay_t *o)
         for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
             if (!ui_overlay_on_display(i, o->root)) continue;
             if (lv_indev_get_type(i) != LV_INDEV_TYPE_KEYPAD && lv_indev_get_type(i) != LV_INDEV_TYPE_ENCODER) continue;
-            ui_overlay_focus_t *p = ui_overlay_alloc(sizeof(*p));
+            ui_overlay_focus_t *p = (ui_overlay_focus_t *)ui_overlay_alloc(sizeof(*p));
             if (!p) { ui_overlay_hide(o); return false; }
             p->device = i;
             p->group = ui_overlay_indev_group(i);
@@ -176,8 +180,8 @@ static inline bool ui_overlay_show(ui_overlay_t *o)
     return true;
 }
 
-static inline void ui_overlay_show_event(lv_event_t *event) { ui_overlay_show(lv_event_get_user_data(event)); }
-static inline void ui_overlay_close_event(lv_event_t *event) { ui_overlay_hide(lv_event_get_user_data(event)); }
+static inline void ui_overlay_show_event(lv_event_t *event) { ui_overlay_show((ui_overlay_t *)lv_event_get_user_data(event)); }
+static inline void ui_overlay_close_event(lv_event_t *event) { ui_overlay_hide((ui_overlay_t *)lv_event_get_user_data(event)); }
 
 static inline void ui_overlay_dispose(ui_overlay_t *o)
 {
@@ -186,3 +190,7 @@ static inline void ui_overlay_dispose(ui_overlay_t *o)
     if (o->group) ui_overlay_group_delete(o->group);
     memset(o, 0, sizeof(*o));
 }
+
+#ifdef __cplusplus
+}
+#endif

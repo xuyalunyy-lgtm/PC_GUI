@@ -80,13 +80,13 @@ def emit_hooks_header(project: ProjectIR) -> str:
     w.line("#pragma once")
     for page in project.pages:
         w.include_local(f"ui_page_{page.name}.h")
-    w.blank()
-    w.begin_block("typedef struct ui_project_hooks_t")
-    for page in project.pages:
-        w.line(f"ui_page_{page.name}_hooks_t {page.name};")
-    w.end_block(" ui_project_hooks_t;")
-    w.blank()
-    w.line("void ui_user_hooks_configure(ui_project_hooks_t *hooks);")
+    with w.cpp_guard():
+        w.begin_block("typedef struct ui_project_hooks_t")
+        for page in project.pages:
+            w.line(f"ui_page_{page.name}_hooks_t {page.name};")
+        w.end_block(" ui_project_hooks_t;")
+        w.blank()
+        w.line("void ui_user_hooks_configure(ui_project_hooks_t *hooks);")
     return w.text()
 
 
@@ -264,6 +264,8 @@ def emit_ui_generated_header(project: ProjectIR) -> str:
         w.include_local(f"ui_page_{page.name}.h")
     for component in project.components:
         w.include_local(f"ui_component_{component.name}.h")
+    with w.cpp_guard():
+        pass
     return w.text()
 
 

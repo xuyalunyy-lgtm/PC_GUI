@@ -218,7 +218,7 @@ def prepare_generation_target(
                     {**s, "widgets": [{**w, "text": ""} if "text_key" in w and "text" not in w else w
                                       for w in s["widgets"]]} for s in scopes
                 ]
-    device = device_manifest(design, display_spec)
+    device = device_manifest(design, display_spec, embed_font=embed_font)
     return PreparedGeneration(
         design_spec=design,
         display_spec=display_spec,

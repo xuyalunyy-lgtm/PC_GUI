@@ -51,6 +51,7 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     for widget in page.widgets:
         if widget.kind == WidgetKind.COMPONENT and widget.component_name:
             header.include_local(f"ui_component_{widget.component_name}.h")
+    header.begin_cpp_guard()
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
 
@@ -143,6 +144,7 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     if project.translations:
         header.line(f"void ui_page_{page.name}_apply_locale({type_name} *page);")
     emit_runtime_state_declarations(header, page, type_name)
+    header.end_cpp_guard()
     return header.text()
 
 

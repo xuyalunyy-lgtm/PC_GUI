@@ -108,8 +108,9 @@ def emit_style_files(plan: StylePoolPlan, *, embed_font: bool) -> tuple[str, str
     source.include_local("ui_styles.h")
     if embed_font:
         source.include_local("ui_project_font.h")
-    for key in plan.pools:
-        header.line(f"extern const lv_style_t ui_style_{key};")
+    with header.cpp_guard():
+        for key in plan.pools:
+            header.line(f"extern const lv_style_t ui_style_{key};")
     emit_const_style_tables(source, plan.pools, external=True, embed_font=embed_font, origins=plan.origins)
     return header.text(), source.text()
 
@@ -129,6 +130,6 @@ def emit_widget_styles(source: CWriter, widget: WidgetIR, plan: StylePoolPlan, *
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
         source.line(f"lv_obj_add_style({target}, &ui_style_{key}, {selector});")
-    if embed_font and widget.kind.value != "keyboard" and not any(p.name == "font_size" for p in widget.style_props):
-        source.line(f"lv_obj_set_style_text_font({control}, &ui_project_font, LV_PART_MAIN);")
+    if embed_font and widget.kind.value == "dropdown" and not any(p.name == "font_size" for p in widget.style_props):
+        source.line(f"if (lv_dropdown_get_list({control})) lv_obj_set_style_text_font(lv_dropdown_get_list({control}), &ui_project_font, LV_PART_MAIN);")
     emit_entry(source, control, widget.entry, widget.entry_ms, obj)

@@ -316,6 +316,82 @@ def _check_assets(
     )]
 
 
+def _is_cjk_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        0x3000 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0xFF00 <= cp <= 0xFFEF
+        or 0xAC00 <= cp <= 0xD7AF
+    )
+
+
+def _collect_project_cjk_chars(project: dict[str, Any]) -> list[str]:
+    visible_keys = {"text", "title", "placeholder", "hint", "options", "tabs", "rows", "headers", "cells", "items", "label"}
+    found: dict[str, None] = {}
+
+    def walk(value: Any, key: str | None = None) -> None:
+        if isinstance(value, dict):
+            for child_key, child_value in value.items():
+                if child_key == "project_font":
+                    continue
+                walk(child_value, str(child_key))
+        elif isinstance(value, list):
+            for child in value:
+                walk(child, key)
+        elif key in visible_keys and isinstance(value, str):
+            for ch in value:
+                if _is_cjk_char(ch):
+                    found.setdefault(ch, None)
+
+    walk(project)
+    for table in (project.get("translations") or {}).values():
+        if isinstance(table, dict):
+            for text in table.values():
+                if isinstance(text, str):
+                    for ch in text:
+                        if _is_cjk_char(ch):
+                            found.setdefault(ch, None)
+    return list(found.keys())
+
+
+def _check_cjk_font_coverage(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
+    if project.get("framework") != "lvgl":
+        return []
+    cjk_chars = _collect_project_cjk_chars(project)
+    if not cjk_chars:
+        return []
+    will_package_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
+    if not will_package_font:
+        sample = "".join(cjk_chars[:6])
+        return [_issue(
+            "warning",
+            "resource",
+            "font.cjk_missing_glyphs",
+            f"工程包含中文字符（如“{sample}”），但未声明 lvgl_release / display_target / project_font，导出不会打包中文字库，设备显示可能变成方框；请补充 lvgl_release 或配置项目字体",
+            dsl_path="/lvgl_release",
+            property="lvgl_release",
+            revision=revision,
+        )]
+    explicit = (project.get("project_font") or {}).get("characters")
+    if isinstance(explicit, str) and explicit:
+        from domain.asset_settings import subset_characters
+        covered = set(subset_characters(explicit))
+        missing = [ch for ch in cjk_chars if ch not in covered]
+        if missing:
+            sample = "".join(missing[:6])
+            return [_issue(
+                "warning",
+                "resource",
+                "font.cjk_missing_glyphs",
+                f"工程包含自定义字体字符集未覆盖的中文字符（如“{sample}”，共 {len(missing)} 字），设备显示可能变成方框",
+                dsl_path="/project_font/characters",
+                property="project_font",
+                revision=revision,
+            )]
+    return []
+
+
 def _check_image_outputs(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
     if "image_variants" in project:
         from domain.display_profile import project_for_display
@@ -635,6 +711,7 @@ def diagnose_project(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
+    findings.extend(_check_cjk_font_coverage(project, revision=revision))
     findings.extend(_check_codegen_identifier_collisions(project, revision=revision))
     if structure_issue is None:
         findings.extend(_focus_findings(project, revision))
@@ -765,7 +842,7 @@ def diagnose_project_incremental(
     # are immutable values; only the revision is refreshed for the new model.
     for issue in previous_issues:
         scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code == "image.output_conflict" or issue.stage in {"budget", "focus"}:
+        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code in {"image.output_conflict", "font.cjk_missing_glyphs"} or issue.stage in {"budget", "focus"}:
             continue
         findings.append(replace(issue, revision=revision))
 
@@ -788,6 +865,7 @@ def diagnose_project_incremental(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
+    findings.extend(_check_cjk_font_coverage(project, revision=revision))
     findings.extend(_budget_findings(project, resources, revision))
     findings.extend(_focus_findings(project, revision))
 

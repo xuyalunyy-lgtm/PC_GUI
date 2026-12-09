@@ -36,16 +36,15 @@ bool ui_page_detail_init(ui_page_detail_t *page, lv_obj_t *parent, ui_router_t *
     lv_obj_set_pos(page->widgets.back_btn, 16, 16);
     lv_obj_set_size(page->widgets.back_btn, 90, 32);
     page->internal.back_btn_label = lv_label_create(page->widgets.back_btn);
-    lv_label_set_text(page->internal.back_btn_label, "Back");
+    lv_label_set_text_static(page->internal.back_btn_label, "Back");
     lv_obj_center(page->internal.back_btn_label);
-    lv_obj_set_style_text_font(page->widgets.back_btn, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/1/widgets/mode_dd","entity":"widget","object_id":"mode_dd"} */
     page->widgets.mode_dd = lv_dropdown_create(page->root);
     if (!page->widgets.mode_dd) { ui_page_detail_deinit(page); return false; }
     lv_obj_set_pos(page->widgets.mode_dd, 16, 64);
     lv_obj_set_size(page->widgets.mode_dd, 140, 34);
     lv_dropdown_set_selected(page->widgets.mode_dd, 1);
-    lv_obj_set_style_text_font(page->widgets.mode_dd, &ui_project_font, LV_PART_MAIN);
+    if (lv_dropdown_get_list(page->widgets.mode_dd)) lv_obj_set_style_text_font(lv_dropdown_get_list(page->widgets.mode_dd), &ui_project_font, LV_PART_MAIN);
     lv_obj_add_event_cb(page->widgets.back_btn, back_btn_clicked_event_cb, LV_EVENT_CLICKED, page);
     page->initialized = true;
     page->visible = false;

@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include "ui_hooks.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     UI_PAGE_ID_MAIN,
     UI_PAGE_ID_DETAIL,
@@ -24,3 +28,7 @@ ui_page_id_t ui_router_current_page(const ui_router_t *router);
 ui_page_main_t *ui_router_page_main(ui_router_t *router);
 ui_page_detail_t *ui_router_page_detail(ui_router_t *router);
 void ui_router_destroy(ui_router_t *router);
+
+#ifdef __cplusplus
+}
+#endif

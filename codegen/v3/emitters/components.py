@@ -238,7 +238,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     header.line("#pragma once")
     header.include_local("lvgl.h")
     header.include_local("ui_common.h")
-    header.blank()
+    header.begin_cpp_guard()
     header.begin_block("typedef struct")
     if component.props:
         for key, _ in component.props:
@@ -417,5 +417,6 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     _emit_component_binding_setters(source, component, fake_page, type_name, localized=bool(catalog))
     if catalog:
         catalog.component_function(header, source, component, project.lvgl_version)
+    header.end_cpp_guard()
     source.line(END)
     return header.text(), source.text()

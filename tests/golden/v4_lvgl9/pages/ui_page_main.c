@@ -38,7 +38,6 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_size(page->widgets.card_bg, 304, 90);
     lv_obj_remove_flag(page->widgets.card_bg, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_style(page->widgets.card_bg, &ui_style_c7af636ffb07b728, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->widgets.card_bg, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/parent_box","entity":"widget","object_id":"parent_box"} */
     page->widgets.parent_box = lv_obj_create(page->root);
     if (!page->widgets.parent_box) { ui_page_main_deinit(page); return false; }
@@ -46,27 +45,24 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_size(page->widgets.parent_box, 304, 124);
     lv_obj_remove_flag(page->widgets.parent_box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_style(page->widgets.parent_box, &ui_style_1786f8f16f65ece3, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->widgets.parent_box, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/title","entity":"widget","object_id":"title"} */
     page->widgets.title = lv_label_create(page->widgets.parent_box);
     if (!page->widgets.title) { ui_page_main_deinit(page); return false; }
     lv_obj_set_pos(page->widgets.title, 12, 8);
     lv_obj_set_size(page->widgets.title, 160, 24);
-    lv_label_set_text(page->widgets.title, "Status");
+    lv_label_set_text_static(page->widgets.title, "Status");
     lv_obj_add_style(page->widgets.title, &ui_style_b549add6ae057605, LV_PART_MAIN);
-    lv_obj_set_style_text_font(page->widgets.title, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/power_btn","entity":"widget","object_id":"power_btn"} */
     page->widgets.power_btn = lv_button_create(page->widgets.parent_box);
     if (!page->widgets.power_btn) { ui_page_main_deinit(page); return false; }
     lv_obj_set_pos(page->widgets.power_btn, 12, 44);
     lv_obj_set_size(page->widgets.power_btn, 110, 36);
     page->internal.power_btn_label = lv_label_create(page->widgets.power_btn);
-    lv_label_set_text(page->internal.power_btn_label, "Start");
+    lv_label_set_text_static(page->internal.power_btn_label, "Start");
     lv_obj_center(page->internal.power_btn_label);
     lv_obj_add_style(page->widgets.power_btn, &ui_style_fc990c74ce908c85, LV_PART_MAIN);
     lv_obj_add_style(page->widgets.power_btn, &ui_style_0bb44b3e88e4995b, LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_add_style(page->widgets.power_btn, &ui_style_04bee14a61a232aa, LV_PART_MAIN | LV_STATE_DISABLED);
-    lv_obj_set_style_text_font(page->widgets.power_btn, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/speed_slider","entity":"widget","object_id":"speed_slider"} */
     page->widgets.speed_slider = lv_slider_create(page->widgets.parent_box);
     if (!page->widgets.speed_slider) { ui_page_main_deinit(page); return false; }
@@ -74,7 +70,6 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_size(page->widgets.speed_slider, 140, 18);
     lv_slider_set_range(page->widgets.speed_slider, 0, 100);
     lv_slider_set_value(page->widgets.speed_slider, 45, LV_ANIM_OFF);
-    lv_obj_set_style_text_font(page->widgets.speed_slider, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/temp_badge","entity":"widget","object_id":"temp_badge"} */
     ui_component_metric_badge_props_t temp_badge_props = { .caption = "24 C" };
     if (!ui_component_metric_badge_init(&page->components.temp_badge, page->router, page->root, 120, 48, &temp_badge_props)) {
@@ -84,7 +79,6 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     page->widgets.temp_badge = ui_component_metric_badge_root(&page->components.temp_badge);
     if (!page->widgets.temp_badge) { ui_page_main_deinit(page); return false; }
     lv_obj_set_pos(page->widgets.temp_badge, 180, 12);
-    lv_obj_set_style_text_font(page->widgets.temp_badge, &ui_project_font, LV_PART_MAIN);
     lv_obj_add_event_cb(page->widgets.power_btn, power_btn_clicked_event_cb, LV_EVENT_CLICKED, page);
     page->initialized = true;
     page->visible = false;

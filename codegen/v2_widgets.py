@@ -256,6 +256,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     header.include_local("lvgl.h")
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
+    header.begin_cpp_guard()
     props_type = f"ui_component_{name}_props_t"
     if catalog and any(v2_component_locale_override(widget) for widget in component.widgets):
         header.comment("V2 component handles are LVGL objects. Reserve one flag on externally writable text widgets.")
@@ -336,17 +337,18 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     source.line("lv_obj_set_size(root, w, h);")
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
     parents: dict[str | None, str] = {None: "root"}
+    has_fail = bool(component.widgets or component.visual_props)
     for widget in component.widgets:
         obj = local_names.get(widget.c_ident, widget.c_ident)
         source.source_marker(widget.dsl_path, entity="component_widget", object_id=widget.user_id)
         parent_c = parents.get(widget.parent_id, "root")
         source.line(f"lv_obj_t *{obj} = {_widget_creation(widget, parent_c, version)};")
-        source.line(f"if (!{obj}) {{ lv_obj_delete(root); return NULL; }}")
+        source.line(f"if (!{obj}) goto fail;")
         source.line(f"lv_obj_set_pos({obj}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = content_parent(obj, widget.content)
         emit_content(source, obj, widget.content, version=version, value=widget.props.get("value"), embed_font=embed_font,
-                     failure="lv_obj_delete(root); return NULL;")
+                     failure="goto fail;")
         _emit_layout(source, widget, obj, version)
         if widget.type in {"slider", "bar", "arc"}:
             low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))
@@ -362,29 +364,37 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 if version == "8":
                     style_ref = f"(lv_style_t *){style_ref}"
                 source.line(f"lv_obj_add_style({obj}, {style_ref}, LV_PART_MAIN);")
+        if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
+            source.line(f"if (lv_dropdown_get_list({obj})) lv_obj_set_style_text_font(lv_dropdown_get_list({obj}), &ui_project_font, LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version)
         _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):
-            _emit_image_source(source, widget, obj, version, on_failure="lv_obj_delete(root); return NULL;")
+            _emit_image_source(source, widget, obj, version, on_failure="goto fail;")
         if widget.type == "label" and "text" in widget.props:
             text = str(widget.props["text"])
             if text.startswith("{{") and text.endswith("}}") and text[2:-2] in component.props:
                 key = text[2:-2]
                 source.line(f"lv_label_set_text({obj}, (props && props->{key}) ? props->{key} : {c_utf8_string(component.props.get(key, ''))});")
             else:
-                source.line(f"lv_label_set_text({obj}, {c_utf8_string(text)});")
+                source.line(f"lv_label_set_text_static({obj}, {c_utf8_string(text)});")
         if widget.type == "button" and "text" in widget.props:
             label_ident = label_names[widget.c_ident]
             label_ident = local_names.get(label_ident, label_ident)
             source.line(f"lv_obj_t *{label_ident} = lv_label_create({obj});")
-            source.line(f"if (!{label_ident}) {{ lv_obj_delete(root); return NULL; }}")
-            source.line(f"lv_label_set_text({label_ident}, {c_utf8_string(str(widget.props['text']))});")
+            source.line(f"if (!{label_ident}) goto fail;")
+            source.line(f"lv_label_set_text_static({label_ident}, {c_utf8_string(str(widget.props['text']))});")
             source.line(f"lv_obj_center({label_ident});")
         if "text" in widget.props:
             emit_text_options_widget(source, widget.type, obj, text=str(widget.props["text"]))
     if component.visual_props:
-        source.line(f"if (!ui_component_{name}_apply_props(root, props)) {{ lv_obj_delete(root); return NULL; }}")
+        source.line(f"if (!ui_component_{name}_apply_props(root, props)) goto fail;")
     source.line("return root;")
+    if has_fail:
+        source._indent -= 1
+        source.line("fail:")
+        source._indent += 1
+        source.line("lv_obj_delete(root);")
+        source.line("return NULL;")
     source.end_block()
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create(lv_obj_t *parent, int w, int h)")
@@ -458,4 +468,5 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         source.end_block()
     if catalog:
         catalog.component_function(header, source, component, version, v2_access=component_widget_expr)
+    header.end_cpp_guard()
     return header.text(), source.text()

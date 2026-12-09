@@ -153,11 +153,11 @@ def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
 def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=internal_access, prop_label=False) -> None:
     emit_scroll_policy(source, obj, widget.scroll_policy)
     if widget.kind == WidgetKind.LABEL and widget.text is not None and not prop_label:
-        source.line(f"lv_label_set_text({obj}, {c_utf8_string(widget.text)});")
+        source.line(f"lv_label_set_text_static({obj}, {c_utf8_string(widget.text)});")
     if widget.button_label_ident:
         label = internal(widget.button_label_ident)
         source.line(f"{label} = lv_label_create({obj});")
-        source.line(f"lv_label_set_text({label}, {c_utf8_string(widget.text or '')});")
+        source.line(f"lv_label_set_text_static({label}, {c_utf8_string(widget.text or '')});")
         source.line(f"lv_obj_center({label});")
     if widget.kind == WidgetKind.IMAGE and widget.asset:
         emit_image_source(source, widget, obj)
