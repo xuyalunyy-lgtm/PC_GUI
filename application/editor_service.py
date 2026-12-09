@@ -859,7 +859,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "document_path": str(self._document_path) if self._document_path else None,
             "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
-            "last_generated_dir": self.last_export_settings.get("folder") or (str(self._document_path.parent) if self._document_path else None),
+            "last_generated_dir": self.last_export_settings.get("folder") or (str(self._document_path.parent / "generated") if self._document_path else None),
             "last_export_settings": dict(self.last_export_settings),
             "recent_projects": self._recent_projects_payload(),
             "desktop_file_io": bool(self._desktop_file_io),

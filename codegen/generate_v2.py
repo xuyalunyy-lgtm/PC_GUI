@@ -51,9 +51,7 @@ from infrastructure.project_assets import ProjectAssets
 from domain.identifiers import image_safe_identifiers, image_symbol
 
 
-def _enum_token(prefix: str, key: str) -> str:
-    token = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
-    return f"{prefix}_{token}"
+from codegen.names import enum_token as _enum_token
 
 
 def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:

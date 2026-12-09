@@ -289,6 +289,8 @@ def validate_project(data: dict[str, Any]) -> None:
     if str(data.get("qt_version", "6")) not in {"5", "6"}:
         raise ValueError("qt_version must be '5' or '6'")
     project_target(data)
+    if "project_id" in data and (not isinstance(data["project_id"], str) or not data["project_id"].strip()):
+        raise ValueError("project_id must be a non-empty string")
     if "schema_version" in data and (not isinstance(data["schema_version"], int) or data["schema_version"] < 1):
         raise ValueError("schema_version must be a positive integer")
     if "model" in data and not isinstance(data["model"], dict):

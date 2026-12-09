@@ -411,21 +411,23 @@ class EditorUxAndCacheTests(unittest.TestCase):
             self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", comp_c)
             self.assertNotIn("lv_obj_set_style_bg_color(pill, lv_color_hex(0x0284C7)", comp_c)
 
-    def test_normal_generate_rejects_same_name_foreign_project_and_uses_project_parent_default(self) -> None:
+    def test_portable_project_id_allows_rename_and_move_blocks_foreign_and_supports_takeover(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             settings_path = root / "settings.json"
             dir_a_proj = root / "workspace_a"
+            dir_moved = root / "teammate_clone"
             dir_b_proj = root / "workspace_b"
-            dir_a_proj.mkdir()
-            dir_b_proj.mkdir()
+            for d in (dir_a_proj, dir_moved, dir_b_proj):
+                d.mkdir()
             proj_a = dir_a_proj / "app.json"
+            proj_moved_renamed = dir_moved / "app.json"
             proj_b = dir_b_proj / "app.json"
             out_a = root / "out_a"
 
-            # Two copied projects with identical "project" name in JSON, distinct paths
-            same_name_spec = normalize_project({
-                "project": "copied_app",
+            base_spec = {
+                "project": "motor_ui",
+                "project_id": "proj-alpha-0001",
                 "framework": "lvgl",
                 "lvgl_version": "9",
                 "lvgl_release": "9.5.0",
@@ -434,28 +436,50 @@ class EditorUxAndCacheTests(unittest.TestCase):
                 "pages": [{"name": "main", "widgets": [
                     {"id": "title", "type": "label", "x": 10, "y": 10, "width": 120, "height": 24, "text": "Hello"}
                 ]}],
-            })
-            proj_a.write_text(json.dumps(same_name_spec, indent=2) + "\n", encoding="utf-8")
-            proj_b.write_text(json.dumps(same_name_spec, indent=2) + "\n", encoding="utf-8")
+            }
+            proj_a.write_text(json.dumps(normalize_project(base_spec), indent=2) + "\n", encoding="utf-8")
+            # Moved to another directory AND renamed in project settings, keeping same project_id
+            moved_spec = {**base_spec, "project": "motor_ui_v2"}
+            proj_moved_renamed.write_text(json.dumps(normalize_project(moved_spec), indent=2) + "\n", encoding="utf-8")
+            # Distinct project with same display name but different project_id
+            foreign_spec = {**base_spec, "project_id": "proj-beta-0002"}
+            proj_b.write_text(json.dumps(normalize_project(foreign_spec), indent=2) + "\n", encoding="utf-8")
 
             with mock.patch.object(editor_service, "SETTINGS_PATH", settings_path):
                 svc = editor_service.EditorService()
                 try:
+                    # 1. Export Project A: receipt records portable project_id and NO local absolute path
                     self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_a), "discard": True}})["ok"])
                     gen_a = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
                     self.assertTrue(gen_a["ok"], gen_a)
                     receipt = json.loads((out_a / ".agent-gui" / "export-ownership.json").read_text(encoding="utf-8"))
-                    self.assertEqual(receipt.get("project_path"), str(proj_a.absolute()))
+                    self.assertEqual(receipt.get("project_id"), "proj-alpha-0001")
+                    self.assertNotIn("project_path", receipt)
 
-                    # Open copied Project B: default folder must be proj_b.parent, NOT out_a
+                    # 2. Moved + renamed project with same project_id exports to out_a cleanly (never locked out!)
+                    self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_moved_renamed), "discard": True}})["ok"])
+                    gen_moved = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
+                    self.assertTrue(gen_moved["result"]["ok"], gen_moved)
+                    receipt_after_rename = json.loads((out_a / ".agent-gui" / "export-ownership.json").read_text(encoding="utf-8"))
+                    self.assertEqual(receipt_after_rename.get("project"), "motor_ui_v2")
+                    self.assertEqual(receipt_after_rename.get("project_id"), "proj-alpha-0001")
+
+                    # 3. Foreign Project B: default folder is <project_dir>/generated, NOT out_a
                     self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_b), "discard": True}})["ok"])
                     ui = svc.ui_state(lean=True)
-                    self.assertEqual(ui["last_generated_dir"], str(dir_b_proj))
+                    self.assertEqual(ui["last_generated_dir"], str(dir_b_proj / "generated"))
 
-                    # Normal "generate" into out_a must be rejected by shared prepare_export ownership check
-                    gen_b_into_a = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
-                    self.assertFalse(gen_b_into_a["result"]["ok"])
-                    self.assertTrue(gen_b_into_a["result"].get("project_mismatch"), gen_b_into_a)
+                    # 4. Normal generate into out_a blocked with project_mismatch + owner_project
+                    blocked = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
+                    self.assertFalse(blocked["result"]["ok"])
+                    self.assertTrue(blocked["result"].get("project_mismatch"), blocked)
+                    self.assertEqual(blocked["result"].get("owner_project"), "motor_ui_v2")
+
+                    # 5. Explicit takeover_output=True succeeds and rewrites receipt ownership to Project B
+                    taken = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a), "takeover_output": True}})
+                    self.assertTrue(taken["result"]["ok"], taken)
+                    receipt_taken = json.loads((out_a / ".agent-gui" / "export-ownership.json").read_text(encoding="utf-8"))
+                    self.assertEqual(receipt_taken.get("project_id"), "proj-beta-0002")
                 finally:
                     svc.shutdown_lifecycle()
 

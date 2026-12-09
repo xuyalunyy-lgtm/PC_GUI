@@ -820,7 +820,28 @@
     if (!flushed.ok) return flushed;
     const exportRevision = lastUiState?.document_open_revision;
     if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
-    const result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
+    let result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
+    if (result && result.project_mismatch && typeof askConfirm === "function") {
+      const owner = result.owner_project || "其他工程";
+      const choice = await askConfirm(
+        "确认接管输出目录",
+        `目录 ${result.output_folder || picked.folder} 当前属于工程「${owner}」。是否接管该目录并覆盖生成？`,
+        [
+          { label: "取消", value: "cancel" },
+          { label: "另选目录", value: "repick" },
+          { label: "接管并生成", value: "takeover", primary: true },
+        ],
+      );
+      if (choice === "takeover") {
+        if ($("status")) $("status").textContent = "正在接管并生成到 " + picked.folder + "…";
+        result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder, takeover_output: true });
+      } else if (choice === "repick") {
+        return generateProject();
+      } else {
+        if ($("status")) $("status").textContent = "已取消生成";
+        return { ok: false, cancelled: true };
+      }
+    }
     if (result && result.ok) {
       if (compileFindings.length) {
         compileFindings = [];
@@ -830,10 +851,12 @@
         dslUserEdited = false;
         syncDslEditor();
       }
-      if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}`;
+      const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
+        ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
+      if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}${overrideNote}`;
     } else if (result && result.error) {
       if ($("status")) $("status").textContent = "生成失败：" + result.error;
-      showToast("生成失败：" + result.error, "error");
+      if (typeof showToast === "function") showToast("生成失败：" + result.error, "error");
     }
     if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
       openIssuesPanel();
@@ -853,9 +876,29 @@
     if (!flushed.ok) return flushed;
     const exportRevision = lastUiState?.document_open_revision;
     if ($("status")) $("status").textContent = "正在按上次设置生成到 " + folder + "…";
-    const result = await commandAsync("regenerate_last", { ...flushed.payload });
-    if (result && result.needs_export_dialog) {
-      if (result.project_mismatch && result.error) showToast(result.error, "error");
+    let result = await commandAsync("regenerate_last", { ...flushed.payload });
+    if (result && result.project_mismatch && typeof askConfirm === "function") {
+      const owner = result.owner_project || "其他工程";
+      const choice = await askConfirm(
+        "确认接管输出目录",
+        `目录 ${result.output_folder || folder} 当前属于工程「${owner}」。是否接管该目录并覆盖生成？`,
+        [
+          { label: "取消", value: "cancel" },
+          { label: "另选目录", value: "repick" },
+          { label: "接管并生成", value: "takeover", primary: true },
+        ],
+      );
+      if (choice === "takeover") {
+        if ($("status")) $("status").textContent = "正在接管并生成到 " + folder + "…";
+        result = await commandAsync("regenerate_last", { ...flushed.payload, takeover_output: true });
+      } else if (choice === "repick") {
+        return generateProject();
+      } else {
+        if ($("status")) $("status").textContent = "已取消生成";
+        return { ok: false, cancelled: true };
+      }
+    } else if (result && result.needs_export_dialog) {
+      if (result.project_mismatch && result.error && typeof showToast === "function") showToast(result.error, "error");
       return generateProject();
     }
     if (result && result.ok) {

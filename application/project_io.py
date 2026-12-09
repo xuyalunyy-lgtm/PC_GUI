@@ -62,6 +62,7 @@ class _ExportRequest:
     resources: ProjectAssets
     compile_check: bool = False
     explicit_lvgl_release: str | None = None
+    takeover_output: bool = False
 
 
 class ProjectIO:
@@ -895,11 +896,12 @@ class ProjectIO:
         if not folder:
             if self._on_ui is not None:
                 return {"ok": False, "requires_folder": True, "error": "请先选择生成文件的存放目录"}
-            default_dir = (
+            default_dir = Path(
                 self.last_export_settings.get("folder")
-                or (str(self._document_path.parent) if self._document_path else str(DEFAULT_GENERATED_DIR))
+                or (str(self._document_path.parent / "generated") if self._document_path else str(DEFAULT_GENERATED_DIR))
             )
-            chosen = pick_directory(title="选择生成目录", initialdir=default_dir)
+            picker_start = default_dir if default_dir.is_dir() else (default_dir.parent if default_dir.parent.is_dir() else DEFAULT_GENERATED_DIR)
+            chosen = pick_directory(title="选择生成目录", initialdir=picker_start)
             if chosen is None:
                 return {"ok": False, "cancelled": True}
             folder = str(chosen)
@@ -911,7 +913,8 @@ class ProjectIO:
         explicit_rel = requested_rel if (requested_rel and requested_rel != project_rel) else None
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
                                spec, self._document_path, self._disk_fingerprint, self._resources,
-                               bool(payload.get("compile_check")), explicit_rel)
+                               bool(payload.get("compile_check")), explicit_rel,
+                               bool(payload.get("takeover_output")))
 
     def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
         release = project_target(request.spec).release
@@ -947,7 +950,7 @@ class ProjectIO:
                 with prepare_export(request.output, spec,
                                     emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
                                     verify=verify_source, compile_check=compile_stage if request.compile_check else None,
-                                    project_path=request.path) as delivery:
+                                    allow_takeover=request.takeover_output) as delivery:
                     with self._command_lock:
                         if (self._closing or self._document is not request.document or self._resources is not request.resources
                                 or self._document.revision != request.revision or self._document_path != request.path):
@@ -979,7 +982,12 @@ class ProjectIO:
             if isinstance(exc, CompileCheckError):
                 result.update(issues=exc.issues, open_issues=True)
             if isinstance(exc, ProjectOwnershipConflict):
-                result.update(project_mismatch=True, needs_export_dialog=True)
+                result.update(
+                    project_mismatch=True,
+                    needs_export_dialog=True,
+                    owner_project=exc.owner_project,
+                    output_folder=str(request.output),
+                )
             if isinstance(exc, PublicationConflict):
                 result["conflict"] = True
         with self._command_lock:

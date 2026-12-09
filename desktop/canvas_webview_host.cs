@@ -371,7 +371,11 @@ internal static class Program
                             {
                                 Description = "选择 LVGL 生成文件的存放目录",
                                 ShowNewFolderButton = true,
-                                SelectedPath = Directory.Exists(initialFolder) ? initialFolder : "",
+                                SelectedPath = Directory.Exists(initialFolder)
+                                    ? initialFolder
+                                    : (!String.IsNullOrWhiteSpace(initialFolder) && Directory.Exists(Path.GetDirectoryName(initialFolder))
+                                        ? Path.GetDirectoryName(initialFolder)
+                                        : ""),
                             })
                             {
                                 if (dialog.ShowDialog(form) == DialogResult.OK)

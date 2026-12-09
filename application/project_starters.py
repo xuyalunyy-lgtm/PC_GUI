@@ -1,4 +1,5 @@
 """New project choices. Each starter is an ordinary, editable LVGL project."""
+import uuid
 from application.editor_core import empty_project
 from domain.lvgl_themes import apply_theme_to_widget, build_composite_template, get_theme_preset
 from domain.widget_content import DEFAULT_SAMPLES
@@ -21,6 +22,7 @@ def starter_project(key: str) -> dict:
     if key not in STARTERS:
         raise ValueError(f"未知工程模板：{key}")
     spec = empty_project()
+    spec["project_id"] = uuid.uuid4().hex[:16]
     if key == "blank":
         return spec
     title, width, height, theme_id = STARTERS[key]

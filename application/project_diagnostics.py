@@ -413,8 +413,7 @@ def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> 
 
 def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
     """Detect C enum/struct identifier collisions using the generator's own naming helpers."""
-    from codegen.generate_v2 import _enum_token
-    from codegen.names import CNameRegistry, NameConflict
+    from codegen.names import CNameRegistry, NameConflict, enum_token as _enum_token
     from domain.project import selected_external_control_properties
 
     findings: list[GenerationIssue] = []

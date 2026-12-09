@@ -19,6 +19,12 @@ C_RESERVED = frozenset({
 })
 
 
+def enum_token(prefix: str, key: str) -> str:
+    """Build an uppercase C enum identifier from a prefix and arbitrary DSL key."""
+    token = re.sub(r"[^A-Za-z0-9]+", "_", str(key)).strip("_").upper() or "VALUE"
+    return f"{prefix}_{token}"
+
+
 @dataclass
 class NameConflict(Exception):
     left_id: str

@@ -39,10 +39,10 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 class ProjectOwnershipConflict(PublicationConflict):
     """Raised when an export directory already has an ownership receipt for another project."""
 
-    def __init__(self, message: str, *, owner_project: str = "", owner_path: str = ""):
+    def __init__(self, message: str, *, owner_project: str = "", owner_id: str = ""):
         super().__init__(message)
         self.owner_project = owner_project
-        self.owner_path = owner_path
+        self.owner_id = owner_id
 
 
 class ExportVerificationError(ValueError):
@@ -209,30 +209,34 @@ def _receipt_metadata(baseline: _Baseline) -> tuple[dict[str, str], str, str]:
         seen.add(name.casefold())
         baseline.scan(name.rpartition("/")[0])
     owner_project = str(metadata.get("project") or "").strip()
-    owner_path = str(metadata.get("project_path") or "").strip()
-    return files, owner_project, owner_path
+    owner_id = str(metadata.get("project_id") or "").strip()
+    return files, owner_project, owner_id
 
 
 def _check_project_ownership(
     owner_project: str,
-    owner_path: str,
+    owner_id: str,
     *,
     current_project: str,
-    current_path: Path | None,
+    current_id: str,
+    allow_takeover: bool = False,
 ) -> None:
-    cur_path_str = str(Path(current_path).absolute()) if current_path is not None else ""
-    if owner_path and cur_path_str and owner_path.casefold() != cur_path_str.casefold():
-        label = owner_project or Path(owner_path).name
+    if allow_takeover:
+        return
+    if owner_id and current_id:
+        if owner_id == current_id:
+            return
+        label = owner_project or owner_id
         raise ProjectOwnershipConflict(
-            f"目标目录已有其他工程（{label}：{owner_path}）的导出记录，请重新选择输出目录",
+            f"目标目录属于其他工程（{label}），请确认接管或另选输出目录",
             owner_project=owner_project,
-            owner_path=owner_path,
+            owner_id=owner_id,
         )
     if owner_project and current_project and owner_project != current_project:
         raise ProjectOwnershipConflict(
-            f"目标目录已有其他工程（{owner_project}）的导出记录，请重新选择输出目录",
+            f"目标目录属于其他工程（{owner_project}），请确认接管或另选输出目录",
             owner_project=owner_project,
-            owner_path=owner_path,
+            owner_id=owner_id,
         )
 
 
@@ -569,18 +573,20 @@ def _stage_files(stage: Path) -> dict[str, Path]:
 def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path]],
                    verify: Callable[[Path], int] | None = None,
                    compile_check: Callable[[Path], None] | None = None,
-                   project_path: Path | None = None) -> Iterator[PreparedExport]:
+                   allow_takeover: bool = False) -> Iterator[PreparedExport]:
     """Yield byte-CAS intents and final paths; staged files live until context exit."""
     output = Path(os.path.abspath(output))
     recover_publication(output=output)
     baseline = _Baseline(output)
-    previous, owner_project, owner_path = _receipt_metadata(baseline)
+    previous, owner_project, owner_id = _receipt_metadata(baseline)
     current_project = str(spec.get("project") or "").strip()
+    current_id = str(spec.get("project_id") or "").strip()
     _check_project_ownership(
         owner_project,
-        owner_path,
+        owner_id,
         current_project=current_project,
-        current_path=project_path,
+        current_id=current_id,
+        allow_takeover=allow_takeover,
     )
     manifest, owned, legacy_v1 = _manifest(baseline)
     owned.update(_old_sidecars(baseline, manifest, legacy_v1))
@@ -722,8 +728,8 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
             "project": current_project,
             "files": dict(sorted(managed.items())),
         }
-        if project_path is not None:
-            receipt_payload["project_path"] = str(Path(project_path).absolute())
+        if current_id:
+            receipt_payload["project_id"] = current_id
         receipt = _json_bytes(receipt_payload)
         files[output / _RECEIPT] = (baseline.digests[_RECEIPT], receipt)
         yield PreparedExport(files, [output / name for name in relative_paths])
