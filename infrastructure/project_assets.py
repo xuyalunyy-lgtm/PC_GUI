@@ -13,13 +13,12 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 from uuid import uuid4
 
+from domain.asset_names import IMAGE_SUFFIXES, normalize_asset_name
 from infrastructure.paths import BUNDLED_IMAGE_DIR, IMAGE_DIR, RESOURCE_ROOT
 from infrastructure.publication import PublicationConflict, file_digest, publish_files
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"})
 _BUILTIN_SEEDS = frozenset({"demo.gif", "placeholder.png"})
-_DOS_SHORT_NAME = re.compile(r"~[0-9]+(?:\.|$)")
 
 
 class AssetConflict(PublicationConflict):
@@ -28,20 +27,6 @@ class AssetConflict(PublicationConflict):
 
 class _CaseConflict(AssetConflict):
     pass
-
-
-def normalize_asset_name(name: str) -> str:
-    """Normalize path separators without accepting OS-specific path aliases."""
-    if not isinstance(name, str):
-        raise ValueError(f"无效的图片资源路径: {name!r}")
-    parts = name.replace("\\", "/").split("/")
-    if any(not part or part in {".", ".."} or part.endswith((".", " "))
-           or part.casefold() == ".agent-gui" or part.casefold().startswith(".agent-gui-publication-")
-           or _DOS_SHORT_NAME.search(part)
-           or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF or char in ':<>\"|?*' for char in part)
-           or PureWindowsPath(part).is_reserved() for part in parts):
-        raise ValueError(f"无效的图片资源路径: {name!r}")
-    return "/".join(parts)
 
 
 def iter_asset_refs(spec: dict) -> Iterator[tuple[str, str, str]]:

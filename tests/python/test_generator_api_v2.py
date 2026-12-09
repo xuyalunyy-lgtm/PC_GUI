@@ -130,7 +130,8 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("lv_obj_get_child(lv_obj_get_child(component, 0), 0)", source)
         self.assertIn("lv_label_set_text(widget, value)", source)
         self.assertIn("if (!root) return NULL;", source)
-        self.assertIn("lv_obj_delete(root); return NULL;", source)
+        self.assertIn("if (!caption) goto fail;", source)
+        self.assertIn("fail:\n    lv_obj_delete(root);\n    return NULL;", source)
         self.assertNotIn("device.", header + source)
 
     def test_external_control_can_generate_only_selected_properties(self) -> None:
@@ -172,6 +173,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
             out = Path(folder)
             generate(spec, out)
             source = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            router_src = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
             cmake = (out / "CMakeLists.txt").read_text(encoding="utf-8")
             manifest = json.loads((out / "ui_manifest.json").read_text(encoding="utf-8"))
         self.assertIn("dependencies/lvgl_assets/ui_img_placeholder.c", cmake)
@@ -179,7 +181,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
         self.assertIn("#if defined(LV_FONT_MONTSERRAT_18) && LV_FONT_MONTSERRAT_18", source)
         self.assertNotIn("&ui_project_font_18", source)
         self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)value)", source)
-        self.assertIn("lv_snprintf(buf, sizeof(buf), \"%d\", (int)state->dial_value)", source)
+        self.assertIn("offsetof(ui_page_main_t, dial_label)", router_src)
         self.assertIn("lv_obj_set_style_text_color(page->dial_label", source)
 
     def test_legacy_slots_exported_before_overwrite(self) -> None:
@@ -243,7 +245,7 @@ class GeneratorApiV2Tests(unittest.TestCase):
             self.assertIn("lv_obj_remove_flag(page->title, LV_OBJ_FLAG_HIDDEN);", source)
             self.assertIn("lv_obj_add_state(page->enabled, LV_STATE_CHECKED);", source)
             self.assertIn("lv_slider_set_value(page->level, 42, LV_ANIM_OFF);", source)
-            self.assertIn('lv_label_set_text(page->title, "Done");', source)
+            self.assertIn('lv_label_set_text_static(page->title, "Done");', source)
             self.assertIn("lv_obj_set_style_opa(page->title, 128, LV_PART_MAIN);", source)
 
     def test_event_set_rejects_values_with_the_wrong_type(self) -> None:
@@ -275,13 +277,15 @@ class GeneratorApiV2NativeTests(unittest.TestCase):
                 {"name": "home", "widgets": [
                     {"id": "panel", "type": "container", "width": 160, "height": 120},
                     {"id": "enabled", "type": "switch"},
-                    {"id": "caption", "type": "label", "text": "Default", "parent": "panel"},
+                    {"id": "caption", "type": "label", "text": "Default", "parent": "panel",
+                     "external_control": {"properties": ["text", "visible"]}},
                     {"id": "level", "type": "slider", "value": 25,
                      "external_control": {"properties": ["value"]}},
                     {"id": "entry", "type": "textarea", "text": "draft",
                      "external_control": {"properties": ["text"]},
                      "events": {"value_changed": {"action": "callback", "name": "entry_changed"}}},
                     {"id": "go", "type": "button", "text": "Next",
+                     "external_control": {"properties": ["text"]},
                      "events": {"clicked": {"action": "navigate", "page": "details"}}},
                 ]},
                 {"name": "details", "widgets": [

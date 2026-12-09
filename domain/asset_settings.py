@@ -31,7 +31,7 @@ def subset_characters(expression):
 
 
 def validate_asset_settings(project):
-    from infrastructure.project_assets import normalize_asset_name
+    from domain.asset_names import normalize_asset_name
     if project.get("image_format", "ARGB8888") not in IMAGE_FORMATS:
         raise ValueError("image_format：未知图片格式")
     overrides = project.get("image_formats", {})

@@ -483,7 +483,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         if "component" in widget and not isinstance(widget["component"], str):
             raise ValueError(f"{wid}.component must be a string")
         if widget.get("type") == "image":
-            from infrastructure.project_assets import normalize_asset_name
+            from domain.asset_names import normalize_asset_name
             location = f"{data['page']}.{wid}.asset"
             try:
                 asset = normalize_asset_name(widget.get("asset"))

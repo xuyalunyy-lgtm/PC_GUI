@@ -11,6 +11,7 @@ import threading
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -103,7 +104,7 @@ from domain.project import (
     widget_parent_id,
     widgets_by_id,
 )
-from ui_productivity import generate, lvgl_code
+from codegen.api import generate, lvgl_code
 
 try:
     from PIL import Image, ImageDraw, ImageTk
@@ -178,6 +179,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         # many atomic writes.  Keep it off the WebView message thread so a
         # click never makes the canvas stop painting while the export runs.
         self._generate_thread: threading.Thread | None = None
+        self._code_request_seq = 0
         self._closing = False
         self._last_ui_projection: dict[str, Any] | None = None
         self._ui_projection_sequence = 0
@@ -380,6 +382,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                     response = self.handle_command(message, for_host=True)
                     host.post_json({"type": "command_result", "result": response["result"]})
                 threading.Thread(target=generate_draft, name="local-design-proposal", daemon=True).start()
+                return
+            if message.get("name") == "request_code":
+                result = self.handle_command(message, for_host=True)
+                if not result.get("_defer_command_result"):
+                    host.post_json({"type": "command_result", "result": result.get("result") or {}})
                 return
             # Dispatch and enqueue the initial response before a fast export
             # worker can enqueue its terminal response for the same request.
@@ -921,6 +928,18 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             state["dsl"] = json.dumps(spec, ensure_ascii=False, indent=2)
         return state
 
+    @contextmanager
+    def _timed_command_lock(self, label: str = "command"):
+        with self._command_lock:
+            lock_started = time.perf_counter()
+            try:
+                yield
+            finally:
+                hold_ms = (time.perf_counter() - lock_started) * 1000.0
+                self._record_runtime_metric("command_lock_ms", hold_ms)
+                if hold_ms > 50.0:
+                    self.logger.warning("命令锁持有超过 50ms: %s (%.1f ms)", label, hold_ms)
+
     def handle_command(self, command: dict[str, Any], *, for_host: bool = False) -> dict[str, Any]:
         if command.get("name") in {"preview_ai_patch", "preview_offline_draft"}:
             return self._preview_ai_patch(command.get("payload") or command)
@@ -928,9 +947,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         try:
             name = str(command.get("name") or command.get("type") or "")
             raw_payload = command.get("payload") if isinstance(command.get("payload"), dict) else command
+            if name == "request_code":
+                return self._handle_request_code_command(raw_payload, for_host=for_host)
             updated_payload, early_cancel = self._prepare_unlocked_file_pick(name, raw_payload)
             if early_cancel is not None:
-                with self._command_lock:
+                with self._timed_command_lock(name):
                     request_id = raw_payload.get("request_id") if isinstance(raw_payload, dict) else None
                     result = {"command": name, **early_cancel, "request_id": request_id}
                     self._last_command_result = result
@@ -940,7 +961,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                     command = {**command, "payload": updated_payload}
                 else:
                     command = updated_payload
-            with self._command_lock:
+            with self._timed_command_lock(name):
                 return self._handle_command_locked(command, for_host=for_host)
         finally:
             self._record_runtime_metric("command_ms", (time.perf_counter() - started) * 1000.0)
@@ -1151,22 +1172,101 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             state = self.ui_state(include_scene=not for_host, include_code=False)
             return {"ok": False, "error": str(exc), "result": cmd_result, "state": state}
 
+    @staticmethod
+    def _generate_code_files_snapshot(snapshot: dict[str, Any], revision: int, resources: ProjectAssets) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="agent-gui-code-") as folder:
+            root = Path(folder)
+            paths = generate(snapshot, root, resources=resources)
+            files = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+                     for path in paths if path.suffix in {".c", ".h", ".cpp"}}
+        return {
+            "ok": True,
+            "revision": revision,
+            "files": files,
+            "code": next((value for name, value in files.items() if name.endswith((".c", ".cpp"))), ""),
+        }
+
     def _request_code(self) -> dict[str, Any]:
         revision = self._document.revision
         cached = getattr(self, "_code_files_cache", None)
         if cached and cached["revision"] == revision:
             return dict(cached)
-        snapshot = self._document.spec
-        with tempfile.TemporaryDirectory(prefix="agent-gui-code-") as folder:
-            root = Path(folder)
-            paths = generate(snapshot, root, resources=self._resources)
-            files = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
-                     for path in paths if path.suffix in {".c", ".h", ".cpp"}}
-        result = {"ok": True, "revision": revision, "files": files,
-                  "code": next((value for name, value in files.items() if name.endswith((".c", ".cpp"))), "")}
+        result = self._generate_code_files_snapshot(copy.deepcopy(self._document.spec), revision, self._resources)
         if self._document.revision == revision:
             self._code_files_cache = result
         return dict(result)
+
+    def _handle_request_code_command(self, payload: dict[str, Any], *, for_host: bool) -> dict[str, Any]:
+        request_id = payload.get("request_id") if isinstance(payload, dict) else None
+        with self._timed_command_lock("request_code"):
+            revision = self._document.revision
+            cached = getattr(self, "_code_files_cache", None)
+            if cached and cached["revision"] == revision:
+                cmd_result = {**cached, "command": "request_code"}
+                if request_id is not None:
+                    cmd_result["request_id"] = request_id
+                self._last_command_result = cmd_result
+                return {"ok": True, "result": cmd_result}
+            snapshot = copy.deepcopy(self._document.spec)
+            resources = self._resources
+            on_ui = self._on_ui
+            if on_ui is not None:
+                self._code_request_seq += 1
+                seq = self._code_request_seq
+                worker = threading.Thread(
+                    target=self._run_request_code_async,
+                    args=(request_id, seq, snapshot, revision, resources),
+                    name="editor-request-code",
+                    daemon=True,
+                )
+                worker.start()
+                return {
+                    "ok": True,
+                    "result": None,
+                    "_defer_command_result": True,
+                }
+        try:
+            generated = self._generate_code_files_snapshot(snapshot, revision, resources)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("命令执行失败: request_code")
+            cmd_result = {"command": "request_code", "ok": False, "severity": "error", "error": str(exc), "request_id": request_id}
+            with self._timed_command_lock("request_code.error"):
+                self._last_command_result = cmd_result
+                state = self.ui_state(include_scene=not for_host, include_code=False)
+            return {"ok": False, "error": str(exc), "result": cmd_result, "state": state}
+        with self._timed_command_lock("request_code.store"):
+            if self._document.revision == revision and self._resources is resources:
+                self._code_files_cache = generated
+            cmd_result = {**generated, "command": "request_code"}
+            if request_id is not None:
+                cmd_result["request_id"] = request_id
+            self._last_command_result = cmd_result
+        return {"ok": True, "result": cmd_result}
+
+    def _run_request_code_async(
+        self,
+        request_id: Any,
+        seq: int,
+        snapshot: dict[str, Any],
+        revision: int,
+        resources: ProjectAssets,
+    ) -> None:
+        try:
+            result = self._generate_code_files_snapshot(snapshot, revision, resources)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("异步代码预览生成失败")
+            result = {"ok": False, "revision": revision, "error": str(exc)}
+        with self._timed_command_lock("request_code.publish"):
+            if self._closing or self._on_ui is None:
+                return
+            if result.get("ok") and self._document.revision == revision and self._resources is resources:
+                self._code_files_cache = dict(result)
+            payload_res = {**result, "command": "request_code"}
+            if request_id is not None:
+                payload_res["request_id"] = request_id
+            if seq == self._code_request_seq:
+                self._last_command_result = payload_res
+            self._on_ui({"type": "command_result", "result": payload_res})
 
     def _command_place(self, payload: dict) -> None:
         self._start_widget_placement(str(payload.get("widget_type") or "button"), asset=payload.get("asset"))

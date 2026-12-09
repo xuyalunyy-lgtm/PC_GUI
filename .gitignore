@@ -8,6 +8,7 @@
 /__pycache__/
 **/__pycache__/
 /ui_productivity_gui.log
+/crash_traceback.log
 /.ui_simulator/
 /.ui_simulator/**
 /.ui_simulator_output/

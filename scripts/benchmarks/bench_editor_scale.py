@@ -212,13 +212,37 @@ def measure_multi_page_scale(total: int = 2000) -> dict[str, Any]:
         }
         for w in spec["pages"][0]["widgets"]
     ]
+    service.handle_command({"name": "select", "payload": {"ids": ["p0_btn_42"]}})
+    edit_counter = [0]
+
+    def single_property_edit() -> None:
+        edit_counter[0] += 1
+        prev_rev = service._document.revision
+        res = service.handle_command({
+            "name": "apply_properties",
+            "payload": {
+                "target_page": "page_0",
+                "target_ids": ["p0_btn_42"],
+                "patch": {"text": f"Edited {edit_counter[0]}"},
+            },
+        })
+        cmd_res = res.get("result") or {}
+        if not res.get("ok") or cmd_res.get("ok") is False or service._document.revision != prev_rev + 1:
+            raise RuntimeError(f"benchmark edit did not commit: {res}")
+
+    lean_stats = _timed(lambda: service.ui_state(include_scene=False, include_analysis=False, lean=True))
+    edit_stats = _timed(single_property_edit)
+    lock_metrics = service.runtime_metrics().get("backend", {}).get("command_lock_ms", {})
+    service.shutdown_lifecycle()
     return {
         "total_widget_count": total,
         "page_count": len(spec["pages"]),
         "active_page_widget_count": len(widgets),
-        "lean_ui_state": _timed(lambda: service.ui_state(include_scene=False, include_analysis=False, lean=True)),
+        "lean_ui_state": lean_stats,
         "active_tree_search_filter": _timed(lambda: tree_filter(widgets, "p0_btn_42")),
         "active_tree_select_refresh": _timed(lambda: select_refresh(widgets, ["p0_btn_42"])),
+        "single_property_edit": edit_stats,
+        "command_lock_ms": lock_metrics,
     }
 
 

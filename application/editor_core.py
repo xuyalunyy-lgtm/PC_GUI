@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
+import faulthandler
 import json
 import logging
 import logging.handlers
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -282,6 +284,51 @@ def localized_text(value: str, language: str) -> str:
     return result
 
 
+_EXCEPTION_HOOKS_INSTALLED = False
+_FAULTHANDLER_STREAM = None
+
+
+def install_runtime_exception_hooks(
+    logger: logging.Logger | None = None,
+    *,
+    crash_log_path: Path | None = None,
+) -> None:
+    """Install process-wide threading.excepthook and faulthandler for background thread visibility."""
+    global _EXCEPTION_HOOKS_INSTALLED, _FAULTHANDLER_STREAM
+    target_logger = logger or logging.getLogger("ui_productivity_gui")
+
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        if issubclass(args.exc_type, SystemExit):
+            return
+        tname = getattr(args.thread, "name", "<unknown>") if args.thread is not None else "<unknown>"
+        target_logger.error(
+            "后台线程未捕获异常 [%s]",
+            tname,
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+
+    threading.excepthook = _thread_excepthook
+    if not _EXCEPTION_HOOKS_INSTALLED:
+        from infrastructure import paths as _paths
+
+        target_crash_log = crash_log_path
+        if target_crash_log is None and LOG_PATH == _paths.LOG_PATH:
+            target_crash_log = LOG_PATH.with_name("crash_traceback.log")
+        try:
+            if target_crash_log is not None:
+                target_crash_log.parent.mkdir(parents=True, exist_ok=True)
+                _FAULTHANDLER_STREAM = open(target_crash_log, "a", encoding="utf-8")
+                faulthandler.enable(file=_FAULTHANDLER_STREAM, all_threads=True)
+            else:
+                faulthandler.enable(all_threads=True)
+        except Exception:  # noqa: BLE001
+            try:
+                faulthandler.enable(all_threads=True)
+            except Exception:  # noqa: BLE001
+                pass
+        _EXCEPTION_HOOKS_INSTALLED = True
+
+
 def configure_runtime_log() -> logging.Logger:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("ui_productivity_gui")
@@ -295,6 +342,7 @@ def configure_runtime_log() -> logging.Logger:
     )
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
     logger.addHandler(handler)
+    install_runtime_exception_hooks(logger)
     return logger
 
 

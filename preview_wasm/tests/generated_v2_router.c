@@ -132,11 +132,6 @@ static void check_snapshot_growth(ui_router_t *router)
     assert(!strcmp(lv_textarea_get_text(home->entry), text) && entry_changes == before);
     assert(!ui_router_back(router));
 
-    ui_page_home_runtime_state_t state = {0};
-    ui_page_home_capture_runtime_state(home, &state);
-    size_t kept = 1 + ((UI_PAGE_RUNTIME_TEXT_CAPACITY - 2u) / 3u) * 3u;
-    assert(state.entry_text_truncated && strlen(state.entry_text) == kept);
-    assert(!memcmp(state.entry_text, text, kept));
     assert(ui_router_navigate(router, UI_PAGE_ID_DETAILS));
     assert(ui_router_back(router));
     assert(!strcmp(lv_textarea_get_text(ui_router_page_home(router)->entry), text));

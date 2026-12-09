@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
 
-from infrastructure.project_assets import IMAGE_SUFFIXES, normalize_asset_name
+from domain.asset_names import IMAGE_SUFFIXES, normalize_asset_name
 
 
 @dataclass(frozen=True)

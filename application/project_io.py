@@ -49,7 +49,7 @@ from domain.project import (
 from infrastructure.paths import DEFAULT_GENERATED_DIR
 from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
-from ui_productivity import generate, verify_source
+from codegen.api import generate, verify_source
 
 
 @dataclass(frozen=True)

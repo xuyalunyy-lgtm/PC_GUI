@@ -31,7 +31,7 @@ from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR,
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
 from infrastructure.simulator_video import interlude_dispatch
-from ui_productivity import generate
+from codegen.api import generate
 
 
 LVGL9_SIMULATOR_TAG = f"v{DEFAULT_RELEASE}"

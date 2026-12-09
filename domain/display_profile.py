@@ -5,7 +5,7 @@ import math
 
 from domain.project import MAX_FONT_SIZE, MIN_FONT_SIZE, normalize_project, project_default_font_size
 from domain.lvgl_targets import project_target
-from infrastructure.project_assets import normalize_asset_name
+from domain.asset_names import normalize_asset_name
 
 
 def validate_display_settings(project: dict) -> None:

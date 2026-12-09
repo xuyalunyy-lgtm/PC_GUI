@@ -30,7 +30,7 @@ def main() -> int:
     parser.add_argument("--self-test-json", type=Path)
     args, remaining = parser.parse_known_args()
     if args.self_test_json is not None:
-        from application.package_diagnostics import run_self_test
+        from desktop.package_diagnostics import run_self_test
         return run_self_test(args.self_test_json)
     from ui_editor import main as editor_main
     result = editor_main(remaining)

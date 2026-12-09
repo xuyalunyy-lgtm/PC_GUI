@@ -3,6 +3,7 @@
   "project": "lvgl_control_gallery",
   "framework": "lvgl",
   "lvgl_version": "9",
+  "lvgl_release": "9.5.0",
   "screen": {
     "width": 480,
     "height": 320

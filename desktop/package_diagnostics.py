@@ -79,7 +79,7 @@ def run_self_test(report_path: Path) -> int:
             return profile
 
         def generators():
-            from ui_productivity import generate
+            from codegen.api import generate
             versions = []
             for version in (2, 3, 4):
                 output = scratch / f"v{version}"
@@ -130,7 +130,7 @@ def run_self_test(report_path: Path) -> int:
             from io import BytesIO
             from PIL import Image
             from desktop.canvas_http import CanvasHttpBridge
-            from ui_productivity import generate
+            from codegen.api import generate
 
             source = fixture_dir / "wide.gif"
             with Image.new("RGB", (800, 200), "red") as first, Image.new("RGB", (800, 200), "blue") as second:
