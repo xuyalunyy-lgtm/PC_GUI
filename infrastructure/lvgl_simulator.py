@@ -797,6 +797,10 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
                 if need_c:
                     shutil.copy2(font_cache_dir / header.name, header)
                 _write_text_if_changed(chars_path, cache_manifest)
+                try:
+                    os.utime(font_cache_dir, None)
+                except OSError:
+                    pass
                 return (dest_c_files[0] if need_c else dest_bin_files[0])
         except OSError:
             pass

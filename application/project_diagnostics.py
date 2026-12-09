@@ -411,20 +411,12 @@ def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> 
                    widget_id=row["widget_id"], revision=revision) for row in resource_report(project, resources)["warnings"]]
 
 
-def _diag_enum_token(prefix: str, key: str) -> str:
-    token = re.sub(r"[^A-Za-z0-9]+", "_", str(key)).strip("_").upper() or "VALUE"
-    return f"{prefix}_{token}"
-
-
-def _diag_c_ident(raw: str) -> str:
-    ident = re.sub(r"[^A-Za-z0-9_]", "_", str(raw or "")).strip("_") or "item"
-    if ident[0].isdigit():
-        ident = f"w_{ident}"
-    return ident
-
-
 def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
-    """Detect C enum/struct identifier collisions before code generation so Problems can focus exact controls."""
+    """Detect C enum/struct identifier collisions using the generator's own naming helpers."""
+    from codegen.generate_v2 import _enum_token
+    from codegen.names import CNameRegistry, NameConflict
+    from domain.project import selected_external_control_properties
+
     findings: list[GenerationIssue] = []
 
     # 1. Page enum ID collision: UI_PAGE_ID_<UPPER> (e.g. Main vs main)
@@ -446,7 +438,7 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
         else:
             seen_pages[token] = name
 
-    # 2. Component port enum collision
+    # 2. Component port enum & component internal external_control setter collisions
     for comp in project.get("components") or []:
         if not isinstance(comp, dict):
             continue
@@ -454,7 +446,7 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
         ports = comp.get("ports") if isinstance(comp.get("ports"), dict) else {}
         seen_ports: dict[str, str] = {}
         for port_key in ports:
-            token = _diag_enum_token(f"UI_COMP_{comp_name.upper()}_PORT", str(port_key))
+            token = _enum_token(f"UI_COMP_{comp_name.upper()}_PORT", str(port_key))
             prev = seen_ports.get(token)
             if prev is not None and prev != str(port_key):
                 findings.append(_issue(
@@ -466,6 +458,38 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
             else:
                 seen_ports[token] = str(port_key)
 
+        comp_reg = CNameRegistry()
+        seen_comp_setters: dict[str, str] = {}
+        for index, widget in enumerate(comp.get("widgets") or []):
+            if not isinstance(widget, dict):
+                continue
+            wid = str(widget.get("id") or "")
+            dsl_path = f"/components/{comp_name}/widgets/{index}"
+            try:
+                c_ident = comp_reg.must_register(wid, owner_id=wid, dsl_path=dsl_path)
+            except NameConflict as exc:
+                findings.append(_issue(
+                    "error", "codegen", "codegen.widget_ident_collision",
+                    f"组件 {comp_name} 的控件 C 标识冲突：{exc}",
+                    dsl_path=dsl_path, page_id=f"component:{comp_name}", widget_id=wid,
+                    property="id", revision=revision,
+                ))
+                c_ident = comp_reg.sanitize(wid)
+            for prop_name in selected_external_control_properties(widget):
+                setter = f"ui_component_{comp_name}_{c_ident}_set_{prop_name}"
+                owner = f"component:{comp_name}.{wid}.{prop_name}"
+                prev_owner = seen_comp_setters.get(setter)
+                if prev_owner is not None and prev_owner != owner:
+                    findings.append(_issue(
+                        "error", "codegen", "codegen.control_field_collision",
+                        f"组件外部控制函数名冲突：{prev_owner} 与 {owner} 均生成 {setter}",
+                        dsl_path=f"{dsl_path}/external_control",
+                        page_id=f"component:{comp_name}", widget_id=wid,
+                        property="external_control", revision=revision,
+                    ))
+                else:
+                    seen_comp_setters[setter] = owner
+
     # 3 & 4. Per-page binding enum collisions + cross-page external_control struct field collisions
     seen_control_fields: dict[str, str] = {}
     for page in project.get("pages") or []:
@@ -476,26 +500,29 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
             continue
         prefix = f"UI_PAGE_{page_name.upper()}"
         seen_bindings: dict[str, dict[str, str]] = {}
+        page_reg = CNameRegistry()
         for index, widget in enumerate(page.get("widgets") or []):
             if not isinstance(widget, dict):
                 continue
             wid = str(widget.get("id") or "")
             dsl_path = f"/pages/{page_name}/widgets/{index}"
-            raw_bindings = widget.get("bindings") if isinstance(widget.get("bindings"), dict) else {}
-            ext_raw = widget.get("external_control")
-            if isinstance(ext_raw, dict):
-                ext_props = ext_raw.get("properties") if isinstance(ext_raw.get("properties"), list) else []
-            elif isinstance(ext_raw, list):
-                ext_props = ext_raw
-            else:
-                ext_props = []
+            try:
+                c_ident = page_reg.must_register(wid, owner_id=wid, dsl_path=dsl_path)
+            except NameConflict as exc:
+                findings.append(_issue(
+                    "error", "codegen", "codegen.widget_ident_collision",
+                    f"页面 {page_name} 的控件 C 标识冲突：{exc}",
+                    dsl_path=dsl_path, page_id=page_name, widget_id=wid,
+                    property="id", revision=revision,
+                ))
+                c_ident = page_reg.sanitize(wid)
 
             def _record_binding(prop: str, key: str, source_field: str) -> None:
                 kind = "text" if prop in {"text", "label", "options"} else prop
                 if kind not in {"text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"}:
                     return
                 bucket = seen_bindings.setdefault(kind, {})
-                token = _diag_enum_token(f"{prefix}_{kind.upper()}", key)
+                token = _enum_token(f"{prefix}_{kind.upper()}", key)
                 prev = bucket.get(token)
                 if prev is not None and prev != key:
                     findings.append(_issue(
@@ -507,16 +534,22 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
                 elif prev is None:
                     bucket[token] = key
 
-            for prop, val in raw_bindings.items():
-                if isinstance(val, str) and val.strip():
-                    _record_binding(str(prop), val.strip(), "bindings")
-                elif isinstance(val, dict) and isinstance(val.get("key"), str) and val["key"].strip():
-                    _record_binding(str(prop), val["key"].strip(), "bindings")
+            bound_props: set[str] = set()
+            for field_name_src in ("binding", "bindings"):
+                raw_bindings = widget.get(field_name_src) if isinstance(widget.get(field_name_src), dict) else {}
+                for prop, val in raw_bindings.items():
+                    key_str = ""
+                    if isinstance(val, str) and val.strip():
+                        key_str = val.strip()
+                    elif isinstance(val, dict) and isinstance(val.get("key"), str) and val["key"].strip():
+                        key_str = val["key"].strip()
+                    if key_str:
+                        bound_props.add(str(prop))
+                        _record_binding(str(prop), key_str, field_name_src)
 
-            c_ident = _diag_c_ident(wid)
-            for prop in ext_props:
-                prop_name = str(prop)
-                _record_binding(prop_name, f"{wid}_{prop_name}", "external_control")
+            for prop_name in selected_external_control_properties(widget):
+                if prop_name not in bound_props:
+                    _record_binding(prop_name, wid, "external_control")
                 field_name = f"{page_name}_{c_ident}_{prop_name}"
                 owner = f"{page_name}.{wid}.{prop_name}"
                 prev_owner = seen_control_fields.get(field_name)

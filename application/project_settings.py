@@ -255,6 +255,8 @@ class ProjectSettings:
             if not isinstance(release, str) or release not in TARGETS:
                 raise ValueError("请选择已注册的 LVGL 目标版本")
             spec.update(lvgl_release=release, lvgl_version=TARGETS[release].major)
+            if hasattr(self, "_clear_remembered_lvgl_override"):
+                self._clear_remembered_lvgl_override()
         if payload.get("target") is None:
             spec.pop("display_target", None)
         else:

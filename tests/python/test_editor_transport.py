@@ -25,12 +25,12 @@ class EditorTransportTests(unittest.TestCase):
     def test_edit_session_and_command_client_behavior(self) -> None:
         node = _find_node()
         self.assertIsNotNone(node, "Node.js is required; run bootstrap_runtime.ps1 before integration tests")
+        js_tests = sorted(
+            str(p) for p in (ROOT / "tests" / "js").glob("*.test.cjs")
+            if p.name != "preview_runtime_events.test.cjs"
+        )
         completed = subprocess.run(
-            [str(node), "--test", str(ROOT / "tests" / "js" / "editor_transport.test.cjs"),
-             str(ROOT / "tests" / "js" / "editor_value_sources.test.cjs"),
-             str(ROOT / "tests" / "js" / "command_registry.test.cjs"),
-             str(ROOT / "tests" / "js" / "page_panel.test.cjs"),
-             str(ROOT / "tests" / "js" / "canvas_rendering.test.cjs")],
+            [str(node), "--test", *js_tests],
             cwd=ROOT,
             capture_output=True,
             text=True,

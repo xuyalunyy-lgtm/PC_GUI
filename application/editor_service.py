@@ -859,7 +859,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "document_path": str(self._document_path) if self._document_path else None,
             "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
-            "last_generated_dir": self.last_export_settings.get("folder") or (str(self.last_generated_dir) if self.last_generated_dir else None),
+            "last_generated_dir": self.last_export_settings.get("folder") or (str(self._document_path.parent) if self._document_path else None),
             "last_export_settings": dict(self.last_export_settings),
             "recent_projects": self._recent_projects_payload(),
             "desktop_file_io": bool(self._desktop_file_io),
@@ -1238,6 +1238,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                             entry["board_target"] = str(raw_entry["board_target"])
                         if raw_entry.get("lvgl_release"):
                             entry["lvgl_release"] = str(raw_entry["lvgl_release"])
+                        if raw_entry.get("project_lvgl_release"):
+                            entry["project_lvgl_release"] = str(raw_entry["project_lvgl_release"])
                         if "compile_check" in raw_entry:
                             entry["compile_check"] = bool(raw_entry["compile_check"])
                         cleaned_map[str(raw_key).casefold()] = entry
@@ -1356,12 +1358,45 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self.recent_projects = self._normalize_recent_projects([resolved, *self.recent_projects])
         self._save_workspace_settings()
 
+    def _migrate_session_export_settings(self, path: Path | None) -> None:
+        if path is None:
+            return
+        if self._session_export_settings.get("_doc_open_rev") != self._document_open_revision:
+            return
+        migrated = {k: v for k, v in self._session_export_settings.items() if k != "_doc_open_rev"}
+        if not migrated.get("folder"):
+            return
+        key = self._project_export_key(path)
+        if key is None:
+            return
+        self._session_export_settings = {}
+        self.project_export_settings.pop(key, None)
+        self.project_export_settings[key] = migrated
+        if len(self.project_export_settings) > 32:
+            oldest = next(iter(self.project_export_settings))
+            self.project_export_settings.pop(oldest, None)
+        self._save_workspace_settings()
+
+    def _clear_remembered_lvgl_override(self) -> None:
+        key = self._project_export_key()
+        if key is None:
+            if self._session_export_settings.get("_doc_open_rev") == self._document_open_revision:
+                self._session_export_settings.pop("lvgl_release", None)
+                self._session_export_settings.pop("project_lvgl_release", None)
+            return
+        entry = self.project_export_settings.get(key)
+        if entry and ("lvgl_release" in entry or "project_lvgl_release" in entry):
+            entry.pop("lvgl_release", None)
+            entry.pop("project_lvgl_release", None)
+            self._save_workspace_settings()
+
     def _record_export_settings(
         self,
         *,
         folder: Path,
         board_target: str | None = None,
         lvgl_release: str | None = None,
+        project_lvgl_release: str | None = None,
         compile_check: bool = False,
         document_path: Path | None = None,
     ) -> None:
@@ -1373,8 +1408,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         }
         if board_target:
             settings["board_target"] = str(board_target)
-        if lvgl_release:
+        if lvgl_release and lvgl_release != project_lvgl_release:
             settings["lvgl_release"] = str(lvgl_release)
+            if project_lvgl_release:
+                settings["project_lvgl_release"] = str(project_lvgl_release)
         key = self._project_export_key(document_path)
         if key is None:
             self._session_export_settings = {**settings, "_doc_open_rev": self._document_open_revision}
@@ -1391,27 +1428,17 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         folder = str(payload.get("folder") or remembered.get("folder") or "").strip()
         if not folder:
             return {"ok": False, "needs_export_dialog": True, "error": "当前工程尚未记住生成目录，请先使用“生成 LVGL 源文件”选择输出目录"}
-        receipt_path = Path(folder) / ".agent-gui" / "export-ownership.json"
-        if receipt_path.is_file() and not payload.get("confirm_project_switch"):
-            try:
-                receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
-                owner_project = str(receipt_data.get("project") or "").strip()
-                current_project = str(self._document.spec.get("project") or "").strip()
-                if owner_project and current_project and owner_project != current_project:
-                    return {
-                        "ok": False,
-                        "needs_export_dialog": True,
-                        "project_mismatch": True,
-                        "error": f"目标目录已有其他工程（{owner_project}）的导出记录，请重新确认输出目录",
-                    }
-            except (OSError, ValueError):
-                pass
         merged = dict(payload)
         merged["folder"] = folder
         if "board_target" not in merged and remembered.get("board_target"):
             merged["board_target"] = remembered["board_target"]
+        current_proj_release = project_target(self._document.spec).release
         if "lvgl_release" not in merged and remembered.get("lvgl_release"):
-            merged["lvgl_release"] = remembered["lvgl_release"]
+            saved_base = remembered.get("project_lvgl_release")
+            if saved_base and saved_base != current_proj_release:
+                self._clear_remembered_lvgl_override()
+            else:
+                merged["lvgl_release"] = remembered["lvgl_release"]
         if "compile_check" not in merged and "compile_check" in remembered:
             merged["compile_check"] = bool(remembered["compile_check"])
         return self._start_generate_async(merged)

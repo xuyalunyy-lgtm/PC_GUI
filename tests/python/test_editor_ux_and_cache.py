@@ -280,7 +280,7 @@ class EditorUxAndCacheTests(unittest.TestCase):
                     self.assertIn("alpha_app", (dir_a / "pages" / "ui_page_main.c").read_text(encoding="utf-8"))
 
                     # Even if settings pointed at dir_a, receipt project identity blocks overwriting Project A
-                    svc._record_export_settings(folder=dir_a, board_target="generic")
+                    svc._record_export_settings(folder=dir_a, board_target="generic_cmake")
                     regen_foreign = svc.handle_command({"name": "regenerate_last", "payload": {}})
                     self.assertFalse(regen_foreign["result"]["ok"])
                     self.assertTrue(regen_foreign["result"].get("project_mismatch"))
@@ -410,6 +410,135 @@ class EditorUxAndCacheTests(unittest.TestCase):
             self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", comp_c)
             self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", comp_c)
             self.assertNotIn("lv_obj_set_style_bg_color(pill, lv_color_hex(0x0284C7)", comp_c)
+
+    def test_normal_generate_rejects_same_name_foreign_project_and_uses_project_parent_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_path = root / "settings.json"
+            dir_a_proj = root / "workspace_a"
+            dir_b_proj = root / "workspace_b"
+            dir_a_proj.mkdir()
+            dir_b_proj.mkdir()
+            proj_a = dir_a_proj / "app.json"
+            proj_b = dir_b_proj / "app.json"
+            out_a = root / "out_a"
+
+            # Two copied projects with identical "project" name in JSON, distinct paths
+            same_name_spec = normalize_project({
+                "project": "copied_app",
+                "framework": "lvgl",
+                "lvgl_version": "9",
+                "lvgl_release": "9.5.0",
+                "screen": {"width": 320, "height": 240},
+                "initial_page": "main",
+                "pages": [{"name": "main", "widgets": [
+                    {"id": "title", "type": "label", "x": 10, "y": 10, "width": 120, "height": 24, "text": "Hello"}
+                ]}],
+            })
+            proj_a.write_text(json.dumps(same_name_spec, indent=2) + "\n", encoding="utf-8")
+            proj_b.write_text(json.dumps(same_name_spec, indent=2) + "\n", encoding="utf-8")
+
+            with mock.patch.object(editor_service, "SETTINGS_PATH", settings_path):
+                svc = editor_service.EditorService()
+                try:
+                    self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_a), "discard": True}})["ok"])
+                    gen_a = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
+                    self.assertTrue(gen_a["ok"], gen_a)
+                    receipt = json.loads((out_a / ".agent-gui" / "export-ownership.json").read_text(encoding="utf-8"))
+                    self.assertEqual(receipt.get("project_path"), str(proj_a.absolute()))
+
+                    # Open copied Project B: default folder must be proj_b.parent, NOT out_a
+                    self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_b), "discard": True}})["ok"])
+                    ui = svc.ui_state(lean=True)
+                    self.assertEqual(ui["last_generated_dir"], str(dir_b_proj))
+
+                    # Normal "generate" into out_a must be rejected by shared prepare_export ownership check
+                    gen_b_into_a = svc.handle_command({"name": "generate", "payload": {"folder": str(out_a)}})
+                    self.assertFalse(gen_b_into_a["result"]["ok"])
+                    self.assertTrue(gen_b_into_a["result"].get("project_mismatch"), gen_b_into_a)
+                finally:
+                    svc.shutdown_lifecycle()
+
+    def test_unsaved_project_save_migrates_export_settings_and_sdk_change_clears_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_path = root / "settings.json"
+            out_dir = root / "out"
+            saved_path = root / "saved_app.json"
+
+            with mock.patch.object(editor_service, "SETTINGS_PATH", settings_path):
+                svc = editor_service.EditorService()
+                try:
+                    # 1. Unsaved project generates with explicit SDK override (8.4.0 on 9.5.0 project)
+                    self.assertTrue(svc.handle_command({"name": "new_project", "payload": {"discard": True}})["ok"])
+                    gen1 = svc.handle_command({
+                        "name": "generate",
+                        "payload": {"folder": str(out_dir), "lvgl_release": "8.4.0"},
+                    })
+                    self.assertTrue(gen1["ok"], gen1)
+                    self.assertEqual(svc.last_export_settings.get("folder"), str(out_dir.absolute()))
+                    self.assertEqual(svc.last_export_settings.get("lvgl_release"), "8.4.0")
+
+                    # 2. First save migrates session export settings to saved_path key
+                    with mock.patch("application.project_io.pick_save_json_file", return_value=saved_path):
+                        saved = svc.handle_command({"name": "save_as", "payload": {}})
+                    self.assertTrue(saved["ok"], saved)
+                    self.assertEqual(svc.last_export_settings.get("folder"), str(out_dir.absolute()))
+                    self.assertEqual(svc.last_export_settings.get("lvgl_release"), "8.4.0")
+
+                    # 3. Changing project SDK via set_display_target clears the stale override
+                    svc.handle_command({"name": "set_display_target", "payload": {"lvgl_release": "9.5.0", "target": None}})
+                    self.assertNotIn("lvgl_release", svc.last_export_settings)
+                    regen = svc.handle_command({"name": "regenerate_last", "payload": {}})
+                    self.assertTrue(regen["ok"], regen)
+                    self.assertEqual(regen["result"].get("lvgl_release"), "9.5.0")
+                finally:
+                    svc.shutdown_lifecycle()
+
+    def test_diagnostics_catch_singular_binding_and_cname_registry_collisions(self) -> None:
+        from application.project_diagnostics import diagnose_project
+
+        # Singular "binding" field collision (the real DSL field!)
+        binding_spec = normalize_project({
+            "project": "bind_diag",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "pages": [{"name": "main", "widgets": [
+                {"id": "a", "type": "label", "x": 0, "y": 0, "width": 80, "height": 20, "text": "A", "binding": {"text": "Temp"}},
+                {"id": "b", "type": "label", "x": 0, "y": 30, "width": 80, "height": 20, "text": "B", "binding": {"text": "temp"}},
+            ]}],
+        })
+        issues = diagnose_project(binding_spec)
+        self.assertTrue(
+            any(i.code == "codegen.binding_enum_collision" and i.widget_id == "b" for i in issues),
+            issues,
+        )
+
+        # CNameRegistry.sanitize rule: widget id "b-c" sanitizes to "w_b_c", matching page "a_w_b" + widget "c"
+        hyphen_spec = normalize_project({
+            "project": "hyphen_diag",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "a",
+            "pages": [
+                {"name": "a", "widgets": [
+                    {"id": "b-c", "type": "label", "x": 0, "y": 0, "width": 80, "height": 20,
+                     "text": "X", "external_control": {"properties": ["text"]}},
+                ]},
+                {"name": "a_w_b", "widgets": [
+                    {"id": "c", "type": "label", "x": 0, "y": 0, "width": 80, "height": 20,
+                     "text": "Y", "external_control": {"properties": ["text"]}},
+                ]},
+            ],
+        })
+        hyphen_issues = diagnose_project(hyphen_spec)
+        self.assertTrue(
+            any(i.code == "codegen.control_field_collision" and i.widget_id == "c" for i in hyphen_issues),
+            hyphen_issues,
+        )
 
 if __name__ == "__main__":
     unittest.main()

@@ -863,7 +863,9 @@
         compileFindings = [];
         renderIssues(lastUiState?.issues);
       }
-      const msg = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}`;
+      const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
+        ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
+      const msg = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}${overrideNote}`;
       if ($("status")) $("status").textContent = msg;
       showToast(msg, "success");
     } else if (result && result.error) {
@@ -3762,14 +3764,25 @@
       }
       return ZOOM_STOPS[idx];
     }
+    const WHEEL_STEP_PX = 100;
     let zoomWheelRaf = 0;
     let zoomPersistTimer = 0;
+    let zoomWheelResetTimer = 0;
+    let zoomWheelDelta = 0;
     let zoomWheelPending = null;
     stageWrap.addEventListener("wheel", (ev) => {
       if (!ev.ctrlKey || !window.CanvasRenderer) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const step = ev.deltaY > 0 ? -1 : 1;
+      const deltaPx = ev.deltaMode === 1 ? ev.deltaY * 33 : (ev.deltaMode === 2 ? ev.deltaY * 300 : ev.deltaY);
+      if (zoomWheelDelta && Math.sign(deltaPx) !== Math.sign(zoomWheelDelta)) zoomWheelDelta = 0;
+      zoomWheelDelta += deltaPx;
+      if (zoomWheelResetTimer) window.clearTimeout(zoomWheelResetTimer);
+      zoomWheelResetTimer = window.setTimeout(() => { zoomWheelResetTimer = 0; zoomWheelDelta = 0; }, 250);
+      const rawSteps = Math.trunc(zoomWheelDelta / WHEEL_STEP_PX);
+      if (!rawSteps) return;
+      zoomWheelDelta -= rawSteps * WHEEL_STEP_PX;
+      const step = -rawSteps;
       if (zoomWheelPending) {
         zoomWheelPending.steps += step;
         zoomWheelPending.clientX = ev.clientX;

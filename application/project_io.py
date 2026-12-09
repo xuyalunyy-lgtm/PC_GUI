@@ -33,7 +33,7 @@ from application.project_assets import migrate_legacy_assets, portable_asset_int
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_diagnostics import diagnose_project, has_errors
 from application.compile_check import CompileCheckError, check_generated_c
-from application.project_export import ExportVerificationError, prepare_export
+from application.project_export import ExportVerificationError, ProjectOwnershipConflict, prepare_export
 from application.project_starters import starter_project
 from domain.display_profile import project_for_display
 from domain.generation import resolve_generation_target
@@ -653,6 +653,7 @@ class ProjectIO:
         else:
             self._schedule_recovery_draft()
         self.status.configure(text=f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        self._migrate_session_export_settings(path)
         self._record_recent_project(path)
         self._log(f"已保存: {path}")
         return {"ok": True, "path": str(path), "dirty": self._dirty, "revision": revision}
@@ -894,14 +895,20 @@ class ProjectIO:
         if not folder:
             if self._on_ui is not None:
                 return {"ok": False, "requires_folder": True, "error": "请先选择生成文件的存放目录"}
-            chosen = pick_directory(title="选择生成目录", initialdir=self.last_generated_dir or DEFAULT_GENERATED_DIR)
+            default_dir = (
+                self.last_export_settings.get("folder")
+                or (str(self._document_path.parent) if self._document_path else str(DEFAULT_GENERATED_DIR))
+            )
+            chosen = pick_directory(title="选择生成目录", initialdir=default_dir)
             if chosen is None:
                 return {"ok": False, "cancelled": True}
             folder = str(chosen)
         spec = self._export_target_spec(self._document.spec, payload)
         if "lvgl_release" in payload:
             resolve_generation_target(spec)
-        explicit_rel = str(payload.get("lvgl_release") or "").strip() or None
+        project_rel = project_target(self._document.spec).release
+        requested_rel = str(payload.get("lvgl_release") or "").strip() or None
+        explicit_rel = requested_rel if (requested_rel and requested_rel != project_rel) else None
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
                                spec, self._document_path, self._disk_fingerprint, self._resources,
                                bool(payload.get("compile_check")), explicit_rel)
@@ -936,9 +943,11 @@ class ProjectIO:
                     board_config = request.output / "lv_conf.h"
                     check_generated_c(stage, normalize_project(spec, copy_data=False),
                                       config=board_config if board_config.is_file() else None)
+                proj_rel = project_target(request.document.spec).release
                 with prepare_export(request.output, spec,
                                     emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
-                                    verify=verify_source, compile_check=compile_stage if request.compile_check else None) as delivery:
+                                    verify=verify_source, compile_check=compile_stage if request.compile_check else None,
+                                    project_path=request.path) as delivery:
                     with self._command_lock:
                         if (self._closing or self._document is not request.document or self._resources is not request.resources
                                 or self._document.revision != request.revision or self._document_path != request.path):
@@ -950,13 +959,17 @@ class ProjectIO:
                             folder=request.output,
                             board_target=request.spec.get("board_target"),
                             lvgl_release=request.explicit_lvgl_release,
+                            project_lvgl_release=proj_rel,
                             compile_check=request.compile_check,
                             document_path=request.path,
                         )
                         self.generation_view.delete("1.0", "end")
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
-                        self.status.configure(text=f"已生成文件：LVGL {release}" + (f"（含 {warnings} 个警告）" if warnings else ""))
+                        override_note = f"（按覆盖版本，工程为 {proj_rel}）" if release != proj_rel else ""
+                        warn_note = f"（含 {warnings} 个警告）" if warnings else ""
+                        self.status.configure(text=f"已生成文件：LVGL {release}{override_note}{warn_note}")
                 return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
+                        **({"project_lvgl_release": proj_rel} if release != proj_rel else {}),
                         **({"compile_check": "passed"} if request.compile_check else {}),
                         "warnings": warnings, "open_issues": bool(warnings) and project_issues_apply}
         except (OSError, ValueError) as exc:
@@ -965,6 +978,8 @@ class ProjectIO:
                 result["failed_files"] = exc.failed_files
             if isinstance(exc, CompileCheckError):
                 result.update(issues=exc.issues, open_issues=True)
+            if isinstance(exc, ProjectOwnershipConflict):
+                result.update(project_mismatch=True, needs_export_dialog=True)
             if isinstance(exc, PublicationConflict):
                 result["conflict"] = True
         with self._command_lock:

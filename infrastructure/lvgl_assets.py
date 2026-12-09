@@ -298,6 +298,10 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
                             and global_cached.get("version") == _converter_version(native_gif, cached_frames, lvgl_version)):
                         _copy_if_changed(cache_c, output)
                         _copy_if_changed(cache_meta, metadata_path)
+                        try:
+                            os.utime(cache_meta, None)
+                        except OSError:
+                            pass
                         return LvglAsset(source, output, symbol, int(global_cached["width"]), int(global_cached["height"]),
                                          cached_frames, bool(global_cached["animated_gif"]), bool(global_cached["gif_scaled"]))
                 except (OSError, TypeError, ValueError, KeyError):
