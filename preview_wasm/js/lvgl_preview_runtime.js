@@ -394,6 +394,9 @@
     this.stride = 0;
     this._raf = 0;
     this._lastTs = 0;
+    this._idleFrames = 0;
+    this._keepAlive = false;
+    this._keepAliveUntil = 0;
     this._pendingAssets = [];
     this._requestToken = 0;
     this._applyTail = Promise.resolve();
@@ -669,7 +672,8 @@
         } else if (typeof global.fetch === "function") {
           const root = self.options.fontRoot || "/assets/preview_fonts/";
           const urlPath = path.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
-          const response = await global.fetch(root + urlPath, { cache: "no-store", signal: signal || undefined });
+          const fontSuffix = digest ? ("?v=" + encodeURIComponent(digest)) : "";
+          const response = await global.fetch(root + urlPath + fontSuffix, { cache: "no-store", signal: signal || undefined });
           if (!response.ok) throw assetFail("fetch", "字体加载失败: " + path + " (HTTP " + response.status + ")");
           encoded = new Uint8Array(await response.arrayBuffer());
         }
@@ -886,13 +890,21 @@
     if (!this.host || this._frameSuspended || !config || !Object.hasOwn(config.palettes, name)) return false;
     if (config.slots.length) checkedCall(this, this.module._js_preview_palette_select(this.host, this._themeIndices.get(name)), config);
     this._theme = name;
+    this.wake();
     return true;
   };
 
   LvglPreviewRuntime.prototype.setOverlay = function (name, visible) {
-    const index = this._presentation?.overlays.findIndex(o => o.name === name) ?? -1;
+    const overlays = this._presentation?.overlays || [];
+    const index = overlays.findIndex(o => o.name === name);
     if (index < 0 || !this.host || this._frameSuspended) return false;
-    return this.module._js_preview_overlay_visible(this.host, index, visible ? 1 : 0) >= 0;
+    const ok = this.module._js_preview_overlay_visible(this.host, index, visible ? 1 : 0) >= 0;
+    if (ok) {
+      const timeoutMs = Number(overlays[index]?.timeout_ms || 0);
+      if (visible && timeoutMs > 0) this._keepAliveUntil = Math.max(this._keepAliveUntil || 0, Date.now() + timeoutMs + 300);
+      this.wake();
+    }
+    return ok;
   };
 
   LvglPreviewRuntime.prototype._installPresentation = function (config, program, options, carry) {
@@ -1114,6 +1126,7 @@
         delta: true,
         diagnostics: self.getDiagnostics(),
       });
+      self._keepAlive = self._programNeedsContinuousLoop(fullProgram || delta);
       self._startLoop();
       return {
         applied: mutate.applied,
@@ -1256,7 +1269,8 @@
           incremental: true,
           diagnostics: this.getDiagnostics(),
         });
-        this._startLoop();
+        this._keepAlive = this._programNeedsContinuousLoop(program);
+      this._startLoop();
         return {
           applied: mutate.applied,
           mode: "wasm",
@@ -1650,6 +1664,7 @@
     if (!this.canReceiveInput()) return;
     this.module._js_preview_host_set_pointer(this.host, x | 0, y | 0, pressed ? 1 : 0);
     this._pointerDown = pressed;
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.flushInput = function () {
@@ -1657,6 +1672,7 @@
     // LVGL samples every 16 ms. Press and release must be separate reads
     // even when both browser events arrive before the next animation frame.
     this._step(16, true);
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.cancelInput = function (pointerOnly) {
@@ -1679,6 +1695,7 @@
     if (!this.canReceiveInput() || typeof this.module._js_preview_host_set_key !== "function") return;
     this.module._js_preview_host_set_key(this.host, key >>> 0, pressed ? 1 : 0);
     this._keyDown = pressed;
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.setFocusChain = function (program, preferred) {
@@ -1708,6 +1725,7 @@
     const delta = Number(diff) || 0;
     if (!delta) return;
     this.module._js_preview_host_add_wheel(this.host, delta | 0);
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.pollEvents = function () {
@@ -1820,18 +1838,53 @@
     if (events.length && dispatch) {
       try { this.onEvents(events); } catch (_err) { /* 事件桥失败不中断绘制 */ }
     }
-    if (this.host === host && !this._frameSuspended) this._paint("dirty");
+    let painted = false;
+    if (this.host === host && !this._frameSuspended) painted = !!this._paint("dirty");
+    return painted || events.length > 0;
+  };
+
+  LvglPreviewRuntime.prototype.wake = function () {
+    this._idleFrames = 0;
+    this._startLoop();
+  };
+
+  LvglPreviewRuntime.prototype._programNeedsContinuousLoop = function (program) {
+    if (!program || !Array.isArray(program.ops)) return false;
+    for (let i = 0; i < program.ops.length; i += 1) {
+      const op = program.ops[i];
+      if (!op) continue;
+      if (op.op === "create" && op.kind === "spinner") return true;
+      if (op.op === "load_image" && typeof op.asset === "string" && op.asset.toLowerCase().endsWith(".gif")) return true;
+    }
+    return false;
   };
 
   LvglPreviewRuntime.prototype._startLoop = function () {
+    this._idleFrames = 0;
     if (this._raf || typeof global.requestAnimationFrame !== "function") return;
     const self = this;
+    const IDLE_SLEEP_FRAMES = 45;
     const step = function (ts) {
-      self._raf = global.requestAnimationFrame(step);
+      if (!self.module || !self.host || self._frameSuspended) {
+        self._raf = 0;
+        self._lastTs = 0;
+        return;
+      }
       const elapsed = self._lastTs ? Math.max(1, Math.min(40, Math.round(ts - self._lastTs))) : 16;
       self._lastTs = ts;
-      if (!self.module || !self.host || self._frameSuspended) return;
-      self._step(elapsed, true);
+      const active = self._step(elapsed, true);
+      const timedAlive = self._keepAliveUntil > 0 && Date.now() < self._keepAliveUntil;
+      if (active || self.hasPressedInput() || self._keepAlive || timedAlive) {
+        self._idleFrames = 0;
+      } else {
+        self._idleFrames += 1;
+        if (self._idleFrames >= IDLE_SLEEP_FRAMES) {
+          self._raf = 0;
+          self._lastTs = 0;
+          return;
+        }
+      }
+      self._raf = global.requestAnimationFrame(step);
     };
     this._raf = global.requestAnimationFrame(step);
   };
@@ -1857,6 +1910,9 @@
     this._frameSuspended = false;
     this._pointerDown = false;
     this._keyDown = false;
+    this._idleFrames = 0;
+    this._keepAlive = false;
+    this._keepAliveUntil = 0;
   };
 
   LvglPreviewRuntime.validateProgram = function (program) {

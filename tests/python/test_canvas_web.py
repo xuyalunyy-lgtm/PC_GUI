@@ -34,8 +34,8 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertNotIn("this.collectSnapTargets(excludeIds)", interact)
         self.assertIn("if (!bucket.size) this.spatialBuckets.delete", interact)
         self.assertIn("showWidgetContextMenu", interact)
-        self.assertIn("allowNodeMove: false", interact)
-        self.assertIn("Do not arm a move/layout_move gesture", interact)
+        self.assertIn("allowNodeMove: true", interact)
+        self.assertIn("MOVE_THRESHOLD = 4", interact)
 
     def test_indicator_styles_flow_into_scene(self) -> None:
         spec = {
@@ -65,7 +65,7 @@ class CanvasWebRendererTests(unittest.TestCase):
         renderer = (WEB / "renderer.js").read_text(encoding="utf-8")
         self.assertIn("id=\"toolbar\"", html)
         self.assertIn("editor.js", html)
-        self.assertIn("automation.js", html)
+        self.assertNotIn("automation.js", html)
         self.assertIn("id=\"stage-slot\"", html)
         self.assertIn("id=\"page-list\"", html)
         self.assertIn("id=\"widget-tree\"", html)

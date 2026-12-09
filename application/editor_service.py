@@ -115,7 +115,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review", "get_route_history",
-                         "get_translations", "export_translations", "resource_report", "preview_ai_patch", "get_focus_group"}
+                         "get_translations", "export_translations", "resource_report", "preview_ai_patch", "preview_offline_draft", "get_focus_group"}
 
 
 class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
@@ -262,8 +262,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "page_panel_height": 260,
             "page_panel_collapsed": False,
         }
-        self._load_workspace_settings()
         self.last_generated_dir: Path | None = None
+        self.recent_projects: list[str] = []
+        self.last_export_settings: dict[str, Any] = {}
+        self._load_workspace_settings()
         self.selected_ids: list[str] = []
         self.selected_widget: str | None = None
         self.selected_image_widget: str | None = None
@@ -371,7 +373,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             raise RuntimeError("Attach an editor host before dispatching messages")
         kind = str(message.get("type") or "")
         if kind == "command":
-            if message.get("name") == "preview_ai_patch":
+            if message.get("name") in {"preview_ai_patch", "preview_offline_draft"}:
                 def generate_draft():
                     response = self.handle_command(message, for_host=True)
                     host.post_json({"type": "command_result", "result": response["result"]})
@@ -821,6 +823,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
             "last_generated_dir": str(self.last_generated_dir) if self.last_generated_dir else None,
+            "last_export_settings": dict(self.last_export_settings),
+            "recent_projects": self._recent_projects_payload(),
             "desktop_file_io": bool(self._desktop_file_io),
             "launch_mode": self._launch_mode,
             "debug_notice": (
@@ -880,7 +884,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         return state
 
     def handle_command(self, command: dict[str, Any], *, for_host: bool = False) -> dict[str, Any]:
-        if command.get("name") == "preview_ai_patch":
+        if command.get("name") in {"preview_ai_patch", "preview_offline_draft"}:
             return self._preview_ai_patch(command.get("payload") or command)
         started = time.perf_counter()
         try:
@@ -897,6 +901,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         handlers = {
             "open_text": lambda: self._command_open_text(payload),
             "open_file": lambda: self._command_open_file(payload),
+            "open_recent": lambda: self._command_open_file({"path": payload.get("path"), "discard": payload.get("discard")}),
             "open_example": lambda: self._command_open_example(payload),
             "new_project": lambda: self._command_new_project(payload),
             "save": lambda: self._command_save(payload, save_as=False),
@@ -916,6 +921,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "discard_design_review": lambda: self._discard_design_review(payload),
             "validate": self.validate,
             "generate": lambda: self._start_generate_async(payload),
+            "regenerate_last": lambda: self._command_regenerate_last(payload),
             "preflight_export": lambda: self._preflight_export(payload),
             "request_code": self._request_code,
             "undo": self._undo_edit,
@@ -952,6 +958,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "set_canvas_locale": lambda: self._set_canvas_locale(payload),
             "resource_report": self._resource_report,
             "apply_ai_patch": lambda: self._apply_ai_patch(payload),
+            "apply_offline_draft": lambda: self._apply_ai_patch(payload),
             "set_resource_budget": lambda: self._set_resource_budget(payload),
             "set_asset_settings": lambda: self._asset_settings(payload),
             "pack_project": lambda: self._project_archive(payload, unpack=False),
@@ -1079,10 +1086,12 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 "state": state,
             }
         except Exception as exc:  # noqa: BLE001
+            self.logger.exception("命令执行失败: %s", name)
             self.status.configure(text=str(exc))
             cmd_result = {
                 "command": name,
                 "ok": False,
+                "severity": "error",
                 "error": str(exc),
                 "request_id": request_id,
             }
@@ -1174,6 +1183,24 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 return
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             layout = data.get("workspace_layout") if isinstance(data, dict) else None
+            if isinstance(data, dict):
+                raw_recent = data.get("recent_projects")
+                if isinstance(raw_recent, list):
+                    self.recent_projects = self._normalize_recent_projects(raw_recent)
+                raw_export = data.get("last_export")
+                if isinstance(raw_export, dict):
+                    folder_raw = str(raw_export.get("folder") or "").strip()
+                    cleaned_export: dict[str, Any] = {}
+                    if folder_raw:
+                        cleaned_export["folder"] = folder_raw
+                        self.last_generated_dir = Path(folder_raw)
+                    if raw_export.get("board_target"):
+                        cleaned_export["board_target"] = str(raw_export["board_target"])
+                    if raw_export.get("lvgl_release"):
+                        cleaned_export["lvgl_release"] = str(raw_export["lvgl_release"])
+                    if "compile_check" in raw_export:
+                        cleaned_export["compile_check"] = bool(raw_export["compile_check"])
+                    self.last_export_settings = cleaned_export
             if isinstance(layout, dict):
                 # v1 stored the old two-side layout directly and could leave the
                 # inspector collapsed (or a 480px tree) after the v2 migration.
@@ -1220,7 +1247,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         )
         if not isinstance(self._workspace_layout.get("page_panel_collapsed"), bool):
             self._workspace_layout["page_panel_collapsed"] = False
-        payload = {"workspace_layout": dict(self._workspace_layout)}
+        payload = {
+            "workspace_layout": dict(self._workspace_layout),
+            "recent_projects": list(self.recent_projects),
+            "last_export": dict(self.last_export_settings),
+        }
         try:
             atomic_write_text(
                 SETTINGS_PATH,
@@ -1228,6 +1259,72 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             )
         except OSError:
             pass
+
+    @staticmethod
+    def _normalize_recent_projects(items: list[Any], *, limit: int = 10) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in items:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            key = text.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(text)
+            if len(result) >= limit:
+                break
+        return result
+
+    def _recent_projects_payload(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for raw in self.recent_projects:
+            path = Path(raw)
+            if path.is_file():
+                entries.append({"path": str(path), "name": path.name})
+        return entries
+
+    def _record_recent_project(self, path: Path | None) -> None:
+        if path is None:
+            return
+        resolved = str(Path(path).absolute())
+        self.recent_projects = self._normalize_recent_projects([resolved, *self.recent_projects])
+        self._save_workspace_settings()
+
+    def _record_export_settings(
+        self,
+        *,
+        folder: Path,
+        board_target: str | None = None,
+        lvgl_release: str | None = None,
+        compile_check: bool = False,
+    ) -> None:
+        self.last_generated_dir = Path(folder).absolute()
+        settings: dict[str, Any] = {
+            "folder": str(self.last_generated_dir),
+            "compile_check": bool(compile_check),
+        }
+        if board_target:
+            settings["board_target"] = str(board_target)
+        if lvgl_release:
+            settings["lvgl_release"] = str(lvgl_release)
+        self.last_export_settings = settings
+        self._save_workspace_settings()
+
+    def _command_regenerate_last(self, payload: dict[str, Any]) -> dict[str, Any]:
+        folder = str(payload.get("folder") or self.last_export_settings.get("folder") or (self.last_generated_dir or "")).strip()
+        if not folder:
+            return {"ok": False, "needs_export_dialog": True, "error": "尚未记住上次生成目录，请先使用“生成 LVGL 源文件”选择输出目录"}
+        merged = dict(payload)
+        merged["folder"] = folder
+        if "board_target" not in merged and self.last_export_settings.get("board_target"):
+            merged["board_target"] = self.last_export_settings["board_target"]
+        if "lvgl_release" not in merged and self.last_export_settings.get("lvgl_release"):
+            merged["lvgl_release"] = self.last_export_settings["lvgl_release"]
+        if "compile_check" not in merged and "compile_check" in self.last_export_settings:
+            merged["compile_check"] = bool(self.last_export_settings["compile_check"])
+        return self._start_generate_async(merged)
 
     def _set_workspace_layout(self, payload: dict) -> None:
         layout = payload.get("workspace_layout") if isinstance(payload.get("workspace_layout"), dict) else payload

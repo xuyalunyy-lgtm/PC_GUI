@@ -1454,7 +1454,12 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
 
 
 def sync(source: Path, output: Path) -> None:
+    """Legacy v1 single-file C/C++ reverse sync (v2/v3/v4 multi-file outputs are not supported)."""
     text = source.read_text(encoding="utf-8")
+    if re.search(r"Generated page (?:source|API) v[234]\b", text):
+        raise ValueError(
+            "sync 命令仅支持旧版 v1 单文件输出，不支持 v2/v3/v4 多文件工程；请直接以工程 JSON 作为源真值。"
+        )
     header_text = ""
     header_path = source.with_suffix(".h")
     if header_path.exists():
@@ -1655,7 +1660,8 @@ def main() -> int:
     migrate = sub.add_parser("migrate-assets", help="列出可从旧共享目录显式迁入的图片")
     migrate.add_argument("spec", type=Path)
     migrate.add_argument("--apply", action="store_true", help="确认将列出的图片复制到工程 images 目录")
-    syn = sub.add_parser("sync"); syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
+    syn = sub.add_parser("sync", help="仅支持旧版 v1 单文件输出：从 C/C++ 反向提取 JSON（不支持 v2/v3/v4）")
+    syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
     comp = sub.add_parser("compile-verify"); comp.add_argument("source", type=Path); comp.add_argument("--compiler"); comp.add_argument("-I", "--include-dir", action="append", default=[]); comp.add_argument("-D", "--define", action="append", default=[])
     ver = sub.add_parser("verify"); ver.add_argument("source", type=Path)
     sub.add_parser("doctor")

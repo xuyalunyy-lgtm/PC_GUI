@@ -3,6 +3,7 @@
   "use strict";
 
   const SNAP_THRESHOLD = 6;
+  const MOVE_THRESHOLD = 4;
 
   const Interact = {
     scene: null,
@@ -13,9 +14,9 @@
     sceneNodesRef: null,
     spatialBuckets: new Map(),
     spatialBucketSize: 64,
-    // Position changes are deliberate: use Inspector values or keyboard nudge,
-    // never a pointer drag on a selected control.
-    allowNodeMove: false,
+    // Pointer dragging is armed only after moving past MOVE_THRESHOLD px so
+    // plain clicks never cause accidental position shifts.
+    allowNodeMove: true,
     moveRaf: 0,
     pendingPoint: null,
     cycleKey: "",
@@ -124,10 +125,18 @@
       return bucket || new Set();
     },
 
-    localPoint(ev) {
+    _stageMetrics() {
       const stage = this.roots.stage;
-      const scale = Number(stage.dataset.scale || 1);
-      const rect = stage.getBoundingClientRect();
+      return {
+        rect: stage.getBoundingClientRect(),
+        scale: Number(stage.dataset.scale || 1),
+      };
+    },
+
+    localPoint(ev, cachedRect, cachedScale) {
+      const stage = this.roots.stage;
+      const scale = cachedScale || Number(stage.dataset.scale || 1);
+      const rect = cachedRect || stage.getBoundingClientRect();
       return {
         x: (ev.clientX - rect.left) / scale,
         y: (ev.clientY - rect.top) / scale,
@@ -204,11 +213,12 @@
       if (runMode && (ev.button !== 0 || ev.isPrimary === false)) return;
       const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
-      const pt = this.localPoint(ev);
+      const metrics = this._stageMetrics();
+      const pt = this.localPoint(ev, metrics.rect, metrics.scale);
       if (runMode && global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function"
           && global.CanvasApp.useWasmInput && global.CanvasApp.useWasmInput()) {
         if (global.CanvasApp.forwardRunPointer(ev, "down", pt)) {
-          this.drag = { mode: "wasm_pointer", pointerId: ev.pointerId };
+          this.drag = { mode: "wasm_pointer", pointerId: ev.pointerId, stageRect: metrics.rect, stageScale: metrics.scale };
           if (ev.isTrusted) {
             try { this.roots.stage.setPointerCapture(ev.pointerId); } catch (_err) { /* window still receives release */ }
           }
@@ -238,6 +248,8 @@
           snapTargets: this.collectSnapTargets(new Set([id])),
           startX: pt.x,
           startY: pt.y,
+          stageRect: metrics.rect,
+          stageScale: metrics.scale,
           orig: { x: node.x, y: node.y, w: node.w, h: node.h },
         };
         if (global.CanvasApp && global.CanvasApp.beginTransientEdit) global.CanvasApp.beginTransientEdit(id);
@@ -265,7 +277,7 @@
         if (t === "switch" || t === "checkbox" || t === "led") {
           this.sendRunIntent({ type: "toggle", id: node.id });
         } else if (t === "slider" || t === "arc") {
-          this.drag = { mode: "value", id: node.id, startX: pt.x, node, context: this.runIntentContext() };
+          this.drag = { mode: "value", id: node.id, startX: pt.x, node, stageRect: metrics.rect, stageScale: metrics.scale, context: this.runIntentContext() };
           this.applyValue(node, pt);
         } else if (t === "textarea") {
           this.sendRunIntent({ type: "focus", id: node.id });
@@ -289,13 +301,13 @@
       this.scene.selected_ids = ids;
       global.CanvasRenderer.updateInteraction(this.scene, this.roots);
       if (!node && !multi) {
-        this.drag = { mode: "marquee", startX: pt.x, startY: pt.y };
+        if (ev.button === 0 || ev.button === undefined) {
+          this.drag = { mode: "marquee", startX: pt.x, startY: pt.y, stageRect: metrics.rect, stageScale: metrics.scale };
+        }
         return;
       }
-      if (!node || multi) return;
+      if (!node || multi || (ev.button !== 0 && ev.button !== undefined)) return;
       if (!this.allowNodeMove) {
-        // Selection, marquee, context menus and resize handles remain available.
-        // Do not arm a move/layout_move gesture from the control body.
         ev.preventDefault();
         return;
       }
@@ -304,10 +316,15 @@
       const movingIds = new Set(moving.map((item) => item.id));
       this.drag = {
         mode: layoutManaged ? "layout_move" : "move",
+        armed: false,
         id: node.id,
         ids: ids.slice(),
+        clientStartX: ev.clientX,
+        clientStartY: ev.clientY,
         startX: pt.x,
         startY: pt.y,
+        stageRect: metrics.rect,
+        stageScale: metrics.scale,
         orig: { x: node.x, y: node.y, w: node.w, h: node.h },
         moving,
         originals: Object.fromEntries(moving.map((item) => [item.id, {
@@ -320,9 +337,6 @@
           item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden
         ) : null,
       };
-      if (!layoutManaged && global.CanvasApp && global.CanvasApp.beginTransientEdit) {
-        ids.forEach((id) => global.CanvasApp.beginTransientEdit(id));
-      }
       ev.preventDefault();
     },
 
@@ -439,7 +453,15 @@
     onMove(ev) {
       if (!this.drag || !this.scene) return;
       if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
-      const pt = this.localPoint(ev);
+      if ((this.drag.mode === "move" || this.drag.mode === "layout_move") && !this.drag.armed) {
+        const dist = Math.hypot(ev.clientX - this.drag.clientStartX, ev.clientY - this.drag.clientStartY);
+        if (dist < MOVE_THRESHOLD) return;
+        this.drag.armed = true;
+        if (this.drag.mode === "move" && global.CanvasApp && global.CanvasApp.beginTransientEdit) {
+          (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.beginTransientEdit(id));
+        }
+      }
+      const pt = this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
       if (this.drag.mode === "wasm_pointer") {
         // 直接写入 WASM 指针坐标（无渲染开销），避免与 LVGL rAF 主循环错帧抖动。
         if (global.CanvasApp && typeof global.CanvasApp.forwardRunPointer === "function") {
@@ -577,12 +599,18 @@
         this.moveRaf = 0;
       }
       if (this.drag.mode === "wasm_pointer") {
+        const drag = this.drag;
         this.drag = null;
-        global.CanvasApp.forwardRunPointer(ev, "up", this.localPoint(ev));
+        global.CanvasApp.forwardRunPointer(ev, "up", this.localPoint(ev, drag.stageRect, drag.stageScale));
         return;
       }
       const mode = this.drag.mode;
-      const point = this.pendingPoint || this.localPoint(ev);
+      if ((mode === "move" || mode === "layout_move") && !this.drag.armed) {
+        this.drag = null;
+        this.pendingPoint = null;
+        return;
+      }
+      const point = this.pendingPoint || this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
       this.pendingPoint = null;
       this.applyMove(point);
       this.updateHud(null, null);
@@ -658,7 +686,8 @@
       this.updateHud(null, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateMarquee) global.CanvasRenderer.updateMarquee(this.roots, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateLayoutTarget) global.CanvasRenderer.updateLayoutTarget(this.roots, null);
-      if (this.drag && this.drag.id && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
+      if (this.drag && this.drag.id && (this.drag.mode !== "move" || this.drag.armed)
+          && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
         (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
       }
       if (this.drag && this.drag.id && this.scene) {

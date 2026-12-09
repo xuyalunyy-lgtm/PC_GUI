@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import logging.handlers
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -282,7 +283,9 @@ def configure_runtime_log() -> logging.Logger:
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
         handler.close()
-    handler = logging.FileHandler(LOG_PATH, mode="w", encoding="utf-8")
+    handler = logging.handlers.RotatingFileHandler(
+        LOG_PATH, maxBytes=1_000_000, backupCount=4, encoding="utf-8"
+    )
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
     logger.addHandler(handler)
     return logger

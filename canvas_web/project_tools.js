@@ -389,7 +389,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
         canvas.getContext("2d").drawImage(reference, 0, 0); image = canvas.toDataURL("image/png").split(",")[1];
       }
       if (request !== aiRequest) return;
-      const result = await commandAsync("preview_ai_patch", { ...target, prompt: $("ai-prompt").value, image });
+      const result = await commandAsync("preview_offline_draft", { ...target, prompt: $("ai-prompt").value, image });
       if (request !== aiRequest || !dialog.open) return;
       if (!result.ok) throw new Error(result.error);
       const { screen } = result.scene, board = $("ai-board");
@@ -406,7 +406,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   };
   $("ai-apply").onclick = async () => {
     $("ai-apply").disabled = true;
-    const result = await send("apply_ai_patch", { draft_id: aiDraft }, "ai-status");
+    const result = await send("apply_offline_draft", { draft_id: aiDraft }, "ai-status");
     if (result.ok) { dialog.close(); status(`已应用 ${result.applied} 项改动，可一次撤销`); }
   };
 

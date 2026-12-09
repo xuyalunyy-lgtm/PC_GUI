@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from desktop.canvas_http import CanvasHttpBridge
-from infrastructure.paths import RESOURCE_ROOT
+from infrastructure.paths import PREVIEW_CACHE_DIR, RESOURCE_ROOT
 from infrastructure.project_assets import ProjectAssets
 
 
@@ -310,7 +310,17 @@ class WebView2Host:
                 self._hwnd = 0
         self._available = False
         self._last_error = ""
-        self._user_data = Path(tempfile.mkdtemp(prefix="ui_webview2_"))
+        use_ephemeral = (
+            mode == LAUNCH_AUTOMATION
+            or bool(os.environ.get("AGENT_GUI_EPHEMERAL_WEBVIEW2"))
+        )
+        self._ephemeral_user_data = use_ephemeral
+        if use_ephemeral:
+            self._user_data = Path(tempfile.mkdtemp(prefix="ui_webview2_"))
+        else:
+            profile_dir = PREVIEW_CACHE_DIR / "webview2_profile"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            self._user_data = profile_dir
         self._browser_folder = find_evergreen_browser_folder() or find_fixed_runtime()
         self._edge_proc: subprocess.Popen[str] | None = None
         self._edge_hwnd: int | None = None
@@ -519,4 +529,5 @@ class WebView2Host:
                 pass
             self._edge_proc = None
         self._http.stop()
-        shutil.rmtree(self._user_data, ignore_errors=True)
+        if getattr(self, "_ephemeral_user_data", True):
+            shutil.rmtree(self._user_data, ignore_errors=True)

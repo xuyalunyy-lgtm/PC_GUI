@@ -1,7 +1,7 @@
 /* Data Center: project points, runtime diagnostics, commands, and component ports. */
 "use strict";
 window.createDataCenterPanel = function ({
-  $, command, commandAsync, getState, dataSdkReason, currentPageName, showContextMenu,
+  $, command, commandAsync, getState, dataSdkReason, currentPageName, showContextMenu, askConfirm,
 }) {
 
   let runtimeDataCache = null;
@@ -508,7 +508,16 @@ window.createDataCenterPanel = function ({
   if ($("btn-data-delete")) {
     $("btn-data-delete").addEventListener("click", async () => {
       if (!dataPointEditingId) return;
-      if (!window.confirm("删除数据点 '" + dataPointEditingId + "'？已连接的组件会阻止删除。")) return;
+      const confirmMsg = "删除数据点 '" + dataPointEditingId + "'？已连接的组件会阻止删除。";
+      if (typeof askConfirm === "function") {
+        const choice = await askConfirm("删除数据点", confirmMsg, [
+          { label: "删除", value: "delete", primary: true },
+          { label: "取消", value: "cancel" },
+        ]);
+        if (choice !== "delete") return;
+      } else {
+        return;
+      }
       const result = await commandAsync("delete_data_point", { id: dataPointEditingId });
       if (!result || result.ok === false) { $("status").textContent = (result && result.error) || "删除数据点失败"; return; }
       resetDataPointForm();

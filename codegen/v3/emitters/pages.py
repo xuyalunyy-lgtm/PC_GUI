@@ -57,11 +57,17 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
         entries = bindings.get(kind, [])
         keys = []
-        seen: set[str] = set()
+        seen: dict[str, str] = {}
         for _widget, binding in entries:
             token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            if token not in seen:
-                seen.add(token)
+            prev_key = seen.get(token)
+            if prev_key is not None and prev_key != binding.key:
+                raise ValueError(
+                    f"页面 {page.name} 的 {kind} 绑定键名折叠后冲突："
+                    f"{prev_key!r} 与 {binding.key!r} 均生成枚举 {token}"
+                )
+            if prev_key is None:
+                seen[token] = binding.key
                 keys.append(token)
         header.blank()
         header.begin_block("typedef enum")

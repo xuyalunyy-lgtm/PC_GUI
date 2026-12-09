@@ -22,7 +22,7 @@ def project_text(spec: dict[str, Any]) -> str:
         from domain.asset_settings import subset_characters
         return subset_characters(explicit)
     values: list[str] = []
-    visible_keys = {"text", "title", "placeholder", "hint"}
+    visible_keys = {"text", "title", "placeholder", "hint", "options", "tabs", "rows", "headers", "cells", "items", "label"}
 
     def collect(value: Any, key: str | None = None) -> None:
         if isinstance(value, dict):

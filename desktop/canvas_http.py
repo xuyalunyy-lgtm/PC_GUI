@@ -5,6 +5,8 @@ from __future__ import annotations
 import hmac
 import json
 import mimetypes
+import os
+import re
 import secrets
 import socket
 import threading
@@ -187,15 +189,40 @@ class CanvasHttpBridge:
                     except OSError:
                         pass  # Disconnected or timed out; rejection is complete.
 
-            def _send(self, code: int, body: bytes, content_type: str) -> None:
+            def _send(
+                self,
+                code: int,
+                body: bytes,
+                content_type: str,
+                *,
+                cache_control: str = "no-store",
+                etag: str | None = None,
+            ) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", cache_control)
+                if etag:
+                    self.send_header("ETag", etag)
                 if self.close_connection:
                     self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(body)
+                if body:
+                    self.wfile.write(body)
+
+            def _send_static_file(self, file_path: Path, mime: str, query: str) -> None:
+                st = file_path.stat()
+                etag = f'W/"{st.st_size:x}-{st.st_mtime_ns:x}"'
+                cache_control = "public, max-age=31536000, immutable" if "v=" in query else "no-cache"
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_control)
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                self._send(200, file_path.read_bytes(), mime, cache_control=cache_control, etag=etag)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
                 self._reject(403, b"cross-origin requests are not allowed")
@@ -280,7 +307,7 @@ class CanvasHttpBridge:
                         file_path = (root / path[len("/assets/preview_fonts/"):]).resolve()
                         if _is_within(root, file_path) and file_path.is_file():
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-                            self._send(200, file_path.read_bytes(), mime)
+                            self._send_static_file(file_path, mime, parsed.query or "")
                             return
                     self._send(404, b"not found", "text/plain")
                     return
@@ -290,13 +317,12 @@ class CanvasHttpBridge:
                         rel = path[len(prefix):] if path.startswith(prefix) else "index.html"
                         file_path = (root / rel).resolve()
                         if _is_within(root, file_path) and file_path.is_file():
-                            data = file_path.read_bytes()
                             mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                             if file_path.suffix == ".js":
                                 mime = "application/javascript; charset=utf-8"
                             elif file_path.suffix == ".wasm":
                                 mime = "application/wasm"
-                            self._send(200, data, mime)
+                            self._send_static_file(file_path, mime, parsed.query or "")
                             return
                         self._send(404, b"not found", "text/plain")
                         return
@@ -305,16 +331,47 @@ class CanvasHttpBridge:
                 if not _is_within(bridge.web_root, file_path) or not file_path.is_file():
                     self._send(404, b"not found", "text/plain")
                     return
-                data = file_path.read_bytes()
                 mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                 if file_path.suffix == ".js":
-                    mime = "application/javascript; charset=utf-8"
-                elif file_path.suffix == ".css":
-                    mime = "text/css; charset=utf-8"
-                elif file_path.suffix == ".html":
+                    self._send_static_file(file_path, "application/javascript; charset=utf-8", parsed.query or "")
+                    return
+                if file_path.suffix == ".css":
+                    self._send_static_file(file_path, "text/css; charset=utf-8", parsed.query or "")
+                    return
+                if file_path.suffix == ".wasm":
+                    self._send_static_file(file_path, "application/wasm", parsed.query or "")
+                    return
+                data = file_path.read_bytes()
+                if file_path.suffix == ".html":
                     mime = "text/html; charset=utf-8"
-                elif file_path.suffix == ".wasm":
-                    mime = "application/wasm"
+                    if file_path.name == "index.html":
+                        html_text = data.decode("utf-8")
+                        query = parsed.query or ""
+                        if "automation=1" in query or os.environ.get("AGENT_GUI_AUTOMATION") == "1":
+                            inject = '  <script src="automation_selection.js"></script>\n  <script src="automation.js"></script>\n</body>'
+                            if "automation.js" not in html_text and "</body>" in html_text:
+                                html_text = html_text.replace("</body>", inject, 1)
+                        def _stamp(match: re.Match[str]) -> str:
+                            attr, url = match.group(1), match.group(2)
+                            if "?" in url or url.startswith(("http://", "https://", "data:")):
+                                return match.group(0)
+                            target = None
+                            if url.startswith("/"):
+                                parts = url.lstrip("/").split("/", 1)
+                                if len(parts) == 2 and parts[0] in bridge.extra_roots:
+                                    cand = (bridge.extra_roots[parts[0]] / parts[1]).resolve()
+                                    if _is_within(bridge.extra_roots[parts[0]], cand) and cand.is_file():
+                                        target = cand
+                            else:
+                                cand = (bridge.web_root / url).resolve()
+                                if _is_within(bridge.web_root, cand) and cand.is_file():
+                                    target = cand
+                            if target is None:
+                                return match.group(0)
+                            st = target.stat()
+                            return f'{attr}="{url}?v={st.st_size:x}-{st.st_mtime_ns:x}"'
+                        html_text = re.sub(r'(src|href)="([^"]+\.(?:js|css))"', _stamp, html_text)
+                        data = html_text.encode("utf-8")
                 self._send(200, data, mime)
 
             def do_POST(self) -> None:  # noqa: N802

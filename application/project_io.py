@@ -519,6 +519,8 @@ class ProjectIO:
                     if raw.decode("utf-8").replace("\r\n", "\n") != text.replace("\r\n", "\n"):
                         raise PublicationConflict("导入的内容与磁盘文件不同，请重新打开工程")
             self._load_text(text, path=path, mark_saved=True, disk_digest=digest)
+            if path is not None:
+                self._record_recent_project(path)
         except (ValueError, OSError) as exc:
             self.status.configure(text=f"打开失败: {exc}")
             return {"ok": False, "error": str(exc)}
@@ -544,6 +546,7 @@ class ProjectIO:
             raw = path.read_bytes()
             self._load_text(raw.decode("utf-8"), path=path, mark_saved=True,
                             disk_digest=hashlib.sha256(raw).hexdigest())
+            self._record_recent_project(path)
         except (ValueError, OSError) as exc:
             self.status.configure(text=f"打开失败: {exc}")
             return {"ok": False, "error": str(exc)}
@@ -649,6 +652,7 @@ class ProjectIO:
         else:
             self._schedule_recovery_draft()
         self.status.configure(text=f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        self._record_recent_project(path)
         self._log(f"已保存: {path}")
         return {"ok": True, "path": str(path), "dirty": self._dirty, "revision": revision}
 
@@ -940,7 +944,12 @@ class ProjectIO:
                         if request.path in delivery.files:
                             raise PublicationConflict("导出文件与工程 JSON 路径重叠")
                         publish_files(delivery.files, document=request.path, output=request.output, guard=current)
-                        self.last_generated_dir = request.output
+                        self._record_export_settings(
+                            folder=request.output,
+                            board_target=request.spec.get("board_target"),
+                            lvgl_release=release,
+                            compile_check=request.compile_check,
+                        )
                         self.generation_view.delete("1.0", "end")
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
                         self.status.configure(text=f"已生成文件：LVGL {release}" + (f"（含 {warnings} 个警告）" if warnings else ""))

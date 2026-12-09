@@ -49,19 +49,35 @@ def _emit_component_binding_declarations(header: CWriter, component: ComponentIR
     header.comment("Public component data ports; device point wiring lives in the Binding Runtime.")
     header.begin_block("typedef enum")
     header.line(f"{prefix}_PORT_NONE = 0,")
+    seen_ports: dict[str, str] = {}
     for port in component.data_ports:
         port_id = str(port.get("id") or "") if isinstance(port, dict) else ""
         if port_id:
-            header.line(f"{enum_token(prefix + '_PORT', port_id)},")
+            port_token = enum_token(prefix + "_PORT", port_id)
+            prev_port = seen_ports.get(port_token)
+            if prev_port is not None and prev_port != port_id:
+                raise ValueError(
+                    f"组件 {component.name} 的端口名折叠后冲突："
+                    f"{prev_port!r} 与 {port_id!r} 均生成枚举 {port_token}"
+                )
+            if prev_port is None:
+                seen_ports[port_token] = port_id
+                header.line(f"{port_token},")
     header.end_block(f" {prefix.lower()}_port_key_t;")
     header.line(f"#define {prefix}_PORT_COUNT {len(component.data_ports)}u")
     for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
-        seen: set[str] = set()
+        seen: dict[str, str] = {}
         keys: list[str] = []
         for _widget, binding in bindings.get(kind, []):
             token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            if token not in seen:
-                seen.add(token)
+            prev_key = seen.get(token)
+            if prev_key is not None and prev_key != binding.key:
+                raise ValueError(
+                    f"组件 {component.name} 的 {kind} 绑定键名折叠后冲突："
+                    f"{prev_key!r} 与 {binding.key!r} 均生成枚举 {token}"
+                )
+            if prev_key is None:
+                seen[token] = binding.key
                 keys.append(token)
         header.blank()
         header.begin_block("typedef enum")

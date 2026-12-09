@@ -692,10 +692,17 @@
     const boardSelect = $("generate-board");
     const boardHint = $("generate-board-hint");
     const current = dslUserEdited ? "沿用 DSL 草稿的版本" : `沿用工程版本（LVGL ${lastUiState.lvgl_release}）`;
+    const remembered = (lastUiState && lastUiState.last_export_settings) || {};
     select.replaceChildren(new Option(current, ""), ...sdkOptions());
+    if (remembered.lvgl_release && (lastUiState.lvgl_targets || []).includes(remembered.lvgl_release)) {
+      select.value = remembered.lvgl_release;
+    }
+    if ($("generate-compile") && typeof remembered.compile_check === "boolean") {
+      $("generate-compile").checked = remembered.compile_check;
+    }
     const boardTargets = (lastUiState && lastUiState.board_targets) || [];
     if (boardSelect && boardTargets.length) {
-      const prevBoard = boardSelect.value || "generic_cmake";
+      const prevBoard = remembered.board_target || boardSelect.value || "generic_cmake";
       boardSelect.replaceChildren(...boardTargets.map(item => new Option(item.label, item.id)));
       if (boardTargets.some(item => item.id === prevBoard)) boardSelect.value = prevBoard;
     }
@@ -818,6 +825,95 @@
       }
     }
     return result;
+  }
+
+  async function regenerateLast() {
+    const remembered = (lastUiState && lastUiState.last_export_settings) || {};
+    const folder = remembered.folder || (lastUiState && lastUiState.last_generated_dir) || "";
+    if (!folder) return generateProject();
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const exportRevision = lastUiState?.document_open_revision;
+    if ($("status")) $("status").textContent = "正在按上次设置生成到 " + folder + "…";
+    const result = await commandAsync("regenerate_last", { ...flushed.payload });
+    if (result && result.needs_export_dialog) return generateProject();
+    if (result && result.ok) {
+      if (compileFindings.length) {
+        compileFindings = [];
+        renderIssues(lastUiState?.issues);
+      }
+      const msg = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}`;
+      if ($("status")) $("status").textContent = msg;
+      showToast(msg, "success");
+    } else if (result && result.error) {
+      if ($("status")) $("status").textContent = "生成失败：" + result.error;
+      showToast("生成失败：" + result.error, "error");
+    }
+    if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
+      openIssuesPanel();
+      if (result.issues) {
+        compileFindings = result.issues.filter(item => item.stage === "compile");
+        renderIssues(result.issues);
+      }
+    }
+    return result;
+  }
+
+  async function openRecentProject(path) {
+    if (!path) return { ok: false, cancelled: true };
+    if (!(await ensureSavedOrDiscard("打开最近工程前请处理未保存修改。"))) return { ok: false, cancelled: true };
+    return commandAsync("open_recent", { path, discard: true });
+  }
+
+  function showToast(message, level = "info") {
+    const text = String(message || "").trim();
+    const host = $("toast-host");
+    if (!text || !host) return;
+    const item = document.createElement("div");
+    item.className = "toast-item is-" + level;
+    const body = document.createElement("span");
+    body.textContent = text;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "关闭提示");
+    close.textContent = "×";
+    const dismiss = () => { if (item.parentNode) item.remove(); };
+    close.addEventListener("click", dismiss);
+    item.append(body, close);
+    host.appendChild(item);
+    while (host.children.length > 4) host.firstElementChild.remove();
+    window.setTimeout(dismiss, level === "error" ? 6500 : 3500);
+  }
+
+  function safeRender(label, fn) {
+    try {
+      fn();
+    } catch (err) {
+      const detail = err && err.message ? err.message : String(err);
+      console.error("[panel:" + label + "]", err);
+      if ($("status")) $("status").textContent = label + "刷新失败: " + detail;
+    }
+  }
+
+  function renderRecentProjects(items) {
+    const host = $("recent-projects-menu");
+    if (!host) return;
+    const list = Array.isArray(items) ? items : [];
+    host.innerHTML = "";
+    host.hidden = !list.length;
+    if (!list.length) return;
+    const label = document.createElement("span");
+    label.className = "menu-label";
+    label.textContent = "最近工程";
+    host.appendChild(label);
+    list.slice(0, 8).forEach((entry) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = entry.name || entry.path;
+      btn.title = entry.path || "";
+      btn.addEventListener("click", () => { void openRecentProject(entry.path); });
+      host.appendChild(btn);
+    });
   }
 
   function resolveCommandResult(result) {
@@ -1806,11 +1902,14 @@
         }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
-      window.DesignReview.sync(next, previous);
-      updateFileTitle(next);
+      safeRender("设计校对", () => window.DesignReview.sync(next, previous));
+      safeRender("标题栏", () => updateFileTitle(next));
+      if (fieldsChanged(previous, next, "recent_projects")) {
+        safeRender("最近工程", () => renderRecentProjects(next.recent_projects));
+      }
       if (!previous || next.legacy_assets !== previous.legacy_assets
           || next.desktop_file_io !== previous.desktop_file_io || next.asset_context_token !== previous.asset_context_token) {
-        renderLegacyAssets(next);
+        safeRender("旧版资源", () => renderLegacyAssets(next));
       }
       if (Array.isArray(next.recovery_sessions) && next.recovery_sessions.length) {
         showRecoverySessions(next.recovery_sessions);
@@ -1847,7 +1946,7 @@
       if ("layout_assist" in next) $("layout-assist").checked = !!next.layout_assist;
       if ("grid_enabled" in next) $("grid-enabled").checked = !!next.grid_enabled;
       if (next.language) $("language").value = next.language === "English" ? "English" : "中文";
-      projectTools.sync(next, previous);
+      safeRender("工程工具", () => projectTools.sync(next, previous));
       if ("run_mode" in next) {
         $("btn-design").classList.toggle("on", !next.run_mode);
         $("btn-run").classList.toggle("on", !!next.run_mode);
@@ -1866,13 +1965,13 @@
       updatePreviewOperation(next);
       if (!$("command-palette").hidden) updateCommandContext();
       editorCommands.refresh();
-      renderLists(next, previous);
+      safeRender("列表与面板", () => renderLists(next, previous));
       if (fieldsChanged(previous, next, "selected_widget", "selected_ids", "mixed_fields", "property_sources",
           "editable_properties", "event_capability", "widgets", "pages", "parent_options", "current_page", "edit_scope",
           "lvgl_release", "generator", "desktop_file_io", "data_contract", "asset_context_token", "run_mode")) {
-        renderProps(next.selected_widget, next);
+        safeRender("属性面板", () => renderProps(next.selected_widget, next));
       }
-      if (fieldsChanged(previous, next, "scenario")) renderScenarioStatus(next.scenario);
+      if (fieldsChanged(previous, next, "scenario")) safeRender("场景状态", () => renderScenarioStatus(next.scenario));
       const codePanel = $("bottom-drawer") && $("bottom-drawer").querySelector('.side-panel[data-panel="code"].is-open');
       if (codePanel && !$("bottom-drawer").hidden && Number($("code").dataset.revision) !== latestRevision && typeof next.revision === "number") {
         if (codeRefreshTimer) window.clearTimeout(codeRefreshTimer);
@@ -1901,7 +2000,7 @@
   }
 
   const { renderDataCenter } = window.createDataCenterPanel({
-    $, command, commandAsync, getState: () => lastUiState, dataSdkReason, currentPageName, showContextMenu,
+    $, command, commandAsync, getState: () => lastUiState, dataSdkReason, currentPageName, showContextMenu, askConfirm,
   });
 
   function renderLists(next, previous) {
@@ -1975,10 +2074,10 @@
         if (pageSelect) pageSelect.value = next.current_page;
       }
       const widgets = $("widget-tree");
-      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) renderWidgetTree(next);
+      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) safeRender("控件树", () => renderWidgetTree(next));
       if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues", "revision", "document_open_revision"))
-        renderIssues(compileFindings.length ? [...next.issues, ...compileFindings] : next.issues);
-      if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands", "lvgl_release", "run_mode")) renderDataCenter(next);
+        safeRender("问题列表", () => renderIssues(compileFindings.length ? [...next.issues, ...compileFindings] : next.issues));
+      if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands", "lvgl_release", "run_mode")) safeRender("数据中心", () => renderDataCenter(next));
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
       if (!bar.dataset.ready) {
@@ -2561,7 +2660,9 @@
   let commandPaletteController = null;
 
   function reportEditFailure(result) {
-    if ($("status")) $("status").textContent = result.error || "属性提交失败";
+    const message = result.error || "属性提交失败";
+    if ($("status")) $("status").textContent = message;
+    if (result.severity === "error" || result.dsl_error || result.conflict) showToast(message, "error");
     if (result.dsl_error) {
       void openBottomDrawer("dsl");
       $("dsl").focus();
@@ -2895,6 +2996,8 @@
         unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeAction, run: () => performPreviewAction("native") },
       { id: "generate", label: "生成 LVGL 源文件", keywords: "导出 C代码 固件 移植 CMake", description: "选择目标 SDK，检查兼容性后导出可编译的 C 工程。",
         shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
+      { id: "regenerate-last", label: "按上次设置重新生成", keywords: "快速重新生成 导出 上次目录 目标板", description: "复用上次的导出目录、LVGL 版本和目标板，一键重新生成。",
+        shortcuts: ["Ctrl+Alt+G"], allowInInput: true, unavailable: desktopOnly, run: () => regenerateLast() },
       { id: "validate", label: "校验工程", run: validateProject },
       { id: "properties", label: "打开属性", run: showProperties },
       { id: "fit", label: "适应页面", shortcuts: ["Ctrl+0"], run: fitCanvas },
@@ -3612,28 +3715,47 @@
       canvasPan = null;
       stageWrap.classList.remove("is-panning");
     });
+    let zoomWheelRaf = 0;
+    let zoomPersistTimer = 0;
+    let zoomWheelPending = null;
     stageWrap.addEventListener("wheel", (ev) => {
       if (!ev.ctrlKey || !window.CanvasRenderer) return;
       ev.preventDefault();
-      const mode = $("zoom-mode");
-      const input = $("zoom-pct");
-      const stage = $("stage");
-      const oldRect = stage.getBoundingClientRect();
-      const oldScale = Number(stage.dataset.scale) || 1;
-      const point = { x: (ev.clientX - oldRect.left) / oldScale, y: (ev.clientY - oldRect.top) / oldScale };
-      let zoom = oldScale * 100;
-      zoom = Math.max(25, Math.min(400, zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
-      if (mode) mode.value = "manual";
-      if (input) input.value = String(Math.round(zoom));
-      workspaceLayout.zoom_mode = "manual";
-      workspaceLayout.zoom = Math.round(zoom);
-      applyWorkspaceLayout(workspaceLayout);
-      const newRect = stage.getBoundingClientRect();
-      const newScale = Number(stage.dataset.scale) || 1;
-      stageWrap.scrollLeft += newRect.left + point.x * newScale - ev.clientX;
-      stageWrap.scrollTop += newRect.top + point.y * newScale - ev.clientY;
-      persistWorkspaceLayout();
       ev.stopPropagation();
+      const factor = ev.deltaY > 0 ? 0.9 : 1.1;
+      if (zoomWheelPending) {
+        zoomWheelPending.factor *= factor;
+        zoomWheelPending.clientX = ev.clientX;
+        zoomWheelPending.clientY = ev.clientY;
+      } else {
+        zoomWheelPending = { factor, clientX: ev.clientX, clientY: ev.clientY };
+      }
+      if (zoomWheelRaf) return;
+      zoomWheelRaf = window.requestAnimationFrame(() => {
+        zoomWheelRaf = 0;
+        const pending = zoomWheelPending;
+        zoomWheelPending = null;
+        if (!pending) return;
+        const mode = $("zoom-mode");
+        const input = $("zoom-pct");
+        const stage = $("stage");
+        const oldRect = stage.getBoundingClientRect();
+        const oldScale = Number(stage.dataset.scale) || 1;
+        const point = { x: (pending.clientX - oldRect.left) / oldScale, y: (pending.clientY - oldRect.top) / oldScale };
+        const rawZoom = Math.max(25, Math.min(400, oldScale * 100 * pending.factor));
+        const zoom = Math.round(rawZoom);
+        if (mode) mode.value = "manual";
+        if (input) input.value = String(zoom);
+        workspaceLayout.zoom_mode = "manual";
+        workspaceLayout.zoom = zoom;
+        applyWorkspaceLayout(workspaceLayout);
+        const newRect = stage.getBoundingClientRect();
+        const newScale = Number(stage.dataset.scale) || 1;
+        stageWrap.scrollLeft += newRect.left + point.x * newScale - pending.clientX;
+        stageWrap.scrollTop += newRect.top + point.y * newScale - pending.clientY;
+        if (zoomPersistTimer) window.clearTimeout(zoomPersistTimer);
+        zoomPersistTimer = window.setTimeout(() => { zoomPersistTimer = 0; persistWorkspaceLayout(); }, 200);
+      });
     }, { passive: false, capture: true });
   }
   $("props").querySelectorAll("[name]").forEach((input) => {

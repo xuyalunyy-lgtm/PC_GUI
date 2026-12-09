@@ -1827,3 +1827,24 @@ body.is-placing #workspace #stage-wrap {
 .route-node, .route-current { fill: transparent; stroke: currentColor; }
 .route-current { stroke: #178bca; stroke-width: 3px; }
 .route-curve { fill: none; stroke: #5292ac; stroke-width: 1.7px; }
+
+.toast-host {
+  position: fixed; right: 16px; bottom: 38px; z-index: 260;
+  display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 14px; border-radius: var(--ui-radius-panel);
+  background: var(--ui-raised); color: var(--ui-text);
+  border: 1px solid var(--ui-divider); box-shadow: var(--ui-shadow);
+  font-size: 12px; line-height: 1.45;
+}
+.toast-item.is-error { border-color: var(--ui-error); background: var(--ui-error-bg); color: var(--ui-text); }
+.toast-item.is-success { border-color: var(--ui-primary); }
+.toast-item button {
+  margin-left: auto; border: 0; background: transparent; color: var(--ui-muted);
+  cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px;
+}
+.recent-projects-menu { display: flex; flex-direction: column; gap: 2px; }
+.recent-projects-menu button { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }

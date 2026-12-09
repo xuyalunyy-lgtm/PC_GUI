@@ -235,8 +235,10 @@
             <button type="button" data-cmd="save-as">另存为</button>
             <button type="button" data-cmd="pack-project">导出离线工程包…</button>
             <button type="button" data-cmd="unpack-project">导入离线工程包…</button>
+            <button type="button" data-cmd="regenerate-last">按上次设置重新生成</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="validate">校验</button>
+            <div id="recent-projects-menu" class="recent-projects-menu" hidden></div>
             <button type="button" data-cmd="ai-design">草图与快捷改稿…</button>
             <span class="menu-label">工作区</span>
             <button type="button" data-cmd="shortcuts">快捷键速查 <kbd>?</kbd></button>
@@ -246,7 +248,7 @@
               <select id="workspace-theme"><option value="dark">深色</option><option value="light">浅色</option></select>
             </label>
             <button type="button" data-cmd="repair">修复 WebView2</button>
-            <label class="menu-language">界面语言
+            <label class="menu-language" hidden>界面语言
               <select id="language"><option value="中文">中文</option><option value="English">English</option></select>
             </label>
           </div>
@@ -568,18 +570,8 @@
                 <button type="button" id="motion-apply">应用动效</button>
               </div>
             </details>
-            <details class="prop-group" data-group="data">
-              <summary><span>数据</span></summary>
-              <div class="prop-grid">
-                <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
-                <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
-                <label data-field="value">当前值 <input name="value" type="number" /></label>
-              </div>
-              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接设备数据…</button>
-              <p id="binding-entry-hint" class="panel-hint"></p>
-            </details>
             <details id="external-control-group" class="prop-group" data-group="external-control">
-              <summary><span>外部控制</span><small>生成属性 API</small></summary>
+              <summary><span>外部控制</span><small>常用 · 生成属性 API</small></summary>
               <div class="prop-grid">
                 <div class="external-control-actions span-2">
                   <span>选择需要生成 API 的属性</span>
@@ -590,6 +582,16 @@
                 <div id="external-control-api-preview" class="external-control-api-preview span-2"></div>
               </div>
               <p id="external-control-hint" class="panel-hint"></p>
+            </details>
+            <details class="prop-group" data-group="data">
+              <summary><span>数据与契约</span><small>量程 · 高级绑定</small></summary>
+              <div class="prop-grid">
+                <label data-field="min_value">最小值 <input name="min_value" type="number" /></label>
+                <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
+                <label data-field="value">当前值 <input name="value" type="number" /></label>
+              </div>
+              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接设备数据…</button>
+              <p id="binding-entry-hint" class="panel-hint"></p>
             </details>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
@@ -1180,6 +1182,7 @@
     </div>
   </div>
   <div id="value-source-popover" hidden></div>
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
   <div id="recovery-modal" hidden>
     <div class="app-modal-card" role="dialog" aria-modal="true">
       <h3>发现未正常退出的草稿</h3>
@@ -1209,7 +1212,5 @@
   <script src="widget_catalog.js"></script>
   <script src="editor.js"></script>
   <script src="presentation_panel.js"></script>
-  <script src="automation_selection.js"></script>
-  <script src="automation.js"></script>
 </body>
 </html>
