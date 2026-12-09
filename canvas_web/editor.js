@@ -711,7 +711,9 @@
     const appEl = typeof $ === "function" ? $("app") : null;
     const prevInert = appEl ? !!appEl.inert : false;
     if (appEl) appEl.inert = true;
-    return Promise.resolve(commandClient.commandAsync(name, payload)).finally(() => {
+    // Native dialogs stay open as long as the user needs: wait for the host's
+    // reply instead of reporting a spurious timeout while the dialog is still up.
+    return Promise.resolve(commandClient.commandAsync(name, payload, { timeoutMs: 0 })).finally(() => {
       fileDialogActive = false;
       if (appEl) appEl.inert = prevInert;
     });

@@ -7,7 +7,7 @@
     const cancel = options.clearTimeout || global.clearTimeout.bind(global);
     const now = options.now || Date.now;
     const timeoutMs = options.timeoutMs == null ? 120000 : options.timeoutMs;
-    const waiters = new Map<RequestId, { resolve: (result: CommandResult) => void; timer: number }>();
+    const waiters = new Map<RequestId, { resolve: (result: CommandResult) => void; timer: number | null }>();
     let requestSequence = 0;
 
     function resolveResult(result: CommandResult | null | undefined): boolean {
@@ -15,7 +15,7 @@
       const waiter = waiters.get(result.request_id);
       if (!waiter) return false;
       waiters.delete(result.request_id);
-      cancel(waiter.timer);
+      if (waiter.timer != null) cancel(waiter.timer);
       waiter.resolve(result);
       return true;
     }
@@ -44,15 +44,20 @@
 
     return {
       command: command,
-      commandAsync: function (name, payload) {
+      commandAsync: function (name, payload, requestOptions) {
         const request_id: RequestId = "req-" + (++requestSequence) + "-" + now();
         const body = Object.assign({}, payload || {}, { request_id: request_id });
+        // A per-request timeoutMs of 0 (or any non-positive / non-finite value)
+        // waits for the host's reply without a client-side deadline; native
+        // file dialogs stay open for as long as the user needs.
+        const requestTimeout = requestOptions && requestOptions.timeoutMs != null ? requestOptions.timeoutMs : timeoutMs;
+        const timed = requestTimeout > 0 && isFinite(requestTimeout);
         // The executor also turns a throwing timer adapter into a rejected
         // request and works in older fixed WebView2 runtimes.
         return new Promise(function (resolve) {
-          const timer = schedule(function () {
+          const timer = timed ? schedule(function () {
             resolveResult({ ok: false, error: "操作超时", request_id: request_id, timeout: true });
-          }, timeoutMs);
+          }, requestTimeout) : null;
           waiters.set(request_id, { resolve: resolve, timer: timer });
           command(name, body, function () { return waiters.has(request_id); }).then(function (result) {
             // Validation failure completes the request now, without a two-minute timeout.

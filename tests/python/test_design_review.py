@@ -114,6 +114,9 @@ class DesignReviewTests(unittest.TestCase):
             service._apply_design_review(apply)
         apply["review_id"] = preview()["review_id"]
         service._load_text(json.dumps(legacy))
+        # Each path-less load is a separate document with its own project_id;
+        # undo must restore exactly the document the review was applied to.
+        original = service._document.spec
         with self.assertRaisesRegex(ValueError, "重新比较"):
             service._apply_design_review(apply)
         confirmed = preview()

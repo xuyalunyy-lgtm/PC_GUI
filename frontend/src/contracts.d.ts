@@ -77,9 +77,14 @@ interface CommandClientOptions {
   timeoutMs?: number;
 }
 
+interface CommandRequestOptions {
+  /** Overrides the client default; 0 waits for the host reply without a deadline. */
+  timeoutMs?: number;
+}
+
 interface CommandDispatcher {
   command(name: string, payload?: CommandPayload): Promise<DispatchResult>;
-  commandAsync(name: string, payload?: CommandPayload): Promise<CommandResult>;
+  commandAsync(name: string, payload?: CommandPayload, options?: CommandRequestOptions): Promise<CommandResult>;
   intent(intent: CanvasIntent): Promise<DispatchResult>;
   resolveCommandResult(result: CommandResult | null | undefined): boolean;
 }

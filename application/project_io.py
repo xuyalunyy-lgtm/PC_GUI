@@ -539,6 +539,11 @@ class ProjectIO:
                     self._schedule_recovery_draft()
                     self.status.configure(text=f"DSL 校验失败: {exc}")
                     return {"ok": False, "error": str(exc), "dsl_error": True}
+                # Deleting project_id from the DSL text must not silently give the
+                # document a new identity; an explicitly edited ID is kept as typed.
+                current_id = str(self._document.spec.get("project_id") or "").strip()
+                if current_id and not str(project.get("project_id") or "").strip():
+                    project["project_id"] = current_id
                 self._apply_validated_project(project, keep_history=True)
             self._dsl_draft = None
         elif self._dsl_draft is not None:
@@ -792,7 +797,9 @@ class ProjectIO:
             return {"ok": False, "error": str(exc)}
 
         # 保存期间若文档又变了，基线只对齐已写入内容，保留未保存标记。
-        if new_project_id is not None and self._document.revision == revision:
+        # The file on disk now carries new_project_id; the in-memory document must
+        # carry it too, or the next save would write the previous ID back.
+        if new_project_id is not None:
             self._document.spec["project_id"] = new_project_id
             self._cached_spec_fingerprint = None
             self.editor.delete("1.0", "end")
@@ -956,11 +963,13 @@ class ProjectIO:
         if str(project.get("project_id") or "").strip():
             return
         if path is not None:
+            # A legacy file on disk keeps the same ID on every reopen until it is saved.
             resolved = Path(path).resolve().as_posix().casefold()
             project["project_id"] = hashlib.sha256(f"legacy-project:{resolved}".encode("utf-8")).hexdigest()[:16]
         else:
-            digest = hashlib.sha256(f"legacy-content:{canonical_dsl_text(project)}".encode("utf-8")).hexdigest()[:16]
-            project["project_id"] = digest
+            # Path-less content (examples, pasted JSON) must not share an ID derived
+            # from its bytes, or two copies saved from one example would collide.
+            project["project_id"] = uuid.uuid4().hex[:16]
 
     def _load_text(self, content: str, *, path: Path | None = None, mark_saved: bool = True,
                    disk_digest: str | None = None) -> None:

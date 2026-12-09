@@ -2278,6 +2278,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._history_suspended = True
         try:
             spec, width, height, page = snapshot
+            # project_id is the document's identity, not undoable content: an
+            # undo after Save As must not hand the copy its original's ID back.
+            current_id = str(self._document.spec.get("project_id") or "").strip()
+            if current_id and isinstance(spec, dict) and spec.get("project_id") != current_id:
+                spec = {**spec, "project_id": current_id}
             self.current_page = page
             self.screen_width.delete(0, "end")
             self.screen_width.insert(0, width)
