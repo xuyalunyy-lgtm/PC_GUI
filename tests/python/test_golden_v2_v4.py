@@ -3,17 +3,51 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from ui_productivity import generate, validate_spec
 
+TEST_SUITE = "integration"
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_ROOT = ROOT / "tests" / "golden"
 CASES = ("v2_lvgl8", "v2_lvgl9", "v4_lvgl9")
 TEXT_SUFFIXES = {".c", ".h", ".json", ".txt"}
+
+
+def update_goldens() -> None:
+    for name in CASES:
+        case_dir = GOLDEN_ROOT / name
+        report_path = case_dir / "baseline_report.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        spec = json.loads((case_dir / "_dsl.json").read_text(encoding="utf-8"))
+        validate_spec(spec)
+        api_ver = int(report["generator_api_version"])
+        for existing in list(case_dir.iterdir()):
+            if existing.name in {"_dsl.json", "baseline_report.json"}:
+                continue
+            if existing.is_dir():
+                shutil.rmtree(existing)
+            else:
+                existing.unlink()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            generate(spec, out, embed_lvgl_font=False, generator_api_version=api_ver)
+            files_meta: dict[str, dict[str, object]] = {}
+            for path in sorted(p for p in out.rglob("*") if p.is_file()):
+                rel = path.relative_to(out).as_posix()
+                data = path.read_bytes()
+                dst = case_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(data)
+                files_meta[rel] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        report["files"] = files_meta
+        report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        print(f"Updated golden {name}: {len(files_meta)} files")
 
 
 class GoldenV2V4Tests(unittest.TestCase):
@@ -82,4 +116,7 @@ class GoldenV2V4Tests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if "--update-golden" in sys.argv[1:]:
+        update_goldens()
+    else:
+        unittest.main()

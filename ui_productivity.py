@@ -1456,10 +1456,26 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
 def sync(source: Path, output: Path) -> None:
     """Legacy v1 single-file C/C++ reverse sync (v2/v3/v4 multi-file outputs are not supported)."""
     text = source.read_text(encoding="utf-8")
-    if re.search(r"Generated page (?:source|API) v[234]\b", text):
+    v234_markers = (
+        r"Generated (?:page|router|component|styles|controls|hooks) (?:source|API) v[234]\b",
+        r"\bui_router_t\s*\*\s*ui_router_create\b",
+        r"\bstruct\s+ui_router_t\b",
+        r"\bui_component_[A-Za-z0-9_]+_create_with_props\b",
+        r"\bui_page_[A-Za-z0-9_]+_t\s*\*",
+    )
+    if any(re.search(pattern, text) for pattern in v234_markers):
         raise ValueError(
             "sync 命令仅支持旧版 v1 单文件输出，不支持 v2/v3/v4 多文件工程；请直接以工程 JSON 作为源真值。"
         )
+    if source.suffix != ".cpp":
+        has_v1_marker = bool(
+            re.search(r"\b(?:lv_\w+_create|comp_\w+_create)\(page\b", text)
+            or re.search(r"\blv_obj_set_pos\(\w+,", text)
+        )
+        if not has_v1_marker:
+            raise ValueError(
+                "sync 命令仅支持旧版 v1 单文件输出，未识别到 v1 页面创建代码；请直接以工程 JSON 作为源真值。"
+            )
     header_text = ""
     header_path = source.with_suffix(".h")
     if header_path.exists():

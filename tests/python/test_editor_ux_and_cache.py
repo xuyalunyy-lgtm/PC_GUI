@@ -79,13 +79,14 @@ class EditorUxAndCacheTests(unittest.TestCase):
                 finally:
                     svc.shutdown_lifecycle()
 
-                # New EditorService reloads recent_projects & last_export_settings
+                # New EditorService reloads recent_projects, and scopes last_export_settings per project
                 svc2 = editor_service.EditorService()
                 try:
                     self.assertIn(str(proj_path.absolute()), svc2.recent_projects)
-                    self.assertEqual(svc2.last_export_settings.get("board_target"), "esp_idf")
+                    self.assertEqual(svc2.last_export_settings, {})
                     reopened = svc2.handle_command({"name": "open_recent", "payload": {"path": str(proj_path), "discard": True}})
                     self.assertTrue(reopened["ok"], reopened)
+                    self.assertEqual(svc2.last_export_settings.get("board_target"), "esp_idf")
                     regen = svc2.handle_command({"name": "regenerate_last", "payload": {}})
                     self.assertTrue(regen["ok"], regen)
                     self.assertTrue((export_dir / "CMakeLists.txt").is_file())
@@ -234,6 +235,181 @@ class EditorUxAndCacheTests(unittest.TestCase):
                     overlaps = ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2
                     self.assertFalse(overlaps, f"Overlap on {page['name']}: {a['id']} vs {b['id']}")
 
+
+    def test_regenerate_last_isolated_across_projects_and_rejects_foreign_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_path = root / "settings.json"
+            proj_a = root / "proj_a.json"
+            proj_b = root / "proj_b.json"
+            dir_a = root / "out_a"
+
+            def _make_spec(name: str, release: str) -> dict:
+                return normalize_project({
+                    "project": name,
+                    "framework": "lvgl",
+                    "lvgl_version": "8" if release.startswith("8.") else "9",
+                    "lvgl_release": release,
+                    "screen": {"width": 320, "height": 240},
+                    "initial_page": "main",
+                    "pages": [{"name": "main", "widgets": [
+                        {"id": "title", "type": "label", "x": 10, "y": 10, "width": 120, "height": 24, "text": name}
+                    ]}],
+                })
+
+            proj_a.write_text(json.dumps(_make_spec("alpha_app", "9.5.0"), indent=2) + "\n", encoding="utf-8")
+            proj_b.write_text(json.dumps(_make_spec("beta_app", "8.4.0"), indent=2) + "\n", encoding="utf-8")
+
+            with mock.patch.object(editor_service, "SETTINGS_PATH", settings_path):
+                svc = editor_service.EditorService()
+                try:
+                    self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_a), "discard": True}})["ok"])
+                    gen_a = svc.handle_command({"name": "generate", "payload": {"folder": str(dir_a), "board_target": "esp_idf"}})
+                    self.assertTrue(gen_a["ok"], gen_a)
+                    receipt = json.loads((dir_a / ".agent-gui" / "export-ownership.json").read_text(encoding="utf-8"))
+                    self.assertEqual(receipt.get("project"), "alpha_app")
+                    # Without explicit lvgl_release override, project A must NOT store a sticky lvgl_release
+                    self.assertNotIn("lvgl_release", svc.last_export_settings)
+
+                    # Switch to Project B: regenerate_last must refuse and NOT overwrite dir_a
+                    self.assertTrue(svc.handle_command({"name": "open_file", "payload": {"path": str(proj_b), "discard": True}})["ok"])
+                    self.assertEqual(svc.last_export_settings, {})
+                    regen_b = svc.handle_command({"name": "regenerate_last", "payload": {}})
+                    self.assertFalse(regen_b["result"]["ok"])
+                    self.assertTrue(regen_b["result"].get("needs_export_dialog"))
+                    self.assertIn("alpha_app", (dir_a / "pages" / "ui_page_main.c").read_text(encoding="utf-8"))
+
+                    # Even if settings pointed at dir_a, receipt project identity blocks overwriting Project A
+                    svc._record_export_settings(folder=dir_a, board_target="generic")
+                    regen_foreign = svc.handle_command({"name": "regenerate_last", "payload": {}})
+                    self.assertFalse(regen_foreign["result"]["ok"])
+                    self.assertTrue(regen_foreign["result"].get("project_mismatch"))
+                    self.assertIn("alpha_app", (dir_a / "pages" / "ui_page_main.c").read_text(encoding="utf-8"))
+
+                    # Exporting Project B to its own folder uses Project B's own 8.4.0 SDK
+                    dir_b = root / "out_b"
+                    gen_b = svc.handle_command({"name": "generate", "payload": {"folder": str(dir_b)}})
+                    self.assertTrue(gen_b["ok"], gen_b)
+                    self.assertTrue((dir_b / "ui_lvgl8.h").is_file())
+                finally:
+                    svc.shutdown_lifecycle()
+
+    def test_diagnostics_report_page_id_and_control_field_collisions(self) -> None:
+        from application.project_diagnostics import diagnose_project
+        from codegen.generate_v2 import generate_v2
+
+        page_collision_spec = normalize_project({
+            "project": "page_collision",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "Main",
+            "pages": [
+                {"name": "Main", "widgets": []},
+                {"name": "main", "widgets": []},
+            ],
+        })
+        issues = diagnose_project(page_collision_spec)
+        self.assertTrue(any(i.code == "codegen.page_id_collision" and i.level == "error" for i in issues), issues)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "UI_PAGE_ID_MAIN"):
+                generate_v2(page_collision_spec, Path(tmp))
+
+        field_collision_spec = normalize_project({
+            "project": "field_collision",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "a",
+            "pages": [
+                {"name": "a", "widgets": [
+                    {"id": "b_c", "type": "label", "x": 0, "y": 0, "width": 80, "height": 20,
+                     "text": "X", "external_control": {"properties": ["text"]}},
+                ]},
+                {"name": "a_b", "widgets": [
+                    {"id": "c", "type": "label", "x": 0, "y": 0, "width": 80, "height": 20,
+                     "text": "Y", "external_control": {"properties": ["text"]}},
+                ]},
+            ],
+        })
+        field_issues = diagnose_project(field_collision_spec)
+        self.assertTrue(any(i.code == "codegen.control_field_collision" and i.widget_id == "c" for i in field_issues), field_issues)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "a_b_c_text"):
+                generate_v2(field_collision_spec, Path(tmp))
+
+    def test_sync_rejects_v2_router_component_and_non_v1_files(self) -> None:
+        from ui_productivity import sync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            router = Path(tmp) / "ui_router.c"
+            router.write_text('#include "ui_router.h"\nui_router_t *ui_router_create(void) { return NULL; }\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "仅支持旧版 v1"):
+                sync(router, Path(tmp) / "r.json")
+
+            comp = Path(tmp) / "ui_component_card.c"
+            comp.write_text("lv_obj_t *ui_component_card_create_with_props(lv_obj_t *p, int w, int h, const void *pr) { return NULL; }\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "仅支持旧版 v1"):
+                sync(comp, Path(tmp) / "c.json")
+
+            random_c = Path(tmp) / "helper.c"
+            random_c.write_text("int add(int a, int b) { return a + b; }\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "仅支持旧版 v1"):
+                sync(random_c, Path(tmp) / "h.json")
+
+    def test_pressed_const_style_with_theme_token_and_component_pooling(self) -> None:
+        from codegen.generate_v2 import generate_v2
+
+        spec = normalize_project({
+            "project": "token_pressed_test",
+            "framework": "lvgl",
+            "lvgl_version": "9",
+            "lvgl_release": "9.5.0",
+            "screen": {"width": 320, "height": 240},
+            "initial_page": "main",
+            "design_tokens": {"primary": "#2563EB", "surface": "#FFFFFF"},
+            "themes": {
+                "day": {"primary": "#2563EB", "surface": "#FFFFFF"},
+                "night": {"primary": "#1E40AF", "surface": "#0F172A"},
+            },
+            "components": [{
+                "name": "badge",
+                "width": 80,
+                "height": 30,
+                "widgets": [{
+                    "id": "pill",
+                    "type": "button",
+                    "x": 0, "y": 0, "width": 80, "height": 30,
+                    "text": "OK",
+                    "style": {"bg_color": "#0EA5E9", "radius": 8},
+                    "styles": [{"part": "main", "state": "pressed", "props": {"bg_color": "#0284C7"}}],
+                }],
+            }],
+            "pages": [{"name": "main", "widgets": [
+                {
+                    "id": "btn",
+                    "type": "button",
+                    "x": 20, "y": 20, "width": 120, "height": 40,
+                    "text": "Press",
+                    "style": {"bg_color": "$primary", "radius": 8},
+                    "styles": [{"part": "main", "state": "pressed", "props": {"bg_color": "#DC2626"}}],
+                },
+                {"id": "b1", "type": "component", "component": "badge", "x": 20, "y": 80, "width": 80, "height": 30},
+            ]}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            generate_v2(spec, out)
+            page_c = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            # Default token style and pressed ROM const style coexist cleanly without local override conflict
+            self.assertIn("ui_style_token_bg_color__primary", page_c)
+            self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", page_c)
+            self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", page_c)
+            # Component default & pressed styles are also pooled in ROM const styles
+            comp_c = (out / "components" / "ui_component_badge.c").read_text(encoding="utf-8")
+            self.assertIn("static LV_STYLE_CONST_INIT(ui_style_", comp_c)
+            self.assertIn("LV_PART_MAIN | LV_STATE_PRESSED", comp_c)
+            self.assertNotIn("lv_obj_set_style_bg_color(pill, lv_color_hex(0x0284C7)", comp_c)
 
 if __name__ == "__main__":
     unittest.main()

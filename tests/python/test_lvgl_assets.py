@@ -218,7 +218,7 @@ class LvglAssetTests(unittest.TestCase):
             before = {p.name: p.read_bytes() for p in assets.iterdir()}
             with Image.new("RGB", (4, 4), "blue") as image:
                 image.save(source)
-            with patch("infrastructure.lvgl_assets._hex_rows", interrupted_rows), self.assertRaisesRegex(OSError, "interrupted"):
+            with patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}), patch("infrastructure.lvgl_assets._hex_rows", interrupted_rows), self.assertRaisesRegex(OSError, "interrupted"):
                 convert_image_to_lvgl(source, assets, **options)
             self.assertEqual({p.name: p.read_bytes() for p in assets.iterdir()}, before)
             rebuilt = convert_image_to_lvgl(source, assets, **options)

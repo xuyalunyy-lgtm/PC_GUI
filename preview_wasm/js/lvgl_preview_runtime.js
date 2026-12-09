@@ -673,7 +673,8 @@
           const root = self.options.fontRoot || "/assets/preview_fonts/";
           const urlPath = path.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
           const fontSuffix = digest ? ("?v=" + encodeURIComponent(digest)) : "";
-          const response = await global.fetch(root + urlPath + fontSuffix, { cache: "no-store", signal: signal || undefined });
+          const fetchCache = digest ? "default" : "no-store";
+          const response = await global.fetch(root + urlPath + fontSuffix, { cache: fetchCache, signal: signal || undefined });
           if (!response.ok) throw assetFail("fetch", "字体加载失败: " + path + " (HTTP " + response.status + ")");
           encoded = new Uint8Array(await response.arrayBuffer());
         }
@@ -901,7 +902,7 @@
     const ok = this.module._js_preview_overlay_visible(this.host, index, visible ? 1 : 0) >= 0;
     if (ok) {
       const timeoutMs = Number(overlays[index]?.timeout_ms || 0);
-      if (visible && timeoutMs > 0) this._keepAliveUntil = Math.max(this._keepAliveUntil || 0, Date.now() + timeoutMs + 300);
+      if (visible && timeoutMs > 0) this._extendKeepAlive(timeoutMs);
       this.wake();
     }
     return ok;
@@ -935,7 +936,10 @@
         ["x", "y", "opa", "width", "height", "scale", "value"].indexOf(t.property), t.from, t.to, t.delay_ms || 0,
         t.duration_ms ?? 250, ["linear", "ease_out", "overshoot"].indexOf(t.easing || "linear")));
     }
-    if (options.entering) m._js_preview_signal(h, 0);
+    if (options.entering) {
+      m._js_preview_signal(h, 0);
+      this._extendKeepAlive(this._timelineMaxDurationMs(config, "page_enter"));
+    }
   };
 
   LvglPreviewRuntime.prototype._presentationInputs = function (program, notify) {
@@ -950,10 +954,18 @@
         data.set(op.handle, list);
       }
     }
+    let signaled = false;
     for (const [id, values] of data) {
       const key = JSON.stringify(values);
-      if (notify && this._timelineInputs?.has(id) && this._timelineInputs.get(id) !== key) this.module._js_preview_signal(this.host, id);
+      if (notify && this._timelineInputs?.has(id) && this._timelineInputs.get(id) !== key) {
+        this.module._js_preview_signal(this.host, id);
+        signaled = true;
+      }
       data.set(id, key);
+    }
+    if (signaled) {
+      this._extendKeepAlive(this._timelineMaxDurationMs(this._presentation, "data_changed"));
+      this.wake();
     }
     this._timelineInputs = data;
   };
@@ -1098,6 +1110,7 @@
         // No tree or geometry changed. Leave the animation and pending dirty region to the frame loop.
         self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
         self._presentationInputs(fullProgram, options.interactive);
+        self.wake();
         self._recordApply("delta", 0, ["toggle_echo"]);
         return { applied: 0, mode: "wasm", retained: true, painted: false, warnings: [],
           incremental: true, delta: true, diagnostics: self.getDiagnostics() };
@@ -1389,11 +1402,13 @@
         for (const op of otherOps) {
           if (op.op === "create" && op.entry) {
             checkedCall(this, module._js_preview_host_enter(candidate, nextGeneration, op.handle, MOTION[op.entry], op.duration_ms), op);
+            this._extendKeepAlive(Number(op.duration_ms) || 250);
           }
         }
         if (previous.host && options.transition) {
           const { type, duration_ms } = options.transition;
           checkedCall(this, module._js_preview_host_transition(candidate, previous.host, MOTION[type], duration_ms), { op: "transition" });
+          this._extendKeepAlive(Number(duration_ms) || 250);
         }
       }
       if (deadline === Infinity) {
@@ -1454,6 +1469,7 @@
       incremental: false,
       diagnostics: this.getDiagnostics(),
     });
+    this._keepAlive = this._programNeedsContinuousLoop(program);
     this._startLoop();
     return {
       applied: applied,
@@ -1562,6 +1578,7 @@
     edit.current = values;
     this.module._js_preview_host_commit(this.host, this.generation);
     this._paint("dirty");
+    this.wake();
     return true;
   };
 
@@ -1597,6 +1614,7 @@
     if (rc < 0) return false;
     this.module._js_preview_host_commit(this.host, this.generation);
     this._paint("dirty");
+    this.wake();
     return true;
   };
 
@@ -1645,6 +1663,7 @@
       this._applyOp(op);
       this.module._js_preview_host_commit(this.host, this.generation);
       this._paint("dirty");
+      this.wake();
       return true;
     } catch (_err) {
       return false;
@@ -1664,6 +1683,7 @@
     if (!this.canReceiveInput()) return;
     this.module._js_preview_host_set_pointer(this.host, x | 0, y | 0, pressed ? 1 : 0);
     this._pointerDown = pressed;
+    if (!pressed && this._interactive) this._extendKeepAliveForInteractiveClick();
     this.wake();
   };
 
@@ -1695,6 +1715,7 @@
     if (!this.canReceiveInput() || typeof this.module._js_preview_host_set_key !== "function") return;
     this.module._js_preview_host_set_key(this.host, key >>> 0, pressed ? 1 : 0);
     this._keyDown = pressed;
+    if (!pressed && this._interactive) this._extendKeepAliveForInteractiveClick();
     this.wake();
   };
 
@@ -1710,6 +1731,7 @@
     } finally {
       if (ptr) this.module._free(ptr);
     }
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.focusedId = function () {
@@ -1718,6 +1740,7 @@
 
   LvglPreviewRuntime.prototype.setEncoderEditing = function (editing, restoreValue) {
     this.module._js_preview_host_encoder_edit(this.host, Number(editing), Number(restoreValue != null), restoreValue || 0);
+    this.wake();
   };
 
   LvglPreviewRuntime.prototype.addWheel = function (diff) {
@@ -1841,6 +1864,43 @@
     let painted = false;
     if (this.host === host && !this._frameSuspended) painted = !!this._paint("dirty");
     return painted || events.length > 0;
+  };
+
+  LvglPreviewRuntime.prototype._extendKeepAlive = function (durationMs) {
+    const ms = Number(durationMs) || 0;
+    if (ms <= 0) return;
+    this._keepAliveUntil = Math.max(this._keepAliveUntil || 0, Date.now() + ms + 500);
+  };
+
+  LvglPreviewRuntime.prototype._timelineMaxDurationMs = function (config, eventName) {
+    if (!config || !Array.isArray(config.timelines)) return 0;
+    let maxMs = 0;
+    for (let i = 0; i < config.timelines.length; i += 1) {
+      const tl = config.timelines[i];
+      if (!tl || (eventName && tl.trigger && tl.trigger.event !== eventName)) continue;
+      const tracks = Array.isArray(tl.tracks) ? tl.tracks : [];
+      for (let j = 0; j < tracks.length; j += 1) {
+        const t = tracks[j];
+        if (!t) continue;
+        const endMs = Math.max(0, Number(t.delay_ms) || 0) + Math.max(0, t.duration_ms == null ? 250 : Number(t.duration_ms) || 0);
+        if (endMs > maxMs) maxMs = endMs;
+      }
+    }
+    return maxMs;
+  };
+
+  LvglPreviewRuntime.prototype._extendKeepAliveForInteractiveClick = function () {
+    const config = this._presentation;
+    if (!config) return;
+    let maxMs = this._timelineMaxDurationMs(config, "clicked");
+    const overlays = Array.isArray(config.overlays) ? config.overlays : [];
+    for (let i = 0; i < overlays.length; i += 1) {
+      const o = overlays[i];
+      if (o && Array.isArray(o.show_on) && o.show_on.length && Number(o.timeout_ms) > 0) {
+        maxMs = Math.max(maxMs, Number(o.timeout_ms));
+      }
+    }
+    if (maxMs > 0) this._extendKeepAlive(maxMs);
   };
 
   LvglPreviewRuntime.prototype.wake = function () {

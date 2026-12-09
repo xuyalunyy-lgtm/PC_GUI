@@ -123,7 +123,7 @@ class FrozenPathTests(unittest.TestCase):
                 Path(command[command.index("-o") + 1]).write_bytes(b"converted")
                 return SimpleNamespace(returncode=0)
 
-            with patch.object(simulator, "FONT_DIR", font_dir), patch.object(simulator, "_run_cancellable", side_effect=convert):
+            with patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}), patch.object(simulator, "FONT_DIR", font_dir), patch.object(simulator, "_run_cancellable", side_effect=convert):
                 generated = simulator.generate_project_font(
                     {"pages": [{"name": "main", "widgets": []}]}, output,
                     {"font_node": str(node), "font_converter": str(converter)}, formats=("bin",),

@@ -670,6 +670,10 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
             raw = _json_bytes(checked)
             manifest_path.write_bytes(raw)
             managed[_MANIFEST] = _sha(raw)
-        receipt = _json_bytes({"schema": _RECEIPT_SCHEMA, "files": dict(sorted(managed.items()))})
+        receipt = _json_bytes({
+            "schema": _RECEIPT_SCHEMA,
+            "project": str(spec.get("project") or ""),
+            "files": dict(sorted(managed.items())),
+        })
         files[output / _RECEIPT] = (baseline.digests[_RECEIPT], receipt)
         yield PreparedExport(files, [output / name for name in relative_paths])

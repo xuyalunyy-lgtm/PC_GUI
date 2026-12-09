@@ -32,8 +32,8 @@
       "sha256": "76d202674c866af1d180ebabcc26ab7e835c7ac5b98bc17b6b944b1d4b80ffcc"
     },
     "pages/ui_page_main.c": {
-      "bytes": 12233,
-      "sha256": "972ac14780e2ed689aa4f4b363c58b12292da74327738e0feb4db4fb156c4d51"
+      "bytes": 12329,
+      "sha256": "a32e9d818ec3770f343f3f76e47d383818c4accb95d8487df4d0ac4b749add39"
     },
     "pages/ui_page_main.h": {
       "bytes": 2196,

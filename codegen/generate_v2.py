@@ -4,7 +4,8 @@ from __future__ import annotations
 from codegen.component_props import instance_assets, instance_fields
 from codegen.v2_widgets import (
     _POOLED_STYLE_KEYS, _creator, _emit_image_source, _emit_layout, _emit_motion,
-    _emit_widget_style_rules, _size_expr, _widget_creation, emit_component_files,
+    _emit_widget_style_rules, _size_expr, _style_fingerprint, _widget_creation,
+    emit_component_files, register_pooled_style, resolve_pooled_style,
 )
 from codegen.widget_content import content_parent, emit_content, emit_initial_state
 from codegen.widget_emit_shared import (
@@ -53,11 +54,6 @@ from domain.identifiers import image_safe_identifiers, image_symbol
 def _enum_token(prefix: str, key: str) -> str:
     token = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
     return f"{prefix}_{token}"
-
-
-def _style_fingerprint(props: dict[str, Any]) -> str:
-    payload = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
 def _emit_const_styles(source: CWriter, pools: dict[str, dict[str, Any]], lvgl_version: str) -> None:
@@ -333,7 +329,7 @@ def emit_page_files(
                 continue
             props = {key: style_props[key] for key in _POOLED_STYLE_KEYS if key in style_props and not is_token(style_props[key])}
             if props:
-                pooled[_style_fingerprint(props)] = props
+                register_pooled_style(pooled, props)
     _emit_const_styles(source, pooled, project.lvgl_version)
     # event callbacks
     for widget in page.widgets:
@@ -523,14 +519,14 @@ def emit_page_files(
         if widget.style and widget.style.props:
             props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}
             if props:
-                style = f"&ui_style_{_style_fingerprint(props)}"
+                style = f"&ui_style_{resolve_pooled_style(pooled, props)}"
                 if project.lvgl_version == "8":
                     # v8 supports const styles but its attachment API lacks const.
                     style = f"(lv_style_t *){style}"
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
         if embed_font and widget.type != "keyboard" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"lv_obj_set_style_text_font(page->{widget.c_ident}, &ui_project_font, LV_PART_MAIN);")
-        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, version=project.lvgl_version)
+        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version)
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
         if live_preview:
@@ -718,8 +714,29 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     for page, widget, binding in controls:
         controls_by_page.setdefault(page.name, []).append((widget, binding))
 
+    seen_page_ids: dict[str, str] = {}
+    for page in project.pages:
+        page_token = f"UI_PAGE_ID_{page.name.upper()}"
+        prev_page = seen_page_ids.get(page_token)
+        if prev_page is not None and prev_page != page.name:
+            raise ValueError(
+                f"页面名折叠后冲突：{prev_page!r} 与 {page.name!r} 均生成枚举 {page_token}"
+            )
+        seen_page_ids[page_token] = page.name
+
     def control_field(page: PageIR, widget: WidgetIR, binding: BindingIR) -> str:
         return f"{page.name}_{widget.c_ident}_{binding.prop}"
+
+    seen_control_fields: dict[str, str] = {}
+    for page, widget, binding in controls:
+        field_name = control_field(page, widget, binding)
+        owner = f"{page.name}.{widget.user_id}.{binding.prop}"
+        prev_owner = seen_control_fields.get(field_name)
+        if prev_owner is not None and prev_owner != owner:
+            raise ValueError(
+                f"外部控制字段名冲突：{prev_owner} 与 {owner} 均生成字段 {field_name}"
+            )
+        seen_control_fields[field_name] = owner
 
     def control_apply_call(page: PageIR, binding: BindingIR, value: str) -> str:
         setter = "text" if binding.prop in {"text", "options"} else binding.prop

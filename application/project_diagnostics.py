@@ -7,6 +7,7 @@ from domain.focus import focus_issues
 from domain.lvgl_targets import project_target, unsupported_widget_setting
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
@@ -410,6 +411,127 @@ def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> 
                    widget_id=row["widget_id"], revision=revision) for row in resource_report(project, resources)["warnings"]]
 
 
+def _diag_enum_token(prefix: str, key: str) -> str:
+    token = re.sub(r"[^A-Za-z0-9]+", "_", str(key)).strip("_").upper() or "VALUE"
+    return f"{prefix}_{token}"
+
+
+def _diag_c_ident(raw: str) -> str:
+    ident = re.sub(r"[^A-Za-z0-9_]", "_", str(raw or "")).strip("_") or "item"
+    if ident[0].isdigit():
+        ident = f"w_{ident}"
+    return ident
+
+
+def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
+    """Detect C enum/struct identifier collisions before code generation so Problems can focus exact controls."""
+    findings: list[GenerationIssue] = []
+
+    # 1. Page enum ID collision: UI_PAGE_ID_<UPPER> (e.g. Main vs main)
+    seen_pages: dict[str, str] = {}
+    for page in project.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        name = str(page.get("name") or "")
+        if not name:
+            continue
+        token = f"UI_PAGE_ID_{name.upper()}"
+        prev = seen_pages.get(token)
+        if prev is not None and prev != name:
+            findings.append(_issue(
+                "error", "codegen", "codegen.page_id_collision",
+                f"页面名折叠后冲突：{prev!r} 与 {name!r} 均生成枚举 {token}",
+                dsl_path=f"/pages/{name}", page_id=name, revision=revision,
+            ))
+        else:
+            seen_pages[token] = name
+
+    # 2. Component port enum collision
+    for comp in project.get("components") or []:
+        if not isinstance(comp, dict):
+            continue
+        comp_name = str(comp.get("name") or "")
+        ports = comp.get("ports") if isinstance(comp.get("ports"), dict) else {}
+        seen_ports: dict[str, str] = {}
+        for port_key in ports:
+            token = _diag_enum_token(f"UI_COMP_{comp_name.upper()}_PORT", str(port_key))
+            prev = seen_ports.get(token)
+            if prev is not None and prev != str(port_key):
+                findings.append(_issue(
+                    "error", "codegen", "codegen.port_enum_collision",
+                    f"组件 {comp_name} 的端口键名折叠后冲突：{prev!r} 与 {port_key!r} 均生成枚举 {token}",
+                    dsl_path=f"/components/{comp_name}/ports/{port_key}",
+                    page_id=f"component:{comp_name}", revision=revision,
+                ))
+            else:
+                seen_ports[token] = str(port_key)
+
+    # 3 & 4. Per-page binding enum collisions + cross-page external_control struct field collisions
+    seen_control_fields: dict[str, str] = {}
+    for page in project.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        page_name = str(page.get("name") or "")
+        if not page_name:
+            continue
+        prefix = f"UI_PAGE_{page_name.upper()}"
+        seen_bindings: dict[str, dict[str, str]] = {}
+        for index, widget in enumerate(page.get("widgets") or []):
+            if not isinstance(widget, dict):
+                continue
+            wid = str(widget.get("id") or "")
+            dsl_path = f"/pages/{page_name}/widgets/{index}"
+            raw_bindings = widget.get("bindings") if isinstance(widget.get("bindings"), dict) else {}
+            ext_raw = widget.get("external_control")
+            if isinstance(ext_raw, dict):
+                ext_props = ext_raw.get("properties") if isinstance(ext_raw.get("properties"), list) else []
+            elif isinstance(ext_raw, list):
+                ext_props = ext_raw
+            else:
+                ext_props = []
+
+            def _record_binding(prop: str, key: str, source_field: str) -> None:
+                kind = "text" if prop in {"text", "label", "options"} else prop
+                if kind not in {"text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"}:
+                    return
+                bucket = seen_bindings.setdefault(kind, {})
+                token = _diag_enum_token(f"{prefix}_{kind.upper()}", key)
+                prev = bucket.get(token)
+                if prev is not None and prev != key:
+                    findings.append(_issue(
+                        "error", "codegen", "codegen.binding_enum_collision",
+                        f"页面 {page_name} 的 {kind} 绑定键名折叠后冲突：{prev!r} 与 {key!r} 均生成枚举 {token}",
+                        dsl_path=f"{dsl_path}/{source_field}/{prop}",
+                        page_id=page_name, widget_id=wid, property=source_field, revision=revision,
+                    ))
+                elif prev is None:
+                    bucket[token] = key
+
+            for prop, val in raw_bindings.items():
+                if isinstance(val, str) and val.strip():
+                    _record_binding(str(prop), val.strip(), "bindings")
+                elif isinstance(val, dict) and isinstance(val.get("key"), str) and val["key"].strip():
+                    _record_binding(str(prop), val["key"].strip(), "bindings")
+
+            c_ident = _diag_c_ident(wid)
+            for prop in ext_props:
+                prop_name = str(prop)
+                _record_binding(prop_name, f"{wid}_{prop_name}", "external_control")
+                field_name = f"{page_name}_{c_ident}_{prop_name}"
+                owner = f"{page_name}.{wid}.{prop_name}"
+                prev_owner = seen_control_fields.get(field_name)
+                if prev_owner is not None and prev_owner != owner:
+                    findings.append(_issue(
+                        "error", "codegen", "codegen.control_field_collision",
+                        f"外部控制字段名冲突：{prev_owner} 与 {owner} 均生成字段 {field_name}",
+                        dsl_path=f"{dsl_path}/external_control",
+                        page_id=page_name, widget_id=wid, property="external_control", revision=revision,
+                    ))
+                else:
+                    seen_control_fields[field_name] = owner
+    return findings
+
+
 def _focus_findings(project, revision):
     for collection in ("pages", "components"):
         for scope in project.get(collection, []):
@@ -481,6 +603,7 @@ def diagnose_project(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
+    findings.extend(_check_codegen_identifier_collisions(project, revision=revision))
     if structure_issue is None:
         findings.extend(_focus_findings(project, revision))
         findings.extend(_budget_findings(project, resources, revision))

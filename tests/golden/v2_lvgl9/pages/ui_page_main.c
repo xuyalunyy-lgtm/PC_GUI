@@ -12,7 +12,7 @@
 /* LVGL 9.0/9.1 store pointers to property IDs in const styles. */
 #define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })
 #endif
-static const lv_style_const_prop_t ui_style_1f380ffd_props[] = {
+static const lv_style_const_prop_t ui_style_1f380ffd3655_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0x1E, 0x29, 0x3B) } },
     { UI_STYLE_PROPERTY(LV_STYLE_BORDER_COLOR), { .color = LV_COLOR_MAKE(0x33, 0x41, 0x55) } },
     { UI_STYLE_PROPERTY(LV_STYLE_BORDER_WIDTH), { .num = 1 } },
@@ -23,8 +23,8 @@ static const lv_style_const_prop_t ui_style_1f380ffd_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_PAD_BOTTOM), { .num = 8 } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_1f380ffd, (void *)ui_style_1f380ffd_props);
-static const lv_style_const_prop_t ui_style_db6a4333_props[] = {
+static LV_STYLE_CONST_INIT(ui_style_1f380ffd3655, (void *)ui_style_1f380ffd3655_props);
+static const lv_style_const_prop_t ui_style_db6a433395f7_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0x0F, 0x17, 0x2A) } },
     { UI_STYLE_PROPERTY(LV_STYLE_BORDER_WIDTH), { .num = 0 } },
     { UI_STYLE_PROPERTY(LV_STYLE_PAD_LEFT), { .num = 0 } },
@@ -33,31 +33,31 @@ static const lv_style_const_prop_t ui_style_db6a4333_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_PAD_BOTTOM), { .num = 0 } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_db6a4333, (void *)ui_style_db6a4333_props);
-static const lv_style_const_prop_t ui_style_543c6e8d_props[] = {
+static LV_STYLE_CONST_INIT(ui_style_db6a433395f7, (void *)ui_style_db6a433395f7_props);
+static const lv_style_const_prop_t ui_style_543c6e8d89eb_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_TEXT_COLOR), { .color = LV_COLOR_MAKE(0xF8, 0xFA, 0xFC) } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_543c6e8d, (void *)ui_style_543c6e8d_props);
-static const lv_style_const_prop_t ui_style_4cc353fd_props[] = {
+static LV_STYLE_CONST_INIT(ui_style_543c6e8d89eb, (void *)ui_style_543c6e8d89eb_props);
+static const lv_style_const_prop_t ui_style_4cc353fd65f7_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0x25, 0x63, 0xEB) } },
     { UI_STYLE_PROPERTY(LV_STYLE_TEXT_COLOR), { .color = LV_COLOR_MAKE(0xFF, 0xFF, 0xFF) } },
     { UI_STYLE_PROPERTY(LV_STYLE_RADIUS), { .num = 6 } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_4cc353fd, (void *)ui_style_4cc353fd_props);
-static const lv_style_const_prop_t ui_style_7ea8dd10_props[] = {
+static LV_STYLE_CONST_INIT(ui_style_4cc353fd65f7, (void *)ui_style_4cc353fd65f7_props);
+static const lv_style_const_prop_t ui_style_7ea8dd10fa56_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0x1D, 0x4E, 0xD8) } },
     { UI_STYLE_PROPERTY(LV_STYLE_RADIUS), { .num = 6 } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_7ea8dd10, (void *)ui_style_7ea8dd10_props);
-static const lv_style_const_prop_t ui_style_bf4f3c20_props[] = {
+static LV_STYLE_CONST_INIT(ui_style_7ea8dd10fa56, (void *)ui_style_7ea8dd10fa56_props);
+static const lv_style_const_prop_t ui_style_bf4f3c2017cc_props[] = {
     { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0x47, 0x55, 0x69) } },
     { UI_STYLE_PROPERTY(LV_STYLE_OPA), { .num = 160 } },
     LV_STYLE_CONST_PROPS_END
 };
-static LV_STYLE_CONST_INIT(ui_style_bf4f3c20, (void *)ui_style_bf4f3c20_props);
+static LV_STYLE_CONST_INIT(ui_style_bf4f3c2017cc, (void *)ui_style_bf4f3c2017cc_props);
 #undef UI_STYLE_PROPERTY
 
 static void power_btn_clicked_event_cb(lv_event_t *e) {
@@ -87,7 +87,7 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_pos(page->card_bg, 8, 8);
     lv_obj_set_size(page->card_bg, 304, 90);
     lv_obj_remove_flag(page->card_bg, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_style(page->card_bg, &ui_style_1f380ffd, LV_PART_MAIN);
+    lv_obj_add_style(page->card_bg, &ui_style_1f380ffd3655, LV_PART_MAIN);
     lv_obj_set_style_text_font(page->card_bg, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/parent_box","entity":"widget","object_id":"parent_box"} */
     page->parent_box = lv_obj_create(page->root);
@@ -95,7 +95,7 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_pos(page->parent_box, 8, 106);
     lv_obj_set_size(page->parent_box, 304, 124);
     lv_obj_remove_flag(page->parent_box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_style(page->parent_box, &ui_style_db6a4333, LV_PART_MAIN);
+    lv_obj_add_style(page->parent_box, &ui_style_db6a433395f7, LV_PART_MAIN);
     lv_obj_set_style_text_font(page->parent_box, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/title","entity":"widget","object_id":"title"} */
     page->title = lv_label_create(page->parent_box);
@@ -103,7 +103,7 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_pos(page->title, 12, 8);
     lv_obj_set_size(page->title, 160, 24);
     lv_label_set_text(page->title, "Status");
-    lv_obj_add_style(page->title, &ui_style_543c6e8d, LV_PART_MAIN);
+    lv_obj_add_style(page->title, &ui_style_543c6e8d89eb, LV_PART_MAIN);
     lv_obj_set_style_text_font(page->title, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/0/widgets/power_btn","entity":"widget","object_id":"power_btn"} */
     page->power_btn = lv_button_create(page->parent_box);
@@ -116,10 +116,10 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
         lv_label_set_text(page->power_btn_label, "Start");
         lv_obj_center(page->power_btn_label);
     }
-    lv_obj_add_style(page->power_btn, &ui_style_4cc353fd, LV_PART_MAIN);
+    lv_obj_add_style(page->power_btn, &ui_style_4cc353fd65f7, LV_PART_MAIN);
     lv_obj_set_style_text_font(page->power_btn, &ui_project_font, LV_PART_MAIN);
-    lv_obj_add_style(page->power_btn, &ui_style_7ea8dd10, LV_PART_MAIN | LV_STATE_PRESSED);
-    lv_obj_add_style(page->power_btn, &ui_style_bf4f3c20, LV_PART_MAIN | LV_STATE_DISABLED);
+    lv_obj_add_style(page->power_btn, &ui_style_7ea8dd10fa56, LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_add_style(page->power_btn, &ui_style_bf4f3c2017cc, LV_PART_MAIN | LV_STATE_DISABLED);
     lv_obj_add_event_cb(page->power_btn, power_btn_clicked_event_cb, LV_EVENT_CLICKED, page);
     /* @ui-source {"dsl_path":"/pages/0/widgets/speed_slider","entity":"widget","object_id":"speed_slider"} */
     page->speed_slider = lv_slider_create(page->parent_box);

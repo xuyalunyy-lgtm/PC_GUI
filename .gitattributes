@@ -10,3 +10,25 @@
 /tests/golden/v1/**/CMakeLists.txt text eol=lf
 /tests/golden/v1/**/dependencies/lvgl_assets/*.c text eol=crlf
 /tests/golden/v1/**/dependencies/lvgl_assets/*.meta.json text eol=crlf
+# v2/v4 hashes cover on-disk bytes; enforce LF across platforms regardless of core.autocrlf.
+/tests/golden/v2_lvgl8/**/*.c text eol=lf
+/tests/golden/v2_lvgl8/**/*.h text eol=lf
+/tests/golden/v2_lvgl8/**/*.json text eol=lf
+/tests/golden/v2_lvgl8/**/*.txt text eol=lf
+/tests/golden/v2_lvgl8/**/CMakeLists.txt text eol=lf
+/tests/golden/v2_lvgl8/**/dependencies/lvgl_assets/*.c text eol=crlf
+/tests/golden/v2_lvgl8/**/dependencies/lvgl_assets/*.meta.json text eol=crlf
+/tests/golden/v2_lvgl9/**/*.c text eol=lf
+/tests/golden/v2_lvgl9/**/*.h text eol=lf
+/tests/golden/v2_lvgl9/**/*.json text eol=lf
+/tests/golden/v2_lvgl9/**/*.txt text eol=lf
+/tests/golden/v2_lvgl9/**/CMakeLists.txt text eol=lf
+/tests/golden/v2_lvgl9/**/dependencies/lvgl_assets/*.c text eol=crlf
+/tests/golden/v2_lvgl9/**/dependencies/lvgl_assets/*.meta.json text eol=crlf
+/tests/golden/v4_lvgl9/**/*.c text eol=lf
+/tests/golden/v4_lvgl9/**/*.h text eol=lf
+/tests/golden/v4_lvgl9/**/*.json text eol=lf
+/tests/golden/v4_lvgl9/**/*.txt text eol=lf
+/tests/golden/v4_lvgl9/**/CMakeLists.txt text eol=lf
+/tests/golden/v4_lvgl9/**/dependencies/lvgl_assets/*.c text eol=crlf
+/tests/golden/v4_lvgl9/**/dependencies/lvgl_assets/*.meta.json text eol=crlf

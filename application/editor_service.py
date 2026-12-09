@@ -264,7 +264,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         }
         self.last_generated_dir: Path | None = None
         self.recent_projects: list[str] = []
-        self.last_export_settings: dict[str, Any] = {}
+        self.project_export_settings: dict[str, dict[str, Any]] = {}
+        self._session_export_settings: dict[str, Any] = {}
         self._load_workspace_settings()
         self.selected_ids: list[str] = []
         self.selected_widget: str | None = None
@@ -858,7 +859,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "document_path": str(self._document_path) if self._document_path else None,
             "document_open_revision": self._document_open_revision,
             "document_title": self._document_title(),
-            "last_generated_dir": str(self.last_generated_dir) if self.last_generated_dir else None,
+            "last_generated_dir": self.last_export_settings.get("folder") or (str(self.last_generated_dir) if self.last_generated_dir else None),
             "last_export_settings": dict(self.last_export_settings),
             "recent_projects": self._recent_projects_payload(),
             "desktop_file_io": bool(self._desktop_file_io),
@@ -937,7 +938,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         handlers = {
             "open_text": lambda: self._command_open_text(payload),
             "open_file": lambda: self._command_open_file(payload),
-            "open_recent": lambda: self._command_open_file({"path": payload.get("path"), "discard": payload.get("discard")}),
+            "open_recent": lambda: self._command_open_recent(payload),
             "open_example": lambda: self._command_open_example(payload),
             "new_project": lambda: self._command_new_project(payload),
             "save": lambda: self._command_save(payload, save_as=False),
@@ -1223,20 +1224,24 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 raw_recent = data.get("recent_projects")
                 if isinstance(raw_recent, list):
                     self.recent_projects = self._normalize_recent_projects(raw_recent)
-                raw_export = data.get("last_export")
-                if isinstance(raw_export, dict):
-                    folder_raw = str(raw_export.get("folder") or "").strip()
-                    cleaned_export: dict[str, Any] = {}
-                    if folder_raw:
-                        cleaned_export["folder"] = folder_raw
-                        self.last_generated_dir = Path(folder_raw)
-                    if raw_export.get("board_target"):
-                        cleaned_export["board_target"] = str(raw_export["board_target"])
-                    if raw_export.get("lvgl_release"):
-                        cleaned_export["lvgl_release"] = str(raw_export["lvgl_release"])
-                    if "compile_check" in raw_export:
-                        cleaned_export["compile_check"] = bool(raw_export["compile_check"])
-                    self.last_export_settings = cleaned_export
+                raw_project_exports = data.get("project_exports")
+                if isinstance(raw_project_exports, dict):
+                    cleaned_map: dict[str, dict[str, Any]] = {}
+                    for raw_key, raw_entry in list(raw_project_exports.items())[:32]:
+                        if not isinstance(raw_entry, dict):
+                            continue
+                        folder_raw = str(raw_entry.get("folder") or "").strip()
+                        if not folder_raw:
+                            continue
+                        entry: dict[str, Any] = {"folder": folder_raw}
+                        if raw_entry.get("board_target"):
+                            entry["board_target"] = str(raw_entry["board_target"])
+                        if raw_entry.get("lvgl_release"):
+                            entry["lvgl_release"] = str(raw_entry["lvgl_release"])
+                        if "compile_check" in raw_entry:
+                            entry["compile_check"] = bool(raw_entry["compile_check"])
+                        cleaned_map[str(raw_key).casefold()] = entry
+                    self.project_export_settings = cleaned_map
             if isinstance(layout, dict):
                 # v1 stored the old two-side layout directly and could leave the
                 # inspector collapsed (or a 480px tree) after the v2 migration.
@@ -1286,7 +1291,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         payload = {
             "workspace_layout": dict(self._workspace_layout),
             "recent_projects": list(self.recent_projects),
-            "last_export": dict(self.last_export_settings),
+            "project_exports": dict(list(self.project_export_settings.items())[-32:]),
         }
         try:
             atomic_write_text(
@@ -1313,13 +1318,36 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 break
         return result
 
+    def _project_export_key(self, path: Path | None = None) -> str | None:
+        target = self._document_path if path is None else path
+        if target is None:
+            return None
+        return str(Path(target).absolute()).casefold()
+
+    @property
+    def last_export_settings(self) -> dict[str, Any]:
+        key = self._project_export_key()
+        if key is None:
+            return dict(self._session_export_settings) if self._session_export_settings.get("_doc_open_rev") == self._document_open_revision else {}
+        return dict(self.project_export_settings.get(key) or {})
+
     def _recent_projects_payload(self) -> list[dict[str, Any]]:
-        entries: list[dict[str, Any]] = []
-        for raw in self.recent_projects:
-            path = Path(raw)
-            if path.is_file():
-                entries.append({"path": str(path), "name": path.name})
-        return entries
+        # Avoid touching disk / disconnected network shares on every ui_state projection.
+        return [{"path": raw, "name": Path(raw).name} for raw in self.recent_projects]
+
+    def _command_open_recent(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "缺少工程路径"}
+        target = Path(raw_path)
+        if not target.is_file():
+            key = raw_path.casefold()
+            self.recent_projects = [item for item in self.recent_projects if item.casefold() != key]
+            self._save_workspace_settings()
+            msg = f"最近工程文件不存在，已从列表移除：{raw_path}"
+            self.status.configure(text=msg)
+            return {"ok": False, "severity": "error", "error": msg}
+        return self._command_open_file({"path": raw_path, "discard": payload.get("discard")})
 
     def _record_recent_project(self, path: Path | None) -> None:
         if path is None:
@@ -1335,31 +1363,57 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         board_target: str | None = None,
         lvgl_release: str | None = None,
         compile_check: bool = False,
+        document_path: Path | None = None,
     ) -> None:
-        self.last_generated_dir = Path(folder).absolute()
+        resolved_folder = Path(folder).absolute()
+        self.last_generated_dir = resolved_folder
         settings: dict[str, Any] = {
-            "folder": str(self.last_generated_dir),
+            "folder": str(resolved_folder),
             "compile_check": bool(compile_check),
         }
         if board_target:
             settings["board_target"] = str(board_target)
         if lvgl_release:
             settings["lvgl_release"] = str(lvgl_release)
-        self.last_export_settings = settings
-        self._save_workspace_settings()
+        key = self._project_export_key(document_path)
+        if key is None:
+            self._session_export_settings = {**settings, "_doc_open_rev": self._document_open_revision}
+        else:
+            self.project_export_settings.pop(key, None)
+            self.project_export_settings[key] = settings
+            if len(self.project_export_settings) > 32:
+                oldest = next(iter(self.project_export_settings))
+                self.project_export_settings.pop(oldest, None)
+            self._save_workspace_settings()
 
     def _command_regenerate_last(self, payload: dict[str, Any]) -> dict[str, Any]:
-        folder = str(payload.get("folder") or self.last_export_settings.get("folder") or (self.last_generated_dir or "")).strip()
+        remembered = self.last_export_settings
+        folder = str(payload.get("folder") or remembered.get("folder") or "").strip()
         if not folder:
-            return {"ok": False, "needs_export_dialog": True, "error": "尚未记住上次生成目录，请先使用“生成 LVGL 源文件”选择输出目录"}
+            return {"ok": False, "needs_export_dialog": True, "error": "当前工程尚未记住生成目录，请先使用“生成 LVGL 源文件”选择输出目录"}
+        receipt_path = Path(folder) / ".agent-gui" / "export-ownership.json"
+        if receipt_path.is_file() and not payload.get("confirm_project_switch"):
+            try:
+                receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+                owner_project = str(receipt_data.get("project") or "").strip()
+                current_project = str(self._document.spec.get("project") or "").strip()
+                if owner_project and current_project and owner_project != current_project:
+                    return {
+                        "ok": False,
+                        "needs_export_dialog": True,
+                        "project_mismatch": True,
+                        "error": f"目标目录已有其他工程（{owner_project}）的导出记录，请重新确认输出目录",
+                    }
+            except (OSError, ValueError):
+                pass
         merged = dict(payload)
         merged["folder"] = folder
-        if "board_target" not in merged and self.last_export_settings.get("board_target"):
-            merged["board_target"] = self.last_export_settings["board_target"]
-        if "lvgl_release" not in merged and self.last_export_settings.get("lvgl_release"):
-            merged["lvgl_release"] = self.last_export_settings["lvgl_release"]
-        if "compile_check" not in merged and "compile_check" in self.last_export_settings:
-            merged["compile_check"] = bool(self.last_export_settings["compile_check"])
+        if "board_target" not in merged and remembered.get("board_target"):
+            merged["board_target"] = remembered["board_target"]
+        if "lvgl_release" not in merged and remembered.get("lvgl_release"):
+            merged["lvgl_release"] = remembered["lvgl_release"]
+        if "compile_check" not in merged and "compile_check" in remembered:
+            merged["compile_check"] = bool(remembered["compile_check"])
         return self._start_generate_async(merged)
 
     def _set_workspace_layout(self, payload: dict) -> None:

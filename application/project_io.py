@@ -61,6 +61,7 @@ class _ExportRequest:
     disk_digest: str | None
     resources: ProjectAssets
     compile_check: bool = False
+    explicit_lvgl_release: str | None = None
 
 
 class ProjectIO:
@@ -900,9 +901,10 @@ class ProjectIO:
         spec = self._export_target_spec(self._document.spec, payload)
         if "lvgl_release" in payload:
             resolve_generation_target(spec)
+        explicit_rel = str(payload.get("lvgl_release") or "").strip() or None
         return _ExportRequest(Path(folder).absolute(), self._document, self._document.revision,
                                spec, self._document_path, self._disk_fingerprint, self._resources,
-                               bool(payload.get("compile_check")))
+                               bool(payload.get("compile_check")), explicit_rel)
 
     def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
         release = project_target(request.spec).release
@@ -947,8 +949,9 @@ class ProjectIO:
                         self._record_export_settings(
                             folder=request.output,
                             board_target=request.spec.get("board_target"),
-                            lvgl_release=release,
+                            lvgl_release=request.explicit_lvgl_release,
                             compile_check=request.compile_check,
+                            document_path=request.path,
                         )
                         self.generation_view.delete("1.0", "end")
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))

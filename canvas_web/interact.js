@@ -31,15 +31,56 @@
       window.addEventListener("pointermove", (ev) => this.onMove(ev));
       window.addEventListener("pointerup", (ev) => this.onUp(ev));
       window.addEventListener("pointercancel", (ev) => {
-        if (this.drag?.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
+        if (this.drag && this.drag.pointerId != null && ev.pointerId != null && ev.pointerId !== this.drag.pointerId) return;
         this.cancelDrag();
       });
       stage.addEventListener("lostpointercapture", (ev) => {
-        if (this.drag?.mode === "wasm_pointer" && ev.pointerId === this.drag.pointerId) this.cancelDrag();
+        if (this.drag && this.drag.capturedPointerId != null && ev.pointerId === this.drag.capturedPointerId) this.cancelDrag();
       });
       window.addEventListener("blur", () => {
-        if (this.drag?.mode === "wasm_pointer") this.cancelDrag();
+        if (this.drag) this.cancelDrag();
       });
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && this.drag) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.cancelDrag();
+        }
+      }, true);
+      const scrollHost = stage.parentElement;
+      if (scrollHost && typeof scrollHost.addEventListener === "function") {
+        scrollHost.addEventListener("scroll", () => this.refreshStageMetrics(), { passive: true });
+      }
+      window.addEventListener("resize", () => this.refreshStageMetrics(), { passive: true });
+    },
+
+    _capturePointer(ev) {
+      if (!this.roots || !this.roots.stage || !this.drag || ev == null || ev.pointerId == null) return;
+      if (ev.isTrusted === false) return;
+      try {
+        if (typeof this.roots.stage.setPointerCapture === "function") {
+          this.roots.stage.setPointerCapture(ev.pointerId);
+          this.drag.capturedPointerId = ev.pointerId;
+        }
+      } catch (_err) { /* window still receives release */ }
+    },
+
+    _releasePointer(drag) {
+      if (!drag || drag.capturedPointerId == null || !this.roots || !this.roots.stage) return;
+      const pid = drag.capturedPointerId;
+      drag.capturedPointerId = null;
+      try {
+        if (typeof this.roots.stage.releasePointerCapture === "function") {
+          this.roots.stage.releasePointerCapture(pid);
+        }
+      } catch (_err) { /* already released */ }
+    },
+
+    refreshStageMetrics() {
+      if (!this.drag || !this.roots || !this.roots.stage) return;
+      const metrics = this._stageMetrics();
+      this.drag.stageRect = metrics.rect;
+      this.drag.stageScale = metrics.scale;
     },
 
     runIntentContext() {
@@ -219,9 +260,7 @@
           && global.CanvasApp.useWasmInput && global.CanvasApp.useWasmInput()) {
         if (global.CanvasApp.forwardRunPointer(ev, "down", pt)) {
           this.drag = { mode: "wasm_pointer", pointerId: ev.pointerId, stageRect: metrics.rect, stageScale: metrics.scale };
-          if (ev.isTrusted) {
-            try { this.roots.stage.setPointerCapture(ev.pointerId); } catch (_err) { /* window still receives release */ }
-          }
+          this._capturePointer(ev);
         }
         ev.preventDefault();
         return;
@@ -243,6 +282,7 @@
         }
         this.drag = {
           mode: "resize",
+          pointerId: ev.pointerId,
           id,
           direction: handle.dataset.direction || "se",
           snapTargets: this.collectSnapTargets(new Set([id])),
@@ -252,6 +292,7 @@
           stageScale: metrics.scale,
           orig: { x: node.x, y: node.y, w: node.w, h: node.h },
         };
+        this._capturePointer(ev);
         if (global.CanvasApp && global.CanvasApp.beginTransientEdit) global.CanvasApp.beginTransientEdit(id);
         ev.preventDefault();
         return;
@@ -277,7 +318,8 @@
         if (t === "switch" || t === "checkbox" || t === "led") {
           this.sendRunIntent({ type: "toggle", id: node.id });
         } else if (t === "slider" || t === "arc") {
-          this.drag = { mode: "value", id: node.id, startX: pt.x, node, stageRect: metrics.rect, stageScale: metrics.scale, context: this.runIntentContext() };
+          this.drag = { mode: "value", pointerId: ev.pointerId, id: node.id, startX: pt.x, node, stageRect: metrics.rect, stageScale: metrics.scale, context: this.runIntentContext() };
+          this._capturePointer(ev);
           this.applyValue(node, pt);
         } else if (t === "textarea") {
           this.sendRunIntent({ type: "focus", id: node.id });
@@ -302,23 +344,30 @@
       global.CanvasRenderer.updateInteraction(this.scene, this.roots);
       if (!node && !multi) {
         if (ev.button === 0 || ev.button === undefined) {
-          this.drag = { mode: "marquee", startX: pt.x, startY: pt.y, stageRect: metrics.rect, stageScale: metrics.scale };
+          this.drag = { mode: "marquee", pointerId: ev.pointerId, startX: pt.x, startY: pt.y, stageRect: metrics.rect, stageScale: metrics.scale };
+          this._capturePointer(ev);
         }
         return;
       }
       if (!node || multi || (ev.button !== 0 && ev.button !== undefined)) return;
-      if (!this.allowNodeMove) {
+      if (!this.allowNodeMove || node.locked || node.hidden) {
         ev.preventDefault();
         return;
       }
       const layoutManaged = node.parent_layout === "flex" || node.parent_layout === "grid";
-      const moving = ids.map((id) => this.getNode(id)).filter(Boolean);
-      const movingIds = new Set(moving.map((item) => item.id));
+      const moving = ids.map((id) => this.getNode(id)).filter((item) => item && !item.locked && !item.hidden);
+      if (!moving.length) {
+        ev.preventDefault();
+        return;
+      }
+      const movingList = moving.map((item) => item.id);
+      const movingIds = new Set(movingList);
       this.drag = {
         mode: layoutManaged ? "layout_move" : "move",
+        pointerId: ev.pointerId,
         armed: false,
         id: node.id,
-        ids: ids.slice(),
+        ids: movingList,
         clientStartX: ev.clientX,
         clientStartY: ev.clientY,
         startX: pt.x,
@@ -337,6 +386,7 @@
           item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden
         ) : null,
       };
+      this._capturePointer(ev);
       ev.preventDefault();
     },
 
@@ -452,7 +502,12 @@
 
     onMove(ev) {
       if (!this.drag || !this.scene) return;
-      if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
+      if (this.drag.pointerId != null && ev.pointerId != null && ev.pointerId !== this.drag.pointerId) return;
+      if (this.drag.mode !== "wasm_pointer" && typeof ev.buttons === "number" && ev.buttons === 0
+          && (ev.pointerType === "mouse" || ev.isTrusted === true)) {
+        this.onUp(ev);
+        return;
+      }
       if ((this.drag.mode === "move" || this.drag.mode === "layout_move") && !this.drag.armed) {
         const dist = Math.hypot(ev.clientX - this.drag.clientStartX, ev.clientY - this.drag.clientStartY);
         if (dist < MOVE_THRESHOLD) return;
@@ -593,19 +648,21 @@
 
     onUp(ev) {
       if (!this.drag || !this.scene) return;
-      if (this.drag.mode === "wasm_pointer" && ev.pointerId !== this.drag.pointerId) return;
+      if (this.drag.pointerId != null && ev.pointerId != null && ev.pointerId !== this.drag.pointerId) return;
       if (this.moveRaf) {
         global.cancelAnimationFrame(this.moveRaf);
         this.moveRaf = 0;
       }
       if (this.drag.mode === "wasm_pointer") {
         const drag = this.drag;
+        this._releasePointer(drag);
         this.drag = null;
         global.CanvasApp.forwardRunPointer(ev, "up", this.localPoint(ev, drag.stageRect, drag.stageScale));
         return;
       }
       const mode = this.drag.mode;
       if ((mode === "move" || mode === "layout_move") && !this.drag.armed) {
+        this._releasePointer(this.drag);
         this.drag = null;
         this.pendingPoint = null;
         return;
@@ -622,6 +679,7 @@
             && node.y < rect.y + rect.h && node.y + node.h > rect.y;
         }).map((node) => node.id);
         this.scene.selected_ids = ids;
+        this._releasePointer(this.drag);
         this.drag = null;
         global.CanvasRenderer.updateMarquee(this.roots, null);
         global.CanvasRenderer.updateInteraction(this.scene, this.roots);
@@ -631,6 +689,7 @@
       const activeNode = (this.scene.nodes || []).find((item) => item.id === this.drag.id);
       if (mode === "layout_move") {
         const completed = this.drag;
+        this._releasePointer(completed);
         this.drag = null;
         global.CanvasRenderer.updateLayoutTarget(this.roots, null);
         if (completed.targetId) {
@@ -643,6 +702,7 @@
       }
       const completedDrag = this.drag;
       const node = this.getNode(completedDrag.id);
+      this._releasePointer(completedDrag);
       this.drag = null;
       if (!node) return;
       if (global.CanvasApp && global.CanvasApp.commitTransientEdit) {
@@ -679,6 +739,7 @@
 
     cancelDrag() {
       if (!this.drag) return;
+      this._releasePointer(this.drag);
       if (this.drag.mode === "wasm_pointer") global.CanvasApp?.cancelRunPointer();
       if (this.moveRaf) global.cancelAnimationFrame(this.moveRaf);
       this.moveRaf = 0;

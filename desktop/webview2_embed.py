@@ -311,7 +311,7 @@ class WebView2Host:
         self._available = False
         self._last_error = ""
         use_ephemeral = (
-            mode == LAUNCH_AUTOMATION
+            mode in {LAUNCH_AUTOMATION, LAUNCH_BROWSER_DEBUG}
             or bool(os.environ.get("AGENT_GUI_EPHEMERAL_WEBVIEW2"))
         )
         self._ephemeral_user_data = use_ephemeral

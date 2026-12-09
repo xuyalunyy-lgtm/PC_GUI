@@ -150,6 +150,10 @@ body.is-previewing #assist { display: none; }
   outline: 1.5px solid var(--select);
   pointer-events: none;
 }
+.sel-box.movable {
+  pointer-events: auto;
+  cursor: move;
+}
 .sel-handle {
   position: absolute;
   width: 7px;

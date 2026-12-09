@@ -702,6 +702,7 @@
         selection.appendChild(box);
         existing.set(id, box);
       }
+      box.classList.toggle("movable", !node.locked && !node.hidden);
       updateRect(box, node);
     });
     existing.forEach((box, id) => { if (!selected.has(id) || !nodes.has(id)) { box.remove(); existing.delete(id); } });
@@ -888,6 +889,9 @@
     const stage = document.getElementById("stage");
     if (current && stage && current.style.width && current.style.height) {
       fitStage(stage, parseFloat(current.style.width), parseFloat(current.style.height));
+      if (global.CanvasInteract && typeof global.CanvasInteract.refreshStageMetrics === "function") {
+        global.CanvasInteract.refreshStageMetrics();
+      }
     }
   }
 

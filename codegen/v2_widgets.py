@@ -8,6 +8,7 @@ from typing import Any
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
+from codegen.pipeline import emit_const_style_tables
 from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
@@ -31,7 +32,30 @@ _POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", 
 
 def _style_fingerprint(props: dict[str, Any]) -> str:
     payload = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def register_pooled_style(pooled: dict[str, dict[str, Any]], props: dict[str, Any]) -> str:
+    base = _style_fingerprint(props)
+    candidate = base
+    suffix = 2
+    while candidate in pooled and pooled[candidate] != props:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    pooled[candidate] = props
+    return candidate
+
+
+def resolve_pooled_style(pooled: dict[str, dict[str, Any]], props: dict[str, Any]) -> str:
+    base = _style_fingerprint(props)
+    candidate = base
+    suffix = 2
+    while candidate in pooled:
+        if pooled[candidate] == props:
+            return candidate
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    return base
 
 
 def _creator(widget: WidgetIR, lvgl_version: str) -> str:
@@ -102,7 +126,7 @@ def _emit_motion(source, widget, obj, version, visual=None):
     emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual)
 
 
-def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, version="9"):
+def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9"):
     if not widget.style:
         return
     groups = [("main", "default", widget.style.props)]
@@ -114,7 +138,8 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, v
         if pooled and index > 0:
             rule_pooled = {k: props[k] for k in _POOLED_STYLE_KEYS if k in props and not is_token(props[k])}
             if rule_pooled:
-                style_ref = f"&ui_style_{_style_fingerprint(rule_pooled)}"
+                key = resolve_pooled_style(style_pool, rule_pooled) if style_pool is not None else _style_fingerprint(rule_pooled)
+                style_ref = f"&ui_style_{key}"
                 if version == "8":
                     style_ref = f"(lv_style_t *){style_ref}"
                 source.line(f"lv_obj_add_style({obj}, {style_ref}, {selector});")
@@ -281,6 +306,18 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     )
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
+    comp_pooled: dict[str, dict[str, Any]] = {}
+    for widget in component.widgets:
+        if not widget.style:
+            continue
+        for style_props in [widget.style.props, *(rule.props for rule in widget.style.rules)]:
+            if not style_props:
+                continue
+            props = {k: style_props[k] for k in _POOLED_STYLE_KEYS if k in style_props and not is_token(style_props[k])}
+            if props:
+                register_pooled_style(comp_pooled, props)
+    if comp_pooled:
+        emit_const_style_tables(source, comp_pooled, lvgl_version=version)
     source.blank()
     source.begin_block(f"lv_obj_t *ui_component_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props)")
     source.line("(void)props;")
@@ -311,7 +348,14 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
             source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
         emit_initial_state(source, obj, widget.type, widget.props.get("checked"), widget.props.get("value"))
-        _emit_widget_style_rules(source, widget, obj, embed_font, version=version)
+        if widget.style and widget.style.props:
+            default_pooled = {k: widget.style.props[k] for k in _POOLED_STYLE_KEYS if k in widget.style.props and not is_token(widget.style.props[k])}
+            if default_pooled:
+                style_ref = f"&ui_style_{resolve_pooled_style(comp_pooled, default_pooled)}"
+                if version == "8":
+                    style_ref = f"(lv_style_t *){style_ref}"
+                source.line(f"lv_obj_add_style({obj}, {style_ref}, LV_PART_MAIN);")
+        _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version)
         _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj, version, on_failure="lv_obj_delete(root); return NULL;")

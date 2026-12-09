@@ -831,8 +831,9 @@
         syncDslEditor();
       }
       if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}`;
-    } else if (result && result.error && $("status")) {
-      $("status").textContent = "生成失败：" + result.error;
+    } else if (result && result.error) {
+      if ($("status")) $("status").textContent = "生成失败：" + result.error;
+      showToast("生成失败：" + result.error, "error");
     }
     if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
       openIssuesPanel();
@@ -853,7 +854,10 @@
     const exportRevision = lastUiState?.document_open_revision;
     if ($("status")) $("status").textContent = "正在按上次设置生成到 " + folder + "…";
     const result = await commandAsync("regenerate_last", { ...flushed.payload });
-    if (result && result.needs_export_dialog) return generateProject();
+    if (result && result.needs_export_dialog) {
+      if (result.project_mismatch && result.error) showToast(result.error, "error");
+      return generateProject();
+    }
     if (result && result.ok) {
       if (compileFindings.length) {
         compileFindings = [];
@@ -1077,7 +1081,9 @@
       return handleExternalConflict();
     }
     if (result && result.ok === false && !result.cancelled) {
-      $("status").textContent = result.error || result.message || (saveAs ? "另存为失败" : "保存失败");
+      const msg = result.error || result.message || (saveAs ? "另存为失败" : "保存失败");
+      $("status").textContent = msg;
+      if (typeof showToast === "function") showToast(msg, "error");
     }
     if (result && result.ok && payload.dsl_text != null && $("dsl").value === payload.dsl_text) {
       dslUserEdited = false;
@@ -1089,7 +1095,12 @@
   async function openProject() {
     if (!(await ensureSavedOrDiscard("打开前请处理未保存修改。"))) return;
     if (desktopFileIo) {
-      await commandAsync("open_file", { discard: true });
+      const result = await commandAsync("open_file", { discard: true });
+      if (result && result.ok === false && !result.cancelled) {
+        const msg = result.error || result.message || "打开工程失败";
+        $("status").textContent = msg;
+        if (typeof showToast === "function") showToast(msg, "error");
+      }
       return;
     }
     $("file-open").click();
@@ -2802,6 +2813,7 @@
         nativeValidationPending = false;
         reportEditFailure(result);
         showPreviewFeedback("error", result.error || "操作失败，请重试");
+        showToast(result.error || "原生验证启动失败", "error");
       } else if (stopping) {
         nativeValidationPending = false;
         showPreviewFeedback("success", "原生验证已停止");
@@ -3732,6 +3744,24 @@
       canvasPan = null;
       stageWrap.classList.remove("is-panning");
     });
+    const ZOOM_STOPS = [25, 50, 75, 100, 125, 150, 200, 300, 400];
+    function stepZoomStop(currentPct, steps) {
+      if (!steps) return Math.max(25, Math.min(400, Math.round(currentPct)));
+      let idx = 0;
+      if (steps > 0) {
+        idx = ZOOM_STOPS.findIndex((s) => s > currentPct + 0.5);
+        if (idx < 0) return ZOOM_STOPS[ZOOM_STOPS.length - 1];
+        idx = Math.min(ZOOM_STOPS.length - 1, idx + steps - 1);
+      } else {
+        let prev = -1;
+        for (let i = ZOOM_STOPS.length - 1; i >= 0; i -= 1) {
+          if (ZOOM_STOPS[i] < currentPct - 0.5) { prev = i; break; }
+        }
+        if (prev < 0) return ZOOM_STOPS[0];
+        idx = Math.max(0, prev + steps + 1);
+      }
+      return ZOOM_STOPS[idx];
+    }
     let zoomWheelRaf = 0;
     let zoomPersistTimer = 0;
     let zoomWheelPending = null;
@@ -3739,13 +3769,13 @@
       if (!ev.ctrlKey || !window.CanvasRenderer) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const factor = ev.deltaY > 0 ? 0.9 : 1.1;
+      const step = ev.deltaY > 0 ? -1 : 1;
       if (zoomWheelPending) {
-        zoomWheelPending.factor *= factor;
+        zoomWheelPending.steps += step;
         zoomWheelPending.clientX = ev.clientX;
         zoomWheelPending.clientY = ev.clientY;
       } else {
-        zoomWheelPending = { factor, clientX: ev.clientX, clientY: ev.clientY };
+        zoomWheelPending = { steps: step, clientX: ev.clientX, clientY: ev.clientY };
       }
       if (zoomWheelRaf) return;
       zoomWheelRaf = window.requestAnimationFrame(() => {
@@ -3755,21 +3785,32 @@
         if (!pending) return;
         const mode = $("zoom-mode");
         const input = $("zoom-pct");
+        const manualZoom = $("manual-zoom");
         const stage = $("stage");
         const oldRect = stage.getBoundingClientRect();
         const oldScale = Number(stage.dataset.scale) || 1;
         const point = { x: (pending.clientX - oldRect.left) / oldScale, y: (pending.clientY - oldRect.top) / oldScale };
-        const rawZoom = Math.max(25, Math.min(400, oldScale * 100 * pending.factor));
-        const zoom = Math.round(rawZoom);
+        const zoom = stepZoomStop(oldScale * 100, pending.steps);
         if (mode) mode.value = "manual";
-        if (input) input.value = String(zoom);
+        if (input) {
+          input.value = String(zoom);
+          input.disabled = false;
+        }
+        if (manualZoom) manualZoom.hidden = false;
         workspaceLayout.zoom_mode = "manual";
         workspaceLayout.zoom = zoom;
-        applyWorkspaceLayout(workspaceLayout);
+        if (typeof window.CanvasRenderer.setZoom === "function") {
+          window.CanvasRenderer.setZoom(zoom / 100);
+        } else {
+          applyWorkspaceLayout(workspaceLayout);
+        }
         const newRect = stage.getBoundingClientRect();
         const newScale = Number(stage.dataset.scale) || 1;
         stageWrap.scrollLeft += newRect.left + point.x * newScale - pending.clientX;
         stageWrap.scrollTop += newRect.top + point.y * newScale - pending.clientY;
+        if (window.CanvasInteract && typeof window.CanvasInteract.refreshStageMetrics === "function") {
+          window.CanvasInteract.refreshStageMetrics();
+        }
         if (zoomPersistTimer) window.clearTimeout(zoomPersistTimer);
         zoomPersistTimer = window.setTimeout(() => { zoomPersistTimer = 0; persistWorkspaceLayout(); }, 200);
       });
