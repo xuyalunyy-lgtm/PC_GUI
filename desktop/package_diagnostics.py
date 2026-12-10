@@ -47,7 +47,7 @@ def run_self_test(
             report["errors"].append(name + ": " + detail)
 
     ensure_user_data()
-    with tempfile.TemporaryDirectory(prefix="package-check-", dir=DATA_ROOT) as folder:
+    with tempfile.TemporaryDirectory(prefix="package-check-", dir=DATA_ROOT, ignore_cleanup_errors=True) as folder:
         scratch = Path(folder)
         fixture_dir = scratch / "images"
         fixture_dir.mkdir()
