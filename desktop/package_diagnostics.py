@@ -226,9 +226,9 @@ def run_self_test(
             merged = {**find_font_converter(), **profile, "backend": DEFAULT_PREVIEW_BACKEND}
             sim_dir = scratch / "native-compile-check"
             project = create_project(spec, sim_dir, merged, resources=fixture_assets)
-            ok, build_log = configure_and_build(project, merged)
-            if not ok:
-                raise RuntimeError("Native simulator build failed:\n" + build_log[-2000:])
+            code, build_log = configure_and_build(project, merged)
+            if code != 0:
+                raise RuntimeError(f"Native simulator build failed (exit {code}):\n" + build_log[-2000:])
             exe_path = find_executable(project)
             if exe_path is None or not exe_path.is_file():
                 raise RuntimeError("Native simulator executable missing after build")
