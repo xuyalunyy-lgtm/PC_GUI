@@ -71,6 +71,7 @@ class CanvasWebRendererTests(unittest.TestCase):
                 "widget_palette.js",
                 "project_wizard.js",
                 "widget_tree_ops.js",
+                "symbol_picker.js",
             )
         )
         inspector = (WEB / "inspector_panel.js").read_text(encoding="utf-8")

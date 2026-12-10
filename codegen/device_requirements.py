@@ -33,7 +33,7 @@ def required_lvgl_config(project: dict, *, embed_font: bool | None = None) -> li
     v8 = project_target(project).major == "8"
     button, image = ("BTN", "IMG") if v8 else ("BUTTON", "IMAGE")
     if embed_font is None:
-        embed_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
+        embed_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font") or project.get("project_fonts"))
     features = set()
     if project.get("overlays"):
         features.update(("LABEL", button))

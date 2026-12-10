@@ -44,7 +44,7 @@ STYLE_PROPERTIES = {
     "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
     "pad_top", "pad_bottom", "pad_left", "pad_right", "text_align", "text_letter_space",
     "text_line_space", "shadow_width", "shadow_opa", "outline_width", "outline_opa",
-    "transform_rotation", "transform_scale", "transform_scale_x", "transform_scale_y", "font_size", "font_family",
+    "transform_rotation", "transform_scale", "transform_scale_x", "transform_scale_y", "font_size", "font_family", "font_id",
     "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width",
 }
 
@@ -111,6 +111,54 @@ def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
         props = entry.get("props", {}) if isinstance(entry, dict) else {}
         if isinstance(props, dict) and "font_size" in props:
             sizes.add(_normalize_font_size(props["font_size"]))
+
+
+def named_font_symbol(font_id: str, size: int) -> str:
+    return f"ui_font_{font_id}_{int(size)}"
+
+
+def project_named_fonts(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return mapping of registered named project fonts by id."""
+    result: dict[str, dict[str, Any]] = {}
+    for entry in spec.get("project_fonts") or []:
+        if isinstance(entry, dict) and entry.get("id") and entry.get("source"):
+            result[str(entry["id"])] = dict(entry)
+    return result
+
+
+def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
+    """Return ``{font_id: sorted_sizes}`` actually referenced by widgets/components."""
+    registered = project_named_fonts(spec)
+    if not registered:
+        return {}
+    default_size = project_default_font_size(spec)
+    used: dict[str, set[int]] = {}
+    project = normalize_project(spec, copy_data=False)
+
+    def scan_style(style_dict: Any) -> None:
+        if not isinstance(style_dict, dict):
+            return
+        fid = str(style_dict.get("font_id") or "").strip()
+        if fid and fid in registered:
+            raw_sz = style_dict.get("font_size")
+            sz = _normalize_font_size(raw_sz) if raw_sz is not None else default_size
+            used.setdefault(fid, set()).add(sz)
+
+    for scope_key in ("pages", "components"):
+        for scope in project.get(scope_key) or []:
+            if not isinstance(scope, dict):
+                continue
+            for widget in scope.get("widgets") or []:
+                if not isinstance(widget, dict):
+                    continue
+                scan_style(widget.get("style"))
+                styles = widget.get("styles")
+                if isinstance(styles, dict):
+                    for part_map in styles.values():
+                        if isinstance(part_map, dict):
+                            for state_props in part_map.values():
+                                scan_style(state_props)
+    return {fid: sorted(sizes) for fid, sizes in sorted(used.items())}
 
 
 def project_font_sizes(spec: dict[str, Any]) -> list[int]:

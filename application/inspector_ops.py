@@ -136,7 +136,7 @@ class InspectorOps:
             "x", "y", "width", "height", "text", "image_align",
             "min_value", "max_value", "value", "checked", "visible", "locked",
             "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
-            "font_size", "font_family", "indicator_color", "knob_color", "style",
+            "font_size", "font_family", "font_id", "indicator_color", "knob_color", "style",
             "animation", "samples", "focusable", "focus_order",
         }
         if not patch or any(key not in allowed for key in patch):
@@ -485,11 +485,14 @@ class InspectorOps:
             style.update(patch["style"])
         style_keys = (
             "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
-            "font_size", "font_family", "indicator_color", "knob_color",
+            "font_size", "font_family", "font_id", "indicator_color", "knob_color",
         )
         for key in style_keys:
             if key in patch:
-                style[key] = patch[key]
+                if key == "font_id" and not str(patch[key] or "").strip():
+                    style.pop("font_id", None)
+                else:
+                    style[key] = patch[key]
         if style:
             cleaned: dict[str, Any] = {}
             for key, value in style.items():
@@ -730,7 +733,7 @@ class InspectorOps:
         sources: dict[str, str] = {}
         style_keys = {
             "bg_color", "text_color", "border_color", "border_width", "radius", "opa",
-            "pad_all", "font_size", "font_family", "indicator_color", "knob_color",
+            "pad_all", "font_size", "font_family", "font_id", "indicator_color", "knob_color",
         }
         dsl_keys = {
             "x", "y", "width", "height", "text", "value", "min_value", "max_value",
@@ -761,7 +764,7 @@ class InspectorOps:
         keys = [
             "type", "x", "y", "width", "height", "text", "samples", "value", "min_value", "max_value",
             "checked", "visible", "locked", "bg_color", "text_color", "border_color",
-            "border_width", "radius", "opa", "font_size", "font_family", "parent",
+            "border_width", "radius", "opa", "font_size", "font_family", "font_id", "parent",
         ]
         mixed: list[str] = []
         for key in keys:

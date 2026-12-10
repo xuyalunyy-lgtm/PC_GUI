@@ -73,6 +73,9 @@ def portable_asset_intents(spec: dict, resources: ProjectAssets, target: Project
             intents.transfer(name, destination, old, source, digest)
         except (OSError, ValueError) as exc:
             raise AssetConflict(f"{location}: {exc}") from exc
+    for entry in spec.get("project_fonts") or []:
+        if isinstance(entry, dict) and entry.get("source"):
+            names.add(str(entry["source"]))
     font = (spec.get("project_font") or {}).get("source")
     if font:
         source, destination = resources.font_path(font), target.font_path(font, must_exist=False)

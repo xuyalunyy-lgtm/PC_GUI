@@ -342,10 +342,23 @@ window.createInspectorPanel = function ({
     $("video-properties").hidden = !hasVideo;
     $("video-filename").value = hasVideo ? widget.native_mp4 : "";
     $("btn-replace-video").hidden = !hasVideo || !desktopFileIo;
+    const fontSelect = form.elements.font_id;
+    if (fontSelect) {
+      const registered = Array.isArray(next?.project_fonts) ? next.project_fonts : [];
+      const wanted = String(w?.font_id || "");
+      fontSelect.replaceChildren(
+        Object.assign(document.createElement("option"), { value: "", textContent: "工程默认字体" }),
+        ...registered.map((entry) => Object.assign(document.createElement("option"), {
+          value: entry.id,
+          textContent: `${entry.label || entry.id} (${entry.id})`,
+        }))
+      );
+      fontSelect.value = registered.some((e) => e.id === wanted) ? wanted : "";
+    }
     const fields = [
       "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
       "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
-      "font_family", "target", "asset", "image_align", "event_trigger", "event_action",
+      "font_family", "font_id", "target", "asset", "image_align", "event_trigger", "event_action",
       "event_target", "event_property", "event_value", "event_callback", "event_transition", "event_duration", "checked", "visible", "locked",
     ];
     const textLabel = { tabview: "页签名称（每行一个）", table: "单元格（换行分行，| 或制表符分列）",

@@ -2616,6 +2616,15 @@
     if (popover && hint && hint.parentElement !== popover) popover.appendChild(hint);
   }
   relocateTypeBar();
+  if (window.EditorSymbolPicker && $("btn-insert-lvgl-symbol")) {
+    window.EditorSymbolPicker.mountSymbolPicker({
+      button: $("btn-insert-lvgl-symbol"),
+      popover: $("lvgl-symbol-popover"),
+      searchInput: $("lvgl-symbol-search"),
+      grid: $("lvgl-symbol-grid"),
+      textInput: $("props")?.elements?.text,
+    });
+  }
   const widgetPaletteController = (window.EditorWidgetPalette && $("widget-library-list"))
     ? window.EditorWidgetPalette.mountWidgetPalette({
         container: $("widget-library-list"),

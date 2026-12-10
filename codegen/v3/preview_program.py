@@ -465,6 +465,8 @@ class PreviewProgramEmitter:
                 "dsl_path": f"{widget.dsl_path}/style/font_family",
             })
         for prop in widget.style_props:
+            if prop.name == "font_id":
+                continue
             self.ops.append({
                 "op": PreviewOpcode.APPLY_STYLE.value,
                 "handle": handle,

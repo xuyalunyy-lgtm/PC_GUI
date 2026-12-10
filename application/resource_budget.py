@@ -12,7 +12,7 @@ from domain.asset_settings import selected_image_format
 from infrastructure.image_pixels import image_format, pixel_layout
 from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
-from domain.project import normalize_project, ordered_widgets, project_font_sizes
+from domain.project import normalize_project, ordered_widgets, project_font_sizes, project_named_font_pairs, project_named_fonts
 from infrastructure.lvgl_simulator import project_text
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs
 
@@ -55,7 +55,14 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     for size in project_font_sizes(project):
         widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in glyphs)
         bitmap = sum(math.ceil(width * size * bpp / 8) for width in widths)
-        fonts.append({"size": size, "bpp": bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
+        fonts.append({"font_id": "default", "size": size, "bpp": bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
+    named_reg = project_named_fonts(project)
+    for fid, nf_sizes in project_named_font_pairs(project).items():
+        nf_bpp = int(named_reg[fid].get("bpp", 4))
+        for size in nf_sizes:
+            widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in glyphs)
+            bitmap = sum(math.ceil(width * size * nf_bpp / 8) for width in widths)
+            fonts.append({"font_id": fid, "label": named_reg[fid].get("label") or fid, "size": size, "bpp": nf_bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
     screen = project["screen"]
     v8 = project_target(project).major == "8"
     assets = {}
@@ -171,5 +178,5 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
                                  message=f"{field.upper()} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
     return dict(fonts=fonts, assets=list(assets.values()), pages=pages, flash=flash, ram=ram,
                 styles=style_budget, limits=limits, warnings=warnings, image_format=spec.get("image_format", "ARGB8888"),
-                image_formats=spec.get("image_formats", {}), project_font=spec.get("project_font", {}),
+                image_formats=spec.get("image_formats", {}), project_font=spec.get("project_font", {}), project_fonts=list(spec.get("project_fonts") or []),
                 image_saved_bytes=sum(a.get("saved_bytes", 0) for a in assets.values()))

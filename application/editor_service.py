@@ -609,6 +609,8 @@ class EditorService(
             "apply_offline_draft": lambda: self._apply_ai_patch(payload),
             "set_resource_budget": lambda: self._set_resource_budget(payload),
             "set_asset_settings": lambda: self._asset_settings(payload),
+            "add_project_font": lambda: self._add_project_font(payload),
+            "remove_project_font": lambda: self._remove_project_font(payload),
             "pack_project": lambda: self._project_archive(payload, unpack=False),
             "unpack_project": lambda: self._project_archive(payload, unpack=True),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),

@@ -51,3 +51,29 @@ def validate_asset_settings(project):
         if name != font["source"] or not name.startswith("fonts/") or not name.lower().endswith((".otf", ".ttf")):
             raise ValueError("project_font.source 必须指向工程 fonts/ 中的 TTF 或 OTF 文件")
     subset_characters(font.get("characters", ""))
+
+    fonts = project.get("project_fonts", [])
+    if fonts is not None:
+        if not isinstance(fonts, list):
+            raise ValueError("project_fonts 必须是字体条目列表")
+        seen_ids: set[str] = set()
+        for entry in fonts:
+            if not isinstance(entry, dict) or set(entry) - {"id", "label", "source", "bpp", "characters"}:
+                raise ValueError("project_fonts 条目仅支持 id、label、source、bpp、characters")
+            fid = str(entry.get("id") or "").strip()
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", fid):
+                raise ValueError(f"project_fonts.id 必须是小写字母开头的标识符：{fid!r}")
+            if fid in seen_ids:
+                raise ValueError(f"project_fonts 中存在重复字体 ID：{fid}")
+            seen_ids.add(fid)
+            f_bpp = entry.get("bpp", 4)
+            if type(f_bpp) is not int or f_bpp not in (1, 2, 4):
+                raise ValueError(f"project_fonts[{fid}].bpp 必须是 1、2 或 4")
+            src = entry.get("source")
+            if not isinstance(src, str) or not src:
+                raise ValueError(f"project_fonts[{fid}].source 不能为空")
+            norm = normalize_asset_name(src)
+            if norm != src or not norm.startswith("fonts/") or not norm.lower().endswith((".otf", ".ttf")):
+                raise ValueError(f"project_fonts[{fid}].source 必须指向工程 fonts/ 中的 TTF 或 OTF 文件")
+            if "characters" in entry:
+                subset_characters(entry["characters"])

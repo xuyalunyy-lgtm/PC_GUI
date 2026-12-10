@@ -248,7 +248,7 @@ def _receipt(baseline: _Baseline) -> dict[str, str]:
 _MODERN_FILE = re.compile(
     rf"(?:pages/ui_page_{_IDENT}\.[ch]|components/ui_component_{_IDENT}\.[ch]|router/ui_router\.[ch]|"
     r"dependencies/(?:images/(?:[^/]+/)*[^/]+|lvgl_assets/ui_img_[A-Za-z0-9_]+\.(?:c|meta\.json))|"
-    r"dependencies/fonts/ui_project_font(?:_[0-9]+\.c|\.h|\.chars\.txt)|"
+    r"dependencies/fonts/(?:ui_project_font(?:_[0-9]+\.c|\.h|\.chars\.txt)|ui_font_[a-z][a-z0-9_]*_[0-9]+\.c)|"
     r"data/ui_data_(?:port\.h|bindings\.[ch])|preview/preview_program\.json|"
     r"test_support/(?:ui_mock_data_port\.[ch]|ui_scenario_runner\.[ch]|ui_data_test_vectors\.json|scenario_to_c\.py)|"
     r"board/esp_idf/(?:CMakeLists\.txt|README_ESP_IDF\.md)|board/platformio/README_PLATFORMIO\.md|"

@@ -2085,3 +2085,49 @@ dialog::backdrop { background: var(--ui-backdrop); }
   outline: 1px dashed var(--ui-primary);
   outline-offset: -2px;
 }
+
+/* === LVGL Symbol Picker & Named Multi-Font List === */
+.field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mini-link-btn {
+  padding: 1px 6px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-divider);
+  background: var(--ui-card);
+  color: var(--ui-primary);
+  cursor: pointer;
+}
+.mini-link-btn:hover { background: var(--ui-hover); }
+.symbol-picker-popover {
+  margin-top: 4px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-outline);
+  background: var(--ui-surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 28%);
+}
+.symbol-picker-popover input { width: 100%; margin-bottom: 6px; }
+.symbol-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.symbol-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid var(--ui-divider);
+  background: var(--ui-card);
+  color: var(--ui-text);
+  cursor: pointer;
+  text-align: left;
+}
+.symbol-picker-item:hover { border-color: var(--ui-primary); background: var(--ui-hover); }
+.symbol-picker-item .sym-glyph { font-weight: 700; min-width: 24px; text-align: center; color: var(--ui-primary); }
+.named-fonts-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ui-muted); margin-bottom: 6px; }
+.named-font-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--ui-divider); background: var(--ui-card); color: var(--ui-text); }

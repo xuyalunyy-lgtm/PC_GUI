@@ -223,6 +223,26 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     $("budget-font").textContent = report.project_font.source || "内置思源黑体";
     $("font-bpp").value = String(report.project_font.bpp || 4);
     $("font-chars").value = report.project_font.characters || "";
+    const nfList = $("named-fonts-list");
+    if (nfList) {
+      const items = Array.isArray(report.project_fonts) ? report.project_fonts : [];
+      if (!items.length) {
+        nfList.textContent = "尚未添加额外命名字体（所有控件使用工程默认字体）。";
+      } else {
+        nfList.replaceChildren(...items.map((entry) => {
+          const row = document.createElement("div");
+          row.className = "named-font-row";
+          const info = document.createElement("span");
+          info.textContent = `${entry.label || entry.id} [${entry.id}] · ${entry.source} · ${entry.bpp || 4}bpp`;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.textContent = "移除";
+          del.addEventListener("click", () => commandAsync("remove_project_font", { id: entry.id }).then((res) => { if (res && res.ok !== false) renderBudget(res.result || res); }));
+          row.append(info, del);
+          return row;
+        }));
+      }
+    }
     for (const id of ["format-choice", "font-save", "font-reset", "font-bpp", "font-chars"]) $(id).disabled = readOnly;
     $("font-import").disabled = readOnly || !getState().desktop_file_io;
     if (report.styles) {

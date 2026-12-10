@@ -1,0 +1,48 @@
+"""Curated LVGL built-in FontAwesome PUA symbol catalog (compatible with LVGL 8.4 & 9.5)."""
+from __future__ import annotations
+
+LVGL_SYMBOLS: tuple[dict[str, str], ...] = (
+    {"macro": "LV_SYMBOL_OK", "char": "\uf00c", "label": "确认 / 勾选", "category": "status"},
+    {"macro": "LV_SYMBOL_CLOSE", "char": "\uf00d", "label": "关闭 / 取消", "category": "status"},
+    {"macro": "LV_SYMBOL_WARNING", "char": "\uf071", "label": "警告", "category": "status"},
+    {"macro": "LV_SYMBOL_BELL", "char": "\uf0f3", "label": "通知 / 提醒", "category": "status"},
+    {"macro": "LV_SYMBOL_POWER", "char": "\uf011", "label": "电源", "category": "power"},
+    {"macro": "LV_SYMBOL_CHARGE", "char": "\uf0e7", "label": "充电", "category": "power"},
+    {"macro": "LV_SYMBOL_BATTERY_FULL", "char": "\uf240", "label": "满电", "category": "power"},
+    {"macro": "LV_SYMBOL_BATTERY_3", "char": "\uf241", "label": "电量 75%", "category": "power"},
+    {"macro": "LV_SYMBOL_BATTERY_2", "char": "\uf242", "label": "电量 50%", "category": "power"},
+    {"macro": "LV_SYMBOL_BATTERY_1", "char": "\uf243", "label": "电量 25%", "category": "power"},
+    {"macro": "LV_SYMBOL_BATTERY_EMPTY", "char": "\uf244", "label": "低电量", "category": "power"},
+    {"macro": "LV_SYMBOL_WIFI", "char": "\uf1eb", "label": "Wi-Fi", "category": "connect"},
+    {"macro": "LV_SYMBOL_BLUETOOTH", "char": "\uf293", "label": "蓝牙", "category": "connect"},
+    {"macro": "LV_SYMBOL_USB", "char": "\uf287", "label": "USB", "category": "connect"},
+    {"macro": "LV_SYMBOL_GPS", "char": "\uf124", "label": "定位 / GPS", "category": "connect"},
+    {"macro": "LV_SYMBOL_SD_CARD", "char": "\uf7c2", "label": "SD 卡", "category": "connect"},
+    {"macro": "LV_SYMBOL_HOME", "char": "\uf015", "label": "主页", "category": "nav"},
+    {"macro": "LV_SYMBOL_SETTINGS", "char": "\uf013", "label": "设置", "category": "nav"},
+    {"macro": "LV_SYMBOL_LEFT", "char": "\uf053", "label": "返回 / 左", "category": "nav"},
+    {"macro": "LV_SYMBOL_RIGHT", "char": "\uf054", "label": "前进 / 右", "category": "nav"},
+    {"macro": "LV_SYMBOL_UP", "char": "\uf077", "label": "向上", "category": "nav"},
+    {"macro": "LV_SYMBOL_DOWN", "char": "\uf078", "label": "向下", "category": "nav"},
+    {"macro": "LV_SYMBOL_REFRESH", "char": "\uf021", "label": "刷新", "category": "action"},
+    {"macro": "LV_SYMBOL_PLUS", "char": "\uf067", "label": "增加 / +", "category": "action"},
+    {"macro": "LV_SYMBOL_MINUS", "char": "\uf068", "label": "减少 / -", "category": "action"},
+    {"macro": "LV_SYMBOL_EDIT", "char": "\uf304", "label": "编辑", "category": "action"},
+    {"macro": "LV_SYMBOL_TRASH", "char": "\uf2ed", "label": "删除", "category": "action"},
+    {"macro": "LV_SYMBOL_SAVE", "char": "\uf0c7", "label": "保存", "category": "action"},
+    {"macro": "LV_SYMBOL_DOWNLOAD", "char": "\uf019", "label": "下载", "category": "action"},
+    {"macro": "LV_SYMBOL_EYE_OPEN", "char": "\uf06e", "label": "显示", "category": "action"},
+    {"macro": "LV_SYMBOL_EYE_CLOSE", "char": "\uf070", "label": "隐藏", "category": "action"},
+    {"macro": "LV_SYMBOL_PLAY", "char": "\uf04b", "label": "播放", "category": "media"},
+    {"macro": "LV_SYMBOL_PAUSE", "char": "\uf04c", "label": "暂停", "category": "media"},
+    {"macro": "LV_SYMBOL_STOP", "char": "\uf04d", "label": "停止", "category": "media"},
+    {"macro": "LV_SYMBOL_PREV", "char": "\uf048", "label": "上一曲", "category": "media"},
+    {"macro": "LV_SYMBOL_NEXT", "char": "\uf051", "label": "下一曲", "category": "media"},
+    {"macro": "LV_SYMBOL_LOOP", "char": "\uf079", "label": "循环", "category": "media"},
+    {"macro": "LV_SYMBOL_VOLUME_MAX", "char": "\uf028", "label": "音量大", "category": "media"},
+    {"macro": "LV_SYMBOL_VOLUME_MID", "char": "\uf027", "label": "音量中", "category": "media"},
+    {"macro": "LV_SYMBOL_MUTE", "char": "\uf026", "label": "静音", "category": "media"},
+)
+
+LVGL_SYMBOL_CHARS: frozenset[str] = frozenset(item["char"] for item in LVGL_SYMBOLS)
+LVGL_SYMBOL_BY_MACRO: dict[str, dict[str, str]] = {item["macro"]: item for item in LVGL_SYMBOLS}

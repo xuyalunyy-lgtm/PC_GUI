@@ -52,6 +52,10 @@ def unpack_project(archive, directory):
                 spec = json.loads(raw.decode("utf-8-sig"))
                 validate_spec(spec)
                 expected = {"images/" + normalize_asset_name(n) for _, _, n in iter_asset_refs(spec)}
+                for entry in spec.get("project_fonts") or []:
+                    if isinstance(entry, dict) and entry.get("source"):
+                        fp = resources.font_path(str(entry["source"]))
+                        archive.write(fp, str(entry["source"]))
                 if font := spec.get("project_font", {}).get("source"):
                     expected.add(font)
                 for page in spec.get("pages", [spec]):

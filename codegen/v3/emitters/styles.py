@@ -84,6 +84,13 @@ def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = Fals
                             plan.tokens.setdefault(widget.dsl_path, []).append((part, state, name, props.pop(name)))
                     if not props:
                         continue
+                    if props.get("font_id"):
+                        fid = str(props.pop("font_id")).strip()
+                        if fid and embed_font:
+                            sz = int(props.pop("font_size", 14))
+                            props["font_symbol"] = f"ui_font_{fid}_{sz}"
+                    if not props:
+                        continue
                     identity = (part, state, tuple(sorted(props.items())))
                     key = keys.get(identity)
                     if key is None:

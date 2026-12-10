@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from domain.lvgl_targets import project_target
-from domain.project import normalize_project, project_default_font_size, project_font_sizes, project_font_symbol
+from domain.lvgl_symbols import LVGL_SYMBOL_CHARS
+from domain.project import named_font_symbol, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs
 
 
 def project_text(spec: dict[str, Any]) -> str:
@@ -42,7 +43,7 @@ def project_text(spec: dict[str, Any]) -> str:
     # Roller/dropdown options use "\\n" as a separator.  Control characters are
     # not in Source Han Sans, and lv_font_conv fails on an empty range like 0xa.
     import unicodedata
-    glyphs = {char for char in "".join(values) if char.isprintable() or unicodedata.category(char) == "Co"}
+    glyphs = {char for char in "".join(values) if (char.isprintable() or unicodedata.category(char) == "Co") and char not in LVGL_SYMBOL_CHARS}
     glyphs.add(" ")
     if any(w.get("type") == "spinbox" for scope in (*project.get("pages", ()), *project.get("components", ()))
            for w in scope.get("widgets", ())):
@@ -90,8 +91,12 @@ def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
 def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list[int] | None = None) -> str:
     sizes = list(sizes) if sizes is not None else project_font_sizes(spec)
     default = project_font_symbol(project_default_font_size(spec))
+    named_pairs = project_named_font_pairs(spec)
+    named_symbols = [named_font_symbol(fid, sz) for fid, szs in named_pairs.items() for sz in szs]
     if converted:
-        externs = "\n".join(f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes)
+        all_externs = [f"extern const lv_font_t {project_font_symbol(size)};" for size in sizes]
+        all_externs.extend(f"extern const lv_font_t {sym};" for sym in named_symbols)
+        externs = "\n".join(all_externs)
         return (
             "#pragma once\n#include \"lvgl.h\"\n\n"
             "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
@@ -100,7 +105,9 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
             f"#define ui_project_font {default}\n"
         )
     fallback = "(*LV_FONT_DEFAULT)" if project_target(spec).major == "8" else "lv_font_source_han_sans_sc_14_cjk"
-    aliases = "\n".join(f"#define {project_font_symbol(size)} {fallback}" for size in sizes)
+    all_aliases = [f"#define {project_font_symbol(size)} {fallback}" for size in sizes]
+    all_aliases.extend(f"#define {sym} {fallback}" for sym in named_symbols)
+    aliases = "\n".join(all_aliases)
     return f"#pragma once\n#include \"lvgl.h\"\n{aliases}\n#define ui_project_font {default}\n"
 
 

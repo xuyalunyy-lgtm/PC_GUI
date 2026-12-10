@@ -152,7 +152,15 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, s
                 continue
             if key == "font_family" or (pooled and key in _POOLED_STYLE_KEYS):
                 continue
+            if key == "font_id":
+                fid = str(value or "").strip()
+                if fid and embed_font:
+                    size = int(props.get("font_size") or 14)
+                    source.line(f"lv_obj_set_style_text_font({obj}, &ui_font_{fid}_{size}, {selector});")
+                continue
             if key == "font_size":
+                if props.get("font_id") and embed_font:
+                    continue
                 size = int(value)
                 if embed_font:
                     source.line(f"lv_obj_set_style_text_font({obj}, &ui_project_font_{size}, {selector});")

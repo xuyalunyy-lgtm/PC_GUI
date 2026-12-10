@@ -141,6 +141,7 @@ def build_widget_node(
             "opa": _opacity(style),
             "font_size": _as_int(style.get("font_size"), 14),
             "font_family": style.get("font_family") or "cjk",
+            "font_id": style.get("font_id") or "",
             "pad_all": _as_int(style.get("pad_all"), 0),
             "indicator_color": style.get("indicator_color"),
             "knob_color": style.get("knob_color"),

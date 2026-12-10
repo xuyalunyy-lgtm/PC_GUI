@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import json
 import logging
 import threading
@@ -166,7 +167,7 @@ class ProjectIO:
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_archive_dst": str(dst)}, None
 
-        if name == "set_asset_settings" and payload.get("import_font") and not payload.get("_picked_font"):
+        if ((name == "set_asset_settings" and payload.get("import_font")) or name == "add_project_font") and not payload.get("_picked_font"):
             with self._command_lock:
                 if not self._desktop_file_io or not self._resources.project_dir:
                     return payload, None
@@ -269,6 +270,69 @@ class ProjectIO:
             else:
                 spec.pop("project_font", None)
         self._commit_project_setting(spec)
+        return self._resource_report()
+
+    def _add_project_font(self, payload: dict[str, Any]) -> dict[str, Any]:
+        spec = self.read_spec()
+        if not self._desktop_file_io or not self._resources.project_dir:
+            raise ValueError("请先保存工程，再导入命名字体")
+        src = Path(str(payload["_picked_font"])) if payload.get("_picked_font") else pick_open_file(
+            title="添加工程字体", initialdir=self._resources.project_dir,
+            filetypes=[("TrueType / OpenType", "*.ttf *.otf")],
+        )
+        if not src:
+            return {"ok": False, "cancelled": True}
+        from PIL import ImageFont
+        ImageFont.truetype(str(src), 14)
+        digest = file_digest(src)
+        name = "fonts/" + src.name
+        dest = self._resources.font_path(name, must_exist=False)
+        if (old := file_digest(dest)) not in (None, digest):
+            name = f"fonts/{src.stem}-{digest[:12]}{src.suffix.lower()}"
+            dest = self._resources.font_path(name, must_exist=False)
+            old = file_digest(dest)
+            if old not in (None, digest):
+                raise ValueError(f"已存在不同内容的字体：{name}")
+        raw_id = str(payload.get("id") or src.stem).strip().lower()
+        fid = re.sub(r"[^a-z0-9_]+", "_", raw_id).strip("_")
+        if not fid or not fid[0].isalpha():
+            fid = "f_" + (fid or "custom")
+        fid = fid[:32]
+        fonts = list(spec.get("project_fonts") or [])
+        existing_ids = {str(e.get("id")) for e in fonts if isinstance(e, dict)}
+        base_fid = fid
+        idx = 2
+        while fid in existing_ids:
+            fid = f"{base_fid[:28]}_{idx}"
+            idx += 1
+        bpp = int(payload.get("bpp", 4))
+        label = str(payload.get("label") or src.stem).strip() or fid
+        entry = {"id": fid, "label": label, "source": name, "bpp": bpp}
+        fonts.append(entry)
+        validate_spec({**spec, "project_fonts": fonts})
+        publish_files({dest: (old, src)}, output=dest.parent, source_digests={dest: digest})
+        spec["project_fonts"] = fonts
+        self._commit_project_setting(spec)
+        self._set_status(f"已添加字体：{label} ({fid})")
+        return self._resource_report()
+
+    def _remove_project_font(self, payload: dict[str, Any]) -> dict[str, Any]:
+        fid = str(payload.get("id") or "").strip()
+        if not fid:
+            raise ValueError("缺少字体 ID")
+        spec = self.read_spec()
+        fonts = [e for e in (spec.get("project_fonts") or []) if not (isinstance(e, dict) and e.get("id") == fid)]
+        if fonts:
+            spec["project_fonts"] = fonts
+        else:
+            spec.pop("project_fonts", None)
+        for scope_key in ("pages", "components"):
+            for scope in spec.get(scope_key) or []:
+                for widget in scope.get("widgets") or []:
+                    if isinstance(widget.get("style"), dict) and widget["style"].get("font_id") == fid:
+                        widget["style"].pop("font_id", None)
+        self._commit_project_setting(spec)
+        self._set_status(f"已移除字体：{fid}")
         return self._resource_report()
 
     def _start_generate_async(self, payload: dict[str, Any]) -> dict[str, Any]:

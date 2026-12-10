@@ -397,7 +397,7 @@ class UiProjectionMixin:
             field_names = set(editable_props) | set(selected.keys()) | {
                 "text", "asset", "image_align", "target", "checked", "visible", "locked",
                 "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
-                "border_width", "radius", "opa", "font_size", "font_family",
+                "border_width", "radius", "opa", "font_size", "font_family", "font_id",
                 "event_trigger", "event_action", "event_page", "event_target", "event_property",
                 "event_value", "event_callback", "parent",
             }
@@ -490,6 +490,7 @@ class UiProjectionMixin:
         state.update({
             "asset_context_token": self._resources.token,
             "project_starters": starter_choices(),
+            "project_fonts": list(spec.get("project_fonts") or []),
             "legacy_assets": cached.get("legacy_assets", []) if self._desktop_file_io and cached.get("key") == analysis_key else [],
             **({"scene": scene} if include_scene else {}),
             "pages": [{"name": page.get("name"), "initial": page.get("name") == spec.get("initial_page")}

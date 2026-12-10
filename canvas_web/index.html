@@ -377,7 +377,14 @@
             <details class="prop-group" data-group="identity" open>
               <summary><span>内容与状态</span></summary>
                 <div class="prop-grid">
-                <label class="span-2" data-field="text"><span id="widget-text-label">文字</span><textarea name="text" rows="1"></textarea></label>
+                <label class="span-2" data-field="text">
+                  <span class="field-label-row"><span id="widget-text-label">文字</span><button type="button" id="btn-insert-lvgl-symbol" class="mini-link-btn" title="插入 LVGL 内置图标符号 (LV_SYMBOL_*)">+ 图标符号</button></span>
+                  <textarea name="text" rows="1"></textarea>
+                  <div id="lvgl-symbol-popover" class="symbol-picker-popover" hidden>
+                    <input id="lvgl-symbol-search" type="search" placeholder="搜索 LV_SYMBOL / 中文名…" spellcheck="false" />
+                    <div id="lvgl-symbol-grid" class="symbol-picker-grid"></div>
+                  </div>
+                </label>
                 <label class="span-2" data-field="samples">采样点（用逗号或空格分隔）<textarea name="samples" rows="2" spellcheck="false"></textarea></label>
                 <label class="span-2" data-field="asset">图片资源
                   <span class="file-row">
@@ -570,6 +577,7 @@
                     <option value="latin">Montserrat / 拉丁</option>
                   </select>
                 </label>
+                <label data-field="font_id" class="span-2">指定工程字体 <select name="font_id"><option value="">工程默认字体</option></select></label>
               </div>
             </details>
             <details class="prop-group" data-group="motion" id="widget-motion">
@@ -1034,6 +1042,11 @@
           <label>bpp <select id="font-bpp"><option>1</option><option>2</option><option>4</option></select></label>
           <label>字符范围 <input id="font-chars" placeholder="留空自动收集；例如 0-9.%:-"></label>
           <button id="font-import">导入 TTF / OTF…</button><button id="font-save">应用字库</button><button id="font-reset">恢复内置字体</button></div>
+        <div class="project-tools-bar" id="named-fonts-bar">
+          <label>多字体库 <span class="panel-hint">（按控件「指定工程字体」分别导出子集）</span></label>
+          <button type="button" id="named-font-add">添加命名字体…</button>
+        </div>
+        <div id="named-fonts-list" class="named-fonts-list"></div>
         <p class="panel-hint">Flash 估算字库和图像；RAM 估算 32 位 MCU 最大单页对象堆，含组件实例。未含程序、帧缓冲、解码器与转场快照。V8 静态图按 RGB565 估算。</p>
         <table class="project-table"><thead><tr><th>资源 / 页面</th><th>口径</th><th>估算占用</th></tr></thead><tbody id="budget-rows"></tbody></table>
         <ul id="budget-warnings"></ul>
@@ -1290,6 +1303,7 @@
   <script src="widget_palette.js"></script>
   <script src="project_wizard.js"></script>
   <script src="widget_tree_ops.js"></script>
+  <script src="symbol_picker.js"></script>
   <script src="editor.js"></script>
   <script src="presentation_panel.js"></script>
 </body>

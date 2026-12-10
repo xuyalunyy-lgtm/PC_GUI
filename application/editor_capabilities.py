@@ -88,6 +88,7 @@ _COMMON_STYLE = (
     PropertyCapability("opa", "number", 255),
     PropertyCapability("font_size", "number", 14),
     PropertyCapability("font_family", "enum", "cjk", ("cjk", "latin")),
+    PropertyCapability("font_id", "string", ""),
 )
 _COMMON_FLAGS = (
     PropertyCapability("visible", "bool", True),
@@ -254,7 +255,7 @@ def editable_property_names(type_name: str, *, generator: str = "v2") -> set[str
         if gen == "editor_only" or (wasm == "supported" and gen == "supported"):
             names.add(str(prop["name"]))
     if type_name not in _TEXT_STYLE_TYPES:
-        names.difference_update({"text_color", "font_size", "font_family"})
+        names.difference_update({"text_color", "font_size", "font_family", "font_id"})
     frozen = frozenset(names)
     _EDITABLE_NAMES_CACHE[key] = frozen
     return set(frozen)

@@ -91,6 +91,9 @@ def emit_const_style_tables(
         var = f"ui_style_{name}"
         with source.block(f"static const lv_style_const_prop_t {var}_props[] =", suffix=";"):
             for key, value in _iter_pool_entries(props):
+                if key == "font_symbol":
+                    source.line(f"{{ UI_STYLE_PROPERTY(LV_STYLE_TEXT_FONT), {{ .ptr = &{value} }} }},")
+                    continue
                 if key == "font_size":
                     size = int(value)
                     if not embed_font:
