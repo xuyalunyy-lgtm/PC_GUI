@@ -818,6 +818,11 @@ def prepare_embedded_runtime(destination: Path, *, release: str = DEFAULT_RELEAS
     return profile, [f"lvgl: {source}", *result, *font_result, *sdl_result]
 
 
+# Bump when the layout or post-processing of generated font files changes, so
+# output directories and the export cache written by an older build are redone.
+_FONT_OUTPUT_FORMAT = 2
+
+
 def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
@@ -843,7 +848,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     dest_bin_files = [font_dir / f"{project_font_symbol(size)}.bin" for size in sizes]
     manifest = project_font_manifest(spec, sizes)
     # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
-    cache_manifest = manifest + f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
+    cache_manifest = manifest + (f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
+                                 f"# output_format: {_FONT_OUTPUT_FORMAT}\n")
     if settings:
         cache_manifest += f"# bpp: {bpp}\n# font: {font.name}\n# sha256: {_sha256_file(font)}\n"
     named_reg = project_named_fonts(spec)
@@ -855,7 +861,14 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     ]
     for fid, nf_sizes in named_pairs.items():
         entry = named_reg.get(fid) or {}
-        cache_manifest += f"# named_font: {fid} {entry.get('source', '')} bpp={entry.get('bpp', 4)} sizes={','.join(str(s) for s in nf_sizes)}\n"
+        # The file's bytes and its character set decide the output, not its name.
+        try:
+            nf_digest = _sha256_file((resources or ProjectAssets()).font_path(entry["source"]))
+        except (KeyError, OSError, ValueError):
+            nf_digest = "missing"
+        nf_charset = hashlib.sha256(str(entry.get("characters") or "").encode("utf-8")).hexdigest()[:16]
+        cache_manifest += (f"# named_font: {fid} {entry.get('source', '')} bpp={entry.get('bpp', 4)} "
+                           f"sizes={','.join(str(s) for s in nf_sizes)} sha256={nf_digest} characters={nf_charset}\n")
     chars_path = header.with_suffix(".chars.txt")
     need_c = "lvgl" in wanted_formats
     need_bin = "bin" in wanted_formats
@@ -863,6 +876,10 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     manifest_ok = chars_path.is_file() and chars_path.read_text(encoding="utf-8") == cache_manifest
     header_ok = (not need_c) or header.is_file()
     if manifest_ok and header_ok and required and all(path.is_file() for path in required):
+        if need_c:
+            # The header is derived text: write it from the current generator
+            # instead of trusting a copy left by an older build.
+            _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
         return (dest_c_files[0] if need_c else dest_bin_files[0])
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
     font_cache_dir: Path | None = None
@@ -875,14 +892,15 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
             cache_key = hashlib.sha256((cache_manifest + f"# font_sha256: {font_digest}\n# conv_sha256: {conv_digest}\n").encode("utf-8")).hexdigest()
             font_cache_dir = cache_base / "fonts" / cache_key
             cached_manifest_file = font_cache_dir / "ui_project_font.chars.txt"
-            cached_expected = [font_cache_dir / p.name for p in required] + ([font_cache_dir / header.name] if need_c else [])
+            cached_expected = [font_cache_dir / p.name for p in required]
             if (cached_manifest_file.is_file()
                     and cached_manifest_file.read_text(encoding="utf-8") == cache_manifest
                     and all(p.is_file() for p in cached_expected)):
                 for src_f, dst_f in zip([font_cache_dir / p.name for p in required], required):
                     shutil.copy2(src_f, dst_f)
                 if need_c:
-                    shutil.copy2(font_cache_dir / header.name, header)
+                    # Only converter output is cached; the header is always regenerated.
+                    _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
                 _write_text_if_changed(chars_path, cache_manifest)
                 try:
                     os.utime(font_cache_dir, None)
@@ -962,8 +980,6 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
             for dst_f in required:
                 if dst_f.is_file():
                     shutil.copy2(dst_f, font_cache_dir / dst_f.name)
-            if need_c and header.is_file():
-                shutil.copy2(header, font_cache_dir / header.name)
             _write_text_if_changed(font_cache_dir / "ui_project_font.chars.txt", cache_manifest)
             fonts_root = font_cache_dir.parent
             entries = sorted(

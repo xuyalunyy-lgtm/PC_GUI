@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ui_productivity import generate, validate_spec
 
@@ -17,6 +19,12 @@ ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_ROOT = ROOT / "tests" / "golden"
 CASES = ("v2_lvgl8", "v2_lvgl9", "v4_lvgl9")
 TEXT_SUFFIXES = {".c", ".h", ".json", ".txt"}
+
+
+def _generate_uncached(spec: dict, out: Path, api_ver: int) -> None:
+    # Goldens pin what the generator emits now; an export-cache hit could replay older bytes.
+    with mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+        generate(spec, out, embed_lvgl_font=False, generator_api_version=api_ver)
 
 
 def update_goldens() -> None:
@@ -36,7 +44,7 @@ def update_goldens() -> None:
                 existing.unlink()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            generate(spec, out, embed_lvgl_font=False, generator_api_version=api_ver)
+            _generate_uncached(spec, out, api_ver)
             files_meta: dict[str, dict[str, object]] = {}
             for path in sorted(p for p in out.rglob("*") if p.is_file()):
                 rel = path.relative_to(out).as_posix()
@@ -61,7 +69,7 @@ class GoldenV2V4Tests(unittest.TestCase):
                 api_ver = int(report["generator_api_version"])
                 with tempfile.TemporaryDirectory() as tmp:
                     out = Path(tmp)
-                    generate(spec, out, embed_lvgl_font=False, generator_api_version=api_ver)
+                    _generate_uncached(spec, out, api_ver)
                     actual = {
                         p.relative_to(out).as_posix(): p
                         for p in out.rglob("*")

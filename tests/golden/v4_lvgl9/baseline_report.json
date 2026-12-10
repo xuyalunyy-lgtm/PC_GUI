@@ -28,12 +28,12 @@
       "sha256": "be93f084750015978225d53b64a8bd90ffc38d42d2d5462b012a929f966c0d70"
     },
     "dependencies/fonts/ui_project_font.chars.txt": {
-      "bytes": 347,
-      "sha256": "530323f51f944c4479720eaaef313508a104752e79690375c598283dbc13d21c"
+      "bytes": 366,
+      "sha256": "eb0724f6d2bee2eeb44f0e95f9243383635ef407bf85fd1ec0bbe8c1aeb03f23"
     },
     "dependencies/fonts/ui_project_font.h": {
-      "bytes": 117,
-      "sha256": "fbd38ff68dc04131948efb28b76cca091121bd1bbe5e775ba7e9561b6233333e"
+      "bytes": 188,
+      "sha256": "480a96cb366d5cf1e2861714fd429232fc5ebd8da85b2f003d98f191e61e447c"
     },
     "dependencies/fonts/ui_project_font_14.c": {
       "bytes": 13262,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2069,
-      "sha256": "58a5b3b461a385e1832c23a3448f59ed32d9bb4a0702b7956fd3090a4c1a0f46"
+      "sha256": "28c6a644d9658741e787282de356e81536808f6e2b25e48e727292d1fdb1cefd"
     },
     "ui_common.h": {
       "bytes": 481,

@@ -29,3 +29,4 @@ U+007B	{
 U+007D	}
 # formats: lvgl
 # default: 14
+# output_format: 2

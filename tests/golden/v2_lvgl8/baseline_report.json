@@ -8,12 +8,12 @@
       "sha256": "b6c2c962d1365fb1eb39abba0a372ab8cff9c31e7e1738b3fda2184fd5a8bec7"
     },
     "dependencies/fonts/ui_project_font.chars.txt": {
-      "bytes": 257,
-      "sha256": "d139ad678ddbc64bade4c7951e7bf150183d35a2332d62ca6ef555b64ce9fb8d"
+      "bytes": 276,
+      "sha256": "eefe4b565318e75201bb37f70bb5d66fe1271fd47cdd13e5159b3df49fbd7e95"
     },
     "dependencies/fonts/ui_project_font.h": {
-      "bytes": 117,
-      "sha256": "fbd38ff68dc04131948efb28b76cca091121bd1bbe5e775ba7e9561b6233333e"
+      "bytes": 188,
+      "sha256": "480a96cb366d5cf1e2861714fd429232fc5ebd8da85b2f003d98f191e61e447c"
     },
     "dependencies/fonts/ui_project_font_14.c": {
       "bytes": 9280,
