@@ -204,7 +204,8 @@ def prepare_generation_target(
         if api_version not in {3, 4}:
             raise ValueError("Generator API must be v3 or v4")
 
-    package_fonts = bool(design.get("display_target") or design.get("lvgl_release") or design.get("project_font"))
+    package_fonts = bool(design.get("display_target") or design.get("lvgl_release") or design.get("project_font")
+                         or design.get("project_fonts"))
     embed_font = embed_lvgl_font or package_fonts
     display_spec = project_for_display(design)
     if display_spec is design:

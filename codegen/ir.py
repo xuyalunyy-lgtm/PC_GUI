@@ -153,4 +153,7 @@ class ProjectIR:
     palettes: dict = field(default_factory=dict)
     theme_slots: tuple = ()
     overlays: tuple = ()
+    # Inputs of domain.project.resolve_named_font, shared with font conversion.
+    default_font_size: int = 14
+    named_font_ids: tuple[str, ...] = ()
     control_text_capacity: int = 256

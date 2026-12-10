@@ -317,4 +317,6 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
         theme_slots=v3.theme_slots,
         overlays=v3.overlays,
         control_text_capacity=text_cap,
+        default_font_size=v3.default_font_size,
+        named_font_ids=v3.named_font_ids,
     )

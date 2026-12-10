@@ -299,7 +299,9 @@ def generate_v3(
     )
 
     delivery = DeliveryCollector(out, dependency_paths)
-    style_plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_lvgl_font)
+    style_plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_lvgl_font,
+                                       default_font_size=ir.default_font_size,
+                                       named_fonts=frozenset(ir.named_font_ids))
     style_h, style_c = emit_style_files(style_plan, embed_font=embed_lvgl_font)
     delivery.write("ui_styles.h", style_h)
     delivery.write("ui_styles.c", style_c, cache_text=True)

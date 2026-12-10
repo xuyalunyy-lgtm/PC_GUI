@@ -331,6 +331,10 @@ class ProjectIO:
                 for widget in scope.get("widgets") or []:
                     if isinstance(widget.get("style"), dict) and widget["style"].get("font_id") == fid:
                         widget["style"].pop("font_id", None)
+                    for entry in widget.get("styles") or []:
+                        rule_props = entry.get("props") if isinstance(entry, dict) else None
+                        if isinstance(rule_props, dict) and rule_props.get("font_id") == fid:
+                            rule_props.pop("font_id", None)
         self._commit_project_setting(spec)
         self._set_status(f"已移除字体：{fid}")
         return self._resource_report()

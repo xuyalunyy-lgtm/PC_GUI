@@ -568,7 +568,8 @@ def emit_page_files(
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
         if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"if (lv_dropdown_get_list(page->{widget.c_ident})) lv_obj_set_style_text_font(lv_dropdown_get_list(page->{widget.c_ident}), &ui_project_font, LV_PART_MAIN);")
-        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version)
+        _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version,
+                                 default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
         if live_preview:
@@ -1411,6 +1412,7 @@ def generate_v2(
         header, source = emit_component_files(
             component, embed_font=embed_lvgl_font, version=project.lvgl_version,
             catalog=catalog, style_pool=project_styles,
+            default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids),
         )
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source)

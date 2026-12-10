@@ -16,6 +16,7 @@ from codegen.motion import emit_entry
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
 from codegen.widget_emit_shared import emit_text_options_widget
 from domain.identifiers import image_safe_identifiers, image_symbol
+from domain.project import named_font_symbol, resolve_named_font
 from domain.widget_schema import WIDGET_SCHEMAS
 
 
@@ -126,7 +127,8 @@ def _emit_motion(source, widget, obj, version, visual=None):
     emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual, delay_ms=animation.get("delay_ms", 0), easing=animation.get("easing", "ease_out"))
 
 
-def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9"):
+def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9",
+                             default_font_size=14, named_fonts=None):
     if not widget.style:
         return
     groups = [("main", "default", widget.style.props)]
@@ -143,6 +145,7 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, s
                 if version == "8":
                     style_ref = f"(lv_style_t *){style_ref}"
                 source.line(f"lv_obj_add_style({obj}, {style_ref}, {selector});")
+        named = resolve_named_font(props, default_size=default_font_size, registered=named_fonts) if embed_font else None
         for key, value in props.items():
             if is_token(value):
                 if key in ("indicator_color", "knob_color"):
@@ -153,13 +156,11 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, s
             if key == "font_family" or (pooled and key in _POOLED_STYLE_KEYS):
                 continue
             if key == "font_id":
-                fid = str(value or "").strip()
-                if fid and embed_font:
-                    size = int(props.get("font_size") or 14)
-                    source.line(f"lv_obj_set_style_text_font({obj}, &ui_font_{fid}_{size}, {selector});")
+                if named is not None:
+                    source.line(f"lv_obj_set_style_text_font({obj}, &{named_font_symbol(*named)}, {selector});")
                 continue
             if key == "font_size":
-                if props.get("font_id") and embed_font:
+                if named is not None:
                     continue
                 size = int(value)
                 if embed_font:
@@ -235,7 +236,8 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> N
 
 def emit_component_files(component, *, embed_font: bool = False, version: str = "9",
                          catalog: LocaleCatalog | None = None,
-                         style_pool: dict[str, dict[str, Any]] | None = None) -> tuple[str, str]:
+                         style_pool: dict[str, dict[str, Any]] | None = None,
+                         default_font_size: int = 14, named_fonts: Any = None) -> tuple[str, str]:
     name = component.name
     external_bindings = [
         (widget, binding)
@@ -374,7 +376,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 source.line(f"lv_obj_add_style({obj}, {style_ref}, LV_PART_MAIN);")
         if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
             source.line(f"if (lv_dropdown_get_list({obj})) lv_obj_set_style_text_font(lv_dropdown_get_list({obj}), &ui_project_font, LV_PART_MAIN);")
-        _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version)
+        _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version,
+                                 default_font_size=default_font_size, named_fonts=named_fonts)
         _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj, version, on_failure="goto fail;")

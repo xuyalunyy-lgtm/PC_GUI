@@ -361,7 +361,8 @@ def _check_cjk_font_coverage(project: dict[str, Any], *, revision: int) -> list[
     cjk_chars = _collect_project_cjk_chars(project)
     if not cjk_chars:
         return []
-    will_package_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
+    will_package_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font")
+                             or project.get("project_fonts"))
     if not will_package_font:
         sample = "".join(cjk_chars[:6])
         return [_issue(
@@ -485,6 +486,60 @@ def _budget_findings(project: dict, resources: ProjectAssets, revision: int) -> 
     from application.resource_budget import resource_report
     return [_issue("warning", "budget", row["code"], row["message"], page_id=row["page_id"],
                    widget_id=row["widget_id"], revision=revision) for row in resource_report(project, resources)["warnings"]]
+
+
+def _check_named_fonts(project: dict[str, Any], resources: ProjectAssets, *, revision: int) -> list[GenerationIssue]:
+    """Report font_id references the generator cannot honour, before they become link errors."""
+    from domain.project import project_named_fonts
+
+    registered = project_named_fonts(project)
+    findings: list[GenerationIssue] = []
+    used: set[str] = set()
+    for collection in ("pages", "components"):
+        for scope in project.get(collection) or []:
+            if not isinstance(scope, dict):
+                continue
+            name = str(scope.get("name") or "")
+            page_id = name if collection == "pages" else f"component:{name}"
+            for index, widget in enumerate(scope.get("widgets") or []):
+                if not isinstance(widget, dict):
+                    continue
+                wid = str(widget.get("id") or "")
+                base = f"/{collection}/{name}/widgets/{index}"
+                groups = [(widget.get("style"), f"{base}/style/font_id")]
+                rules = widget.get("styles")
+                if isinstance(rules, list):
+                    groups.extend((entry.get("props"), f"{base}/styles/{rule_index}/props/font_id")
+                                  for rule_index, entry in enumerate(rules) if isinstance(entry, dict))
+                for props, dsl_path in groups:
+                    fid = str(props.get("font_id") or "").strip() if isinstance(props, dict) else ""
+                    if not fid:
+                        continue
+                    if fid in registered:
+                        used.add(fid)
+                        continue
+                    findings.append(_issue(
+                        "error", "validate", "font.unknown_font_id",
+                        f"控件 {wid} 使用了未注册的项目字体“{fid}”；请在项目字体中重新添加，或为该控件改选字体",
+                        dsl_path=dsl_path, page_id=page_id, widget_id=wid, property="font_id", revision=revision,
+                    ))
+    for fid in sorted(used):
+        source = str(registered[fid].get("source") or "")
+        try:
+            resources.font_path(source)
+        except (OSError, ValueError) as exc:
+            findings.append(_issue(
+                "error", "validate", "font.named_font_missing",
+                f"项目字体“{fid}”的字体文件不可用（{source}）：{exc}",
+                dsl_path="/project_fonts", property="project_fonts", revision=revision,
+            ))
+    if used:
+        findings.append(_issue(
+            "info", "capability", "font.named_preview_fallback",
+            "画布预览暂不渲染项目字体（" + "、".join(sorted(used)) + "），画布上显示的是默认字体；实际效果以原生验证和导出为准",
+            dsl_path="/project_fonts", property="project_fonts", revision=revision,
+        ))
+    return findings
 
 
 def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
@@ -712,6 +767,7 @@ def diagnose_project(
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
     findings.extend(_check_cjk_font_coverage(project, revision=revision))
+    findings.extend(_check_named_fonts(project, resources, revision=revision))
     findings.extend(_check_codegen_identifier_collisions(project, revision=revision))
     if structure_issue is None:
         findings.extend(_focus_findings(project, revision))
@@ -842,7 +898,7 @@ def diagnose_project_incremental(
     # are immutable values; only the revision is refreshed for the new model.
     for issue in previous_issues:
         scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids or issue.code in {"image.output_conflict", "font.cjk_missing_glyphs"} or issue.stage in {"budget", "focus"}:
+        if scope in changed_pages or issue.widget_id in changed_widget_ids or (issue.code == "image.output_conflict" or issue.code.startswith("font.")) or issue.stage in {"budget", "focus"}:
             continue
         findings.append(replace(issue, revision=revision))
 
@@ -866,6 +922,7 @@ def diagnose_project_incremental(
         ))
     findings.extend(_check_image_outputs(project, revision=revision))
     findings.extend(_check_cjk_font_coverage(project, revision=revision))
+    findings.extend(_check_named_fonts(project, resources, revision=revision))
     findings.extend(_budget_findings(project, resources, revision))
     findings.extend(_focus_findings(project, revision))
 

@@ -53,7 +53,10 @@ from codegen.v3.types import (
     StyleProp,
     frozen_map,
 )
-from domain.project import normalize_project, ordered_widgets, selected_external_control_properties, widget_parent_id
+from domain.project import (
+    normalize_project, ordered_widgets, project_default_font_size, project_named_fonts,
+    selected_external_control_properties, widget_parent_id,
+)
 from domain.widget_schema import container_needs_visual_frame
 
 _COLOR_STYLE_KEYS = frozenset({
@@ -612,6 +615,8 @@ def lower_project(
                for w in scope.get("widgets", ())):
         binding_project = {**project, "pages": [], "components": []}
     return ProjectIR(
+        default_font_size=project_default_font_size(project),
+        named_font_ids=tuple(sorted(project_named_fonts(project))),
         palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),
         overlays=overlay_specs(project) if project.get("overlays") else (),
         project=str(project.get("project") or project.get("initial_page") or "ui_project"),

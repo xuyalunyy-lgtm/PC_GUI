@@ -12,6 +12,7 @@ from codegen.v3.emitters._util import style_obj_target, widget_access
 from codegen.v3.ir import ComponentIR, PageIR, WidgetIR
 from codegen.v3.types import Color
 from codegen.theme_tokens import is_token, mark_style
+from domain.project import named_font_symbol, resolve_named_font
 
 
 def _property_names(name: str) -> tuple[str, ...]:
@@ -58,7 +59,8 @@ class StylePoolPlan:
         return report
 
 
-def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = False) -> StylePoolPlan:
+def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = False,
+                          default_font_size: int = 14, named_fonts=None) -> StylePoolPlan:
     plan = StylePoolPlan()
     keys = {}
     for scope in scopes:
@@ -85,10 +87,12 @@ def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = Fals
                     if not props:
                         continue
                     if props.get("font_id"):
-                        fid = str(props.pop("font_id")).strip()
-                        if fid and embed_font:
-                            sz = int(props.pop("font_size", 14))
-                            props["font_symbol"] = f"ui_font_{fid}_{sz}"
+                        named = (resolve_named_font(props, default_size=default_font_size, registered=named_fonts)
+                                 if embed_font else None)
+                        props.pop("font_id")
+                        if named is not None:
+                            props.pop("font_size", None)
+                            props["font_symbol"] = named_font_symbol(*named)
                     if not props:
                         continue
                     identity = (part, state, tuple(sorted(props.items())))

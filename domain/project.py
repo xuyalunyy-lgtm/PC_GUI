@@ -126,6 +126,21 @@ def project_named_fonts(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
+def resolve_named_font(props: dict[str, Any], *, default_size: int, registered: Any = None) -> tuple[str, int] | None:
+    """Return ``(font_id, size)`` for one style group, or None when it names no usable font.
+
+    Font conversion, the generated header and every emitter share this rule, so
+    a widget only ever references a symbol that was generated: a group without
+    its own ``font_size`` uses the project default size. ``registered`` limits
+    the result to known ids; None accepts any id.
+    """
+    fid = str(props.get("font_id") or "").strip()
+    if not fid or (registered is not None and fid not in registered):
+        return None
+    raw_size = props.get("font_size")
+    return fid, (_normalize_font_size(raw_size) if raw_size is not None else default_size)
+
+
 def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
     """Return ``{font_id: sorted_sizes}`` actually referenced by widgets/components."""
     registered = project_named_fonts(spec)
@@ -138,11 +153,9 @@ def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
     def scan_style(style_dict: Any) -> None:
         if not isinstance(style_dict, dict):
             return
-        fid = str(style_dict.get("font_id") or "").strip()
-        if fid and fid in registered:
-            raw_sz = style_dict.get("font_size")
-            sz = _normalize_font_size(raw_sz) if raw_sz is not None else default_size
-            used.setdefault(fid, set()).add(sz)
+        resolved = resolve_named_font(style_dict, default_size=default_size, registered=registered)
+        if resolved is not None:
+            used.setdefault(resolved[0], set()).add(resolved[1])
 
     for scope_key in ("pages", "components"):
         for scope in project.get(scope_key) or []:
@@ -153,7 +166,11 @@ def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
                     continue
                 scan_style(widget.get("style"))
                 styles = widget.get("styles")
-                if isinstance(styles, dict):
+                if isinstance(styles, list):  # the validated shape: [{part, state, props}]
+                    for entry in styles:
+                        if isinstance(entry, dict):
+                            scan_style(entry.get("props"))
+                elif isinstance(styles, dict):
                     for part_map in styles.values():
                         if isinstance(part_map, dict):
                             for state_props in part_map.values():
@@ -576,6 +593,10 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                 if key == "bg_grad_dir" and value not in GRADIENTS:
                     raise ValueError(f"{wid}.styles.bg_grad_dir: expected none / ver / hor")
                 if key in {"font_family", "bg_grad_dir"}:
+                    continue
+                if key == "font_id":
+                    if not isinstance(value, str):
+                        raise ValueError(f"{wid}.styles.font_id must be a project font id")
                     continue
                 if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
                     raise ValueError(f"{wid}.styles.{key} must be an integer")
