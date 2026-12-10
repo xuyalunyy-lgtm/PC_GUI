@@ -538,6 +538,176 @@ class DocumentEditingMixin:
             self.current_page = name
         self._page_mutation(action)
 
+    def _duplicate_page(self, page: str = "") -> None:
+        source_name = str(page or self.current_page or "")
+        if not source_name:
+            return
+        created_name = ""
+
+        def action(project):
+            nonlocal created_name
+            pages = project.get("pages") or []
+            src_idx = next((idx for idx, item in enumerate(pages) if item.get("name") == source_name), None)
+            if src_idx is None:
+                raise ValueError(f"未找到页面：{source_name}")
+            existing = {item.get("name") for item in pages}
+            base = f"{source_name}_copy"
+            candidate = base
+            suffix = 2
+            while candidate in existing:
+                candidate = f"{base}{suffix}"
+                suffix += 1
+            cloned = copy.deepcopy(pages[src_idx])
+            cloned["name"] = candidate
+            pages.insert(src_idx + 1, cloned)
+            self.current_page = candidate
+            created_name = candidate
+
+        self._page_mutation(action)
+        if created_name:
+            self._set_status(f"已复制页面：{source_name} → {created_name}")
+
+    def _subtree_indices(self, widgets: list[dict], root_id: str) -> list[int]:
+        """Return indices of root_id and all its descendants in list order."""
+        by_parent: dict[str, list[str]] = {}
+        for item in widgets:
+            pid = widget_parent_id(item)
+            if pid:
+                by_parent.setdefault(pid, []).append(str(item.get("id") or ""))
+        subtree_ids: set[str] = {root_id}
+        stack = [root_id]
+        while stack:
+            cur = stack.pop()
+            for child_id in by_parent.get(cur, ()):
+                if child_id not in subtree_ids:
+                    subtree_ids.add(child_id)
+                    stack.append(child_id)
+        return [idx for idx, item in enumerate(widgets) if str(item.get("id") or "") in subtree_ids]
+
+    def _reparent_widget(
+        self,
+        widget_id: str,
+        new_parent: str | None = None,
+        *,
+        before_id: str | None = None,
+        after_id: str | None = None,
+    ) -> dict:
+        if self.run_mode:
+            raise ValueError("运行模式为只读，请切换到设计模式")
+        wid = str(widget_id or "").strip()
+        if not wid:
+            raise ValueError("缺少控件 ID")
+        target_parent = str(new_parent or "").strip() or None
+        before = str(before_id or "").strip() or None
+        after = str(after_id or "").strip() or None
+        if before == wid:
+            before = None
+        if after == wid:
+            after = None
+
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        if wid not in by_id:
+            raise ValueError(f"未找到控件：{wid}")
+        subtree_idx = self._subtree_indices(widgets, wid)
+        subtree_ids = {str(widgets[i].get("id") or "") for i in subtree_idx}
+        if target_parent is not None:
+            if target_parent not in by_id:
+                raise ValueError(f"目标父容器不存在：{target_parent}")
+            if target_parent in subtree_ids:
+                raise ValueError("不能将容器移入自身或其子控件中")
+            if str(by_id[target_parent].get("type") or "") not in CONTAINER_TYPES:
+                raise ValueError(f"目标控件 {target_parent} 不是容器")
+        if before and before in subtree_ids:
+            raise ValueError("不能将控件排序到自身子树内")
+        if after and after in subtree_ids:
+            raise ValueError("不能将控件排序到自身子树内")
+
+        self._push_history()
+        # Compute absolute position before parent change so visual position stays stable.
+        abs_x, abs_y = widget_abs_xy(by_id[wid], widgets)
+        old_parent = widget_parent_id(by_id[wid])
+        if target_parent != old_parent:
+            if target_parent:
+                px, py = widget_abs_xy(by_id[target_parent], widgets)
+                new_x, new_y = int(round(abs_x - px)), int(round(abs_y - py))
+            else:
+                new_x, new_y = int(round(abs_x)), int(round(abs_y))
+            by_id[wid]["x"] = new_x
+            by_id[wid]["y"] = new_y
+            if target_parent:
+                by_id[wid]["parent"] = target_parent
+            else:
+                by_id[wid].pop("parent", None)
+
+        block = [widgets[i] for i in subtree_idx]
+        remaining = [item for idx, item in enumerate(widgets) if idx not in set(subtree_idx)]
+
+        insert_at = len(remaining)
+        if before:
+            pos = next((i for i, item in enumerate(remaining) if str(item.get("id") or "") == before), None)
+            if pos is not None:
+                insert_at = pos
+        elif after:
+            after_sub = self._subtree_indices(remaining, after)
+            if after_sub:
+                insert_at = after_sub[-1] + 1
+        elif target_parent:
+            parent_sub = self._subtree_indices(remaining, target_parent)
+            if parent_sub:
+                insert_at = parent_sub[-1] + 1
+
+        # Guarantee parent always precedes its children for valid C creation order.
+        if target_parent:
+            parent_idx = next((i for i, item in enumerate(remaining) if str(item.get("id") or "") == target_parent), -1)
+            if insert_at <= parent_idx:
+                insert_at = parent_idx + 1
+
+        widgets[:] = remaining[:insert_at] + block + remaining[insert_at:]
+        self._write_spec_to_editor(spec)
+        self.selected_ids = [wid]
+        self.render_preview(spec)
+        if target_parent != old_parent:
+            dest_label = target_parent or "页面根"
+            self._set_status(f"已将 {wid} 移入 {dest_label}")
+        else:
+            self._set_status(f"已调整 {wid} 层级顺序")
+        return {"ok": True, "id": wid, "parent": target_parent}
+
+    def _reorder_widget(self, widget_id: str, direction: str) -> dict:
+        if self.run_mode:
+            raise ValueError("运行模式为只读，请切换到设计模式")
+        wid = str(widget_id or "").strip()
+        mode = str(direction or "forward").strip().lower()
+        if mode not in {"front", "back", "forward", "backward"}:
+            raise ValueError(f"不支持的层级方向：{mode}")
+        spec = self.read_spec()
+        widgets = self._active_widgets(spec)
+        by_id = widgets_by_id(widgets)
+        if wid not in by_id:
+            raise ValueError(f"未找到控件：{wid}")
+        parent = widget_parent_id(by_id[wid])
+        siblings = [str(item.get("id") or "") for item in widgets if widget_parent_id(item) == parent]
+        if wid not in siblings or len(siblings) < 2:
+            return {"ok": True, "id": wid, "changed": False}
+        pos = siblings.index(wid)
+        if mode == "front":
+            if pos == len(siblings) - 1:
+                return {"ok": True, "id": wid, "changed": False}
+            return self._reparent_widget(wid, parent, after_id=siblings[-1])
+        if mode == "back":
+            if pos == 0:
+                return {"ok": True, "id": wid, "changed": False}
+            return self._reparent_widget(wid, parent, before_id=siblings[0])
+        if mode == "forward":
+            if pos == len(siblings) - 1:
+                return {"ok": True, "id": wid, "changed": False}
+            return self._reparent_widget(wid, parent, after_id=siblings[pos + 1])
+        if pos == 0:
+            return {"ok": True, "id": wid, "changed": False}
+        return self._reparent_widget(wid, parent, before_id=siblings[pos - 1])
+
     def _set_initial_page(self, page: str = "") -> None:
         name = str(page or self.current_page or "")
         if not name:

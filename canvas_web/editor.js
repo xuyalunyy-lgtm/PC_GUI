@@ -472,6 +472,14 @@
         ev.stopPropagation();
         showWidgetContextMenu(ev.clientX, ev.clientY, widget, treeSelectedIds);
       });
+      if (window.EditorWidgetTreeOps && typeof window.EditorWidgetTreeOps.attachTreeRowDragDrop === "function") {
+        window.EditorWidgetTreeOps.attachTreeRowDragDrop(row, widget, {
+          containerTypes: CONTAINER_TYPES,
+          getWidgetsById: () => new Map(lastTreeWidgets.map((item) => [item.id, item])),
+          isEditEnabled: () => !editUnavailable(),
+          onReparent: (payload) => { void commandAsync("reparent_widget", payload); },
+        });
+      }
       return row;
     }
     const rows = [];
@@ -484,6 +492,12 @@
       }
     }
     forest.roots.forEach((root) => appendRow(root, 0));
+    if (window.EditorWidgetTreeOps && typeof window.EditorWidgetTreeOps.attachTreeRootDrop === "function") {
+      window.EditorWidgetTreeOps.attachTreeRootDrop(host, {
+        isEditEnabled: () => !editUnavailable(),
+        onReparent: (payload) => { void commandAsync("reparent_widget", payload); },
+      });
+    }
     mountWidgetRows(host, rows, renderRow, scrollTop);
     if (!rows.length) {
       const empty = document.createElement("div");
@@ -2189,6 +2203,16 @@
       items.push({ separator: true });
       items.push({ label: "解散容器", run: () => runWidgetContextCommand(widget, ids, "ungroup", {}, "已解散容器") });
     }
+    if (!multi) {
+      items.push({ separator: true });
+      items.push({ label: "置顶（最前）", run: () => commandAsync("reorder_widget", { id: widget.id, direction: "front" }) });
+      items.push({ label: "上移一层", run: () => commandAsync("reorder_widget", { id: widget.id, direction: "forward" }) });
+      items.push({ label: "下移一层", run: () => commandAsync("reorder_widget", { id: widget.id, direction: "backward" }) });
+      items.push({ label: "置底（最后）", run: () => commandAsync("reorder_widget", { id: widget.id, direction: "back" }) });
+      if (widget.parent) {
+        items.push({ label: "移出到页面根", run: () => commandAsync("reparent_widget", { id: widget.id, parent: null }) });
+      }
+    }
     items.push({ separator: true });
     items.push({ label: multi ? "删除所选控件…" : "删除控件…", danger: true, run: async () => {
       const prepared = await prepareContextSelection(widget.id, ids);
@@ -2472,6 +2496,21 @@
       { id: "duplicate", label: "偏移复制所选控件", shortcuts: ["Ctrl+D"], keywords: "克隆 副本",
         unavailable: () => editUnavailable() || (!lastUiState.selected_ids.length ? "请先选中控件。" : ""),
         run: () => commandAsync("duplicate") },
+      { id: "z-forward", label: "上移一层（Z 轴）", shortcuts: ["Ctrl+]"], keywords: "层级 前移 置前 z-order",
+        unavailable: () => editUnavailable() || (lastUiState.selected_ids?.length !== 1 ? "请单选一个控件。" : ""),
+        run: () => commandAsync("reorder_widget", { id: lastUiState.selected_ids[0], direction: "forward" }) },
+      { id: "z-backward", label: "下移一层（Z 轴）", shortcuts: ["Ctrl+["], keywords: "层级 后移 置后 z-order",
+        unavailable: () => editUnavailable() || (lastUiState.selected_ids?.length !== 1 ? "请单选一个控件。" : ""),
+        run: () => commandAsync("reorder_widget", { id: lastUiState.selected_ids[0], direction: "backward" }) },
+      { id: "z-front", label: "置顶到最前（Z 轴）", shortcuts: ["Ctrl+Shift+]"], keywords: "置顶 最上层",
+        unavailable: () => editUnavailable() || (lastUiState.selected_ids?.length !== 1 ? "请单选一个控件。" : ""),
+        run: () => commandAsync("reorder_widget", { id: lastUiState.selected_ids[0], direction: "front" }) },
+      { id: "z-back", label: "置底到最后（Z 轴）", shortcuts: ["Ctrl+Shift+["], keywords: "置底 最底层",
+        unavailable: () => editUnavailable() || (lastUiState.selected_ids?.length !== 1 ? "请单选一个控件。" : ""),
+        run: () => commandAsync("reorder_widget", { id: lastUiState.selected_ids[0], direction: "back" }) },
+      { id: "duplicate-page", label: "复制当前页面", keywords: "克隆页面 复制页面 page",
+        unavailable: editUnavailable,
+        run: () => commandAsync("duplicate_page", {}) },
       { id: "shortcuts", label: "快捷键速查", shortcuts: ["?"], run: () => showShortcutHelp() },
       { id: "focus", label: "定位选中", unavailable: () => lastUiState?.selected_ids?.length ? "" : "请先选中控件。", run: () => window.CanvasApp && window.CanvasApp.focusSelection() },
       ...[["issues", "问题", "定位工程校验发现的错误和警告。"], ["code", "代码", "查看当前工程生成的 C 源文件。"],
@@ -2732,6 +2771,7 @@
       const cmd = btn.getAttribute("data-cmd");
       if (cmd === "new-page") command("new_page");
       else if (cmd === "rename-page") renamePage();
+      else if (cmd === "duplicate-page") command("duplicate_page", {});
       else if (cmd === "delete-page") command("delete_page", {});
       else if (cmd === "set-initial") command("set_initial_page");
       else if (cmd === "apply-dsl") preparePreviewEdits().then((result) => {
