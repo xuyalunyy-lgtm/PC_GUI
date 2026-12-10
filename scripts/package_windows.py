@@ -123,7 +123,7 @@ def native_sdk_runtime_copies() -> list[RuntimeCopy]:
     for name, tool in PORTABLE_TOOLCHAIN.items():
         relative = f"runtime/toolchain/{tool['directory']}"
         if name == "cmake":
-            add(relative, ("doc", "man", "bin/cmake-gui.exe", "bin/cpack.exe", "bin/ctest.exe"))
+            add(relative, ("doc", "man", "share/cmake-*/Help", "bin/cmake-gui.exe", "bin/cpack.exe", "bin/ctest.exe"))
             # Keep upstream and bundled-library notices even when omitting manuals.
             add(f"{relative}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
         elif name == "compiler":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import zipfile
@@ -18,9 +19,22 @@ NATIVE_SDK_ARTIFACT_NAME = "LVGLGui-native-sdk"
 NATIVE_SDK_ZIP_NAME = f"{NATIVE_SDK_ARTIFACT_NAME}-windows-x64.zip"
 
 
+def _win_long_path(path: Path) -> Path:
+    """Apply Windows extended-length path prefix when approaching MAX_PATH."""
+    resolved = path.resolve()
+    if os.name != "nt":
+        return resolved
+    raw = str(resolved)
+    if len(raw) < 240 or raw.startswith("\\\\?\\"):
+        return resolved
+    if raw.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + raw[2:])
+    return Path("\\\\?\\" + raw)
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with _win_long_path(path).open("rb") as handle:
         while chunk := handle.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
@@ -181,7 +195,7 @@ def validate_manifest_at(
             missing_count = 0
             size_mismatch_count = 0
             for rel, expected_size in file_map.items():
-                path = runtime_root / rel
+                path = _win_long_path(runtime_root / rel)
                 if not path.is_file():
                     missing_count += 1
                     if missing_count <= 5:
@@ -365,17 +379,32 @@ def _read_expected_zip_sha256(archive_path: Path, explicit: str | None) -> str |
 
 
 def _safe_extract_sdk_zip(archive_path: Path, stage_dir: Path) -> Path:
-    """Safely extract an offline Native SDK archive and return its staged runtime directory."""
+    """Safely extract an offline Native SDK archive (with Windows long-path support) and return its staged runtime directory."""
     stage_root = stage_dir.resolve()
+    wrapper_prefix = NATIVE_SDK_ARTIFACT_NAME + "/"
     with zipfile.ZipFile(archive_path, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        strip_wrapper = bool(infos) and all(
+            info.filename == NATIVE_SDK_ARTIFACT_NAME or info.filename.startswith(wrapper_prefix)
+            for info in infos
+        )
+        for info in infos:
             mode = (info.external_attr >> 16) & 0o170000
             if mode == 0o120000:
                 raise ValueError(f"Native SDK 压缩包包含不支持的符号链接: {info.filename}")
-            target = (stage_root / info.filename).resolve()
+            rel_name = info.filename[len(wrapper_prefix):] if (strip_wrapper and info.filename.startswith(wrapper_prefix)) else info.filename
+            if not rel_name or rel_name == NATIVE_SDK_ARTIFACT_NAME:
+                continue
+            target = (stage_root / rel_name).resolve()
             if not target.is_relative_to(stage_root):
                 raise ValueError(f"Native SDK 压缩包包含非法路径: {info.filename}")
-        zf.extractall(stage_root)
+            if info.is_dir():
+                _win_long_path(target).mkdir(parents=True, exist_ok=True)
+                continue
+            lp_target = _win_long_path(target)
+            lp_target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, lp_target.open("wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
     candidates = [
         stage_root / "runtime",
         stage_root / NATIVE_SDK_ARTIFACT_NAME / "runtime",
@@ -413,7 +442,7 @@ def install_native_sdk_archive(
     destination.mkdir(parents=True, exist_ok=True)
     expected_id = expected_compat_id or sdk_compat_id()
 
-    with tempfile.TemporaryDirectory(prefix=".sdk-install-stage-", dir=destination) as temp:
+    with tempfile.TemporaryDirectory(prefix=".s-", dir=destination) as temp:
         stage_dir = Path(temp)
         staged_runtime = _safe_extract_sdk_zip(archive, stage_dir)
         ok_manifest, reason, errors, manifest = validate_manifest_at(
@@ -430,7 +459,7 @@ def install_native_sdk_archive(
         staged_licenses = staged_runtime.parent / "licenses"
         install_licenses = staged_licenses.is_dir() and staged_licenses != destination / "sdk-licenses"
 
-        backup_dir = Path(tempfile.mkdtemp(prefix=".sdk-install-backup-", dir=destination))
+        backup_dir = Path(tempfile.mkdtemp(prefix=".b-", dir=destination))
         backed_up: list[str] = []
         installed: list[str] = []
         try:
