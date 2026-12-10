@@ -60,10 +60,27 @@ test("a per-request timeout overrides the client default", async () => {
   assert.deepEqual([...timers.values()].map((t) => t.delay), [900000]);
 });
 
-test("editor routes file-dialog commands through the no-deadline path", () => {
-  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-  const start = source.indexOf("  function commandAsync(name, payload)");
-  const body = source.slice(start, source.indexOf("\n  }\n", start));
-  assert.match(body, /isFileDialogCommand\(name, payload\)/);
-  assert.match(body, /commandClient\.commandAsync\(name, payload, \{ timeoutMs: 0 \}\)/);
+test("editor routes file-dialog commands through the no-deadline path", async () => {
+  const { createCommandDispatch } = require(path.join(web, "command_dispatch.js"));
+  const calls = [];
+  const appEl = { inert: false };
+  const dispatch = createCommandDispatch({
+    commandClient: {
+      commandAsync: (name, payload, options) => {
+        calls.push({ name, payload, options });
+        return Promise.resolve({ ok: true });
+      },
+    },
+    getDesktopFileIo: () => true,
+    getLastUiState: () => ({ document_path: null }),
+    getAppElement: () => appEl,
+  });
+  assert.equal(dispatch.isFileDialogCommand("pick_output_folder", {}), true);
+  assert.equal(dispatch.isFileDialogCommand("open_file", {}), true);
+  assert.equal(dispatch.isFileDialogCommand("open_file", { path: "demo.json" }), false);
+  await dispatch.commandAsync("pick_output_folder", {});
+  await dispatch.commandAsync("validate", {});
+  assert.deepEqual(calls[0].options, { timeoutMs: 0 });
+  assert.equal(calls[1].options, undefined);
+  assert.equal(appEl.inert, false);
 });

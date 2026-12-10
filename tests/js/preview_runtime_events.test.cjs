@@ -449,13 +449,8 @@ function panHarness(captureError) {
     setPointerCapture(id) { if (captureError) throw captureError; captures.push(id); },
     classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
   };
-  const sandbox = { $: () => stage, window: { addEventListener() {} } };
-  vm.createContext(sandbox);
-  const source = fs.readFileSync(path.join(root, "canvas_web/editor.js"), "utf8");
-  const start = source.indexOf("  let spaceHeld = false;");
-  const end = source.indexOf('    stageWrap.addEventListener("wheel",', start);
-  assert.ok(start >= 0 && end > start);
-  vm.runInContext(source.slice(start, end) + "\n}", sandbox);
+  const { attachStagePan } = require(path.join(root, "canvas_web/stage_pan.js"));
+  attachStagePan({ stageWrap: stage, targetWindow: { addEventListener() {} } });
   return { handlers, stage, captures, classes };
 }
 

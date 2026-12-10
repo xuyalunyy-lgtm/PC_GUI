@@ -42,12 +42,10 @@
   let desktopFileIo = true;
   let documentTitle = "未命名工程";
   let recoveryShown = false;
-  let confirmResolver = null;
   let capabilityCatalog = null;
   let issueFilter = { error: true, warning: true, info: true };
   let latestIssues = [];
   let compileFindings = [];
-  let legacyAssetMigrationPending = false;
   let knownPages = [];
   let treeExpanded = {};
   let treeExpandedBackup = null;
@@ -572,384 +570,68 @@
     openBottomDrawer("issues");
   }
 
-  function renderLegacyAssets(state) {
-    const panel = $("legacy-assets");
-    const list = $("legacy-assets-list");
-    const button = $("btn-migrate-legacy-assets");
-    const assets = (state && state.legacy_assets) || [];
-    panel.hidden = !assets.length;
-    button.hidden = !state || state.desktop_file_io !== true || !state.asset_context_token;
-    button.disabled = legacyAssetMigrationPending;
-    list.replaceChildren(...assets.map(({ asset, source, locations }) => {
-      const row = document.createElement("li");
-      const name = document.createElement("strong");
-      name.textContent = asset;
-      const detail = document.createElement("div");
-      detail.className = "issue-meta";
-      const refs = (locations || []).map(({ scope, widget_id }) => `${scope} / ${widget_id}`);
-      detail.textContent = source + (refs.length ? " · " + refs.join("、") : "");
-      row.append(name, detail);
-      return row;
-    }));
-  }
+  const commandDispatch = window.EditorCommandDispatch.createCommandDispatch({
+    commandClient,
+    getDesktopFileIo: () => desktopFileIo,
+    getLastUiState: () => lastUiState,
+    getAppElement: () => (typeof $ === "function" ? $("app") : null),
+  });
+  const isFileDialogCommand = commandDispatch.isFileDialogCommand;
+  const commandAsync = commandDispatch.commandAsync;
 
-  async function migrateLegacyAssets() {
-    const state = lastUiState;
-    if (legacyAssetMigrationPending || confirmResolver || !state || state.desktop_file_io !== true
-        || !state.asset_context_token || !state.legacy_assets?.length) return;
-    const token = state.asset_context_token;
-    const base_revision = state.revision;
-    const confirmed = state.legacy_assets.map(({ asset, source, digest }) => ({ asset, source, digest }));
-    legacyAssetMigrationPending = true;
-    $("btn-migrate-legacy-assets").disabled = true;
-    try {
-      const choice = await askConfirm(
-        "迁入共享资源",
-        "将以下资源复制到当前工程，不会修改共享目录中的原文件：\n" + confirmed.map(({ asset, source }) => `${asset} ← ${source}`).join("\n"),
-        [{ label: "取消", value: "cancel" }, { label: "确认迁入", value: "migrate", primary: true }]
-      );
-      if (choice !== "migrate") return;
-      const result = await commandAsync("migrate_legacy_assets", { base_revision, token, confirmed });
-      if (!result.ok) $("status").textContent = "资源迁入失败：" + (result.error || result.message || "请检查当前工程后重试");
-    } finally {
-      legacyAssetMigrationPending = false;
-      $("btn-migrate-legacy-assets").disabled = false;
-    }
-  }
+  const fileDialogs = window.EditorFileDialogs.createFileDialogs({
+    $,
+    document,
+    getDesktopFileIo: () => desktopFileIo,
+    flushPendingEdits: () => flushPendingEdits(),
+    commandAsync,
+    showToast: (msg, level) => showToast(msg, level),
+    onDslSaved: () => {
+      dslUserEdited = false;
+      syncDslEditor();
+    },
+  });
+  const askConfirm = fileDialogs.askConfirm;
+  const handleExternalConflict = fileDialogs.handleExternalConflict;
+  const saveProject = fileDialogs.saveProject;
 
-  function renderIssues(list) {
-    latestIssues = Array.isArray(list) ? list : [];
-    const host = $("issues");
-    try {
-      const counts = { error: 0, warning: 0, info: 0 };
-      latestIssues.forEach((item) => {
-        const level = normalizeIssueLevel(item);
-        if (counts[level] != null) counts[level] += 1;
-      });
-      if ($("issue-count-error")) $("issue-count-error").textContent = String(counts.error);
-      if ($("issue-count-warning")) $("issue-count-warning").textContent = String(counts.warning);
-      if ($("issue-count-info")) $("issue-count-info").textContent = String(counts.info);
-      const total = counts.error + counts.warning + counts.info;
-      const severity = counts.error ? "error" : counts.warning ? "warning" : "info";
-      const breakdown = `错误 ${counts.error}，警告 ${counts.warning}，信息 ${counts.info}`;
-      for (const badge of document.querySelectorAll(".issue-count")) {
-        badge.textContent = String(total);
-        badge.dataset.severity = severity;
-        badge.title = breakdown;
-        badge.parentElement.setAttribute("aria-label", `问题 ${total}：${breakdown}`);
-      }
-      const drawer = $("bottom-drawer");
-      if (!host || (drawer && drawer.hidden)) return;
-      host.innerHTML = "";
-      latestIssues.forEach((item) => {
-        const level = normalizeIssueLevel(item);
-        if (!issueFilter[level]) return;
-        const li = document.createElement("li");
-        li.className = "level-" + level;
-        const title = document.createElement("div");
-        title.textContent = (item.level_zh || level) + ": " + (item.message || "");
-        li.appendChild(title);
-        const meta = document.createElement("span");
-        meta.className = "issue-meta";
-        const bits = [];
-        if (item.page_id) bits.push("页面 " + item.page_id);
-        if (item.widget_id) bits.push("控件 " + item.widget_id);
-        if (item.property) bits.push("属性 " + item.property);
-        if (item.dsl_path) bits.push(item.dsl_path);
-        if (item.code) bits.push(item.code);
-        meta.textContent = bits.join(" · ");
-        li.appendChild(meta);
-        li.addEventListener("click", () => {
-          commandAsync("focus_issue", {
-            page_id: item.page_id || "",
-            widget_id: item.widget_id || "",
-            property: item.property || "",
-            dsl_path: item.dsl_path || "",
-          }).then((result) => {
-            openIssuesPanel();
-            if (result && result.focus_property) {
-              const input = $("props") && $("props").elements[result.focus_property];
-              if (input) {
-                input.focus();
-                input.scrollIntoView({ block: "nearest" });
-              }
-            } else if (item.dsl_path && !(result && result.widget_id)) {
-              const tab = document.querySelector('.side-tabs[data-group="bottom"] [data-panel="dsl"]');
-              if (tab) tab.click();
-            }
-          });
-        });
-        host.appendChild(li);
-      });
-    } catch (err) {
-      host.innerHTML = "";
-      const li = document.createElement("li");
-      li.textContent = "问题列表渲染失败: " + (err && err.message ? err.message : err);
-      host.appendChild(li);
-    }
-  }
+  const issuesPanel = window.EditorIssuesPanel.createIssuesPanel({
+    $,
+    document,
+    getLastUiState: () => lastUiState,
+    isConfirmOpen: () => fileDialogs.isConfirmOpen(),
+    askConfirm,
+    commandAsync,
+    normalizeIssueLevel: (item) => normalizeIssueLevel(item),
+    getIssueFilter: () => issueFilter,
+    openIssuesPanel: () => openIssuesPanel(),
+    onLatestIssues: (list) => { latestIssues = list; },
+  });
+  const renderLegacyAssets = issuesPanel.renderLegacyAssets;
+  const migrateLegacyAssets = issuesPanel.migrateLegacyAssets;
+  const renderIssues = issuesPanel.renderIssues;
 
-  let fileDialogActive = false;
-  function isFileDialogCommand(name, payload) {
-    if (!desktopFileIo && name !== "pick_output_folder") return false;
-    if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project" || name === "import_video") return true;
-    if (name === "open_file") return !(payload && payload.path);
-    if (name === "save_as") return !(payload && payload._picked_save_path);
-    if (name === "save") return !(lastUiState && lastUiState.document_path) && !(payload && payload._picked_save_path);
-    if (name === "set_asset_settings") return !!(payload && payload.import_font);
-    return false;
-  }
-
-  function commandAsync(name, payload) {
-    if (!isFileDialogCommand(name, payload)) {
-      return commandClient.commandAsync(name, payload);
-    }
-    if (fileDialogActive) {
-      return Promise.resolve({ ok: false, busy: true, cancelled: true, error: "已有文件对话框打开，请先完成或取消当前操作" });
-    }
-    fileDialogActive = true;
-    const appEl = typeof $ === "function" ? $("app") : null;
-    const prevInert = appEl ? !!appEl.inert : false;
-    if (appEl) appEl.inert = true;
-    // Native dialogs stay open as long as the user needs: wait for the host's
-    // reply instead of reporting a spurious timeout while the dialog is still up.
-    return Promise.resolve(commandClient.commandAsync(name, payload, { timeoutMs: 0 })).finally(() => {
-      fileDialogActive = false;
-      if (appEl) appEl.inert = prevInert;
-    });
-  }
-
-  function sdkOptions() {
-    return (lastUiState?.lvgl_targets || []).map(release => new Option(`LVGL ${release}`, release));
-  }
-
-  async function generateProject() {
-    const dialog = $("generate-target");
-    if (dialog.open) return;
-    if (!lastUiState?.lvgl_targets?.length) {
-      const error = "正在加载工程版本，请稍后再生成";
-      $("status").textContent = error;
-      return { ok: false, error };
-    }
-    const select = $("generate-lvgl");
-    const boardSelect = $("generate-board");
-    const boardHint = $("generate-board-hint");
-    const current = dslUserEdited ? "沿用 DSL 草稿的版本" : `沿用工程版本（LVGL ${lastUiState.lvgl_release}）`;
-    const remembered = (lastUiState && lastUiState.last_export_settings) || {};
-    select.replaceChildren(new Option(current, ""), ...sdkOptions());
-    if (remembered.lvgl_release && (lastUiState.lvgl_targets || []).includes(remembered.lvgl_release)) {
-      select.value = remembered.lvgl_release;
-    }
-    if ($("generate-compile") && typeof remembered.compile_check === "boolean") {
-      $("generate-compile").checked = remembered.compile_check;
-    }
-    const boardTargets = (lastUiState && lastUiState.board_targets) || [];
-    if (boardSelect && boardTargets.length) {
-      const prevBoard = remembered.board_target || boardSelect.value || "generic_cmake";
-      boardSelect.replaceChildren(...boardTargets.map(item => new Option(item.label, item.id)));
-      if (boardTargets.some(item => item.id === prevBoard)) boardSelect.value = prevBoard;
-    }
-    const syncBoardHint = () => {
-      if (!boardHint || !boardSelect) return;
-      const found = boardTargets.find(item => item.id === boardSelect.value);
-      boardHint.textContent = found ? found.summary : "选择设备使用的 LVGL 版本与目标板集成脚手架。此选择仅用于本次生成，不修改工程或预览。";
-    };
-    syncBoardHint();
-    if (boardSelect) boardSelect.addEventListener("change", syncBoardHint);
-    dialog.returnValue = "";
-    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
-    const proceed = $("generate-continue");
-    const summary = $("generate-check");
-    const findings = $("generate-findings");
-    let sequence = 0;
-    let checkedChoice = null;
-    async function checkTarget(compile = false) {
-      const request = ++sequence;
-      const choice = select.value;
-      checkedChoice = null;
-      proceed.disabled = true;
-      summary.textContent = compile === true ? "正在用随包 clang 检查设备源码…" : "正在检查当前设计…";
-      findings.replaceChildren();
-      const flushed = await flushPendingEdits();
-      if (request !== sequence || !dialog.open) return;
-      const target = choice ? { lvgl_release: choice } : {};
-      if (boardSelect?.value) target.board_target = boardSelect.value;
-      if (compile === true) target.compile_check = true;
-      const result = flushed.ok ? await commandAsync("preflight_export", { ...flushed.payload, ...target }) : flushed;
-      if (request !== sequence || !dialog.open) return;
-      if (!result.ok) {
-        summary.textContent = "暂不能生成：" + result.error;
-        return;
-      }
-      const errors = result.issues.filter(item => item.level === "error");
-      const warnings = result.issues.filter(item => item.level === "warning");
-      summary.textContent = `LVGL ${result.lvgl_release}：${errors.length ? "不能生成" : "可以生成"}（${errors.length} 个错误，${warnings.length} 个提醒）`;
-      if (result.compile_check === "passed") summary.textContent += " · 编译预检通过";
-      if (compile === true) {
-        compileFindings = errors.filter(item => item.stage === "compile");
-        if (compileFindings.length) openIssuesPanel();
-        renderIssues(result.issues);
-      }
-      for (const item of [...errors, ...warnings]) {
-        const row = document.createElement("li");
-        const location = [item.page_id, item.widget_id].filter(Boolean).join(" / ");
-        row.textContent = `${item.level === "error" ? "错误" : "提醒"}：${location ? location + "： " : ""}${item.message} `;
-        if (location) {
-          const locate = document.createElement("button");
-          locate.type = "button";
-          locate.textContent = dslUserEdited ? "查看草稿" : "定位";
-          locate.onclick = () => {
-            dialog.close("locate");
-            if (dslUserEdited) {
-              document.querySelector('.side-tabs[data-group="bottom"] [data-panel="dsl"]')?.click();
-              $("dsl").focus();
-            } else {
-              commandAsync("focus_issue", item);
-            }
-          };
-          row.appendChild(locate);
-        }
-        findings.appendChild(row);
-      }
-      if (!errors.length) {
-        checkedChoice = choice;
-        proceed.disabled = false;
-      }
-    }
-    select.addEventListener("change", checkTarget);
-    $("compile-preflight").onclick = () => checkTarget(true);
-    boardSelect?.addEventListener("change", checkTarget);
-    dialog.showModal();
-    checkTarget();
-    await closed;
-    sequence++;
-    select.removeEventListener("change", checkTarget);
-    boardSelect?.removeEventListener("change", checkTarget);
-    if (boardSelect) boardSelect.removeEventListener("change", syncBoardHint);
-    if (dialog.returnValue !== "continue" || checkedChoice !== select.value) return { ok: false, cancelled: true };
-    const target = {
-      ...($("generate-compile").checked ? { compile_check: true } : {}),
-      ...(select.value ? { lvgl_release: select.value } : {}),
-      ...(boardSelect?.value ? { board_target: boardSelect.value } : {}),
-    };
-    const initialFolder = (lastUiState && lastUiState.last_generated_dir) || "";
-    const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
-    if (!picked || picked.cancelled) {
-      if ($("status")) $("status").textContent = "已取消生成";
-      return { ok: false, cancelled: true };
-    }
-    if (picked.ok === false || !picked.folder) {
-      if ($("status")) $("status").textContent = picked.error || "无法选择生成目录";
-      return picked;
-    }
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) return flushed;
-    const exportRevision = lastUiState?.document_open_revision;
-    if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
-    let result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
-    if (result && result.project_mismatch && typeof askConfirm === "function") {
-      const owner = result.owner_project || "其他工程";
-      const choice = await askConfirm(
-        "确认接管输出目录",
-        `目录 ${result.output_folder || picked.folder} 当前属于工程「${owner}」。是否接管该目录并覆盖生成？`,
-        [
-          { label: "取消", value: "cancel" },
-          { label: "另选目录", value: "repick" },
-          { label: "接管并生成", value: "takeover", primary: true },
-        ],
-      );
-      if (choice === "takeover") {
-        if ($("status")) $("status").textContent = "正在接管并生成到 " + picked.folder + "…";
-        result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder, takeover_output: true });
-      } else if (choice === "repick") {
-        return generateProject();
-      } else {
-        if ($("status")) $("status").textContent = "已取消生成";
-        return { ok: false, cancelled: true };
-      }
-    }
-    if (result && result.ok) {
-      if (compileFindings.length) {
-        compileFindings = [];
-        renderIssues(lastUiState?.issues);
-      }
-      if (flushed.payload.dsl_text != null && $("dsl").value === flushed.payload.dsl_text) {
-        dslUserEdited = false;
-        syncDslEditor();
-      }
-      const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
-        ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
-      if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}${overrideNote}`;
-    } else if (result && result.error) {
-      if ($("status")) $("status").textContent = "生成失败：" + result.error;
-      if (typeof showToast === "function") showToast("生成失败：" + result.error, "error");
-    }
-    if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
-      openIssuesPanel();
-      if (result.issues) {
-        compileFindings = result.issues.filter(item => item.stage === "compile");
-        renderIssues(result.issues);
-      }
-    }
-    return result;
-  }
-
-  async function regenerateLast() {
-    const remembered = (lastUiState && lastUiState.last_export_settings) || {};
-    const folder = remembered.folder || (lastUiState && lastUiState.last_generated_dir) || "";
-    if (!folder) return generateProject();
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) return flushed;
-    const exportRevision = lastUiState?.document_open_revision;
-    if ($("status")) $("status").textContent = "正在按上次设置生成到 " + folder + "…";
-    let result = await commandAsync("regenerate_last", { ...flushed.payload });
-    if (result && result.project_mismatch && typeof askConfirm === "function") {
-      const owner = result.owner_project || "其他工程";
-      const choice = await askConfirm(
-        "确认接管输出目录",
-        `目录 ${result.output_folder || folder} 当前属于工程「${owner}」。是否接管该目录并覆盖生成？`,
-        [
-          { label: "取消", value: "cancel" },
-          { label: "另选目录", value: "repick" },
-          { label: "接管并生成", value: "takeover", primary: true },
-        ],
-      );
-      if (choice === "takeover") {
-        if ($("status")) $("status").textContent = "正在接管并生成到 " + folder + "…";
-        result = await commandAsync("regenerate_last", { ...flushed.payload, takeover_output: true });
-      } else if (choice === "repick") {
-        return generateProject();
-      } else {
-        if ($("status")) $("status").textContent = "已取消生成";
-        return { ok: false, cancelled: true };
-      }
-    } else if (result && result.needs_export_dialog) {
-      if (result.project_mismatch && result.error && typeof showToast === "function") showToast(result.error, "error");
-      return generateProject();
-    }
-    if (result && result.ok) {
-      if (compileFindings.length) {
-        compileFindings = [];
-        renderIssues(lastUiState?.issues);
-      }
-      const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
-        ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
-      const msg = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}${overrideNote}`;
-      if ($("status")) $("status").textContent = msg;
-      showToast(msg, "success");
-    } else if (result && result.error) {
-      if ($("status")) $("status").textContent = "生成失败：" + result.error;
-      showToast("生成失败：" + result.error, "error");
-    }
-    if (result && result.open_issues && lastUiState?.document_open_revision === exportRevision) {
-      openIssuesPanel();
-      if (result.issues) {
-        compileFindings = result.issues.filter(item => item.stage === "compile");
-        renderIssues(result.issues);
-      }
-    }
-    return result;
-  }
+  const exportDialog = window.EditorExportDialog.createExportDialog({
+    $,
+    document,
+    getLastUiState: () => lastUiState,
+    getDslUserEdited: () => dslUserEdited,
+    onDslSaved: () => {
+      dslUserEdited = false;
+      syncDslEditor();
+    },
+    flushPendingEdits: () => flushPendingEdits(),
+    commandAsync,
+    askConfirm,
+    showToast: (msg, level) => showToast(msg, level),
+    openIssuesPanel: () => openIssuesPanel(),
+    renderIssues,
+    getCompileFindings: () => compileFindings,
+    setCompileFindings: (items) => { compileFindings = items; },
+  });
+  const sdkOptions = exportDialog.sdkOptions;
+  const generateProject = exportDialog.generateProject;
+  const regenerateLast = exportDialog.regenerateLast;
 
   async function openRecentProject(path) {
     if (!path) return { ok: false, cancelled: true };
@@ -1098,35 +780,6 @@
     return commandClient.resolveCommandResult(result);
   }
 
-  function askConfirm(title, hint, buttons) {
-    return new Promise((resolve) => {
-      const modal = $("confirm-modal");
-      const actions = $("confirm-modal-actions");
-      if (!modal || !actions) {
-        resolve(null);
-        return;
-      }
-      confirmResolver = resolve;
-      $("confirm-modal-title").textContent = title || "确认";
-      $("confirm-modal-hint").textContent = hint || "";
-      actions.innerHTML = "";
-      (buttons || []).forEach((btn) => {
-        const el = document.createElement("button");
-        el.type = "button";
-        el.textContent = btn.label;
-        if (btn.primary) el.className = "primary";
-        el.addEventListener("click", () => {
-          modal.hidden = true;
-          const resolver = confirmResolver;
-          confirmResolver = null;
-          if (resolver) resolver(btn.value);
-        });
-        actions.appendChild(el);
-      });
-      modal.hidden = false;
-    });
-  }
-
   function updateFileTitle(next) {
     editorDirty = !!(next && next.dirty);
     desktopFileIo = next && next.desktop_file_io !== false;
@@ -1194,59 +847,6 @@
     }
     const saved = await saveProject(false);
     return !!(saved && saved.ok);
-  }
-
-  async function handleExternalConflict() {
-    const choice = await askConfirm(
-      "外部文件已变化",
-      "磁盘上的文件自打开/上次保存后已被修改。",
-      [
-        { label: "取消", value: "cancel" },
-        { label: "另存为", value: "save_as" },
-        { label: "覆盖", value: "overwrite", primary: true },
-      ]
-    );
-    if (choice === "overwrite") return saveProject(false, { force_overwrite: true });
-    if (choice === "save_as") return saveProject(true);
-    return { ok: false, cancelled: true };
-  }
-
-  async function saveProject(saveAs, extra) {
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) return flushed;
-    const payload = Object.assign({}, flushed.payload, extra || {});
-    if (!desktopFileIo) {
-      const result = await commandAsync("export_download", payload);
-      if (result && result.ok && result.text != null) {
-        const blob = new Blob([result.text], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = $("file-save");
-        a.href = url;
-        a.download = result.filename || "project.json";
-        a.click();
-        URL.revokeObjectURL(url);
-        $("status").textContent = "已导出（浏览器下载，未确认写盘）";
-      }
-      if (result && result.ok && payload.dsl_text != null && $("dsl").value === payload.dsl_text) {
-        dslUserEdited = false;
-        syncDslEditor();
-      }
-      return result;
-    }
-    const result = await commandAsync(saveAs ? "save_as" : "save", payload);
-    if (result && result.conflict && !result.asset_conflict) {
-      return handleExternalConflict();
-    }
-    if (result && result.ok === false && !result.cancelled) {
-      const msg = result.error || result.message || (saveAs ? "另存为失败" : "保存失败");
-      $("status").textContent = msg;
-      if (typeof showToast === "function") showToast(msg, "error");
-    }
-    if (result && result.ok && payload.dsl_text != null && $("dsl").value === payload.dsl_text) {
-      dslUserEdited = false;
-      syncDslEditor();
-    }
-    return result;
   }
 
   async function openProject() {
@@ -1712,28 +1312,13 @@
     setEventDependentFields(form);
   }
 
-  const BINDING_LABELS = Object.freeze({
-    text: "文字", options: "选项", value: "数值", checked: "选中状态",
-    visible: "可见性", enabled: "可用状态", asset: "图片资源",
-    bg_color: "背景色", text_color: "文字颜色",
-  });
-  const BINDING_TYPES = Object.freeze({
-    text: "string", options: "string", value: "number", checked: "boolean",
-    visible: "boolean", enabled: "boolean", asset: "string",
-    bg_color: "color", text_color: "color",
-  });
-
-  function dataBindingProperties(type) {
-    const entries = [];
-    if (["label", "button", "checkbox", "dropdown", "roller", "textarea"].includes(type)) entries.push("text");
-    if (["dropdown", "roller"].includes(type)) entries.push("options");
-    if (["slider", "bar", "arc"].includes(type)) entries.push("value");
-    if (["switch", "checkbox"].includes(type)) entries.push("checked");
-    entries.push("visible", "enabled");
-    if (type === "image") entries.push("asset");
-    entries.push("bg_color", "text_color");
-    return entries.map((property) => [property, BINDING_LABELS[property]]);
-  }
+  const {
+    BINDING_LABELS,
+    BINDING_TYPES,
+    dataBindingProperties,
+    selectedBindingProperties,
+    bindingModeCompatible,
+  } = window.EditorValueSources;
 
   function queueComponentProperty(id, key, value) {
     pendingPropertyTarget = capturePropertyTarget(id);
@@ -1766,252 +1351,36 @@
     renderExternalControl({ ...widget, external_control: pendingPropertyPatch.external_control }, lastUiState);
   }
 
-  function selectedBindingProperties(next) {
-    const ids = new Set(next.selected_ids);
-    const widgets = ids.size === 1 && next.selected_widget ? [next.selected_widget] : next.widgets.filter((row) => ids.has(row.id));
-    const common = new Map();
-    widgets.forEach((widget, index) => {
-      let ports;
-      if (widget.type === "component") {
-        const definition = next.data_contract?.component_ports?.find((row) => row.component === widget.component);
-        ports = definition?.ports || [];
-      } else {
-        ports = dataBindingProperties(widget.type).map(([id]) => {
-          const writable = (id === "value" && ["slider", "bar", "arc"].includes(widget.type)) ||
-            (id === "checked" && ["switch", "checkbox"].includes(widget.type)) || (id === "text" && widget.type === "textarea");
-          return { id, type: BINDING_TYPES[id], direction: writable ? "inout" : "in" };
-        });
-      }
-      if (index === 0) {
-        for (const port of ports) common.set(port.id, { type: port.type, read: port.direction !== "out", write: port.direction !== "in" });
-      } else {
-        for (const [id, access] of common) {
-          const port = ports.find((item) => item.id === id && item.type === access.type);
-          if (!port) { common.delete(id); continue; }
-          access.read &&= port.direction !== "out";
-          access.write &&= port.direction !== "in";
-          if (!access.read && !access.write) common.delete(id);
-        }
-      }
-    });
-    return common;
-  }
+  const bindingWizard = window.EditorValueSources.createBindingWizard({
+    $,
+    document,
+    getLastUiState: () => lastUiState,
+    getLatestRevision: () => latestRevision,
+    getBindingWizardState: () => bindingWizardState,
+    setBindingWizardState: (next) => { bindingWizardState = next; },
+    flushPendingEdits: () => flushPendingEdits(),
+    bindingUnavailable: () => bindingUnavailable(),
+    capturePropertyTarget: (id) => capturePropertyTarget(id),
+    commandAsync,
+  });
+  const closeBindingWizard = bindingWizard.closeBindingWizard;
+  const openBindingWizard = bindingWizard.openBindingWizard;
+  const bindingWizardRequest = bindingWizard.bindingWizardRequest;
+  const refreshBindingPreflight = bindingWizard.refreshBindingPreflight;
+  const makeBindingChoice = bindingWizard.makeBindingChoice;
+  const updateTransformFields = bindingWizard.updateTransformFields;
+  const renderBindingWizard = bindingWizard.renderBindingWizard;
+  const renderBindingWizardReview = bindingWizard.renderBindingWizardReview;
 
-  function bindingModeCompatible(point, mode, property) {
-    const read = property.read && ["read", "read_write"].includes(point.access);
-    const write = property.write && ["write", "read_write"].includes(point.access);
-    return mode === "read" ? read : mode === "write" ? write : read && write;
-  }
-
-  function closeBindingWizard() {
-    $("binding-wizard").hidden = true;
-    $("app").inert = false;
-    bindingWizardState?.opener?.focus();
-    bindingWizardState = null;
-  }
-
-  async function openBindingWizard() {
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) return flushed;
-    const reason = bindingUnavailable();
-    if (reason) return { ok: false, error: reason };
-    const properties = selectedBindingProperties(lastUiState);
-    bindingWizardState = {
-      step: 1, operation: "bind", properties, property: properties.keys().next().value, point: "", mode: "read",
-      ownership: "external", excluded: new Set(), preflight: null, opener: document.activeElement,
-    };
-    const wizard = $("binding-wizard");
-    wizard.querySelectorAll("input").forEach((input) => {
-      input.value = input.defaultValue;
-      input.checked = input.defaultChecked;
-    });
-    wizard.querySelectorAll("select").forEach((select) => { select.selectedIndex = 0; });
-    wizard.querySelectorAll("details").forEach((details) => { details.open = false; });
-    $("app").inert = true;
-    $("binding-wizard").hidden = false;
-    renderBindingWizard();
-    $("binding-property-options").querySelector(".selected")?.focus();
-  }
-
-  function bindingWizardRequest() {
-    const state = bindingWizardState;
-    const target = capturePropertyTarget((lastUiState.selected_ids || [])[0]);
-    const newId = state.operation === "bind" ? $("binding-new-id").value.trim() : "";
-    let defaultValue = $("binding-new-default").value;
-    const newType = $("binding-new-type").value;
-    if (newType === "number" && defaultValue !== "") defaultValue = Number(defaultValue);
-    if (newType === "boolean" && defaultValue !== "") defaultValue = /^(true|1|yes|是)$/i.test(defaultValue);
-    const newPoint = newId ? { id: newId, type: newType, access: $("binding-new-access").value } : undefined;
-    if (newPoint && defaultValue !== "") newPoint.default = defaultValue;
-    const transformOp = state.operation === "bind" ? $("binding-transform-op").value : "identity";
-    let transform = "identity";
-    if (transformOp === "scale") transform = { read: [{ op: "scale", factor: Number($("binding-transform-factor").value || 1), offset: Number($("binding-transform-offset").value || 0) }] };
-    else if (transformOp === "clamp") transform = { read: [{ op: "clamp", min: Number($("binding-transform-min").value), max: Number($("binding-transform-max").value) }] };
-    else if (transformOp === "round") transform = { read: [{ op: "round", step: Number($("binding-transform-factor").value || 1) }] };
-    else if (transformOp === "format") transform = { read: [{ op: "format", template: String($("binding-transform-template").value || "{value}"), decimals: 1 }] };
-    if (transformOp !== "identity" && state.mode === "write") {
-      transform = { read: [], write: (transform.read || []).slice() };
-    } else if (transformOp !== "identity" && state.mode === "two_way" && transformOp !== "format") {
-      transform.write = (transform.read || []).slice();
-    }
-    state.transform = transform;
-    return {
-      operation: state.operation, base_revision: latestRevision,
-      target_page: target.target_page, target_scope: target.target_scope,
-      target_ids: target.target_ids, excluded_ids: Array.from(state.excluded),
-      property: state.property, point: newId || state.point, mode: state.mode,
-      ownership: state.ownership,
-      transform: state.transform || "identity",
-      new_point: state.operation === "bind" ? newPoint : undefined,
-    };
-  }
-
-  async function refreshBindingPreflight() {
-    const state = bindingWizardState;
-    if (state?.step !== 4) return;
-    state.preflight = null;
-    $("binding-wizard-apply").disabled = true;
-    const request = bindingWizardRequest();
-    state.latestRequest = request;
-    const result = await commandAsync("preflight_data_binding", request);
-    if (bindingWizardState !== state || state.step !== 4 || state.latestRequest !== request) return;
-    state.preflight = result;
-    renderBindingWizardReview();
-  }
-
-  function makeBindingChoice(label, description, checked, disabled, onChoose) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "binding-choice" + (checked ? " selected" : "") + (disabled ? " incompatible" : "");
-    button.disabled = !!disabled;
-    const marker = document.createElement("span"); marker.textContent = checked ? "●" : "○";
-    const title = document.createElement("strong"); title.textContent = label;
-    const hint = document.createElement("small"); hint.textContent = description || "";
-    button.append(marker, title, hint);
-    button.addEventListener("click", onChoose);
-    return button;
-  }
-
-  function updateTransformFields() {
-    const op = $("binding-transform-op").value;
-    for (const [field, visible] of [
-      ["factor", op === "scale" || op === "round"], ["offset", op === "scale"],
-      ["min", op === "clamp"], ["max", op === "clamp"], ["template", op === "format"],
-    ]) {
-      const input = $("binding-transform-" + field);
-      input.closest("label").hidden = input.disabled = !visible;
-    }
-  }
-
-  function renderBindingWizard() {
-    const state = bindingWizardState;
-    if (!state) return;
-    $("binding-wizard-step-label").textContent = "步骤 " + state.step + " / 4";
-    document.querySelectorAll(".binding-wizard-steps li").forEach((row) => row.classList.toggle("active", Number(row.dataset.step) === state.step));
-    document.querySelectorAll(".binding-step").forEach((row) => { row.hidden = Number(row.dataset.step) !== state.step; });
-    $("binding-wizard-back").hidden = state.step === 1;
-    $("binding-wizard-next").hidden = state.step === 4;
-    $("binding-wizard-apply").hidden = state.step !== 4;
-    $("binding-target-summary").textContent = (lastUiState.selected_ids || []).length > 1 ? "将预检查当前选中的 " + lastUiState.selected_ids.length + " 个控件；不兼容项不会被静默跳过。" : "为 " + (lastUiState.selected_ids || [""])[0] + " 连接数据。";
-    if (state.step === 1) {
-      $("binding-operation").value = state.operation;
-      const host = $("binding-property-options"); host.replaceChildren();
-      state.properties.forEach(({ type }, property) => {
-        host.appendChild(makeBindingChoice(BINDING_LABELS[property] || property, "需要 " + type + " 数据", state.property === property, false, () => {
-          state.property = property; state.point = ""; renderBindingWizard();
-        }));
-      });
-    } else if (state.step === 2) {
-      const host = $("binding-point-options"); host.replaceChildren();
-      $("binding-create-point").hidden = state.operation !== "bind";
-      const query = String($("binding-point-search").value || "").toLowerCase();
-      const showBad = $("binding-show-incompatible").checked;
-      const property = state.properties.get(state.property);
-      const expectedType = property.type;
-      ((lastUiState.data_contract || {}).points || []).forEach((point) => {
-        const typeOk = state.operation === "set_ownership" || point.type === expectedType;
-        const visible = String(point.id || "").toLowerCase().includes(query);
-        const directionOk = state.operation !== "bind" || ["read", "write"].some((mode) => bindingModeCompatible(point, mode, property));
-        const compatible = typeOk && directionOk;
-        if (!visible || (!compatible && !showBad)) return;
-        let reason = point.type + " · " + point.access;
-        if (!typeOk) reason = "类型为 " + point.type + "，需要 " + expectedType;
-        else if (!directionOk) reason += "（读写方向不兼容）";
-        host.appendChild(makeBindingChoice(point.id, reason, state.point === point.id, !compatible, () => {
-          state.point = point.id; $("binding-new-id").value = ""; renderBindingWizard();
-        }));
-      });
-      $("binding-new-type").value = expectedType || "string";
-    } else if (state.step === 3) {
-      const host = $("binding-mode-options"); host.replaceChildren();
-      const ownershipRow = $("binding-ownership-row"); ownershipRow.hidden = state.operation !== "set_ownership";
-      $("binding-ownership").value = state.ownership;
-      const point = ((lastUiState.data_contract || {}).points || []).find((row) => row.id === state.point) || { access: $("binding-new-access").value };
-      if (state.operation === "unbind") host.textContent = "只移除所选属性的绑定。";
-      else if (state.operation === "set_ownership") host.textContent = "预检查会列出该数据点的所有读写位置。";
-      else {
-        const modes = [["read", "只接收", "设备更新控件"], ["write", "只写出", "控件操作写入设备"], ["two_way", "双向", "设备与控件互相同步"]]
-          .filter(([mode]) => bindingModeCompatible(point, mode, state.properties.get(state.property)));
-        if (!modes.some(([mode]) => mode === state.mode)) state.mode = modes[0]?.[0] || "";
-        modes.forEach(([mode, label, hint]) => {
-          host.appendChild(makeBindingChoice(label, hint, state.mode === mode, false, () => { state.mode = mode; renderBindingWizard(); }));
-        });
-        if (!modes.length) {
-          host.textContent = "这个数据点的读写权限不适合所选属性。请返回选择其他数据点。";
-          $("binding-wizard-next").hidden = true;
-        }
-      }
-    } else if (state.step === 4) {
-      $("binding-transform-op").closest("details").hidden = state.operation !== "bind";
-      updateTransformFields();
-      refreshBindingPreflight();
-    }
-  }
-
-  function renderBindingWizardReview() {
-    const checked = bindingWizardState && bindingWizardState.preflight;
-    if (!checked) return;
-    const preview = checked.preview || {};
-    const host = $("binding-preview"); host.replaceChildren();
-    [["设计值", preview.design_value], ["模拟设备值", preview.device_value], ["用户输入", preview.user_value], ["最终优先级", preview.priority]].forEach(([label, value]) => {
-      const row = document.createElement("div"); const strong = document.createElement("strong"); strong.textContent = label + "："; row.append(strong, document.createTextNode(value == null ? "—" : String(value))); host.appendChild(row);
-    });
-    const targets = $("binding-target-results"); targets.replaceChildren();
-    (checked.targets || []).forEach((item) => {
-      const row = document.createElement("div"); row.className = item.status === "incompatible" || item.status === "error" ? "error" : "";
-      const box = document.createElement("input"); box.type = "checkbox"; box.checked = !bindingWizardState.excluded.has(item.widget_id);
-      box.addEventListener("change", () => { if (box.checked) bindingWizardState.excluded.delete(item.widget_id); else bindingWizardState.excluded.add(item.widget_id); refreshBindingPreflight(); });
-      row.append(box, document.createTextNode(" " + item.widget_id + " · " + item.status + (item.reason ? " · " + item.reason : ""))); targets.appendChild(row);
-    });
-    $("binding-issues").textContent = (checked.errors || []).concat(checked.warnings || []).map((item) => item.message || String(item)).join("\n");
-    $("binding-wizard-apply").disabled = !checked.can_apply;
-  }
-
-  function showValueSourceDetail(row, anchor) {
-    const panel = $("value-source-popover"); panel.replaceChildren();
-    const title = document.createElement("strong"); title.textContent = row.property + " · " + row.source_label;
-    const reason = document.createElement("p"); reason.textContent = row.reason;
-    const dl = document.createElement("dl"); dl.className = "source-detail-grid";
-    [["数据点", row.point], ["方向", row.mode], ["设计值", row.design_value], ["页面值", row.page_value], ["设备值", row.device_value], ["用户值", row.user_value], ["等待写入", row.pending && row.pending.value], ["待办值", row.queued_value], ["失败输入", row.failed_value], ["最终显示", row.final_value]].forEach(([key, value]) => { const dt = document.createElement("dt"); dt.textContent = key; const dd = document.createElement("dd"); dd.textContent = value == null ? "—" : String(value); dl.append(dt, dd); });
-    const restore = document.createElement("button"); restore.type = "button"; restore.textContent = "恢复数据控制（将显示 " + (row.restore_value == null ? "—" : row.restore_value) + "）";
-    restore.addEventListener("click", async () => { const answer = await askConfirm("恢复数据控制", "恢复后将采用设备值：" + (row.restore_value == null ? "—" : row.restore_value), [{ label: "取消", value: false }, { label: "恢复", value: true, primary: true }]); if (answer) command("release_data_override", { point: row.point }); panel.hidden = true; });
-    panel.append(title, reason, dl, restore); panel.hidden = false;
-    const rect = anchor.getBoundingClientRect(); panel.style.left = Math.min(window.innerWidth - 392, Math.max(12, rect.left)) + "px"; panel.style.top = Math.min(window.innerHeight - 320, rect.bottom + 6) + "px";
-  }
-
-  function renderSelectedValueSources(next) {
-    const rows = (next && next.selected_value_sources) || [];
-    const host = $("selected-value-sources"); if (host) host.replaceChildren();
-    if (host) {
-      rows.forEach((row) => { const line = document.createElement("div"); line.className = "value-source-row"; const label = document.createElement("span"); label.textContent = (BINDING_LABELS[row.property] || row.property) + " · " + row.final_value; const button = document.createElement("button"); button.type = "button"; button.textContent = row.source_label + " · 为什么？"; button.addEventListener("click", () => showValueSourceDetail(row, button)); line.append(label, button); host.appendChild(line); });
-      host.dataset.selectionKey = JSON.stringify((next && next.selected_ids) || []);
-    }
-    document.querySelectorAll(".canvas-value-source-badge").forEach((item) => item.remove());
-    if (rows.length && (next.selected_ids || []).length === 1) {
-      const box = Array.from(document.querySelectorAll("#selection .sel-box")).find((item) => item.dataset.id === next.selected_ids[0]);
-      if (box) { const badge = document.createElement("button"); badge.type = "button"; badge.className = "canvas-value-source-badge"; badge.textContent = rows[0].source_label; badge.addEventListener("click", () => showValueSourceDetail(rows[0], badge)); box.appendChild(badge); }
-    }
-  }
+  const valueSources = window.EditorValueSources.createValueSources({
+    $,
+    document,
+    window,
+    askConfirm,
+    command: (name, payload) => command(name, payload),
+  });
+  const showValueSourceDetail = valueSources.showValueSourceDetail;
+  const renderSelectedValueSources = valueSources.renderSelectedValueSources;
 
   function renderScenarioStatus(status) {
     if (!status || !$("scenario-status")) return;
@@ -2842,155 +2211,28 @@
     menu.style.top = Math.max(pad, top) + "px";
   }
 
-  let desiredPreviewMode = null;
-  let previewModeAction = null;
-  let nativePreviewActionPending = false;
-  let nativeValidationPending = false;
-  let simulatorStage = "idle";
   let commandPaletteController = null;
-
-  function reportEditFailure(result) {
-    const message = result.error || "属性提交失败";
-    if ($("status")) $("status").textContent = message;
-    if (result.severity === "error" || result.dsl_error || result.conflict) showToast(message, "error");
-    if (result.dsl_error) {
-      void openBottomDrawer("dsl");
-      $("dsl").focus();
-      return;
-    }
-    const invalid = $("props").querySelector('[aria-invalid="true"]');
-    if (invalid) {
-      showProperties();
-      for (let parent = invalid.parentElement; parent; parent = parent.parentElement) {
-        if (parent.tagName === "DETAILS") parent.open = true;
-      }
-      invalid.focus();
-      invalid.scrollIntoView({ block: "nearest" });
-    }
-  }
-
-  function showPreviewFeedback(state, message) {
-    const label = $("preview-operation-status");
-    if (label) {
-      label.hidden = false;
-      label.dataset.state = state;
-      label.textContent = message;
-      label.title = message;
-    }
-  }
-
-  function updatePreviewOperation(next) {
-    if (!("simulator_stage" in next)) return;
-    simulatorStage = next.simulator_stage || "idle";
-    const active = !["idle", "failed"].includes(simulatorStage);
-    $("btn-sim").textContent = simulatorStage === "running" ? "停止原生验证" : active ? "取消原生验证" : "原生验证";
-    if (!nativeValidationPending) return;
-    if (simulatorStage === "failed") {
-      nativeValidationPending = false;
-      showPreviewFeedback("error", "原生验证失败，请查看日志");
-    } else if (simulatorStage === "running") {
-      nativeValidationPending = false;
-      showPreviewFeedback("success", "原生验证窗口已启动");
-    } else if (active) {
-      showPreviewFeedback("pending", simulatorStage === "building" ? "正在编译原生验证…" : "正在准备原生验证…");
-    }
-  }
-
-  async function preparePreviewEdits() {
-    const flushed = await flushPendingEdits();
-    if (!flushed.ok) return flushed;
-    if (!flushed.payload.dsl_user_edited) return flushed;
-    const text = flushed.payload.dsl_text;
-    if (!String(text || "").trim()) return { ok: false, dsl_error: true, error: "DSL 不能为空" };
-    const result = await commandAsync("flush_edits", flushed.payload);
-    if (result.ok) {
-      if ($("dsl").value !== text) return { ok: false, dsl_error: true, error: "DSL 已继续修改，请重新预览" };
+  const previewModeController = window.EditorPreviewMode.createPreviewModeController({
+    $,
+    flushPendingEdits: () => flushPendingEdits(),
+    commandAsync,
+    showToast: (msg, level) => showToast(msg, level),
+    openBottomDrawer: (panel) => openBottomDrawer(panel),
+    showProperties: () => showProperties(),
+    onDslFlushed: () => {
       dslUserEdited = false;
       syncDslEditor();
-    }
-    return result;
-  }
-
-  function performPreviewAction(kind) {
-    if (kind === "native") return performNativePreviewAction();
-    if (nativePreviewActionPending) return { ok: false, blocked: true };
-    desiredPreviewMode = kind;
-    if (!previewModeAction) {
-      previewModeAction = applyPreviewMode().finally(() => {
-        previewModeAction = null;
-        editorCommands.refresh();
-      });
-      editorCommands.refresh();
-    }
-    return previewModeAction;
-  }
-
-  async function applyPreviewMode() {
-    showPreviewFeedback("pending", "正在应用编辑…");
-    try {
-      let result;
-      while (true) {
-        const prepared = await preparePreviewEdits();
-        if (!prepared.ok) {
-          reportEditFailure(prepared);
-          showPreviewFeedback("error", prepared.error || "请先修正输入");
-          return prepared;
-        }
-        const kind = desiredPreviewMode;
-        result = await commandAsync("set_run_mode", { run: kind === "run" });
-        // Do not display completion for a mode the user has already left.
-        if (kind !== desiredPreviewMode) continue;
-        if (!result.ok) {
-          reportEditFailure(result);
-          showPreviewFeedback("error", result.error || "操作失败，请重试");
-        } else {
-          showPreviewFeedback("success", kind === "run" ? "交互预览已开启，可操作画布控件" : "已返回编辑，可选择和调整控件");
-        }
-        return result;
-      }
-    } catch (error) {
-      const result = { ok: false, error: String(error && error.message || error) };
-      showPreviewFeedback("error", result.error);
-      return result;
-    }
-  }
-
-  async function performNativePreviewAction() {
-    if (previewModeAction || nativePreviewActionPending) return { ok: false, blocked: true };
-    nativePreviewActionPending = true;
-    editorCommands.refresh();
-    const stopping = !["idle", "failed"].includes(simulatorStage);
-    showPreviewFeedback("pending", stopping ? "正在停止原生验证…" : "正在应用编辑…");
-    try {
-      // Stopping a build must remain possible even with an invalid edit.
-      const prepared = stopping ? { ok: true } : await preparePreviewEdits();
-      if (!prepared.ok) {
-        reportEditFailure(prepared);
-        showPreviewFeedback("error", prepared.error || "请先修正输入");
-        return prepared;
-      }
-      if (!stopping) nativeValidationPending = true;
-      const result = await commandAsync(stopping ? "stop_simulator" : "start_simulator", {});
-      if (!result.ok) {
-        nativeValidationPending = false;
-        reportEditFailure(result);
-        showPreviewFeedback("error", result.error || "操作失败，请重试");
-        showToast(result.error || "原生验证启动失败", "error");
-      } else if (stopping) {
-        nativeValidationPending = false;
-        showPreviewFeedback("success", "原生验证已停止");
-      }
-      return result;
-    } catch (error) {
-      nativeValidationPending = false;
-      const result = { ok: false, error: String(error && error.message || error) };
-      showPreviewFeedback("error", result.error);
-      return result;
-    } finally {
-      nativePreviewActionPending = false;
-      editorCommands.refresh();
-    }
-  }
+    },
+    onRefresh: () => {
+      if (typeof editorCommands !== "undefined" && editorCommands) editorCommands.refresh();
+    },
+  });
+  const reportEditFailure = previewModeController.reportEditFailure;
+  const showPreviewFeedback = previewModeController.showPreviewFeedback;
+  const updatePreviewOperation = previewModeController.updatePreviewOperation;
+  const preparePreviewEdits = previewModeController.preparePreviewEdits;
+  const performPreviewAction = previewModeController.performPreviewAction;
+  const performNativePreviewAction = previewModeController.performNativePreviewAction;
 
   function positionWidgetPicker() {
     const picker = $("add-widget-popover");
@@ -3080,7 +2322,7 @@
   }
 
   function createEditorCommands() {
-    const canSwitchMode = () => !nativePreviewActionPending;
+    const canSwitchMode = () => previewModeController.canSwitchMode();
     const desktopOnly = () => desktopFileIo ? "" : "此操作需要桌面编辑器。";
     const definitions = [
       { id: "add-widget", label: "添加控件", shortcuts: ["Ctrl+Shift+A"],
@@ -3183,9 +2425,9 @@
       { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("design") },
       { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode,
         description: () => lastUiState?.lvgl_release === "8.4.0" ? "LVGL 8 使用近似画布预览；精确外观请用「原生验证」。" : "在画布上操作控件，试验事件与页面跳转。", run: () => performPreviewAction("run") },
-      { id: "native", label: () => ["idle", "failed"].includes(simulatorStage) ? "原生验证" : "停止原生验证",
+      { id: "native", label: () => ["idle", "failed"].includes(previewModeController.getSimulatorStage()) ? "原生验证" : "停止原生验证",
         keywords: "模拟器 运行原片 播放视频 simulator", description: "用当前 SDK 在 Windows 编译运行；MP4 原片在这里播放。",
-        unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeAction, run: () => performPreviewAction("native") },
+        unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeController.isPreviewModePending(), run: () => performPreviewAction("native") },
       { id: "generate", label: "生成 LVGL 源文件", keywords: "导出 C代码 固件 移植 CMake", description: "选择目标 SDK，检查兼容性后导出可编译的 C 工程。",
         shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
       { id: "regenerate-last", label: "按上次设置重新生成", keywords: "快速重新生成 导出 上次目录 目标板", description: "复用上次的导出目录、LVGL 版本和目标板，一键重新生成。",
@@ -3881,32 +3123,9 @@
     }));
     $("shortcut-dialog").showModal();
   }
-  let spaceHeld = false;
-  let canvasPan = null;
-  window.addEventListener("keydown", (ev) => { if (ev.code === "Space" && !ev.repeat) spaceHeld = true; });
-  window.addEventListener("keyup", (ev) => { if (ev.code === "Space") spaceHeld = false; });
   const stageWrap = $("stage-wrap");
   if (stageWrap) {
-    stageWrap.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 1 && !(ev.button === 0 && spaceHeld)) return;
-      // Synthetic events have no active browser pointer to capture. Real
-      // input still uses capture, and capture failures remain observable.
-      if (ev.isTrusted) stageWrap.setPointerCapture(ev.pointerId);
-      canvasPan = { x: ev.clientX, y: ev.clientY, left: stageWrap.scrollLeft, top: stageWrap.scrollTop };
-      stageWrap.classList.add("is-panning");
-      ev.preventDefault();
-      ev.stopPropagation();
-    }, true);
-    stageWrap.addEventListener("pointermove", (ev) => {
-      if (!canvasPan) return;
-      stageWrap.scrollLeft = canvasPan.left - (ev.clientX - canvasPan.x);
-      stageWrap.scrollTop = canvasPan.top - (ev.clientY - canvasPan.y);
-      ev.preventDefault();
-    });
-    stageWrap.addEventListener("pointerup", () => {
-      canvasPan = null;
-      stageWrap.classList.remove("is-panning");
-    });
+    window.EditorStagePan.attachStagePan({ stageWrap, targetWindow: window });
     const ZOOM_STOPS = [25, 50, 75, 100, 125, 150, 200, 300, 400];
     function stepZoomStop(currentPct, steps) {
       if (!steps) return Math.max(25, Math.min(400, Math.round(currentPct)));
@@ -4034,10 +3253,7 @@
       if (ev.key === "Escape") {
         ev.preventDefault();
         if (confirmModal && !confirmModal.hidden) {
-          confirmModal.hidden = true;
-          const resolver = confirmResolver;
-          confirmResolver = null;
-          if (resolver) resolver(null);
+          fileDialogs.cancelConfirm();
         } else {
           closeModal(null);
         }

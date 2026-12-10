@@ -28,14 +28,19 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
   const slow = deferred();
   const calls = [];
   let compiled = false, shown = [];
-  const context = vm.createContext({
+  const { createExportDialog } = require(path.join(web, "export_dialog.js"));
+  let compileFindings = [];
+  const context = createExportDialog({
     $: id => elements[id],
-    compileFindings: [], openIssuesPanel() {}, renderIssues(items) { shown = items; },
     document: { createElement: node },
     Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
-    lastUiState: { lvgl_release: "9.5.0", lvgl_targets: ["8.4.0", "9.5.0"] },
-    dslUserEdited: false,
+    getLastUiState: () => ({ lvgl_release: "9.5.0", lvgl_targets: ["8.4.0", "9.5.0"] }),
+    getDslUserEdited: () => false,
     flushPendingEdits: async () => ({ ok: true, payload: {} }),
+    openIssuesPanel() {},
+    renderIssues(items) { shown = items; },
+    getCompileFindings: () => compileFindings,
+    setCompileFindings: (items) => { compileFindings = items; },
     commandAsync: async (name, payload) => {
       calls.push({ name, payload });
       if (name === "preflight_export") {
@@ -52,8 +57,6 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
       return name === "pick_output_folder" ? { ok: true, folder: "out" } : { ok: true, lvgl_release: "8.4.0" };
     },
   });
-  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-  vm.runInContext(source.slice(source.indexOf("  function sdkOptions("), source.indexOf("  function resolveCommandResult(")), context);
   const cancelled = context.generateProject();
   assert.deepEqual(select.options.map(o => o.value), ["", "8.4.0", "9.5.0"]);
   assert.match(select.options[0].label, /9\.5\.0/);
@@ -96,11 +99,15 @@ test("focus warnings in the Problems drawer navigate to their originating contro
   const host = { children: [], appendChild(n) { this.children.push(n); } }, sent = [];
   const element = () => ({ appendChild(n) { (this.children ||= []).push(n); },
     addEventListener(name, fn) { this[name] = fn; } });
-  const ctx = vm.createContext({ $: id => id === "issues" ? host : null, latestIssues: [], issueFilter: { warning: true },
-    normalizeIssueLevel: i => i.level, openIssuesPanel() {}, document: { createElement: element, querySelectorAll: () => [] },
-    commandAsync: async (name, item) => { sent.push([name, item]); return item; } });
-  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-  vm.runInContext(source.slice(source.indexOf("  function renderIssues"), source.indexOf("  function commandAsync")), ctx);
+  const { createIssuesPanel } = require(path.join(web, "issues_panel.js"));
+  const ctx = createIssuesPanel({
+    $: id => id === "issues" ? host : null,
+    document: { createElement: element, querySelectorAll: () => [] },
+    getIssueFilter: () => ({ warning: true }),
+    normalizeIssueLevel: i => i.level,
+    openIssuesPanel() {},
+    commandAsync: async (name, item) => { sent.push([name, item]); return item; },
+  });
   const list = ["duplicate", "missing", "hidden", "covered"].map((kind, i) => ({
     level: "warning", code: "focus." + kind, page_id: "main", widget_id: "w" + i,
     dsl_path: `/pages/main/widgets/${i}/focus_order`, message: kind, property: "focus_order" }));
@@ -134,25 +141,25 @@ function harness(adapter = {}) {
   bridge.onCommandResult = (result) => client.resolveCommandResult(result);
   function editorModeCommands() {
     const feedback = { dataset: {} };
-    Object.assign(sandbox, {
+    const { createPreviewModeController } = require(path.join(web, "preview_mode_commands.js"));
+    vm.runInContext(fs.readFileSync(path.join(web, "command_registry.js"), "utf8"), sandbox);
+    let registry = null;
+    const ctrl = createPreviewModeController({
       $: (id) => id === "preview-operation-status" ? feedback : null,
       commandAsync: client.commandAsync,
       flushPendingEdits: session.flushPendingEdits,
+      onRefresh: () => { if (registry) registry.refresh(); },
     });
-    vm.runInContext(fs.readFileSync(path.join(web, "command_registry.js"), "utf8"), sandbox);
-    const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-    const commands = source.slice(source.indexOf("  let desiredPreviewMode"), source.indexOf("  window.EditorChrome ="));
-    vm.runInContext(`
-      const desktopFileIo = false;
-      const lastUiState = null, WIDGET_USES = {};
-      const noop = () => {};
-      const saveProject = noop, openProject = noop, newProject = noop, loadExample = noop;
-      const openBindingWizard = noop, generateProject = noop, showProperties = noop;
-      const fitCanvas = noop, openCommandPalette = noop;
-      ${commands}
-      window.modeCommands = editorCommands;
-    `, sandbox);
-    return { registry: sandbox.modeCommands, feedback };
+    const definitions = [
+      { id: "design", label: "返回编辑", repeatable: true, enabled: () => ctrl.canSwitchMode(), run: () => ctrl.performPreviewAction("design") },
+      { id: "run", label: "交互预览", repeatable: true, enabled: () => ctrl.canSwitchMode(), run: () => ctrl.performPreviewAction("run") },
+      { id: "native", label: () => ["idle", "failed"].includes(ctrl.getSimulatorStage()) ? "原生验证" : "停止原生验证",
+        enabled: () => ctrl.canSwitchMode() && !ctrl.isPreviewModePending(), run: () => ctrl.performPreviewAction("native") },
+    ];
+    registry = sandbox.CommandRegistry.create(definitions, { onResult: (result) => {
+      if (result && result.ok === false && result.error && !result.cancelled) ctrl.reportEditFailure(result);
+    } });
+    return { registry, feedback };
   }
   return { bridge, client, session, sent, timers, webview: sandbox.chrome.webview, editorModeCommands };
 }
@@ -515,5 +522,35 @@ test("the page loads transaction modules before editor composition", () => {
   for (const module of ["bridge.js", "edit_session.js", "command_client.js"]) {
     assert.ok(scripts.indexOf(module) >= 0);
     assert.ok(scripts.indexOf(module) < scripts.indexOf("editor.js"));
+  }
+});
+
+
+test("extracted editor modules load before editor.js and no JS test slices editor.js source", () => {
+  const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+  const scripts = Array.from(html.matchAll(/<script\s+src="([^"]+)"/g), (m) => m[1]);
+  const editorIndex = scripts.indexOf("editor.js");
+  assert.ok(editorIndex > 0, "editor.js must be loaded in index.html");
+  for (const mod of [
+    "stage_pan.js",
+    "command_dispatch.js",
+    "file_dialogs.js",
+    "issues_panel.js",
+    "export_dialog.js",
+    "value_sources.js",
+    "preview_mode_commands.js",
+  ]) {
+    const idx = scripts.indexOf(mod);
+    assert.ok(idx >= 0 && idx < editorIndex, `${mod} must load before editor.js`);
+  }
+  const testDir = __dirname;
+  for (const name of fs.readdirSync(testDir)) {
+    if (!name.endsWith(".test.cjs")) continue;
+    const text = fs.readFileSync(path.join(testDir, name), "utf8");
+    assert.equal(
+      /readFileSync\([^)]*editor\.js/.test(text),
+      false,
+      `${name} must import extracted modules instead of slicing editor.js source`,
+    );
   }
 });

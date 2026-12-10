@@ -34,22 +34,24 @@ function valueSourceHarness() {
         ? [box] : box.children.filter((child) => child.className === "canvas-value-source-badge"),
     },
   };
-  sandbox.window = { innerWidth: 1200, innerHeight: 900 };
-  vm.createContext(sandbox);
-  // Execute the actual renderer and click handler without constructing the
-  // unrelated editor panels. Containers come from the shipped HTML shell.
-  const source = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-  const metadataStart = source.indexOf("  const BINDING_LABELS =");
-  const metadataEnd = source.indexOf("  function queueComponentProperty(", metadataStart);
-  assert.ok(metadataStart >= 0 && metadataEnd > metadataStart, "binding metadata must be declared by the production editor");
-  vm.runInContext(source.slice(metadataStart, metadataEnd), sandbox);
-  const start = source.indexOf("  function showValueSourceDetail(");
-  const end = source.indexOf("  function renderScenarioStatus(", start);
-  assert.ok(start >= 0 && end > start);
-  vm.runInContext(source.slice(start, end), sandbox);
-  const wizardStart = source.indexOf("  function selectedBindingProperties(");
-  const wizardEnd = source.indexOf("  function renderBindingWizardReview(", wizardStart);
-  vm.runInContext(source.slice(wizardStart, wizardEnd), sandbox);
+  const valueSourcesMod = require(path.join(web, "value_sources.js"));
+  const vs = valueSourcesMod.createValueSources({
+    $: sandbox.$,
+    document: sandbox.document,
+    window: { innerWidth: 1200, innerHeight: 900 },
+    askConfirm: async () => false,
+    command: () => {},
+  });
+  const bw = valueSourcesMod.createBindingWizard({
+    $: sandbox.$,
+    document: sandbox.document,
+    getLastUiState: () => sandbox.lastUiState,
+    getLatestRevision: () => sandbox.latestRevision || 0,
+    getBindingWizardState: () => sandbox.bindingWizardState,
+    setBindingWizardState: (next) => { sandbox.bindingWizardState = next; },
+    commandAsync: sandbox.commandAsync || (async () => ({ ok: true })),
+  });
+  Object.assign(sandbox, valueSourcesMod, vs, bw);
   return { sandbox, elements, box };
 }
 
@@ -285,18 +287,24 @@ function resourceDrawerHarness() {
       return sandbox.commandResult;
     },
   };
-  const editor = fs.readFileSync(path.join(web, "editor.js"), "utf8");
-  vm.createContext(sandbox);
-  for (const [start, end] of [
-    ["  function renderLegacyAssets(", "  function renderIssues("],
-    ["  function askConfirm(", "  function updateFileTitle("],
-    ["  async function handleExternalConflict(", "  async function openProject("],
-  ]) {
-    const offset = editor.indexOf(start);
-    const stop = editor.indexOf(end, offset);
-    assert.ok(offset >= 0 && stop > offset);
-    vm.runInContext(editor.slice(offset, stop), sandbox);
-  }
+  const { createFileDialogs } = require(path.join(web, "file_dialogs.js"));
+  const { createIssuesPanel } = require(path.join(web, "issues_panel.js"));
+  const dialogs = createFileDialogs({
+    $: sandbox.$,
+    document: sandbox.document,
+    getDesktopFileIo: () => sandbox.desktopFileIo,
+    flushPendingEdits: sandbox.flushPendingEdits,
+    commandAsync: sandbox.commandAsync,
+  });
+  const issues = createIssuesPanel({
+    $: sandbox.$,
+    document: sandbox.document,
+    getLastUiState: () => sandbox.lastUiState,
+    isConfirmOpen: () => dialogs.isConfirmOpen(),
+    askConfirm: dialogs.askConfirm,
+    commandAsync: sandbox.commandAsync,
+  });
+  Object.assign(sandbox, dialogs, issues);
   return { sandbox, elements, commands, actions };
 }
 

@@ -57,7 +57,19 @@ class CanvasWebRendererTests(unittest.TestCase):
     def test_editor_shell_exists(self) -> None:
         html = (WEB / "index.html").read_text(encoding="utf-8")
         css = (WEB / "editor.css").read_text(encoding="utf-8")
-        js = (WEB / "editor.js").read_text(encoding="utf-8")
+        js = "\n".join(
+            (WEB / name).read_text(encoding="utf-8")
+            for name in (
+                "editor.js",
+                "stage_pan.js",
+                "command_dispatch.js",
+                "file_dialogs.js",
+                "issues_panel.js",
+                "export_dialog.js",
+                "value_sources.js",
+                "preview_mode_commands.js",
+            )
+        )
         inspector = (WEB / "inspector_panel.js").read_text(encoding="utf-8")
         self.assertIn('<script src="inspector_panel.js">', html)
         data_panel = (WEB / "data_center_panel.js").read_text(encoding="utf-8")

@@ -84,6 +84,19 @@ class LayerBoundariesTests(unittest.TestCase):
                         violations.append(f"{rel}:{lineno} imports forbidden module {top_mod!r}")
         self.assertEqual(violations, [], "Layer boundary violations found:\n" + "\n".join(violations))
 
+    def test_editor_service_coordinator_stays_modular(self) -> None:
+        es_lines = len((ROOT / "application" / "editor_service.py").read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual(es_lines, 1100, f"editor_service.py regrew to {es_lines} lines")
+        for mod_name in (
+            "application.workspace_settings",
+            "application.scenario_ops",
+            "application.ui_projection",
+            "application.document_editing",
+            "application.canvas_geometry_ops",
+            "application.editor_state",
+        ):
+            __import__(mod_name)
+
     def test_codegen_api_and_compat_exports(self) -> None:
         self.assertIs(ui_productivity.generate, codegen_api.generate)
         self.assertIs(ui_productivity.lvgl_code, codegen_api.lvgl_code)
