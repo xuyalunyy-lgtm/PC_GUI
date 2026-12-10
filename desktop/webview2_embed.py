@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ from typing import Any, Callable
 from desktop.canvas_http import CanvasHttpBridge, DEFAULT_PREFERRED_PORT
 from infrastructure.paths import PREVIEW_CACHE_DIR, RESOURCE_ROOT
 from infrastructure.project_assets import ProjectAssets
+
+_LOG = logging.getLogger("ui_productivity_gui")
 
 
 MessageHandler = Callable[[str], None]
@@ -595,12 +598,37 @@ class WebView2Host:
                 try:
                     message = json.loads(text)
                 except json.JSONDecodeError:
+                    _LOG.warning("Dropped an unparsable host message (%d bytes)", len(raw))
                     continue
                 if isinstance(message, dict):
-                    self._http.record_inbound_message(message, len(raw))
-                    self._on_http_message(message)
+                    # This is the only reader of host input. A failing message
+                    # must not end it: the window would stay up while every
+                    # later click and command is silently lost.
+                    try:
+                        self._http.record_inbound_message(message, len(raw))
+                        self._on_http_message(message)
+                    except Exception:  # noqa: BLE001
+                        _LOG.exception("Host message handler failed: type=%s name=%s",
+                                       message.get("type"), message.get("name"))
+                        self._report_inbound_failure(message)
         except (OSError, ValueError):
             pass
+
+    def _report_inbound_failure(self, message: dict[str, Any]) -> None:
+        """Answer a failed command so its caller is not left waiting for a reply."""
+        if message.get("type") != "command":
+            return
+        payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
+        request_id = payload.get("request_id")
+        if request_id is None:
+            return
+        try:
+            self.post_json({"type": "command_result", "result": {
+                "ok": False, "command": str(message.get("name") or ""), "request_id": request_id,
+                "severity": "error", "error": "编辑器内核处理该操作时出错，详情见运行日志",
+            }})
+        except Exception:  # noqa: BLE001
+            _LOG.exception("Could not report the failed host message")
 
     def destroy(self) -> None:
         self._available = False
