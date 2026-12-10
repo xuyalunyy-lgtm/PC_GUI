@@ -468,6 +468,8 @@ def _lower_node(widget, cap, dsl_path, c_ident, parent, sibling_index, visual, b
             content=widget_content(widget),
             entry=(widget.get("animation") or {}).get("entry", ""),
             entry_ms=(widget.get("animation") or {}).get("duration_ms", 250),
+            entry_delay_ms=int((widget.get("animation") or {}).get("delay_ms", 0)),
+            entry_easing=str((widget.get("animation") or {}).get("easing", "ease_out")),
             value_ms=(widget.get("animation") or {}).get("value_ms", 0),
     )
 

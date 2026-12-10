@@ -73,6 +73,7 @@ class CanvasWebRendererTests(unittest.TestCase):
                 "widget_tree_ops.js",
                 "symbol_picker.js",
                 "theme_editor.js",
+                "state_preview_timeline.js",
             )
         )
         inspector = (WEB / "inspector_panel.js").read_text(encoding="utf-8")

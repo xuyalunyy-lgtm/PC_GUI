@@ -1728,7 +1728,7 @@
         });
       }
       renderCompositeTemplates(next);
-      renderThemePresets(next); if (next.active_theme_tokens) themeEditorController.sync(next.active_theme_tokens);
+      renderThemePresets(next); if (next.active_theme_tokens) themeEditorController.sync(next.active_theme_tokens); statePreviewController.sync(next); if (Array.isArray(next.page_animations)) timelineController.render(next);
       const addContext = $("add-widget-context");
       if (addContext) {
         const widget = next.selected_widget;
@@ -2637,6 +2637,41 @@
         onToast: showToast,
       })
     : { sync() {} };
+  const statePreviewController = (window.EditorStateTimeline && $("chk-preview-style-state"))
+    ? window.EditorStateTimeline.mountStatePreviewControls({
+        stateButtonsHost: $("style-states"),
+        previewToggle: $("chk-preview-style-state"),
+        bannerPill: $("state-preview-pill"),
+        commandAsync,
+      })
+    : { sync() {} };
+  const timelineController = (window.EditorStateTimeline && $("tl-tracks"))
+    ? window.EditorStateTimeline.mountAnimationTimeline({
+        tracksHost: $("tl-tracks"),
+        rulerHost: $("tl-ruler"),
+        btnAddSelected: $("tl-add-selected"),
+        btnReplay: $("tl-replay"),
+        playheadEl: $("tl-playhead"),
+        getState: () => lastUiState,
+        commandAsync,
+        onReplayCanvas: (tracks) => {
+          const screen = $("screen");
+          if (!screen) return;
+          tracks.forEach((item) => {
+            const node = screen.querySelector(`.widget[data-id="${CSS.escape(item.id)}"]`);
+            if (!node) return;
+            const anim = item.animation || {};
+            const delay = Number(anim.delay_ms || 0);
+            const dur = Number(anim.duration_ms || 250);
+            const entry = anim.entry || "fade";
+            const kf = entry === "fade"
+              ? [{ opacity: 0 }, { opacity: 1 }]
+              : [{ transform: `translateX(${entry === "slide_left" ? 24 : -24}px)` }, { transform: "translateX(0px)" }];
+            try { node.animate(kf, { delay, duration: dur, easing: "ease-out", fill: "backwards" }); } catch (_err) { /* ignore */ }
+          });
+        },
+      })
+    : { render() {} };
   if (window.EditorSymbolPicker && $("btn-insert-lvgl-symbol")) {
     window.EditorSymbolPicker.mountSymbolPicker({
       button: $("btn-insert-lvgl-symbol"),

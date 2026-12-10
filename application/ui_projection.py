@@ -503,6 +503,16 @@ class UiProjectionMixin:
             "generated": self.generation_view.get(),
             "theme_presets": theme_presets_catalog(),
             "active_theme_tokens": theme_tokens_dict(resolve_project_theme(spec)),
+            "preview_state_mode": str(getattr(self, "preview_state_mode", "default") or "default"),
+            "page_animations": [
+                {
+                    "id": str(w.get("id") or ""),
+                    "type": str(w.get("type") or ""),
+                    "animation": dict(w.get("animation") or {}),
+                }
+                for w in self._active_widgets(spec)
+                if isinstance(w, dict) and w.get("animation")
+            ],
             "composite_templates": composite_templates_catalog(),
             "board_targets": self._board_targets_catalog(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),

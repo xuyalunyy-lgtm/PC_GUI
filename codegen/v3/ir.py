@@ -78,6 +78,8 @@ class WidgetIR:
     content: WidgetContent | None = None
     entry: str = ""
     entry_ms: int = 250
+    entry_delay_ms: int = 0
+    entry_easing: str = "ease_out"
     value_ms: int = 0
     scroll_policy: tuple[tuple[str, str], ...] = ()
 

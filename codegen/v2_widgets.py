@@ -123,7 +123,7 @@ def _emit_motion(source, widget, obj, version, visual=None):
     if animation.get("value_ms"):
         prop = "anim_time" if version == "8" else "anim_duration"
         source.line(f"lv_obj_set_style_{prop}({obj}, {animation['value_ms']}, LV_PART_MAIN);")
-    emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual)
+    emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual, delay_ms=animation.get("delay_ms", 0), easing=animation.get("easing", "ease_out"))
 
 
 def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9"):

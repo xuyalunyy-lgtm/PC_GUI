@@ -16,8 +16,27 @@ def motion_header():
     return Path(__file__).with_name("ui_motion.h").read_text(encoding="utf-8")
 
 
-def emit_entry(source, obj, entry, duration, visual=None):
-    if entry:
+EASINGS = {
+    "ease_out": "lv_anim_path_ease_out",
+    "ease_in": "lv_anim_path_ease_in",
+    "ease_in_out": "lv_anim_path_ease_in_out",
+    "linear": "lv_anim_path_linear",
+    "overshoot": "lv_anim_path_overshoot",
+    "bounce": "lv_anim_path_bounce",
+}
+
+
+def emit_entry(source, obj, entry, duration, visual=None, *, delay_ms=0, easing="ease_out"):
+    if not entry:
+        return
+    delay = int(delay_ms or 0)
+    ease = str(easing or "ease_out")
+    if delay > 0 or ease != "ease_out":
+        path_cb = EASINGS.get(ease, "lv_anim_path_ease_out")
+        source.line(f"ui_object_enter_ex({obj}, {KINDS[entry]}, {duration}, 24, {delay}, {path_cb});")
+        if visual and visual != obj:
+            source.line(f"ui_object_enter_ex({visual}, {KINDS[entry]}, {duration}, 24, {delay}, {path_cb});")
+    else:
         source.line(f"ui_object_enter({obj}, {KINDS[entry]}, {duration}, 24);")
         if visual and visual != obj:
             source.line(f"ui_object_enter({visual}, {KINDS[entry]}, {duration}, 24);")

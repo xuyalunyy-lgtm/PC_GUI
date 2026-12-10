@@ -530,6 +530,7 @@
                 <button type="button" data-state="checked">选中</button><button type="button" data-state="disabled">禁用</button>
                 <button type="button" data-state="edited">编辑</button>
               </div>
+              <label class="state-preview-toggle"><input type="checkbox" id="chk-preview-style-state" /> 在画布所见即所得预览所选状态（不修改保存文件）</label>
               <div class="prop-grid">
                 <label>部件<select id="style-part"></select></label>
                 <label>样式属性<select id="style-property"></select></label>
@@ -668,7 +669,8 @@
         </section>
       </aside>
       <div id="splitter-left" class="splitter" role="separator" aria-orientation="vertical"></div>
-      <main id="stage-wrap">
+      <div id="state-preview-pill" class="state-preview-pill" hidden><span class="state-pill-text"></span><button type="button">退出预览</button></div>
+        <main id="stage-wrap">
         <div id="canvas-toolbar" aria-label="画布工具">
           <button type="button" id="scope-breadcrumb" class="scope-breadcrumb" disabled>页面 / main</button>
           <button type="button" id="btn-fit-canvas" title="适应页面"><svg class="ui-icon" aria-hidden="true"><use href="#icon-frame"/></svg>适应页面</button>
@@ -1018,6 +1020,7 @@
           <button type="button" data-panel="i18n">多语言</button>
           <button type="button" data-panel="budget">资源预算</button>
           <button type="button" data-panel="focus">焦点顺序</button>
+          <button type="button" data-panel="timeline">时间轴</button>
           <button type="button" data-panel="code">代码</button>
           <button type="button" data-panel="data">数据</button>
           <button type="button" data-panel="dsl">DSL</button>
@@ -1025,6 +1028,21 @@
         </nav>
         <button type="button" id="btn-close-drawer" title="关闭抽屉">关闭</button>
       </div>
+      <section class="side-panel" data-panel="timeline" aria-label="动效时间轴编辑器">
+        <div class="tl-toolbar">
+          <button type="button" id="tl-add-selected">+ 为选中控件添加入场动效</button>
+          <button type="button" id="tl-replay" class="primary">▶ 原地回放</button>
+          <span class="panel-hint">拖动时间条调整延时（delay_ms），拖动右边缘调整时长（duration_ms），松手一步撤销提交。</span>
+        </div>
+        <div class="tl-header">
+          <div class="tl-meta-head">控件 / 效果 / 缓动</div>
+          <div id="tl-ruler" class="tl-ruler"></div>
+        </div>
+        <div class="tl-body-wrap">
+          <div id="tl-playhead" class="tl-playhead" hidden></div>
+          <div id="tl-tracks" class="tl-tracks"></div>
+        </div>
+      </section>
       <section class="side-panel" data-panel="i18n" aria-label="多语言工作台">
         <div class="project-tools-bar"><label>编辑语种 <select id="i18n-locale"></select></label>
           <label>新语种 <input id="locale-name" list="locale-presets" placeholder="例如 ja" size="10" /></label>
@@ -1309,6 +1327,7 @@
   <script src="widget_tree_ops.js"></script>
   <script src="symbol_picker.js"></script>
   <script src="theme_editor.js"></script>
+  <script src="state_preview_timeline.js"></script>
   <script src="editor.js"></script>
   <script src="presentation_panel.js"></script>
 </body>

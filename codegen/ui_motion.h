@@ -26,7 +26,7 @@ static inline void ui_motion_clear_opacity(lv_anim_t *a)
     lv_obj_remove_local_style_prop((lv_obj_t *)a->var, LV_STYLE_OPA, LV_PART_MAIN);
 }
 
-static inline void ui_object_enter(lv_obj_t *obj, int kind, uint32_t ms, int distance)
+static inline void ui_object_enter_ex(lv_obj_t *obj, int kind, uint32_t ms, int distance, uint32_t delay_ms, lv_anim_path_cb_t path_cb)
 {
     if (!obj || !ms) return;
     lv_anim_t a;
@@ -42,9 +42,15 @@ static inline void ui_object_enter(lv_obj_t *obj, int kind, uint32_t ms, int dis
         lv_anim_set_exec_cb(&a, ui_motion_x);
         lv_anim_set_values(&a, kind == UI_MOVE_LEFT || kind == UI_OVER_LEFT ? distance : -distance, 0);
     }
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_path_cb(&a, path_cb ? path_cb : lv_anim_path_ease_out);
+    if (delay_ms) lv_anim_set_delay(&a, delay_ms);
     lv_anim_set_time(&a, ms);
     lv_anim_start(&a);
+}
+
+static inline void ui_object_enter(lv_obj_t *obj, int kind, uint32_t ms, int distance)
+{
+    ui_object_enter_ex(obj, kind, ms, distance, 0, lv_anim_path_ease_out);
 }
 
 #if LV_USE_SNAPSHOT

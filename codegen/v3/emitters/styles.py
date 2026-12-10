@@ -139,4 +139,4 @@ def emit_widget_styles(source: CWriter, widget: WidgetIR, plan: StylePoolPlan, *
         source.line(f"lv_obj_add_style({target}, &ui_style_{key}, {selector});")
     if embed_font and widget.kind.value == "dropdown" and not any(p.name == "font_size" for p in widget.style_props):
         source.line(f"if (lv_dropdown_get_list({control})) lv_obj_set_style_text_font(lv_dropdown_get_list({control}), &ui_project_font, LV_PART_MAIN);")
-    emit_entry(source, control, widget.entry, widget.entry_ms, obj)
+    emit_entry(source, control, widget.entry, widget.entry_ms, obj, delay_ms=widget.entry_delay_ms, easing=widget.entry_easing)

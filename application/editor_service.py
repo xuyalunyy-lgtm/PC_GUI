@@ -299,6 +299,7 @@ class EditorService(
         self.current_page: str | None = "main"
         self._runtime_data.set_active_page(self._document.spec, self.current_page)
         self.run_mode = False
+        self.preview_state_mode = "default"
         self.language_var = DummyVar("中文")
         self.mode_var = DummyVar("设计模式")
         self.framework_var = DummyVar("lvgl")
@@ -675,6 +676,7 @@ class EditorService(
             "save_component_definition": lambda: self._save_component_definition(payload),
             "insert_component": lambda: self._insert_component_definition(payload),
             "set_grid": lambda: self._set_grid(payload),
+            "set_preview_state": lambda: self._set_preview_state(str(payload.get("state") or "default")),
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
             "upsert_data_point": lambda: self._upsert_data_point(payload),
             "delete_data_point": lambda: self._delete_data_point(payload),

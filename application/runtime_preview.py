@@ -59,6 +59,81 @@ class RuntimePreview(PreviewCompiler):
             cached = self._locale_cache = (spec, locale, translated_project(spec, locale))
         return cached[2]
 
+    def _state_preview_view(self, spec: dict[str, Any], page_name: str) -> dict[str, Any]:
+        """Return an ephemeral view applying previewed state styles onto selected widgets without mutating the document."""
+        mode = str(getattr(self, "preview_state_mode", "default") or "default").strip().lower()
+        if mode == "default" or mode not in {"pressed", "focused", "checked", "disabled", "edited"}:
+            return spec
+        selected = set(self.selected_ids or ())
+        pages = spec.get("pages") or []
+        target_idx = next((i for i, p in enumerate(pages) if isinstance(p, dict) and p.get("name") == page_name), None)
+        if target_idx is None:
+            return spec
+        target_page = pages[target_idx]
+        widgets = target_page.get("widgets") or []
+        mutated = False
+        new_widgets = []
+        for w in widgets:
+            if not isinstance(w, dict):
+                new_widgets.append(w)
+                continue
+            wid = str(w.get("id") or "")
+            main_override: dict[str, Any] = {}
+            ind_override: dict[str, Any] = {}
+            knob_override: dict[str, Any] = {}
+            raw_styles = w.get("styles")
+            if isinstance(raw_styles, list):
+                for rule in raw_styles:
+                    if not isinstance(rule, dict) or rule.get("state") != mode:
+                        continue
+                    part = str(rule.get("part") or "main")
+                    rprops = rule.get("props") if isinstance(rule.get("props"), dict) else {}
+                    if part == "main":
+                        main_override.update(rprops)
+                    elif part == "indicator":
+                        ind_override.update(rprops)
+                    elif part == "knob":
+                        knob_override.update(rprops)
+            elif isinstance(raw_styles, dict):
+                if isinstance((raw_styles.get("main") or {}).get(mode), dict):
+                    main_override.update(raw_styles["main"][mode])
+                if isinstance((raw_styles.get("indicator") or {}).get(mode), dict):
+                    ind_override.update(raw_styles["indicator"][mode])
+                if isinstance((raw_styles.get("knob") or {}).get(mode), dict):
+                    knob_override.update(raw_styles["knob"][mode])
+            should_apply = (not selected or wid in selected) and bool(main_override or ind_override or knob_override or mode == "checked")
+            if not should_apply:
+                new_widgets.append(w)
+                continue
+            cloned = copy.deepcopy(w)
+            st = cloned.setdefault("style", {})
+            if isinstance(main_override, dict):
+                st.update(main_override)
+            if isinstance(ind_override, dict) and "bg_color" in ind_override:
+                st["indicator_color"] = ind_override["bg_color"]
+            if isinstance(knob_override, dict) and "bg_color" in knob_override:
+                st["knob_color"] = knob_override["bg_color"]
+            if mode == "checked" and cloned.get("type") in {"switch", "checkbox", "led"}:
+                cloned["checked"] = True
+            mutated = True
+            new_widgets.append(cloned)
+        if not mutated:
+            return spec
+        cloned_pages = list(pages)
+        cloned_pages[target_idx] = {**target_page, "widgets": new_widgets}
+        return {**spec, "pages": cloned_pages}
+
+    def _set_preview_state(self, state_name: str) -> dict[str, Any]:
+        valid = {"default", "pressed", "focused", "checked", "disabled", "edited"}
+        mode = str(state_name or "default").strip().lower()
+        if mode not in valid:
+            raise ValueError(f"不支持的状态预览模式：{mode}")
+        self.preview_state_mode = mode
+        self.render_preview()
+        label_map = {"default": "默认（关闭状态预览）", "pressed": "按下态", "focused": "聚焦态", "checked": "选中态", "disabled": "禁用态", "edited": "编辑态"}
+        self._set_status(f"画布状态预览：{label_map[mode]}")
+        return {"ok": True, "preview_state_mode": mode}
+
     def build_preview_scene(
         self,
         spec: dict | None = None,
@@ -77,10 +152,10 @@ class RuntimePreview(PreviewCompiler):
         # Only a run-mode render sees the small per-page runtime overlay.
         font_design = spec
         spec = self._localized_view(spec)
-        preview_source = self._runtime_project_view(
-            spec,
-            mutable_page=str(selected_page or ""),
-        ) if selected_run_mode else spec
+        if selected_run_mode:
+            preview_source = self._runtime_project_view(spec, mutable_page=str(selected_page or ""))
+        else:
+            preview_source = self._state_preview_view(spec, str(selected_page or ""))
         if selected_run_mode:
             self._apply_runtime_data_to_project(preview_source)
             preview_source = project_for_display(preview_source)

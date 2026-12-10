@@ -224,6 +224,10 @@ def _adapt_widget(w: V3WidgetIR) -> WidgetIR:
         if w.entry:
             anim["entry"] = w.entry
             anim["duration_ms"] = w.entry_ms
+            if w.entry_delay_ms:
+                anim["delay_ms"] = w.entry_delay_ms
+            if w.entry_easing and w.entry_easing != "ease_out":
+                anim["easing"] = w.entry_easing
         if w.value_ms:
             anim["value_ms"] = w.value_ms
         props["animation"] = anim

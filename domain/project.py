@@ -406,7 +406,8 @@ _STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255
                   "shadow_width": (0, 32767), "outline_width": (0, 32767), "transform_scale": (1, 4096),
                   "shadow_opa": (0, 255), "outline_opa": (0, 255)}
 _ALLOWED_STYLE_KEYS = frozenset(STYLE_PROPERTIES) | frozenset({"indicator_color", "knob_color"})
-_ANIM_ALLOWED_KEYS = frozenset({"entry", "duration_ms", "value_ms"})
+_ANIM_ALLOWED_KEYS = frozenset({"entry", "duration_ms", "delay_ms", "easing", "value_ms"})
+_ANIM_EASINGS = frozenset({"ease_out", "ease_in", "ease_in_out", "linear", "overshoot", "bounce"})
 _ANIM_ENTRIES = frozenset({"fade", "slide_left", "slide_right"})
 _RANGE_WIDGET_TYPES = frozenset({"slider", "bar", "arc"})
 _IMAGE_ALIGNS = frozenset({"contain", "stretch", "cover", "center"})
@@ -433,6 +434,12 @@ def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: di
             if wtype not in {"bar", "slider"}:
                 raise ValueError("仅进度条和滑块支持数值缓动")
             _duration(anim["value_ms"])
+        if "delay_ms" in anim:
+            delay = anim["delay_ms"]
+            if isinstance(delay, bool) or not isinstance(delay, int) or not (0 <= delay <= 60000):
+                raise ValueError(f"{wid}.animation.delay_ms 必须是 0–60000 的整数毫秒")
+        if "easing" in anim and anim["easing"] not in _ANIM_EASINGS:
+            raise ValueError(f"{wid}.animation.easing 必须是 {' / '.join(sorted(_ANIM_EASINGS))}")
     if wtype == "image" and widget.get("image_align", "contain") not in _IMAGE_ALIGNS:
         raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
     if wtype in _RANGE_WIDGET_TYPES:
