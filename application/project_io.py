@@ -631,12 +631,25 @@ class ProjectIO:
         if blocked:
             return blocked
         starter = str(payload.get("starter", "blank"))
-        if starter == "blank":
+        has_wizard_opts = any(
+            payload.get(key) not in (None, "")
+            for key in ("project_name", "width", "height", "lvgl_release", "board_target")
+        )
+        if starter == "blank" and not has_wizard_opts:
             self.new_blank_project()
         else:
-            project = starter_project(starter)
+            project = starter_project(
+                starter,
+                project_name=payload.get("project_name"),
+                width=payload.get("width"),
+                height=payload.get("height"),
+                lvgl_release=payload.get("lvgl_release"),
+            )
             self._load_text(canonical_dsl_text(project), path=None, mark_saved=True)
-            self._set_status("已从模板新建工程")
+            board_target = str(payload.get("board_target") or "").strip()
+            if board_target:
+                self._session_export_settings = {"board_target": board_target, "_doc_open_rev": self._document_open_revision}
+            self._set_status("已从向导新建工程" if has_wizard_opts else "已从模板新建工程")
         return {"ok": True}
 
     def _command_open_example(self, payload: dict[str, Any]) -> dict[str, Any]:

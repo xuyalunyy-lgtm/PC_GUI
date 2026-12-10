@@ -1,5 +1,23 @@
 # LVGLGui 发布说明
 
+## R3–R5 重构、代码生成瘦身与工作台增强
+
+- **R5 双产物离线发行链（基础包 ≤100 MiB）。** `scripts/package_windows.py` 默认 `--bundle split` 原子产出两份发行物：
+  - **基础编辑器便携包**（`LVGLGui-windows-x64.zip`，约 **66.6 MiB**，较旧版 183.6 MiB 缩减 63.7%）：完整保留 WASM 即时预览、中文字体与 Node/`lv_font_conv` 转换工具、图片/GIF 转换及全系列 C 代码生成，断网且应用目录只读即可运行。
+  - **配套 Windows Native SDK**（`LVGLGui-native-sdk-windows-x64.zip`，约 **115.7 MiB**）：包含 LVGL 8.4.0 / 9.5.0 源码、LLVM-MinGW x64、CMake、Ninja、SDL2 x64、`native-sdk-manifest.json` 与许可证索引。通过 `LVGLGui.exe install-sdk <zip>` 离线安装至可写用户目录，安装器校验 `.sha256`、兼容标识与文件完整性，版本不匹配或损坏直接拦截且绝不混用旧缓存。
+  - 轻量开发引导新增 `bootstrap_runtime.ps1 -EditorOnly` / `prepare_runtime.py --profile editor`，工具链下载支持镜像变量（`AGENT_GUI_GITHUB_MIRROR`、`AGENT_GUI_NODE_MIRROR`、`AGENT_GUI_NPM_REGISTRY`）、HTTP `Range` 断点续传与 SHA-256 校验。
+- **R4 宿主双向管道与原生文件对话框。** 桌面与自动化模式默认启用 C# WebView2 宿主 `--stdio-bridge` UTF-8 NDJSON 双向管道（保留 `AGENT_GUI_HTTP_BRIDGE=1` 回退）；打开、保存、另存为与目录选择统一使用宿主模态 WinForms 原生对话框，消除 Tk 弹窗阻塞与遮挡问题。
+- **R3 前端模块化与 Phase 1–4 性能架构升级。**
+  - 高频编辑（属性、移动、缩放、对齐）改走 JSON Pointer 写时复制直写补丁与 O(k) 增量热场景，2,000 控件单属性编辑 P95 从 **112.0 ms** 降至 **3.2–5.6 ms**（提升 20×+）。
+  - `request_code` 移出命令锁异步生成；补齐 >50 ms 锁告警、`threading.excepthook` / `faulthandler` 与分层导入守卫。
+  - `EditorService`（3,794 行 → 856 行）拆分为 5 个职责独立 Mixin；`canvas_web/editor.js` 拆出 9 个独立 UMD 模块，彻底移除前端源码切片测试。
+- **生成代码质量与 MCU 内存优化。**
+  - 修复圆弧标签切页返回丢失单位格式的缺陷，并补齐 8.4/9.5 `-Werror`、C++17 链接与真机回页轮转测试。
+  - 所有公开头文件统一补齐 `extern "C"` C++ 保护；移除页面内重复子控件字体设置与未调用的大栈结构体；回页快照仅保存运行时可变控件；创建失败统一收口 `goto fail`；字面量与常量译文改用 `lv_label_set_text_static`；新增中文缺字形与 Montserrat 字号宏需求检查。
+- **工作台交互增强。**
+  - 左栏新增可折叠、可搜索、支持**直接拖放至画布精确坐标（自动吸附网格并嵌套入目标容器）**的「控件库」面板。
+  - 「新建工程」升级为向导，支持创建前直接指定工程名、模板、屏幕分辨率预设/自定义尺寸、LVGL SDK 版本（9.5.0 / 8.4.0）与默认导出目标板。
+
 ## 状态样式、动效、多语言与资源预算
 
 - **状态与部件。** 在检查器的「外观」顶部选择默认、按下、聚焦、选中、禁用或编辑态，再选当前控件支持的部件。可设置按下缩放（256 为原大）、聚焦描边、选中色和阴影，也能单独恢复某项继承。多选只列共同部件，色盘须点击「应用颜色」才写入。

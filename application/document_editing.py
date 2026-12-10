@@ -830,7 +830,7 @@ class DocumentEditingMixin:
         self._set_status(f"已插入组合模板（{len(created)} 个控件），可直接拖动整体位置")
         return {"ok": True, "template_id": template_id, "root_id": root_id, "count": len(created)}
 
-    def _add_standard_widget(self, widget_type: str) -> None:
+    def _add_standard_widget(self, widget_type: str, *, x: float | None = None, y: float | None = None) -> None:
         if self.run_mode:
             self._set_status("运行模式为只读，请切换到设计模式")
             return
@@ -840,16 +840,20 @@ class DocumentEditingMixin:
         asset = self._place_asset_for(widget_type)
         component = self._component_name_for(spec) if widget_type == "component" else None
         _prefix, _text, width, height = self._widget_place_defaults(widget_type, spec, asset)
-        parent = self._nest_parent_id(spec)
-        if parent:
-            siblings = [item for item in widgets if widget_parent_id(item) == parent]
-            host = widgets_by_id(widgets).get(parent) or {}
-            x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
-            y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+        if x is not None and y is not None:
+            parent, placed_x, placed_y, _ax, _ay = self._resolve_place_parent(spec, float(x), float(y), width, height)
+            self._insert_placed_widget(widget_type, placed_x, placed_y, asset=asset, parent=parent, component=component)
         else:
-            x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
-            y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
-        self._insert_placed_widget(widget_type, x, y, asset=asset, parent=parent, component=component)
+            parent = self._nest_parent_id(spec)
+            if parent:
+                siblings = [item for item in widgets if widget_parent_id(item) == parent]
+                host = widgets_by_id(widgets).get(parent) or {}
+                placed_x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
+                placed_y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+            else:
+                placed_x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
+                placed_y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
+            self._insert_placed_widget(widget_type, placed_x, placed_y, asset=asset, parent=parent, component=component)
         caption = self._widget_type_caption(widget_type)
         if parent:
             self._set_status(f"已在 {parent} 中添加「{caption}」")

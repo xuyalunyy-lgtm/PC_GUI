@@ -67,6 +67,8 @@ def run_self_test(
                 "canvas_web/file_dialogs.js", "canvas_web/issues_panel.js",
                 "canvas_web/export_dialog.js", "canvas_web/value_sources.js",
                 "canvas_web/preview_mode_commands.js",
+                "canvas_web/widget_palette.js",
+                "canvas_web/project_wizard.js",
                 "canvas_web/color_palette.js", "canvas_web/edit_session.js",
                 "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js",
                 "canvas_web/theme_templates.js", "canvas_web/command_client.js",

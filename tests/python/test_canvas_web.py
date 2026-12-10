@@ -68,6 +68,8 @@ class CanvasWebRendererTests(unittest.TestCase):
                 "export_dialog.js",
                 "value_sources.js",
                 "preview_mode_commands.js",
+                "widget_palette.js",
+                "project_wizard.js",
             )
         )
         inspector = (WEB / "inspector_panel.js").read_text(encoding="utf-8")

@@ -266,6 +266,8 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: str) -> 
         "_internal/canvas_web/export_dialog.js",
         "_internal/canvas_web/value_sources.js",
         "_internal/canvas_web/preview_mode_commands.js",
+        "_internal/canvas_web/widget_palette.js",
+        "_internal/canvas_web/project_wizard.js",
         "_internal/fonts/SourceHanSansSC-Regular.otf",
         "_internal/desktop/canvas_webview_host.cs",
         "_internal/infrastructure/simulator_mp4.cpp",

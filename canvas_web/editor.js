@@ -872,19 +872,34 @@
 
   async function newProject() {
     const dialog = $("project-starter-dialog");
-    $("starter-options").replaceChildren(...(lastUiState.project_starters || []).map(starter => {
-      const button = document.createElement("button");
-      button.value = starter.id;
-      button.textContent = starter.label;
-      return button;
-    }));
-    dialog.returnValue = "cancel";
-    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
-    dialog.showModal();
-    await closed;
-    if (dialog.returnValue === "cancel") return;
+    const wizard = window.EditorProjectWizard;
+    let payload = null;
+    if (wizard && typeof wizard.openNewProjectWizard === "function") {
+      payload = await wizard.openNewProjectWizard({
+        dialog,
+        starters: lastUiState.project_starters || [],
+        boardTargets: lastUiState.board_targets || [],
+        lvglReleases: (lastUiState.lvgl_targets || []).map((t) => t.release || t).filter(Boolean).length
+          ? (lastUiState.lvgl_targets || []).map((t) => t.release || t)
+          : ["9.5.0", "8.4.0"],
+        defaultRelease: lastUiState.lvgl_release || "9.5.0",
+      });
+    } else {
+      $("starter-options").replaceChildren(...(lastUiState.project_starters || []).map(starter => {
+        const button = document.createElement("button");
+        button.value = starter.id;
+        button.textContent = starter.label;
+        return button;
+      }));
+      dialog.returnValue = "cancel";
+      const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+      dialog.showModal();
+      await closed;
+      if (dialog.returnValue !== "cancel") payload = { discard: true, starter: dialog.returnValue };
+    }
+    if (!payload) return;
     if (!(await ensureSavedOrDiscard("新建前请处理未保存修改。"))) return;
-    await commandAsync("new_project", { discard: true, starter: dialog.returnValue });
+    await commandAsync("new_project", payload);
   }
 
   async function loadExample() {
@@ -2301,6 +2316,18 @@
     return commandAsync(place ? "arm_place" : "add_widget", { widget_type: type });
   }
 
+  async function chooseWidgetTypeAt(type, x, y) {
+    const flushed = await flushPendingEdits();
+    if (!flushed.ok) return flushed;
+    const reason = widgetUnavailable(type);
+    if (reason) return { ok: false, error: reason };
+    recentWidgetTypes = [type, ...recentWidgetTypes.filter((item) => item !== type)].slice(0, 8);
+    try { window.localStorage.setItem("agent_gui_recent_widgets", JSON.stringify(recentWidgetTypes)); } catch (_err) { /* optional history */ }
+    if (type === "video") return pickVideo();
+    if (type === "image") return pickImage(false);
+    return commandAsync("add_widget", { widget_type: type, x, y });
+  }
+
   function singleWidgetUnavailable(matches, hint) {
     const reason = editUnavailable();
     if (reason) return reason;
@@ -2550,6 +2577,26 @@
     if (popover && hint && hint.parentElement !== popover) popover.appendChild(hint);
   }
   relocateTypeBar();
+  const widgetPaletteController = (window.EditorWidgetPalette && $("widget-library-list"))
+    ? window.EditorWidgetPalette.mountWidgetPalette({
+        container: $("widget-library-list"),
+        searchInput: $("widget-library-search"),
+        toggleButton: $("widget-library-toggle"),
+        contentEl: $("widget-library-content"),
+        stageEl: $("stage"),
+        screenEl: $("screen"),
+        getScreenSize: () => ({
+          width: Number(lastUiState?.screen?.width || lastUiState?.screen_width || 320),
+          height: Number(lastUiState?.screen?.height || lastUiState?.screen_height || 240),
+        }),
+        getGridStep: () => (lastUiState?.grid_enabled ? Number(lastUiState?.grid_size || 8) : 0),
+        isEditEnabled: () => !editUnavailable(),
+        isTypeUnavailable: (type) => widgetUnavailable(type),
+        onClickAdd: (type, place) => { void chooseWidgetType(type, place); },
+        onDropAdd: (type, x, y) => { void chooseWidgetTypeAt(type, x, y); },
+        catalog: window.EditorWidgetCatalog,
+      })
+    : { refresh() {} };
 
   $("btn-replace-video").addEventListener("click", () => { void pickVideo(lastUiState.selected_widget.id); });
   $("btn-pick-image").addEventListener("click", (ev) => {
@@ -2588,6 +2635,7 @@
       if (entry.id === "bind-data") $("binding-entry-hint").textContent = entry.reason || entry.description;
     });
     if (!$("add-widget-popover").hidden) filterWidgetTypes();
+    if (widgetPaletteController) widgetPaletteController.refresh();
   }
   function bindActionButton(button, id) {
     if (!button) return;

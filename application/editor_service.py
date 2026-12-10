@@ -634,7 +634,7 @@ class EditorService(
             "set_presentation": lambda: self._set_presentation(payload),
             "get_route_history": lambda: {"ok": True, "history": list(self._runtime_history) if self.run_mode else []},
             "insert_template": lambda: self._command_insert_template(payload),
-            "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button")),
+            "add_widget": lambda: self._add_standard_widget(str(payload.get("widget_type") or "button"), x=payload.get("x"), y=payload.get("y")),
             "arm_place": lambda: self._arm_place(str(payload.get("widget_type") or "button"), payload.get("asset")),
             "cancel_place": lambda: self._cancel_widget_placement(silent=False),
             "place_widget": lambda: self._command_place(payload),

@@ -307,6 +307,16 @@
           </div>
         </section>
         <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
+        <section id="widget-library-panel" class="side-panel is-open" data-panel="palette">
+          <div class="nav-section-heading">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg><strong>控件库</strong>
+            <button type="button" id="widget-library-toggle" aria-expanded="true" aria-controls="widget-library-content" title="折叠或展开可拖拽控件库">折叠</button>
+          </div>
+          <div id="widget-library-content">
+            <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="widget-library-search" type="search" aria-label="搜索控件库" placeholder="拖到画布或点击添加…" spellcheck="false" /></div>
+            <div id="widget-library-list" class="widget-library-list" aria-label="可拖拽控件库"></div>
+          </div>
+        </section>
         <section class="side-panel is-open" data-panel="widgets">
           <div class="nav-section-heading">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-tree"/></svg><strong>控件层级</strong>
@@ -1095,10 +1105,39 @@
   <a id="file-save" hidden></a>
   <div id="ctx-menu" hidden></div>
   <dialog id="project-starter-dialog" aria-labelledby="starter-title">
-    <form method="dialog"><h2 id="starter-title">新建工程</h2>
-      <p>选择起始画布。尺寸和示例控件都可以继续编辑。</p>
-      <div id="starter-options"></div>
-      <button value="cancel">取消</button>
+    <form method="dialog" class="wizard-form">
+      <h2 id="starter-title">新建工程向导</h2>
+      <p class="wizard-subtitle">选择模板、屏幕分辨率、LVGL SDK 与默认目标板；创建后各项配置仍可随时修改。</p>
+      <div class="wizard-section">
+        <span class="wizard-label">1. 选择起始模板</span>
+        <div id="starter-options"></div>
+      </div>
+      <div class="wizard-grid">
+        <label>工程名称
+          <input id="wizard-project-name" type="text" placeholder="留空使用模板默认名" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>LVGL SDK 版本
+          <select id="wizard-lvgl-release"></select>
+        </label>
+      </div>
+      <div class="wizard-section">
+        <span class="wizard-label">2. 屏幕尺寸（px）</span>
+        <div id="wizard-resolution-presets" class="wizard-presets"></div>
+        <div class="wizard-dims">
+          <label>宽度 <input id="wizard-width" type="number" min="64" max="4096" step="1" value="480" /></label>
+          <span class="wizard-times">×</span>
+          <label>高度 <input id="wizard-height" type="number" min="64" max="4096" step="1" value="320" /></label>
+        </div>
+      </div>
+      <div class="wizard-section">
+        <label>3. 默认导出目标板
+          <select id="wizard-board-target"></select>
+        </label>
+      </div>
+      <div class="wizard-actions">
+        <button type="submit" value="cancel">取消</button>
+        <button type="submit" value="create" class="primary">创建工程</button>
+      </div>
     </form>
   </dialog>
   <dialog id="shortcut-dialog" aria-labelledby="shortcut-title">
@@ -1247,6 +1286,8 @@
   <script src="export_dialog.js"></script>
   <script src="value_sources.js"></script>
   <script src="preview_mode_commands.js"></script>
+  <script src="widget_palette.js"></script>
+  <script src="project_wizard.js"></script>
   <script src="editor.js"></script>
   <script src="presentation_panel.js"></script>
 </body>
