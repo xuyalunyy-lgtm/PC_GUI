@@ -9,6 +9,7 @@
     const $ = deps.$;
     const doc = deps.document || (typeof document !== "undefined" ? document : null);
     const getDesktopFileIo = deps.getDesktopFileIo || (() => true);
+    const getLastUiState = deps.getLastUiState || (() => null);
     const flushPendingEdits = deps.flushPendingEdits || (async () => ({ ok: true, payload: {} }));
     const commandAsync = deps.commandAsync;
     const showToast = deps.showToast || (() => {});
@@ -87,6 +88,16 @@
           onDslSaved();
         }
         return result;
+      }
+      const state = getLastUiState();
+      const docPath = (state && state.document_path) || "";
+      if (saveAs || !docPath) {
+        payload.need_file_dialog = true;
+        if (docPath) {
+          const parts = String(docPath).replace(/\\/g, "/").split("/");
+          payload.initial_file = parts.pop() || "project.json";
+          payload.initial_dir = parts.join("/");
+        }
       }
       const result = await commandAsync(saveAs ? "save_as" : "save", payload);
       if (result && result.conflict && !result.asset_conflict) {

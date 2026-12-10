@@ -544,7 +544,30 @@ class CanvasHttpBridge:
             self._outbound.append(queued)
             self._outbound_condition.notify()
 
+    def record_inbound_message(self, message: dict[str, Any], byte_len: int) -> None:
+        self._record_telemetry("in", message, byte_len)
+
+    def drain_outbound_envelope(self, timeout: float = 0.5) -> bytes | None:
+        """Wait for queued outbound messages and return a single-line UTF-8 JSON envelope."""
+        messages: list[_OutboundMessage] = []
+        with self._outbound_condition:
+            if not self._outbound and not getattr(self, "_stopped", False):
+                self._outbound_condition.wait(timeout=max(0.01, float(timeout)))
+            while self._outbound:
+                messages.append(self._outbound.popleft())
+        if not messages:
+            return None
+        sizes = b",".join(str(len(message.wire)).encode("ascii") for message in messages)
+        parts = [b'{"messages":[']
+        for index, message in enumerate(messages):
+            if index:
+                parts.append(b",")
+            parts.append(message.wire)
+        parts.extend((b'],"message_bytes":[', sizes, b']}'))
+        return b"".join(parts)
+
     def stop(self) -> None:
+        self._stopped = True
         server = self._server
         thread = self._thread
         self._server = None

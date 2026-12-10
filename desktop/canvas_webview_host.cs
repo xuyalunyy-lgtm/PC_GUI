@@ -18,7 +18,29 @@ using Microsoft.Web.WebView2.WinForms;
 /// </summary>
 internal static class Program
 {
-    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
+
+    private static bool MessageBool(System.Collections.Generic.IDictionary<string, object> message, string key)
+    {
+        object value;
+        if (message == null || !message.TryGetValue(key, out value) || value == null) return false;
+        if (value is bool) return (bool)value;
+        bool parsed;
+        return bool.TryParse(Convert.ToString(value), out parsed) && parsed;
+    }
+
+    private static string SafeInitialDir(string candidate)
+    {
+        if (String.IsNullOrWhiteSpace(candidate)) return "";
+        if (Directory.Exists(candidate)) return candidate;
+        try
+        {
+            string parentDir = Path.GetDirectoryName(candidate);
+            if (!String.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir)) return parentDir;
+        }
+        catch { }
+        return "";
+    }
 
     private static bool IsEditorDocument(string editorDocument, string candidate)
     {
@@ -110,6 +132,25 @@ internal static class Program
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
+
+    private static void DisableStdioInheritance()
+    {
+        const int STD_INPUT_HANDLE = -10;
+        const int STD_OUTPUT_HANDLE = -11;
+        const uint HANDLE_FLAG_INHERIT = 1;
+        try
+        {
+            SetHandleInformation(GetStdHandle(STD_INPUT_HANDLE), HANDLE_FLAG_INHERIT, 0);
+            SetHandleInformation(GetStdHandle(STD_OUTPUT_HANDLE), HANDLE_FLAG_INHERIT, 0);
+        }
+        catch { }
+    }
+
     private static void SetTitleBarTheme(IntPtr window, bool dark)
     {
         const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -139,6 +180,7 @@ internal static class Program
         string automationScreenshots = null;
         int automationTimeoutMs = 180000;
         string bridgeToken = null;
+        bool stdioBridge = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -179,6 +221,8 @@ internal static class Program
                 bridgeToken = args[++i];
             else if (arg.StartsWith("--bridge-token=", StringComparison.Ordinal))
                 bridgeToken = arg.Substring(15);
+            else if (arg == "--stdio-bridge")
+                stdioBridge = true;
         }
         bool automation = !String.IsNullOrWhiteSpace(automationScenario)
             || !String.IsNullOrWhiteSpace(automationResult);
@@ -308,6 +352,17 @@ internal static class Program
                 var bridgeClient = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
                     { BaseAddress = new Uri(bridgeBase), Timeout = TimeSpan.FromSeconds(30) };
                 bridgeClient.DefaultRequestHeaders.Add("X-Bridge-Token", bridgeToken);
+                StreamReader stdioIn = null;
+                StreamWriter stdioOut = null;
+                object stdioOutLock = new object();
+                if (stdioBridge)
+                {
+                    DisableStdioInheritance();
+                    var utf8NoBom = new UTF8Encoding(false);
+                    stdioIn = new StreamReader(Console.OpenStandardInput(), utf8NoBom);
+                    stdioOut = new StreamWriter(Console.OpenStandardOutput(), utf8NoBom) { AutoFlush = true };
+                    Console.SetOut(TextWriter.Null);
+                }
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
                 var automationCompletion = new TaskCompletionSource<string>();
                 core.WebMessageReceived += async (source, message) =>
@@ -403,13 +458,110 @@ internal static class Program
                             core.PostWebMessageAsJson(Json.Serialize(pickerResult));
                             return;
                         }
+                        if (messageType == "command" && messageName == "open_file")
+                        {
+                            var commandPayload = MessageObject(parsed, "payload");
+                            string existingPath = MessageString(commandPayload, "path");
+                            if (String.IsNullOrWhiteSpace(existingPath))
+                            {
+                                string requestId = MessageString(commandPayload, "request_id");
+                                string initialDir = SafeInitialDir(MessageString(commandPayload, "initial_dir"));
+                                string selectedFile = null;
+                                using (var dialog = new OpenFileDialog
+                                {
+                                    Title = "打开 DSL",
+                                    Filter = "JSON 工程 (*.json)|*.json|所有文件 (*.*)|*.*",
+                                    CheckFileExists = true,
+                                    InitialDirectory = initialDir,
+                                })
+                                {
+                                    if (dialog.ShowDialog(form) == DialogResult.OK)
+                                        selectedFile = dialog.FileName;
+                                }
+                                if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source)) return;
+                                if (String.IsNullOrWhiteSpace(selectedFile))
+                                {
+                                    core.PostWebMessageAsJson(Json.Serialize(new
+                                    {
+                                        messages = new object[] { new { type = "command_result", result = new {
+                                            command = "open_file", request_id = requestId, ok = false, cancelled = true,
+                                        } } },
+                                    }));
+                                    return;
+                                }
+                                if (commandPayload == null)
+                                {
+                                    commandPayload = new Dictionary<string, object>();
+                                    parsed["payload"] = commandPayload;
+                                }
+                                commandPayload["path"] = selectedFile;
+                                json = Json.Serialize(parsed);
+                            }
+                        }
+                        else if (messageType == "command" && (messageName == "save_as" || messageName == "save"))
+                        {
+                            var commandPayload = MessageObject(parsed, "payload");
+                            string pickedSave = MessageString(commandPayload, "_picked_save_path");
+                            bool needDialog = messageName == "save_as" || MessageBool(commandPayload, "need_file_dialog");
+                            if (needDialog && String.IsNullOrWhiteSpace(pickedSave))
+                            {
+                                string requestId = MessageString(commandPayload, "request_id");
+                                string initialDir = SafeInitialDir(MessageString(commandPayload, "initial_dir"));
+                                string initialFile = MessageString(commandPayload, "initial_file");
+                                if (String.IsNullOrWhiteSpace(initialFile)) initialFile = "project.json";
+                                string selectedFile = null;
+                                using (var dialog = new SaveFileDialog
+                                {
+                                    Title = messageName == "save_as" ? "另存为" : "保存 DSL",
+                                    Filter = "JSON 工程 (*.json)|*.json|所有文件 (*.*)|*.*",
+                                    DefaultExt = "json",
+                                    AddExtension = true,
+                                    OverwritePrompt = true,
+                                    InitialDirectory = initialDir,
+                                    FileName = initialFile,
+                                })
+                                {
+                                    if (dialog.ShowDialog(form) == DialogResult.OK)
+                                        selectedFile = dialog.FileName;
+                                }
+                                if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source)) return;
+                                if (String.IsNullOrWhiteSpace(selectedFile))
+                                {
+                                    core.PostWebMessageAsJson(Json.Serialize(new
+                                    {
+                                        messages = new object[] { new { type = "command_result", result = new {
+                                            command = messageName, request_id = requestId, ok = false, cancelled = true,
+                                        } } },
+                                    }));
+                                    return;
+                                }
+                                if (commandPayload == null)
+                                {
+                                    commandPayload = new Dictionary<string, object>();
+                                    parsed["payload"] = commandPayload;
+                                }
+                                commandPayload["_picked_save_path"] = selectedFile;
+                                json = Json.Serialize(parsed);
+                            }
+                        }
                         // Never retry a command: a response failure does not
                         // prove that a save or edit was not already applied.
                         try
                         {
-                            using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
-                            using (var response = await bridgeClient.PostAsync("api/push", body, bridgeCancel.Token))
-                                response.EnsureSuccessStatusCode();
+                            if (stdioBridge && stdioOut != null)
+                            {
+                                string line = json.Replace("\r", "").Replace("\n", "");
+                                lock (stdioOutLock)
+                                {
+                                    stdioOut.WriteLine(line);
+                                }
+                            }
+                            else
+                            {
+                                using (var body = new StringContent(json, Encoding.UTF8, "application/json"))
+                                using (var response = await bridgeClient.PostAsync("api/push", body, bridgeCancel.Token))
+                                    response.EnsureSuccessStatusCode();
+                            }
                         }
                         catch (Exception ex)
                         {
@@ -476,7 +628,7 @@ internal static class Program
                     if (automation) AutomationTrace(automationResult, "navigation completed: " + navArgs.IsSuccess);
                     if (!navArgs.IsSuccess || !IsEditorDocument(editorDocument, core.Source)) return;
                     relayStarted = true;
-                    var relayTask = RelayOutboundAsync(core, editorDocument, web, bridgeClient, bridgeCancel.Token, automationResult, requestId =>
+                    Action<string> handleAllowClose = requestId =>
                     {
                         if (!closePromptPending || requestId != closeRequestSeq.ToString()) return;
                         allowClose = true;
@@ -485,7 +637,12 @@ internal static class Program
                         {
                             if (!form.IsDisposed) form.Close();
                         }));
-                    }, async pid => await FocusSimulatorAsync(form, pid));
+                    };
+                    Action<int> handleShowSim = async pid => await FocusSimulatorAsync(form, pid);
+                    var relayTask = (stdioBridge && stdioIn != null)
+                        ? RelayStdioOutboundAsync(core, editorDocument, web, stdioIn, bridgeCancel.Token, automationResult, handleAllowClose, handleShowSim)
+                        : RelayOutboundAsync(core, editorDocument, web, bridgeClient, bridgeCancel.Token, automationResult, handleAllowClose, handleShowSim);
+
                 };
                 core.Navigate(editorUri.AbsoluteUri);
                 if (automation) AutomationTrace(automationResult, "navigation requested: " + editorDocument);
@@ -522,6 +679,63 @@ internal static class Program
         timer.Start();
 
         Application.Run(form);
+    }
+
+    private static Task RelayStdioOutboundAsync(
+        CoreWebView2 core,
+        string editorDocument,
+        WebView2 web,
+        StreamReader stdioIn,
+        System.Threading.CancellationToken cancel,
+        string automationResult,
+        Action<string> onAllowClose,
+        Action<int> onShowSimulator)
+    {
+        return Task.Run(() =>
+        {
+            while (!cancel.IsCancellationRequested)
+            {
+                string json;
+                try
+                {
+                    json = stdioIn.ReadLine();
+                }
+                catch (Exception ex)
+                {
+                    if (!cancel.IsCancellationRequested)
+                        AutomationTrace(automationResult, "stdio relay read failed: " + ex);
+                    return;
+                }
+                if (json == null) return;
+                if (String.IsNullOrWhiteSpace(json)) continue;
+                if (cancel.IsCancellationRequested || web.IsDisposed) return;
+                if (json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0)
+                {
+                    foreach (var control in HostControls(json))
+                    {
+                        var name = MessageString(control, "name");
+                        int pid;
+                        if (name == "allow_close") onAllowClose(MessageString(control, "request_id"));
+                        else if (name == "show_simulator" && int.TryParse(MessageString(control, "pid"), out pid) && pid > 0)
+                            onShowSimulator(pid);
+                    }
+                }
+                try
+                {
+                    web.BeginInvoke(new Action(() =>
+                    {
+                        if (!web.IsDisposed && IsEditorDocument(editorDocument, core.Source))
+                            core.PostWebMessageAsJson(json);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    if (!cancel.IsCancellationRequested)
+                        AutomationTrace(automationResult, "stdio relay dispatch failed: " + ex);
+                    return;
+                }
+            }
+        });
     }
 
     private static async Task RelayOutboundAsync(

@@ -583,6 +583,7 @@
     $,
     document,
     getDesktopFileIo: () => desktopFileIo,
+    getLastUiState: () => lastUiState,
     flushPendingEdits: () => flushPendingEdits(),
     commandAsync,
     showToast: (msg, level) => showToast(msg, level),
@@ -852,7 +853,13 @@
   async function openProject() {
     if (!(await ensureSavedOrDiscard("打开前请处理未保存修改。"))) return;
     if (desktopFileIo) {
-      const result = await commandAsync("open_file", { discard: true });
+      const openPayload = { discard: true };
+      if (lastUiState && lastUiState.document_path) {
+        const parts = String(lastUiState.document_path).replace(/\\/g, "/").split("/");
+        parts.pop();
+        openPayload.initial_dir = parts.join("/");
+      }
+      const result = await commandAsync("open_file", openPayload);
       if (result && result.ok === false && !result.cancelled) {
         const msg = result.error || result.message || "打开工程失败";
         $("status").textContent = msg;

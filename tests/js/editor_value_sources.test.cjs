@@ -365,7 +365,7 @@ test("Save and Save As show resource errors with no overwrite choice", async () 
   h.sandbox.commandResult = { ok: false, asset_conflict: true, error: "main.picture.asset: 缺少图片 cover.png" };
   await h.sandbox.saveProject(false);
   assert.equal(status.textContent, h.sandbox.commandResult.error);
-  assert.deepEqual(h.commands, [{ name: "save_as", payload: {} }, { name: "save", payload: {} }]);
+  assert.deepEqual(h.commands, [{ name: "save_as", payload: { need_file_dialog: true } }, { name: "save", payload: { need_file_dialog: true } }]);
   assert.deepEqual(h.actions.children, []);
 
   h.sandbox.commandResult = { ok: false, conflict: true, message: "外部文件已变化" };

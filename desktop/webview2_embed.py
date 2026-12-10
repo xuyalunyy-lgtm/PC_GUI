@@ -347,6 +347,10 @@ class WebView2Host:
         self._base_url = ""
         self._pending_attach_tries = 0
         self._use_sdk_host = mode != LAUNCH_BROWSER_DEBUG
+        self._stdio_bridge = self._use_sdk_host and os.environ.get("AGENT_GUI_HTTP_BRIDGE", "").strip() != "1"
+        self._stdio_stop = threading.Event()
+        self._stdio_in_thread: threading.Thread | None = None
+        self._stdio_out_thread: threading.Thread | None = None
         self._watch_timer: threading.Timer | None = None
 
     @property
@@ -360,6 +364,10 @@ class WebView2Host:
     @property
     def base_url(self) -> str:
         return self._base_url
+
+    @property
+    def bridge_transport(self) -> str:
+        return "stdio" if self._stdio_bridge else "http"
 
     @property
     def bridge_telemetry(self) -> dict[str, Any]:
@@ -450,7 +458,19 @@ class WebView2Host:
                     ])
                     if self._automation_screenshots is not None:
                         command.append(f"--automation-screenshots={self._automation_screenshots}")
-                self._edge_proc = subprocess.Popen(command, cwd=str(host.parent))
+                if self._stdio_bridge:
+                    command.append("--stdio-bridge")
+                    self._stdio_stop.clear()
+                    self._edge_proc = subprocess.Popen(
+                        command,
+                        cwd=str(host.parent),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        bufsize=0,
+                    )
+                    self._start_stdio_threads()
+                else:
+                    self._edge_proc = subprocess.Popen(command, cwd=str(host.parent))
             else:
                 self._use_sdk_host = False
                 self._edge_proc = subprocess.Popen(
@@ -525,8 +545,66 @@ class WebView2Host:
             return 1
         return int(self._edge_proc.wait())
 
+    def _start_stdio_threads(self) -> None:
+        proc = self._edge_proc
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            return
+        self._stdio_out_thread = threading.Thread(
+            target=self._stdio_outbound_loop,
+            args=(proc,),
+            name="webview2-stdio-out",
+            daemon=True,
+        )
+        self._stdio_in_thread = threading.Thread(
+            target=self._stdio_inbound_loop,
+            args=(proc,),
+            name="webview2-stdio-in",
+            daemon=True,
+        )
+        self._stdio_out_thread.start()
+        self._stdio_in_thread.start()
+
+    def _stdio_outbound_loop(self, proc: subprocess.Popen[Any]) -> None:
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        try:
+            while not self._stdio_stop.is_set() and proc.poll() is None:
+                envelope = self._http.drain_outbound_envelope(timeout=0.5)
+                if not envelope:
+                    continue
+                if self._stdio_stop.is_set() or proc.poll() is not None:
+                    break
+                stdin.write(envelope + b"\n")
+                stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def _stdio_inbound_loop(self, proc: subprocess.Popen[Any]) -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        try:
+            while not self._stdio_stop.is_set():
+                raw = stdout.readline()
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    message = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(message, dict):
+                    self._http.record_inbound_message(message, len(raw))
+                    self._on_http_message(message)
+        except (OSError, ValueError):
+            pass
+
     def destroy(self) -> None:
         self._available = False
+        self._stdio_stop.set()
         if self._watch_timer is not None:
             self._watch_timer.cancel()
             self._watch_timer = None
@@ -537,11 +615,24 @@ class WebView2Host:
             except Exception:
                 pass
             self._edge_hwnd = None
-        if self._edge_proc is not None and self._edge_proc.poll() is None:
-            try:
-                self._edge_proc.terminate()
-            except OSError:
-                pass
+        proc = self._edge_proc
+        if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             self._edge_proc = None
         self._http.stop()
         if getattr(self, "_ephemeral_user_data", True):
