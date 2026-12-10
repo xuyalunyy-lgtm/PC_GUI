@@ -29,6 +29,96 @@ _LAYOUT_MISSING = object()
 
 
 class InspectorOps:
+    @staticmethod
+    def _build_ui_widget_row(widget: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": widget.get("id"),
+            "type": widget.get("type"),
+            **({"component": widget["component"]} if widget.get("component") else {}),
+            "parent": widget_parent_id(widget),
+            "text": widget.get("text"),
+            **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
+            "visible": widget.get("visible", True) is not False,
+            "locked": bool(widget.get("locked")),
+            "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
+            "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
+        }
+
+    def _active_collection_path(self, spec: dict[str, Any]) -> list[str | int] | None:
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        if scope and scope.get("kind") == "component":
+            name = str(scope.get("name") or "")
+            for component_index, component in enumerate(spec.get("components") or []):
+                if isinstance(component, dict) and str(component.get("name") or "") == name:
+                    return ["components", component_index, "widgets"]
+            return None
+        for page_index, page in enumerate(spec.get("pages") or []):
+            if isinstance(page, dict) and page.get("name") == self.current_page:
+                return ["pages", page_index, "widgets"]
+        return None
+
+    def _commit_widget_cow_ops(
+        self,
+        operations: list[dict[str, Any]],
+        *,
+        affected_ids: list[str],
+        affected_indices: list[int],
+        record_history: bool,
+        status_text: str | None = None,
+        structural: bool = False,
+        data_changed: bool = False,
+    ) -> dict[str, Any]:
+        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
+        page_label = (
+            f"component:{scope.get('name')}"
+            if scope and scope.get("kind") == "component"
+            else str(self.current_page)
+        )
+        change_set = {
+            "kinds": ["structure"] if structural else ["hot"],
+            "pages": [page_label],
+            "widget_ids": sorted(set(affected_ids)),
+            "hot": not structural,
+            "structural": bool(structural),
+            "data_changed": bool(data_changed or structural),
+        }
+        before = self._document.spec
+        old_active_widgets = self._active_widgets(before)
+        old_rows_cache = getattr(self, "_ui_widget_rows", None)
+        old_contract_cache = getattr(self, "_ui_contract_cache", None)
+        proposal = plan_prevalidated_change(self._document, operations)
+        if record_history:
+            self._push_history()
+        self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
+        self._last_change_set = change_set
+        self._active_widget_cache_key = None
+        new_spec = self._document.spec
+        if not structural and not data_changed and old_contract_cache is not None and old_contract_cache[0] is before:
+            self._ui_contract_cache = (new_spec, old_contract_cache[1])
+        if (
+            not structural
+            and old_rows_cache is not None
+            and old_rows_cache[0] is old_active_widgets
+            and affected_indices
+        ):
+            new_active_widgets = self._active_widgets(new_spec)
+            if len(new_active_widgets) == len(old_rows_cache[1]):
+                updated_rows = list(old_rows_cache[1])
+                for idx in set(affected_indices):
+                    if 0 <= idx < len(new_active_widgets):
+                        updated_rows[idx] = self._build_ui_widget_row(new_active_widgets[idx])
+                self._ui_widget_rows = (new_active_widgets, updated_rows)
+        editor_view = getattr(self, "editor", None)
+        if hasattr(editor_view, "invalidate"):
+            editor_view.invalidate()
+        self._invalidate_runtime_page_state(before, new_spec)
+        self._dirty = True
+        self._schedule_recovery_draft()
+        if status_text is not None:
+            self._set_status(status_text)
+        self.render_preview(new_spec)
+        return {"ok": True}
+
     def _apply_hot_widget_patch_cow(
         self,
         patch: dict[str, Any],
@@ -36,19 +126,18 @@ class InspectorOps:
         *,
         record_history: bool,
     ) -> dict[str, Any] | None:
-        """Apply scalar/style edits with path-level COW.
+        """Apply scalar/style/geometry edits directly as JSON Pointer COW ops.
 
-        Returns ``None`` for legacy/structural patches.  Browser editing uses
-        this path for text, geometry, value and style changes; parent/layout,
-        event, ID and component edits retain the validated legacy path.
+        Returns ``None`` for structural/data patches (ID rename, reparenting,
+        events, bindings, layout containers, selector styles) so those retain
+        full-project validation.
         """
-        if self._on_ui is None:
-            return None
         allowed = {
             "x", "y", "width", "height", "text", "image_align",
             "min_value", "max_value", "value", "checked", "visible", "locked",
             "bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all",
             "font_size", "font_family", "indicator_color", "knob_color", "style",
+            "animation", "samples", "focusable", "focus_order",
         }
         if not patch or any(key not in allowed for key in patch):
             return None
@@ -60,26 +149,14 @@ class InspectorOps:
         if not by_id:
             return {"ok": True, "skipped": True}
 
-        # Locate the active page/component array once; JSON Pointer operations
-        # then copy only the page, widget list and touched widget containers.
-        scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
-        collection_path: list[str | int] | None = None
-        if scope and scope.get("kind") == "component":
-            name = str(scope.get("name") or "")
-            for component_index, component in enumerate(spec.get("components") or []):
-                if isinstance(component, dict) and str(component.get("name") or "") == name:
-                    collection_path = ["components", component_index, "widgets"]
-                    break
-        else:
-            for page_index, page in enumerate(spec.get("pages") or []):
-                if isinstance(page, dict) and page.get("name") == self.current_page:
-                    collection_path = ["pages", page_index, "widgets"]
-                    break
+        collection_path = self._active_collection_path(spec)
         if collection_path is None:
             return None
 
         operations: list[dict[str, Any]] = []
         affected_ids: list[str] = []
+        affected_indices: list[int] = []
+        design_tokens = spec.get("design_tokens", {})
         for target_id in targets:
             entry = by_id.get(str(target_id))
             if entry is None:
@@ -92,41 +169,27 @@ class InspectorOps:
             if str(parent_layout.get("type") or "") in {"flex", "grid"}:
                 local_patch.pop("x", None)
                 local_patch.pop("y", None)
-            candidate = dict(widget)
+            candidate = copy.deepcopy(widget)
             self._apply_patch_to_widget(candidate, widgets, local_patch, multi=len(targets) > 1)
-            validate_editable_widget_values(candidate, design_tokens=spec.get("design_tokens", {}))
+            validate_editable_widget_values(candidate, design_tokens=design_tokens)
             changes = diff_docs(widget, candidate)
             if changes:
                 affected_ids.append(str(target_id))
+                affected_indices.append(index)
                 prefix = "/" + "/".join(str(part) for part in [*collection_path, index])
                 for change in changes:
                     change["path"] = prefix + change["path"]
                 operations.extend(changes)
         if not operations:
             return {"ok": True, "skipped": True}
-        change_set = {
-            "kinds": ["hot"],
-            "pages": [f"component:{scope.get('name')}" if scope and scope.get("kind") == "component" else str(self.current_page)],
-            "widget_ids": sorted(set(affected_ids)),
-            "hot": True,
-            "structural": False,
-        }
-        before = self._document.spec
-        proposal = plan_prevalidated_change(self._document, operations)
-        if record_history:
-            self._push_history()
-        self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
-        self._last_change_set = change_set
-        self._active_widget_cache_key = None
-        self._invalidate_runtime_page_state(before, self._document.spec)
-        self._dirty = True
-        self._schedule_recovery_draft()
-        if len(affected_ids) > 1:
-            self.status.configure(text=f"已应用 {len(affected_ids)} 个控件属性")
-        else:
-            self.status.configure(text=f"已应用 {affected_ids[0]} 属性")
-        self.render_preview(self._document.spec)
-        return {"ok": True}
+        status_msg = f"已应用 {len(affected_ids)} 个控件属性" if len(affected_ids) > 1 else f"已应用 {affected_ids[0]} 属性"
+        return self._commit_widget_cow_ops(
+            operations,
+            affected_ids=affected_ids,
+            affected_indices=affected_indices,
+            record_history=record_history,
+            status_text=status_msg,
+        )
 
     def apply_widget_patch(
         self,
@@ -152,7 +215,7 @@ class InspectorOps:
         if expected_scope is not None and current_scope != str(expected_scope):
             return {"ok": False, "error": "属性提交已过期：编辑作用域已切换", "property_stale": True, "property_sequence": sequence}
         if self.run_mode:
-            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            self._set_status("运行模式为只读，请切换到设计模式")
             return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
         targets = list(self.selected_ids or [])
         if self.selected_widget and self.selected_widget not in targets:
@@ -227,9 +290,9 @@ class InspectorOps:
         self._property_interaction_stamp = now
         self._write_spec_to_editor(spec)
         if len(targets) > 1:
-            self.status.configure(text=f"已应用 {len(targets)} 个控件属性")
+            self._set_status(f"已应用 {len(targets)} 个控件属性")
         else:
-            self.status.configure(text=f"已应用 {self.selected_widget} 属性")
+            self._set_status(f"已应用 {self.selected_widget} 属性")
         self.render_preview(spec)
         return {"ok": True, "property_sequence": sequence}
 
@@ -642,7 +705,7 @@ class InspectorOps:
             if blockers:
                 unique = sorted(set(blockers))
                 message = "缩减 Grid 轨道会导致子项越界，请先调整: " + ", ".join(unique)
-                self.status.configure(text=message)
+                self._set_status(message)
                 return {"ok": False, "error": message, "blockers": unique}
         patch: dict[str, Any] = {}
         if layout is not _LAYOUT_MISSING:
@@ -656,7 +719,7 @@ class InspectorOps:
         try:
             self.apply_widget_patch(patch, interaction_id=str(payload.get("interaction_id") or "layout"))
         except ValueError as exc:
-            self.status.configure(text=str(exc))
+            self._set_status(str(exc))
             return {"ok": False, "error": str(exc)}
         return {"ok": True}
 
@@ -815,7 +878,7 @@ class InspectorOps:
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         state_text = "已加入焦点组" if is_focusable(target) else "已移出焦点组"
-        self.status.configure(text=f"{wid} {state_text}（Encoder / Keypad lv_group）")
+        self._set_status(f"{wid} {state_text}（Encoder / Keypad lv_group）")
         return self._command_get_focus_group()
 
     def _command_set_focus_order(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -862,5 +925,5 @@ class InspectorOps:
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        self.status.configure(text=f"{action_label}（共 {len(ordered_ids)} 项）")
+        self._set_status(f"{action_label}（共 {len(ordered_ids)} 项）")
         return self._command_get_focus_group()

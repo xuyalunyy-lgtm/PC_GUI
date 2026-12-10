@@ -7,17 +7,20 @@ import threading
 from typing import Any, Callable
 
 from application.canvas_bridge import CanvasState
-from application.canvas_scene import build_scene
+from application.canvas_scene import build_scene, build_widget_node
 from application.preview_compiler import PreviewCompiler
 from application.run_pipeline import RunStage
 from domain.data_binding_graph import apply_transform, iter_binding_routes
 from domain.data_contract import parse_binding
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import project_target
+from domain.presentation import palettes
 from domain.project import (
+    CONTAINER_TYPES,
     is_project_spec,
     textarea_for_keyboard,
     widget_abs_xy,
+    widget_parent_id,
 )
 from infrastructure.project_assets import ProjectAssets
 
@@ -114,20 +117,38 @@ class RuntimePreview(PreviewCompiler):
                 message.setdefault("protocol", 2)
                 if message.get("type") == "patch":
                     message["change_set"] = message.get("change_set") or self._classify_patch_operations(message.get("operations") or [])
-                built_scene = self.build_preview_scene(snapshot, include_program=False)
-                built_scene["document_revision"] = message["revision"]
-                # Hot edits still need an authoritative correction. If the
-                # previous scene is for another page or scope, send the scene.
                 previous = self._last_bridge_scene
-                if (message["type"] == "patch" and message["change_set"].get("hot") and previous
-                        and previous.get("document_revision") == message["base_revision"]
-                        and previous["page"] == built_scene["page"]
-                        and previous["edit_scope"] == built_scene["edit_scope"]
-                        and previous["runtime_revision"] == built_scene["runtime_revision"]):
-                    message["scene_delta"] = self._scene_delta(previous, built_scene)
+                fast_scene = None
+                if (
+                    message["type"] == "patch"
+                    and message["change_set"].get("hot")
+                    and not message["change_set"].get("structural")
+                    and previous
+                    and previous.get("document_revision") == message["base_revision"]
+                ):
+                    fast_scene = self._try_incremental_hot_scene(
+                        previous,
+                        snapshot,
+                        message["change_set"],
+                        int(message["revision"]),
+                    )
+                if fast_scene is not None:
+                    built_scene, delta = fast_scene
+                    message["scene_delta"] = delta
                 else:
-                    message["scene"] = built_scene
-                    message["scene_delta"] = {"kind": "full"}
+                    built_scene = self.build_preview_scene(snapshot, include_program=False)
+                    built_scene["document_revision"] = message["revision"]
+                    # Hot edits still need an authoritative correction. If the
+                    # previous scene is for another page or scope, send the scene.
+                    if (message["type"] == "patch" and message["change_set"].get("hot") and previous
+                            and previous.get("document_revision") == message["base_revision"]
+                            and previous["page"] == built_scene["page"]
+                            and previous["edit_scope"] == built_scene["edit_scope"]
+                            and previous["runtime_revision"] == built_scene["runtime_revision"]):
+                        message["scene_delta"] = self._scene_delta(previous, built_scene)
+                    else:
+                        message["scene"] = built_scene
+                        message["scene_delta"] = {"kind": "full"}
                 self._last_bridge_scene = built_scene
                 message["options"] = self._canvas_options_payload()
                 self._published_canvas_options = message["options"]
@@ -140,6 +161,125 @@ class RuntimePreview(PreviewCompiler):
             self._canvas_host.post_json(message)
             if message.get("type") in {"load", "patch"}:
                 self._schedule_preview_compile(self._document.spec, int(message["revision"]), operations=message.get("operations"))
+
+    def _try_incremental_hot_scene(
+        self,
+        previous: dict[str, Any],
+        snapshot: dict[str, Any],
+        change_set: dict[str, Any],
+        revision: int,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Update only touched leaf widget nodes in O(k) instead of rebuilding the whole page."""
+        if self.run_mode or self._canvas_locale:
+            return None
+        affected_ids = [str(wid) for wid in (change_set.get("widget_ids") or []) if wid]
+        if not affected_ids or len(affected_ids) > 32:
+            return None
+        expected_page = (
+            f"component:{self._edit_scope.get('name')}"
+            if isinstance(self._edit_scope, dict) and self._edit_scope.get("kind") == "component"
+            else str(self.current_page or "")
+        )
+        if previous.get("page") != expected_page:
+            return None
+        if previous.get("edit_scope") != (self._edit_scope if isinstance(self._edit_scope, dict) else None):
+            return None
+        if int(previous.get("runtime_revision", -1)) != int(self._runtime_state_revision):
+            return None
+        if list(self.selected_ids) != list(previous.get("selected_ids") or []):
+            return None
+        prev_grid = previous.get("grid") if isinstance(previous.get("grid"), dict) else {}
+        if bool(self.grid_enabled.get()) != bool(prev_grid.get("enabled")):
+            return None
+        if self._grid_size() != prev_grid.get("size"):
+            return None
+        if bool(self._layout_assist or self._preview_display_mode == "compare") != bool(previous.get("layout_assist")):
+            return None
+
+        widgets = self._active_widgets(snapshot)
+        by_id = {str(w.get("id") or ""): w for w in widgets if isinstance(w, dict) and w.get("id")}
+        prev_nodes = previous.get("nodes") or []
+        node_index_by_id = {str(node.get("id") or ""): idx for idx, node in enumerate(prev_nodes) if node.get("id")}
+        affected_set = set(affected_ids)
+
+        # Reject if any widget has a touched widget as its parent (children would need shifting).
+        for w in widgets:
+            if isinstance(w, dict) and widget_parent_id(w) in affected_set:
+                return None
+
+        palette = next(iter(palettes(snapshot).values()), {}) if snapshot.get("design_tokens") else {}
+        selected_set = set(self.selected_ids)
+        asset_url_for = self._resources.url
+        new_nodes = list(prev_nodes)
+        upsert_nodes: list[dict[str, Any]] = []
+
+        for wid in affected_ids:
+            widget = by_id.get(wid)
+            node_idx = node_index_by_id.get(wid)
+            if widget is None or node_idx is None:
+                return None
+            wtype = str(widget.get("type") or "")
+            if wtype in CONTAINER_TYPES or wtype == "component":
+                return None
+            # Only fast-path plain integer geometry; percentage / content sizing uses layout_engine.
+            raw_x = widget.get("x", 0)
+            raw_y = widget.get("y", 0)
+            raw_w = widget.get("width")
+            raw_h = widget.get("height")
+            if not (isinstance(raw_x, int) and not isinstance(raw_x, bool) and isinstance(raw_y, int) and not isinstance(raw_y, bool)):
+                return None
+            if raw_w is not None and not (isinstance(raw_w, int) and not isinstance(raw_w, bool)):
+                return None
+            if raw_h is not None and not (isinstance(raw_h, int) and not isinstance(raw_h, bool)):
+                return None
+            parent_id = widget_parent_id(widget)
+            if parent_id:
+                parent_widget = by_id.get(parent_id)
+                parent_layout = (parent_widget.get("layout") if isinstance(parent_widget, dict) else None) or {}
+                if isinstance(parent_layout, dict) and str(parent_layout.get("type") or "absolute") in {"flex", "grid"}:
+                    return None
+                parent_idx = node_index_by_id.get(parent_id)
+                if parent_idx is None:
+                    return None
+                parent_node = prev_nodes[parent_idx]
+                px, py = int(parent_node["x"]), int(parent_node["y"])
+            else:
+                px, py = 0, 0
+            old_node = prev_nodes[node_idx]
+            geom = {
+                "x": px + raw_x,
+                "y": py + raw_y,
+                "w": raw_w if raw_w is not None else int(old_node["w"]),
+                "h": raw_h if raw_h is not None else int(old_node["h"]),
+            }
+            asset_url = asset_url_for(str(widget.get("asset"))) if widget.get("asset") else None
+            updated = build_widget_node(
+                widget,
+                geom,
+                selected=wid in selected_set,
+                asset_url=asset_url,
+                palette=palette,
+            )
+            updated["parent_layout"] = "absolute"
+            updated["grid_cell"] = copy.deepcopy(widget.get("grid")) if isinstance(widget.get("grid"), dict) else None
+            new_nodes[node_idx] = updated
+            if updated != old_node:
+                upsert_nodes.append(updated)
+
+        built_scene = {
+            **previous,
+            "nodes": new_nodes,
+            "document_revision": revision,
+        }
+        delta = {
+            "kind": "incremental",
+            "upsert_nodes": upsert_nodes,
+            "remove_ids": [],
+            "selected_ids": list(built_scene.get("selected_ids") or []),
+            "screen": built_scene.get("screen"),
+            "runtime_revision": built_scene.get("runtime_revision"),
+        }
+        return built_scene, delta
 
     @staticmethod
     def _classify_patch_operations(operations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -409,7 +549,7 @@ class RuntimePreview(PreviewCompiler):
                 self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                 return
         except (ValueError, TypeError, KeyError) as exc:
-            self.status.configure(text=f"画布意图失败: {exc}")
+            self._set_status(f"画布意图失败: {exc}")
 
     def _set_run_mode(self, run: bool) -> None:
         english = str(self.language_var.get()) == "English"
@@ -420,7 +560,7 @@ class RuntimePreview(PreviewCompiler):
             self.run_mode = bool(run)
         else:
             self._mode_changed()
-        self.status.configure(text=(
+        self._set_status((
             ("Interactive preview enabled" if run else "Edit mode enabled") if english else
             ("交互预览已开启，可操作画布控件" if run else "已返回编辑，可选择和调整控件")
         ))
@@ -437,7 +577,7 @@ class RuntimePreview(PreviewCompiler):
                 self._bump_runtime_state_revision()
             self._run_focus_id = None
         state = "disabled" if self.run_mode else "normal"
-        self.screen_width.configure(state=state)
+        self._set_screen_editable(not self.run_mode)
         self.page_list.configure(state=state)
         self._push_instant_canvas()
 
@@ -486,7 +626,7 @@ class RuntimePreview(PreviewCompiler):
         if self._preview_display_mode == "compare" and self._preview_session.snapshot is not None:
             self.canvas._tags["lvgl_snapshot"] = ["snap"]
         screen = spec.get("screen") or {}
-        self.chrome_summary.configure(text=f"{screen.get('width', 320)} × {screen.get('height', 240)}")
+        self._sync_screen_state(spec)
 
     def render_preview(self, spec: dict | None = None) -> None:
         spec = spec or self._document.spec
@@ -517,7 +657,7 @@ class RuntimePreview(PreviewCompiler):
             if progress_callback is not None:
                 progress_callback(message)
                 return
-            self.status.configure(text=message)
+            self._set_status(message)
             self._log(message)
             self._emit_ui()
 
@@ -569,14 +709,14 @@ class RuntimePreview(PreviewCompiler):
             # Capture this request's token before a later stop/retry replaces it.
             cancel_event = self._run_controller.cancel_event_for(request)
             self._preview_session.begin_rebuild("验证 LVGL")
-            self.status.configure(text="正在准备 LVGL 模拟器…")
+            self._set_status("正在准备 LVGL 模拟器…")
             self._emit_ui()
 
         def progress(message: str) -> None:
             with self._command_lock:
                 if not self._run_controller.is_current(request):
                     return
-                self.status.configure(text=message)
+                self._set_status(message)
                 self._log(message)
                 self._emit_ui()
 
@@ -595,7 +735,7 @@ class RuntimePreview(PreviewCompiler):
                             return
                         for line in status:
                             self._log(line)
-                        self.status.configure(text="正在构建 LVGL 模拟器…")
+                        self._set_status("正在构建 LVGL 模拟器…")
                         self._emit_ui()
                     output = request.output_dir
                     output.mkdir(parents=True, exist_ok=True)
@@ -616,14 +756,14 @@ class RuntimePreview(PreviewCompiler):
                         if code != 0:
                             self._preview_session.fail_current("构建失败")
                             self._run_controller.fail(request)
-                            self.status.configure(text="LVGL 模拟器构建失败，见运行日志")
+                            self._set_status("LVGL 模拟器构建失败，见运行日志")
                             self._emit_ui()
                             return
                         exe = find_executable(project)
                         if exe is None or not exe.is_file():
                             self._preview_session.fail_current("未找到模拟器可执行文件")
                             self._run_controller.fail(request)
-                            self.status.configure(text="未找到 ui_lvgl_simulator.exe")
+                            self._set_status("未找到 ui_lvgl_simulator.exe")
                             self._emit_ui()
                             return
                         from infrastructure.processes import consoleless_process_options
@@ -633,7 +773,7 @@ class RuntimePreview(PreviewCompiler):
                         )
                         self._run_controller.complete(request, running=True)
                         self._preview_session.state = "live"
-                        self.status.configure(text=f"LVGL 模拟器已启动: {exe.name}")
+                        self._set_status(f"LVGL 模拟器已启动: {exe.name}")
                         self._log(f"已启动模拟器: {exe}")
                         self._watch_simulator_process(self._simulator_process)
                         if self._canvas_host is not None:
@@ -649,7 +789,7 @@ class RuntimePreview(PreviewCompiler):
                         return
                     self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
                     self._preview_session.fail_current(str(exc))
-                    self.status.configure(text=f"验证 LVGL 失败: {exc}")
+                    self._set_status(f"验证 LVGL 失败: {exc}")
                     self._emit_ui()
 
         threading.Thread(target=worker, daemon=True, name="lvgl-simulator").start()
@@ -666,7 +806,7 @@ class RuntimePreview(PreviewCompiler):
                     pass
             self._validation_armed = False
             self._preview_session.reset("stopped")
-            self.status.configure(text="已停止 LVGL 模拟器")
+            self._set_status("已停止 LVGL 模拟器")
             self._emit_ui()
 
     def _watch_simulator_process(self, process: Any) -> None:
@@ -699,10 +839,10 @@ class RuntimePreview(PreviewCompiler):
             self._run_controller.stage = RunStage.IDLE
         self._preview_session.reset("stopped")
         if code in (0, None):
-            self.status.configure(text="LVGL 模拟器窗口已关闭")
+            self._set_status("LVGL 模拟器窗口已关闭")
         else:
-            self.status.configure(text=f"LVGL 模拟器已退出 ({code})")
-        self._log(self.status.cget("text"))
+            self._set_status(f"LVGL 模拟器已退出 ({code})")
+        self._log(self._status_text())
         if emit:
             self._emit_ui()
         return True
@@ -999,11 +1139,11 @@ class RuntimePreview(PreviewCompiler):
             outbound = apply_transform(value, transform, direction="write")
             result = self._runtime_data.request_write(point_id, outbound)
         except ValueError as exc:
-            self.status.configure(text=str(exc))
+            self._set_status(str(exc))
             return
         self._bump_runtime_state_revision()
         request_id = str(result.get("request_id") or "")
-        self.status.configure(text=(f"等待设备确认：{point_id}" if request_id else f"已合并待发送值：{point_id}"))
+        self._set_status((f"等待设备确认：{point_id}" if request_id else f"已合并待发送值：{point_id}"))
         self._arm_runtime_timeout()
 
     def _request_runtime_bound_widget_values(self, widget: dict[str, Any]) -> None:
@@ -1034,9 +1174,9 @@ class RuntimePreview(PreviewCompiler):
         self._arm_runtime_timeout()
         self._bump_runtime_state_revision()
         if message:
-            self.status.configure(text=message)
+            self._set_status(message)
         elif expired_commands:
-            self.status.configure(text="runtime command timeout: " + str(len(expired_commands)))
+            self._set_status("runtime command timeout: " + str(len(expired_commands)))
         self.render_preview()
 
     def _inject_runtime_data(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1111,9 +1251,9 @@ class RuntimePreview(PreviewCompiler):
                     if expired or expired_commands:
                         self._bump_runtime_state_revision()
                         if expired_commands and not expired:
-                            self.status.configure(text="runtime command timeout: " + str(len(expired_commands)))
+                            self._set_status("runtime command timeout: " + str(len(expired_commands)))
                         elif expired:
-                            self.status.configure(text="设备写入确认超时：" + "、".join(expired))
+                            self._set_status("设备写入确认超时：" + "、".join(expired))
                         self.render_preview()
                         self._emit_ui(include_scene=False, include_analysis=False, lean=True)
                     self._arm_runtime_timeout()
@@ -1312,7 +1452,7 @@ class RuntimePreview(PreviewCompiler):
         if layer in {"session", "all"}:
             self._presentation_session = self._run_epoch
         self._bump_runtime_state_revision()
-        self.status.configure(text=f"已重置运行态：{layer}")
+        self._set_status(f"已重置运行态：{layer}")
         self.render_preview()
         return {"ok": True, "layer": layer}
 
@@ -1614,7 +1754,7 @@ class RuntimePreview(PreviewCompiler):
             widget["_runtime_target"] = target_scope
         source_scope = target_scope
         if widget is None:
-            self.status.configure(text=f"运行态未找到控件: {widget_id}")
+            self._set_status(f"运行态未找到控件: {widget_id}")
             return
         wtype = str(widget.get("type") or "")
         changed = False
@@ -1666,9 +1806,9 @@ class RuntimePreview(PreviewCompiler):
             command_result = self._runtime_commands.invoke(command_id, copy.deepcopy(event.get("payload")))
             if command_result.get("ok"):
                 self._bump_runtime_state_revision()
-                self.status.configure(text=f"已发送命令：{command_id}")
+                self._set_status(f"已发送命令：{command_id}")
             else:
-                self.status.configure(text=f"命令发送失败：{command_result.get('error') or command_id}")
+                self._set_status(f"命令发送失败：{command_result.get('error') or command_id}")
         if action == "navigate":
             target = str(event.get("page") or "").strip()
             page_names = [str(page.get("name")) for page in project.get("pages") or []]
@@ -1683,11 +1823,11 @@ class RuntimePreview(PreviewCompiler):
                 self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
-                self.status.configure(text=f"已跳转到页面 {target}")
+                self._set_status(f"已跳转到页面 {target}")
                 if render:
                     self.render_preview()
             else:
-                self.status.configure(text=f"跳转失败，页面不存在 {target or '(空)'}")
+                self._set_status(f"跳转失败，页面不存在 {target or '(空)'}")
             return
         if action == "back":
             target = self._runtime_history.pop() if self._runtime_history else project.get("initial_page")
@@ -1699,7 +1839,7 @@ class RuntimePreview(PreviewCompiler):
                 self._bump_runtime_state_revision()
                 self.selected_widget = None
                 self.selected_ids = []
-                self.status.configure(text=f"已返回页面 {target}")
+                self._set_status(f"已返回页面 {target}")
             if render:
                 self.render_preview()
             return
@@ -1709,7 +1849,7 @@ class RuntimePreview(PreviewCompiler):
             if target_widget is not None and target_widget_scope:
                 target_widget["_runtime_target"] = target_widget_scope
             if target_widget is None:
-                self.status.configure(text=f"事件目标不存在: {target_id or '(空)'}")
+                self._set_status(f"事件目标不存在: {target_id or '(空)'}")
             elif action == "toggle":
                 if self._apply_run_toggle(target_widget):
                     changed = True
@@ -1732,7 +1872,7 @@ class RuntimePreview(PreviewCompiler):
                     except (TypeError, ValueError):
                         value_number = None
                     if value_number is None:
-                        self.status.configure(text="设置数值失败：值不是有效整数")
+                        self._set_status("设置数值失败：值不是有效整数")
                     elif target_widget.get("value") != value_number:
                         target_widget["value"] = value_number
                         changed = True
@@ -1748,16 +1888,16 @@ class RuntimePreview(PreviewCompiler):
                         value_opa = None
                     style = dict(target_widget.get("style") or {})
                     if value_opa is None:
-                        self.status.configure(text="设置透明度失败：值必须在 0–255 之间")
+                        self._set_status("设置透明度失败：值必须在 0–255 之间")
                     elif style.get("opa") != value_opa:
                         style["opa"] = value_opa
                         target_widget["style"] = style
                         changed = True
                 else:
-                    self.status.configure(text=f"设置属性失败：不支持字段 {prop or '(空)'}")
+                    self._set_status(f"设置属性失败：不支持字段 {prop or '(空)'}")
         elif action == "callback":
             name = str(event.get("name") or "").strip()
-            self.status.configure(text=f"已触发用户回调 {name or '(未命名)'}；预览不会执行外部 C 代码")
+            self._set_status(f"已触发用户回调 {name or '(未命名)'}；预览不会执行外部 C 代码")
         if changed:
             self._request_runtime_bound_widget_values(widget)
             if action in {"toggle", "show", "hide", "set"} and target_widget is not None:

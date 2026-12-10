@@ -90,7 +90,7 @@ class ProjectIO:
                 return payload, busy
             if chosen is None:
                 with self._command_lock:
-                    self.status.configure(text="已取消打开")
+                    self._set_status("已取消打开")
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "path": str(chosen)}, None
 
@@ -114,7 +114,7 @@ class ProjectIO:
                 return payload, busy
             if chosen is None:
                 with self._command_lock:
-                    self.status.configure(text="已取消保存")
+                    self._set_status("已取消保存")
                 return payload, {"ok": False, "cancelled": True}
             return {**payload, "_picked_save_path": str(chosen)}, None
 
@@ -281,7 +281,7 @@ class ProjectIO:
             return self._publish_export(request)
 
         request_id = str(payload.get("request_id") or f"generate-{time.monotonic_ns()}")
-        self.status.configure(text="正在生成文件…")
+        self._set_status("正在生成文件…")
         worker = threading.Thread(target=self._run_generate_async, args=(request_id, request),
                                   name="editor-generate", daemon=True)
         self._generate_thread = worker
@@ -374,7 +374,7 @@ class ProjectIO:
         self.selected_ids = [video["id"]]
         self.selected_image_widget = None
         self._commit_project_setting(spec)
-        self.status.configure(text=f"视频：{chosen.name}。可调整播放区域，点「原生验证」播放。")
+        self._set_status(f"视频：{chosen.name}。可调整播放区域，点「原生验证」播放。")
         return {"ok": True}
 
     def _import_image(self, payload: dict) -> None:
@@ -409,7 +409,7 @@ class ProjectIO:
             self._commit_project_setting(spec)
             return
         if self.run_mode:
-            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            self._set_status("运行模式为只读，请切换到设计模式")
             return
         filename = str(payload.get("filename") or payload.get("name") or "image.png")
         raw = payload.get("data") or payload.get("bytes") or ""
@@ -423,7 +423,7 @@ class ProjectIO:
         selected = self._selected_widget_dict(spec)
         if replace and selected and selected.get("type") == "image":
             self.apply_widget_patch({"asset": asset})
-            self.status.configure(text=f"已导入图片 {asset}")
+            self._set_status(f"已导入图片 {asset}")
             return
         widgets = self._active_widgets(spec)
         screen = spec["screen"]
@@ -438,7 +438,7 @@ class ProjectIO:
             x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
             y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
         self._insert_placed_widget("image", x, y, asset=asset, parent=parent)
-        self.status.configure(text=f"已导入并添加图片 {asset}")
+        self._set_status(f"已导入并添加图片 {asset}")
 
     def _set_dirty(self, dirty: bool) -> None:
         self._dirty = bool(dirty)
@@ -469,6 +469,7 @@ class ProjectIO:
 
     def _capture_save_baseline(self, *, path: Path | None, disk_digest: str | None = None) -> None:
         self._document_path = Path(path).absolute() if path else None
+        self._saved_spec = self._document.spec
         self._saved_fingerprint = self._current_fingerprint()
         self._disk_fingerprint = disk_digest if disk_digest is not None or path is None else file_digest(path)
         self._dsl_draft = None
@@ -531,13 +532,13 @@ class ProjectIO:
                     col = getattr(exc, "colno", None)
                     where = f" 第 {line} 行第 {col} 列" if line else ""
                     message = f"DSL 语法错误{where}: {exc.msg}"
-                    self.status.configure(text=message)
+                    self._set_status(message)
                     return {"ok": False, "error": message, "dsl_error": True, "line": line, "column": col}
                 except ValueError as exc:
                     self._dsl_draft = text
                     self._dirty = True
                     self._schedule_recovery_draft()
-                    self.status.configure(text=f"DSL 校验失败: {exc}")
+                    self._set_status(f"DSL 校验失败: {exc}")
                     return {"ok": False, "error": str(exc), "dsl_error": True}
                 # Deleting project_id from the DSL text must not silently give the
                 # document a new identity; an explicitly edited ID is kept as typed.
@@ -601,10 +602,7 @@ class ProjectIO:
         self.framework_var.set("lvgl")
         self.target_version_var.set(f"LVGL {project_target(project).release}")
         screen = project.get("screen", {"width": 320, "height": 240})
-        self.screen_width.delete(0, "end")
-        self.screen_width.insert(0, str(screen.get("width", 320)))
-        self.screen_height.delete(0, "end")
-        self.screen_height.insert(0, str(screen.get("height", 240)))
+        self._sync_screen_state(project)
         # Opening/replacing a project starts a new runtime session.  This is
         # deliberately separate from ordinary document edits: device values
         # never become DSL content or undo history.
@@ -614,8 +612,11 @@ class ProjectIO:
         self._runtime_commands.configure(project, preserve=False)
         self._runtime_data.set_active_page(project, str(self.current_page or ""))
         self._arm_runtime_timeout()
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", canonical_dsl_text(project))
+        if hasattr(self.editor, "invalidate"):
+            self.editor.invalidate()
+        else:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", canonical_dsl_text(project))
         self._run_focus_id = None
         self._clear_runtime_page_state()
         self.render_preview()
@@ -635,7 +636,7 @@ class ProjectIO:
         else:
             project = starter_project(starter)
             self._load_text(canonical_dsl_text(project), path=None, mark_saved=True)
-            self.status.configure(text="已从模板新建工程")
+            self._set_status("已从模板新建工程")
         return {"ok": True}
 
     def _command_open_example(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -644,7 +645,7 @@ class ProjectIO:
             return blocked
         path = CONTROL_GALLERY_EXAMPLE if CONTROL_GALLERY_EXAMPLE.is_file() else EXAMPLE
         self._load_text(path.read_text(encoding="utf-8"), path=None, mark_saved=True)
-        self.status.configure(text="已加载示例")
+        self._set_status("已加载示例")
         return {"ok": True}
 
     def _command_open_text(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -670,7 +671,7 @@ class ProjectIO:
             if path is not None:
                 self._record_recent_project(path)
         except (ValueError, OSError) as exc:
-            self.status.configure(text=f"打开失败: {exc}")
+            self._set_status(f"打开失败: {exc}")
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": str(path) if path else None}
 
@@ -687,7 +688,7 @@ class ProjectIO:
             initial = self._document_path.parent if self._document_path else Path.home()
             path = pick_open_json_file(title="打开 DSL", initialdir=initial)
             if path is None:
-                self.status.configure(text="已取消打开")
+                self._set_status("已取消打开")
                 return {"ok": False, "cancelled": True}
         try:
             recover_publication(document=path)
@@ -696,9 +697,9 @@ class ProjectIO:
                             disk_digest=hashlib.sha256(raw).hexdigest())
             self._record_recent_project(path)
         except (ValueError, OSError) as exc:
-            self.status.configure(text=f"打开失败: {exc}")
+            self._set_status(f"打开失败: {exc}")
             return {"ok": False, "error": str(exc)}
-        self.status.configure(text=f"已打开 {path.name}")
+        self._set_status(f"已打开 {path.name}")
         return {"ok": True, "path": str(path)}
 
     def _command_export_download(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -707,7 +708,7 @@ class ProjectIO:
         if not flush.get("ok"):
             return flush
         text = canonical_dsl_text(self._document.spec)
-        self.status.configure(text="已导出（浏览器下载，未确认写盘）")
+        self._set_status("已导出（浏览器下载，未确认写盘）")
         return {"ok": True, "exported": True, "text": text, "filename": self._document_title() if self._document_path else "project.json"}
 
     def _set_project_assets(self, resources: ProjectAssets) -> None:
@@ -727,13 +728,13 @@ class ProjectIO:
         try:
             migrate_legacy_assets(self._document.spec, self._resources, payload.get("confirmed"))
         except (ValueError, OSError) as exc:
-            self.status.configure(text=f"资源迁入失败: {exc}")
+            self._set_status(f"资源迁入失败: {exc}")
             return {"ok": False, "error": str(exc), "asset_conflict": True}
         # The DSL did not change. Rotate the resource namespace so a cached
         # missing/previous image cannot survive the confirmed migration.
         self._set_project_assets(replace(self._resources, token=uuid.uuid4().hex))
         self.render_preview()
-        self.status.configure(text="已将确认的图片迁入工程")
+        self._set_status("已将确认的图片迁入工程")
         return {"ok": True, "revision": self._document.revision}
 
     def _command_save(self, payload: dict[str, Any], *, save_as: bool) -> dict[str, Any]:
@@ -756,7 +757,7 @@ class ProjectIO:
                     initialfile=initialfile,
                 )
             if chosen is None:
-                self.status.configure(text="已取消保存")
+                self._set_status("已取消保存")
                 return {"ok": False, "cancelled": True}
             path = chosen
 
@@ -779,21 +780,21 @@ class ProjectIO:
             recover_publication(document=path, output=path.parent)
             expected = file_digest(path)
             if path == self._document_path and not payload.get("force_overwrite") and expected != self._disk_fingerprint:
-                self.status.configure(text="外部文件已变化，请选择覆盖、另存为或取消")
-                return {"ok": False, "conflict": True, "path": str(path), "message": self.status.cget("text")}
+                conflict_msg = self._set_status("外部文件已变化，请选择覆盖、另存为或取消")
+                return {"ok": False, "conflict": True, "path": str(path), "message": conflict_msg}
             files = portable_asset_intents(spec_to_save, self._resources, target)
             if path in files:
                 raise AssetConflict(f"工程路径与图片冲突: {path}")
             files[path] = (expected, data)
             files.publish(document=path, output=path.parent)
         except AssetConflict as exc:
-            self.status.configure(text=f"保存失败: {exc}")
+            self._set_status(f"保存失败: {exc}")
             return {"ok": False, "asset_conflict": True, "error": str(exc)}
         except PublicationConflict as exc:
-            self.status.configure(text=f"保存冲突: {exc}")
+            self._set_status(f"保存冲突: {exc}")
             return {"ok": False, "asset_conflict": True, "error": str(exc)}
         except (OSError, ValueError) as exc:
-            self.status.configure(text=f"保存失败: {exc}")
+            self._set_status(f"保存失败: {exc}")
             return {"ok": False, "error": str(exc)}
 
         # 保存期间若文档又变了，基线只对齐已写入内容，保留未保存标记。
@@ -802,13 +803,17 @@ class ProjectIO:
         if new_project_id is not None:
             self._document.spec["project_id"] = new_project_id
             self._cached_spec_fingerprint = None
-            self.editor.delete("1.0", "end")
-            self.editor.insert("1.0", canonical_dsl_text(self._document.spec))
+            if hasattr(self.editor, "invalidate"):
+                self.editor.invalidate()
+            else:
+                self.editor.delete("1.0", "end")
+                self.editor.insert("1.0", canonical_dsl_text(self._document.spec))
         self._document_path = path
         if target is not self._resources:
             self._set_project_assets(target)
             self.render_preview()
         self._disk_fingerprint = fingerprint_before_write
+        self._saved_spec = self._document.spec
         self._saved_fingerprint = fingerprint_before_write
         self._dsl_draft = None
         current = self._current_fingerprint()
@@ -817,7 +822,7 @@ class ProjectIO:
             self._recovery.clear_if_matches(fingerprint_before_write)
         else:
             self._schedule_recovery_draft()
-        self.status.configure(text=f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        self._set_status(f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
         self._migrate_session_export_settings(path)
         self._record_recent_project(path)
         self._log(f"已保存: {path}")
@@ -863,7 +868,7 @@ class ProjectIO:
         flushed = self._recovery.flush_now()
         if not flushed:
             message = "恢复草稿写盘失败或尚未完成，请检查存储后重试"
-            self.status.configure(text=message)
+            self._set_status(message)
             return {"ok": False, "allow": False, "error": message}
         self._recovery.mark_clean_shutdown()
         return {"ok": True, "allow": True, "close_request_id": close_id}
@@ -910,7 +915,7 @@ class ProjectIO:
         else:
             message = "草稿已恢复到编辑器，但新恢复副本未写入；原恢复会话已保留"
             self._log(message, logging.WARNING)
-        self.status.configure(text=message)
+        self._set_status(message)
         self.render_preview()
         return {"ok": True, "dirty": True, "recovery_persisted": durable}
 
@@ -990,7 +995,7 @@ class ProjectIO:
     def new_blank_project(self) -> None:
         project = {**empty_project(), "project_id": uuid.uuid4().hex[:16]}
         self._load_text(json.dumps(project, ensure_ascii=False, indent=2) + "\n", path=None, mark_saved=True)
-        self.status.configure(text="已新建空白工程")
+        self._set_status("已新建空白工程")
 
     def _import_json_from_editor(self) -> None:
         self._import_json_from_text(self.editor.get("1.0", "end"))
@@ -1003,19 +1008,19 @@ class ProjectIO:
             self._dsl_draft = text
             self._dirty = True
             self._schedule_recovery_draft()
-            self.status.configure(text=f"DSL 语法错误: {exc.msg}")
+            self._set_status(f"DSL 语法错误: {exc.msg}")
             return
         except ValueError as exc:
             self._document.json_error = str(exc)
             self._dsl_draft = text
             self._dirty = True
             self._schedule_recovery_draft()
-            self.status.configure(text=f"DSL 校验失败: {exc}")
+            self._set_status(f"DSL 校验失败: {exc}")
             return
         self._apply_validated_project(project, keep_history=True)
         self._dsl_draft = None
         self._refresh_dirty_from_baseline()
-        self.status.configure(text="已应用 DSL")
+        self._set_status("已应用 DSL")
 
     @staticmethod
     def _export_target_spec(spec: dict, payload: dict) -> dict:
@@ -1150,7 +1155,7 @@ class ProjectIO:
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
                         override_note = f"（按覆盖版本，工程为 {proj_rel}）" if release != proj_rel else ""
                         warn_note = f"（含 {warnings} 个警告）" if warnings else ""
-                        self.status.configure(text=f"已生成文件：LVGL {release}{override_note}{warn_note}")
+                        self._set_status(f"已生成文件：LVGL {release}{override_note}{warn_note}")
                 return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
                         **({"project_lvgl_release": proj_rel} if release != proj_rel else {}),
                         **({"compile_check": "passed"} if request.compile_check else {}),
@@ -1172,7 +1177,7 @@ class ProjectIO:
                 result["conflict"] = True
         with self._command_lock:
             if self._document is request.document and self._document.revision == request.revision:
-                self.status.configure(text=f"生成失败: {result['error']}")
+                self._set_status(f"生成失败: {result['error']}")
             self._log(f"生成失败: {result['error']}")
         return result
 

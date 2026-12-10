@@ -59,6 +59,12 @@ from application.editor_capabilities import (
     property_support,
     widget_capability,
 )
+from application.editor_state import (
+    EditorWorkspaceState,
+    LazyEditorTextView,
+    ScreenDimView,
+    StatusTextView,
+)
 from application.editor_core import (
     CONTROL_GALLERY_EXAMPLE,
     EXAMPLE,
@@ -284,8 +290,10 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self.target_version_var = DummyVar(f"LVGL {DEFAULT_RELEASE}")
         self.grid_enabled = DummyBool(True)
         self.grid_size_var = DummyVar("8")
-        self.screen_width = DummyEntry("320")
-        self.screen_height = DummyEntry("240")
+        self._state = EditorWorkspaceState()
+        self._saved_spec: dict[str, Any] | None = None
+        self.screen_width = ScreenDimView(self._state, "screen_width")
+        self.screen_height = ScreenDimView(self._state, "screen_height")
         self.event_action_var = DummyVar("无")
         self.event_page_var = DummyVar("")
         self.parent_var = DummyVar(PAGE_PARENT_LABEL)
@@ -306,14 +314,13 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self.property_entries = {key: DummyEntry("") for key in ("asset", "id", "type")}
         self.property_entries["asset"].winfo_class = lambda: "TCombobox"  # type: ignore[method-assign]
         self.canvas = DummyCanvas()
-        self.editor = DummyText(json.dumps(empty_project(), ensure_ascii=False, indent=2) + "\n")
+        self.editor = LazyEditorTextView(lambda: self._document.spec)
         self.log_view = DummyText()
         self.generation_view = DummyText()
         self.resources_view = DummyText()
         self.preview = DummyCanvas()
-        self.status = DummyStatus()
-        self.preview_state_label = DummyStatus()
-        self.preview_state_label.configure(text="即时预览就绪")
+        self.status = StatusTextView(self._state, "status_text")
+        self.preview_state_label = StatusTextView(self._state, "preview_badge_text")
         self.widget_list = DummyList()
         self.page_list = DummyList()
         self.left_notebook = DummyNotebook()
@@ -321,10 +328,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self.code_tab = "code"
         self.widget_tab = "widget"
         self.inspector_hint = DummyEntry()
-        self.widget_list_hint = DummyStatus()
-        self.widget_list_hint.configure(text="从顶栏点类型，再点画布放置")
-        self.chrome_summary = DummyStatus()
-        self.chrome_summary.configure(text="320 × 240")
+        self.widget_list_hint = StatusTextView(self._state, "widget_list_hint_text")
+        self.chrome_summary = StatusTextView(self._state, "chrome_summary_text")
         self.mode_combo = DummyEntry()
         self.mode_combo.configure(values=("设计模式", "运行模式"))
         self.language_combo = DummyEntry()
@@ -341,6 +346,52 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self._capture_save_baseline(path=None)
         self._recovery_prompt = self._recovery.list_recoverable_sessions()
         self.mode_var.trace_add("write", lambda *_args: self._mode_changed())
+
+    def _set_status(self, text: str) -> str:
+        msg = str(text)
+        state = getattr(self, "_state", None)
+        if state is not None:
+            state.status_text = msg
+        else:
+            status_widget = getattr(self, "status", None)
+            if status_widget is not None:
+                status_widget.configure(text=msg)
+        return msg
+
+    def _status_text(self) -> str:
+        state = getattr(self, "_state", None)
+        if state is not None:
+            return state.status_text
+        status = getattr(self, "status", None)
+        return str(status.cget("text")) if status is not None else ""
+
+    def _sync_screen_state(self, spec: dict[str, Any] | None = None) -> tuple[int, int]:
+        source = spec if isinstance(spec, dict) else self._document.spec
+        state = getattr(self, "_state", None)
+        if state is not None:
+            return state.sync_screen(source)
+        screen = source.get("screen") if isinstance(source, dict) and isinstance(source.get("screen"), dict) else {}
+        return int(screen.get("width", 320)), int(screen.get("height", 240))
+
+    def _screen_size(self, spec: dict[str, Any] | None = None) -> tuple[int, int]:
+        source = spec if isinstance(spec, dict) else self._document.spec
+        screen = source.get("screen") if isinstance(source, dict) and isinstance(source.get("screen"), dict) else {}
+        try:
+            w = int(screen.get("width", 0))
+            h = int(screen.get("height", 0))
+            if w > 0 and h > 0:
+                return w, h
+        except (TypeError, ValueError):
+            pass
+        state = getattr(self, "_state", None)
+        if state is not None:
+            return state.screen_width, state.screen_height
+        return 320, 240
+
+    def _set_screen_editable(self, editable: bool) -> None:
+        state = getattr(self, "_state", None)
+        if state is not None:
+            state.screen_editable = bool(editable)
 
     def bind_ui(self, on_ui: Outbound) -> None:
         self._on_ui = on_ui
@@ -427,7 +478,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._desktop_file_io = mode != "browser_debug"
         if not self._desktop_file_io:
             self._recovery_prompt = []
-            self.status.configure(text="浏览器调试模式：仅导入与下载 JSON，不会直接写入本地工程")
+            self._set_status("浏览器调试模式：仅导入与下载 JSON，不会直接写入本地工程")
 
     def _record_runtime_metric(self, name: str, elapsed_ms: float) -> None:
         """Keep a bounded runtime sample window for release evidence."""
@@ -703,18 +754,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._last_command_result = None
         active_widgets = self._active_widgets(spec)
         if self._ui_widget_rows is None or self._ui_widget_rows[0] is not active_widgets:
-            widgets = [{
-                "id": widget.get("id"),
-                "type": widget.get("type"),
-                **({"component": widget["component"]} if widget.get("component") else {}),
-                "parent": widget_parent_id(widget),
-                "text": widget.get("text"),
-                **({"native_mp4": widget["native_mp4"]} if "native_mp4" in widget else {}),
-                "visible": widget.get("visible", True) is not False,
-                "locked": bool(widget.get("locked")),
-                "data_bound": bool(widget.get("data_bindings") or widget.get("binding")),
-                "layout_type": ((widget.get("layout") or {}) if isinstance(widget.get("layout"), dict) else {}).get("type") or "absolute",
-            } for widget in active_widgets]
+            widgets = [self._build_ui_widget_row(widget) for widget in active_widgets]
             self._ui_widget_rows = active_widgets, widgets
         else:
             widgets = self._ui_widget_rows[1]
@@ -858,8 +898,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             "language": self.language_var.get(),
             "canvas_locale": self._canvas_locale if self._canvas_locale in (spec.get("translations") or {}) else "",
             "canvas_locales": list(spec.get("translations") or {}),
-            "status": self.status.cget("text"),
-            "badge": self.preview_state_label.cget("text"),
+            "status": self._status_text(),
+            "badge": self._state.preview_badge_text if getattr(self, "_state", None) is not None else self.preview_state_label.cget("text"),
             "place_tool": self._place_tool,
             "parent_options": self._parent_options(spec),
             "options": self._canvas_options_payload(),
@@ -1160,7 +1200,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             }
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("命令执行失败: %s", name)
-            self.status.configure(text=str(exc))
+            self._set_status(str(exc))
             cmd_result = {
                 "command": name,
                 "ok": False,
@@ -1298,16 +1338,45 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self._record_scenario_action({"type": "navigate", "page": name, "from_page": previous_page})
 
     def _set_screen(self, payload: dict) -> None:
-        width = int(payload.get("width") or self.screen_width.get())
-        height = int(payload.get("height") or self.screen_height.get())
-        self.screen_width.delete(0, "end")
-        self.screen_width.insert(0, str(width))
-        self.screen_height.delete(0, "end")
-        self.screen_height.insert(0, str(height))
-        spec = self.read_spec()
-        spec.setdefault("screen", {}).update(width=width, height=height)
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+        cur_w, cur_h = self._screen_size()
+        width = int(payload.get("width") or cur_w)
+        height = int(payload.get("height") or cur_h)
+        if width <= 0 or height <= 0:
+            raise ValueError("screen.width/height must be positive")
+        before = self._document.spec
+        old_screen = before.get("screen") if isinstance(before.get("screen"), dict) else {}
+        if old_screen.get("width") == width and old_screen.get("height") == height:
+            self._sync_screen_state(before)
+            return
+        self._push_history()
+        ops: list[dict[str, Any]]
+        if isinstance(before.get("screen"), dict):
+            ops = [
+                {"op": "replace" if "width" in old_screen else "add", "path": "/screen/width", "value": width},
+                {"op": "replace" if "height" in old_screen else "add", "path": "/screen/height", "value": height},
+            ]
+        else:
+            ops = [{"op": "add", "path": "/screen", "value": {"width": width, "height": height}}]
+        change_set = {
+            "kinds": ["structure"],
+            "pages": [str(self.current_page or "")],
+            "widget_ids": [],
+            "hot": False,
+            "structural": True,
+            "data_changed": False,
+        }
+        proposal = plan_prevalidated_change(self._document, ops)
+        self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
+        self._last_change_set = change_set
+        new_spec = self._document.spec
+        self._sync_screen_state(new_spec)
+        if getattr(self, "_ui_contract_cache", None) is not None and self._ui_contract_cache[0] is before:
+            self._ui_contract_cache = (new_spec, self._ui_contract_cache[1])
+        if hasattr(self.editor, "invalidate"):
+            self.editor.invalidate()
+        self._dirty = True
+        self._schedule_recovery_draft()
+        self.render_preview(new_spec)
 
     def _set_grid(self, payload: dict) -> None:
         if "enabled" in payload:
@@ -1464,7 +1533,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self.recent_projects = [item for item in self.recent_projects if item.casefold() != key]
             self._save_workspace_settings()
             msg = f"最近工程文件不存在，已从列表移除：{raw_path}"
-            self.status.configure(text=msg)
+            self._set_status(msg)
             return {"ok": False, "severity": "error", "error": msg}
         return self._command_open_file({"path": raw_path, "discard": payload.get("discard")})
 
@@ -1660,7 +1729,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._write_spec_to_editor(spec, change_set={
             "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
         })
-        self.status.configure(text=f"已保存数据点：{point_id}")
+        self._set_status(f"已保存数据点：{point_id}")
         self.render_preview(spec)
         return {"ok": True, "point": point_id}
 
@@ -1705,7 +1774,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._write_spec_to_editor(spec, change_set={
             "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
         })
-        self.status.configure(text=f"已删除数据点：{point_id}")
+        self._set_status(f"已删除数据点：{point_id}")
         self.render_preview(spec)
         return {"ok": True}
 
@@ -1771,7 +1840,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             },
             sync_editor=False,
         )
-        self.status.configure(text=f"已应用数据绑定（{len(checked.get('targets') or [])} 个控件）")
+        self._set_status(f"已应用数据绑定（{len(checked.get('targets') or [])} 个控件）")
         self.render_preview(candidate)
         checked.update(ok=True, revision=int(self._document.revision))
         return checked
@@ -2045,7 +2114,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             isinstance(item, dict) and str(item.get("name") or "") == name
             for item in (spec.get("components") or [])
         ):
-            self.status.configure(text=f"未找到组件定义: {name or '?'}")
+            self._set_status(f"未找到组件定义: {name or '?'}")
             return
         instance_id = ""
         for page in spec.get("pages") or []:
@@ -2069,7 +2138,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         }
         self.selected_ids = []
         self.selected_widget = None
-        self.status.configure(text=f"已进入组件定义：{name}")
+        self._set_status(f"已进入组件定义：{name}")
         self.render_preview()
 
     def _schedule_auto_preview(self) -> None:
@@ -2089,7 +2158,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         else:
             self.mode_combo.configure(values=("设计模式", "运行模式"))
             self.mode_var.set("运行模式" if self.run_mode else "设计模式")
-        self.status.configure(text=localized_text("就绪", language))
+        self._set_status(localized_text("就绪", language))
 
     def _walk_widgets(self, _root: object) -> list:
         open_btn = DummyStatus()
@@ -2192,7 +2261,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         }
         self.selected_ids = []
         self.selected_widget = None
-        self.status.configure(text=f"已进入组件定义：{name}（修改影响全部实例）")
+        self._set_status(f"已进入组件定义：{name}（修改影响全部实例）")
         self.render_preview()
 
     def exit_edit_scope(self) -> bool:
@@ -2202,7 +2271,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._edit_scope = None
         self.selected_ids = [instance_id] if instance_id else []
         self.selected_widget = instance_id or None
-        self.status.configure(text="已退出组件定义编辑")
+        self._set_status("已退出组件定义编辑")
         self.render_preview()
         return True
 
@@ -2210,10 +2279,9 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         spec = copy.deepcopy(self._document.spec)
         spec["framework"] = "lvgl"
         spec.pop("qt_version", None)
-        try:
-            spec.setdefault("screen", {}).update(width=int(self.screen_width.get()), height=int(self.screen_height.get()))
-        except ValueError:
-            spec["screen"] = copy.deepcopy(self._document.spec.get("screen", {"width": 320, "height": 240}))
+        if not isinstance(spec.get("screen"), dict):
+            w, h = self._screen_size(self._document.spec)
+            spec["screen"] = {"width": w, "height": h}
         validate_spec(spec)
         return spec
 
@@ -2349,19 +2417,19 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self._runtime_data.set_active_page(spec, str(self.current_page or ""))
             self._prune_runtime_page_state_for_bindings(spec)
         self._invalidate_runtime_page_state(before, spec)
-        # WebView clients render DSL from document patches on demand.
-        if sync_editor is None:
-            sync_editor = self._on_ui is None
-        canonical_text: str | None = None
-        if sync_editor:
+        self._sync_screen_state(spec)
+        if hasattr(self.editor, "invalidate"):
+            self.editor.invalidate()
+        elif sync_editor:
             canonical_text = canonical_dsl_text(spec)
             self.editor.delete("1.0", "end")
             self.editor.insert("1.0", canonical_text)
         if mark_dirty:
-            if sync_editor:
-                self._refresh_dirty_from_baseline(canonical_text=canonical_text)
-            elif self._last_transaction is not None:
-                # Avoid pretty-printing the whole project on a browser edit.
+            if sync_editor is True or self._last_transaction is None:
+                self._cached_spec_fingerprint = None
+                self._refresh_dirty_from_baseline()
+            else:
+                # Avoid pretty-printing the whole project on every edit.
                 self._dirty = True
                 self._schedule_recovery_draft()
         else:
@@ -2372,23 +2440,21 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         # paths operate on a copy before replacing the root.  Keep the root
         # reference in history so a one-field edit does not clone a 2,000
         # widget project.
-        return (self._document.spec, self.screen_width.get(), self.screen_height.get(), self.current_page)
+        w, h = self._screen_size(self._document.spec)
+        return (self._document.spec, str(w), str(h), self.current_page)
 
     def _restore_snapshot(self, snapshot: tuple) -> None:
         self._history_suspended = True
         try:
-            spec, width, height, page = snapshot
+            spec, _width, _height, page = snapshot
             # project_id is the document's identity, not undoable content: an
             # undo after Save As must not hand the copy its original's ID back.
             current_id = str(self._document.spec.get("project_id") or "").strip()
             if current_id and isinstance(spec, dict) and spec.get("project_id") != current_id:
                 spec = {**spec, "project_id": current_id}
             self.current_page = page
-            self.screen_width.delete(0, "end")
-            self.screen_width.insert(0, width)
-            self.screen_height.delete(0, "end")
-            self.screen_height.insert(0, height)
-            self._write_spec_to_editor(spec)
+            self._sync_screen_state(spec)
+            self._write_spec_to_editor(spec, sync_editor=True)
             self.render_preview(spec)
         finally:
             self._history_suspended = False
@@ -2406,7 +2472,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             return {"ok": True, "skipped": True}
         self._redo_history.append(self._snapshot())
         self._restore_snapshot(self._history.pop())
-        self.status.configure(text="已撤销操作")
+        self._set_status("已撤销操作")
         # A keyboard binding needs Tk's ``break`` sentinel, but the WebView2
         # command protocol needs a request-id-bearing object. Returning the
         # latter here lets commandAsync resolve instead of waiting forever.
@@ -2417,7 +2483,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             return {"ok": True, "skipped": True}
         self._history.append(self._snapshot())
         self._restore_snapshot(self._redo_history.pop())
-        self.status.configure(text="已重做操作")
+        self._set_status("已重做操作")
         return {"ok": True}
 
     def _grid_size(self) -> int:
@@ -2579,23 +2645,47 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         return roots
 
     def _arrange_selection(self, payload: dict) -> None:
-        spec = self._settings_project(payload)
+        from domain.project import validate_editable_widget_values
+        if self.run_mode:
+            raise ValueError("请先返回编辑模式")
+        if (payload.get("revision", self._document.revision) != self._document.revision
+                or payload.get("asset_context_token", self._resources.token) != self._resources.token):
+            raise ValueError("工程已改变，请重新打开设置")
         if (payload.get("target_ids") != self.selected_ids or payload.get("target_page") != self.current_page
                 or payload.get("target_scope") != (self._edit_scope or {}).get("name", "")):
             raise ValueError("选区已改变，请重新选择对齐对象")
+        spec = self._document.spec
+        widgets = self._active_widgets(spec)
+        collection_path = self._active_collection_path(spec)
+        if collection_path is None:
+            raise ValueError("当前页面不存在")
+        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
+        by_id = widgets_by_id(widgets)
+        roots = self._arrange_roots(by_id)
+        design_tokens = spec.get("design_tokens", {})
         if "edits" in payload:
-            widgets = self._active_widgets(spec)
-            by_id = widgets_by_id(widgets)
-            roots = self._arrange_roots(by_id)
             field, edits = payload.get("field"), payload["edits"]
             if (field not in ("x", "y", "width", "height") or len(roots) < 2 or not isinstance(edits, dict)
                     or not edits.keys() <= set(roots) or any(type(v) is not int for v in edits.values())):
                 raise ValueError("排版目标已改变或几何值无效")
+            ops: list[dict[str, Any]] = []
+            affected_ids: list[str] = []
+            affected_indices: list[int] = []
             for wid, value in edits.items():
-                by_id[wid][field] = value
-            if edits:
-                self._write_project_page_widgets(spec, widgets)
-                self._commit_project_setting(spec)
+                widget = by_id[wid]
+                if widget.get(field) == value:
+                    continue
+                candidate = {**widget, field: value}
+                validate_editable_widget_values(candidate, design_tokens=design_tokens)
+                idx = index_by_id[wid]
+                prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
+                ops.append({"op": "replace" if field in widget else "add", "path": f"{prefix}/{field}", "value": value})
+                affected_ids.append(wid)
+                affected_indices.append(idx)
+            if ops:
+                self._commit_widget_cow_ops(
+                    ops, affected_ids=affected_ids, affected_indices=affected_indices, record_history=True
+                )
             return
         modes = {
             "left": ("x", "w", 0), "hcenter": ("x", "w", .5), "right": ("x", "w", 1),
@@ -2606,13 +2696,8 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         if mode not in modes:
             raise ValueError("未识别的对齐方式")
         axis, size, fraction = modes[mode]
-        widgets = self._active_widgets(spec)
-        by_id = widgets_by_id(widgets)
-        roots = self._arrange_roots(by_id)
         if len(roots) < (3 if fraction is None else 2):
             raise ValueError("对齐需要两个可自由移动的控件，等距分布需要三个")
-        # The same resolved geometry as the canvas includes percentage/content
-        # sizes, positioned ancestors and the dimensions of a component definition.
         scene = self.build_preview_scene(spec, include_program=False)
         boxes = {node["id"]: node for node in scene["nodes"]}
         if fraction is None:
@@ -2629,7 +2714,9 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             start = min(boxes[wid][axis] for wid in roots)
             end = max(boxes[wid][axis] + boxes[wid][size] for wid in roots)
             positions = {wid: round(start + fraction * (end - start - boxes[wid][size])) for wid in roots}
-        changed = False
+        ops = []
+        affected_ids = []
+        affected_indices = []
         for wid, position in positions.items():
             if position != boxes[wid][axis]:
                 widget = by_id[wid]
@@ -2638,12 +2725,18 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                     parent = boxes.get(widget_parent_id(widget))
                     extent = parent[size] if parent else scene["screen"]["width" if axis == "x" else "height"]
                     offset = round(extent * float(offset[:-1]) / 100)
-                # A free child can itself be inside a layout-positioned ancestor.
-                widget[axis] = int(offset) + position - boxes[wid][axis]
-                changed = True
-        if changed:
-            self._write_project_page_widgets(spec, widgets)
-            self._commit_project_setting(spec)
+                new_val = int(offset) + position - boxes[wid][axis]
+                candidate = {**widget, axis: new_val}
+                validate_editable_widget_values(candidate, design_tokens=design_tokens)
+                idx = index_by_id[wid]
+                prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
+                ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}", "value": new_val})
+                affected_ids.append(wid)
+                affected_indices.append(idx)
+        if ops:
+            self._commit_widget_cow_ops(
+                ops, affected_ids=affected_ids, affected_indices=affected_indices, record_history=True
+            )
 
     def align_widgets(self, mode: str | None = None) -> None:
         if self.run_mode:
@@ -2832,7 +2925,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self._runtime_component_state = remapped
 
         self._page_mutation(action)
-        self.status.configure(text=f"页面已重命名为 {new}")
+        self._set_status(f"页面已重命名为 {new}")
 
     def _delete_page(self, page: str) -> None:
         old = str(page or self.current_page or "")
@@ -2858,11 +2951,11 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             self.selected_ids = []
 
         self._page_mutation(action)
-        self.status.configure(text=f"已删除页面 {old}")
+        self._set_status(f"已删除页面 {old}")
 
     def _rename_widget(self, widget_id: str, name: str) -> None:
         if self.run_mode:
-            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            self._set_status("运行模式为只读，请切换到设计模式")
             return
         old = str(widget_id or self.selected_widget or "")
         new = self._ident_name(name, "控件 ID")
@@ -2881,7 +2974,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         validate_spec(spec)
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        self.status.configure(text=f"控件已重命名为 {new}")
+        self._set_status(f"控件已重命名为 {new}")
 
     def _refresh_page_list(self, spec: dict | None = None) -> None:
         return None
@@ -2890,7 +2983,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         try:
             spec = self.read_spec()
         except ValueError as exc:
-            self.status.configure(text=f"校验失败: {exc}")
+            self._set_status(f"校验失败: {exc}")
             self._log(f"校验失败: {exc}")
             return
         issues = diagnose_project(
@@ -2903,12 +2996,12 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         warnings = sum(1 for item in issues if item.level == "warning")
         self._ui_analysis_cache = self._compute_ui_analysis(spec, int(self._document.revision))
         if errors:
-            self.status.configure(text=f"校验失败：{errors} 个错误，{warnings} 个警告")
+            self._set_status(f"校验失败：{errors} 个错误，{warnings} 个警告")
         elif warnings:
-            self.status.configure(text=f"校验通过（有 {warnings} 个警告）")
+            self._set_status(f"校验通过（有 {warnings} 个警告）")
         else:
-            self.status.configure(text="DSL 校验通过")
-        self._log(self.status.cget("text"))
+            self._set_status("DSL 校验通过")
+        self._log(self._status_text())
 
     def _widget_place_defaults(self, widget_type: str, spec: dict, asset: str | None = None) -> tuple[str, str, int, int]:
         screen = spec.get("screen", {"width": 320, "height": 240})
@@ -2972,7 +3065,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
     def _command_apply_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
             message = "运行模式为只读，请切换到设计模式"
-            self.status.configure(text=message)
+            self._set_status(message)
             return {"ok": False, "error": message}
         theme_id = str(payload.get("theme_id") or "").strip()
         scope = str(payload.get("scope") or "page").strip()
@@ -2988,13 +3081,13 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         scope_label = f"全工程（{pages_updated} 页）" if scope == "project" else f"当前页（{self.current_page}）"
-        self.status.configure(text=f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件")
+        self._set_status(f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件")
         return {"ok": True, "theme_id": theme.id, "scope": scope, "pages": pages_updated, "widgets": widgets_updated}
 
     def _command_insert_template(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
             message = "运行模式为只读，请切换到设计模式"
-            self.status.configure(text=message)
+            self._set_status(message)
             return {"ok": False, "error": message}
         template_id = str(payload.get("template_id") or "").strip()
         spec = self.read_spec()
@@ -3029,12 +3122,12 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self.selected_image_widget = None
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        self.status.configure(text=f"已插入组合模板（{len(created)} 个控件），可直接拖动整体位置")
+        self._set_status(f"已插入组合模板（{len(created)} 个控件），可直接拖动整体位置")
         return {"ok": True, "template_id": template_id, "root_id": root_id, "count": len(created)}
 
     def _add_standard_widget(self, widget_type: str) -> None:
         if self.run_mode:
-            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            self._set_status("运行模式为只读，请切换到设计模式")
             return
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
@@ -3054,17 +3147,17 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._insert_placed_widget(widget_type, x, y, asset=asset, parent=parent, component=component)
         caption = self._widget_type_caption(widget_type)
         if parent:
-            self.status.configure(text=f"已在 {parent} 中添加「{caption}」")
+            self._set_status(f"已在 {parent} 中添加「{caption}」")
         else:
-            self.status.configure(text=f"已添加「{caption}」；选中容器后再添加可成为子控件")
+            self._set_status(f"已添加「{caption}」；选中容器后再添加可成为子控件")
 
     def _arm_place(self, widget_type: str, asset: str | None = None) -> None:
         if self.run_mode:
-            self.status.configure(text="运行模式为只读，请切换到设计模式")
+            self._set_status("运行模式为只读，请切换到设计模式")
             return
         asset = self._place_asset_for(widget_type, asset)
         self._start_widget_placement(widget_type, asset)
-        self.status.configure(text=f"点击画布放置「{self._widget_type_caption(widget_type)}」；Esc 取消")
+        self._set_status(f"点击画布放置「{self._widget_type_caption(widget_type)}」；Esc 取消")
 
     def _start_widget_placement(self, widget_type: str, asset: str | None = None) -> None:
         if self.run_mode:
@@ -3075,7 +3168,7 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         self._place_tool = None
         self._place_hover = None
         if not silent:
-            self.status.configure(text="已取消放置")
+            self._set_status("已取消放置")
 
     def _resolve_place_parent(self, spec: dict, x: float, y: float, width: int, height: int):
         widgets = self._active_widgets(spec)
@@ -3353,11 +3446,16 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         if int(getattr(event, "state", 0)) & 0x0001:
             step *= 10
         dx, dy = delta[0] * step, delta[1] * step
-        spec = self.read_spec()
+        spec = self._document.spec
+        widgets = self._active_widgets(spec)
+        collection_path = self._active_collection_path(spec)
+        if collection_path is None:
+            return None
         movers = self._selected_widgets(spec)
         if not movers:
             return None
-        by_id = widgets_by_id(self._active_widgets(spec))
+        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
+        by_id = widgets_by_id(widgets)
         absolute_movers = []
         for widget in movers:
             parent = by_id.get(str(widget_parent_id(widget) or ""))
@@ -3366,57 +3464,69 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
                 continue
             absolute_movers.append(widget)
         if not absolute_movers:
-            self.status.configure(text="Flex/Grid 子控件请用拖动重排，不能用方向键改绝对坐标")
+            self._set_status("Flex/Grid 子控件请用拖动重排，不能用方向键改绝对坐标")
             return "break"
-        movers = absolute_movers
+        ops: list[dict[str, Any]] = []
+        affected_ids: list[str] = []
+        affected_indices: list[int] = []
+        for widget in absolute_movers:
+            wid = str(widget.get("id") or "")
+            idx = index_by_id.get(wid)
+            if idx is None:
+                continue
+            ax, ay = widget_abs_xy(widget, widgets)
+            candidate = dict(widget)
+            self._set_abs_xy(candidate, widgets, ax + dx, ay + dy)
+            prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
+            changed_any = False
+            for axis in ("x", "y"):
+                if candidate.get(axis) != widget.get(axis):
+                    ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}", "value": candidate[axis]})
+                    changed_any = True
+            if changed_any:
+                affected_ids.append(wid)
+                affected_indices.append(idx)
+        if not ops:
+            return "break"
         now = time.monotonic()
         stamp = getattr(self, "_nudge_stamp", None)
-        if stamp is None or now - stamp > 0.4:
-            self._push_history()
+        record_history = stamp is None or now - stamp > 0.4
         self._nudge_stamp = now
-        widgets = self._active_widgets(spec)
-        for widget in movers:
-            ax, ay = widget_abs_xy(widget, widgets)
-            self._set_abs_xy(widget, widgets, ax + dx, ay + dy)
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+        self._commit_widget_cow_ops(
+            ops,
+            affected_ids=affected_ids,
+            affected_indices=affected_indices,
+            record_history=record_history,
+        )
         return "break"
 
     def _apply_canvas_geometry_intent(self, intent: dict) -> None:
         widget_id = str(intent.get("id") or "")
         if self.run_mode or not widget_id:
             return
-        # Resize never changes widget identity, layout membership or data
-        # routes. Feed the same path-level transaction as Inspector geometry.
-        if intent.get("type") == "resize" and self._on_ui is not None:
-            widgets = self._active_widgets(self._document.spec)
-            widget = self._active_widget_by_id.get(widget_id)
-            if widget is None:
-                return
-            parent = self._active_widget_by_id.get(widget_parent_id(widget))
-            layout = parent.get("layout") if parent and isinstance(parent.get("layout"), dict) else {}
-            if layout.get("type") in {"flex", "grid"}:
-                self.status.configure(text="Flex/Grid 子控件尺寸由布局管理")
+        spec = self._document.spec
+        widgets = self._active_widgets(spec)
+        collection_path = self._active_collection_path(spec)
+        by_id = widgets_by_id(widgets)
+        widget = by_id.get(widget_id)
+        if widget is None or collection_path is None:
+            return
+        kind = str(intent.get("type"))
+        parent = by_id.get(str(widget_parent_id(widget) or ""))
+        parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
+        layout_managed = str(parent_layout.get("type") or "absolute") in {"flex", "grid"}
+        if kind == "resize":
+            if layout_managed:
+                self._set_status("Flex/Grid 子控件尺寸由布局管理")
                 return
             candidate = dict(widget)
             self._set_resize_geometry(candidate, widgets, intent)
             patch = {key: candidate[key] for key in ("x", "y", "width", "height") if key in candidate}
             if self._apply_hot_widget_patch_cow(patch, [widget_id], record_history=True) is not None:
                 return
-        self._push_history()
-        spec = self.read_spec()
-        widgets = self._active_widgets(spec)
-        by_id = widgets_by_id(widgets)
-        widget = by_id.get(widget_id)
-        if widget is None:
-            return
-        kind = str(intent.get("type"))
-        parent = by_id.get(str(widget_parent_id(widget) or ""))
-        parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
-        layout_managed = str(parent_layout.get("type") or "absolute") in {"flex", "grid"}
         if kind == "move":
             if layout_managed:
-                self.status.configure(text="Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
+                self._set_status("Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
                 return
             abs_x = int(intent.get("x", widget.get("x", 0)))
             abs_y = int(intent.get("y", widget.get("y", 0)))
@@ -3425,23 +3535,43 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
             exclude = descendant_ids(widget_id, widgets)
             host = self._deepest_container_at(widgets, cx, cy, exclude=exclude)
             new_parent = str(host.get("id")) if host else None
+            old_parent = widget.get("parent") or None
+            candidate = dict(widget)
             if new_parent:
-                widget["parent"] = new_parent
+                candidate["parent"] = new_parent
             else:
-                widget.pop("parent", None)
+                candidate.pop("parent", None)
             if self.grid_enabled.get():
                 abs_x = self._snap(abs_x)
                 abs_y = self._snap(abs_y)
-            self._set_abs_xy(widget, widgets, abs_x, abs_y)
-        else:
-            if layout_managed:
-                self.status.configure(text="Flex/Grid 子控件尺寸由布局管理")
+            self._set_abs_xy(candidate, widgets, abs_x, abs_y)
+            changes = diff_docs(widget, candidate)
+            if not changes:
                 return
-            self._set_resize_geometry(widget, widgets, intent)
-        validate_spec(spec)
-        self._write_project_page_widgets(spec, widgets)
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+            idx = next((i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id") == widget_id), None)
+            if idx is not None:
+                prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
+                for ch in changes:
+                    ch["path"] = prefix + ch["path"]
+                self._commit_widget_cow_ops(
+                    changes,
+                    affected_ids=[widget_id],
+                    affected_indices=[idx],
+                    record_history=True,
+                    structural=(new_parent != old_parent),
+                )
+                return
+        self._push_history()
+        full_spec = self.read_spec()
+        full_widgets = self._active_widgets(full_spec)
+        full_widget = widgets_by_id(full_widgets).get(widget_id)
+        if full_widget is None:
+            return
+        self._set_resize_geometry(full_widget, full_widgets, intent)
+        validate_spec(full_spec)
+        self._write_project_page_widgets(full_spec, full_widgets)
+        self._write_spec_to_editor(full_spec)
+        self.render_preview(full_spec)
 
     def _set_resize_geometry(self, widget: dict, widgets: list, intent: dict) -> None:
         if "x" in intent or "y" in intent:
@@ -3455,24 +3585,45 @@ class EditorService(RuntimePreview, InspectorOps, ProjectIO, ProjectSettings):
         items = [item for item in (intent.get("items") or []) if isinstance(item, dict) and item.get("id")]
         if not items:
             return
-        self._push_history()
-        spec = self.read_spec()
+        spec = self._document.spec
         widgets = self._active_widgets(spec)
+        collection_path = self._active_collection_path(spec)
+        if collection_path is None:
+            return
+        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
         by_id = widgets_by_id(widgets)
+        ops: list[dict[str, Any]] = []
+        affected_ids: list[str] = []
+        affected_indices: list[int] = []
         for item in items:
-            widget = by_id.get(str(item.get("id")))
-            if widget is None:
+            wid = str(item.get("id"))
+            widget = by_id.get(wid)
+            idx = index_by_id.get(wid)
+            if widget is None or idx is None:
                 continue
             abs_x = int(item.get("x", widget.get("x", 0)))
             abs_y = int(item.get("y", widget.get("y", 0)))
             if self.grid_enabled.get():
                 abs_x = self._snap(abs_x)
                 abs_y = self._snap(abs_y)
-            self._set_abs_xy(widget, widgets, abs_x, abs_y)
-        validate_spec(spec)
-        self._write_project_page_widgets(spec, widgets)
-        self._write_spec_to_editor(spec)
-        self.render_preview(spec)
+            candidate = dict(widget)
+            self._set_abs_xy(candidate, widgets, abs_x, abs_y)
+            prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
+            changed_any = False
+            for axis in ("x", "y"):
+                if candidate.get(axis) != widget.get(axis):
+                    ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}", "value": candidate[axis]})
+                    changed_any = True
+            if changed_any:
+                affected_ids.append(wid)
+                affected_indices.append(idx)
+        if ops:
+            self._commit_widget_cow_ops(
+                ops,
+                affected_ids=affected_ids,
+                affected_indices=affected_indices,
+                record_history=True,
+            )
 
     def _apply_canvas_layout_move(self, intent: dict[str, Any]) -> None:
         """Flex 通过顺序移动，Grid 通过交换 cell；不写入伪造的绝对坐标。"""

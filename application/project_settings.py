@@ -245,7 +245,7 @@ class ProjectSettings:
         candidate = self._design_review[3].candidate(self._document.spec, selected)
         self._commit_project_setting(candidate)
         self._design_review = None
-        self.status.configure(text=f"已应用 {len(selected)} 项外观改动，可一次撤销")
+        self._set_status(f"已应用 {len(selected)} 项外观改动，可一次撤销")
         return {"ok": True, "applied": len(selected)}
 
     def _set_display_target(self, payload: dict) -> None:

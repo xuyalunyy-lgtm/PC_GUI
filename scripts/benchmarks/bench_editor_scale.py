@@ -282,8 +282,12 @@ def main() -> int:
             )
             return 1
     multi = report["multi_page_2000"]
-    if multi["lean_ui_state"]["p95_ms"] > 150.0 or multi["active_tree_search_filter"]["p95_ms"] > 150.0:
-        print("GATE FAIL: multi-page 2000 interaction budget")
+    if (
+        multi["lean_ui_state"]["p95_ms"] > 150.0
+        or multi["active_tree_search_filter"]["p95_ms"] > 150.0
+        or multi["single_property_edit"]["p95_ms"] > 25.0
+    ):
+        print("GATE FAIL: multi-page 2000 interaction/edit budget")
         return 1
     print("GATE PASS for 500-widget tree search/select budgets")
     return 0
