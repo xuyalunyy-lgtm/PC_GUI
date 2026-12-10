@@ -354,8 +354,20 @@ def sdl2_paths_at(root: Path) -> dict[str, str]:
 
 
 def runtime_profile_at(root: Path, release: str = DEFAULT_RELEASE) -> dict[str, str]:
-    """Discover a complete runtime directory without changing files."""
+    """Discover a complete runtime directory without changing files.
+
+    When a Native SDK manifest (``native-sdk-manifest.json``) is present in
+    ``root``, its schema, compatibility ID, and critical file checksums must
+    validate; a mismatched or corrupted SDK root is rejected rather than mixed
+    with stale cache files.
+    """
     root = root.resolve()
+    from infrastructure.native_sdk import SDK_MANIFEST_NAME, validate_manifest_at
+
+    if (root / SDK_MANIFEST_NAME).is_file():
+        ok_manifest, _reason, _errors, _manifest = validate_manifest_at(root, verify_all_files=False)
+        if not ok_manifest:
+            return {}
     lvgl = root / f"lvgl-{release}"
     tools = root / "toolchain"
     paths = {
@@ -437,51 +449,120 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download_file(url: str, archive: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> None:
+def _apply_download_mirror(url: str) -> str:
+    """Rewrite upstream download URLs when mirror environment variables are configured."""
+    github_mirror = os.environ.get("AGENT_GUI_GITHUB_MIRROR", "").strip()
+    if github_mirror and url.startswith(("https://github.com/", "https://codeload.github.com/")):
+        if "{url}" in github_mirror:
+            return github_mirror.format(url=url)
+        return github_mirror.rstrip("/") + "/" + url
+    node_mirror = os.environ.get("AGENT_GUI_NODE_MIRROR", "").strip()
+    if node_mirror and url.startswith("https://nodejs.org/dist/"):
+        return node_mirror.rstrip("/") + "/" + url.removeprefix("https://nodejs.org/dist/")
+    npm_mirror = os.environ.get("AGENT_GUI_NPM_REGISTRY", "").strip()
+    if npm_mirror and url.startswith("https://registry.npmjs.org/"):
+        return npm_mirror.rstrip("/") + "/" + url.removeprefix("https://registry.npmjs.org/")
+    return url
+
+
+def _download_file(
+    url: str,
+    archive: Path,
+    *,
+    expected_sha256: str | None = None,
+    cancel_event: threading.Event | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> None:
+    """Download a file with mirror support, HTTP Range resume, and optional SHA-256 verification."""
+    import urllib.error
+
+    resolved_url = _apply_download_mirror(url)
+    part_path = archive.with_name(archive.name + ".part")
     last_error: Exception | None = None
     for _attempt in range(1, 4):
         try:
             _check_cancel(cancel_event)
-            _report(progress_callback, f"下载: {archive.name}")
-            request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
-            with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
-                while chunk := response.read(1024 * 1024):
-                    _check_cancel(cancel_event)
-                    output.write(chunk)
+            resume_from = part_path.stat().st_size if part_path.is_file() else 0
+            headers = dict(DOWNLOAD_HEADERS)
+            if resume_from > 0:
+                headers["Range"] = f"bytes={resume_from}-"
+                _report(progress_callback, f"续传: {archive.name} ({resume_from // 1024} KiB)")
+            else:
+                _report(progress_callback, f"下载: {archive.name}")
+            request = urllib.request.Request(resolved_url, headers=headers)
+            try:
+                response = urllib.request.urlopen(request, timeout=120)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and resume_from > 0:
+                    part_path.unlink(missing_ok=True)
+                    resume_from = 0
+                    headers.pop("Range", None)
+                    response = urllib.request.urlopen(urllib.request.Request(resolved_url, headers=headers), timeout=120)
+                else:
+                    raise
+            with response:
+                status = getattr(response, "status", None)
+                if status is None and hasattr(response, "getcode"):
+                    status = response.getcode()
+                mode = "ab" if (resume_from > 0 and status == 206) else "wb"
+                with part_path.open(mode) as output:
+                    while chunk := response.read(1024 * 1024):
+                        _check_cancel(cancel_event)
+                        output.write(chunk)
+            if expected_sha256:
+                digest = _sha256_file(part_path)
+                if digest.lower() != expected_sha256.strip().lower():
+                    part_path.unlink(missing_ok=True)
+                    raise ValueError(f"{archive.name} 校验失败: 期望 {expected_sha256}，实际 {digest}")
+            part_path.replace(archive)
             return
+        except OperationCancelled:
+            raise
         except (OSError, ValueError) as exc:
             last_error = exc
-            try:
-                archive.unlink(missing_ok=True)
-            except OSError:
-                # A transient Windows file lock must not hide the download error.
-                pass
+            if isinstance(exc, ValueError):
+                try:
+                    part_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    try:
+        part_path.unlink(missing_ok=True)
+    except OSError:
+        pass
     raise OSError(f"下载失败（已重试 3 次）: {last_error}")
 
 
-def _download_zip(url: str, archive: Path, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> None:
-    """Download a GitHub release archive and reject HTML/error responses early."""
+def _download_zip(
+    url: str,
+    archive: Path,
+    *,
+    expected_sha256: str | None = None,
+    cancel_event: threading.Event | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> None:
+    """Download a ZIP archive with mirror/resume/hash support and reject non-ZIP payloads early."""
     last_error: Exception | None = None
-    for attempt in range(1, 4):
+    for _attempt in range(1, 3):
         try:
-            _check_cancel(cancel_event)
-            if archive.exists():
-                archive.unlink()
-            _report(progress_callback, f"下载: {archive.name}")
-            request = urllib.request.Request(url, headers=DOWNLOAD_HEADERS)
-            with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
-                while chunk := response.read(1024 * 1024):
-                    _check_cancel(cancel_event)
-                    output.write(chunk)
+            _download_file(
+                url,
+                archive,
+                expected_sha256=expected_sha256,
+                cancel_event=cancel_event,
+                progress_callback=progress_callback,
+            )
             with archive.open("rb") as downloaded:
                 if downloaded.read(4) != b"PK\x03\x04":
                     raise ValueError("下载内容不是 ZIP 文件")
             return
+        except OperationCancelled:
+            raise
         except (OSError, ValueError) as exc:
             last_error = exc
-            if archive.exists():
-                archive.unlink()
-    raise OSError(f"下载失败（已重试 3 次）: {last_error}")
+            archive.unlink(missing_ok=True)
+            if isinstance(exc, OSError):
+                break
+    raise OSError(f"下载失败: {last_error}")
 
 
 def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[Path, str]:
@@ -660,7 +741,7 @@ def download_portable_toolchain(destination: Path, *, cancel_event: threading.Ev
             raise FileExistsError(f"工具链目录不完整，拒绝覆盖: {target}")
         archive = destination / f".{item['directory']}.zip"
         try:
-            _download_zip(str(item["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
+            _download_zip(str(item["url"]), archive, expected_sha256=item.get("sha256"), cancel_event=cancel_event, progress_callback=progress_callback)
             _extract_zip(archive, target, str(item["executable"]))
             profile[key] = str(executable)
             status.append(f"{key}: 下载完成")
@@ -681,7 +762,7 @@ def download_font_converter(destination: Path, *, cancel_event: threading.Event 
     node_exe = node_root / str(node["executable"])
     if not node_exe.is_file():
         archive = destination / ".node.zip"
-        _download_zip(str(node["url"]), archive, cancel_event=cancel_event, progress_callback=progress_callback)
+        _download_zip(str(node["url"]), archive, expected_sha256=node.get("sha256"), cancel_event=cancel_event, progress_callback=progress_callback)
         try:
             _extract_zip(archive, node_root, str(node["executable"]))
             status.append("字体转换器 Node: 下载完成")
@@ -694,11 +775,7 @@ def download_font_converter(destination: Path, *, cancel_event: threading.Event 
     converter_script = converter_root / str(converter["executable"])
     if not converter_script.is_file():
         archive = destination / ".lv_font_conv.tgz"
-        request = urllib.request.Request(str(converter["url"]), headers=DOWNLOAD_HEADERS)
-        with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
-                _check_cancel(cancel_event)
-                output.write(chunk)
+        _download_file(str(converter["url"]), archive, expected_sha256=converter.get("sha256"), cancel_event=cancel_event, progress_callback=progress_callback)
         try:
             destination_root = destination.resolve()
             with tarfile.open(archive, "r:gz") as bundle:

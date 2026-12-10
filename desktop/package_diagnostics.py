@@ -1,4 +1,4 @@
-"""Exercise the installed application without starting a desktop window."""
+"""Exercise the installed application without starting a desktop window (R5)."""
 from __future__ import annotations
 
 import json
@@ -9,15 +9,33 @@ import traceback
 import urllib.request
 
 
-def run_self_test(report_path: Path) -> int:
+def run_self_test(
+    report_path: Path,
+    *,
+    require_native_sdk: bool = False,
+    verify_native_compile: bool = False,
+) -> int:
+    from infrastructure.native_sdk import inspect_native_sdk, read_package_manifest, sdk_compat_id
     from infrastructure.paths import APP_ROOT, BUNDLED_IMAGE_DIR, DATA_ROOT, RESOURCE_ROOT, ensure_user_data
     from infrastructure.project_assets import ProjectAssets
 
+    pkg_manifest = read_package_manifest(APP_ROOT)
+    edition = str(pkg_manifest.get("edition", "full")) if pkg_manifest else ("full" if getattr(sys, "frozen", False) else "source")
+    expected_compat = str(pkg_manifest.get("expected_sdk_compat_id") or sdk_compat_id()) if pkg_manifest else sdk_compat_id()
+
     report: dict = {
-        "ok": False, "frozen": bool(getattr(sys, "frozen", False)),
-        "exe": sys.executable, "resource_root": str(RESOURCE_ROOT),
-        "app_root": str(APP_ROOT), "data_root": str(DATA_ROOT),
-        "checks": {}, "errors": [],
+        "ok": False,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "edition": edition,
+        "expected_sdk_compat_id": expected_compat,
+        "native_sdk_state": "unknown",
+        "native_compile_verified": False,
+        "exe": sys.executable,
+        "resource_root": str(RESOURCE_ROOT),
+        "app_root": str(APP_ROOT),
+        "data_root": str(DATA_ROOT),
+        "checks": {},
+        "errors": [],
     }
 
     def check(name, action):
@@ -44,9 +62,16 @@ def run_self_test(report_path: Path) -> int:
 
         def resources():
             required = [
-                "canvas_web/index.html", "canvas_web/editor.js", "canvas_web/color_palette.js", "canvas_web/edit_session.js",
-                "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js", "canvas_web/theme_templates.js",
-                "canvas_web/command_client.js", "canvas_web/design_review.js", "canvas_web/project_tools.js", "codegen/ui_motion.h", "examples/lvgl_control_gallery.json",
+                "canvas_web/index.html", "canvas_web/editor.js",
+                "canvas_web/stage_pan.js", "canvas_web/command_dispatch.js",
+                "canvas_web/file_dialogs.js", "canvas_web/issues_panel.js",
+                "canvas_web/export_dialog.js", "canvas_web/value_sources.js",
+                "canvas_web/preview_mode_commands.js",
+                "canvas_web/color_palette.js", "canvas_web/edit_session.js",
+                "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js",
+                "canvas_web/theme_templates.js", "canvas_web/command_client.js",
+                "canvas_web/design_review.js", "canvas_web/project_tools.js",
+                "codegen/ui_motion.h", "examples/lvgl_control_gallery.json",
                 "fonts/SourceHanSansSC-Regular.otf", "preview_wasm/dist/lvgl_preview.js",
                 "preview_wasm/dist/lvgl_preview.wasm", "preview_wasm/dist/lvgl_preview_runtime.js",
             ]
@@ -65,18 +90,34 @@ def run_self_test(report_path: Path) -> int:
                 raise RuntimeError("Microsoft Edge WebView2 Runtime is not installed")
             return {"host": str(path), "browser": str(browser)}
 
-        def runtime():
-            from infrastructure.lvgl_simulator import find_embedded_runtime
-            profile = find_embedded_runtime()
-            if not profile:
-                raise RuntimeError("Native toolchain profile is missing")
-            for key in ("cmake", "ninja", "compiler", "sdl_import", "sdl_dll"):
-                if not profile.get(key) or not Path(profile[key]).is_file():
-                    raise RuntimeError("Missing runtime tool: " + key)
-            for key in ("lvgl_root", "sdl_include"):
-                if not profile.get(key) or not Path(profile[key]).is_dir():
-                    raise RuntimeError("Missing runtime directory: " + key)
-            return profile
+        def check_native_sdk():
+            info = inspect_native_sdk(expected_compat_id=expected_compat, verify_all_files=True)
+            state = str(info["state"])
+            report["native_sdk_state"] = state
+            if state == "installed":
+                entry = {"ok": True, "skipped": False, "state": state, "detail": info}
+                report["checks"]["native_sdk"] = entry
+                report["checks"]["native_toolchain"] = entry
+                return
+            if state == "not_installed" and not require_native_sdk and not verify_native_compile and edition != "full":
+                entry = {
+                    "ok": True,
+                    "skipped": True,
+                    "state": state,
+                    "detail": {
+                        **info,
+                        "native_compile_verified": False,
+                        "note": "Optional Native SDK is not installed; native compilation was skipped and not verified.",
+                    },
+                }
+                report["checks"]["native_sdk"] = entry
+                report["checks"]["native_toolchain"] = entry
+                return
+            err_msg = "; ".join(info.get("errors") or [info.get("message") or f"Native SDK state={state}"])
+            entry = {"ok": False, "skipped": False, "state": state, "error": err_msg, "detail": info}
+            report["checks"]["native_sdk"] = entry
+            report["checks"]["native_toolchain"] = entry
+            report["errors"].append(f"native_sdk ({state}): {err_msg}")
 
         def generators():
             from codegen.api import generate
@@ -110,7 +151,7 @@ def run_self_test(report_path: Path) -> int:
             try:
                 checks = {}
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                for route in ("index.html", "edit_session.js", "command_client.js", "preview_wasm/dist/lvgl_preview.wasm"):
+                for route in ("index.html", "edit_session.js", "command_client.js", "stage_pan.js", "preview_wasm/dist/lvgl_preview.wasm"):
                     with opener.open(base + route, timeout=10) as response:
                         checks[route] = len(response.read())
                     if not checks[route]:
@@ -170,13 +211,40 @@ def run_self_test(report_path: Path) -> int:
             return {"source_size": [800, 200], "preview_size": [480, 120], "frames": 2,
                     "native_fit_versions": [2, 3, 4]}
 
+        def native_compile():
+            from infrastructure.lvgl_simulator import (
+                DEFAULT_PREVIEW_BACKEND,
+                configure_and_build,
+                create_project,
+                find_embedded_runtime,
+                find_executable,
+                find_font_converter,
+            )
+            profile = find_embedded_runtime("9.5.0")
+            if not profile:
+                raise RuntimeError("Native SDK for LVGL 9.5.0 is not available for native compile check")
+            merged = {**find_font_converter(), **profile, "backend": DEFAULT_PREVIEW_BACKEND}
+            sim_dir = scratch / "native-compile-check"
+            project = create_project(spec, sim_dir, merged, resources=fixture_assets)
+            ok, build_log = configure_and_build(project, merged)
+            if not ok:
+                raise RuntimeError("Native simulator build failed:\n" + build_log[-2000:])
+            exe_path = find_executable(project)
+            if exe_path is None or not exe_path.is_file():
+                raise RuntimeError("Native simulator executable missing after build")
+            report["native_compile_verified"] = True
+            return {"release": "9.5.0", "executable": str(exe_path), "size_bytes": exe_path.stat().st_size}
+
         check("resources", resources)
         check("webview2", host)
-        check("native_toolchain", runtime)
+        check_native_sdk()
         check("generators", generators)
         check("chinese_fonts", fonts)
         check("http_assets", bridge)
         check("gif_images", gif_images)
+        if verify_native_compile:
+            check("native_compile", native_compile)
+
     report["ok"] = not report["errors"]
     report_path = Path(report_path).resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)

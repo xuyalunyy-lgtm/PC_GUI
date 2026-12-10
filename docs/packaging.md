@@ -66,3 +66,38 @@ python -m scripts.automation.webview2_automation --exe $exe --out artifacts/pack
 各项验证使用隔离的数据目录，报告和截图保存在各自的输出目录。随包 README 说明完整解压、WebView2 前置和数据位置；`licenses/` 还包含 Python、Pillow、PyInstaller、Ninja 和 WebView2 SDK 的许可通知。
 
 应用资源位置与可写数据位置由冻结启动入口和路径适配器处理。`runtime/` 必须随 EXE 保留；字体和网页等只读内容位于 `_internal/`。分发包应保留所有随附许可证。
+
+## R5 双产物发行链（基础编辑器 + 配套 Native SDK）
+
+`scripts/package_windows.py` 默认使用 `--bundle split`，从同一条构建链原子产出两份发行物及其校验和：
+
+1. **基础编辑器包**（`build/windows/LVGLGui-windows-x64.zip` + `dist/LVGLGui/`，目标体积 **≤ 100 MiB**）：
+   - 包含冻结 Python、预编译 C# WebView2 宿主及 SDK DLL、Web 前端（含 R3 模块）、LVGL WASM、全系列生成器、图片/GIF 转换、中文字体及 Node + `lv_font_conv`。
+   - `package-manifest.json` 标记 `"edition": "base"` 与 `"expected_sdk_compat_id"`。
+   - 在断网、无系统 Python/Node 且应用目录只读的 Windows 机器上即可离线编辑、中文预览、保存、迁出工程和导出 C 代码；启动不下载任何工具链，点「原生验证」时若未安装 SDK 会给出明确提示。
+2. **配套 Windows Native SDK**（`build/windows/LVGLGui-native-sdk-windows-x64.zip`）：
+   - 包含 LVGL 8.4.0 / 9.5.0 源码、LLVM-MinGW x64、CMake、Ninja、SDL2 x64、`runtime/native-sdk-manifest.json`（含 `sdk_compat_id`、全量文件大小清单与关键二进制/头文件 SHA-256）及 `licenses/SDK-INDEX.txt`。
+   - 离线安装到可写用户目录（不改只读应用目录）：
+
+```powershell
+LVGLGui.exe install-sdk LVGLGui-native-sdk-windows-x64.zip
+LVGLGui.exe sdk-status
+```
+
+- 安装器自动校验同目录 `.sha256`、`sdk_compat_id` 兼容标识与文件完整性；版本不匹配或缺文件直接拒绝并保持已有状态不变，绝不混用旧缓存拼出工具链。
+- 仍支持 `--bundle base` / `--bundle sdk` / `--bundle full`（旧版单包兼容）。
+
+### R5 分层自检与离线叠加验收
+
+```powershell
+# 1. 仅验证基础包（不装 SDK 时 native_sdk_state=not_installed，基础功能与中文字体全量实测）
+python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --skip-ui --output artifacts/package_verify_base
+
+# 2. 在隔离数据目录离线叠加 Native SDK 并实测原生编译
+python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-sdk build/windows/LVGLGui-native-sdk-windows-x64.zip --verify-native-compile --skip-ui --output artifacts/package_verify_sdk
+```
+
+### 轻量开发引导与镜像/续传环境变量
+
+- 仅做 UI 编辑开发无需下载 1.3 GB 原生工具链时，可执行：`.ootstrap_runtime.ps1 -EditorOnly`（或 `python -m scripts.runtime.prepare_runtime --profile editor`）。
+- 工具链下载支持断点续传（HTTP `Range` + `.part`）、SHA-256 校验及镜像环境变量：`AGENT_GUI_GITHUB_MIRROR`、`AGENT_GUI_NODE_MIRROR`、`AGENT_GUI_NPM_REGISTRY`。

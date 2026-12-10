@@ -28,6 +28,7 @@
 #>
 [CmdletBinding()]
 param(
+    [switch]$EditorOnly,
     [switch]$SkipBuild,
     [switch]$SkipEmsdk,
     [switch]$Clean,
@@ -36,6 +37,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+if ($EditorOnly) {
+    $SkipBuild = $true
+    $SkipEmsdk = $true
+}
 if ($SkipEmsdk -and -not $SkipBuild) {
     throw "-SkipEmsdk requires -SkipBuild."
 }
@@ -230,8 +235,13 @@ if ($SkipEmsdk) {
     }
 }
 
-Write-Step "Prepare runtime (LVGL / CMake / Ninja / LLVM-MinGW / fonts / SDL2)"
-& $Python -m scripts.runtime.prepare_runtime
+if ($EditorOnly) {
+    Write-Step "Prepare editor runtime only (Node / lv_font_conv; native toolchain skipped)"
+    & $Python -m scripts.runtime.prepare_runtime --profile editor
+} else {
+    Write-Step "Prepare runtime (LVGL / CMake / Ninja / LLVM-MinGW / fonts / SDL2)"
+    & $Python -m scripts.runtime.prepare_runtime
+}
 if ($LASTEXITCODE -ne 0) {
     throw ("scripts.runtime.prepare_runtime failed (exit {0})" -f $LASTEXITCODE)
 }

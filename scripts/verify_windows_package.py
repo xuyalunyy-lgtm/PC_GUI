@@ -1,8 +1,11 @@
-"""Verify a packaged Windows editor with its self-test and real WebView2 automation.
+"""Verify a packaged Windows editor with its self-test, optional Native SDK overlay, and WebView2 automation.
 
-Example: python scripts/verify_windows_package.py --exe dist/LVGLGui/LVGLGui.exe
+Example:
+  python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --skip-ui
+  python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-sdk build/windows/LVGLGui-native-sdk-windows-x64.zip --verify-native-compile --skip-ui
+
 Every invocation keeps its reports, logs and screenshots in a separate run folder.
-The verifier never prepares, repairs or downloads runtime dependencies.
+The verifier never prepares, repairs or downloads runtime dependencies over the network.
 """
 from __future__ import annotations
 
@@ -33,16 +36,31 @@ def _build_scenario(*, large_project: bool = False) -> dict:
     return scenario
 
 
-def verify_package(exe: Path, *, output: Path, timeout: float = 180, skip_ui: bool = False, large_project: bool = False) -> dict:
+def verify_package(
+    exe: Path,
+    *,
+    output: Path,
+    timeout: float = 180,
+    skip_ui: bool = False,
+    large_project: bool = False,
+    native_sdk: Path | None = None,
+    require_native_sdk: bool = False,
+    verify_native_compile: bool = False,
+) -> dict:
     exe = Path(exe).resolve()
     output = Path(output).resolve()
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be a positive finite number")
     run_dir = output / ("run-" + uuid.uuid4().hex)
     run_dir.mkdir(parents=True, exist_ok=False)
-    summary = {
-        "ok": False, "exe": str(exe), "run_dir": str(run_dir),
-        "skip_ui": skip_ui, "large_project": large_project, "errors": [],
+    summary: dict = {
+        "ok": False,
+        "exe": str(exe),
+        "run_dir": str(run_dir),
+        "skip_ui": skip_ui,
+        "large_project": large_project,
+        "native_sdk": str(Path(native_sdk).resolve()) if native_sdk else None,
+        "errors": [],
     }
     env = dict(os.environ)
     env["AGENT_GUI_DATA_DIR"] = str(run_dir / "user-data")
@@ -50,9 +68,16 @@ def verify_package(exe: Path, *, output: Path, timeout: float = 180, skip_ui: bo
     try:
         if not exe.is_file():
             raise FileNotFoundError(f"Packaged executable is missing: {exe}")
+
         self_test_path = run_dir / "self-test.json"
+        self_test_cmd = [str(exe), "--self-test-json", str(self_test_path)]
+        if require_native_sdk and native_sdk is None:
+            self_test_cmd.append("--require-native-sdk")
+        if verify_native_compile and native_sdk is None:
+            self_test_cmd.append("--verify-native-compile")
+
         self_test_process = _run_process(
-            [str(exe), "--self-test-json", str(self_test_path)],
+            self_test_cmd,
             cwd=exe.parent, env=env, timeout=timeout, log_prefix=run_dir / "self-test",
         )
         summary["self_test"] = {"process": self_test_process, "report_path": str(self_test_path)}
@@ -68,6 +93,47 @@ def verify_package(exe: Path, *, output: Path, timeout: float = 180, skip_ui: bo
             summary["errors"].append("Self-test did not run from a frozen executable")
         if summary["errors"]:
             return summary
+
+        if native_sdk is not None:
+            sdk_archive = Path(native_sdk).resolve()
+            if not sdk_archive.is_file():
+                raise FileNotFoundError(f"Companion Native SDK archive is missing: {sdk_archive}")
+            install_proc = _run_process(
+                [str(exe), "install-sdk", str(sdk_archive), "--json"],
+                cwd=exe.parent, env=env, timeout=timeout, log_prefix=run_dir / "sdk-install",
+            )
+            summary["native_sdk_install"] = {"process": install_proc, "archive": str(sdk_archive)}
+            if install_proc["timed_out"]:
+                summary["errors"].append("Offline Native SDK installation timed out")
+                return summary
+            if install_proc["exit_code"] != 0:
+                summary["errors"].append(f"Offline Native SDK installation exited with {install_proc['exit_code']}")
+                return summary
+
+            sdk_self_test_path = run_dir / "self-test-with-sdk.json"
+            sdk_cmd = [str(exe), "--self-test-json", str(sdk_self_test_path), "--require-native-sdk"]
+            if verify_native_compile:
+                sdk_cmd.append("--verify-native-compile")
+            sdk_proc = _run_process(
+                sdk_cmd,
+                cwd=exe.parent, env=env, timeout=max(timeout, 240), log_prefix=run_dir / "self-test-with-sdk",
+            )
+            summary["self_test_with_sdk"] = {"process": sdk_proc, "report_path": str(sdk_self_test_path)}
+            if sdk_proc["timed_out"]:
+                summary["errors"].append("Post-SDK self-test timed out")
+            elif sdk_proc["exit_code"] != 0:
+                summary["errors"].append(f"Post-SDK self-test exited with {sdk_proc['exit_code']}")
+            sdk_report = _read_report(sdk_self_test_path)
+            summary["self_test_with_sdk"]["report"] = sdk_report
+            if sdk_report.get("ok") is not True:
+                summary["errors"].append("Post-SDK self-test failed: " + json.dumps(sdk_report.get("errors", []), ensure_ascii=False))
+            if sdk_report.get("native_sdk_state") != "installed":
+                summary["errors"].append(f"Expected native_sdk_state='installed' after SDK overlay, got {sdk_report.get('native_sdk_state')!r}")
+            if verify_native_compile and sdk_report.get("native_compile_verified") is not True:
+                summary["errors"].append("Post-SDK native simulator compilation was not verified")
+            if summary["errors"]:
+                return summary
+
         if skip_ui:
             summary["ok"] = True
             return summary
@@ -117,9 +183,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=180, help="Per-stage self-test/automation timeout in seconds")
     parser.add_argument("--skip-ui", action="store_true", help="Only run the packaged executable's non-UI self-test")
     parser.add_argument("--large-project", action="store_true", help="Run the package smoke test with 2,000 widgets instead of 200")
+    parser.add_argument("--native-sdk", type=Path, default=None, help="Companion Native SDK ZIP to install into isolated user data and verify")
+    parser.add_argument("--require-native-sdk", action="store_true", help="Fail self-test if Native SDK is not installed")
+    parser.add_argument("--verify-native-compile", action="store_true", help="Compile a real LVGL 9.5.0 native simulator binary during self-test")
     args = parser.parse_args(argv)
     try:
-        result = verify_package(args.exe, output=args.output, timeout=args.timeout, skip_ui=args.skip_ui, large_project=args.large_project)
+        result = verify_package(
+            args.exe,
+            output=args.output,
+            timeout=args.timeout,
+            skip_ui=args.skip_ui,
+            large_project=args.large_project,
+            native_sdk=args.native_sdk,
+            require_native_sdk=args.require_native_sdk,
+            verify_native_compile=args.verify_native_compile,
+        )
     except (OSError, ValueError) as exc:
         print(f"Package verification failed: {exc}", file=sys.stderr)
         return 1

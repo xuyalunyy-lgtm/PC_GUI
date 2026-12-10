@@ -1,6 +1,6 @@
 # Windows 编辑器重构实施方案
 
-**主线：C# WinForms / WebView2、Python 工程内核和 LVGL WASM。** R0–R2 已落地；R3 第一批已迁移命令与编辑会话，界面模块拆分、R4 宿主通信和 R5 发行包拆分仍待实施。
+**主线：C# WinForms / WebView2、Python 工程内核和 LVGL WASM。** R0–R5 已全部落地：前端模块拆分（R3）、宿主双向 stdio NDJSON 管道与原生文件对话框（R4）、双产物发行链与配套 Native SDK 离线安装（R5）。
 
 产品目标见[项目大纲](../Agent_GUI.txt)。这轮服务于 Windows x64：工程师能在断网情况下修改真实 LVGL 页面、保存、搬迁工程、导出 C，且再生成不碰手写业务代码。不换 Qt/Tauri/Electron，不迁 Rust，不改工程 JSON 格式、生成器默认版本或设备侧 C 接口。Qt 保留现有 CLI；模型接入和通用 C/C++ 反向解析不在本轮。
 

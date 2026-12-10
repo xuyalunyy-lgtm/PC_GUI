@@ -1,6 +1,8 @@
 """Compile and deliver preview scenes, manage native validation and process runtime inputs."""
 from __future__ import annotations
 
+import os
+
 import copy
 import logging
 import threading
@@ -667,6 +669,31 @@ class RuntimePreview(PreviewCompiler):
         profile = find_embedded_runtime(target.release)
         status: list[str] = []
         if not profile:
+            from infrastructure.native_sdk import (
+                NATIVE_SDK_ZIP_NAME,
+                SDK_MANIFEST_NAME,
+                inspect_native_sdk,
+                is_frozen_base_edition,
+                read_package_manifest,
+            )
+            from infrastructure.paths import runtime_search_roots
+
+            base_edition = is_frozen_base_edition()
+            has_sdk_manifest = any((root / SDK_MANIFEST_NAME).is_file() for root in runtime_search_roots())
+            if base_edition or has_sdk_manifest:
+                pkg_manifest = read_package_manifest() or {}
+                sdk_info = inspect_native_sdk(
+                    releases=(target.release,),
+                    expected_compat_id=pkg_manifest.get("expected_sdk_compat_id"),
+                    verify_all_files=False,
+                )
+                if sdk_info["state"] in ("version_mismatch", "corrupted"):
+                    raise RuntimeError(sdk_info["message"])
+                if base_edition and os.environ.get("AGENT_GUI_ALLOW_ONLINE_SDK") != "1":
+                    raise RuntimeError(
+                        f"当前基础版未安装配套 Windows Native SDK，不能执行原生验证。"
+                        f"请获取匹配的 {NATIVE_SDK_ZIP_NAME}，运行 LVGLGui.exe install-sdk <压缩包路径> 安装到用户目录后再试。"
+                    )
             profile, status = prepare_embedded_runtime(dest, release=target.release, cancel_event=cancel_event, progress_callback=progress)
         else:
             status = ["使用已有模拟器运行时"]

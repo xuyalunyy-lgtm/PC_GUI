@@ -1,4 +1,4 @@
-"""Build the Windows x64 portable editor, then attach its native sidecar tools."""
+"""Build the Windows x64 portable editor and its companion Native SDK from one pipeline (R5)."""
 from __future__ import annotations
 
 import argparse
@@ -21,14 +21,31 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from domain.lvgl_targets import TARGETS
+from infrastructure.lvgl_simulator import (
+    FONT_CONVERTER,
+    PORTABLE_TOOLCHAIN,
+    SDL2_RUNTIME,
+    font_converter_profile_at,
+    runtime_profile_at,
+)
+from infrastructure.native_sdk import (
+    NATIVE_SDK_ARTIFACT_NAME,
+    NATIVE_SDK_ZIP_NAME,
+    SDK_MANIFEST_NAME,
+    build_native_sdk_manifest,
+    sdk_compat_id,
+    validate_manifest_at,
+)
 from infrastructure.project_assets import ProjectAssets, builtin_asset_names
-from infrastructure.lvgl_simulator import FONT_CONVERTER, PORTABLE_TOOLCHAIN, SDL2_RUNTIME, runtime_profile_at
 from scripts.check_dist import validate_dist
 
 
 APP_NAME = "LVGLGui"
 BUILD_ROOT = ROOT / "build" / "windows"
 ZIP_NAME = f"{APP_NAME}-windows-x64.zip"
+SDK_ARTIFACT_NAME = NATIVE_SDK_ARTIFACT_NAME
+SDK_ZIP_NAME = NATIVE_SDK_ZIP_NAME
+BASE_ZIP_TARGET_MIB = 100.0
 CONFIG_FILE = ROOT / "desktop" / "windows-package.json"
 ENTRY_POINT = ROOT / "desktop" / "launcher.py"
 PYINSTALLER_VERSION = "6.22.0"
@@ -67,8 +84,25 @@ def _primary_checkout() -> Path:
     return Path(os.fsdecode(first[0].removeprefix(b"worktree "))).resolve()
 
 
-def runtime_copies() -> list[RuntimeCopy]:
-    """Bundle the Windows x64 simulator toolchain and both offline LVGL SDKs."""
+def base_runtime_copies() -> list[RuntimeCopy]:
+    """Sidecar runtime shipped inside the lightweight Windows Base Editor package."""
+    entries: list[RuntimeCopy] = []
+
+    def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
+        entries.append(RuntimeCopy(_workspace_path(relative), Path(relative), frozenset(exclude)))
+
+    node = f"runtime/font_tools/{FONT_CONVERTER['node']['directory']}"
+    add(f"{node}/{FONT_CONVERTER['node']['executable']}")
+    add(f"{node}/LICENSE")
+    add(f"runtime/font_tools/{FONT_CONVERTER['lv_font_conv']['directory']}")
+    for name in ("CanvasWebViewHost.exe", "Microsoft.Web.WebView2.Core.dll",
+                 "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
+        add(f"runtime/webview2/sdk/{name}")
+    return entries
+
+
+def native_sdk_runtime_copies() -> list[RuntimeCopy]:
+    """Companion Native SDK sidecar: both offline LVGL SDKs, LLVM-MinGW, CMake, Ninja, SDL2."""
     entries: list[RuntimeCopy] = []
 
     def add(relative: str, exclude: tuple[str, ...] = ()) -> None:
@@ -104,14 +138,12 @@ def runtime_copies() -> list[RuntimeCopy]:
     add(f"runtime/sdl2/{SDL2_RUNTIME['directory']}",
         ("docs", "test", "i686-w64-mingw32", "x86_64-w64-mingw32/lib/libSDL2.a",
          "x86_64-w64-mingw32/lib/libSDL2_test.a"))
-    node = f"runtime/font_tools/{FONT_CONVERTER['node']['directory']}"
-    add(f"{node}/{FONT_CONVERTER['node']['executable']}")
-    add(f"{node}/LICENSE")
-    add(f"runtime/font_tools/{FONT_CONVERTER['lv_font_conv']['directory']}")
-    for name in ("CanvasWebViewHost.exe", "Microsoft.Web.WebView2.Core.dll",
-                 "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
-        add(f"runtime/webview2/sdk/{name}")
     return entries
+
+
+def runtime_copies() -> list[RuntimeCopy]:
+    """Combined runtime copy list (Native SDK + Base Editor) for full bundles and plan tests."""
+    return [*native_sdk_runtime_copies(), *base_runtime_copies()]
 
 
 def runtime_files(entry: RuntimeCopy):
@@ -135,6 +167,14 @@ def runtime_files(entry: RuntimeCopy):
             yield source, entry.destination / rel / name
 
 
+def _collect_copy_files(entries: list[RuntimeCopy]) -> list[tuple[Path, Path]]:
+    files = [pair for entry in entries for pair in runtime_files(entry)]
+    destinations = [destination for _source, destination in files]
+    if len(destinations) != len(set(destinations)):
+        raise ValueError("Duplicate runtime destinations in package plan")
+    return files
+
+
 def example_assets() -> list[Path]:
     """Include only builtins and image files actually referenced by bundled examples."""
     names = builtin_asset_names(ROOT / "examples")
@@ -149,52 +189,88 @@ def example_assets() -> list[Path]:
     return result
 
 
-def build_plan() -> tuple[dict, list[tuple[Path, Path]], list[Path]]:
+def build_plan(*, bundle: str = "split") -> tuple[dict, list[tuple[Path, Path]], list[Path], list[tuple[Path, Path]]]:
+    """Validate inputs and collect copy plans for the requested bundle mode.
+
+    ``bundle`` may be:
+    - ``"split"`` (R5 default): Base Editor (<=100 MiB target) + Companion Native SDK ZIP.
+    - ``"base"``: Base Editor only.
+    - ``"sdk"``: Companion Native SDK ZIP only.
+    - ``"full"``: Legacy combined single-ZIP distribution.
+    """
+    if bundle not in {"split", "base", "sdk", "full"}:
+        raise ValueError(f"Unsupported bundle mode: {bundle}")
     config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    for relative in config["readonly_data"]:
-        if not _workspace_path(relative).exists():
-            raise FileNotFoundError(f"Missing readonly resource: {relative}")
-    errors = validate_dist(ROOT / "preview_wasm" / "dist", ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js")
-    if errors:
-        raise RuntimeError("Invalid WASM publishables:\n" + "\n".join(errors))
-    files = [pair for entry in runtime_copies() for pair in runtime_files(entry)]
-    destinations = [destination for _source, destination in files]
-    if len(destinations) != len(set(destinations)):
-        raise ValueError("Duplicate runtime destinations in package plan")
-    assets = example_assets()
-    print(f"Runtime sidecar: {len(files)} files, {sum(source.stat().st_size for source, _ in files) / 1048576:.1f} MiB", flush=True)
-    print("Example images: " + ", ".join(path.name for path in assets), flush=True)
-    return config, files, assets
+    if bundle != "sdk":
+        for relative in config["readonly_data"]:
+            if not _workspace_path(relative).exists():
+                raise FileNotFoundError(f"Missing readonly resource: {relative}")
+        errors = validate_dist(ROOT / "preview_wasm" / "dist", ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js")
+        if errors:
+            raise RuntimeError("Invalid WASM publishables:\n" + "\n".join(errors))
+    base_files: list[tuple[Path, Path]] = []
+    sdk_files: list[tuple[Path, Path]] = []
+    if bundle in {"split", "base"}:
+        base_files = _collect_copy_files(base_runtime_copies())
+    elif bundle == "full":
+        base_files = _collect_copy_files(runtime_copies())
+    if bundle in {"split", "sdk"}:
+        sdk_files = _collect_copy_files(native_sdk_runtime_copies())
+    assets = example_assets() if bundle != "sdk" else []
+    if base_files:
+        label = "Full runtime sidecar" if bundle == "full" else "Base editor runtime sidecar"
+        print(f"{label}: {len(base_files)} files, {sum(source.stat().st_size for source, _ in base_files) / 1048576:.1f} MiB", flush=True)
+    if sdk_files:
+        print(f"Companion Native SDK sidecar: {len(sdk_files)} files, {sum(source.stat().st_size for source, _ in sdk_files) / 1048576:.1f} MiB", flush=True)
+    if assets:
+        print("Example images: " + ", ".join(path.name for path in assets), flush=True)
+    return config, base_files, assets, sdk_files
 
 
 def _claim_build_directory(output: Path, checkout: Path | None = None) -> None:
     """Permit PyInstaller to replace only this script's previously owned output."""
     package_root = output / "dist" / APP_NAME
     zip_path = output / ZIP_NAME
+    sdk_zip_path = output / SDK_ZIP_NAME
     owner_file = output / "package-owner.json"
-    for path in (output, output / "dist", package_root, output / "pyinstaller", output / "spec",
-                 output / "cache", owner_file, zip_path, zip_path.with_suffix(".zip.sha256")):
+    for path in (
+        output, output / "dist", package_root, output / "pyinstaller", output / "spec",
+        output / "cache", owner_file,
+        zip_path, zip_path.with_suffix(".zip.sha256"),
+        sdk_zip_path, sdk_zip_path.with_suffix(".zip.sha256"),
+    ):
         _managed_path(path, (checkout or ROOT) / "build/windows")
     owner = {"schema": 1, "project_root": str(checkout or ROOT), "package_root": str(package_root)}
     if owner_file.exists():
         if json.loads(owner_file.read_text(encoding="utf-8")) != owner:
             raise RuntimeError(f"Build directory belongs to another configuration: {owner_file}")
-    elif package_root.exists() or zip_path.exists() or zip_path.with_suffix(".zip.sha256").exists():
+    elif any(p.exists() for p in (package_root, zip_path, zip_path.with_suffix(".zip.sha256"), sdk_zip_path, sdk_zip_path.with_suffix(".zip.sha256"))):
         raise RuntimeError("Existing unowned package output found; move it aside before building. Nothing was deleted.")
     output.mkdir(parents=True, exist_ok=True)
     if not owner_file.exists():
         owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
 
 
-def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
-    required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
-    for release in TARGETS:
-        profile = runtime_profile_at(package_root / "runtime", release)
-        if required - profile.keys():
-            raise RuntimeError(f"Incomplete LVGL {release} portable runtime: missing {sorted(required - profile.keys())}")
-    for relative in (f"{APP_NAME}.exe", "_internal/canvas_web/index.html", "_internal/fonts/SourceHanSansSC-Regular.otf",
-                     "_internal/desktop/canvas_webview_host.cs", "_internal/infrastructure/simulator_mp4.cpp",
-                     "runtime/webview2/sdk/CanvasWebViewHost.exe"):
+def _verify_common_editor_files(package_root: Path, source_wasm_sha256: str) -> None:
+    font_profile = font_converter_profile_at(package_root / "runtime")
+    if {"font_node", "font_converter"} - font_profile.keys():
+        raise RuntimeError(f"Incomplete packaged font converter: missing {sorted({'font_node', 'font_converter'} - font_profile.keys())}")
+    for relative in (
+        f"{APP_NAME}.exe",
+        "_internal/canvas_web/index.html",
+        "_internal/canvas_web/editor.js",
+        "_internal/canvas_web/stage_pan.js",
+        "_internal/canvas_web/command_dispatch.js",
+        "_internal/canvas_web/file_dialogs.js",
+        "_internal/canvas_web/issues_panel.js",
+        "_internal/canvas_web/export_dialog.js",
+        "_internal/canvas_web/value_sources.js",
+        "_internal/canvas_web/preview_mode_commands.js",
+        "_internal/fonts/SourceHanSansSC-Regular.otf",
+        "_internal/desktop/canvas_webview_host.cs",
+        "_internal/infrastructure/simulator_mp4.cpp",
+        "runtime/webview2/sdk/CanvasWebViewHost.exe",
+    ):
         if not (package_root / relative).is_file():
             raise RuntimeError(f"Missing package output: {relative}")
     preview = package_root / "_internal" / "preview_wasm"
@@ -206,25 +282,76 @@ def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
         raise RuntimeError("Packaged WASM does not match the checkout used for the build")
 
 
-def _write_user_documentation(package_root: Path) -> None:
-    readme = """LVGLGui Windows x64 便携版
+def _verify_base_package(package_root: Path, source_wasm_sha256: str) -> None:
+    _verify_common_editor_files(package_root, source_wasm_sha256)
+    rt = package_root / "runtime"
+    leaked = [name for name in ("toolchain", "sdl2", *(f"lvgl-{rel}" for rel in TARGETS)) if (rt / name).exists()]
+    if leaked:
+        raise RuntimeError(f"Base editor package must not include Native SDK directories: {leaked}")
+
+
+def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
+    _verify_common_editor_files(package_root, source_wasm_sha256)
+    required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
+    for release in TARGETS:
+        profile = runtime_profile_at(package_root / "runtime", release)
+        if required - profile.keys():
+            raise RuntimeError(f"Incomplete LVGL {release} portable runtime: missing {sorted(required - profile.keys())}")
+
+
+def _verify_native_sdk(sdk_root: Path, expected_compat_id: str) -> None:
+    runtime_root = sdk_root / "runtime"
+    ok_manifest, reason, errors, _manifest = validate_manifest_at(
+        runtime_root, expected_compat_id=expected_compat_id, verify_all_files=True,
+    )
+    if not ok_manifest:
+        raise RuntimeError(f"Native SDK manifest verification failed ({reason}): " + "; ".join(errors))
+    required = {"lvgl_root", "cmake", "ninja", "compiler", "sdl_dll", "sdl_import", "sdl_include"}
+    for release in TARGETS:
+        profile = runtime_profile_at(runtime_root, release)
+        if required - profile.keys():
+            raise RuntimeError(f"Incomplete LVGL {release} Native SDK: missing {sorted(required - profile.keys())}")
+    for relative in ("README-SDK.txt", "licenses/SDK-INDEX.txt", f"runtime/{SDK_MANIFEST_NAME}"):
+        if not (sdk_root / relative).is_file():
+            raise RuntimeError(f"Missing Native SDK output: {relative}")
+
+
+def _write_user_documentation(package_root: Path, *, edition: str = "base", compat_id: str = "") -> None:
+    if edition == "base":
+        feature_section = f"""功能与配套 Native SDK
+本基础包包含：WASM 即时预览、中文字体及字体转换工具（Node + lv_font_conv）、图片/GIF 转换与全系列 C 代码生成。
+在离线且无系统 Python/Node 的 Windows 上，可直接编辑、中文预览、保存、迁出工程并导出源码。
+
+PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，兼容标识 {compat_id}）：
+- 本基础包启动时不会自动下载工具链。
+- 获取配套离线 SDK 包后，可在命令行安装到可写用户目录（不修改只读应用目录）：
+  LVGLGui.exe install-sdk {SDK_ZIP_NAME}
+- 或查看当前 SDK 状态：
+  LVGLGui.exe sdk-status
+- 配套 Native SDK 仅用于 PC 原生验证，不提供其他目标架构的板卡交叉编译环境。"""
+    else:
+        feature_section = """功能与故障排查
+包含 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
+随包工具链不提供其他目标架构的交叉编译环境。"""
+
+    readme = f"""LVGLGui Windows x64 便携版（{"基础编辑器版" if edition == "base" else "完整一体版"}）
 
 使用方法
 1. 完整解压本目录，保留 LVGLGui.exe、_internal/ 和 runtime/ 的相对位置。
-2. 双击 LVGLGui.exe。目标电脑无需安装 Python。
+2. 双击 LVGLGui.exe。目标电脑无需安装 Python 或 Node.js。
 3. 需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
    WebView2 SDK DLL 已包含；浏览器运行时使用系统 Evergreen。
    若系统未安装，请使用微软官方入口：https://developer.microsoft.com/microsoft-edge/webview2/
 
 数据位置
-图片、生成代码、缓存、设置、日志和恢复草稿默认位于：
+图片、生成代码、缓存、设置、日志、恢复草稿和可选 Native SDK 默认位于：
 %LOCALAPPDATA%\\LVGLGui
 应用目录不需要可写。设置环境变量 AGENT_GUI_DATA_DIR 可指定其他可写数据目录。
 关闭应用后可备份此数据目录；用户自行选择保存位置的工程文件也应分别备份。
 
-功能与故障排查
-包含 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
-随包工具链不提供其他目标架构的交叉编译环境。
+{feature_section}
+
+故障排查
 不要只复制 EXE，也不要删除 runtime/ 或 _internal/。
 启动异常时检查数据目录中的 ui_productivity_gui.log。
 重新解压应用包不会删除以上独立用户数据。
@@ -238,8 +365,11 @@ def _write_user_documentation(package_root: Path) -> None:
     notice_root = package_root / "licenses"
     notice_root.mkdir(exist_ok=True)
     for source in sorted((ROOT / "desktop" / "licenses").iterdir()):
-        if source.is_file():
-            shutil.copy2(source, notice_root / source.name)
+        if not source.is_file():
+            continue
+        if edition == "base" and source.name.lower().startswith("ninja"):
+            continue
+        shutil.copy2(source, notice_root / source.name)
     python_license = Path(sys.base_prefix) / "LICENSE.txt"
     if python_license.is_file():
         shutil.copy2(python_license, notice_root / "Python-LICENSE.txt")
@@ -262,80 +392,194 @@ def _write_user_documentation(package_root: Path) -> None:
     (notice_root / "INDEX.txt").write_text("Third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
 
 
-def _build_staged(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], output: Path) -> None:
-    if sys.platform != "win32" or struct.calcsize("P") != 8:
-        raise RuntimeError("Build with 64-bit Python on Windows")
-    if not ENTRY_POINT.is_file():
-        raise FileNotFoundError(f"Missing packaging entry point: {ENTRY_POINT}")
-    installed = importlib.metadata.version("PyInstaller")
-    if installed != PYINSTALLER_VERSION:
-        raise RuntimeError(f"Need PyInstaller {PYINSTALLER_VERSION}, found {installed}; install requirements-build.txt")
-    source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
-    source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
-    wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
-    dist = output / "dist"
-    package_root = dist / APP_NAME
-    zip_path = output / ZIP_NAME
-    command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--noupx",
-               "--name", APP_NAME, "--contents-directory", "_internal", "--paths", str(ROOT),
-               "--distpath", str(dist), "--workpath", str(output / "pyinstaller"),
-               "--specpath", str(output / "spec")]
-    for package in config.get("collect_submodules", []):
-        command.extend(["--collect-submodules", package])
-    for relative in config["readonly_data"]:
-        source = _workspace_path(relative)
-        destination = relative if source.is_dir() else str(Path(relative).parent)
-        command.extend(["--add-data", f"{source};{destination}"])
-    for asset in assets:
-        destination = Path("images") / asset.parent.relative_to(ROOT / "images")
-        command.extend(["--add-data", f"{asset};{destination}"])
-    command.append(str(ENTRY_POINT))
-    environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
-                       PYINSTALLER_CONFIG_DIR=str(output / "cache" / "pyinstaller"))
-    subprocess.run(command, cwd=ROOT, env=environment, check=True)
-    for source, relative in runtime:
-        destination = _managed_path(package_root / relative, package_root)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-    _verify_package(package_root, wasm_sha256)
-    _write_user_documentation(package_root)
-    manifest = {
-        "app": APP_NAME, "python": sys.version.split()[0], "pyinstaller": installed,
-        "source_commit": source_commit, "source_dirty": source_dirty,
-        "preview_wasm_sha256": wasm_sha256,
-        "readonly_data": config["readonly_data"],
-        "images": [str(path.relative_to(ROOT)).replace("\\", "/") for path in assets],
-        "runtime_files": [relative.as_posix() for _source, relative in runtime],
-        "license_index": "licenses/INDEX.txt",
-        "system_requirements": ["Windows x64", ".NET Framework 4.6.2+", "Microsoft Edge WebView2 Runtime (Evergreen)"],
-    }
-    (package_root / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+def _write_sdk_documentation(sdk_root: Path, *, compat_id: str) -> None:
+    readme = f"""LVGLGui 配套 Windows x64 Native SDK（离线包）
+
+兼容标识（sdk_compat_id）：{compat_id}
+包含内容：LVGL 8.4.0 / 9.5.0 源码、LLVM-MinGW x64、CMake、Ninja、SDL2 x64、校验清单与第三方许可证。
+本包叠加在 LVGLGui 基础编辑器包上用于 PC 原生模拟器验证，不是板卡 BSP。
+
+推荐离线安装方式（安装到可写用户目录，应用目录保持只读）：
+  LVGLGui.exe install-sdk {SDK_ZIP_NAME}
+
+安装前将自动校验压缩包哈希（若同目录存在 .sha256）、清单兼容标识与文件完整性；
+版本不匹配或缺文件时将中止安装，不会破坏已有工具链或混用旧缓存。
+
+也可通过环境变量 AGENT_GUI_DATA_DIR 指定安装目标所在的数据目录，或使用：
+  LVGLGui.exe install-sdk {SDK_ZIP_NAME} --target <可写runtime目录>
+
+校验与状态查看：
+  LVGLGui.exe sdk-status
+
+清单与许可证：
+- 清单：runtime/{SDK_MANIFEST_NAME}
+- 第三方许可索引：licenses/SDK-INDEX.txt
+"""
+    (sdk_root / "README-SDK.txt").write_text(readme, encoding="utf-8-sig")
+    notice_root = sdk_root / "licenses"
+    notice_root.mkdir(exist_ok=True)
+    for name in ("Ninja-1.13.2-LICENSE.txt", "SOURCES.txt"):
+        source = ROOT / "desktop" / "licenses" / name
+        if source.is_file():
+            shutil.copy2(source, notice_root / source.name)
+    notices = []
+    for path in sdk_root.rglob("*"):
+        if path.is_file() and (path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE")) or path.parent == notice_root):
+            notices.append(path.relative_to(sdk_root).as_posix())
+    (notice_root / "SDK-INDEX.txt").write_text("Native SDK third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
+
+
+def _zip_directory_with_sha256(source_root: Path, archive_base: Path, zip_path: Path) -> str:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(package_root.rglob("*")):
+        for path in sorted(source_root.rglob("*")):
             if path.is_file():
-                archive.write(path, path.relative_to(dist).as_posix())
+                archive.write(path, path.relative_to(archive_base).as_posix())
     digest = hashlib.sha256()
     with zip_path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
-    zip_path.with_suffix(".zip.sha256").write_text(f"{digest.hexdigest()}  {zip_path.name}\n", encoding="ascii")
-    print(f"Built {zip_path} ({zip_path.stat().st_size / 1048576:.1f} MiB)", flush=True)
+    sha256_hex = digest.hexdigest()
+    zip_path.with_suffix(".zip.sha256").write_text(f"{sha256_hex}  {zip_path.name}\n", encoding="ascii")
+    return sha256_hex
 
 
-def _publish_package(stage: Path, output: Path) -> None:
-    paths = (Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256"))
-    (output / "dist").mkdir(exist_ok=True)
+def _build_native_sdk_staged(
+    sdk_runtime: list[tuple[Path, Path]],
+    output: Path,
+    *,
+    source_commit: str,
+    source_dirty: bool,
+) -> dict:
+    sdk_stage = output / "sdk-stage"
+    sdk_root = sdk_stage / SDK_ARTIFACT_NAME
+    sdk_root.mkdir(parents=True, exist_ok=True)
+    for source, relative in sdk_runtime:
+        destination = _managed_path(sdk_root / relative, sdk_root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    compat_id = sdk_compat_id()
+    _write_sdk_documentation(sdk_root, compat_id=compat_id)
+    manifest = build_native_sdk_manifest(
+        sdk_root / "runtime",
+        source_commit=source_commit,
+        source_dirty=source_dirty,
+        license_index="licenses/SDK-INDEX.txt",
+    )
+    (sdk_root / "runtime" / SDK_MANIFEST_NAME).write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+    _verify_native_sdk(sdk_root, compat_id)
+    sdk_zip = output / SDK_ZIP_NAME
+    sha256_hex = _zip_directory_with_sha256(sdk_root, sdk_stage, sdk_zip)
+    size_mib = sdk_zip.stat().st_size / 1048576
+    print(f"Built {sdk_zip} ({size_mib:.2f} MiB, compat={compat_id})", flush=True)
+    return {"zip": sdk_zip, "sha256": sha256_hex, "size_mib": size_mib, "compat_id": compat_id}
+
+
+def _build_staged(
+    config: dict,
+    runtime: list[tuple[Path, Path]],
+    assets: list[Path],
+    output: Path,
+    *,
+    bundle: str = "split",
+    sdk_runtime: list[tuple[Path, Path]] | None = None,
+) -> tuple[Path, ...]:
+    source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    source_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip())
+    published: list[Path] = []
+    compat_id = sdk_compat_id()
+
+    if bundle != "sdk":
+        if sys.platform != "win32" or struct.calcsize("P") != 8:
+            raise RuntimeError("Build with 64-bit Python on Windows")
+        if not ENTRY_POINT.is_file():
+            raise FileNotFoundError(f"Missing packaging entry point: {ENTRY_POINT}")
+        installed = importlib.metadata.version("PyInstaller")
+        if installed != PYINSTALLER_VERSION:
+            raise RuntimeError(f"Need PyInstaller {PYINSTALLER_VERSION}, found {installed}; install requirements-build.txt")
+        wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
+        dist = output / "dist"
+        package_root = dist / APP_NAME
+        zip_path = output / ZIP_NAME
+        command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--noupx",
+                   "--name", APP_NAME, "--contents-directory", "_internal", "--paths", str(ROOT),
+                   "--distpath", str(dist), "--workpath", str(output / "pyinstaller"),
+                   "--specpath", str(output / "spec")]
+        for package in config.get("collect_submodules", []):
+            command.extend(["--collect-submodules", package])
+        for relative in config["readonly_data"]:
+            source = _workspace_path(relative)
+            destination = relative if source.is_dir() else str(Path(relative).parent)
+            command.extend(["--add-data", f"{source};{destination}"])
+        for asset in assets:
+            destination = Path("images") / asset.parent.relative_to(ROOT / "images")
+            command.extend(["--add-data", f"{asset};{destination}"])
+        command.append(str(ENTRY_POINT))
+        environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+                           PYINSTALLER_CONFIG_DIR=str(output / "cache" / "pyinstaller"))
+        subprocess.run(command, cwd=ROOT, env=environment, check=True)
+        for source, relative in runtime:
+            destination = _managed_path(package_root / relative, package_root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        edition = "full" if bundle == "full" else "base"
+        if edition == "full":
+            _verify_package(package_root, wasm_sha256)
+        else:
+            _verify_base_package(package_root, wasm_sha256)
+        _write_user_documentation(package_root, edition=edition, compat_id=compat_id)
+        manifest = {
+            "app": APP_NAME,
+            "edition": edition,
+            "expected_sdk_compat_id": compat_id,
+            "companion_sdk_artifact": SDK_ZIP_NAME,
+            "python": sys.version.split()[0],
+            "pyinstaller": installed,
+            "source_commit": source_commit,
+            "source_dirty": source_dirty,
+            "preview_wasm_sha256": wasm_sha256,
+            "readonly_data": config["readonly_data"],
+            "images": [str(path.relative_to(ROOT)).replace("\\", "/") for path in assets],
+            "runtime_files": [relative.as_posix() for _source, relative in runtime],
+            "license_index": "licenses/INDEX.txt",
+            "system_requirements": ["Windows x64", ".NET Framework 4.6.2+", "Microsoft Edge WebView2 Runtime (Evergreen)"],
+        }
+        (package_root / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _zip_directory_with_sha256(package_root, dist, zip_path)
+        size_mib = zip_path.stat().st_size / 1048576
+        print(f"Built {zip_path} ({size_mib:.2f} MiB, edition={edition})", flush=True)
+        if edition == "base" and size_mib > BASE_ZIP_TARGET_MIB:
+            print(f"WARNING: Base editor ZIP ({size_mib:.2f} MiB) exceeds R5 target ({BASE_ZIP_TARGET_MIB:.0f} MiB)", flush=True)
+        published.extend([Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256")])
+
+    if bundle in {"split", "sdk"}:
+        _build_native_sdk_staged(
+            sdk_runtime or [],
+            output,
+            source_commit=source_commit,
+            source_dirty=source_dirty,
+        )
+        published.extend([Path(SDK_ZIP_NAME), Path(SDK_ZIP_NAME + ".sha256")])
+
+    return tuple(published)
+
+
+def _publish_package(stage: Path, output: Path, *, paths: tuple[Path, ...] | None = None) -> None:
+    target_paths = paths if paths is not None else (Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256"))
+    if any(p.parts[0] == "dist" for p in target_paths):
+        (output / "dist").mkdir(exist_ok=True)
     previous = output / ".publish-previous"
     # Also serializes publishers. After a process crash leave the backup for recovery.
     previous.mkdir(exist_ok=False)
     saved: list[Path] = []
     installed: list[Path] = []
     try:
-        for path in paths:
+        for path in target_paths:
             if (output / path).exists():
                 (output / path).rename(previous / path.name)
                 saved.append(path)
-        for path in paths:
+        for path in target_paths:
             (stage / path).rename(output / path)
             installed.append(path)
     except BaseException:
@@ -348,18 +592,35 @@ def _publish_package(stage: Path, output: Path) -> None:
     shutil.rmtree(previous)
 
 
-def build(config: dict, runtime: list[tuple[Path, Path]], assets: list[Path], *, output: Path,
-          checkout: Path | None = None) -> None:
+def build(
+    config: dict,
+    runtime: list[tuple[Path, Path]],
+    assets: list[Path],
+    *,
+    output: Path,
+    checkout: Path | None = None,
+    bundle: str = "split",
+    sdk_runtime: list[tuple[Path, Path]] | None = None,
+) -> None:
     _claim_build_directory(output, checkout)
     with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as stage:
-        _build_staged(config, runtime, assets, Path(stage))
-        _publish_package(Path(stage), output)
-    print(f"Published {output / ZIP_NAME}", flush=True)
+        published = _build_staged(config, runtime, assets, Path(stage), bundle=bundle, sdk_runtime=sdk_runtime)
+        _publish_package(Path(stage), output, paths=published)
+    if bundle != "sdk":
+        print(f"Published {output / ZIP_NAME}", flush=True)
+    if bundle in {"split", "sdk"}:
+        print(f"Published {output / SDK_ZIP_NAME}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="Validate inputs and show the copy plan without writing output")
+    parser.add_argument(
+        "--bundle",
+        choices=("split", "base", "sdk", "full"),
+        default="split",
+        help="split (R5 default): Base Editor ZIP + Companion Native SDK ZIP; base: Base Editor only; sdk: Native SDK only; full: legacy combined ZIP",
+    )
     parser.add_argument("--output", type=Path, help="Default: the primary worktree's build/windows; a named child of the current checkout's build/windows is an isolated candidate")
     args = parser.parse_args(argv)
     checkout = _primary_checkout()
@@ -371,11 +632,14 @@ def main(argv: list[str] | None = None) -> int:
         output = _managed_path(args.output)
         if output.parent != BUILD_ROOT or output.name.startswith(".") or output.name.lower() in {"dist", "pyinstaller", "spec", "cache"}:
             parser.error("--output must be build/windows or a separate child directory of it")
-    config, runtime, assets = build_plan()
-    print(f"Portable directory: {output / 'dist' / APP_NAME}", flush=True)
-    print(f"ZIP: {output / ZIP_NAME}", flush=True)
+    config, runtime, assets, sdk_runtime = build_plan(bundle=args.bundle)
+    if args.bundle != "sdk":
+        print(f"Portable directory: {output / 'dist' / APP_NAME}", flush=True)
+        print(f"Editor ZIP: {output / ZIP_NAME}", flush=True)
+    if args.bundle in {"split", "sdk"}:
+        print(f"Companion Native SDK ZIP: {output / SDK_ZIP_NAME}", flush=True)
     if not args.plan:
-        build(config, runtime, assets, output=output, checkout=checkout)
+        build(config, runtime, assets, output=output, checkout=checkout, bundle=args.bundle, sdk_runtime=sdk_runtime)
     return 0
 
 

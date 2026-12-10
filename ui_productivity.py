@@ -51,6 +51,12 @@ def doctor() -> int:
         if path:
             found.append(f"{name}={path}")
     print("compilers: " + (", ".join(found) if found else "none"))
+    try:
+        from infrastructure.native_sdk import inspect_native_sdk
+        sdk_info = inspect_native_sdk(verify_all_files=False)
+        print(f"native-sdk: {sdk_info['state']}" + (f" ({sdk_info['root']})" if sdk_info.get("root") else ""))
+    except Exception as exc:  # noqa: BLE001
+        print(f"native-sdk: error ({exc})")
     print("static-verify: available")
     return 0
 
@@ -76,6 +82,13 @@ def main() -> int:
     syn.add_argument("source", type=Path); syn.add_argument("-o", "--output", type=Path, required=True)
     comp = sub.add_parser("compile-verify"); comp.add_argument("source", type=Path); comp.add_argument("--compiler"); comp.add_argument("-I", "--include-dir", action="append", default=[]); comp.add_argument("-D", "--define", action="append", default=[])
     ver = sub.add_parser("verify"); ver.add_argument("source", type=Path)
+    sdk_install = sub.add_parser("install-sdk", help="从离线 Native SDK 压缩包安装到可写用户目录")
+    sdk_install.add_argument("archive", type=Path, help="LVGLGui-native-sdk-windows-x64.zip 路径")
+    sdk_install.add_argument("--target", type=Path, default=None, help="安装目标 runtime 目录（默认：用户数据目录/runtime）")
+    sdk_install.add_argument("--sha256", default=None, help="可选压缩包 SHA-256 校验值")
+    sdk_install.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
+    sdk_stat = sub.add_parser("sdk-status", help="检查配套 Windows Native SDK 的安装与校验状态")
+    sdk_stat.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
     sub.add_parser("doctor")
     args = parser.parse_args()
     try:
@@ -95,6 +108,28 @@ def main() -> int:
             return compile_verify(args.source, args.compiler, args.include_dir, args.define)
         if args.command == "verify":
             return verify_source(args.source)
+        if args.command == "install-sdk":
+            from infrastructure.native_sdk import install_native_sdk_archive
+            result = install_native_sdk_archive(args.archive, args.target, expected_sha256=args.sha256)
+            if args.as_json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"Native SDK 已安装到: {result['installed_dir']} (compat={result['sdk_compat_id']}, files={result['file_count']})")
+            return 0
+        if args.command == "sdk-status":
+            from infrastructure.native_sdk import inspect_native_sdk, read_package_manifest
+            pkg_manifest = read_package_manifest() or {}
+            info = inspect_native_sdk(expected_compat_id=pkg_manifest.get("expected_sdk_compat_id"), verify_all_files=True)
+            if args.as_json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print(f"state: {info['state']}")
+                print(f"message: {info['message']}")
+                if info.get("root"):
+                    print(f"root: {info['root']}")
+                for err in info.get("errors", []):
+                    print(f"error: {err}", file=sys.stderr)
+            return 0 if info["state"] in ("installed", "not_installed") else 1
         if args.command == "doctor":
             return doctor()
         if args.command == "migrate-assets":
