@@ -71,6 +71,7 @@ def run_self_test(
                 "canvas_web/project_wizard.js",
                 "canvas_web/widget_tree_ops.js",
                 "canvas_web/symbol_picker.js",
+                "canvas_web/theme_editor.js",
                 "canvas_web/color_palette.js", "canvas_web/edit_session.js",
                 "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js",
                 "canvas_web/theme_templates.js", "canvas_web/command_client.js",

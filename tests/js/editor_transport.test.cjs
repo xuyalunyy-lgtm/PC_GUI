@@ -543,6 +543,7 @@ test("extracted editor modules load before editor.js and no JS test slices edito
     "project_wizard.js",
     "widget_tree_ops.js",
     "symbol_picker.js",
+    "theme_editor.js",
   ]) {
     const idx = scripts.indexOf(mod);
     assert.ok(idx >= 0 && idx < editorIndex, `${mod} must load before editor.js`);

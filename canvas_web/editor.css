@@ -2131,3 +2131,31 @@ dialog::backdrop { background: var(--ui-backdrop); }
 .symbol-picker-item .sym-glyph { font-weight: 700; min-width: 24px; text-align: center; color: var(--ui-primary); }
 .named-fonts-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ui-muted); margin-bottom: 6px; }
 .named-font-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--ui-divider); background: var(--ui-card); color: var(--ui-text); }
+
+/* === Visual Theme / Token Editor === */
+.theme-custom-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.theme-custom-section h3 { margin: 0; font-size: 13px; color: var(--ui-text); }
+.theme-token-name { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 8px; }
+.theme-token-name input { flex: 1; }
+.theme-token-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.theme-token-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.theme-token-field input[type="color"] { width: 100%; height: 28px; padding: 1px; cursor: pointer; }
+.theme-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }

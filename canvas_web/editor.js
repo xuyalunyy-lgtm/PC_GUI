@@ -1728,7 +1728,7 @@
         });
       }
       renderCompositeTemplates(next);
-      renderThemePresets(next);
+      renderThemePresets(next); if (next.active_theme_tokens) themeEditorController.sync(next.active_theme_tokens);
       const addContext = $("add-widget-context");
       if (addContext) {
         const widget = next.selected_widget;
@@ -2616,6 +2616,27 @@
     if (popover && hint && hint.parentElement !== popover) popover.appendChild(hint);
   }
   relocateTypeBar();
+  const themeEditorController = (window.EditorThemeEditor && $("theme-token-editor"))
+    ? window.EditorThemeEditor.mountThemeEditor({
+        host: $("theme-token-editor"),
+        getScope: () => {
+          const active = document.querySelector("[data-theme-scope].on");
+          return active ? active.dataset.themeScope : "project";
+        },
+        commandAsync,
+        preparePreviewEdits,
+        downloadJson: (filename, content) => {
+          const a = $("file-save") || document.createElement("a");
+          const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          a.href = url;
+          a.download = filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        },
+        onToast: showToast,
+      })
+    : { sync() {} };
   if (window.EditorSymbolPicker && $("btn-insert-lvgl-symbol")) {
     window.EditorSymbolPicker.mountSymbolPicker({
       button: $("btn-insert-lvgl-symbol"),

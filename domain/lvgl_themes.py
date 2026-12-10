@@ -8,6 +8,7 @@ and generated C code (LVGL 8.4 / 9.5) stay visually aligned.
 from __future__ import annotations
 
 import copy
+import re
 from domain.focus import is_focusable
 from dataclasses import dataclass
 from typing import Any
@@ -627,3 +628,206 @@ def build_composite_template(
         ]
 
     return root_id, copy.deepcopy(widgets)
+
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+CUSTOM_THEME_COLOR_FIELDS = (
+    "screen_bg", "surface", "surface_alt", "border", "text", "text_muted",
+    "primary", "on_primary", "accent", "track", "knob",
+)
+CUSTOM_THEME_RADIUS_FIELDS = ("card_radius", "button_radius", "input_radius")
+
+
+def _valid_hex(value: Any, fallback: str) -> str:
+    raw = str(value or "").strip()
+    if _HEX_COLOR_RE.fullmatch(raw):
+        return raw.upper()
+    return fallback
+
+
+def _valid_radius(value: Any, fallback: int) -> int:
+    try:
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return fallback
+    return max(0, min(32, n))
+
+
+def resolve_project_theme(spec: dict[str, Any]) -> LvglThemePreset:
+    """Resolve the active theme preset for a project, including custom_theme overrides."""
+    base_id = active_theme_id(spec) or "lvgl9_light"
+    try:
+        base = get_theme_preset(base_id)
+    except ValueError:
+        base = get_theme_preset("lvgl9_light")
+    custom = spec.get("custom_theme")
+    if isinstance(custom, dict) and custom:
+        return build_custom_theme_preset(custom, base_theme_id=base.id)
+    return base
+
+
+def build_custom_theme_preset(tokens: dict[str, Any], *, base_theme_id: str | None = None) -> LvglThemePreset:
+    """Construct a validated custom LvglThemePreset from partial or full token overrides."""
+    base_key = str(base_theme_id or tokens.get("base_theme") or "lvgl9_light")
+    try:
+        base = get_theme_preset(base_key)
+    except ValueError:
+        base = get_theme_preset("lvgl9_light")
+    mode = str(tokens.get("mode") or base.mode).strip().lower()
+    if mode not in ("light", "dark"):
+        mode = base.mode
+    name = str(tokens.get("name") or "自定义品牌主题").strip()[:48] or "自定义品牌主题"
+    return LvglThemePreset(
+        id="custom",
+        name=name,
+        summary="用户自定义品牌色板与圆角阶梯",
+        mode=mode,
+        screen_bg=_valid_hex(tokens.get("screen_bg"), base.screen_bg),
+        surface=_valid_hex(tokens.get("surface"), base.surface),
+        surface_alt=_valid_hex(tokens.get("surface_alt"), base.surface_alt),
+        border=_valid_hex(tokens.get("border"), base.border),
+        text=_valid_hex(tokens.get("text"), base.text),
+        text_muted=_valid_hex(tokens.get("text_muted"), base.text_muted),
+        primary=_valid_hex(tokens.get("primary"), base.primary),
+        on_primary=_valid_hex(tokens.get("on_primary"), base.on_primary),
+        accent=_valid_hex(tokens.get("accent"), base.accent),
+        track=_valid_hex(tokens.get("track"), base.track),
+        knob=_valid_hex(tokens.get("knob"), base.knob),
+        card_radius=_valid_radius(tokens.get("card_radius"), base.card_radius),
+        button_radius=_valid_radius(tokens.get("button_radius"), base.button_radius),
+        input_radius=_valid_radius(tokens.get("input_radius"), base.input_radius),
+    )
+
+
+def theme_tokens_dict(theme: LvglThemePreset) -> dict[str, Any]:
+    return {
+        "id": theme.id,
+        "name": theme.name,
+        "mode": theme.mode,
+        "screen_bg": theme.screen_bg,
+        "surface": theme.surface,
+        "surface_alt": theme.surface_alt,
+        "border": theme.border,
+        "text": theme.text,
+        "text_muted": theme.text_muted,
+        "primary": theme.primary,
+        "on_primary": theme.on_primary,
+        "accent": theme.accent,
+        "track": theme.track,
+        "knob": theme.knob,
+        "card_radius": theme.card_radius,
+        "button_radius": theme.button_radius,
+        "input_radius": theme.input_radius,
+    }
+
+
+def toggle_theme_polarity(spec: dict[str, Any]) -> LvglThemePreset:
+    """Flip current theme between light and dark surfaces while preserving brand primary/accent & radii."""
+    cur = resolve_project_theme(spec)
+    target_mode = "light" if cur.mode == "dark" else "dark"
+    if target_mode == "dark":
+        return LvglThemePreset(
+            id="custom",
+            name=f"{cur.name.replace('（浅色）', '').replace('（深色）', '')}（深色）",
+            summary="深色夜间皮肤（保留品牌主色与圆角）",
+            mode="dark",
+            screen_bg="#0F141B",
+            surface="#18202B",
+            surface_alt="#222C3A",
+            border="#313E50",
+            text="#E8EEF5",
+            text_muted="#96A5B8",
+            primary=cur.primary,
+            on_primary="#FFFFFF",
+            accent=cur.accent,
+            track="#2A3646",
+            knob="#F1F5F9",
+            card_radius=cur.card_radius,
+            button_radius=cur.button_radius,
+            input_radius=cur.input_radius,
+        )
+    return LvglThemePreset(
+        id="custom",
+        name=f"{cur.name.replace('（浅色）', '').replace('（深色）', '')}（浅色）",
+        summary="浅色日间皮肤（保留品牌主色与圆角）",
+        mode="light",
+        screen_bg="#F4F6F9",
+        surface="#FFFFFF",
+        surface_alt="#EEF2F7",
+        border="#D8E0EA",
+        text="#1F2937",
+        text_muted="#5B6778",
+        primary=cur.primary,
+        on_primary="#FFFFFF",
+        accent=cur.accent,
+        track="#DCE4EE",
+        knob="#FFFFFF",
+        card_radius=cur.card_radius,
+        button_radius=cur.button_radius,
+        input_radius=cur.input_radius,
+    )
+
+
+def export_theme_document(spec: dict[str, Any]) -> dict[str, Any]:
+    """Serialize the project's active theme into a portable .lvgltheme.json document."""
+    theme = resolve_project_theme(spec)
+    return {
+        "schema": 1,
+        "format": "lvgl-theme",
+        "name": theme.name,
+        "mode": theme.mode,
+        "tokens": theme_tokens_dict(theme),
+    }
+
+
+def parse_theme_document(doc: dict[str, Any]) -> LvglThemePreset:
+    """Validate and parse a .lvgltheme.json document into an LvglThemePreset."""
+    if not isinstance(doc, dict):
+        raise ValueError("主题文件格式无效：必须是 JSON 对象")
+    if doc.get("format") not in (None, "lvgl-theme"):
+        raise ValueError(f"不支持的主题文件格式：{doc.get('format')!r}")
+    tokens = doc.get("tokens") if isinstance(doc.get("tokens"), dict) else doc
+    merged = {**tokens}
+    if doc.get("name") and not merged.get("name"):
+        merged["name"] = doc["name"]
+    if doc.get("mode") and not merged.get("mode"):
+        merged["mode"] = doc["mode"]
+    return build_custom_theme_preset(merged)
+
+
+def apply_custom_theme_to_spec(
+    spec: dict[str, Any],
+    theme: LvglThemePreset,
+    *,
+    scope: str = "project",
+    page_name: str | None = None,
+) -> tuple[LvglThemePreset, int, int]:
+    """Apply a custom LvglThemePreset to current page or full project, persisting custom_theme."""
+    screen = spec.setdefault("screen", {"width": 320, "height": 240})
+    screen_width = int(screen.get("width") or 320)
+    if scope == "project":
+        screen["bg_color"] = theme.screen_bg
+    spec["theme"] = theme.id
+    spec["custom_theme"] = theme_tokens_dict(theme)
+    pages_updated = 0
+    widgets_updated = 0
+    for page in spec.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        if scope != "project" and page_name and page.get("name") != page_name:
+            continue
+        pages_updated += 1
+        page.setdefault("style", {})["bg_color"] = theme.screen_bg
+        for widget in page.get("widgets") or []:
+            if isinstance(widget, dict):
+                apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                widgets_updated += 1
+    if scope == "project":
+        for component in spec.get("components") or []:
+            if not isinstance(component, dict):
+                continue
+            for widget in component.get("widgets") or []:
+                if isinstance(widget, dict):
+                    apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                    widgets_updated += 1
+    return theme, pages_updated, widgets_updated

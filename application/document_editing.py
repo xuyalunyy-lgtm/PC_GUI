@@ -23,7 +23,12 @@ from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
 from domain.lvgl_themes import (
     active_theme_id,
+    apply_custom_theme_to_spec,
     apply_theme_to_spec,
+    build_custom_theme_preset,
+    export_theme_document,
+    parse_theme_document,
+    toggle_theme_polarity,
     apply_theme_to_widget,
     build_composite_template,
     get_theme_preset,
@@ -958,6 +963,62 @@ class DocumentEditingMixin:
         scope_label = f"全工程（{pages_updated} 页）" if scope == "project" else f"当前页（{self.current_page}）"
         self._set_status(f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件")
         return {"ok": True, "theme_id": theme.id, "scope": scope, "pages": pages_updated, "widgets": widgets_updated}
+
+    def _command_apply_custom_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            raise ValueError("运行模式为只读，请切换到设计模式")
+        scope = str(payload.get("scope") or "project").strip()
+        tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else payload
+        spec = self.read_spec()
+        theme = build_custom_theme_preset(tokens, base_theme_id=str(spec.get("theme") or "lvgl9_light"))
+        theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
+            spec, theme, scope=scope, page_name=self.current_page,
+        )
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        self._set_status(f"已应用自定义主题「{theme.name}」（更新 {pages_updated} 页 / {widgets_updated} 控件）")
+        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
+
+    def _command_toggle_theme_polarity(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            raise ValueError("运行模式为只读，请切换到设计模式")
+        scope = str(payload.get("scope") or "project").strip()
+        spec = self.read_spec()
+        flipped = toggle_theme_polarity(spec)
+        theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
+            spec, flipped, scope=scope, page_name=self.current_page,
+        )
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        label = "深色夜间" if theme.mode == "dark" else "浅色日间"
+        self._set_status(f"已一键切换为{label}皮肤（保留品牌主色与圆角）")
+        return {"ok": True, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
+
+    def _command_export_theme_json(self) -> dict[str, Any]:
+        return {"ok": True, "document": export_theme_document(self.read_spec())}
+
+    def _command_import_theme_json(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.run_mode:
+            raise ValueError("运行模式为只读，请切换到设计模式")
+        raw = payload.get("document")
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        theme = parse_theme_document(raw)
+        scope = str(payload.get("scope") or "project").strip()
+        spec = self.read_spec()
+        theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
+            spec, theme, scope=scope, page_name=self.current_page,
+        )
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec)
+        self.render_preview(spec)
+        self._set_status(f"已导入并应用主题「{theme.name}」")
+        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
 
     def _command_insert_template(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:

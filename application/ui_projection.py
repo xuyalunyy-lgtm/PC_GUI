@@ -26,7 +26,7 @@ from codegen.api import lvgl_code
 from codegen.names import CNameRegistry
 from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2
 from domain.lvgl_targets import TARGETS, project_target
-from domain.lvgl_themes import active_theme_id, composite_templates_catalog, theme_presets_catalog
+from domain.lvgl_themes import active_theme_id, composite_templates_catalog, resolve_project_theme, theme_presets_catalog, theme_tokens_dict
 from domain.project import external_control_properties, widget_parent_id
 from domain.generation import resolve_generation_target
 from domain.project import validate_spec
@@ -502,6 +502,7 @@ class UiProjectionMixin:
             **({"issues": issues} if include_analysis else {}),
             "generated": self.generation_view.get(),
             "theme_presets": theme_presets_catalog(),
+            "active_theme_tokens": theme_tokens_dict(resolve_project_theme(spec)),
             "composite_templates": composite_templates_catalog(),
             "board_targets": self._board_targets_catalog(),
             "widget_types": list(WIDGET_TYPE_LABELS.keys()),
