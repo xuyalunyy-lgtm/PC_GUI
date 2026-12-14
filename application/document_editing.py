@@ -37,6 +37,7 @@ from domain.presentation import color_ref
 from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
+    locked_widget_holder,
     is_project_spec,
     link_keyboard_and_textarea,
     normalize_project,
@@ -615,6 +616,10 @@ class DocumentEditingMixin:
         by_id = widgets_by_id(widgets)
         if wid not in by_id:
             raise ValueError(f"未找到控件：{wid}")
+        holder = locked_widget_holder(wid, by_id)
+        if holder is not None:
+            raise ValueError(f"{wid} 已锁定，请先解锁再移动" if holder == wid
+                             else f"{wid} 位于已锁定的 {holder} 中，请先解锁")
         subtree_idx = self._subtree_indices(widgets, wid)
         subtree_ids = {str(widgets[i].get("id") or "") for i in subtree_idx}
         if target_parent is not None:
@@ -693,6 +698,11 @@ class DocumentEditingMixin:
         if wid not in by_id:
             raise ValueError(f"未找到控件：{wid}")
         parent = widget_parent_id(by_id[wid])
+        parent_type = str(((by_id.get(parent) or {}).get("layout") or {}).get("type") or "absolute")
+        if parent_type in {"flex", "grid"}:
+            # In a Flex/Grid container the sibling order is the layout order, so
+            # "bring to front" would silently move the control to the end of the row.
+            raise ValueError("Flex/Grid 容器按顺序排列子控件，调整层级会改变它们的位置；请在控件树中拖动来调整顺序")
         siblings = [str(item.get("id") or "") for item in widgets if widget_parent_id(item) == parent]
         if wid not in siblings or len(siblings) < 2:
             return {"ok": True, "id": wid, "changed": False}

@@ -54,10 +54,10 @@
   function attachTreeRowDragDrop(row, widget, opts) {
     const { containerTypes, getWidgetsById, isEditEnabled, onReparent } = opts || {};
     if (!row || !widget) return;
-    row.draggable = true;
+    row.draggable = !widget.locked;
 
     row.addEventListener("dragstart", (ev) => {
-      if (typeof isEditEnabled === "function" && !isEditEnabled()) {
+      if (widget.locked || (typeof isEditEnabled === "function" && !isEditEnabled())) {
         ev.preventDefault();
         return;
       }

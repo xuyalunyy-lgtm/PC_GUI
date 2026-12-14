@@ -15,6 +15,7 @@ from application.editor_core import aligned_widget_xy, image_has_visible_pixels,
 from domain.project import (
     CONTAINER_TYPES,
     descendant_ids,
+    locked_widget_holder,
     ordered_widgets,
     validate_spec,
     widget_abs_xy,
@@ -405,6 +406,13 @@ class CanvasGeometryOpsMixin:
         if widget is None or collection_path is None:
             return
         kind = str(intent.get("type"))
+        # The canvas filters locked widgets too, but the kernel is the authority:
+        # any other client (automation, a stale page) must not move them either.
+        holder = locked_widget_holder(widget_id, by_id)
+        if holder is not None:
+            self._set_status(f"{widget_id} 已锁定，请先解锁再移动或调整尺寸" if holder == widget_id
+                             else f"{widget_id} 位于已锁定的 {holder} 中，请先解锁")
+            return
         parent = by_id.get(str(widget_parent_id(widget) or ""))
         parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
         layout_managed = str(parent_layout.get("type") or "absolute") in {"flex", "grid"}
@@ -423,8 +431,14 @@ class CanvasGeometryOpsMixin:
                 return
             abs_x = int(intent.get("x", widget.get("x", 0)))
             abs_y = int(intent.get("y", widget.get("y", 0)))
-            cx = abs_x + max(1, int(widget.get("width") or 1)) / 2
-            cy = abs_y + max(1, int(widget.get("height") or 1)) / 2
+            # Sizes may be "50%" or "content"; only those need the page layout.
+            raw_w, raw_h = widget.get("width"), widget.get("height")
+            if isinstance(raw_w, int) and isinstance(raw_h, int):
+                width_px, height_px = float(raw_w), float(raw_h)
+            else:
+                width_px, height_px = self._layout_widget_size(widget, widgets)
+            cx = abs_x + max(1.0, width_px) / 2
+            cy = abs_y + max(1.0, height_px) / 2
             exclude = descendant_ids(widget_id, widgets)
             host = self._deepest_container_at(widgets, cx, cy, exclude=exclude)
             new_parent = str(host.get("id")) if host else None
@@ -470,13 +484,16 @@ class CanvasGeometryOpsMixin:
         if "x" in intent or "y" in intent:
             self._set_abs_xy(widget, widgets, int(intent.get("x", widget.get("x", 0))),
                              int(intent.get("y", widget.get("y", 0))))
-        widget["width"] = max(1, int(intent.get("width", widget.get("width", 1))))
-        widget["height"] = max(1, int(intent.get("height", widget.get("height", 1))))
+        # Only sizes the gesture supplies are rewritten; "50%" or "content" stay as they are.
+        if "width" in intent:
+            widget["width"] = max(1, int(intent["width"]))
+        if "height" in intent:
+            widget["height"] = max(1, int(intent["height"]))
 
     def _apply_canvas_move_many(self, intent: dict[str, Any]) -> None:
         """一次手势提交多控件移动，只生成一个 revision 和一个撤销记录。"""
         items = [item for item in (intent.get("items") or []) if isinstance(item, dict) and item.get("id")]
-        if not items:
+        if not items or self.run_mode:
             return
         spec = self._document.spec
         widgets = self._active_widgets(spec)
@@ -488,11 +505,17 @@ class CanvasGeometryOpsMixin:
         ops: list[dict[str, Any]] = []
         affected_ids: list[str] = []
         affected_indices: list[int] = []
+        skipped: list[str] = []
         for item in items:
             wid = str(item.get("id"))
             widget = by_id.get(wid)
             idx = index_by_id.get(wid)
             if widget is None or idx is None:
+                continue
+            parent = by_id.get(widget_parent_id(widget))
+            parent_type = str(((parent or {}).get("layout") or {}).get("type") or "absolute")
+            if locked_widget_holder(wid, by_id) is not None or parent_type in {"flex", "grid"}:
+                skipped.append(wid)  # locked, or positioned by its Flex/Grid parent
                 continue
             abs_x = int(item.get("x", widget.get("x", 0)))
             abs_y = int(item.get("y", widget.get("y", 0)))
@@ -517,6 +540,8 @@ class CanvasGeometryOpsMixin:
                 affected_indices=affected_indices,
                 record_history=True,
             )
+        if skipped:
+            self._set_status("未移动已锁定或由 Flex/Grid 排列的控件：" + "、".join(skipped))
 
     def _apply_canvas_layout_move(self, intent: dict[str, Any]) -> None:
         """Flex 通过顺序移动，Grid 通过交换 cell；不写入伪造的绝对坐标。"""

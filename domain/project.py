@@ -733,6 +733,21 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
 CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "table", "tabview", "tileview"})
 
 
+def locked_widget_holder(widget_id: str, by_id: dict[str, dict[str, Any]]) -> str | None:
+    """Return the id of the locked widget that pins ``widget_id`` (itself or an ancestor), if any."""
+    seen: set[str] = set()
+    current = by_id.get(str(widget_id))
+    while current is not None:
+        current_id = str(current.get("id") or "")
+        if current_id in seen:
+            return None
+        seen.add(current_id)
+        if current.get("locked"):
+            return current_id
+        current = by_id.get(widget_parent_id(current))
+    return None
+
+
 def widget_parent_id(widget: dict[str, Any] | None) -> str:
     if not widget:
         return ""
