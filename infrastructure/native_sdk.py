@@ -7,6 +7,8 @@ import os
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -367,6 +369,59 @@ def inspect_native_sdk(
     }
 
 
+class NativeSdkMissing(RuntimeError):
+    """Native validation was requested but no companion Native SDK is installed."""
+
+
+class NativeSdkChecksumMissing(ValueError):
+    """An archive checksum was required but none was supplied or found next to the archive."""
+
+
+@contextmanager
+def _install_lock(destination: Path) -> Iterator[None]:
+    """Hold the runtime directory for one installer; the OS releases it if the process dies."""
+    handle = open(destination / ".sdk-install.lock", "a+b")
+    try:
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("另一个 Native SDK 安装正在进行，请等待其完成后重试") from exc
+        yield
+    finally:
+        handle.close()
+
+
+def recover_interrupted_install(destination: Path) -> list[str]:
+    """Undo what an install left behind when its process was killed; call under ``_install_lock``.
+
+    A ``.b-*`` folder holds the previous SDK parts that were moved aside: put
+    them back (dropping any half-installed replacement) so the old SDK is whole
+    again. ``.s-*`` folders are extraction scratch and are simply removed.
+    Returns the names that were restored.
+    """
+    restored: list[str] = []
+    for backup in sorted(destination.glob(".b-*")):
+        if not backup.is_dir():
+            continue
+        for saved in list(backup.iterdir()):
+            target = destination / saved.name
+            if target.exists():
+                shutil.rmtree(_win_long_path(target), ignore_errors=True) if target.is_dir() else target.unlink()
+            saved.rename(target)
+            restored.append(saved.name)
+        shutil.rmtree(_win_long_path(backup), ignore_errors=True)
+    for stage in destination.glob(".s-*"):
+        if stage.is_dir():
+            shutil.rmtree(_win_long_path(stage), ignore_errors=True)
+    return restored
+
+
 def _read_expected_zip_sha256(archive_path: Path, explicit: str | None) -> str | None:
     if explicit:
         return explicit.strip().lower()
@@ -422,6 +477,31 @@ def install_native_sdk_archive(
     *,
     expected_sha256: str | None = None,
     expected_compat_id: str | None = None,
+    require_checksum: bool = False,
+) -> dict[str, Any]:
+    """Install an offline Native SDK archive; one installer at a time per runtime directory.
+
+    Leftovers of an install that was killed are cleaned up first. With
+    ``require_checksum`` an archive without a supplied or sidecar SHA-256 is
+    refused with ``NativeSdkChecksumMissing``.
+    """
+    destination = Path(target_runtime_dir or RUNTIME_DIR).resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    with _install_lock(destination):
+        recover_interrupted_install(destination)
+        return _install_native_sdk_archive_locked(
+            archive_path, destination, expected_sha256=expected_sha256,
+            expected_compat_id=expected_compat_id, require_checksum=require_checksum,
+        )
+
+
+def _install_native_sdk_archive_locked(
+    archive_path: Path,
+    target_runtime_dir: Path | None = None,
+    *,
+    expected_sha256: str | None = None,
+    expected_compat_id: str | None = None,
+    require_checksum: bool = False,
 ) -> dict[str, Any]:
     """Install a verified offline Native SDK archive into a writable user runtime directory.
 
@@ -434,6 +514,10 @@ def install_native_sdk_archive(
     if not archive.is_file():
         raise FileNotFoundError(f"找不到 Native SDK 离线包: {archive}")
     wanted_zip_hash = _read_expected_zip_sha256(archive, expected_sha256)
+    if wanted_zip_hash is None and require_checksum:
+        raise NativeSdkChecksumMissing(
+            f"没有找到 {archive.name} 的 SHA-256 校验值：请把同名的 .sha256 文件放在压缩包旁边，或显式提供校验值"
+        )
     actual_zip_hash = _sha256_file(archive)
     if wanted_zip_hash and actual_zip_hash.lower() != wanted_zip_hash.lower():
         raise ValueError(f"Native SDK 压缩包 SHA-256 校验失败：期望 {wanted_zip_hash}，实际 {actual_zip_hash}")

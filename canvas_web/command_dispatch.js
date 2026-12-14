@@ -15,7 +15,7 @@
     function isFileDialogCommand(name, payload) {
       if (!getDesktopFileIo() && name !== "pick_output_folder") return false;
       if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project"
-          || name === "import_video" || name === "add_project_font") return true;
+          || name === "import_video" || name === "add_project_font" || name === "install_native_sdk") return true;
       if (name === "open_file") return !(payload && payload.path);
       if (name === "save_as") return !(payload && payload._picked_save_path);
       const lastUiState = getLastUiState();

@@ -24,6 +24,7 @@ from domain.project import (
     widget_abs_xy,
     widget_parent_id,
 )
+from infrastructure.native_sdk import NativeSdkMissing
 from infrastructure.project_assets import ProjectAssets
 
 
@@ -765,9 +766,10 @@ class RuntimePreview(PreviewCompiler):
                 if sdk_info["state"] in ("version_mismatch", "corrupted"):
                     raise RuntimeError(sdk_info["message"])
                 if base_edition and os.environ.get("AGENT_GUI_ALLOW_ONLINE_SDK") != "1":
-                    raise RuntimeError(
+                    raise NativeSdkMissing(
                         f"当前基础版未安装配套 Windows Native SDK，不能执行原生验证。"
-                        f"请获取匹配的 {NATIVE_SDK_ZIP_NAME}，运行 LVGLGui.exe install-sdk <压缩包路径> 安装到用户目录后再试。"
+                        f"请在功能搜索中执行“安装 Native SDK 离线包”并选择 {NATIVE_SDK_ZIP_NAME}；"
+                        f"也可以运行 LVGLGui.exe install-sdk <压缩包路径>。"
                     )
             profile, status = prepare_embedded_runtime(dest, release=target.release, cancel_event=cancel_event, progress_callback=progress)
         else:
@@ -890,6 +892,7 @@ class RuntimePreview(PreviewCompiler):
                     if not self._run_controller.fail(request):
                         return
                     self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
+                    self._native_sdk_missing = isinstance(exc, NativeSdkMissing)
                     self._preview_session.fail_current(str(exc))
                     self._set_status(f"验证 LVGL 失败: {exc}")
                     self._emit_ui()

@@ -2265,6 +2265,7 @@
     showToast: (msg, level) => showToast(msg, level),
     openBottomDrawer: (panel) => openBottomDrawer(panel),
     showProperties: () => showProperties(),
+    askConfirm: (title, hint, buttons) => askConfirm(title, hint, buttons),
     onDslFlushed: () => {
       dslUserEdited = false;
       syncDslEditor();
@@ -2472,6 +2473,7 @@
         const flushed = await flushPendingEdits();
         return flushed.ok ? commandAsync("pack_project", flushed.payload) : flushed;
       } },
+      { id: "install-native-sdk", label: "安装 Native SDK 离线包", keywords: "原生验证 工具链 编译 SDK zip", unavailable: desktopOnly, run: () => previewModeController.installNativeSdk() },
       { id: "unpack-project", label: "导入离线工程包", keywords: "lvglproj.zip 迁移 解压", unavailable: desktopOnly, run: async () => {
         return await ensureSavedOrDiscard("导入工程包前请处理未保存修改。")
           ? commandAsync("unpack_project", {discard: true}) : {ok: false, cancelled: true};

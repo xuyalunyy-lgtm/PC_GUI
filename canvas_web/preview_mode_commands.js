@@ -14,6 +14,32 @@
     const showProperties = deps.showProperties || (() => {});
     const onDslFlushed = deps.onDslFlushed || (() => {});
     const onRefresh = deps.onRefresh || (() => {});
+    const askConfirm = deps.askConfirm || (async () => null);
+
+    async function installNativeSdk(options) {
+      const result = await commandAsync("install_native_sdk", options || {});
+      if (result && result.checksum_missing) {
+        const choice = await askConfirm(
+          "未找到校验文件",
+          "压缩包旁边没有同名的 .sha256 文件，无法确认它没有被改动。包内每个文件仍会按清单逐一校验。是否继续安装？",
+          [{ label: "取消", value: "cancel" }, { label: "继续安装", value: "install", primary: true }],
+        );
+        if (choice !== "install") return { ok: false, cancelled: true };
+        return installNativeSdk({ _picked_sdk_archive: result.archive, allow_unverified: true });
+      }
+      if (result && result.ok) showToast("Native SDK 已安装，可以重新点击“原生验证”", "success");
+      else if (result && result.error && !result.cancelled) showToast("安装 Native SDK 失败：" + result.error, "error");
+      return result;
+    }
+
+    async function offerNativeSdkInstall() {
+      const choice = await askConfirm(
+        "需要安装 Native SDK",
+        "基础版不带原生编译工具链。请选择与本版本配套的 Native SDK 离线包（LVGLGui-native-sdk-windows-x64.zip），安装到用户目录后即可原生验证。",
+        [{ label: "以后再说", value: "later" }, { label: "选择离线包并安装…", value: "install", primary: true }],
+      );
+      return choice === "install" ? installNativeSdk() : { ok: false, cancelled: true };
+    }
 
     let desiredPreviewMode = null;
     let previewModeAction = null;
@@ -62,7 +88,12 @@
       if (!nativeValidationPending) return;
       if (simulatorStage === "failed") {
         nativeValidationPending = false;
-        showPreviewFeedback("error", "原生验证失败，请查看日志");
+        if (next.native_sdk_missing) {
+          showPreviewFeedback("error", "原生验证需要先安装 Native SDK");
+          void offerNativeSdkInstall();
+        } else {
+          showPreviewFeedback("error", "原生验证失败，请查看日志");
+        }
       } else if (simulatorStage === "running") {
         nativeValidationPending = false;
         showPreviewFeedback("success", "原生验证窗口已启动");
@@ -177,6 +208,8 @@
       preparePreviewEdits,
       performPreviewAction,
       performNativePreviewAction,
+      installNativeSdk,
+      offerNativeSdkInstall,
       canSwitchMode,
       isPreviewModePending: () => !!previewModeAction,
       getSimulatorStage: () => simulatorStage,

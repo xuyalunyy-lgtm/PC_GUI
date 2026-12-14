@@ -227,6 +227,65 @@ class ProjectIO:
                 return {"ok": True, "path": str(pack_project(self._document.spec, self._resources, dst))}
         return {"ok": False, "cancelled": True}
 
+    def _install_native_sdk(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Install the companion Native SDK from the archive the host's file dialog picked."""
+        if not self._desktop_file_io:
+            raise ValueError("安装 Native SDK 需要桌面编辑器")
+        archive = str(payload.get("_picked_sdk_archive") or "").strip()
+        if not archive:
+            return {"ok": False, "cancelled": True}
+        if getattr(self, "_sdk_install_thread", None) is not None:
+            return {"ok": False, "busy": True, "error": "Native SDK 正在安装，请稍候"}
+        allow_unverified = bool(payload.get("allow_unverified"))
+        if self._on_ui is None:
+            result = self._run_native_sdk_install(Path(archive), allow_unverified)
+            if result.get("ok"):
+                self._native_sdk_missing = False
+            return result
+        # Extracting and hashing a few hundred MB takes a while: never under the command lock.
+        self._set_status("正在校验并安装 Native SDK，可能需要一两分钟…")
+        worker = threading.Thread(target=self._finish_native_sdk_install,
+                                  args=(payload.get("request_id"), Path(archive), allow_unverified),
+                                  name="native-sdk-install", daemon=True)
+        self._sdk_install_thread = worker
+        try:
+            worker.start()
+        except RuntimeError:
+            self._sdk_install_thread = None
+            raise
+        return {"ok": True, "pending": True, "_defer_command_result": True}
+
+    @staticmethod
+    def _run_native_sdk_install(archive: Path, allow_unverified: bool) -> dict[str, Any]:
+        from infrastructure.native_sdk import NativeSdkChecksumMissing, install_native_sdk_archive
+        try:
+            result = install_native_sdk_archive(archive, require_checksum=not allow_unverified)
+        except NativeSdkChecksumMissing as exc:
+            return {"ok": False, "checksum_missing": True, "archive": str(archive), "error": str(exc)}
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "installed_dir": result["installed_dir"], "targets": result["targets"],
+                "file_count": result["file_count"]}
+
+    def _finish_native_sdk_install(self, request_id: Any, archive: Path, allow_unverified: bool) -> None:
+        try:
+            result = self._run_native_sdk_install(archive, allow_unverified)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("安装 Native SDK 失败")
+            result = {"ok": False, "error": str(exc)}
+        with self._command_lock:
+            self._sdk_install_thread = None
+            if result.get("ok"):
+                self._native_sdk_missing = False
+                self._set_status("Native SDK 已安装，可以重新执行原生验证")
+            elif not result.get("checksum_missing"):
+                self._set_status(f"安装 Native SDK 失败: {result.get('error')}")
+            if self._closing or self._on_ui is None:
+                return
+            result.update(command="install_native_sdk", request_id=request_id)
+            self._on_ui({"type": "command_result", "result": result})
+            self._on_ui(self.format_ui_message(self.ui_state(include_scene=False, include_code=False)))
+
     def _asset_settings(self, payload):
         spec = self._settings_project(payload)
         if "image_format" in payload:

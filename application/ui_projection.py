@@ -526,6 +526,7 @@ class UiProjectionMixin:
             ],
             "simulator_running": self._simulator_running(),
             "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
+            "native_sdk_missing": bool(getattr(self, "_native_sdk_missing", False)),
             "workspace_layout": dict(self._workspace_layout),
             "recovery_sessions": list(self._recovery_prompt or []),
         })

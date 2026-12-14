@@ -85,7 +85,9 @@ def main() -> int:
     sdk_install = sub.add_parser("install-sdk", help="从离线 Native SDK 压缩包安装到可写用户目录")
     sdk_install.add_argument("archive", type=Path, help="LVGLGui-native-sdk-windows-x64.zip 路径")
     sdk_install.add_argument("--target", type=Path, default=None, help="安装目标 runtime 目录（默认：用户数据目录/runtime）")
-    sdk_install.add_argument("--sha256", default=None, help="可选压缩包 SHA-256 校验值")
+    sdk_install.add_argument("--sha256", default=None, help="压缩包 SHA-256 校验值（默认读取压缩包旁的 .sha256 文件）")
+    sdk_install.add_argument("--allow-unverified", action="store_true",
+                             help="没有校验值时也安装（包内文件仍按清单逐一校验）")
     sdk_install.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
     sdk_stat = sub.add_parser("sdk-status", help="检查配套 Windows Native SDK 的安装与校验状态")
     sdk_stat.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
@@ -110,7 +112,8 @@ def main() -> int:
             return verify_source(args.source)
         if args.command == "install-sdk":
             from infrastructure.native_sdk import install_native_sdk_archive
-            result = install_native_sdk_archive(args.archive, args.target, expected_sha256=args.sha256)
+            result = install_native_sdk_archive(args.archive, args.target, expected_sha256=args.sha256,
+                                                require_checksum=not args.allow_unverified)
             if args.as_json:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:

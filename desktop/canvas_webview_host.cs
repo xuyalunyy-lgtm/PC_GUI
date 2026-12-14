@@ -648,6 +648,11 @@ internal static class Program
                                     picked["_picked_archive_dest"] = extractDir;
                                 }
                             }
+                            else if (messageName == "install_native_sdk" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_sdk_archive")))
+                            {
+                                string chosen = PickOpenFile(form, "选择 Native SDK 离线包", "Native SDK 离线包 (*.zip)|*.zip", initialDir);
+                                if (chosen != null) picked["_picked_sdk_archive"] = chosen;
+                            }
                             else if (messageName == "import_video" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_video")))
                             {
                                 string chosen = PickOpenFile(form, "选择 MP4 视频", "MP4 视频 (*.mp4)|*.mp4", initialDir);

@@ -614,6 +614,7 @@ class EditorService(
             "remove_project_font": lambda: self._remove_project_font(payload),
             "pack_project": lambda: self._project_archive(payload, unpack=False),
             "unpack_project": lambda: self._project_archive(payload, unpack=True),
+            "install_native_sdk": lambda: self._install_native_sdk(payload),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
             "select": lambda: self._select_ids(list(payload.get("ids") or [])),
             "apply_properties": lambda: self.apply_widget_patch(
