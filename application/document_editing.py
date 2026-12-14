@@ -952,6 +952,13 @@ class DocumentEditingMixin:
                     page.pop("style")
         self._commit_project_setting(spec)
 
+    @staticmethod
+    def _theme_kept_note(kept: list[str]) -> str:
+        if not kept:
+            return ""
+        shown = "、".join(kept[:3]) + (" 等" if len(kept) > 3 else "")
+        return f"；保留了 {len(kept)} 个控件的手工配色（{shown}），如需一并替换请勾选“覆盖手工配色”后重新套用"
+
     def _command_apply_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
             message = "运行模式为只读，请切换到设计模式"
@@ -960,19 +967,23 @@ class DocumentEditingMixin:
         theme_id = str(payload.get("theme_id") or "").strip()
         scope = str(payload.get("scope") or "page").strip()
         spec = self.read_spec()
+        kept: list[str] = []
         theme, pages_updated, widgets_updated = apply_theme_to_spec(
             spec,
             theme_id,
             scope=scope,
             page_name=self.current_page,
+            keep_edits=not payload.get("overwrite_custom"),
+            kept=kept,
         )
         validate_spec(spec)
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         scope_label = f"全工程（{pages_updated} 页）" if scope == "project" else f"当前页（{self.current_page}）"
-        self._set_status(f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件")
-        return {"ok": True, "theme_id": theme.id, "scope": scope, "pages": pages_updated, "widgets": widgets_updated}
+        self._set_status(f"已将主题「{theme.name}」套用到{scope_label}，共更新 {widgets_updated} 个控件" + self._theme_kept_note(kept))
+        return {"ok": True, "theme_id": theme.id, "scope": scope, "pages": pages_updated, "widgets": widgets_updated,
+                "kept_manual": len(kept)}
 
     def _command_apply_custom_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
@@ -981,15 +992,17 @@ class DocumentEditingMixin:
         tokens = payload.get("tokens") if isinstance(payload.get("tokens"), dict) else payload
         spec = self.read_spec()
         theme = build_custom_theme_preset(tokens, base_theme_id=str(spec.get("theme") or "lvgl9_light"))
+        kept: list[str] = []
         theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
-            spec, theme, scope=scope, page_name=self.current_page,
+            spec, theme, scope=scope, page_name=self.current_page, keep_edits=not payload.get("overwrite_custom"), kept=kept,
         )
         validate_spec(spec)
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        self._set_status(f"已应用自定义主题「{theme.name}」（更新 {pages_updated} 页 / {widgets_updated} 控件）")
-        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
+        self._set_status(f"已应用自定义主题「{theme.name}」（更新 {pages_updated} 页 / {widgets_updated} 控件）" + self._theme_kept_note(kept))
+        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated,
+                "kept_manual": len(kept)}
 
     def _command_toggle_theme_polarity(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:
@@ -997,16 +1010,18 @@ class DocumentEditingMixin:
         scope = str(payload.get("scope") or "project").strip()
         spec = self.read_spec()
         flipped = toggle_theme_polarity(spec)
+        kept: list[str] = []
         theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
-            spec, flipped, scope=scope, page_name=self.current_page,
+            spec, flipped, scope=scope, page_name=self.current_page, keep_edits=not payload.get("overwrite_custom"), kept=kept,
         )
         validate_spec(spec)
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         label = "深色夜间" if theme.mode == "dark" else "浅色日间"
-        self._set_status(f"已一键切换为{label}皮肤（保留品牌主色与圆角）")
-        return {"ok": True, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
+        self._set_status(f"已将工程主题切换为{label}皮肤（保留品牌主色与圆角）" + self._theme_kept_note(kept))
+        return {"ok": True, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated,
+                "kept_manual": len(kept)}
 
     def _command_export_theme_json(self) -> dict[str, Any]:
         return {"ok": True, "document": export_theme_document(self.read_spec())}
@@ -1020,15 +1035,17 @@ class DocumentEditingMixin:
         theme = parse_theme_document(raw)
         scope = str(payload.get("scope") or "project").strip()
         spec = self.read_spec()
+        kept: list[str] = []
         theme, pages_updated, widgets_updated = apply_custom_theme_to_spec(
-            spec, theme, scope=scope, page_name=self.current_page,
+            spec, theme, scope=scope, page_name=self.current_page, keep_edits=not payload.get("overwrite_custom"), kept=kept,
         )
         validate_spec(spec)
         self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
-        self._set_status(f"已导入并应用主题「{theme.name}」")
-        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated}
+        self._set_status(f"已导入并应用主题「{theme.name}」" + self._theme_kept_note(kept))
+        return {"ok": True, "theme": theme.name, "mode": theme.mode, "pages": pages_updated, "widgets": widgets_updated,
+                "kept_manual": len(kept)}
 
     def _command_insert_template(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:

@@ -61,6 +61,12 @@
     return parsed;
   }
 
+  // One switch, shown in both theme dialogs: replace manual colours too, or keep them (default).
+  function themeCommandPayload(payload, doc) {
+    const source = doc || (typeof document !== "undefined" ? document : null);
+    return { ...payload, overwrite_custom: !!(source && source.querySelector("[data-theme-overwrite]:checked")) };
+  }
+
   function mountThemeEditor({
     host,
     getScope,
@@ -119,7 +125,7 @@
       const values = { mode: currentMode, name: inputs.name.value };
       TOKEN_FIELDS.forEach((f) => { values[f.key] = inputs[f.key].value; });
       const payload = buildCustomThemePayload(values, typeof getScope === "function" ? getScope() : "project");
-      await commandAsync("apply_custom_theme", payload);
+      await commandAsync("apply_custom_theme", themeCommandPayload(payload));
     });
 
     const btnPolarity = document.createElement("button");
@@ -131,7 +137,9 @@
         const prep = await preparePreviewEdits();
         if (!prep.ok) return;
       }
-      await commandAsync("toggle_theme_polarity", { scope: typeof getScope === "function" ? getScope() : "project" });
+      await commandAsync("toggle_theme_polarity", themeCommandPayload({
+        scope: typeof getScope === "function" ? getScope() : "project",
+      }));
     });
 
     const btnExport = document.createElement("button");
@@ -158,10 +166,10 @@
       try {
         const text = await file.text();
         const doc = parseThemeJsonText(text);
-        await commandAsync("import_theme_json", {
+        await commandAsync("import_theme_json", themeCommandPayload({
           document: doc,
           scope: typeof getScope === "function" ? getScope() : "project",
-        });
+        }));
       } catch (err) {
         if (onToast) onToast("导入主题失败：" + (err && err.message ? err.message : String(err)), "error");
       }
@@ -193,6 +201,7 @@
     TOKEN_FIELDS,
     buildCustomThemePayload,
     parseThemeJsonText,
+    themeCommandPayload,
     mountThemeEditor,
   };
 });

@@ -355,15 +355,96 @@ def apply_theme_to_widget(
     widget["style"] = style
 
 
+_MISSING = object()
+
+
+def _style_leaves(widget: dict[str, Any]) -> dict[tuple[str, ...], Any]:
+    """Flatten a widget's base style and state/part rules into comparable leaves."""
+    leaves: dict[tuple[str, ...], Any] = {}
+    style = widget.get("style")
+    if isinstance(style, dict):
+        for key, value in style.items():
+            leaves[("style", key)] = value
+    rules = widget.get("styles")
+    if isinstance(rules, list):
+        for entry in rules:
+            if isinstance(entry, dict) and isinstance(entry.get("props"), dict):
+                part, state = str(entry.get("part", "main")), str(entry.get("state", "default"))
+                for key, value in entry["props"].items():
+                    leaves[("rule", part, state, key)] = value
+    return leaves
+
+
+def _themed_copy(widget: dict[str, Any], theme: LvglThemePreset, screen_width: int) -> dict[str, Any]:
+    themed = copy.deepcopy(widget)
+    apply_theme_to_widget(themed, theme, screen_width=screen_width)
+    return themed
+
+
+def apply_theme_keeping_edits(
+    widget: dict[str, Any],
+    theme: LvglThemePreset,
+    known_themes: list[LvglThemePreset],
+    *,
+    screen_width: int = 0,
+) -> bool:
+    """Apply ``theme`` but keep the style values the user set by hand.
+
+    A value is theme-owned when it is unset or equals what one of
+    ``known_themes`` would write for this widget; such values follow the new
+    theme. Anything else is a manual edit (a red alarm button, say) and
+    survives. Returns True when at least one manual value was kept.
+    """
+    before = _style_leaves(widget)
+    themed = _themed_copy(widget, theme, screen_width)
+    wanted = _style_leaves(themed)
+    changing = [leaf for leaf, value in before.items() if wanted.get(leaf, _MISSING) != value]
+    kept = False
+    if changing:
+        owned: dict[tuple[str, ...], list[Any]] = {leaf: [] for leaf in changing}
+        for known in known_themes:
+            leaves = _style_leaves(_themed_copy(widget, known, screen_width))
+            for leaf in changing:
+                if leaf in leaves:
+                    owned[leaf].append(leaves[leaf])
+        for leaf in changing:
+            if before[leaf] in owned[leaf]:
+                continue
+            kept = True
+            if leaf[0] == "style":
+                themed.setdefault("style", {})[leaf[1]] = before[leaf]
+            else:
+                _upsert_style_rule(themed, leaf[1], leaf[2], {leaf[3]: before[leaf]})
+    widget.clear()
+    widget.update(themed)
+    return kept
+
+
+def _known_themes(spec: dict[str, Any]) -> list[LvglThemePreset]:
+    """Every theme whose values may currently be in the project: the presets and its custom theme."""
+    return [*LVGL_THEME_PRESETS, resolve_project_theme(spec)]
+
+
+def _restyle(widget, theme, known, keep_edits, kept, screen_width) -> None:
+    if not keep_edits:
+        apply_theme_to_widget(widget, theme, screen_width=screen_width)
+    elif apply_theme_keeping_edits(widget, theme, known, screen_width=screen_width) and kept is not None:
+        kept.append(str(widget.get("id") or ""))
+
+
 def apply_theme_to_spec(
     spec: dict[str, Any],
     theme_id: str,
     *,
     scope: str = "page",
     page_name: str | None = None,
+    keep_edits: bool = True,
+    kept: list[str] | None = None,
 ) -> tuple[LvglThemePreset, int, int]:
     """Mutate a project spec in-place to apply a theme to the current page or all pages.
 
+    With ``keep_edits`` manual style values survive (see ``apply_theme_keeping_edits``)
+    and the ids of widgets that kept one are appended to ``kept``.
     Returns ``(theme, pages_updated, widgets_updated)``.
     """
     theme = get_theme_preset(theme_id)
@@ -373,6 +454,7 @@ def apply_theme_to_spec(
         raise ValueError(f"不支持的主题作用域: {scope}")
     screen = spec.setdefault("screen", {"width": 320, "height": 240})
     screen_width = int(screen.get("width") or 320)
+    known = _known_themes(spec) if keep_edits else []  # before the spec's own theme changes
     pages = spec.get("pages") if isinstance(spec.get("pages"), list) else None
     pages_updated = 0
     widgets_updated = 0
@@ -397,7 +479,7 @@ def apply_theme_to_spec(
             pages_updated += 1
             for widget in page.get("widgets") or []:
                 if isinstance(widget, dict):
-                    apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                    _restyle(widget, theme, known, keep_edits, kept, screen_width)
                     widgets_updated += 1
     else:
         spec["theme"] = theme.id
@@ -405,7 +487,7 @@ def apply_theme_to_spec(
         pages_updated = 1
         for widget in spec.get("widgets") or []:
             if isinstance(widget, dict):
-                apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                _restyle(widget, theme, known, keep_edits, kept, screen_width)
                 widgets_updated += 1
 
     return theme, pages_updated, widgets_updated
@@ -801,10 +883,16 @@ def apply_custom_theme_to_spec(
     *,
     scope: str = "project",
     page_name: str | None = None,
+    keep_edits: bool = True,
+    kept: list[str] | None = None,
 ) -> tuple[LvglThemePreset, int, int]:
-    """Apply a custom LvglThemePreset to current page or full project, persisting custom_theme."""
+    """Apply a custom LvglThemePreset to current page or full project, persisting custom_theme.
+
+    ``keep_edits`` and ``kept`` work as in ``apply_theme_to_spec``.
+    """
     screen = spec.setdefault("screen", {"width": 320, "height": 240})
     screen_width = int(screen.get("width") or 320)
+    known = _known_themes(spec) if keep_edits else []  # before custom_theme is replaced
     if scope == "project":
         screen["bg_color"] = theme.screen_bg
     spec["theme"] = theme.id
@@ -820,7 +908,7 @@ def apply_custom_theme_to_spec(
         page.setdefault("style", {})["bg_color"] = theme.screen_bg
         for widget in page.get("widgets") or []:
             if isinstance(widget, dict):
-                apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                _restyle(widget, theme, known, keep_edits, kept, screen_width)
                 widgets_updated += 1
     if scope == "project":
         for component in spec.get("components") or []:
@@ -828,6 +916,6 @@ def apply_custom_theme_to_spec(
                 continue
             for widget in component.get("widgets") or []:
                 if isinstance(widget, dict):
-                    apply_theme_to_widget(widget, theme, screen_width=screen_width)
+                    _restyle(widget, theme, known, keep_edits, kept, screen_width)
                     widgets_updated += 1
     return theme, pages_updated, widgets_updated

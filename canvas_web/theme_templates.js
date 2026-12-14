@@ -17,11 +17,16 @@ window.createThemeTemplates = function ({
     });
   }
 
+  // One switch, shown in both theme dialogs: replace manual colours too, or keep them (default).
+  function overwriteCustomColors() {
+    return !!document.querySelector("[data-theme-overwrite]:checked");
+  }
+
   async function applyLvglTheme(themeId, scope) {
     const targetScope = scope || themeApplyScope;
     const prepared = await preparePreviewEdits();
     if (!prepared.ok) return prepared;
-    return commandAsync("apply_theme", { theme_id: themeId, scope: targetScope });
+    return commandAsync("apply_theme", { theme_id: themeId, scope: targetScope, overwrite_custom: overwriteCustomColors() });
   }
 
   async function insertCompositeTemplate(templateId) {
@@ -120,6 +125,11 @@ window.createThemeTemplates = function ({
 
   document.querySelectorAll("[data-theme-scope]").forEach((btn) => {
     btn.addEventListener("click", () => setThemeApplyScope(btn.dataset.themeScope));
+  });
+  document.querySelectorAll("[data-theme-overwrite]").forEach((box) => {
+    box.addEventListener("change", () => {
+      document.querySelectorAll("[data-theme-overwrite]").forEach((other) => { other.checked = box.checked; });
+    });
   });
   $("theme-presets-open")?.addEventListener("click", () => openThemePresetsDialog());
   $("theme-presets-close")?.addEventListener("click", () => $("theme-presets-dialog")?.close());
