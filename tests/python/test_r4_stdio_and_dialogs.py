@@ -117,6 +117,16 @@ class R4StdioAndNativeDialogsTests(unittest.TestCase):
             "MaxJsonLength",
         ):
             self.assertIn(needle, source)
+        # The UI thread never writes the pipe; a background writer drains a queue.
+        handler = source[source.index("core.WebMessageReceived +="):source.index("form.FormClosed +=")]
+        self.assertNotIn("stdioOut.WriteLine", handler)
+        self.assertIn("stdioQueue.Add(", handler)
+        self.assertIn("GetConsumingEnumerable()", source)
+        # Every remaining picker runs in the host, owned by the window.
+        for picked in ("_picked_archive_dst", "_picked_archive_src", "_picked_archive_dest", "_picked_video", "_picked_font"):
+            self.assertIn(f'"{picked}"', source)
+        # The window closes when the kernel's output ends without an allowed close.
+        self.assertIn("onKernelExit()", source)
         if sys.platform == "win32":
             host, status = ensure_webview2_host()
             self.assertIsNotNone(host, f"CanvasWebViewHost compilation failed: {status}")

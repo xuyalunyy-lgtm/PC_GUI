@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -40,6 +41,28 @@ internal static class Program
         }
         catch { }
         return "";
+    }
+
+    private static string PickOpenFile(IWin32Window owner, string title, string filter, string initialDir)
+    {
+        using (var dialog = new OpenFileDialog { Title = title, Filter = filter, CheckFileExists = true, InitialDirectory = initialDir ?? "" })
+            return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    private static string PickSaveFile(IWin32Window owner, string title, string filter, string defaultExt, string initialDir, string initialFile)
+    {
+        using (var dialog = new SaveFileDialog
+        {
+            Title = title, Filter = filter, DefaultExt = defaultExt, AddExtension = true, OverwritePrompt = true,
+            InitialDirectory = initialDir ?? "", FileName = initialFile ?? "",
+        })
+            return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    private static string PickFolder(IWin32Window owner, string description, string initialDir)
+    {
+        using (var dialog = new FolderBrowserDialog { Description = description, ShowNewFolderButton = true, SelectedPath = initialDir ?? "" })
+            return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
     }
 
     private static bool IsEditorDocument(string editorDocument, string candidate)
@@ -354,7 +377,6 @@ internal static class Program
                 bridgeClient.DefaultRequestHeaders.Add("X-Bridge-Token", bridgeToken);
                 StreamReader stdioIn = null;
                 StreamWriter stdioOut = null;
-                object stdioOutLock = new object();
                 if (stdioBridge)
                 {
                     DisableStdioInheritance();
@@ -365,6 +387,63 @@ internal static class Program
                 }
                 var bridgeCancel = new System.Threading.CancellationTokenSource();
                 var automationCompletion = new TaskCompletionSource<string>();
+                // Answer a command whose message could not reach the editor kernel,
+                // so its caller is not left waiting. Safe to call from any thread.
+                Action<string, string> reportTransportFailure = (commandName, requestId) =>
+                {
+                    if (String.IsNullOrEmpty(requestId)) return;
+                    try
+                    {
+                        form.BeginInvoke(new Action(() =>
+                        {
+                            if (web.IsDisposed || bridgeCancel.IsCancellationRequested
+                                || !IsEditorDocument(editorDocument, core.Source)) return;
+                            core.PostWebMessageAsJson(Json.Serialize(new
+                            {
+                                messages = new object[] { new { type = "command_result", result = new {
+                                    command = commandName, request_id = requestId, ok = false,
+                                    error = "与编辑器内核通信失败，操作结果未知。请检查当前状态后再决定是否重试。",
+                                    transport_error = true,
+                                } } },
+                            }));
+                        }));
+                    }
+                    catch { /* The form is closing. */ }
+                };
+                // The pipe is written by one background thread. Writing it on the UI
+                // thread would freeze the window whenever the kernel is busy and the
+                // pipe buffer is full.
+                BlockingCollection<string[]> stdioQueue = null;
+                bool stdioBroken = false;
+                if (stdioBridge && stdioOut != null)
+                {
+                    stdioQueue = new BlockingCollection<string[]>();
+                    var pipeWriter = stdioOut;
+                    var queued = stdioQueue;
+                    var writerThread = new System.Threading.Thread(() =>
+                    {
+                        try
+                        {
+                            foreach (var item in queued.GetConsumingEnumerable())
+                            {
+                                if (stdioBroken)
+                                {
+                                    reportTransportFailure(item[1], item[2]);
+                                    continue;
+                                }
+                                try { pipeWriter.WriteLine(item[0]); }
+                                catch (Exception ex)
+                                {
+                                    stdioBroken = true;
+                                    AutomationTrace(automationResult, "stdio write failed: " + ex);
+                                    reportTransportFailure(item[1], item[2]);
+                                }
+                            }
+                        }
+                        catch (InvalidOperationException) { /* Completed while closing. */ }
+                    }) { IsBackground = true, Name = "stdio-writer" };
+                    writerThread.Start();
+                }
                 core.WebMessageReceived += async (source, message) =>
                 {
                     try
@@ -544,17 +623,82 @@ internal static class Program
                                 json = Json.Serialize(parsed);
                             }
                         }
+                        else if (messageType == "command")
+                        {
+                            // The remaining file pickers also run here, owned by this window,
+                            // so the kernel never blocks on a dialog while holding its lock.
+                            var commandPayload = MessageObject(parsed, "payload");
+                            string initialDir = SafeInitialDir(MessageString(commandPayload, "initial_dir"));
+                            var picked = new Dictionary<string, object>();
+                            bool needsDialog = true;
+                            if (messageName == "pack_project" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_archive_dst")))
+                            {
+                                string initialFile = MessageString(commandPayload, "initial_file");
+                                string chosen = PickSaveFile(form, "导出工程包", "LVGL 工程包 (*.lvglproj.zip)|*.lvglproj.zip|所有文件 (*.*)|*.*",
+                                    "lvglproj.zip", initialDir, String.IsNullOrWhiteSpace(initialFile) ? "project.lvglproj.zip" : initialFile);
+                                if (chosen != null) picked["_picked_archive_dst"] = chosen;
+                            }
+                            else if (messageName == "unpack_project" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_archive_src")))
+                            {
+                                string archivePath = PickOpenFile(form, "导入工程包", "LVGL 工程包 (*.lvglproj.zip)|*.lvglproj.zip", initialDir);
+                                string extractDir = archivePath == null ? null : PickFolder(form, "选择展开工程的目录", initialDir);
+                                if (archivePath != null && extractDir != null)
+                                {
+                                    picked["_picked_archive_src"] = archivePath;
+                                    picked["_picked_archive_dest"] = extractDir;
+                                }
+                            }
+                            else if (messageName == "import_video" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_video")))
+                            {
+                                string chosen = PickOpenFile(form, "选择 MP4 视频", "MP4 视频 (*.mp4)|*.mp4", initialDir);
+                                if (chosen != null) picked["_picked_video"] = chosen;
+                            }
+                            else if ((messageName == "add_project_font"
+                                      || (messageName == "set_asset_settings" && MessageBool(commandPayload, "import_font")))
+                                     && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_font")))
+                            {
+                                string chosen = PickOpenFile(form, messageName == "add_project_font" ? "添加工程字体" : "导入项目字体",
+                                    "TrueType / OpenType (*.ttf;*.otf)|*.ttf;*.otf", initialDir);
+                                if (chosen != null) picked["_picked_font"] = chosen;
+                            }
+                            else
+                            {
+                                needsDialog = false;
+                            }
+                            if (needsDialog)
+                            {
+                                if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source)) return;
+                                if (picked.Count == 0)
+                                {
+                                    core.PostWebMessageAsJson(Json.Serialize(new
+                                    {
+                                        messages = new object[] { new { type = "command_result", result = new {
+                                            command = messageName, request_id = MessageString(commandPayload, "request_id"),
+                                            ok = false, cancelled = true,
+                                        } } },
+                                    }));
+                                    return;
+                                }
+                                if (commandPayload == null)
+                                {
+                                    commandPayload = new Dictionary<string, object>();
+                                    parsed["payload"] = commandPayload;
+                                }
+                                foreach (var pair in picked) commandPayload[pair.Key] = pair.Value;
+                                json = Json.Serialize(parsed);
+                            }
+                        }
                         // Never retry a command: a response failure does not
                         // prove that a save or edit was not already applied.
                         try
                         {
-                            if (stdioBridge && stdioOut != null)
+                            if (stdioBridge && stdioQueue != null)
                             {
                                 string line = json.Replace("\r", "").Replace("\n", "");
-                                lock (stdioOutLock)
-                                {
-                                    stdioOut.WriteLine(line);
-                                }
+                                string pendingId = messageType == "command"
+                                    ? MessageString(MessageObject(parsed, "payload"), "request_id") : null;
+                                if (stdioBroken) reportTransportFailure(messageName, pendingId);
+                                else stdioQueue.Add(new[] { line, messageName, pendingId });
                             }
                             else
                             {
@@ -586,6 +730,7 @@ internal static class Program
                 form.FormClosed += (closedSender, closedArgs) =>
                 {
                     if (automationFallback != null) automationFallback.Dispose();
+                    if (stdioQueue != null) stdioQueue.CompleteAdding();
                     bridgeCancel.Cancel();
                     bridgeClient.Dispose();
                     bridgeCancel.Dispose();
@@ -639,8 +784,30 @@ internal static class Program
                         }));
                     };
                     Action<int> handleShowSim = async pid => await FocusSimulatorAsync(form, pid);
+                    // The kernel's output ended without an allowed close: it exited or
+                    // crashed. Without it every click fails, so say so and close.
+                    Action handleKernelExit = () =>
+                    {
+                        try
+                        {
+                            form.BeginInvoke(new Action(() =>
+                            {
+                                if (allowClose || form.IsDisposed) return;
+                                allowClose = true;
+                                closePromptPending = false;
+                                if (automation)
+                                    AutomationTrace(automationResult, "editor kernel exited");
+                                else
+                                    MessageBox.Show(form,
+                                        "编辑器内核已退出，窗口将关闭。\n最近的修改如已写入恢复草稿，下次启动时可以恢复。",
+                                        "LVGL GUI", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                form.Close();
+                            }));
+                        }
+                        catch { /* The form is already closing. */ }
+                    };
                     var relayTask = (stdioBridge && stdioIn != null)
-                        ? RelayStdioOutboundAsync(core, editorDocument, web, stdioIn, bridgeCancel.Token, automationResult, handleAllowClose, handleShowSim)
+                        ? RelayStdioOutboundAsync(core, editorDocument, web, stdioIn, bridgeCancel.Token, automationResult, handleAllowClose, handleShowSim, handleKernelExit)
                         : RelayOutboundAsync(core, editorDocument, web, bridgeClient, bridgeCancel.Token, automationResult, handleAllowClose, handleShowSim);
 
                 };
@@ -689,7 +856,8 @@ internal static class Program
         System.Threading.CancellationToken cancel,
         string automationResult,
         Action<string> onAllowClose,
-        Action<int> onShowSimulator)
+        Action<int> onShowSimulator,
+        Action onKernelExit)
     {
         return Task.Run(() =>
         {
@@ -703,10 +871,17 @@ internal static class Program
                 catch (Exception ex)
                 {
                     if (!cancel.IsCancellationRequested)
+                    {
                         AutomationTrace(automationResult, "stdio relay read failed: " + ex);
+                        onKernelExit();
+                    }
                     return;
                 }
-                if (json == null) return;
+                if (json == null)
+                {
+                    if (!cancel.IsCancellationRequested) onKernelExit();
+                    return;
+                }
                 if (String.IsNullOrWhiteSpace(json)) continue;
                 if (cancel.IsCancellationRequested || web.IsDisposed) return;
                 if (json.IndexOf("\"host_control\"", StringComparison.Ordinal) >= 0)

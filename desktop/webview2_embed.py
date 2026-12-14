@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -558,13 +559,22 @@ class WebView2Host:
             name="webview2-stdio-out",
             daemon=True,
         )
+        inbound: queue.Queue = queue.Queue()
+        self._stdio_inbound = inbound
         self._stdio_in_thread = threading.Thread(
             target=self._stdio_inbound_loop,
-            args=(proc,),
+            args=(proc, inbound),
             name="webview2-stdio-in",
             daemon=True,
         )
+        self._stdio_dispatch_thread = threading.Thread(
+            target=self._inbound_dispatch_loop,
+            args=(inbound,),
+            name="webview2-host-dispatch",
+            daemon=True,
+        )
         self._stdio_out_thread.start()
+        self._stdio_dispatch_thread.start()
         self._stdio_in_thread.start()
 
     def _stdio_outbound_loop(self, proc: subprocess.Popen[Any]) -> None:
@@ -583,11 +593,18 @@ class WebView2Host:
         except (BrokenPipeError, OSError, ValueError):
             pass
 
-    def _stdio_inbound_loop(self, proc: subprocess.Popen[Any]) -> None:
+    def _stdio_inbound_loop(self, proc: subprocess.Popen[Any], inbound: queue.Queue | None = None) -> None:
+        """Read host input and queue it; never run a command on this thread.
+
+        Commands run under the editor's command lock and can take seconds. If
+        this thread ran them, the pipe from the host would fill up and the
+        host's UI thread would block on its next write, freezing the window.
+        """
+        inbound = inbound if inbound is not None else self._inbound_queue()
         stdout = proc.stdout
-        if stdout is None:
-            return
         try:
+            if stdout is None:
+                return
             while not self._stdio_stop.is_set():
                 raw = stdout.readline()
                 if not raw:
@@ -601,18 +618,36 @@ class WebView2Host:
                     _LOG.warning("Dropped an unparsable host message (%d bytes)", len(raw))
                     continue
                 if isinstance(message, dict):
-                    # This is the only reader of host input. A failing message
-                    # must not end it: the window would stay up while every
-                    # later click and command is silently lost.
-                    try:
-                        self._http.record_inbound_message(message, len(raw))
-                        self._on_http_message(message)
-                    except Exception:  # noqa: BLE001
-                        _LOG.exception("Host message handler failed: type=%s name=%s",
-                                       message.get("type"), message.get("name"))
-                        self._report_inbound_failure(message)
+                    inbound.put((message, len(raw)))
         except (OSError, ValueError):
             pass
+        finally:
+            inbound.put(None)  # host input ended: let the dispatcher finish
+
+    def _inbound_queue(self) -> queue.Queue:
+        inbound = getattr(self, "_stdio_inbound", None)
+        if inbound is None:
+            inbound = self._stdio_inbound = queue.Queue()
+        return inbound
+
+    def _inbound_dispatch_loop(self, inbound: queue.Queue | None = None) -> None:
+        """Run host messages one at a time, in arrival order."""
+        inbound = inbound if inbound is not None else self._inbound_queue()
+        while True:
+            item = inbound.get()
+            if item is None:
+                return
+            message, size = item
+            # This is the only consumer of host input. A failing message must
+            # not end it: the window would stay up while every later click and
+            # command is silently lost.
+            try:
+                self._http.record_inbound_message(message, size)
+                self._on_http_message(message)
+            except Exception:  # noqa: BLE001
+                _LOG.exception("Host message handler failed: type=%s name=%s",
+                               message.get("type"), message.get("name"))
+                self._report_inbound_failure(message)
 
     def _report_inbound_failure(self, message: dict[str, Any]) -> None:
         """Answer a failed command so its caller is not left waiting for a reply."""

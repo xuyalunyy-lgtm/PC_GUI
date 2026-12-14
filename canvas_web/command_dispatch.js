@@ -14,7 +14,8 @@
 
     function isFileDialogCommand(name, payload) {
       if (!getDesktopFileIo() && name !== "pick_output_folder") return false;
-      if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project" || name === "import_video") return true;
+      if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project"
+          || name === "import_video" || name === "add_project_font") return true;
       if (name === "open_file") return !(payload && payload.path);
       if (name === "save_as") return !(payload && payload._picked_save_path);
       const lastUiState = getLastUiState();
@@ -23,10 +24,26 @@
       return false;
     }
 
+    // Start native pickers next to the open project instead of the last folder Windows used.
+    function withDialogHints(name, payload) {
+      const state = getLastUiState();
+      const docPath = state && state.document_path ? String(state.document_path).replace(/\\/g, "/") : "";
+      if (!docPath) return payload;
+      const parts = docPath.split("/");
+      const fileName = parts.pop() || "";
+      const hinted = Object.assign({}, payload || {});
+      if (!hinted.initial_dir) hinted.initial_dir = parts.join("/");
+      if (name === "pack_project" && !hinted.initial_file) {
+        hinted.initial_file = (fileName.replace(/\.json$/i, "") || "project") + ".lvglproj.zip";
+      }
+      return hinted;
+    }
+
     function commandAsync(name, payload) {
       if (!isFileDialogCommand(name, payload)) {
         return commandClient.commandAsync(name, payload);
       }
+      payload = withDialogHints(name, payload);
       if (fileDialogActive) {
         return Promise.resolve({ ok: false, busy: true, cancelled: true, error: "已有文件对话框打开，请先完成或取消当前操作" });
       }

@@ -1,8 +1,9 @@
-"""The stdio reader is the only path for host input: one failing message must not end it."""
+"""Host input: one reader drains the pipe, one worker runs messages, and a failing message ends neither."""
 from __future__ import annotations
 
 import io
 import json
+import queue
 import threading
 import types
 import unittest
@@ -27,10 +28,13 @@ class StdioInboundResilienceTests(unittest.TestCase):
         return host, posted
 
     def _run(self, host: WebView2Host, lines: list[str]) -> None:
+        """Read everything, then dispatch it, on this thread (deterministic)."""
+        inbound: queue.Queue = queue.Queue()
         proc = types.SimpleNamespace(stdout=io.BytesIO(("\n".join(lines) + "\n").encode("utf-8")))
-        host._stdio_inbound_loop(proc)
+        host._stdio_inbound_loop(proc, inbound)
+        host._inbound_dispatch_loop(inbound)
 
-    def test_reader_survives_a_failing_handler_and_answers_the_failed_command(self) -> None:
+    def test_dispatcher_survives_a_failing_handler_and_answers_the_failed_command(self) -> None:
         handled: list[str] = []
 
         def on_message(raw: str) -> None:
@@ -61,7 +65,7 @@ class StdioInboundResilienceTests(unittest.TestCase):
             self._run(host, [json.dumps({"type": "ready"}), _line("select", None)])
         self.assertEqual(posted, [])
 
-    def test_a_failing_reply_does_not_end_the_reader_either(self) -> None:
+    def test_a_failing_reply_does_not_end_the_dispatcher_either(self) -> None:
         handled: list[str] = []
 
         def on_message(raw: str) -> None:
@@ -73,6 +77,33 @@ class StdioInboundResilienceTests(unittest.TestCase):
         with self.assertLogs("ui_productivity_gui", level="ERROR"):
             self._run(host, [_line("first", "r1"), _line("second", "r2")])
         self.assertEqual(handled, ["first", "second"])
+
+    def test_reader_keeps_draining_while_a_command_is_running(self) -> None:
+        """A slow command must not stop the pipe being read, or the host's writes would block."""
+        release = threading.Event()
+        started = threading.Event()
+        handled: list[str] = []
+
+        def on_message(raw: str) -> None:
+            name = json.loads(raw)["name"]
+            if name == "slow":
+                started.set()
+                self.assertTrue(release.wait(10))
+            handled.append(name)
+
+        host, _posted = self._host(on_message)
+        inbound: queue.Queue = queue.Queue()
+        worker = threading.Thread(target=host._inbound_dispatch_loop, args=(inbound,), daemon=True)
+        worker.start()
+        lines = [_line("slow", "r0")] + [_line(f"m{i}", f"r{i + 1}") for i in range(200)]
+        proc = types.SimpleNamespace(stdout=io.BytesIO(("\n".join(lines) + "\n").encode("utf-8")))
+        host._stdio_inbound_loop(proc, inbound)  # returns only after reading every line
+        self.assertTrue(started.wait(10))
+        self.assertEqual(handled, [], "the slow command is still running")
+        release.set()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(handled, ["slow"] + [f"m{i}" for i in range(200)], "arrival order is preserved")
 
 
 if __name__ == "__main__":
