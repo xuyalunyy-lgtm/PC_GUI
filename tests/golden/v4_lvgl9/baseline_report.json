@@ -8,8 +8,8 @@
       "sha256": "c18e974e502c7b8434fe71d0fe625056fa2c7ffa05fbee76448529dcf09ccee4"
     },
     "components/ui_component_metric_badge.c": {
-      "bytes": 4108,
-      "sha256": "95eb023114705b762a3be8456dd58433827147c2050f06323c8987443f46e576"
+      "bytes": 4184,
+      "sha256": "41ab2e14aaec1e17ab2d4510ad549d6bdb52986e353ecd964edde75f6bae7c35"
     },
     "components/ui_component_metric_badge.h": {
       "bytes": 3183,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2069,
-      "sha256": "28c6a644d9658741e787282de356e81536808f6e2b25e48e727292d1fdb1cefd"
+      "sha256": "1ca9cdb225df2bc300d5e64b1306a5e6203189b8cfedc58864049ff02396a8dd"
     },
     "ui_common.h": {
       "bytes": 481,
@@ -117,7 +117,7 @@
     },
     "ui_source_map.json": {
       "bytes": 3352,
-      "sha256": "7d11ffa1a87f0d97f78ca1c039e3502efb3ed008fd95d05d379383f174b140af"
+      "sha256": "ac720a44615121be304627dbfb44280418de87002b6355ee93053ae650b3d39d"
     },
     "ui_styles.c": {
       "bytes": 4096,

@@ -321,6 +321,10 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         source.line("lv_obj_remove_style_all(comp->root);")
     source.line("lv_obj_set_size(comp->root, w, h);")
     source.line("lv_obj_remove_flag(comp->root, LV_OBJ_FLAG_SCROLLABLE);")
+    if embed_font:
+        # Children inherit text_font from here. A component created on the
+        # firmware's own screen has no page root to inherit the CJK font from.
+        source.line("lv_obj_set_style_text_font(comp->root, &ui_project_font, LV_PART_MAIN);")
 
     parents: dict[str | None, str] = {None: "comp->root"}
     flex_parents = {w.object_id for w in component.widgets if w.layout_kind == LayoutKind.FLEX}

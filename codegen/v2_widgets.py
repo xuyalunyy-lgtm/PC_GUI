@@ -346,6 +346,10 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         source.line("lv_obj_remove_style_all(root);")
     source.line("lv_obj_set_size(root, w, h);")
     source.line("lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);")
+    if embed_font:
+        # Children inherit text_font from here, also when the firmware creates
+        # the component on its own screen instead of a generated page.
+        source.line("lv_obj_set_style_text_font(root, &ui_project_font, LV_PART_MAIN);")
     parents: dict[str | None, str] = {None: "root"}
     has_fail = bool(component.widgets or component.visual_props)
     for widget in component.widgets:

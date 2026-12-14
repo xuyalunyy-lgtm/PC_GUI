@@ -15,6 +15,7 @@ UI_API bool ui_component_metric_badge_init(ui_component_metric_badge_t *comp, ui
     if (!comp->root) return false;
     lv_obj_set_size(comp->root, w, h);
     lv_obj_remove_flag(comp->root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_text_font(comp->root, &ui_project_font, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/components/0/widgets/lbl","entity":"component_widget","object_id":"lbl"} */
     comp->widgets.lbl = lv_label_create(comp->root);
     if (!comp->widgets.lbl) { ui_component_metric_badge_deinit(comp); return false; }

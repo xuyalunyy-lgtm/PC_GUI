@@ -9,7 +9,7 @@
     {"dsl_path":"/pages/0/widgets/temp_badge","file":"pages/ui_page_main.c","line":74,"end_line":243,"marker_line":73,"entity":"widget","object_id":"temp_badge","page_or_component":"pages/ui_page_main.c"},
     {"dsl_path":"/pages/1/widgets/back_btn","file":"pages/ui_page_detail.c","line":34,"end_line":40,"marker_line":33,"entity":"widget","object_id":"back_btn","page_or_component":"pages/ui_page_detail.c"},
     {"dsl_path":"/pages/1/widgets/mode_dd","file":"pages/ui_page_detail.c","line":42,"end_line":191,"marker_line":41,"entity":"widget","object_id":"mode_dd","page_or_component":"pages/ui_page_detail.c"},
-    {"dsl_path":"/components/0/widgets/lbl","file":"components/ui_component_metric_badge.c","line":19,"end_line":109,"marker_line":18,"entity":"component_widget","object_id":"lbl","page_or_component":"components/ui_component_metric_badge.c"},
+    {"dsl_path":"/components/0/widgets/lbl","file":"components/ui_component_metric_badge.c","line":20,"end_line":110,"marker_line":19,"entity":"component_widget","object_id":"lbl","page_or_component":"components/ui_component_metric_badge.c"},
     {"dsl_path":"/pages/0/widgets/card_bg/style","file":"ui_styles.c","line":10,"end_line":21,"marker_line":9,"entity":"style","object_id":"card_bg","page_or_component":"ui_styles.c"},
     {"dsl_path":"/pages/0/widgets/parent_box/style","file":"ui_styles.c","line":23,"end_line":32,"marker_line":22,"entity":"style","object_id":"parent_box","page_or_component":"ui_styles.c"},
     {"dsl_path":"/pages/0/widgets/title/style","file":"ui_styles.c","line":34,"end_line":38,"marker_line":33,"entity":"style","object_id":"title","page_or_component":"ui_styles.c"},
