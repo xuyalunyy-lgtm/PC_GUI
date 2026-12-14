@@ -72,6 +72,18 @@ test("a replay never touches a frame that was rebuilt, and a new replay cancels 
   assert.equal(rt.replayEntries(null), 0);
 });
 
+test("font families map to stable kernel codes: Latin 0, project subset 1, each named font 2+", () => {
+  const { rt } = loadRuntime();
+  const code = rt.constructor.fontFamilyCode;
+  assert.equal(code(rt, "cjk"), 1);
+  assert.equal(code(rt, undefined), 1);
+  assert.equal(code(rt, "latin"), 0);
+  assert.equal(code(rt, "font:"), 0);
+  assert.equal(code(rt, "font:title"), 2);
+  assert.equal(code(rt, "font:body"), 3);
+  assert.equal(code(rt, "font:title"), 2, "the same font keeps its family across programs");
+});
+
 test("destroy cancels a pending replay", () => {
   const { rt, timers } = loadRuntime();
   rt.replayEntries([{ id: "card", entry: "fade", duration_ms: 200, delay_ms: 400 }]);

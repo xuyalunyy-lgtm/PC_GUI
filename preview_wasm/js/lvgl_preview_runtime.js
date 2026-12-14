@@ -28,6 +28,17 @@
   const PART = Object.freeze({ main: 0, indicator: 1, knob: 2, items: 3, selected: 4, cursor: 5, scrollbar: 6 });
   const STATE = Object.freeze({ default: 0, pressed: 1, focused: 2, checked: 3, disabled: 4, edited: 5 });
   const MOTION = Object.freeze({ fade: 1, slide_left: 2, move_left: 2, slide_right: 3, move_right: 3, over_left: 4, over_right: 5 });
+
+  /* Kernel font families: 0 Latin built-ins, 1 the project's CJK subset, 2+ one
+   * per named project font ("font:<id>"). Codes stay stable for a runtime. */
+  function fontFamilyCode(runtime, family) {
+    const name = String(family == null ? "cjk" : family);
+    if (name === "cjk") return 1;
+    if (name.indexOf("font:") !== 0 || name.length <= 5) return 0;
+    const codes = runtime._fontFamilyCodes || (runtime._fontFamilyCodes = Object.create(null));
+    if (!(name in codes)) codes[name] = 2 + Object.keys(codes).length;
+    return codes[name];
+  }
   const SIZE = Object.freeze({ px: 0, pct: 1, content: 2, auto: 3 });
   const FLEX_FLOW = Object.freeze({ row: 0, row_wrap: 1, row_reverse: 2, row_wrap_reverse: 3, column: 4, column_wrap: 5, column_reverse: 6, column_wrap_reverse: 7 });
   const FLEX_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, space_evenly: 3, space_around: 4, space_between: 5 });
@@ -618,7 +629,7 @@
         if (value && typeof value === "object" && value.kind === "color") { rgb = Number(value.rgb) >>> 0; value = 0; }
         if (op.name === "bg_grad_dir") value = ["none", "ver", "hor"].indexOf(value);
         else if (op.name === "text_align") value = TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
-        else if (op.name === "font_family") value = String(value) === "cjk" ? 1 : 0;
+        else if (op.name === "font_family") value = fontFamilyCode(this, value);
         rc = m._js_preview_host_set_style(h, g, op.handle,
           op.style_code == null ? STYLE[op.name] : op.style_code, Number(value) || 0, rgb,
           op.part_code == null ? (PART[op.part] || 0) : op.part_code,
@@ -691,7 +702,7 @@
       }
       try {
         this.module.HEAPU8.set(encoded, ptr);
-        const familyCode = family === "cjk" ? 1 : 0;
+        const familyCode = fontFamilyCode(this, family);
         const rc = this.module._js_preview_host_load_font(
           this.host, this.generation, size, familyCode, ptr, encoded.length
         );
@@ -2043,5 +2054,6 @@
     });
   }
 
+  LvglPreviewRuntime.fontFamilyCode = fontFamilyCode;
   global.LvglPreviewRuntime = LvglPreviewRuntime;
 })(typeof window !== "undefined" ? window : globalThis);

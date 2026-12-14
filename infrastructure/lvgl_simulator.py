@@ -859,6 +859,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         for fid, nf_sizes in named_pairs.items()
         for sz in nf_sizes
     ]
+    dest_named_bin_files = [path.with_suffix(".bin") for path in dest_named_c_files]
     for fid, nf_sizes in named_pairs.items():
         entry = named_reg.get(fid) or {}
         # The file's bytes and its character set decide the output, not its name.
@@ -872,7 +873,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     chars_path = header.with_suffix(".chars.txt")
     need_c = "lvgl" in wanted_formats
     need_bin = "bin" in wanted_formats
-    required = ([] if not need_c else [*dest_c_files, *dest_named_c_files]) + ([] if not need_bin else dest_bin_files)
+    required = (([] if not need_c else [*dest_c_files, *dest_named_c_files])
+                + ([] if not need_bin else [*dest_bin_files, *dest_named_bin_files]))
     manifest_ok = chars_path.is_file() and chars_path.read_text(encoding="utf-8") == cache_manifest
     header_ok = (not need_c) or header.is_file()
     if manifest_ok and header_ok and required and all(path.is_file() for path in required):
@@ -942,32 +944,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
             if stale.name not in wanted:
                 stale.unlink()
         _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
-        named_reg = project_named_fonts(spec)
-        named_pairs = project_named_font_pairs(spec)
-        wanted_named: set[str] = set()
-        for fid, nf_sizes in named_pairs.items():
-            entry = named_reg.get(fid) or {}
-            nf_path = (resources or ProjectAssets()).font_path(entry["source"]) if entry.get("source") else font
-            nf_bpp = str(entry.get("bpp", 4))
-            nf_chars = entry.get("characters") or project_text(spec)
-            if entry.get("characters"):
-                from domain.asset_settings import subset_characters
-                nf_chars = subset_characters(entry["characters"])
-            nf_ranges = _font_range_args(nf_chars)
-            for sz in nf_sizes:
-                sym = named_font_symbol(fid, sz)
-                dest_nf = font_dir / f"{sym}.c"
-                wanted_named.add(dest_nf.name)
-                if converter_ready and nf_path.is_file():
-                    cmd = [str(node), str(converter), "--font", str(nf_path), "--size", str(sz), "--bpp", nf_bpp,
-                           "--format", "lvgl", "--no-compress", "--lv-include", "lvgl.h", "-o", str(dest_nf), *nf_ranges]
-                    res = _run_cancellable(cmd, cancel_event=cancel_event)
-                    if res.returncode != 0 or not dest_nf.is_file():
-                        raise RuntimeError(f"命名字体 {fid}({sz}px) 转换失败: {(res.stderr or res.stdout or '').strip()}")
-                    dest_nf.write_text(_patch_converted_font_c(dest_nf.read_text(encoding="utf-8"), nf_path, dest_nf), encoding="utf-8")
-        for stale_nf in font_dir.glob("ui_font_*.c"):
-            if stale_nf.name not in wanted_named:
-                stale_nf.unlink()
+    _convert_named_fonts(spec, font_dir, font, node, converter, named_reg, named_pairs,
+                         need_c=need_c, need_bin=need_bin, resources=resources, cancel_event=cancel_event)
     if need_bin:
         wanted_bins = {path.name for path in dest_bin_files}
         for stale in font_dir.glob("ui_project_font_*.bin"):
@@ -994,6 +972,47 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     if need_c:
         return dest_c_files[0]
     return dest_bin_files[0] if dest_bin_files else None
+
+
+def _convert_named_fonts(spec, font_dir, default_font, node, converter, named_reg, named_pairs, *,
+                         need_c: bool, need_bin: bool, resources, cancel_event) -> None:
+    """Convert each named project font at its used sizes: .c for devices, .bin for the WASM preview."""
+    formats = [fmt for fmt, wanted in (("lvgl", need_c), ("bin", need_bin)) if wanted]
+    wanted_files: set[str] = set()
+    for fid, nf_sizes in named_pairs.items():
+        entry = named_reg.get(fid) or {}
+        try:
+            nf_path = (resources or ProjectAssets()).font_path(entry["source"]) if entry.get("source") else default_font
+        except (OSError, ValueError):
+            if need_c:
+                raise  # device code references this font: the export must not pass silently
+            continue  # preview only: diagnostics report the missing file
+        nf_bpp = str(entry.get("bpp", 4))
+        nf_chars = entry.get("characters") or project_text(spec)
+        if entry.get("characters"):
+            from domain.asset_settings import subset_characters
+            nf_chars = subset_characters(entry["characters"])
+        nf_ranges = _font_range_args(nf_chars)
+        for sz in nf_sizes:
+            sym = named_font_symbol(fid, sz)
+            for fmt in formats:
+                dest_nf = font_dir / f"{sym}.{'c' if fmt == 'lvgl' else 'bin'}"
+                wanted_files.add(dest_nf.name)
+                if not nf_path.is_file():
+                    continue
+                _check_cancel(cancel_event)
+                include = ["--lv-include", "lvgl.h"] if fmt == "lvgl" else []
+                cmd = [str(node), str(converter), "--font", str(nf_path), "--size", str(sz), "--bpp", nf_bpp,
+                       "--format", fmt, "--no-compress", *include, "-o", str(dest_nf), *nf_ranges]
+                res = _run_cancellable(cmd, cancel_event=cancel_event)
+                if res.returncode != 0 or not dest_nf.is_file():
+                    raise RuntimeError(f"命名字体 {fid}({sz}px) 转换失败: {(res.stderr or res.stdout or '').strip()}")
+                if fmt == "lvgl":
+                    dest_nf.write_text(_patch_converted_font_c(dest_nf.read_text(encoding="utf-8"), nf_path, dest_nf), encoding="utf-8")
+    for fmt in formats:
+        for stale in font_dir.glob("ui_font_*." + ("c" if fmt == "lvgl" else "bin")):
+            if stale.name not in wanted_files:
+                stale.unlink()
 
 
 def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None) -> list[Path]:
@@ -1056,6 +1075,19 @@ def generate_preview_font_bins(
                 "digest": _sha256_file(path),
                 "bpp": spec.get("project_font", {}).get("bpp", 4),
             })
+    named_reg = project_named_fonts(spec)
+    for fid, nf_sizes in project_named_font_pairs(spec).items():
+        for size in nf_sizes:
+            path = font_dir / f"{named_font_symbol(fid, size)}.bin"
+            if path.is_file() and path.stat().st_size > 0:
+                fonts.append({
+                    "size": int(size),
+                    "asset": path.name,
+                    "path": path,
+                    "family": f"font:{fid}",
+                    "digest": _sha256_file(path),
+                    "bpp": (named_reg.get(fid) or {}).get("bpp", 4),
+                })
     return fonts
 
 

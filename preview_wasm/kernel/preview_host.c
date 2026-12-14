@@ -20,7 +20,7 @@
 #include <string.h>
 
 #define PREVIEW_MAX_GRID_TRACKS 32
-#define PREVIEW_MAX_FONTS 24
+#define PREVIEW_MAX_FONTS 48
 #define PREVIEW_MAX_EVENTS 64
 #define PREVIEW_MAX_TRANSIENT 64
 
@@ -951,27 +951,35 @@ static const lv_font_t *builtin_font_for_size(int size, int family)
     return &lv_font_montserrat_48;
 }
 
-static const lv_font_t *font_for_size(preview_host_t *host, int size, int family)
+static const lv_font_t *loaded_font_for_size(const preview_host_t *host, int size, int family)
 {
-    if(host && family == 1 && host->font_count) {
-        const preview_font_slot_t *best = NULL;
-        int best_delta = 0x7fffffff;
-        for(uint32_t i = 0; i < host->font_count; i++) {
-            const preview_font_slot_t *slot = &host->fonts[i];
-            if(!slot->alive || !slot->font || slot->family != family) continue;
-            int delta = slot->size - size;
-            if(delta < 0) delta = -delta;
-            if(delta < best_delta || (delta == best_delta && best && slot->size > best->size)) {
-                best = slot;
-                best_delta = delta;
-            }
-        }
-        if(best && best->font) {
-            /* 工程子集字优先；缺字时由 .fallback = LV_FONT_DEFAULT（紧凑 CJK）兜底。 */
-            return best->font;
+    const preview_font_slot_t *best = NULL;
+    int best_delta = 0x7fffffff;
+    for(uint32_t i = 0; i < host->font_count; i++) {
+        const preview_font_slot_t *slot = &host->fonts[i];
+        if(!slot->alive || !slot->font || slot->family != family) continue;
+        int delta = slot->size - size;
+        if(delta < 0) delta = -delta;
+        if(delta < best_delta || (delta == best_delta && best && slot->size > best->size)) {
+            best = slot;
+            best_delta = delta;
         }
     }
-    return builtin_font_for_size(size, family);
+    return best ? best->font : NULL;
+}
+
+/* family 0: Latin built-ins; 1: the project's CJK subset; 2+: named project
+ * fonts (font_id), one family per font. A named font that is not loaded
+ * falls back to the project subset, then to the built-in CJK font. */
+static const lv_font_t *font_for_size(preview_host_t *host, int size, int family)
+{
+    if(host && family >= 1 && host->font_count) {
+        const lv_font_t *font = loaded_font_for_size(host, size, family);
+        if(!font && family >= 2) font = loaded_font_for_size(host, size, 1);
+        /* 工程子集字优先；缺字时由 .fallback（紧凑 CJK）兜底。 */
+        if(font) return font;
+    }
+    return builtin_font_for_size(size, family >= 1 ? 1 : 0);
 }
 
 int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, int family,
@@ -986,7 +994,7 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
         if(slot->alive && slot->size == size && slot->family == family) {
             lv_font_t *font = lv_binfont_create_from_buffer((void *)bytes, byte_count);
             if(!font) return -4;
-            font->fallback = (family == 1)
+            font->fallback = (family >= 1)
                 ? &lv_font_source_han_sans_sc_14_cjk
                 : &lv_font_montserrat_14;
             /* Styles (including widget helpers and non-default states) retain
@@ -1003,7 +1011,7 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
     if(host->font_count >= PREVIEW_MAX_FONTS) return -3;
     lv_font_t *font = lv_binfont_create_from_buffer((void *)bytes, byte_count);
     if(!font) return -4;
-    font->fallback = (family == 1)
+    font->fallback = (family >= 1)
         ? &lv_font_source_han_sans_sc_14_cjk
         : &lv_font_montserrat_14;
     preview_font_slot_t *slot = &host->fonts[host->font_count++];

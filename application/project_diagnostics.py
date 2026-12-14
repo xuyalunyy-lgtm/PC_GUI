@@ -495,6 +495,7 @@ def _check_named_fonts(project: dict[str, Any], resources: ProjectAssets, *, rev
     registered = project_named_fonts(project)
     findings: list[GenerationIssue] = []
     used: set[str] = set()
+    used_in_rules: set[str] = set()
     for collection in ("pages", "components"):
         for scope in project.get(collection) or []:
             if not isinstance(scope, dict):
@@ -517,6 +518,8 @@ def _check_named_fonts(project: dict[str, Any], resources: ProjectAssets, *, rev
                         continue
                     if fid in registered:
                         used.add(fid)
+                        if "/styles/" in dsl_path:
+                            used_in_rules.add(fid)
                         continue
                     findings.append(_issue(
                         "error", "validate", "font.unknown_font_id",
@@ -533,10 +536,11 @@ def _check_named_fonts(project: dict[str, Any], resources: ProjectAssets, *, rev
                 f"项目字体“{fid}”的字体文件不可用（{source}）：{exc}",
                 dsl_path="/project_fonts", property="project_fonts", revision=revision,
             ))
-    if used:
+    if used_in_rules:
         findings.append(_issue(
             "info", "capability", "font.named_preview_fallback",
-            "画布预览暂不渲染项目字体（" + "、".join(sorted(used)) + "），画布上显示的是默认字体；实际效果以原生验证和导出为准",
+            "画布预览只渲染默认样式里的项目字体；状态样式（如按下态）中的 " + "、".join(sorted(used_in_rules))
+            + " 在画布上显示为默认样式的字体，实际效果以原生验证和导出为准",
             dsl_path="/project_fonts", property="project_fonts", revision=revision,
         ))
     return findings

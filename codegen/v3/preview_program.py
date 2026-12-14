@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from domain.project import resolve_named_font
 from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText, led_is_on
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
 from codegen.v3.enums import LayoutKind, PreviewOpcode, StylePart, StyleState, WidgetKind
@@ -172,6 +173,28 @@ class PreviewProgramEmitter:
             raise ValueError(
                 f"capability for '{kind.value}' missing PreviewOpcode.{opcode.name} at {dsl_path}"
             )
+
+    def _emit_named_font(self, widget: WidgetIR, handle: int) -> None:
+        """Select a project font (font_id) on the base style, at the size the device code uses.
+
+        The kernel keeps one font per object, so font_id in a state rule is
+        not previewed; diagnostics say so.
+        """
+        base = {prop.name: prop.value for prop in widget.style_props
+                if prop.part == StylePart.MAIN and prop.state == StyleState.DEFAULT
+                and prop.name in {"font_id", "font_size"}}
+        resolved = resolve_named_font(base, default_size=self.project.default_font_size,
+                                      registered=frozenset(self.project.named_font_ids))
+        if resolved is None:
+            return
+        font_id, size = resolved
+        common = {"op": PreviewOpcode.APPLY_STYLE.value, "handle": handle,
+                  "part": StylePart.MAIN.value, "state": StyleState.DEFAULT.value}
+        if "font_size" not in base:
+            self.ops.append({**common, "name": "font_size", "value": size,
+                             "dsl_path": f"{widget.dsl_path}/style/font_size"})
+        self.ops.append({**common, "name": "font_family", "value": f"font:{font_id}",
+                         "dsl_path": f"{widget.dsl_path}/style/font_id"})
 
     def _emit_fonts(self) -> None:
         for item in self.fonts:
@@ -476,6 +499,7 @@ class PreviewProgramEmitter:
                 "state": prop.state.value,
                 "dsl_path": prop.dsl_path,
             })
+        self._emit_named_font(widget, handle)
 
         if widget.layout_kind == LayoutKind.FLEX and isinstance(widget.layout, FlexLayout):
             self.ops.append({

@@ -15,6 +15,22 @@ from infrastructure.paths import PREVIEW_CACHE_DIR
 from infrastructure.project_assets import ProjectAssets
 
 
+def _named_font_signature(spec: dict[str, Any], resources: ProjectAssets) -> list[list[Any]]:
+    """Identify each registered project font by id, settings and file content."""
+    from domain.project import project_named_fonts
+    from infrastructure.publication import file_digest
+
+    rows: list[list[Any]] = []
+    for font_id, entry in sorted(project_named_fonts(spec).items()):
+        try:
+            digest = file_digest(resources.font_path(str(entry.get("source") or "")))
+        except (OSError, ValueError):
+            digest = None
+        rows.append([font_id, str(entry.get("source") or ""), entry.get("bpp", 4),
+                     str(entry.get("characters") or ""), digest])
+    return rows
+
+
 def _pixel_edits(spec, page_name, operations):
     """Only direct, committed pixel edits preserve every other instruction and font input."""
     axes = {"x": "x", "y": "y", "width": "w", "height": "h"}
@@ -75,6 +91,10 @@ class PreviewCompiler:
             }
             font_settings = preview_spec.get("project_font", {})
             font_design = font_design or preview_spec
+            named_fonts = _named_font_signature(font_design, resources)
+            if named_fonts:
+                # Which ids are registered changes the program; their files change the font bins.
+                preview_payload["project_fonts"] = named_fonts
             if font_settings:
                 from infrastructure.publication import file_digest
                 preview_payload["font"] = font_settings
@@ -105,6 +125,7 @@ class PreviewCompiler:
                     "sizes": preview_payload["sizes"] if font_settings else project_font_sizes(preview_spec),
                     "bpp": font_settings.get("bpp", 4),
                     "source": preview_payload.get("font_digest"),
+                    **({"named": named_fonts} if named_fonts else {}),
                 }
                 font_key = hashlib.sha256(
                     json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -122,7 +143,7 @@ class PreviewCompiler:
                         font_assets = generate_preview_font_bins(
                             font_design,
                             cache_root,
-                            **({"resources": resources} if font_settings else {}),
+                            resources=resources,
                         )
                         font_dir = cache_root / "dependencies" / "fonts"
                         with self._preview_cache_lock:
