@@ -882,7 +882,10 @@ class ProjectIO:
         # The file on disk now carries new_project_id; the in-memory document must
         # carry it too, or the next save would write the previous ID back.
         if new_project_id is not None:
-            self._document.spec["project_id"] = new_project_id
+            # Replace the root instead of mutating it: preview and code workers may
+            # still be reading the previous root. The ID is not an edit, so the
+            # revision stays and no undo step is recorded.
+            self._document.spec = {**self._document.spec, "project_id": new_project_id}
             self._cached_spec_fingerprint = None
             if hasattr(self.editor, "invalidate"):
                 self.editor.invalidate()

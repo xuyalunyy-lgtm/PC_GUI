@@ -36,9 +36,7 @@ class WorkspaceSettingsMixin:
                         if not isinstance(raw_entry, dict):
                             continue
                         folder_raw = str(raw_entry.get("folder") or "").strip()
-                        if not folder_raw:
-                            continue
-                        entry: dict[str, Any] = {"folder": folder_raw}
+                        entry: dict[str, Any] = {"folder": folder_raw} if folder_raw else {}
                         if raw_entry.get("board_target"):
                             entry["board_target"] = str(raw_entry["board_target"])
                         if raw_entry.get("lvgl_release"):
@@ -47,7 +45,8 @@ class WorkspaceSettingsMixin:
                             entry["project_lvgl_release"] = str(raw_entry["project_lvgl_release"])
                         if "compile_check" in raw_entry:
                             entry["compile_check"] = bool(raw_entry["compile_check"])
-                        cleaned_map[str(raw_key).casefold()] = entry
+                        if entry.get("folder") or entry.get("board_target"):
+                            cleaned_map[str(raw_key).casefold()] = entry
                     self.project_export_settings = cleaned_map
             if isinstance(layout, dict):
                 # v1 stored the old two-side layout directly and could leave the
@@ -171,7 +170,8 @@ class WorkspaceSettingsMixin:
         if self._session_export_settings.get("_doc_open_rev") != self._document_open_revision:
             return
         migrated = {k: v for k, v in self._session_export_settings.items() if k != "_doc_open_rev"}
-        if not migrated.get("folder"):
+        # A board chosen in the new-project wizard is worth keeping before any export.
+        if not (migrated.get("folder") or migrated.get("board_target")):
             return
         key = self._project_export_key(path)
         if key is None:
