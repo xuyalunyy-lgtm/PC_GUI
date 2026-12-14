@@ -326,10 +326,53 @@
     return { render, stopReplay };
   }
 
+  const EASING_CSS = {
+    linear: "linear", ease_in: "ease-in", ease_out: "ease-out", ease_in_out: "ease-in-out",
+    overshoot: "cubic-bezier(0.34, 1.56, 0.64, 1)", bounce: "cubic-bezier(0.34, 1.8, 0.64, 1)",
+  };
+
+  function replayItems(tracks) {
+    return (tracks || []).map((item) => {
+      const anim = item.animation || {};
+      return {
+        id: item.id, entry: anim.entry || "fade", duration_ms: Number(anim.duration_ms || 250),
+        delay_ms: Number(anim.delay_ms || 0), easing: anim.easing || "ease_out",
+      };
+    });
+  }
+
+  /* Replay entry animations where the user is looking: the live WASM frame
+   * (LVGL 9.5), otherwise the DOM approximation layer. Returns "wasm", "dom" or "". */
+  function replayOnCanvas(tracks, targets) {
+    const { canvasApp, screen } = targets || {};
+    const items = replayItems(tracks);
+    if (canvasApp && typeof canvasApp.replayEntries === "function" && canvasApp.replayEntries(items) > 0) return "wasm";
+    if (!screen) return "";
+    const escapeId = (typeof CSS !== "undefined" && CSS.escape) ? CSS.escape : (value) => String(value).replace(/["\\]/g, "\\$&");
+    items.forEach((item) => {
+      const node = screen.querySelector(`.widget[data-id="${escapeId(item.id)}"]`);
+      if (!node || typeof node.animate !== "function") return;
+      const fromRight = ["slide_left", "move_left", "over_left"].includes(item.entry);
+      const frames = item.entry === "fade"
+        ? [{ opacity: 0 }, { opacity: 1 }]
+        : [{ transform: `translateX(${fromRight ? 24 : -24}px)` }, { transform: "translateX(0px)" }];
+      try {
+        node.animate(frames, {
+          delay: item.delay_ms, duration: item.duration_ms,
+          easing: EASING_CSS[item.easing] || "ease-out", fill: "backwards",
+        });
+      } catch (_err) { /* the approximation layer is best effort */ }
+    });
+    return "dom";
+  }
+
   return {
     STATE_LABELS,
     ENTRY_OPTIONS,
     EASING_OPTIONS,
+    EASING_CSS,
+    replayItems,
+    replayOnCanvas,
     computeTimelineScaleMs,
     msToPercent,
     applyBarDragDelta,

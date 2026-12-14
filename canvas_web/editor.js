@@ -2654,22 +2654,8 @@
         playheadEl: $("tl-playhead"),
         getState: () => lastUiState,
         commandAsync,
-        onReplayCanvas: (tracks) => {
-          const screen = $("screen");
-          if (!screen) return;
-          tracks.forEach((item) => {
-            const node = screen.querySelector(`.widget[data-id="${CSS.escape(item.id)}"]`);
-            if (!node) return;
-            const anim = item.animation || {};
-            const delay = Number(anim.delay_ms || 0);
-            const dur = Number(anim.duration_ms || 250);
-            const entry = anim.entry || "fade";
-            const kf = entry === "fade"
-              ? [{ opacity: 0 }, { opacity: 1 }]
-              : [{ transform: `translateX(${entry === "slide_left" ? 24 : -24}px)` }, { transform: "translateX(0px)" }];
-            try { node.animate(kf, { delay, duration: dur, easing: "ease-out", fill: "backwards" }); } catch (_err) { /* ignore */ }
-          });
-        },
+        onReplayCanvas: (tracks) => window.EditorStateTimeline.replayOnCanvas(
+          tracks, { canvasApp: window.CanvasApp, screen: $("screen") }),
       })
     : { render() {} };
   if (window.EditorSymbolPicker && $("btn-insert-lvgl-symbol")) {

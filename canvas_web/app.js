@@ -656,6 +656,10 @@
     setRunTheme: name => canUseWasmInput() && previewRuntime.setTheme(name),
     runTheme: () => previewRuntime?._theme,
     setRunOverlay: (name, visible) => canUseWasmInput() && previewRuntime.setOverlay(name, visible),
+    // Replays entry animations on the WASM frame; 0 means the DOM layer is what the user sees.
+    replayEntries: items => (wasmReady && previewBackend !== "dom" && paintedFrame && !roots.canvas.hidden
+      && previewRuntime && previewRuntime.generation === paintedFrame.generation
+      && typeof previewRuntime.replayEntries === "function") ? previewRuntime.replayEntries(items) : 0,
     startWasmPreview: function () {
       return tryStartWasmPreview();
     },

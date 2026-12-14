@@ -1903,6 +1903,46 @@
     if (maxMs > 0) this._extendKeepAlive(maxMs);
   };
 
+  /* Replay entry animations in place on the live frame. The kernel animates
+   * type and duration; a delay only postpones the start (the widget keeps its
+   * resting look until then) and the curve is the kernel's ease-out. */
+  LvglPreviewRuntime.prototype.replayEntries = function (items) {
+    this.cancelEntryReplay();
+    if (!this.module || !this.host || !Array.isArray(items)
+        || typeof this.module._js_preview_host_enter !== "function") return 0;
+    const self = this, host = this.host, generation = this.generation;
+    const handles = this._idToHandle || {};
+    const timers = this._entryReplayTimers = [];
+    let started = 0, endMs = 0;
+    items.forEach(function (item) {
+      const handle = item && handles[item.id];
+      const kind = item && MOTION[item.entry];
+      if (!handle || !kind) return;
+      const duration = Math.max(1, Number(item.duration_ms) || 250);
+      const delay = Math.max(0, Number(item.delay_ms) || 0);
+      const play = function () {
+        if (!self.module || self.host !== host || self.generation !== generation) return;
+        self.module._js_preview_host_enter(host, generation, handle, kind, duration);
+        self.wake();
+      };
+      if (delay) timers.push(global.setTimeout(play, delay));
+      else play();
+      started += 1;
+      endMs = Math.max(endMs, delay + duration);
+    });
+    if (started) {
+      this._extendKeepAlive(endMs);
+      this.wake();
+    }
+    return started;
+  };
+
+  LvglPreviewRuntime.prototype.cancelEntryReplay = function () {
+    const timers = this._entryReplayTimers || [];
+    this._entryReplayTimers = [];
+    timers.forEach(function (id) { global.clearTimeout(id); });
+  };
+
   LvglPreviewRuntime.prototype.wake = function () {
     this._idleFrames = 0;
     this._startLoop();
@@ -1951,6 +1991,7 @@
 
   LvglPreviewRuntime.prototype.destroy = function () {
     this.cancelPendingApply();
+    this.cancelEntryReplay();
     if (this._raf && typeof global.cancelAnimationFrame === "function") global.cancelAnimationFrame(this._raf);
     this._raf = 0; this._lastTs = 0;
     if (this.module && this.host) this.module._js_preview_host_destroy(this.host);
