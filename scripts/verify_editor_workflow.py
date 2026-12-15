@@ -26,7 +26,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from codegen.c_support import c_utf8_string
-from scripts.automation.webview2_automation import _browser_report, _read_report, _run_process
+from scripts.automation.webview2_automation import (
+    ENVIRONMENT_FAILURE, _browser_report, _read_report, _run_process, host_startup_failure,
+)
+
+# Exit status when WebView2 cannot start in this session at all, as opposed
+# to 1 when the editor ran and a check failed.
+EXIT_ENVIRONMENT = 2
 
 
 REQUIRED_CHECKS = (
@@ -134,6 +140,9 @@ def build_scenario(*, native_validation: bool = False) -> dict:
 
 
 def validate_workflow(report: dict, run_id: str, *, native_validation: bool = False) -> list[str]:
+    startup = host_startup_failure(report)
+    if startup is not None:
+        return [ENVIRONMENT_FAILURE + startup]
     failures = []
     host = report.get("host") if isinstance(report.get("host"), dict) else {}
     if host.get("error"):
@@ -266,11 +275,13 @@ def verify_workflow(*, output: Path, exe: Path | None = None, timeout: float = 1
         report = _read_report(report_path)
         summary["report"] = report
         summary["errors"].extend(validate_workflow(report, scenario["run_id"], native_validation=native_validation))
-        if publication:
-            summary["errors"].extend(_publication_errors(run_dir, scenario, report))
-        screenshot = screenshots / "webview2-final.png"
-        if not screenshot.is_file() or screenshot.stat().st_size == 0:
-            summary["errors"].append("Final WebView2 screenshot is missing")
+        summary["environment_failure"] = host_startup_failure(report) is not None
+        if not summary["environment_failure"]:  # otherwise nothing ran: no output to check
+            if publication:
+                summary["errors"].extend(_publication_errors(run_dir, scenario, report))
+            screenshot = screenshots / "webview2-final.png"
+            if not screenshot.is_file() or screenshot.stat().st_size == 0:
+                summary["errors"].append("Final WebView2 screenshot is missing")
         summary["ok"] = not summary["errors"]
     except (OSError, ValueError, RuntimeError) as exc:
         summary["errors"].append(str(exc))
@@ -298,10 +309,16 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"Editor workflow verification failed: {exc}", file=sys.stderr)
         return 1
-    print(f"Editor workflow {'passed' if result['ok'] else 'failed'}: {result['run_dir']}")
+    if result.get("environment_failure"):
+        print(f"Editor workflow could not run in this session: {result['run_dir']}")
+        print("Run it again from a normal (non-elevated) interactive desktop session.", file=sys.stderr)
+    else:
+        print(f"Editor workflow {'passed' if result['ok'] else 'failed'}: {result['run_dir']}")
     for error in result["errors"]:
         print("- " + error, file=sys.stderr)
-    return 0 if result["ok"] else 1
+    if result["ok"]:
+        return 0
+    return EXIT_ENVIRONMENT if result.get("environment_failure") else 1
 
 
 if __name__ == "__main__":

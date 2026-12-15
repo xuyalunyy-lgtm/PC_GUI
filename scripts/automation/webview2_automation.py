@@ -154,8 +154,28 @@ def _browser_report(report: dict[str, Any]) -> dict[str, Any]:
     return browser if isinstance(browser, dict) else {}
 
 
+ENVIRONMENT_FAILURE = "WebView2 could not start in this session, so no editor check ran (an environment problem, not a product failure): "
+
+
+def host_startup_failure(report: dict[str, Any]) -> str | None:
+    """The host's explanation when WebView2 failed before the editor page ran, else None.
+
+    Such a run says nothing about the editor: the session cannot start a
+    WebView2 browser at all (elevated or remote session, security software,
+    broken runtime), and every browser-side check is simply absent.
+    """
+    host = report.get("host")
+    if not isinstance(host, dict) or not host.get("error") or _browser_report(report):
+        return None
+    hint = host.get("hint")
+    return str(hint).replace("\n", " ").strip() if hint else str(host["error"]).partition("\n")[0]
+
+
 def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolute: bool = False) -> list[str]:
     """Check observed behavior and samples against the scenario sent to the SDK host."""
+    startup = host_startup_failure(report)
+    if startup is not None:
+        return [ENVIRONMENT_FAILURE + startup]
     failures: list[str] = []
     host = report.get("host")
     if not isinstance(host, dict) or "error" not in host:

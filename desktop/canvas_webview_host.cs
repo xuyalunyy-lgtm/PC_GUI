@@ -1154,7 +1154,8 @@ internal static class Program
             long workingSet = Process.GetCurrentProcess().WorkingSet64;
             string report = "{\"host\":{\"elapsed_ms\":0,\"working_set_start_bytes\":" + workingSet
                 + ",\"working_set_bytes\":" + workingSet
-                + ",\"working_set_delta_bytes\":0,\"error\":" + JsonString(error.ToString()) + "},\"browser\":null}";
+                + ",\"working_set_delta_bytes\":0,\"error\":" + JsonString(error.ToString())
+                + ",\"hint\":" + JsonString(DescribeStartupFailure(error)) + "},\"browser\":null}";
             File.WriteAllText(resultPath, report, Encoding.UTF8);
             AutomationTrace(resultPath, "startup failed: " + DescribeStartupFailure(error).Replace("\n", " "));
         }
