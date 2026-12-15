@@ -261,6 +261,15 @@
         <button type="button" id="btn-run" aria-pressed="false" title="在画布中操作控件，体验页面与事件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-play"/></svg>交互预览</button>
       </div>
       <div class="cluster stage">
+        <details class="toolbar-more toolbar-tools">
+          <summary title="主题、屏幕适配、浮层与设计校对"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>设计工具</summary>
+          <div class="toolbar-menu" aria-label="设计工具">
+            <button type="button" id="theme-presets-open" title="套用 LVGL 界面主题预设" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>主题预设…</button>
+            <button type="button" id="display-library-open" title="目标屏幕、图片清晰度版本与公共组件" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-frame"/></svg>屏幕适配与组件…</button>
+            <button type="button" id="presentation-open" title="浮层、运行主题与时间轴" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-play"/></svg>浮层与动效…</button>
+            <button type="button" id="design-review-open" data-cmd="design-review" title="对照参考图检查外观差异" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对…</button>
+          </div>
+        </details>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志"><svg class="ui-icon" aria-hidden="true"><use href="#icon-issues"/></svg>问题 <span id="issue-count-total" class="issue-count">0</span></button>
         <button type="button" id="btn-sim" class="simulator-action" title="生成并编译工程，在原生 LVGL 模拟器中验证">原生验证</button>
         <button type="button" id="drawer-left" aria-controls="left" aria-expanded="false" hidden>页面与控件</button>
@@ -281,9 +290,9 @@
     </dialog>
     <div id="workspace">
       <aside id="left">
-        <nav class="side-tabs" data-group="left">
-          <button type="button" data-panel="pages" class="on">页面</button>
-          <button type="button" data-panel="widgets">控件</button>
+        <nav class="side-tabs" data-group="left" role="tablist" aria-label="左侧面板">
+          <button type="button" role="tab" id="left-tab-layers" data-left-tab="layers" class="on" aria-selected="true" title="页面与控件层级"><svg class="ui-icon" aria-hidden="true"><use href="#icon-tree"/></svg>图层</button>
+          <button type="button" role="tab" id="left-tab-palette" data-left-tab="palette" aria-selected="false" title="拖到画布或点击添加控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-widget"/></svg>控件库</button>
         </nav>
         <section id="page-panel" class="side-panel is-open" data-panel="pages">
           <div class="nav-section-heading">
@@ -310,11 +319,11 @@
         <div id="page-panel-resizer" role="separator" tabindex="0" aria-label="调整页面列表高度" aria-orientation="horizontal" aria-controls="page-panel" title="拖动调整高度；上下方向键微调，Home/End 调到最小/最大"></div>
         <section id="widget-library-panel" class="side-panel is-open" data-panel="palette">
           <div class="nav-section-heading">
-            <svg class="ui-icon" aria-hidden="true"><use href="#icon-add"/></svg><strong>控件库</strong>
-            <button type="button" id="widget-library-toggle" aria-expanded="true" aria-controls="widget-library-content" title="折叠或展开可拖拽控件库">折叠</button>
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-widget"/></svg><strong>控件库</strong>
+            <span class="nav-hint">拖到画布，或点击添加</span>
           </div>
           <div id="widget-library-content">
-            <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="widget-library-search" type="search" aria-label="搜索控件库" placeholder="拖到画布或点击添加…" spellcheck="false" /></div>
+            <div class="nav-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="widget-library-search" type="search" aria-label="搜索控件库" placeholder="按名称或用途查找" spellcheck="false" /></div>
             <div id="widget-library-list" class="widget-library-list" aria-label="可拖拽控件库"></div>
           </div>
         </section>
@@ -530,7 +539,7 @@
                 <button type="button" data-state="checked">选中</button><button type="button" data-state="disabled">禁用</button>
                 <button type="button" data-state="edited">编辑</button>
               </div>
-              <label class="state-preview-toggle"><input type="checkbox" id="chk-preview-style-state" /> 在画布所见即所得预览所选状态（不修改保存文件）</label>
+              <label class="state-preview-toggle"><input type="checkbox" id="chk-preview-style-state" /> 在画布上预览所选状态（不改动工程）</label>
               <div class="prop-grid">
                 <label>部件<select id="style-part"></select></label>
                 <label>样式属性<select id="style-property"></select></label>
@@ -679,10 +688,6 @@
           <label><input id="grid-enabled" type="checkbox" checked /> 网格</label>
           <label>缩放 <select id="zoom-mode"><option value="fit">适应</option><option value="manual">手动</option></select></label>
           <label id="manual-zoom" hidden><input id="zoom-pct" type="number" min="25" max="400" step="5" value="100" aria-label="缩放百分比" />%</label>
-          <button type="button" id="theme-presets-open" title="套用 LVGL 界面主题预设" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-color"/></svg>主题</button>
-          <button type="button" id="display-library-open">适配与组件</button>
-          <button type="button" id="presentation-open" aria-haspopup="dialog">浮层与动效</button>
-          <button type="button" id="design-review-open" data-cmd="design-review" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对</button>
           <label id="canvas-locale-label" hidden>文案<select id="canvas-locale" aria-label="画布预览语种"></select></label>
           <label id="reference-switch" hidden><input type="checkbox" id="reference-visible" />参考图</label>
         </div>

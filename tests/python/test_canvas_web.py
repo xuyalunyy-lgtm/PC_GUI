@@ -229,6 +229,33 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertTrue((ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js").is_file())
         self.assertIn("is-dom-approx", (WEB / "styles.css").read_text(encoding="utf-8"))
 
+    def test_workbench_layout_gives_each_left_tab_the_column_and_keeps_tools_off_the_canvas(self) -> None:
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        css = (WEB / "editor.css").read_text(encoding="utf-8")
+        left = html.split('<aside id="left">', 1)[1].split("</aside>", 1)[0]
+        # Two tabs: pages above the widget tree, or the widget library.
+        self.assertIn('data-left-tab="layers"', left)
+        self.assertIn('data-left-tab="palette"', left)
+        for panel in ('id="page-panel"', 'id="page-panel-resizer"', 'id="widget-library-panel"', 'data-panel="widgets"'):
+            self.assertIn(panel, left)
+        self.assertNotIn("widget-library-toggle", html, "the tab replaces collapsing the library")
+        self.assertIn('#left[data-tab="palette"] > :is(#page-panel, #page-panel-resizer, .side-panel[data-panel="widgets"]) { display: none; }', css)
+        self.assertIn('#left:not([data-tab="palette"]) > #widget-library-panel { display: none; }', css)
+        # The canvas toolbar holds view controls; project-level tools are a menu in the top bar.
+        canvas_toolbar = html.split('<div id="canvas-toolbar"', 1)[1].split('<div id="stage-slot">', 1)[0]
+        tools_menu = html.split('<details class="toolbar-more toolbar-tools">', 1)[1].split("</details>", 1)[0]
+        for tool in ("theme-presets-open", "display-library-open", "presentation-open", "design-review-open"):
+            self.assertNotIn(f'id="{tool}"', canvas_toolbar)
+            self.assertIn(f'id="{tool}"', tools_menu)
+        for view_control in ("btn-fit-canvas", "btn-focus-selection", "layout-assist", "grid-enabled", "zoom-mode"):
+            self.assertIn(f'id="{view_control}"', canvas_toolbar)
+        toolbar = html.split('<header id="toolbar"', 1)[1].split("</header>", 1)[0]
+        self.assertLess(toolbar.index('class="toolbar-more"'), toolbar.index('class="toolbar-more toolbar-tools"'),
+                        "the workspace menu stays the first menu of the top bar")
+        # One sentence in the status bar, shown as the coloured feedback.
+        self.assertIn("#status-bar.has-duplicate-status #status { display: none; }", css)
+        self.assertIn("has-duplicate-status", (WEB / "editor.js").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

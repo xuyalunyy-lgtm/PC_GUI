@@ -136,6 +136,30 @@ html, body.editor-shell {
 }
 .editor-shell :where(input[type="checkbox"], input[type="radio"], input[type="range"]):not(:where(#screen *)) { accent-color: var(--ui-primary); }
 .ui-symbols { position: absolute; overflow: hidden; pointer-events: none; }
+/* Base look for controls inside dialogs. Zero specificity (:where), so every
+   existing rule still wins; it only replaces the browser's default grey
+   buttons and white fields where nothing else styles them. */
+:where(dialog, .app-modal-card) :where(button) {
+  padding: 5px 12px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius);
+  background: var(--ui-surface); color: var(--ui-text); font-size: 12px; line-height: 18px; cursor: pointer;
+}
+:where(dialog, .app-modal-card) :where(button:not(:disabled):hover) { background: var(--ui-hover); border-color: var(--ui-hover-edge); }
+:where(dialog, .app-modal-card) :where(button:disabled) { opacity: .5; cursor: default; }
+:where(dialog, .app-modal-card) :where(button.primary) {
+  border-color: transparent; background: var(--ui-action); color: var(--ui-on-action); font-weight: 600;
+}
+:where(dialog, .app-modal-card) :where(button.primary:not(:disabled):hover) { background: var(--ui-action-hover); border-color: transparent; }
+:where(dialog, .app-modal-card) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select, textarea) {
+  min-height: 28px; padding: 4px 8px; border: 1px solid var(--ui-input-edge); border-radius: var(--ui-radius);
+  background: var(--ui-field); color: var(--ui-text); font-size: 12px;
+}
+:where(dialog, .app-modal-card) :where(input, select, textarea):hover { border-color: var(--ui-outline); }
+:where(dialog, .app-modal-card) :where(textarea) { line-height: 1.5; }
+:where(dialog, .app-modal-card) :where(input[type="file"]) { color: var(--ui-muted); font-size: 12px; }
+:where(dialog, .app-modal-card) :where(input[type="file"])::file-selector-button {
+  margin-right: 8px; padding: 4px 10px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius);
+  background: var(--ui-surface); color: var(--ui-text); font: inherit; cursor: pointer;
+}
 :where(#toolbar, #left, #right, #canvas-toolbar, #bottom-drawer, #add-widget-popover, dialog) :where(button, summary, input, select) {
   transition: background-color var(--ui-motion), border-color var(--ui-motion), color var(--ui-motion);
 }
@@ -576,6 +600,10 @@ html, body.editor-shell {
 }
 .toolbar-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 150; width: 208px; max-height: calc(100vh - 112px); overflow-y: auto; padding: 6px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius-panel); background: var(--ui-raised); box-shadow: var(--ui-shadow); }
 .toolbar-more:not([open]) > .toolbar-menu { display: none; }
+.toolbar-tools > .toolbar-menu { left: 0; right: auto; width: 216px; }
+.toolbar-tools summary::after { content: ""; margin-left: 1px; border-inline: 3.5px solid transparent; border-top: 4px solid currentColor; opacity: .7; }
+#toolbar .toolbar-menu > button > .ui-icon { margin-right: 8px; color: var(--ui-muted); vertical-align: -3px; }
+#toolbar .toolbar-menu > button[hidden] { display: none; }
 #toolbar .toolbar-menu > button { display: block; width: 100%; margin: 0; padding: 8px 10px; border: 0; background: transparent; text-align: left; }
 #toolbar .toolbar-menu > button:not(:disabled):hover { background: var(--ui-hover); }
 .menu-label { display: block; padding: 6px 10px 2px; color: var(--ui-subtle); font-size: 11px; font-weight: 600; }
@@ -1157,7 +1185,8 @@ body.is-placing #workspace #stage-wrap {
   gap: 8px;
 }
 
-.app-modal-actions button, #generate-target button, .binding-wizard-card footer button {
+.app-modal-actions button, #generate-target button, .binding-wizard-card footer button,
+:is(.welcome-actions, .welcome-foot, .welcome-head) button {
   background: transparent;
   color: var(--ui-muted);
   border: 1px solid transparent;
@@ -1166,15 +1195,19 @@ body.is-placing #workspace #stage-wrap {
   cursor: pointer;
 }
 
-.app-modal-actions button:not(:disabled):hover, #generate-target button:not(:disabled):hover, .binding-wizard-card footer button:not(:disabled):hover {
+.app-modal-actions button:not(:disabled):hover, #generate-target button:not(:disabled):hover, .binding-wizard-card footer button:not(:disabled):hover,
+:is(.welcome-actions, .welcome-foot, .welcome-head) button:hover {
   background: var(--ui-hover);
 }
-.app-modal-actions button.primary, #generate-target button.primary, .binding-wizard-card footer button.primary {
+.app-modal-actions button.primary, #generate-target button.primary, .binding-wizard-card footer button.primary,
+:is(.welcome-actions, .welcome-foot) button.primary {
   background: var(--ui-action);
   color: var(--ui-on-action);
   font-weight: 600;
 }
-.app-modal-actions button.primary:not(:disabled):hover, #generate-target button.primary:not(:disabled):hover, .binding-wizard-card footer button.primary:not(:disabled):hover { background: var(--ui-action-hover); }
+.app-modal-actions button.primary:not(:disabled):hover, #generate-target button.primary:not(:disabled):hover, .binding-wizard-card footer button.primary:not(:disabled):hover,
+:is(.welcome-actions, .welcome-foot) button.primary:hover { background: var(--ui-action-hover); }
+:is(.welcome-actions, .welcome-foot) button:not(.primary) { color: var(--ui-text); border-color: var(--ui-divider); background: var(--ui-surface); }
 #generate-target button:disabled, .binding-wizard-card footer button:disabled { opacity: .5; cursor: default; }
 
 #recovery-list {
@@ -1323,7 +1356,23 @@ body.is-placing #workspace #stage-wrap {
 #left .widget-tree-row.active { background: var(--ui-selected); color: var(--ui-primary); box-shadow: inset 2px 0 var(--ui-primary); }
 #left .active > .page-link .ui-icon { color: var(--ui-primary); }
 #left .widget-tree-row:focus-visible { outline-offset: -2px; }
-#left > .side-tabs[data-group="left"] { display: none; }
+/* Left rail tabs: "layers" is the page list above the widget tree, "palette" is
+   the widget library. Each tab gets the whole column instead of a third of it. */
+#left > .side-tabs[data-group="left"] {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px; flex: none; padding: 2px;
+  border: 1px solid var(--ui-divider); border-radius: 8px; background: var(--ui-field);
+}
+#left > .side-tabs[data-group="left"] button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 3px 8px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--ui-muted); font-size: 12px;
+}
+#left > .side-tabs[data-group="left"] button:hover { background: var(--ui-hover); color: var(--ui-text); }
+#left > .side-tabs[data-group="left"] button.on { background: var(--ui-selected); color: var(--ui-primary); font-weight: 600; }
+#left[data-tab="palette"] > :is(#page-panel, #page-panel-resizer, .side-panel[data-panel="widgets"]) { display: none; }
+#left:not([data-tab="palette"]) > #widget-library-panel { display: none; }
+#left[data-tab="palette"] > #widget-library-panel { flex: 1 1 auto; min-height: 0; max-height: none; overflow: hidden; }
+#left[data-tab="palette"] :is(#widget-library-content, .widget-library-list) { flex: 1 1 0; min-height: 0; }
+.nav-hint { margin-left: auto; color: var(--ui-subtle); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #left > .side-panel[data-panel="pages"], #left > .side-panel[data-panel="widgets"] { display: flex; }
 #left > .side-panel.is-open { flex: 1 1 auto; max-height: none; }
 #left > .side-panel.is-open[data-panel="pages"] { flex: 0 0 var(--page-panel-height, 260px); box-sizing: border-box; min-height: 0; max-height: none; overflow: hidden; }
@@ -1395,7 +1444,7 @@ body.is-placing #workspace #stage-wrap {
 .current-page-bar { margin: 2px 0; }
 #page-panel:not(.is-collapsed) .current-page-bar { display: none; }
 .current-page-bar label { display: flex; gap: 8px; align-items: center; color: var(--ui-muted); font-size: 12px; white-space: nowrap; }
-.current-page-bar select, #page-search, #widget-search, #widget-type-search {
+.current-page-bar select, #page-search, #widget-search, #widget-library-search, #widget-type-search {
   width: 100%; min-width: 0; min-height: 30px; background: var(--ui-field); color: var(--ui-text);
   border: 1px solid var(--ui-outline); border-radius: 6px; padding: 5px 8px;
 }
@@ -1403,7 +1452,7 @@ body.is-placing #workspace #stage-wrap {
 .nav-search { position: relative; min-width: 0; }
 .widget-tree-toolbar .nav-search { flex: 1; }
 .nav-search .ui-icon { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--ui-muted); }
-.nav-search :is(#page-search, #widget-search) { padding-left: 29px; }
+.nav-search :is(#page-search, #widget-search, #widget-library-search) { padding-left: 29px; }
 .panel-hint { margin: 4px 0; color: var(--ui-subtle); font-size: 11px; line-height: 1.4; }
 .external-control-actions { display: flex; align-items: center; gap: 6px; color: var(--ui-muted); font-size: 11px; }
 .external-control-actions span { flex: 1; }
@@ -1438,19 +1487,13 @@ body.is-placing #workspace #stage-wrap {
 #canvas-toolbar button:not(:disabled):hover { background: var(--ui-hover); }
 #canvas-toolbar .ui-icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 #canvas-toolbar #btn-fit-canvas .ui-icon { color: var(--ui-primary); }
-#canvas-toolbar #design-review-open { color: var(--ui-primary); background: var(--ui-primary-soft); border-color: color-mix(in srgb, var(--ui-primary) 26%, transparent); font-weight: 600; }
-#canvas-toolbar #design-review-open:hover { background: color-mix(in srgb, var(--ui-primary) 20%, transparent); border-color: var(--ui-primary); box-shadow: none; }
-#canvas-toolbar #design-review-open .ui-icon { color: currentColor; }
-#canvas-toolbar #design-review-open:hover { box-shadow: inset 0 0 0 1px var(--ui-primary); }
 #canvas-toolbar label { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: var(--ui-radius); white-space: nowrap; }
 #canvas-toolbar label:has(input[type="checkbox"]) { cursor: pointer; }
 #canvas-toolbar label:has(input[type="checkbox"]):hover { background: var(--ui-hover); color: var(--ui-text); }
 #canvas-toolbar label:has(#layout-assist),
-#canvas-toolbar label:has(#zoom-mode),
-#canvas-toolbar #display-library-open { position: relative; margin-left: 6px; }
+#canvas-toolbar label:has(#zoom-mode) { position: relative; margin-left: 6px; }
 #canvas-toolbar label:has(#layout-assist)::before,
-#canvas-toolbar label:has(#zoom-mode)::before,
-#canvas-toolbar #display-library-open::before {
+#canvas-toolbar label:has(#zoom-mode)::before {
   content: ""; position: absolute; left: -6px; top: 50%; width: 1px; height: 14px;
   transform: translateY(-50%); background: var(--ui-divider); pointer-events: none;
 }
@@ -1492,6 +1535,8 @@ body.is-placing #workspace #stage-wrap {
 #status-bar #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; }
 #status-target { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--ui-surface); color: var(--ui-muted); border: 1px solid var(--ui-divider); font-size: 11px; font-variant-numeric: tabular-nums; }
 #preview-operation-status { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+#status-bar.has-duplicate-status #status { display: none; }
+#status-bar.has-duplicate-status #preview-operation-status { flex: 1; max-width: none; font-size: 12px; }
 #preview-operation-status[data-state="pending"] { color: var(--ui-muted); }
 #preview-operation-status[data-state="success"] { color: var(--ui-success); }
 #preview-operation-status[data-state="error"] { color: var(--ui-error); }
@@ -2170,6 +2215,9 @@ dialog::backdrop { background: var(--ui-backdrop); }
   margin: 4px 0 8px;
   cursor: pointer;
 }
+/* The inspector stretches inputs to the field width; this is a checkbox with a sentence. */
+#props .state-preview-toggle { display: flex; flex-direction: row; align-items: flex-start; gap: 6px; width: 100%; line-height: 1.4; cursor: pointer; }
+#props .state-preview-toggle input[type="checkbox"] { width: 14px; height: 14px; min-height: 0; margin: 2px 0 0; padding: 0; flex: none; }
 .state-preview-pill {
   position: absolute;
   top: 48px;
@@ -2238,3 +2286,9 @@ dialog::backdrop { background: var(--ui-backdrop); }
 }
 .tl-empty { font-size: 12px; color: var(--ui-muted); margin: 10px 4px; }
 .theme-overwrite-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ui-muted); white-space: nowrap; }
+/* In the page settings pane the heading and scope switch share a row; the option sits under them. */
+.page-theme-head { flex-wrap: wrap; }
+#page-settings-pane .theme-overwrite-toggle { flex: 1 0 100%; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; cursor: pointer; }
+#page-settings-pane .theme-overwrite-toggle input[type="checkbox"] {
+  width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; flex: none; border: 0; background: none;
+}

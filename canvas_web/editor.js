@@ -2433,6 +2433,41 @@
   } });
   bindComponentSummary();
   bindLayerTabs($("left"));
+
+  // Left rail: "layers" (pages above the widget tree) or the widget library.
+  const LEFT_TAB_KEY = "agent_gui_left_tab";
+  function showLeftTab(name, remember) {
+    const tab = name === "palette" ? "palette" : "layers";
+    $("left").dataset.tab = tab;
+    document.querySelectorAll("#left > .side-tabs [data-left-tab]").forEach((button) => {
+      const on = button.dataset.leftTab === tab;
+      button.classList.toggle("on", on);
+      button.setAttribute("aria-selected", String(on));
+    });
+    if (remember) {
+      try { window.localStorage.setItem(LEFT_TAB_KEY, tab); } catch (_err) { /* optional */ }
+    }
+  }
+  document.querySelector('#left > .side-tabs[data-group="left"]').addEventListener("click", (ev) => {
+    const button = ev.target.closest("[data-left-tab]");
+    if (button) showLeftTab(button.dataset.leftTab, true);
+  });
+  {
+    let saved = "layers";
+    try { saved = window.localStorage.getItem(LEFT_TAB_KEY) || "layers"; } catch (_err) { /* optional */ }
+    showLeftTab(saved, false);
+  }
+
+  // The status line and the preview feedback often carry the same sentence. Show
+  // it once, as the feedback: that one carries the success/error colour.
+  {
+    const statusLine = $("status"), feedback = $("preview-operation-status");
+    const dedupe = () => $("status-bar").classList.toggle("has-duplicate-status",
+      !feedback.hidden && feedback.textContent.trim() === statusLine.textContent.trim());
+    new MutationObserver(dedupe).observe($("status-bar"),
+      { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    dedupe();
+  }
   bindLayerTabs($("bottom-drawer"));
   const bottomNav = document.querySelector('.side-tabs[data-group="bottom"]');
   if (bottomNav) bottomNav.addEventListener("click", (ev) => {
@@ -2511,7 +2546,6 @@
     ? window.EditorWidgetPalette.mountWidgetPalette({
         container: $("widget-library-list"),
         searchInput: $("widget-library-search"),
-        toggleButton: $("widget-library-toggle"),
         contentEl: $("widget-library-content"),
         stageEl: $("stage"),
         screenEl: $("screen"),

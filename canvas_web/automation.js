@@ -854,6 +854,8 @@
     checkContrast("active_mode", mode.color, mode.backgroundColor);
     checkContrast("selected_detail", style(".widget-tree-row.active .tree-detail").color, style(".widget-tree-row.active").backgroundColor);
     for (const search of document.querySelectorAll("#left .nav-search")) {
+      // The left rail shows one tab at a time; only its fields have a layout to check.
+      if (!search.querySelector("input").getClientRects().length) continue;
       const input = search.querySelector("input").getBoundingClientRect();
       const icon = search.querySelector("svg").getBoundingClientRect();
       requireWorkflow(icon.width > 0 && icon.left >= input.left && icon.right <= input.right &&
