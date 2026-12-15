@@ -46,11 +46,24 @@ jobs:
 
       # Exports that package display fonts convert them with Node + lv_font_conv.
       # The editor profile fetches only those two (no compiler, SDL or LVGL SDK).
+      - name: Font tools cache key
+        id: font-tools
+        shell: python
+        run: |
+          # Key on the pinned Node / lv_font_conv versions only, so unrelated
+          # edits to lvgl_simulator.py keep the cache.
+          import hashlib, json, os, sys
+          sys.path.insert(0, os.getcwd())
+          from infrastructure.lvgl_simulator import FONT_CONVERTER
+          digest = hashlib.sha256(json.dumps(FONT_CONVERTER, sort_keys=True).encode()).hexdigest()[:16]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"key={digest}\n")
+
       - name: Cache font tools
         uses: actions/cache@v4
         with:
           path: runtime/font_tools
-          key: font-tools-${{ runner.os }}-${{ hashFiles('infrastructure/lvgl_simulator.py') }}
+          key: font-tools-${{ runner.os }}-${{ steps.font-tools.outputs.key }}
 
       - name: Prepare font tools (editor runtime profile)
         run: python -m scripts.runtime.prepare_runtime --profile editor

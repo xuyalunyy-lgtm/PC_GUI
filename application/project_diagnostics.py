@@ -546,6 +546,102 @@ def _check_named_fonts(project: dict[str, Any], resources: ProjectAssets, *, rev
     return findings
 
 
+def _visible_text(value: Any, key: str | None = None) -> Iterable[str]:
+    """Text a widget shows, read with the same keys as the font subset."""
+    if isinstance(value, dict):
+        for child_key, child_value in value.items():
+            yield from _visible_text(child_value, str(child_key))
+    elif isinstance(value, list):
+        for child in value:
+            yield from _visible_text(child, key)
+    elif key in _VISIBLE_TEXT_KEYS and isinstance(value, str):
+        yield value
+
+
+_VISIBLE_TEXT_KEYS = frozenset({"text", "title", "placeholder", "hint", "options", "tabs", "rows", "headers", "cells", "items", "label"})
+
+
+def _check_glyph_coverage(project: dict[str, Any], resources: ProjectAssets, *, revision: int) -> list[GenerationIssue]:
+    """Warn about characters the chosen font file cannot draw.
+
+    Export leaves them out of the converted font (lv_font_conv would otherwise
+    fail), so on the device they show as LVGL's placeholder box or nothing.
+    """
+    if project.get("framework") != "lvgl":
+        return []
+    if not (project.get("display_target") or project.get("lvgl_release") or project.get("project_font")
+            or project.get("project_fonts")):
+        return []  # Nothing is converted; the CJK coverage check explains that case.
+    from domain.lvgl_symbols import LVGL_SYMBOL_CHARS
+    from domain.project import project_named_fonts
+    from infrastructure.font_subset import font_codepoints
+    from infrastructure.paths import FONT_DIR
+
+    registered = project_named_fonts(project)
+    settings = project.get("project_font") if isinstance(project.get("project_font"), dict) else {}
+    fonts: dict[str, tuple[str, Path | None]] = {}
+
+    def font_file(key: str) -> Path | None:
+        if key not in fonts:
+            source = str((registered[key] if key else settings).get("source") or "")
+            label = key or (Path(source).name if source else "默认项目字体（思源黑体）")
+            try:
+                path = resources.font_path(source) if source else FONT_DIR / "SourceHanSansSC-Regular.otf"
+            except (OSError, ValueError):
+                path = None  # The named-font check reports a missing file.
+            fonts[key] = (label, path)
+        return fonts[key][1]
+
+    # font key -> character -> where it first appears. Each distinct character
+    # is looked up in the font once, however many widgets show it.
+    used: dict[str, dict[str, tuple[str, str, str]]] = {}
+
+    def check(text: str, keys: set[str], where: tuple[str, str, str]) -> None:
+        for key in keys:
+            bucket = used.setdefault(key, {})
+            for ch in text:
+                if ch not in bucket:
+                    bucket[ch] = where
+
+    for scope_id, widget, dsl_path in (*_iter_page_widgets(project),
+                                        *((f"component:{name}", w, p) for name, w, p in _iter_component_widgets(project))):
+        text = "".join(_visible_text(widget))
+        if not text:
+            continue
+        style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+        base = str(style.get("font_id") or "").strip()
+        keys = {base if base in registered else ""}
+        for rule in widget.get("styles") or []:
+            props = rule.get("props") if isinstance(rule, dict) else None
+            fid = str(props.get("font_id") or "").strip() if isinstance(props, dict) else ""
+            if fid in registered:
+                keys.add(fid)
+        check(text, keys, (dsl_path, scope_id, str(widget.get("id") or "")))
+    for table in (project.get("translations") or {}).values():
+        if isinstance(table, dict):
+            check("".join(v for v in table.values() if isinstance(v, str)), {""}, ("/translations", "", ""))
+
+    findings: list[GenerationIssue] = []
+    for key in sorted(used):
+        available = font_codepoints(font_file(key))
+        if available is None:
+            continue
+        chars = [ch for ch in used[key] if ord(ch) not in available and ch.isprintable() and not ch.isspace()
+                 and ch not in LVGL_SYMBOL_CHARS]
+        if not chars:
+            continue
+        dsl_path, page_id, widget_id = used[key][chars[0]]
+        sample = "".join(chars[:8])
+        findings.append(_issue(
+            "warning", "resource", "font.glyph_not_in_font",
+            f"字体“{fonts[key][0]}”里没有这些字符：{sample}（共 {len(chars)} 个）。导出时会略去它们，"
+            "设备上显示为占位方框或空白；请改用包含这些字符的字体，或删去这些字符",
+            dsl_path=dsl_path, page_id=page_id, widget_id=widget_id,
+            property="text" if widget_id else "translations", revision=revision,
+        ))
+    return findings
+
+
 def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
     """Detect C enum/struct identifier collisions using the generator's own naming helpers."""
     from codegen.names import CNameRegistry, NameConflict, enum_token as _enum_token
@@ -772,6 +868,7 @@ def diagnose_project(
     findings.extend(_check_image_outputs(project, revision=revision))
     findings.extend(_check_cjk_font_coverage(project, revision=revision))
     findings.extend(_check_named_fonts(project, resources, revision=revision))
+    findings.extend(_check_glyph_coverage(project, resources, revision=revision))
     findings.extend(_check_codegen_identifier_collisions(project, revision=revision))
     if structure_issue is None:
         findings.extend(_focus_findings(project, revision))
@@ -927,6 +1024,7 @@ def diagnose_project_incremental(
     findings.extend(_check_image_outputs(project, revision=revision))
     findings.extend(_check_cjk_font_coverage(project, revision=revision))
     findings.extend(_check_named_fonts(project, resources, revision=revision))
+    findings.extend(_check_glyph_coverage(project, resources, revision=revision))
     findings.extend(_budget_findings(project, resources, revision))
     findings.extend(_focus_findings(project, revision))
 
