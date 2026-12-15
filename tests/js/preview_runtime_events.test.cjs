@@ -8,20 +8,17 @@ const test = require("node:test");
 const root = path.resolve(__dirname, "../..");
 require(path.join(root, "preview_wasm/js/lvgl_preview_runtime.js"));
 const Runtime = globalThis.LvglPreviewRuntime;
+const RunInput = require(path.join(root, "canvas_web/run_input.js"));
 
 function eventDispatchHarness(runtime, runMode) {
   const sent = [];
   const bridge = { options: { run_mode: runMode }, intent: (intent) => sent.push(intent) };
-  const sandbox = { runPointer: null, encoderToggle: { checked: false }, encoderEdit: null, runInputSequence: 0,
-    runValueSequence: 0, previewRuntime: runtime, window: { CanvasBridgeClient: bridge, LvglPreviewRuntime: Runtime } };
-  vm.createContext(sandbox);
-  const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
-  const start = source.indexOf("  function dispatchWasmEvents(");
-  const end = source.indexOf("  function mapDomKeyToLvgl(", start);
-  assert.ok(start >= 0 && end > start);
-  vm.runInContext(source.slice(start, end), sandbox);
   const frame = { generation: 1, target: { page: "main", documentRevision: 2, resourceScope: "project", runEpoch: 3 } };
-  return { dispatch: (events) => sandbox.dispatchWasmEvents(events, frame), bridge, sent };
+  const input = RunInput.create({
+    runtime: () => runtime, lvgl: () => Runtime, paintedFrame: () => frame, canUseInput: () => true, resume() {},
+    bridge: () => bridge, encoderToggle: { checked: false }, setFocusedWidget() {}, dialogOpen: () => false,
+  });
+  return { dispatch: (events) => input.dispatchEvents(events, frame), bridge, sent };
 }
 
 test("real LVGL animates across candidate hosts, settles, and preserves the entered widget's opacity", async () => {
@@ -194,16 +191,13 @@ test("five-control encoder group wraps in DSL order and submits a slider only on
   const paintedFrame = { program, generation: 1, target: { runMode: true, page: "main", runEpoch: 4 } };
   const sent = [], listeners = {}, highlights = [];
   const toggle = { checked: true };
-  const window = { LvglPreviewRuntime: Runtime, CanvasBridgeClient: { options: { run_mode: true }, intent: msg => sent.push(msg) },
-    ProjectTools: { setFocusedWidget: (id, editing) => highlights.push([id, editing]) },
-    addEventListener: (type, handler) => { listeners[type] = handler; } };
-  const sandbox = vm.createContext({ previewRuntime: runtime, paintedFrame, runPointer: null, runInputSequence: 0, runValueSequence: 0,
-    canUseWasmInput: () => true, resumeWasmProgram() {}, document: { getElementById: () => toggle, querySelector: () => null }, window });
-  const source = fs.readFileSync(path.join(root, "canvas_web/app.js"), "utf8");
-  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-  vm.runInContext(section("  let runKey", "  function canvasPage") +
-    section("  function dispatchWasmEvents", "  function cancelRunInput") +
-    section('  window.addEventListener("keydown"', "  if (roots.stage)"), sandbox);
+  const bridge = { options: { run_mode: true }, intent: msg => sent.push(msg) };
+  const input = RunInput.create({
+    runtime: () => runtime, lvgl: () => Runtime, paintedFrame: () => paintedFrame, canUseInput: () => true, resume() {},
+    bridge: () => bridge, encoderToggle: toggle, setFocusedWidget: (id, editing) => highlights.push([id, editing]),
+    dialogOpen: () => false,
+  });
+  input.bind({ addEventListener: (type, handler) => { listeners[type] = handler; } });
   const press = (key, shiftKey = false) => {
     const event = { key, shiftKey, preventDefault() {} };
     listeners.keydown(event);
@@ -213,7 +207,7 @@ test("five-control encoder group wraps in DSL order and submits a slider only on
   const values = () => sent.flatMap(batch => batch.events).filter(e => e.id === "slider" && e.event === "value_changed");
   try {
     await runtime.applyProgram(program, { interactive: true });
-    runtime.onEvents = events => sandbox.dispatchWasmEvents(events, paintedFrame);
+    runtime.onEvents = events => input.dispatchEvents(events, paintedFrame);
     toggle.onchange();
     assert.equal(runtime.focusedId(), "power");
     assert.deepEqual(highlights.at(-1), ["power", false]);
@@ -564,12 +558,8 @@ function previewHarness() {
     }
   };
   run("canvas_web/interact.js");
+  run("canvas_web/run_input.js");
   run("canvas_web/app.js");
-  // Expose only the production acceptance predicate; do not run an unrelated
-  // WebView workflow just to exercise its startup wait.
-  const automation = fs.readFileSync(path.join(root, "canvas_web/automation.js"), "utf8");
-  const predicate = automation.slice(automation.indexOf("  function hasCurrentPreviewFrame("), automation.indexOf("  async function startWasmAcceptance("));
-  vm.runInContext("const bridge = CanvasBridgeClient;\n" + predicate, sandbox);
   return {
     send: (message) => bridge.handleInbound(message), pixel: () => rgba, paints, canvas, load, domScenes, blits,
     intents,
@@ -582,7 +572,8 @@ function previewHarness() {
     setTransientProperty: (id, name, value, meta) => runtime.setTransientProperty(id, name, value, meta),
     runtime: () => runtime,
     start: sandbox.CanvasApp.startWasmPreview, snapshot: sandbox.CanvasApp.getPerformanceSnapshot,
-    accepted: () => sandbox.hasCurrentPreviewFrame(sandbox.CanvasApp.getPerformanceSnapshot()),
+    // The acceptance run waits on this same production predicate.
+    accepted: () => sandbox.CanvasApp.isPreviewFrameCurrent(sandbox.CanvasApp.getPerformanceSnapshot()),
     waitForApply: async () => { await runtime._applyTail; await Promise.resolve(); },
     tick() {
       frameTime += 16;

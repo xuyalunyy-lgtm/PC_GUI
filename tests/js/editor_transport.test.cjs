@@ -542,6 +542,7 @@ test("extracted editor modules load before editor.js and no JS test slices edito
     "widget_palette.js",
     "project_wizard.js",
     "widget_tree_ops.js",
+    "widget_tree_view.js",
     "symbol_picker.js",
     "theme_editor.js",
     "state_preview_timeline.js",
@@ -558,5 +559,14 @@ test("extracted editor modules load before editor.js and no JS test slices edito
       false,
       `${name} must import extracted modules instead of slicing editor.js source`,
     );
+    // Cutting a function out of a shipped script by its name tests a copy that
+    // silently breaks when the function moves; load the module instead.
+    assert.equal(
+      /indexOf\(\s*["'`]\s*(async\s+)?function\s/.test(text),
+      false,
+      `${name} must not slice functions out of shipped scripts`,
+    );
   }
+  assert.ok(scripts.indexOf("run_input.js") >= 0 && scripts.indexOf("run_input.js") < scripts.indexOf("app.js"),
+    "run_input.js must load before app.js");
 });

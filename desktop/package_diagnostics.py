@@ -69,10 +69,11 @@ def run_self_test(
                 "canvas_web/preview_mode_commands.js",
                 "canvas_web/widget_palette.js",
                 "canvas_web/project_wizard.js",
-                "canvas_web/widget_tree_ops.js",
+                "canvas_web/widget_tree_ops.js", "canvas_web/widget_tree_view.js",
                 "canvas_web/symbol_picker.js",
                 "canvas_web/theme_editor.js",
                 "canvas_web/state_preview_timeline.js",
+                "canvas_web/app.js", "canvas_web/run_input.js",
                 "canvas_web/color_palette.js", "canvas_web/edit_session.js",
                 "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js",
                 "canvas_web/theme_templates.js", "canvas_web/command_client.js",
@@ -138,7 +139,7 @@ def run_self_test(
             return versions
 
         def fonts():
-            from infrastructure.lvgl_simulator import find_font_converter, generate_preview_font_bins
+            from infrastructure.font_tools import find_font_converter, generate_preview_font_bins
             profile = find_font_converter()
             if not profile:
                 raise RuntimeError("Preview font converter is missing")

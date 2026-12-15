@@ -98,6 +98,7 @@ function harness() {
   run("bridge.js");
   window.CanvasBridgeClient.push = () => {};
   window.CanvasBridgeClient.pullLoop = () => {};
+  run("run_input.js");
   run("app.js");
   const screen = elements.get("screen");
   const selection = elements.get("selection");

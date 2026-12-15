@@ -160,6 +160,7 @@ test("automation waits for selection projection and the matching deferred source
     CanvasBridgeClient: bridge,
     CanvasApp: {
       startWasmPreview: async () => {},
+      isPreviewFrameCurrent: () => true,  // this fixture always shows the current frame
       getPerformanceSnapshot: () => ({
         frame_current: true, painted_generation: 1, requested_generation: 1,
         painted_document_revision: bridge.revision, scene_document_revision: bridge.revision,

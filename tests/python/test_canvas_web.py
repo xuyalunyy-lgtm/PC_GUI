@@ -71,6 +71,7 @@ class CanvasWebRendererTests(unittest.TestCase):
                 "widget_palette.js",
                 "project_wizard.js",
                 "widget_tree_ops.js",
+                "widget_tree_view.js",
                 "symbol_picker.js",
                 "theme_editor.js",
                 "state_preview_timeline.js",
@@ -218,9 +219,12 @@ class CanvasWebRendererTests(unittest.TestCase):
         self.assertIn("scheduleStageFit", wasm_app)
         self.assertIn("refreshSpatialIndex", wasm_app)
         self.assertIn("CanvasInteract.updateSpatialNode", wasm_app)
-        self.assertIn('type: "event"', wasm_app)
+        # Run-mode input lives in its own module, loaded before the app entry.
+        self.assertLess(html.index('<script src="run_input.js">'), html.index('<script src="app.js">'))
+        run_input = (WEB / "run_input.js").read_text(encoding="utf-8")
+        self.assertIn('type: "event"', run_input)
         for event_name in ("PRESSED", "CLICKED", "RELEASED", "FOCUSED", "DEFOCUSED", "VALUE_CHANGED"):
-            self.assertIn("[LV." + event_name + "]", wasm_app)
+            self.assertIn("[LV." + event_name + "]", run_input)
         self.assertIn("/preview_wasm/dist/lvgl_preview_runtime.js", html)
         self.assertTrue((ROOT / "preview_wasm" / "js" / "lvgl_preview_runtime.js").is_file())
         self.assertIn("is-dom-approx", (WEB / "styles.css").read_text(encoding="utf-8"))

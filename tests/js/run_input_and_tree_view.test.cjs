@@ -1,0 +1,153 @@
+"use strict";
+
+// Modules split out of app.js and editor.js, exercised through their own API.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const test = require("node:test");
+
+const web = path.resolve(__dirname, "../../canvas_web");
+const RunInput = require(path.join(web, "run_input.js"));
+const TreeView = require(path.join(web, "widget_tree_view.js"));
+
+const LV = { LV_EVENT: { PRESSED: 1, CLICKED: 7, RELEASED: 8, FOCUSED: 14, DEFOCUSED: 15, VALUE_CHANGED: 28 },
+  LV_KEY: { UP: 17, DOWN: 18, RIGHT: 19, LEFT: 20, ESC: 27, DEL: 127, BACKSPACE: 8, ENTER: 10, NEXT: 9, PREV: 11, HOME: 2, END: 3 } };
+
+function harness({ canUse = true } = {}) {
+  const calls = [];
+  const sent = [];
+  const runtime = {
+    host: 1,
+    setPointer: (x, y, down) => calls.push(["pointer", x, y, down]),
+    flushInput: () => calls.push(["flush"]),
+    cancelInput: (pointerOnly) => calls.push(["cancel", pointerOnly]),
+    setKey: (key, down) => calls.push(["key", key, down]),
+    focusedId: () => "",
+  };
+  const frame = { generation: 3, target: { page: "main", documentRevision: 9, resourceScope: "scope", runEpoch: 2 } };
+  const bridge = { options: { run_mode: true, run_input_sequence: 40 }, intent: (message) => sent.push(message) };
+  const state = { canUse, resumed: 0, focused: [] };
+  const input = RunInput.create({
+    runtime: () => runtime, lvgl: () => LV, paintedFrame: () => frame, canUseInput: () => state.canUse,
+    resume: () => { state.resumed += 1; }, bridge: () => bridge, encoderToggle: null,
+    setFocusedWidget: (id, editing) => state.focused.push([id, editing]), dialogOpen: () => false,
+  });
+  return { input, runtime, frame, bridge, sent, calls, state };
+}
+
+test("a drag sends its last slider value once, on release, with a sequence above the kernel's", () => {
+  const h = harness();
+  assert.equal(h.input.forwardPointer({ pointerId: 5 }, "down", { x: 10.4, y: 20.6 }), true);
+  assert.equal(h.input.busy(), true);
+  const change = (value) => h.input.dispatchEvents([{ generation: 3, id: "level", code: LV.LV_EVENT.VALUE_CHANGED, value }], h.frame);
+  change(11);
+  h.input.forwardPointer({ pointerId: 5 }, "move", { x: 30, y: 20 });
+  change(42);
+  assert.deepEqual(h.sent, [], "intermediate values are held while the pointer is down");
+  assert.equal(h.input.forwardPointer({ pointerId: 5 }, "up", { x: 30, y: 20 }), true);
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.sent[0].events, [{ id: "level", event: "value_changed", value: 42 }]);
+  assert.equal(h.sent[0].sequence, 41);
+  assert.deepEqual([h.sent[0].page, h.sent[0].document_revision, h.sent[0].resource_scope, h.sent[0].run_epoch], ["main", 9, "scope", 2]);
+  assert.equal(h.input.valueSequence(), 41, "an older program must not overwrite this value");
+  assert.equal(h.input.busy(), false);
+  assert.equal(h.state.resumed, 1);
+  assert.deepEqual(h.calls[0], ["pointer", 10, 21, true]);
+});
+
+test("input is refused when the frame cannot take it, and another pointer cannot join a press", () => {
+  const blocked = harness({ canUse: false });
+  assert.equal(blocked.input.forwardPointer({ pointerId: 1 }, "down", { x: 1, y: 1 }), false);
+  assert.equal(blocked.input.busy(), false);
+  const h = harness();
+  h.input.forwardPointer({ pointerId: 1 }, "down", { x: 1, y: 1 });
+  assert.equal(h.input.forwardPointer({ pointerId: 2 }, "move", { x: 5, y: 5 }), false);
+  assert.equal(h.input.forwardPointer({ pointerId: 2 }, "down", { x: 5, y: 5 }), false);
+  h.state.canUse = false;  // the frame was replaced mid-press
+  assert.equal(h.input.forwardPointer({ pointerId: 1 }, "move", { x: 5, y: 5 }), false);
+  assert.equal(h.input.busy(), false);
+  assert.deepEqual(h.calls.at(-1), ["cancel", true]);
+});
+
+test("events of an older frame are dropped and a context reset clears the input state", () => {
+  const h = harness();
+  h.input.dispatchEvents([{ generation: 2, id: "old", code: LV.LV_EVENT.CLICKED }], h.frame);
+  assert.deepEqual(h.sent, []);
+  h.input.dispatchEvents([{ generation: 3, id: "ok", code: LV.LV_EVENT.VALUE_CHANGED, value: 1 }], h.frame);
+  assert.equal(h.input.valueSequence(), 41);
+  h.input.forwardPointer({ pointerId: 1 }, "down", { x: 1, y: 1 });
+  h.input.resetContext(7);
+  assert.equal(h.input.busy(), false);
+  assert.equal(h.input.valueSequence(), 0);
+  assert.deepEqual(h.state.focused.at(-1), ["", false]);
+  h.bridge.options.run_input_sequence = 0;
+  h.input.dispatchEvents([{ generation: 3, id: "ok", code: LV.LV_EVENT.CLICKED }], h.frame);
+  assert.equal(h.sent.at(-1).sequence, 8, "numbering restarts from the kernel's sequence");
+});
+
+test("DOM keys map to LVGL keys", () => {
+  const map = (key, shiftKey = false) => RunInput.mapDomKeyToLvgl({ key, shiftKey }, LV.LV_KEY);
+  assert.deepEqual([map("ArrowUp"), map("Enter"), map("Tab"), map("Tab", true), map("Delete"), map("a"), map("F5")],
+    [LV.LV_KEY.UP, LV.LV_KEY.ENTER, LV.LV_KEY.NEXT, LV.LV_KEY.PREV, LV.LV_KEY.DEL, 97, 0]);
+  assert.equal(RunInput.mapDomKeyToLvgl({ key: "Enter" }, undefined), 0, "no key table before the runtime loads");
+});
+
+test("tree filter keeps matches with their ancestors and expands the path to them", () => {
+  const widgets = [
+    { id: "panel", type: "container" }, { id: "inner", type: "container", parent: "panel" },
+    { id: "save_btn", type: "button", parent: "inner", text: "保存" }, { id: "other", type: "label" },
+    { id: "orphan", type: "label", parent: "missing" },
+  ];
+  const forest = TreeView.buildWidgetForest(widgets);
+  assert.deepEqual(forest.roots.map((w) => w.id), ["panel", "other", "orphan"], "an unknown parent makes a root");
+  assert.deepEqual(forest.children.inner.map((w) => w.id), ["save_btn"]);
+  const expanded = { panel: false };
+  const { matched, keepAncestors } = TreeView.collectVisibleTreeIds(forest, "保存", expanded);
+  assert.deepEqual([...matched].sort(), ["inner", "panel", "save_btn"]);
+  assert.deepEqual([...keepAncestors].sort(), ["inner", "panel"]);
+  assert.deepEqual(expanded, { panel: true, inner: true });
+  assert.equal(TreeView.widgetMatchesFilter({ id: "A", type: "button" }, "button"), true);
+  assert.equal(TreeView.widgetMatchesFilter({ id: "A", type: "button" }, "slider"), false);
+});
+
+test("tree structure key changes with what a row shows, not with geometry", () => {
+  const widget = { id: "a", type: "label", text: "x", x: 1 };
+  const key = (w, filter = "", expanded = {}) => TreeView.treeStructureKey([w], filter, expanded);
+  assert.equal(key(widget), key({ ...widget, x: 99 }));
+  for (const change of [{ text: "y" }, { locked: true }, { visible: false }, { parent: "p" }, { data_bound: true }]) {
+    assert.notEqual(key(widget), key({ ...widget, ...change }), JSON.stringify(change));
+  }
+  assert.notEqual(key(widget), key(widget, "q"));
+  assert.notEqual(key(widget), key(widget, "", { a: false }));
+});
+
+test("long trees mount only the rows near the viewport", () => {
+  const listeners = {};
+  const element = () => ({ style: {}, setAttribute() {} });
+  const saved = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = { createElement: element, createDocumentFragment: () => ({ rows: [], appendChild(row) { this.rows.push(row); } }) };
+  globalThis.window = { requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {} };
+  try {
+    const host = { clientHeight: 300, scrollTop: 0, mounted: [],
+      replaceChildren(...children) { this.mounted = children; },
+      addEventListener: (type, handler) => { listeners[type] = handler; }, removeEventListener() {} };
+    const rows = Array.from({ length: 1000 }, (_, index) => ({ widget: { id: "w" + index } }));
+    const rendered = [];
+    const renderRow = (row) => { rendered.push(row.widget.id); return row.widget.id; };
+    TreeView.mountWidgetRows(host, rows, renderRow, 0);
+    assert.equal(rendered.length, 30, "10 visible rows plus the overscan, not 1000");
+    assert.equal(host.mounted[0].style.height, "0px");
+    assert.equal(host.mounted[2].style.height, (970 * 30) + "px");
+    host.scrollTop = 15000;
+    listeners.scroll();
+    assert.equal(rendered.at(-1), "w519");
+    assert.equal(host.mounted[0].style.height, (490 * 30) + "px");
+
+    const small = { ...host, mounted: [], replaceChildren(...children) { this.mounted = children; } };
+    TreeView.mountWidgetRows(small, rows.slice(0, 200), renderRow, 12);
+    assert.equal(small.mounted.length, 200, "short trees are mounted whole");
+    assert.equal(small.scrollTop, 12);
+  } finally {
+    globalThis.document = saved.document;
+    globalThis.window = saved.window;
+  }
+});

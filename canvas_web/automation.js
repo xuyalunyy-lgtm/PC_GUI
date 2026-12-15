@@ -361,14 +361,7 @@
   }
 
   function hasCurrentPreviewFrame(state) {
-    return state.frame_current === true
-      && Number.isFinite(state.requested_generation)
-      && state.painted_generation === state.requested_generation
-      && state.painted_document_revision === bridge.revision
-      && state.scene_document_revision === bridge.revision
-      && state.painted_runtime_revision === state.scene_runtime_revision
-      && state.painted_page === state.scene_page
-      && state.painted_resource_scope === state.scene_resource_scope;
+    return global.CanvasApp.isPreviewFrameCurrent(state);
   }
 
   async function startWasmAcceptance() {

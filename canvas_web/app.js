@@ -82,6 +82,19 @@
     };
   }
 
+  /** True when the pixels on screen are the LVGL frame of the current document, page and resources. */
+  function isPreviewFrameCurrent(state = getPerformanceSnapshot()) {
+    const revision = window.CanvasBridgeClient.revision;
+    return state.frame_current === true
+      && Number.isFinite(state.requested_generation)
+      && state.painted_generation === state.requested_generation
+      && state.painted_document_revision === revision
+      && state.scene_document_revision === revision
+      && state.painted_runtime_revision === state.scene_runtime_revision
+      && state.painted_page === state.scene_page
+      && state.painted_resource_scope === state.scene_resource_scope;
+  }
+
   function formatBytes(n) {
     const value = Number(n) || 0;
     if (value < 1024) return value + " B";
@@ -160,48 +173,18 @@
   let requestedFrame = null;
   let paintedFrame = null;
   let fontRetryTimer = 0;
-  let runPointer = null;
-  let runInputSequence = 0;
-  let runValueSequence = 0;
-  let runKey = 0;
-  let encoderHost = null, encoderId = "", encoderEdit = null;
-  const encoderToggle = document.getElementById("encoder-mode");
-
-  function highlightEncoder() {
-    encoderId = previewRuntime?.focusedId() || "";
-    window.ProjectTools?.setFocusedWidget?.(encoderId, encoderEdit !== null);
-  }
-
-  function syncEncoder(frame) {
-    if (!encoderToggle?.checked || !frame?.target.runMode || !previewRuntime?.host) return;
-    if (encoderHost !== previewRuntime.host) {
-      previewRuntime.setFocusChain(frame.program, encoderId);
-      encoderHost = previewRuntime.host;
-    }
-    highlightEncoder();
-  }
-
-  function finishEncoderEdit(commit) {
-    if (!encoderEdit) return;
-    const { id, value, host } = encoderEdit;
-    encoderEdit = null;
-    if (host !== previewRuntime?.host) return;
-    const current = previewRuntime.getValue(id);
-    previewRuntime.setEncoderEditing(false, commit ? null : value);
-    if (commit && current !== value && canUseWasmInput()) {
-      sendWasmBatch([{ id, event: "value_changed", value: current }], paintedFrame.target);
-    }
-    highlightEncoder();
-    resumeWasmProgram();
-  }
-  if (encoderToggle) encoderToggle.onchange = () => {
-    if (encoderToggle.checked) syncEncoder(paintedFrame);
-    else {
-      finishEncoderEdit(false);
-      encoderHost = null;
-      window.ProjectTools?.setFocusedWidget?.("", false);
-    }
-  };
+  // Pointer, keyboard and encoder state between a press and its release.
+  const runInput = window.CanvasRunInput.create({
+    runtime: () => previewRuntime,
+    lvgl: () => window.LvglPreviewRuntime,
+    paintedFrame: () => paintedFrame,
+    canUseInput: () => canUseWasmInput(),
+    resume: () => resumeWasmProgram(),
+    bridge: () => window.CanvasBridgeClient,
+    encoderToggle: document.getElementById("encoder-mode"),
+    setFocusedWidget: (id, editing) => window.ProjectTools?.setFocusedWidget?.(id, editing),
+    dialogOpen: () => !!document.querySelector("dialog[open]"),
+  });
 
   function canvasPage(options, page) {
     const scope = options.edit_scope;
@@ -225,7 +208,7 @@
 
   function hasCurrentWasmFrame() {
     return !!(paintedFrame && isCurrentRequest(paintedFrame) && paintedFrame.settled && !roots.canvas.hidden
-      && runValueSequence <= paintedFrame.inputSequence);
+      && runInput.valueSequence() <= paintedFrame.inputSequence);
   }
 
   function hasPaintedWasmFrame() {
@@ -258,8 +241,8 @@
   function canApplyWasmFrame(frame) {
     // A program compiled from an intermediate echo may carry an older
     // absolute value than the one the user just committed in LVGL.
-    return !runPointer && !encoderEdit && !previewRuntime?.hasPressedInput()
-      && runValueSequence <= frame.inputSequence;
+    return !runInput.busy() && !previewRuntime?.hasPressedInput()
+      && runInput.valueSequence() <= frame.inputSequence;
   }
 
   function resumeWasmProgram() {
@@ -287,12 +270,7 @@
     const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
     if (sameInputContext && runtimeRevision === previousRuntime) return true;
     if (!sameInputContext) {
-      cancelRunInput();
-      encoderHost = null;
-      encoderId = "";
-      window.ProjectTools?.setFocusedWidget?.("", false);
-      runInputSequence = options.run_input_sequence ?? 0;
-      runValueSequence = 0;
+      runInput.resetContext(options.run_input_sequence ?? 0);
     }
     previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope, runMode, runEpoch, wasmPreview };
     requestedFrame = null;
@@ -432,7 +410,7 @@
       canvas: roots.canvas,
       scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
       onEvents: function (events) {
-        if (canUseWasmInput()) dispatchWasmEvents(events, paintedFrame);
+        if (canUseWasmInput()) runInput.dispatchEvents(events, paintedFrame);
       },
       onAssets: updateAssetTelemetry,
       onStatus: function (status) {
@@ -529,7 +507,7 @@
       }
       // LVGL already owns these pixels and the in-flight toggle animation.
       if (result.retained) paintedFrame = frame;
-      syncEncoder(frame);
+      runInput.syncEncoder(frame);
       if (result.delta) perfStats.delta_count += 1;
       const warnings = result.warnings || [];
       if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
@@ -567,91 +545,6 @@
     }
   }
 
-  function dispatchWasmEvents(events, frame) {
-    const bridge = window.CanvasBridgeClient;
-    // LVGL also emits focus/value events while constructing or updating its
-    // preview objects. Design-mode rendering must not become a run intent.
-    if (!bridge || !bridge.options || !bridge.options.run_mode) return;
-    const LV = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_EVENT;
-    if (!LV || !events || !events.length) return;
-    const eventNames = {
-      [LV.PRESSED]: "pressed",
-      [LV.CLICKED]: "clicked",
-      [LV.RELEASED]: "released",
-      [LV.FOCUSED]: "focused",
-      [LV.DEFOCUSED]: "defocused",
-      [LV.VALUE_CHANGED]: "value_changed",
-    };
-    const batch = [];
-    for (const event of events) {
-      if (event.generation !== frame.generation) continue;
-      if (event.overlayRoute) { batch.push({event: "overlay_route", page: event.overlayRoute}); continue; }
-      const id = String(event.id || "");
-      if (!id) continue;
-      const code = Number(event.code);
-      const eventName = eventNames[code];
-      if (!eventName) continue;
-      // Numeric LVGL events carry their value directly. Textarea edits need
-      // one bounded read from the active WASM object; otherwise the next
-      // PreviewProgram refresh would restore the document's initial text.
-      let value = Number(event.value) || 0;
-      if (eventName === "value_changed" && previewRuntime && typeof previewRuntime.getText === "function") {
-        const text = previewRuntime.getText(id);
-        if (text != null) value = text;
-      }
-      const row = { id, event: eventName, value };
-      if (encoderToggle?.checked && (eventName === "focused" || eventName === "defocused")) highlightEncoder();
-      if (encoderEdit?.id === id && eventName === "value_changed") continue;
-      if (runPointer && eventName === "value_changed" && typeof value === "number") {
-        runPointer.pendingValues.set(id, row);
-        continue;
-      }
-      if (runPointer && (eventName === "released" || eventName === "clicked")) {
-        batch.push(...runPointer.pendingValues.values());
-        runPointer.pendingValues.clear();
-      }
-      batch.push(row);
-    }
-    sendWasmBatch(batch, frame.target);
-  }
-
-  function sendWasmBatch(batch, target) {
-    if (!batch.length) return;
-    const bridge = window.CanvasBridgeClient;
-    runInputSequence = Math.max(runInputSequence, bridge.options.run_input_sequence ?? 0) + 1;
-    if (batch.some((event) => event.event === "value_changed")) runValueSequence = runInputSequence;
-    bridge.intent({
-      type: "event", source: "wasm", events: batch, sequence: runInputSequence,
-      page: target.page, document_revision: target.documentRevision,
-      resource_scope: target.resourceScope, run_epoch: target.runEpoch,
-    });
-  }
-
-  function mapDomKeyToLvgl(ev) {
-    const KEY = window.LvglPreviewRuntime && window.LvglPreviewRuntime.LV_KEY;
-    if (!KEY) return 0;
-    if (ev.key === "ArrowUp") return KEY.UP;
-    if (ev.key === "ArrowDown") return KEY.DOWN;
-    if (ev.key === "ArrowLeft") return KEY.LEFT;
-    if (ev.key === "ArrowRight") return KEY.RIGHT;
-    if (ev.key === "Enter") return KEY.ENTER;
-    if (ev.key === "Backspace") return KEY.BACKSPACE;
-    if (ev.key === "Escape") return KEY.ESC;
-    if (ev.key === "Tab") return ev.shiftKey ? KEY.PREV : KEY.NEXT;
-    if (ev.key === "Home") return KEY.HOME;
-    if (ev.key === "End") return KEY.END;
-    if (ev.key === "Delete") return KEY.DEL;
-    if (ev.key && ev.key.length === 1) return ev.key.charCodeAt(0);
-    return 0;
-  }
-
-  function cancelRunInput(pointerOnly = false) {
-    runPointer = null;
-    if (!pointerOnly && encoderEdit) finishEncoderEdit(false);
-    if (!pointerOnly) runKey = 0;
-    previewRuntime?.cancelInput(pointerOnly);
-  }
-
   window.CanvasApp = {
     setRunTheme: name => canUseWasmInput() && previewRuntime.setTheme(name),
     runTheme: () => previewRuntime?._theme,
@@ -668,38 +561,8 @@
     useWasmInput: function () {
       return wasmReady && previewTarget.scenePage === previewTarget.page && previewBackend !== "dom";
     },
-    forwardRunPointer: function (ev, phase, pt) {
-      if (phase === "down") {
-        if (runPointer || !canUseWasmInput()) return false;
-        if (encoderEdit) finishEncoderEdit(false);
-        runPointer = { id: ev.pointerId, host: previewRuntime.host, moved: false, pendingValues: new Map() };
-      } else if (!runPointer || (ev && ev.pointerId !== runPointer.id)) {
-        return false;
-      }
-      if (!canUseWasmInput() || previewRuntime.host !== runPointer.host) {
-        window.CanvasApp.cancelRunPointer();
-        return false;
-      }
-      // The frame loop samples moves. Read the last move before release even
-      // when the browser delivers both between two animation frames.
-      if (phase === "up" && runPointer.moved) previewRuntime.flushInput();
-      previewRuntime.setPointer(Math.round(pt.x), Math.round(pt.y), phase !== "up");
-      if (phase === "move") {
-        runPointer.moved = true;
-        return true;
-      }
-      previewRuntime.flushInput();
-      if (phase === "up") {
-        sendWasmBatch(Array.from(runPointer.pendingValues.values()), paintedFrame.target);
-        runPointer = null;
-        resumeWasmProgram();
-      }
-      return true;
-    },
-    cancelRunPointer: function () {
-      cancelRunInput(true);
-      resumeWasmProgram();
-    },
+    forwardRunPointer: (ev, phase, pt) => runInput.forwardPointer(ev, phase, pt),
+    cancelRunPointer: () => runInput.cancelPointer(),
     beginTransientEdit: function (id) {
       if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.beginTransientEdit) return false;
       return previewRuntime.beginTransientEdit(id);
@@ -731,6 +594,7 @@
     },
     recordPerformance: recordPerformance,
     getPerformanceSnapshot: getPerformanceSnapshot,
+    isPreviewFrameCurrent: isPreviewFrameCurrent,
     getSceneSnapshot: function () {
       return scene ? {
         page: scene.page,
@@ -833,55 +697,11 @@
     };
   }
   window.addEventListener("blur", function () {
-    cancelRunInput();
+    runInput.cancel();
     resumeWasmProgram();
   });
 
-  window.addEventListener("keydown", function (ev) {
-    if (!canUseWasmInput()) return;
-    if (ev.isComposing || ev.ctrlKey || ev.altKey || ev.metaKey || document.querySelector("dialog[open]") ||
-        (ev.target !== encoderToggle && (ev.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target?.tagName)))) return;
-    let key = mapDomKeyToLvgl(ev);
-    if (encoderToggle?.checked) {
-      const KEY = window.LvglPreviewRuntime.LV_KEY;
-      syncEncoder(paintedFrame);
-      const activate = ev.key === "Enter" || ev.key === " ";
-      if (activate && ev.repeat) { ev.preventDefault(); return; }
-      if (encoderEdit && (activate || ev.key === "Escape" || ev.key === "Tab")) {
-        finishEncoderEdit(activate);
-        if (ev.key !== "Tab") { ev.preventDefault(); return; }
-      } else if (activate) {
-        const kind = paintedFrame.program.ops.find(op => op.op === "create" && op.object_id === encoderId)?.kind;
-        if (["slider", "arc", "spinbox", "dropdown", "roller"].includes(kind)) {
-          encoderEdit = { id: encoderId, value: previewRuntime.getValue(encoderId), host: previewRuntime.host };
-          previewRuntime.setEncoderEditing(true);
-          highlightEncoder();
-          ev.preventDefault();
-          return;
-        }
-        key = KEY.ENTER;
-      }
-      if (!encoderEdit && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
-        key = ev.key === "ArrowLeft" ? KEY.PREV : KEY.NEXT;
-      }
-    }
-    if (!key) return;
-    previewRuntime.setKey(key, true);
-    runKey = key;
-    previewRuntime.flushInput();
-    if (encoderToggle?.checked) highlightEncoder();
-    ev.preventDefault();
-  });
-  window.addEventListener("keyup", function (ev) {
-    if (!canUseWasmInput()) return;
-    let key = mapDomKeyToLvgl(ev);
-    if (encoderToggle?.checked && [" ", "ArrowLeft", "ArrowRight"].includes(ev.key)) key = runKey;
-    if (!key || key !== runKey) return;
-    previewRuntime.setKey(key, false);
-    runKey = 0;
-    previewRuntime.flushInput();
-    resumeWasmProgram();
-  });
+  runInput.bind(window);
   if (roots.stage) {
     roots.stage.addEventListener("wheel", function (ev) {
       if (!canUseWasmInput()) return;
