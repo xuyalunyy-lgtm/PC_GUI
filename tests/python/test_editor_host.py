@@ -22,6 +22,10 @@ class EditorHostPortTests(unittest.TestCase):
         # needed to exercise transport ordering and ownership of callbacks.
         self.service = object.__new__(EditorService)
         self.service._command_lock = threading.RLock()
+        # Host dispatch records how long it holds the command lock.
+        self.service._runtime_metrics_lock = threading.Lock()
+        self.service._runtime_samples = {}
+        self.service.logger = Mock()
         self.service._canvas_bridge = Mock(spec=CanvasBridge)
         self.service._resources = ProjectAssets(bundled_dir=None, legacy_dir=None)
         self.service._ensure_preview_font_mount = Mock()

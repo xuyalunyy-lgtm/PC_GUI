@@ -465,7 +465,7 @@ class EditorService(
                 return
             # Dispatch and enqueue the initial response before a fast export
             # worker can enqueue its terminal response for the same request.
-            with self._command_lock:
+            with self._timed_command_lock(f"host:{message.get('name') or ''}"):
                 name = str(message.get("name") or "")
                 result = self.handle_command(message, for_host=True)
                 if name in _RESULT_ONLY_COMMANDS:
@@ -485,7 +485,7 @@ class EditorService(
                     })
             return
         if kind in {"request_ui_sync", "ready", "request_full_sync"}:
-            with self._command_lock:
+            with self._timed_command_lock(f"host:{kind}"):
                 if kind != "request_ui_sync":
                     self._canvas_bridge.handle_web_message(message)
                 if kind != "request_full_sync":
@@ -504,17 +504,46 @@ class EditorService(
             self._recovery_prompt = []
             self._set_status("浏览器调试模式：仅导入与下载 JSON，不会直接写入本地工程")
 
+    _SLOW_LOCK_MS = 50.0
+    _SLOW_LOCK_LOG_INTERVAL_S = 10.0
+
     @contextmanager
     def _timed_command_lock(self, label: str = "command"):
+        """Hold the command lock; time only the outermost hold on this thread.
+
+        The lock is re-entrant: host dispatch holds it around handle_command and
+        the projection that follows. Timing nested acquisitions separately
+        would report the inner part twice and miss the outer part.
+        """
+        local = self.__dict__.get("_lock_timing_local")
+        if local is None:
+            local = self.__dict__.setdefault("_lock_timing_local", threading.local())
         with self._command_lock:
+            depth = getattr(local, "depth", 0)
+            local.depth = depth + 1
             lock_started = time.perf_counter()
             try:
                 yield
             finally:
-                hold_ms = (time.perf_counter() - lock_started) * 1000.0
-                self._record_runtime_metric("command_lock_ms", hold_ms)
-                if hold_ms > 50.0:
-                    self.logger.warning("命令锁持有超过 50ms: %s (%.1f ms)", label, hold_ms)
+                local.depth = depth
+                if depth == 0:
+                    hold_ms = (time.perf_counter() - lock_started) * 1000.0
+                    self._record_runtime_metric("command_lock_ms", hold_ms)
+                    if hold_ms > self._SLOW_LOCK_MS:
+                        self._note_slow_lock(label, hold_ms)
+
+    def _note_slow_lock(self, label: str, hold_ms: float) -> None:
+        """Log a slow hold; repeats of the same command within 10 s are summarised in the next line."""
+        stats = self.__dict__.setdefault("_slow_lock_stats", {})
+        count, worst, last_logged = stats.get(label, (0, 0.0, None))
+        count, worst = count + 1, max(worst, hold_ms)
+        now = time.monotonic()
+        if last_logged is None or now - last_logged >= self._SLOW_LOCK_LOG_INTERVAL_S:
+            self.logger.warning("命令锁持有超过 50ms: %s (%.1f ms；本条前共 %d 次，最长 %.1f ms)",
+                                label, hold_ms, count, worst)
+            stats[label] = (0, 0.0, now)
+        else:
+            stats[label] = (count, worst, last_logged)
 
     def handle_command(self, command: dict[str, Any], *, for_host: bool = False) -> dict[str, Any]:
         if command.get("name") in {"preview_ai_patch", "preview_offline_draft"}:

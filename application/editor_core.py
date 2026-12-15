@@ -288,6 +288,23 @@ _EXCEPTION_HOOKS_INSTALLED = False
 _FAULTHANDLER_STREAM = None
 
 
+CRASH_LOG_MAX_BYTES = 1_000_000
+
+
+def _rotate_crash_log(path: Path, *, max_bytes: int = CRASH_LOG_MAX_BYTES, keep: int = 2) -> None:
+    """Move a crash log that grew past ``max_bytes`` to ``.1`` (older ones shift; ``keep`` files remain)."""
+    try:
+        if not path.is_file() or path.stat().st_size <= max_bytes:
+            return
+        for index in range(keep - 1, 0, -1):
+            older = path.with_name(f"{path.name}.{index}")
+            if older.exists():
+                older.replace(path.with_name(f"{path.name}.{index + 1}"))
+        path.replace(path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass  # a locked or unreadable log must never stop the editor from starting
+
+
 def install_runtime_exception_hooks(
     logger: logging.Logger | None = None,
     *,
@@ -317,6 +334,7 @@ def install_runtime_exception_hooks(
         try:
             if target_crash_log is not None:
                 target_crash_log.parent.mkdir(parents=True, exist_ok=True)
+                _rotate_crash_log(target_crash_log)
                 _FAULTHANDLER_STREAM = open(target_crash_log, "a", encoding="utf-8")
                 faulthandler.enable(file=_FAULTHANDLER_STREAM, all_threads=True)
             else:

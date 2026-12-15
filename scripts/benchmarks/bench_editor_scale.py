@@ -230,8 +230,36 @@ def measure_multi_page_scale(total: int = 2000) -> dict[str, Any]:
         if not res.get("ok") or cmd_res.get("ok") is False or service._document.revision != prev_rev + 1:
             raise RuntimeError(f"benchmark edit did not commit: {res}")
 
+    def committed(action) -> None:
+        prev_rev = service._document.revision
+        action()
+        if service._document.revision != prev_rev + 1:
+            raise RuntimeError("benchmark edit did not commit")
+
+    def canvas_move() -> None:
+        edit_counter[0] += 1
+        committed(lambda: service._apply_canvas_geometry_intent(
+            {"type": "move", "id": "p0_btn_42", "x": 40 + edit_counter[0] % 50, "y": 60}))
+
+    def canvas_resize() -> None:
+        edit_counter[0] += 1
+        committed(lambda: service._apply_canvas_geometry_intent(
+            {"type": "resize", "id": "p0_btn_42", "width": 80 + edit_counter[0] % 40, "height": 32}))
+
+    def style_edit() -> None:
+        edit_counter[0] += 1
+        committed(lambda: service.handle_command({
+            "name": "apply_properties",
+            "payload": {"target_page": "page_0", "target_ids": ["p0_btn_42"],
+                        "patch": {"style": {"bg_color": f"#{(edit_counter[0] * 997) % 0xFFFFFF:06X}", "radius": edit_counter[0] % 12}}},
+        }))
+
     lean_stats = _timed(lambda: service.ui_state(include_scene=False, include_analysis=False, lean=True))
     edit_stats = _timed(single_property_edit)
+    service.grid_enabled.set(False)
+    move_stats = _timed(canvas_move)
+    resize_stats = _timed(canvas_resize)
+    style_stats = _timed(style_edit)
     lock_metrics = service.runtime_metrics().get("backend", {}).get("command_lock_ms", {})
     service.shutdown_lifecycle()
     return {
@@ -242,6 +270,9 @@ def measure_multi_page_scale(total: int = 2000) -> dict[str, Any]:
         "active_tree_search_filter": _timed(lambda: tree_filter(widgets, "p0_btn_42")),
         "active_tree_select_refresh": _timed(lambda: select_refresh(widgets, ["p0_btn_42"])),
         "single_property_edit": edit_stats,
+        "canvas_move": move_stats,
+        "canvas_resize": resize_stats,
+        "style_edit": style_stats,
         "command_lock_ms": lock_metrics,
     }
 
@@ -285,7 +316,7 @@ def main() -> int:
     if (
         multi["lean_ui_state"]["p95_ms"] > 150.0
         or multi["active_tree_search_filter"]["p95_ms"] > 150.0
-        or multi["single_property_edit"]["p95_ms"] > 25.0
+        or any(multi[key]["p95_ms"] > 25.0 for key in ("single_property_edit", "canvas_move", "canvas_resize", "style_edit"))
     ):
         print("GATE FAIL: multi-page 2000 interaction/edit budget")
         return 1

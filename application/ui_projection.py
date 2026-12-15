@@ -536,6 +536,10 @@ class UiProjectionMixin:
         return state
 
     def _generate_code_files_snapshot(self, snapshot: dict[str, Any], revision: int, resources: ProjectAssets) -> dict[str, Any]:
+        # ``snapshot`` is a published document root, which edits never mutate
+        # (they replace the root). Copy it here, outside the command lock, so
+        # the generator cannot touch the document whatever it does to its input.
+        snapshot = copy.deepcopy(snapshot)
         with tempfile.TemporaryDirectory(prefix="agent-gui-code-") as folder:
             root = Path(folder)
             paths = self._codegen_generate(snapshot, root, resources=resources)
@@ -553,7 +557,7 @@ class UiProjectionMixin:
         cached = getattr(self, "_code_files_cache", None)
         if cached and cached["revision"] == revision:
             return dict(cached)
-        result = self._generate_code_files_snapshot(copy.deepcopy(self._document.spec), revision, self._resources)
+        result = self._generate_code_files_snapshot(self._document.spec, revision, self._resources)
         if self._document.revision == revision:
             self._code_files_cache = result
         return dict(result)
@@ -569,7 +573,7 @@ class UiProjectionMixin:
                     cmd_result["request_id"] = request_id
                 self._last_command_result = cmd_result
                 return {"ok": True, "result": cmd_result}
-            snapshot = copy.deepcopy(self._document.spec)
+            snapshot = self._document.spec  # copied by the worker, not under the lock
             resources = self._resources
             on_ui = self._on_ui
             if on_ui is not None:

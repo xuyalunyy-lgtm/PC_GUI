@@ -172,7 +172,7 @@ class WizardBoardTargetTests(unittest.TestCase):
 class ComponentRootFontTests(unittest.TestCase):
     def test_component_root_sets_the_project_font_for_v2_and_v4(self) -> None:
         spec = {
-            "project": "comp_font", "framework": "lvgl", "lvgl_version": "9", "lvgl_release": "9.5.0",
+            "project": "comp_font", "framework": "lvgl", "lvgl_version": "9",
             "screen": {"width": 320, "height": 240}, "initial_page": "main",
             "components": [{"name": "badge", "width": 120, "height": 40, "widgets": [
                 {"id": "lbl", "type": "label", "text": "温度", "x": 4, "y": 4, "width": 100, "height": 24}]}],
@@ -183,7 +183,7 @@ class ComponentRootFontTests(unittest.TestCase):
             for api, root_expr in ((2, "root"), (4, "comp->root")):
                 with self.subTest(generator_api_version=api):
                     out = Path(tmp) / f"v{api}"
-                    generate({**spec, "generator_api_version": api}, out)
+                    generate({**spec, "generator_api_version": api}, out, embed_lvgl_font=True)
                     source = (out / "components" / "ui_component_badge.c").read_text(encoding="utf-8")
                     self.assertIn(f"lv_obj_set_style_text_font({root_expr}, &ui_project_font, LV_PART_MAIN);", source)
 

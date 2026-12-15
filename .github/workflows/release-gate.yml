@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  # Tests pin what the generator emits now; an export-cache hit on a reused
+  # runner could replay files written by an older generator.
+  AGENT_GUI_EXPORT_CACHE_DIR: "0"
+
 jobs:
   python-fast:
     runs-on: windows-latest
@@ -39,7 +44,18 @@ jobs:
       - name: Dist contract tests
         run: python scripts/run_tests.py --suite dist
 
-      - name: Fast Python tests (no runtime bootstrap)
+      # Exports that package display fonts convert them with Node + lv_font_conv.
+      # The editor profile fetches only those two (no compiler, SDL or LVGL SDK).
+      - name: Cache font tools
+        uses: actions/cache@v4
+        with:
+          path: runtime/font_tools
+          key: font-tools-${{ runner.os }}-${{ hashFiles('infrastructure/lvgl_simulator.py') }}
+
+      - name: Prepare font tools (editor runtime profile)
+        run: python -m scripts.runtime.prepare_runtime --profile editor
+
+      - name: Fast Python tests (font tools only, no native toolchain)
         run: python scripts/run_tests.py --suite fast
 
   windows-gate:
