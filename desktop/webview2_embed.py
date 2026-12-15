@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 import winreg
 import zipfile
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from desktop.canvas_http import CanvasHttpBridge, DEFAULT_PREFERRED_PORT
+from desktop.webview2_cleanup import remove_profile, stop_browser_tree, sweep_stale_profiles
 from infrastructure.paths import PREVIEW_CACHE_DIR, RESOURCE_ROOT
 from infrastructure.project_assets import ProjectAssets
 
@@ -327,6 +329,7 @@ class WebView2Host:
             self._user_data = profile_dir
         self._browser_folder = find_evergreen_browser_folder() or find_fixed_runtime()
         self._edge_proc: subprocess.Popen[str] | None = None
+        self._edge_launched_at = 0.0
         self._edge_hwnd: int | None = None
         self._embedded = False
         preferred_port: int | None = None
@@ -415,6 +418,8 @@ class WebView2Host:
 
         if self._browser_folder is None:
             self._browser_folder = find_evergreen_browser_folder() or find_fixed_runtime()
+        # Throw-away profiles of earlier runs that could not be deleted then.
+        threading.Thread(target=sweep_stale_profiles, name="webview2-profile-sweep", daemon=True).start()
 
         try:
             self._base_url = self._http.start()
@@ -436,6 +441,7 @@ class WebView2Host:
             # per-launch token.  A fragment keeps it out of Referer headers and
             # server logs; bridge.js removes it from the address bar.
             url += "#bridge_token=" + self._http.control_token
+        self._edge_launched_at = time.time()
         try:
             if self.mode != LAUNCH_BROWSER_DEBUG:
                 assert host is not None
@@ -697,6 +703,16 @@ class WebView2Host:
                 except OSError:
                     pass
             self._edge_proc = None
+            if self._use_sdk_host:
+                # A browser that outlives its host (failed start-up, killed host)
+                # keeps the profile locked; the next launch could not use it.
+                try:
+                    stopped = stop_browser_tree(proc.pid, since=self._edge_launched_at)
+                    if stopped:
+                        _LOG.warning("Stopped %d WebView2 browser process(es) left by the host", len(stopped))
+                except OSError:
+                    _LOG.exception("Could not stop the WebView2 browser processes")
         self._http.stop()
         if getattr(self, "_ephemeral_user_data", True):
-            shutil.rmtree(self._user_data, ignore_errors=True)
+            if not remove_profile(self._user_data):
+                _LOG.warning("WebView2 profile is still in use and will be removed later: %s", self._user_data)

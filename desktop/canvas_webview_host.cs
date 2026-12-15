@@ -6,6 +6,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -837,7 +838,7 @@ internal static class Program
                     Application.Exit();
                     return;
                 }
-                MessageBox.Show(ex.Message, "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(DescribeStartupFailure(ex), "Instant Canvas Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
             }
         };
@@ -1104,6 +1105,46 @@ internal static class Program
         catch { /* Automation evidence must not break the editor. */ }
     }
 
+    /// <summary>Say what a WebView2 start-up failure means and what the user can do.</summary>
+    internal static string DescribeStartupFailure(Exception error)
+    {
+        if (error is WebView2RuntimeNotFoundException)
+            return "未找到 WebView2 运行时。请在编辑器中使用“修复 WebView2”，或安装 Microsoft Edge WebView2 Runtime 后重试。";
+        string detail;
+        switch (unchecked((uint)error.HResult))
+        {
+            case 0x80080005: // CO_E_SERVER_EXEC_FAILURE: the browser process never answered
+                detail = "WebView2 浏览器进程未能启动。";
+                detail += IsElevated()
+                    ? "编辑器正以管理员身份运行，WebView2 在提权、远程或受限会话中常常无法启动；请以普通用户身份重新打开编辑器。"
+                    : "可能被安全软件拦截或系统资源不足；请关闭其它编辑器窗口后重试，仍失败时使用“修复 WebView2”。";
+                break;
+            case 0x80070005: // E_ACCESSDENIED
+                detail = "无法访问 WebView2 用户数据目录；请检查该目录的权限，或是否被安全软件锁定。";
+                break;
+            case 0x8007139F: // ERROR_INVALID_STATE: profile in use with other settings
+                detail = "WebView2 用户数据目录正被另一个以不同设置运行的实例占用；请关闭其它编辑器窗口后重试。";
+                break;
+            case 0x80070002: // ERROR_FILE_NOT_FOUND
+            case 0x80070003: // ERROR_PATH_NOT_FOUND
+                detail = "WebView2 运行时文件缺失或已损坏；请使用“修复 WebView2”。";
+                break;
+            default:
+                return error.Message;
+        }
+        return detail + "\n\n（错误码 0x" + unchecked((uint)error.HResult).ToString("X8") + "：" + error.Message + "）";
+    }
+
+    private static bool IsElevated()
+    {
+        try
+        {
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
     private static void WriteAutomationFailure(string resultPath, Exception error)
     {
         try
@@ -1115,7 +1156,7 @@ internal static class Program
                 + ",\"working_set_bytes\":" + workingSet
                 + ",\"working_set_delta_bytes\":0,\"error\":" + JsonString(error.ToString()) + "},\"browser\":null}";
             File.WriteAllText(resultPath, report, Encoding.UTF8);
-            AutomationTrace(resultPath, "startup failed: " + error.Message);
+            AutomationTrace(resultPath, "startup failed: " + DescribeStartupFailure(error).Replace("\n", " "));
         }
         catch { /* The harness reports a missing result file explicitly. */ }
     }
