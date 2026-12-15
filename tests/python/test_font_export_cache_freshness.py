@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import infrastructure.lvgl_simulator as simulator
+import infrastructure.font_tools as font_tools
 from domain.project import normalize_project
 from infrastructure.font_subset import _project_font_header_text
-from infrastructure.lvgl_simulator import find_font_converter, generate_project_font
+from infrastructure.font_tools import find_font_converter, generate_project_font
 
 STALE = "/* header written by an older build */\n"
 
@@ -48,7 +48,7 @@ class FontExportCacheFreshnessTests(unittest.TestCase):
         return stage / "dependencies" / "fonts" / "ui_project_font.h"
 
     def _expected_header(self, stage: Path) -> str:
-        sizes = simulator._generation_font_sizes(self.spec, stage)
+        sizes = font_tools._generation_font_sizes(self.spec, stage)
         return _project_font_header_text(self.spec, converted=True, sizes=sizes)
 
     def test_cache_hit_writes_the_current_header_not_a_cached_copy(self) -> None:
@@ -58,7 +58,7 @@ class FontExportCacheFreshnessTests(unittest.TestCase):
         # An entry written by an older build may still carry its header.
         (entries[0] / first.name).write_text(STALE, encoding="utf-8")
 
-        with mock.patch.object(simulator, "_run_cancellable", side_effect=AssertionError("should hit font cache")):
+        with mock.patch.object(font_tools, "_run_cancellable", side_effect=AssertionError("should hit font cache")):
             second = self._generate(self.root / "s2")
         text = second.read_text(encoding="utf-8")
         self.assertEqual(text, self._expected_header(self.root / "s2"))
@@ -68,21 +68,21 @@ class FontExportCacheFreshnessTests(unittest.TestCase):
         stage = self.root / "s1"
         header = self._generate(stage)
         header.write_text(STALE, encoding="utf-8")
-        with mock.patch.object(simulator, "_run_cancellable", side_effect=AssertionError("fonts are already converted")):
+        with mock.patch.object(font_tools, "_run_cancellable", side_effect=AssertionError("fonts are already converted")):
             self._generate(stage)
         self.assertEqual(header.read_text(encoding="utf-8"), self._expected_header(stage))
 
     def test_output_format_bump_invalidates_cached_conversions(self) -> None:
         self._generate(self.root / "s1")
-        real_run = simulator._run_cancellable
+        real_run = font_tools._run_cancellable
         calls: list[list[str]] = []
 
         def counting_run(command, **kwargs):
             calls.append(list(command))
             return real_run(command, **kwargs)
 
-        with mock.patch.object(simulator, "_FONT_OUTPUT_FORMAT", simulator._FONT_OUTPUT_FORMAT + 1), \
-                mock.patch.object(simulator, "_run_cancellable", side_effect=counting_run):
+        with mock.patch.object(font_tools, "_FONT_OUTPUT_FORMAT", font_tools._FONT_OUTPUT_FORMAT + 1), \
+                mock.patch.object(font_tools, "_run_cancellable", side_effect=counting_run):
             self._generate(self.root / "s2")
         self.assertTrue(calls, "a new output format must not reuse conversions cached by the previous one")
 

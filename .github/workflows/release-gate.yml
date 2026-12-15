@@ -51,10 +51,10 @@ jobs:
         shell: python
         run: |
           # Key on the pinned Node / lv_font_conv versions only, so unrelated
-          # edits to lvgl_simulator.py keep the cache.
+          # edits to the font code keep the cache.
           import hashlib, json, os, sys
           sys.path.insert(0, os.getcwd())
-          from infrastructure.lvgl_simulator import FONT_CONVERTER
+          from infrastructure.font_tools import FONT_CONVERTER
           digest = hashlib.sha256(json.dumps(FONT_CONVERTER, sort_keys=True).encode()).hexdigest()[:16]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"key={digest}\n")

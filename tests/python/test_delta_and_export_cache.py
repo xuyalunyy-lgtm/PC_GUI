@@ -103,7 +103,7 @@ class DeltaAndExportCacheTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": str(cache_dir)}):
                 p1 = generate_project_font(spec, stage1, profile, formats=("lvgl",))
                 self.assertIsNotNone(p1)
-                with mock.patch("infrastructure.lvgl_simulator._run_cancellable", side_effect=AssertionError("should hit font cache")):
+                with mock.patch("infrastructure.font_tools._run_cancellable", side_effect=AssertionError("should hit font cache")):
                     p2 = generate_project_font(spec, stage2, profile, formats=("lvgl",))
                 self.assertIsNotNone(p2)
                 self.assertEqual(p1.read_bytes(), p2.read_bytes())

@@ -89,22 +89,24 @@ class FrozenPathTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
 
     def test_font_only_runtime_does_not_require_native_compiler(self) -> None:
+        import infrastructure.font_tools as font_tools
         import infrastructure.lvgl_simulator as simulator
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for tool in simulator.FONT_CONVERTER.values():
+            for tool in font_tools.FONT_CONVERTER.values():
                 path = root / "font_tools" / tool["directory"] / tool["executable"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"tool")
-            with patch.object(simulator, "runtime_search_roots", return_value=(root,)):
+            with patch.object(simulator, "runtime_search_roots", return_value=(root,)), \
+                    patch.object(font_tools, "runtime_search_roots", return_value=(root,)):
                 self.assertEqual(simulator.find_embedded_runtime(), {})
-                profile = simulator.find_font_converter()
-            self.assertIn("font_node", profile)
-            self.assertIn("font_converter", profile)
+                profile = font_tools.find_font_converter()
+            self.assertTrue(Path(profile["font_node"]).is_relative_to(root), profile)
+            self.assertTrue(Path(profile["font_converter"]).is_relative_to(root), profile)
 
     def test_font_conversion_reads_bundle_and_writes_requested_output(self) -> None:
-        import infrastructure.lvgl_simulator as simulator
+        import infrastructure.font_tools as font_tools
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -123,8 +125,8 @@ class FrozenPathTests(unittest.TestCase):
                 Path(command[command.index("-o") + 1]).write_bytes(b"converted")
                 return SimpleNamespace(returncode=0)
 
-            with patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}), patch.object(simulator, "FONT_DIR", font_dir), patch.object(simulator, "_run_cancellable", side_effect=convert):
-                generated = simulator.generate_project_font(
+            with patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}), patch.object(font_tools, "FONT_DIR", font_dir), patch.object(font_tools, "_run_cancellable", side_effect=convert):
+                generated = font_tools.generate_project_font(
                     {"pages": [{"name": "main", "widgets": []}]}, output,
                     {"font_node": str(node), "font_converter": str(converter)}, formats=("bin",),
                 )

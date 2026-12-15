@@ -250,7 +250,7 @@ def materialize_generation_assets(
     ))
     font_sources: list[str] = []
     if prep.package_fonts:
-        from infrastructure.lvgl_simulator import materialize_display_fonts
+        from infrastructure.font_tools import materialize_display_fonts
         fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources)
         dep_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]

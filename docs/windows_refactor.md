@@ -79,7 +79,7 @@ flowchart LR
 | Windows 编辑器基础包 | 冻结 Python、预编译 C# 宿主及 SDK DLL、Web 前端、WASM、生成器、图片转换、中文字体及其 Node/字体转换工具 | 在已满足 .NET / WebView2 Runtime 前置的离线 Windows 上，无需系统 Python/Node 即可编辑、中文预览、保存、导出源码。点原生验证时明确提示需要 SDK，不在启动时下载。 |
 | 配套 Native SDK | 对应版本的 LVGL 源码、LLVM-MinGW、CMake、Ninja、SDL2、清单/哈希/许可证 | 叠加在基础包上做 PC 原生验证，不是板卡 BSP。支持从离线包安装到可写用户目录；清单版本不匹配或缺文件则报错，不混用旧缓存拼出工具链。 |
 
-**落点：** [构建清单与校验](../scripts/package_windows.py)、[冻结程序自检](../application/package_diagnostics.py)、[字体/工具发现](../infrastructure/lvgl_simulator.py)、[包验收](../scripts/verify_windows_package.py)。现有自检把原生工具链视为必需，连中文字体验证也取完整 Native profile；应改用独立字体发现。自检读取发行清单，基础功能必须实测；未安装可选 SDK 与“已安装但损坏”分别报告，不把跳过原生编译写成通过。
+**落点：** [构建清单与校验](../scripts/package_windows.py)、[冻结程序自检](../application/package_diagnostics.py)、[字体工具发现](../infrastructure/font_tools.py)、[原生工具链发现](../infrastructure/lvgl_simulator.py)、[包验收](../scripts/verify_windows_package.py)。现有自检把原生工具链视为必需，连中文字体验证也取完整 Native profile；应改用独立字体发现。自检读取发行清单，基础功能必须实测；未安装可选 SDK 与“已安装但损坏”分别报告，不把跳过原生编译写成通过。
 
 **放行：** 建议基础 ZIP 先以 **≤100 MiB** 为目标（不含系统 WebView2，须以实包测量）；体积未达标不靠删字体或截图验证功能降级。用无系统 Python、只读应用目录和断网环境验证基础包；安装匹配 SDK 后通过原生编译、启动、停止和锁定 SDL 缓存测试。保留两个包各自的哈希和许可；需要全离线分发就同时提供这两包。
 
