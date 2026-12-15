@@ -24,6 +24,9 @@ else:
 RECOVERY_FORMAT_VERSION = 1
 RECOVERY_IDLE_SEC = 2.0
 RECOVERY_MAX_INTERVAL_SEC = 10.0
+# A session that closed normally is never offered again; keep it a day (for
+# diagnosis) and then delete it, so the folder does not grow without bound.
+FINISHED_SESSION_RETENTION_SEC = 24 * 3600.0
 
 
 def content_fingerprint(text: str) -> str:
@@ -437,6 +440,7 @@ class RecoveryStore:
                 if folder.name == self.session_id:
                     continue
                 if (folder / "clean_shutdown").is_file():
+                    self._discard_finished(folder)
                     continue
                 if (folder / "ignored").is_file():
                     continue
@@ -465,6 +469,14 @@ class RecoveryStore:
             })
         rows.sort(key=lambda item: float(item.get("timestamp") or 0.0), reverse=True)
         return rows
+
+    def _discard_finished(self, folder: Path) -> None:
+        try:
+            closed_at = (folder / "clean_shutdown").stat().st_mtime
+            if time.time() - closed_at >= FINISHED_SESSION_RETENTION_SEC:
+                self.delete_session(folder.name)
+        except (OSError, ValueError):
+            pass  # In use, or already gone.
 
     def ignore_session(self, session_id: str) -> None:
         """标记会话为已忽略，下次启动不再提示（草稿文件仍保留至手动清理）。"""

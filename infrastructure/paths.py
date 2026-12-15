@@ -33,7 +33,16 @@ RUNTIME_DIR = DATA_ROOT / "runtime"
 PREVIEW_DIR = RUNTIME_DIR / "preview"
 PREVIEW_CACHE_DIR = DATA_ROOT / ".ui_preview_cache"
 DEFAULT_GENERATED_DIR = DATA_ROOT / "build" / "generated"
-RECOVERY_ROOT = (DATA_ROOT if FROZEN or _DATA_OVERRIDE else _USER_ROOT) / "recovery"
+# A source checkout keeps drafts in the user profile so they survive a clean
+# checkout. AGENT_GUI_RECOVERY_DIR moves them; the test suite points it at a
+# temporary folder so tests never add sessions to the real one.
+_RECOVERY_OVERRIDE = os.environ.get("AGENT_GUI_RECOVERY_DIR")
+if FROZEN or _DATA_OVERRIDE:
+    RECOVERY_ROOT = DATA_ROOT / "recovery"
+elif _RECOVERY_OVERRIDE:
+    RECOVERY_ROOT = Path(_RECOVERY_OVERRIDE).expanduser().resolve()
+else:
+    RECOVERY_ROOT = _USER_ROOT / "recovery"
 
 
 def runtime_search_roots() -> tuple[Path, ...]:
