@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import struct
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -132,9 +134,93 @@ def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path, *, sources
     return sorted(sizes)
 
 
-def _font_range_args(chars: str) -> list[str]:
-    """Turn codepoints into compact lv_font_conv --range arguments."""
+def _parse_cmap(data: bytes) -> frozenset[int]:
+    """Codepoints mapped by a TrueType/OpenType font's Unicode cmap (formats 4 and 12)."""
+    offset = 0
+    if data[:4] == b"ttcf":  # font collection: the first font
+        offset = struct.unpack_from(">I", data, 12)[0]
+    num_tables = struct.unpack_from(">H", data, offset + 4)[0]
+    cmap = None
+    for index in range(num_tables):
+        tag, _checksum, table_offset, _length = struct.unpack_from(">4sIII", data, offset + 12 + 16 * index)
+        if tag == b"cmap":
+            cmap = table_offset
+            break
+    if cmap is None:
+        raise ValueError("font has no cmap table")
+    count = struct.unpack_from(">H", data, cmap + 2)[0]
+    subtables = []
+    for index in range(count):
+        platform, encoding, sub_offset = struct.unpack_from(">HHI", data, cmap + 4 + 8 * index)
+        fmt = struct.unpack_from(">H", data, cmap + sub_offset)[0]
+        unicode = platform == 0 or (platform == 3 and encoding in (1, 10))
+        if unicode and fmt in (4, 12):
+            subtables.append((0 if fmt == 12 else 1, cmap + sub_offset, fmt))
+    if not subtables:
+        raise ValueError("font has no Unicode cmap subtable")
+    _rank, start, fmt = min(subtables)
+    codes: set[int] = set()
+    if fmt == 12:
+        groups = struct.unpack_from(">I", data, start + 12)[0]
+        for index in range(groups):
+            first, last, glyph = struct.unpack_from(">III", data, start + 16 + 12 * index)
+            if glyph:
+                codes.update(range(first, last + 1))
+            else:
+                codes.update(code for code in range(first, last + 1) if code - first + glyph)
+        return frozenset(codes)
+    segments = struct.unpack_from(">H", data, start + 6)[0] // 2
+    ends = struct.unpack_from(f">{segments}H", data, start + 14)
+    starts = struct.unpack_from(f">{segments}H", data, start + 16 + 2 * segments)
+    deltas = struct.unpack_from(f">{segments}h", data, start + 16 + 4 * segments)
+    range_offsets_at = start + 16 + 6 * segments
+    range_offsets = struct.unpack_from(f">{segments}H", data, range_offsets_at)
+    for index, (first, last, delta, range_offset) in enumerate(zip(starts, ends, deltas, range_offsets)):
+        for code in range(first, last + 1):
+            if code == 0xFFFF:
+                continue
+            if range_offset == 0:
+                glyph = (code + delta) & 0xFFFF
+            else:
+                at = range_offsets_at + 2 * index + range_offset + 2 * (code - first)
+                glyph = struct.unpack_from(">H", data, at)[0]
+                glyph = (glyph + delta) & 0xFFFF if glyph else 0
+            if glyph:
+                codes.add(code)
+    return frozenset(codes)
+
+
+@lru_cache(maxsize=16)
+def _cached_codepoints(path: str, size: int, mtime_ns: int) -> frozenset[int] | None:
+    try:
+        return _parse_cmap(Path(path).read_bytes())
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+def font_codepoints(font: Path | None) -> frozenset[int] | None:
+    """Codepoints a font file can draw, or None when it cannot be read."""
+    if font is None:
+        return None
+    try:
+        stat = Path(font).stat()
+    except OSError:
+        return None
+    return _cached_codepoints(str(font), stat.st_size, stat.st_mtime_ns)
+
+
+def _font_range_args(chars: str, font: Path | None = None) -> list[str]:
+    """Turn codepoints into compact lv_font_conv --range arguments.
+
+    With ``font``, codepoints the font cannot draw (an emoji in a CJK font, say)
+    are left out: lv_font_conv refuses a range without any glyph, which would
+    fail the whole export. Those characters fall back to the device's other
+    fonts at runtime.
+    """
     codes = sorted({ord(char) for char in chars})
+    available = font_codepoints(font)
+    if available is not None:
+        codes = [code for code in codes if code in available] or ([0x20] if 0x20 in available else codes)
     args: list[str] = []
     start = prev = None
     for code in codes:

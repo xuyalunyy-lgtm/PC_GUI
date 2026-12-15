@@ -918,7 +918,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
         if need_c:
             _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
         return None
-    range_args = _font_range_args(project_text(spec))
+    range_args = _font_range_args(project_text(spec), font)
     chars_path.unlink(missing_ok=True)
     for size, destination_c, destination_bin in zip(sizes, dest_c_files, dest_bin_files):
         _check_cancel(cancel_event)
@@ -992,7 +992,7 @@ def _convert_named_fonts(spec, font_dir, default_font, node, converter, named_re
         if entry.get("characters"):
             from domain.asset_settings import subset_characters
             nf_chars = subset_characters(entry["characters"])
-        nf_ranges = _font_range_args(nf_chars)
+        nf_ranges = _font_range_args(nf_chars, nf_path)
         for sz in nf_sizes:
             sym = named_font_symbol(fid, sz)
             for fmt in formats:
