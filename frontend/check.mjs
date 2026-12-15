@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkScripts } from "./check_scripts.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const out = mkdtempSync(join(tmpdir(), "agent-gui-frontend-"));
@@ -16,6 +17,11 @@ try {
     }
   }
   console.log("Frontend publishables match the pinned TypeScript build");
+  const findings = checkScripts();
+  if (findings.length) {
+    throw new Error("Page scripts reference names that do not exist yet or at all:\n  " + findings.join("\n  "));
+  }
+  console.log("Page scripts: no unknown names, nothing used before its declaration");
 } finally {
   rmSync(out, { recursive: true, force: true });
 }

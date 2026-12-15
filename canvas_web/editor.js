@@ -84,7 +84,8 @@
     commit: commitPendingProperty,
     hasPending: () => !!pendingPropertyPatch,
     getInflight: () => propertyInflight.slice(),
-    onFailure: reportEditFailure,
+    // Declared further down with the preview controller; resolve it when a failure happens.
+    onFailure: (result) => reportEditFailure(result),
     getPayload: () => {
       // A lean projection may omit DSL; only send text the user actually edited.
       const payload = { dsl_user_edited: !!dslUserEdited, dsl_base_revision: dslSyncedRevision };
@@ -1809,7 +1810,8 @@
   const {
     renderThemePresets, renderCompositeTemplates, openThemePresetsDialog, applyLvglTheme, insertCompositeTemplate,
   } = window.createThemeTemplates({
-    $, commandAsync, preparePreviewEdits, closeAddWidget, workbenchIcon, WIDGET_ICONS, getState: () => lastUiState,
+    $, commandAsync, preparePreviewEdits: () => preparePreviewEdits(), closeAddWidget, workbenchIcon, WIDGET_ICONS,
+    getState: () => lastUiState,
   });
 
   $("target-fit").addEventListener("change", () => { $("target-dimensions").hidden = !$("target-fit").checked; });
@@ -3386,7 +3388,7 @@
 
   window.addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented) return;
-    if (fileDialogActive) {
+    if (commandDispatch.isFileDialogActive()) {
       ev.preventDefault();
       return;
     }

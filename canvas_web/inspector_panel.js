@@ -345,7 +345,7 @@ window.createInspectorPanel = function ({
     const fontSelect = form.elements.font_id;
     if (fontSelect) {
       const registered = Array.isArray(next?.project_fonts) ? next.project_fonts : [];
-      const wanted = String(w?.font_id || "");
+      const wanted = String(widget?.font_id || "");
       fontSelect.replaceChildren(
         Object.assign(document.createElement("option"), { value: "", textContent: "工程默认字体" }),
         ...registered.map((entry) => Object.assign(document.createElement("option"), {

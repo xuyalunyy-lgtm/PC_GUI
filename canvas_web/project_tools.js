@@ -237,7 +237,9 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
           const del = document.createElement("button");
           del.type = "button";
           del.textContent = "移除";
-          del.addEventListener("click", () => commandAsync("remove_project_font", { id: entry.id }).then((res) => { if (res && res.ok !== false) renderBudget(res.result || res); }));
+          del.addEventListener("click", () => send("remove_project_font", { id: entry.id }).then((result) => {
+            if (result.ok && current(result)) showBudget(result);
+          }));
           row.append(info, del);
           return row;
         }));
