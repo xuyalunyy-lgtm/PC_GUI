@@ -1,3 +1,29 @@
+# Text is stored and checked out with LF on every platform, whatever
+# core.autocrlf says, so tools and editors cannot leave CRLF or mixed line
+# endings in the working tree. Later, more specific rules override this one.
+* text=auto eol=lf
+# Windows shell scripts keep CRLF.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# Binary assets: never convert, never diff as text.
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.bmp binary
+*.ico binary
+*.otf binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+*.wasm binary
+*.bin binary
+*.mp4 binary
+*.zip binary
+*.exe binary
+*.dll binary
+
 # Publishable hashes describe exact bytes, including line endings.
 /preview_wasm/dist/* -text whitespace=cr-at-eol
 /preview_wasm/js/lvgl_preview_runtime.js text eol=lf

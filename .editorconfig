@@ -1,0 +1,15 @@
+# Matches .gitattributes: LF everywhere except Windows shell scripts.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.{ps1,bat,cmd}]
+end_of_line = crlf
+
+# Byte-exact publishables and goldens: leave as they are.
+[{preview_wasm/dist/**,tests/golden/**}]
+insert_final_newline = unset
+end_of_line = unset
