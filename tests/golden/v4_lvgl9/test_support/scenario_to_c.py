@@ -3,7 +3,21 @@
 import json, pathlib, re, sys
 
 KINDS = {"data":"UI_SCENARIO_DATA","connection":"UI_SCENARIO_CONNECTION","write_confirmation":"UI_SCENARIO_WRITE_CONFIRMATION","widget_event":"UI_SCENARIO_WIDGET_EVENT","key":"UI_SCENARIO_KEY","navigate":"UI_SCENARIO_NAVIGATE","back":"UI_SCENARIO_BACK","wait":"UI_SCENARIO_WAIT","checkpoint":"UI_SCENARIO_CHECKPOINT","command":"UI_SCENARIO_COMMAND","command_confirmation":"UI_SCENARIO_COMMAND_CONFIRMATION"}
-def cstr(value): return json.dumps("" if value is None else str(value))
+def cstr(value):
+    # A C literal with the UTF-8 bytes as hex escapes; JSON's \u escapes are not portable C.
+    data = ("" if value is None else str(value)).encode("utf-8")
+    out, hexed = [], False
+    for b in data:
+        c = chr(b)
+        if 32 <= b <= 126 and c != '"' and b != 92:
+            if hexed and c in "0123456789abcdefABCDEF":
+                out.append('""')
+            out.append(c)
+            hexed = False
+        else:
+            out.append(chr(92) + "x%02X" % b)
+            hexed = True
+    return '"' + "".join(out) + '"'
 def convert(source, output):
     doc = json.loads(pathlib.Path(source).read_text(encoding="utf-8"))
     if doc.get("schema") != "agent-gui-debug-scenario-v1": raise ValueError("unsupported scenario schema")

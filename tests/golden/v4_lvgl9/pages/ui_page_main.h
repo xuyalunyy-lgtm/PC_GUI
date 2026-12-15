@@ -76,7 +76,7 @@ struct ui_page_main_t {
 };
 
 #ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
-#define UI_PAGE_RUNTIME_TEXT_CAPACITY 256
+#define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
 #endif
 typedef struct {
     bool captured;
@@ -86,8 +86,6 @@ typedef struct {
     char title_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];
     bool title_text_truncated;
     bool power_btn_visible;
-    char power_btn_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];
-    bool power_btn_text_truncated;
     bool speed_slider_visible;
     int32_t speed_slider_value;
     bool temp_badge_visible;

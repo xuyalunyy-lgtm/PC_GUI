@@ -7,6 +7,10 @@ def emit_v2_compat_adapter() -> tuple[str, str]:
     header = """#pragma once
 #include \"ui_data_port.h\"
 
+#ifdef __cplusplus
+extern \"C\" {
+#endif
+
 /* Adapter for applications that still expose the v2 synchronous callbacks.
  * A successful legacy write() is treated as immediate acceptance.  Async
  * commands and metadata samples remain unavailable and return false/null so
@@ -26,6 +30,10 @@ typedef struct ui_data_port_v2_adapter_t {
 
 void ui_data_port_v2_adapter_init(ui_data_port_v2_adapter_t *adapter, const ui_data_port_v2_t *legacy);
 const ui_data_port_t *ui_data_port_v2_adapter_port(ui_data_port_v2_adapter_t *adapter);
+
+#ifdef __cplusplus
+}
+#endif
 """
     source = """#include \"ui_data_port_v2_compat.h\"
 #include <string.h>

@@ -504,6 +504,17 @@ def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
     )
 
 
+def _control_text_capacity(project: dict[str, Any], string_capacity: int) -> int:
+    """control_text_capacity, else the data contract's string capacity; 16..4096 bytes."""
+    raw = project.get("control_text_capacity")
+    if raw is None and isinstance(project.get("data_contract"), dict):
+        raw = (project["data_contract"].get("runtime") or {}).get("string_capacity")
+    try:
+        return max(16, min(4096, int(raw))) if raw is not None else string_capacity
+    except (TypeError, ValueError):
+        return string_capacity
+
+
 _widget_scopes = PageCache()
 
 
@@ -656,6 +667,7 @@ def lower_project(
             "description": item.description,
         } for item in commands),
         string_capacity=string_capacity,
+        control_text_capacity=_control_text_capacity(project, string_capacity),
         event_queue_capacity=event_queue_capacity,
         command_queue_capacity=command_queue_capacity,
     )

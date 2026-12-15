@@ -1,14 +1,14 @@
 """Portable data port ABI, value storage, queue and acknowledgement handling."""
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
 
 
 def _c_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=True)
+    return c_utf8_string(value)
 
 
 def _binding_point(binding: Any) -> str:

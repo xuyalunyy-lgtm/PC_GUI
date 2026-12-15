@@ -80,25 +80,9 @@ lv_obj_t *ui_page_detail_root(ui_page_detail_t *page) {
     return (page && page->initialized) ? page->root : NULL;
 }
 
-static size_t ui_snapshot_text_length(const char *value, size_t capacity) {
-    if (!value) return 0u;
-    size_t length = 0u;
-    while (length < capacity - 1u && value[length] != '\0') length++;
-    while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;
-    return length;
-}
-
-static bool ui_capture_text(char *dest, size_t capacity, const char *value) {
-    size_t length = ui_snapshot_text_length(value, capacity);
-    if (length) memcpy(dest, value, length);
-    dest[length] = '\0';
-    return value && value[length] != '\0';
-}
-
 void ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state) {
     if (!page || !(page->initialized) || !state) return;
     if (page->widgets.back_btn) state->back_btn_visible = !lv_obj_has_flag(page->widgets.back_btn, LV_OBJ_FLAG_HIDDEN);
-    if (page->internal.back_btn_label) state->back_btn_text_truncated = ui_capture_text(state->back_btn_text, sizeof(state->back_btn_text), lv_label_get_text(page->internal.back_btn_label));
     if (page->widgets.mode_dd) state->mode_dd_visible = !lv_obj_has_flag(page->widgets.mode_dd, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.mode_dd) state->mode_dd_value = (int32_t)lv_dropdown_get_selected(page->widgets.mode_dd);
     state->captured = true;
@@ -113,7 +97,6 @@ void ui_page_detail_restore_runtime_state(ui_page_detail_t *page, const ui_page_
     if (!page || !(page->initialized) || !state || !state->captured) return;
     page->restoring_runtime_state = true;
     ui_restore_visible(page->widgets.back_btn, state->back_btn_visible);
-    if (page->internal.back_btn_label) lv_label_set_text(page->internal.back_btn_label, state->back_btn_text);
     ui_restore_visible(page->widgets.mode_dd, state->mode_dd_visible);
     if (page->widgets.mode_dd) lv_dropdown_set_selected(page->widgets.mode_dd, (uint32_t)state->mode_dd_value);
     page->restoring_runtime_state = false;

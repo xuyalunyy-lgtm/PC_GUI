@@ -51,6 +51,50 @@ def _tracks_text(widget: Any) -> bool:
     )
 
 
+def _enum_value(value: Any) -> str:
+    return str(getattr(value, "value", value) or "")
+
+
+def _payload_field(payload: Any, name: str) -> str:
+    raw = payload.get(name) if isinstance(payload, dict) else getattr(payload, name, None)
+    return str(raw or "")
+
+
+def _text_set_targets(page: Any) -> set[str]:
+    """Widgets whose text a page event rewrites (action "set", property "text")."""
+    targets: set[str] = set()
+    for widget in getattr(page, "widgets", ()) or ():
+        for event in getattr(widget, "events", ()) or ():
+            payload = getattr(event, "payload", None)
+            if _enum_value(getattr(event, "action", None)) == "set" and _payload_field(payload, "property") == "text":
+                target = _payload_field(payload, "target")
+                if target:
+                    targets.add(target)
+    return targets
+
+
+def runtime_text_tracked(widget: Any, text_targets: set[str]) -> bool:
+    """Whether a page snapshot must keep this widget's text.
+
+    Static text is recreated identically by the page's create function, so it
+    needs no RAM in the snapshot. Text can change after creation only for a
+    textarea (user input), an arc's value label, a text/options binding or
+    external control (setters and data routes), or a "set text" event target.
+    Firmware that rewrites other labels through ``page->...`` directly must
+    restore them itself after navigating back.
+    """
+    if not _tracks_text(widget):
+        return False
+    if _kind(widget) == "textarea" or getattr(widget, "arc_label_ident", None):
+        return True
+    for binding in getattr(widget, "bindings", ()) or ():
+        kind = _enum_value(getattr(binding, "kind", None)) or str(getattr(binding, "prop", "") or "")
+        if kind in {"text", "options"}:
+            return True
+    widget_id = str(getattr(widget, "object_id", "") or getattr(widget, "user_id", "") or "")
+    return widget_id in text_targets
+
+
 def _page_event_targets(page: Any) -> set[str]:
     targets: set[str] = set()
     for widget in getattr(page, "widgets", ()) or ():
@@ -81,12 +125,14 @@ def has_mutable_route_widgets(project: ProjectIR) -> bool:
     return any(mutable_route_widgets(page) for page in project.pages)
 
 
-def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = False) -> None:
+def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = False,
+                              text_capacity: int = RUNTIME_TEXT_CAPACITY) -> None:
     """Add page-local state storage and capture/restore function declarations."""
     state_type = runtime_state_type_name(page)
+    text_targets = _text_set_targets(page)
     header.blank()
     header.line("#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY")
-    header.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {RUNTIME_TEXT_CAPACITY}")
+    header.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {int(text_capacity)}")
     header.line("#endif")
     header.begin_block("typedef struct")
     header.line("bool captured;")
@@ -97,7 +143,7 @@ def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = F
             header.line(f"bool {ident}_checked;")
         if _tracks_value(widget):
             header.line(f"int32_t {ident}_value;")
-        if _tracks_text(widget):
+        if runtime_text_tracked(widget, text_targets):
             header.line(f"char {ident}_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];")
             header.line(f"bool {ident}_text_truncated;")
             if localized and has_locale_binding(widget):
@@ -163,6 +209,7 @@ def emit_runtime_state_functions(
 ) -> None:
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
+    text_targets = _text_set_targets(page)
     text_widgets = {
         widget.c_ident: (
             button_label_access(widget)
@@ -170,7 +217,7 @@ def emit_runtime_state_functions(
             or widget_access(widget),
             f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_get_text",
             f"lv_{'textarea' if _kind(widget) == 'textarea' else 'label'}_set_text",
-        ) for widget in page.widgets if _tracks_text(widget)
+        ) for widget in page.widgets if runtime_text_tracked(widget, text_targets)
     }
     source.blank()
     if text_widgets:
@@ -259,7 +306,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
         text_capacity = None
     if has_label_text:
         source.line("#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY")
-        source.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {RUNTIME_TEXT_CAPACITY}")
+        source.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {int(getattr(project, 'control_text_capacity', RUNTIME_TEXT_CAPACITY))}")
         source.line("#endif")
     source.begin_block("typedef enum")
     for kind in sorted(kinds):

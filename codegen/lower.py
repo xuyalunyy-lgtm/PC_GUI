@@ -294,13 +294,7 @@ def _adapt_component(comp: V3ComponentIR) -> ComponentIR:
 
 def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> ProjectIR:
     v3: V3ProjectIR = lower_v3_project(spec, generator_api_version=3)
-    raw_cap = spec.get("control_text_capacity")
-    if raw_cap is None and isinstance(spec.get("data_contract"), dict):
-        raw_cap = (spec["data_contract"].get("runtime") or {}).get("string_capacity")
-    try:
-        text_cap = max(16, min(4096, int(raw_cap))) if raw_cap is not None else v3.string_capacity
-    except (TypeError, ValueError):
-        text_cap = v3.string_capacity
+    text_cap = v3.control_text_capacity
     return ProjectIR(
         project=v3.project,
         framework=v3.framework,

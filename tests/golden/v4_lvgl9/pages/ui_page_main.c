@@ -136,7 +136,6 @@ void ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runti
     if (page->widgets.title) state->title_visible = !lv_obj_has_flag(page->widgets.title, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.title) state->title_text_truncated = ui_capture_text(state->title_text, sizeof(state->title_text), lv_label_get_text(page->widgets.title));
     if (page->widgets.power_btn) state->power_btn_visible = !lv_obj_has_flag(page->widgets.power_btn, LV_OBJ_FLAG_HIDDEN);
-    if (page->internal.power_btn_label) state->power_btn_text_truncated = ui_capture_text(state->power_btn_text, sizeof(state->power_btn_text), lv_label_get_text(page->internal.power_btn_label));
     if (page->widgets.speed_slider) state->speed_slider_visible = !lv_obj_has_flag(page->widgets.speed_slider, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.speed_slider) state->speed_slider_value = lv_slider_get_value(page->widgets.speed_slider);
     if (page->widgets.temp_badge) state->temp_badge_visible = !lv_obj_has_flag(page->widgets.temp_badge, LV_OBJ_FLAG_HIDDEN);
@@ -156,7 +155,6 @@ void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main
     ui_restore_visible(page->widgets.title, state->title_visible);
     if (page->widgets.title) lv_label_set_text(page->widgets.title, state->title_text);
     ui_restore_visible(page->widgets.power_btn, state->power_btn_visible);
-    if (page->internal.power_btn_label) lv_label_set_text(page->internal.power_btn_label, state->power_btn_text);
     ui_restore_visible(page->widgets.speed_slider, state->speed_slider_visible);
     if (page->widgets.speed_slider) lv_slider_set_value(page->widgets.speed_slider, state->speed_slider_value, LV_ANIM_OFF);
     ui_restore_visible(page->widgets.temp_badge, state->temp_badge_visible);

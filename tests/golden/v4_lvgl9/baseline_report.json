@@ -44,20 +44,20 @@
       "sha256": "63d63e1ef77c31a1e2dca5c34a1f5652a81b626b9e77a5bf6ab0be49019b7880"
     },
     "pages/ui_page_detail.c": {
-      "bytes": 8227,
-      "sha256": "e31fabb1732f0e41f4fb749533f98798e8ee51853653fa96c19fb1f84647c0bb"
+      "bytes": 7363,
+      "sha256": "a3a5e9531485ed89b89542374129f71f53431af0cb04b975bb93e49bb18b1103"
     },
     "pages/ui_page_detail.h": {
-      "bytes": 3354,
-      "sha256": "80d5a0d06b1c31491bf39eff361114ddbd1b405df2f604bf5e70591a53263769"
+      "bytes": 3264,
+      "sha256": "d116f238c2e2ccbc3af702c5818b163a7616ee31f26b3c9546f1c3eba1d652dc"
     },
     "pages/ui_page_main.c": {
-      "bytes": 12129,
-      "sha256": "914fb94d9875d36e7d47a7580a3c3727329913606a8b45f0bc4af7d7251d4601"
+      "bytes": 11819,
+      "sha256": "81a61fc41e4d77fa96af8cbd2d2228b9a319b8fb182e5b0f81c42095b7660945"
     },
     "pages/ui_page_main.h": {
-      "bytes": 3749,
-      "sha256": "5aa1af5171fae79a740ff086b9c80d3f95080465773ef821b3aa63c932e70dc4"
+      "bytes": 3657,
+      "sha256": "08669c51e783ee59e41534b5f2a1a6ab59b55a9abe44d244acfb82b0c1f1c64c"
     },
     "preview/preview_program.json": {
       "bytes": 10372,
@@ -72,8 +72,8 @@
       "sha256": "f34f9b59d567ccfaf8228e5a6c222b0b94c6a74f3cb4cb9dd1ccf24caf986a14"
     },
     "test_support/scenario_to_c.py": {
-      "bytes": 2242,
-      "sha256": "e6e3be2609a483c5f101d6ceb36f83d8208aa5ab0d8e2205ecd1cecedd12a065"
+      "bytes": 2724,
+      "sha256": "bc23d3719cff1a41700184143c89692229206aad96547dc6970f99967c70acc6"
     },
     "test_support/ui_data_test_vectors.json": {
       "bytes": 2073,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2069,
-      "sha256": "1ca9cdb225df2bc300d5e64b1306a5e6203189b8cfedc58864049ff02396a8dd"
+      "sha256": "105dffd6312906a59e69829d05c2f92e1f7e1ff65b6a399a38401e9f891dc6ba"
     },
     "ui_common.h": {
       "bytes": 481,
@@ -117,7 +117,7 @@
     },
     "ui_source_map.json": {
       "bytes": 3352,
-      "sha256": "ac720a44615121be304627dbfb44280418de87002b6355ee93053ae650b3d39d"
+      "sha256": "965d846d2ed565b373753a7b86d8a2fd2da7b7a9ea80d11a9169724c587c329f"
     },
     "ui_styles.c": {
       "bytes": 4096,
@@ -136,8 +136,8 @@
       "sha256": "8479e93009291e918dfae910232a3b1a10912bdf8e74cf5d6f5e8249e4b484d7"
     },
     "user/ui_data_port_v2_compat.h": {
-      "bytes": 1076,
-      "sha256": "53b7ab2274df8fbb712b6b85ed0def6987931538eb353b6ded591553cfecde38"
+      "bytes": 1145,
+      "sha256": "71435d9ef4178892fee70e9e7be8c96a8112cd750153d53ad70c6dc377021fa8"
     },
     "user/ui_device_data_port.c": {
       "bytes": 579,

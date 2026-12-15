@@ -9,7 +9,7 @@
 #include "ui_page_detail.h"
 
 #ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
-#define UI_PAGE_RUNTIME_TEXT_CAPACITY 256
+#define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
 #endif
 typedef enum {
     UI_ROUTE_DROPDOWN,

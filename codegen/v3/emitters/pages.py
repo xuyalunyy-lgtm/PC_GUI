@@ -123,7 +123,8 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     if project.translations:
         emit_locale_binding_flags(header, page)
     header.end_block(";")
-    emit_runtime_state_header(header, page, localized=bool(project.translations))
+    emit_runtime_state_header(header, page, localized=bool(project.translations),
+                              text_capacity=project.control_text_capacity)
 
     header.blank()
     header.line(f"bool ui_page_{page.name}_init({type_name} *page, lv_obj_t *parent, ui_router_t *router, const {hooks_name} *hooks, void *user_data);")

@@ -17,7 +17,7 @@
     "generated_c_files": 12
   },
   "rom_estimate_bytes": {
-    "generated_sources": 124944,
+    "generated_sources": 123657,
     "note": "未含 LVGL / 图片 / 字体 bin"
   },
   "ram_estimate_bytes": {

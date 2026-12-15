@@ -135,6 +135,8 @@ class ProjectIR:
     # Generated queues stay bounded and can be tuned by a device project
     # without changing the portable runtime API.
     string_capacity: int = 256
+    # Bytes kept per externally controlled text and per snapshotted label text.
+    control_text_capacity: int = 256
     event_queue_capacity: int = 32
     command_queue_capacity: int = 32
     palettes: dict = field(default_factory=dict)

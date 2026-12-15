@@ -2,6 +2,7 @@
 """Event callback emission for Generator API v3."""
 from __future__ import annotations
 
+from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
 from codegen.motion import emit_navigation
 from codegen.v3.capability import DEFAULT_REGISTRY
@@ -103,12 +104,12 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
                         source.line("ui_data_value_t command_payload = { .type = UI_DATA_VALUE_COLOR, .as.color = 0x%06Xu };" % color_value)
                         payload_expr = "&command_payload"
                     else:
-                        source.line("ui_data_value_t command_payload = { .type = UI_DATA_VALUE_STRING, .as.string = %s };" % __import__('json').dumps(value, ensure_ascii=True))
+                        source.line("ui_data_value_t command_payload = { .type = UI_DATA_VALUE_STRING, .as.string = %s };" % c_utf8_string(value))
                         payload_expr = "&command_payload"
                 else:
-                    source.line("ui_data_value_t command_payload = { .type = UI_DATA_VALUE_STRING, .as.string = %s };" % __import__('json').dumps(value, ensure_ascii=True))
+                    source.line("ui_data_value_t command_payload = { .type = UI_DATA_VALUE_STRING, .as.string = %s };" % c_utf8_string(str(value)))
                     payload_expr = "&command_payload"
-        source.line(f"{{ ui_data_bindings_t *bindings = ui_router_data_bindings({owner}->router); if (bindings) (void)ui_data_bindings_command(bindings, {__import__('json').dumps(payload.command)}, {payload_expr}); }}")
+        source.line(f"{{ ui_data_bindings_t *bindings = ui_router_data_bindings({owner}->router); if (bindings) (void)ui_data_bindings_command(bindings, {c_utf8_string(payload.command)}, {payload_expr}); }}")
         return
     if event.action == EventAction.SET and isinstance(payload, EventActionSet):
         target = by_id.get(payload.target)

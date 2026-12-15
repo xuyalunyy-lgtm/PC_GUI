@@ -69,13 +69,11 @@ struct ui_page_detail_t {
 };
 
 #ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
-#define UI_PAGE_RUNTIME_TEXT_CAPACITY 256
+#define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
 #endif
 typedef struct {
     bool captured;
     bool back_btn_visible;
-    char back_btn_text[UI_PAGE_RUNTIME_TEXT_CAPACITY];
-    bool back_btn_text_truncated;
     bool mode_dd_visible;
     int32_t mode_dd_value;
 } ui_page_detail_runtime_state_t;
