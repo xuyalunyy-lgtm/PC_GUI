@@ -892,8 +892,9 @@
     const picker = byId("add-widget-popover");
     const summary = toolbar.querySelector(".toolbar-more summary");
     summary.click();
-    requireWorkflow(byId("language").getClientRects().length && byId("language").labels.length,
-      "The workspace menu did not expose its language control");
+    // The interface language switch is hidden until an English catalog ships; the theme switch lives in the same menu.
+    requireWorkflow(byId("workspace-theme").getClientRects().length && byId("workspace-theme").labels.length,
+      "The workspace menu did not expose its theme control");
     keyboard(summary, "Escape");
     requireWorkflow(!summary.parentElement.open && document.activeElement === summary, "Esc lost focus from the workspace menu");
 
@@ -981,7 +982,9 @@
     const create = chrome.commands.execute("new");
     await waitFor(() => byId("project-starter-dialog").open, "starter picker");
     requireWorkflow(byId("starter-options").children.length === 4, "Missing project starter");
-    byId("starter-options").querySelector('[value="industrial"]').click();
+    // The wizard selects a starter card first and creates the project on submit.
+    byId("starter-options").querySelector('[data-starter="industrial"]').click();
+    byId("project-starter-dialog").querySelector('button[value="create"]').click();
     await create;
     await waitFor(() => bridge.snapshot.project === "industrial", "industrial starter");
     const widgets = () => bridge.snapshot.pages[0].widgets;
