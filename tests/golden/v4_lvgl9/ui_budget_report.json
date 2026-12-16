@@ -4,6 +4,7 @@
     "pointer_bytes": 4,
     "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
     "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
+    "data_bindings_proxy": "ui_data_bindings_t 按数据契约容量计算（字符串、事件队列、命令队列），条目按 8 字节对齐",
     "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
     "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定"
   },
@@ -22,8 +23,13 @@
   },
   "ram_estimate_bytes": {
     "static_context": 144,
-    "data_bindings_context": 32,
-    "data_binding_cache_entry": 20,
+    "data_bindings_context": 55996,
+    "data_binding_cache_entry": 1404,
+    "data_binding_capacities": {
+      "string": 256,
+      "event_queue": 32,
+      "command_queue": 32
+    },
     "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆"
   },
   "data_port": {

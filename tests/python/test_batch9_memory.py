@@ -12,6 +12,7 @@ from PIL import Image
 
 from application.resource_budget import resource_report
 from codegen.board_scaffolds import _emit_esp_idf
+from codegen.v3.resources import data_bindings_bytes
 from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
 
@@ -74,6 +75,47 @@ class EspIdfScaffoldTests(unittest.TestCase):
         # ui_project_init stores the pointer; a local would dangle once the caller returns.
         self.assertIn("static ui_project_hooks_t hooks;", text)
         self.assertNotIn("\nui_project_hooks_t hooks;", text)
+
+
+class RamEstimateTests(unittest.TestCase):
+    def _report(self, spec: dict, images: Path | None = None) -> dict:
+        return resource_report(spec, ProjectAssets(image_dir=images) if images else ProjectAssets())
+
+    def test_widget_heap_follows_the_lvgl_version(self) -> None:
+        v9 = self._report(_project())
+        v8 = self._report(_project(lvgl_version="8", lvgl_release="8.4.0"))
+        page9, page8 = v9["pages"][0]["ram"], v8["pages"][0]["ram"]
+        # page root + button with label + arc with label, measured per version
+        self.assertEqual(page9, 168 + 410 + 421)
+        self.assertEqual(page8, 148 + 320 + 310)
+
+    def test_an_animated_gif_costs_its_decoder_and_a_full_canvas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            frames = [Image.new("RGB", (64, 48), color) for color in ("red", "blue")]
+            frames[0].save(folder / "anim.gif", save_all=True, append_images=frames[1:], duration=100, loop=0)
+            spec = _project()
+            spec["pages"][1]["widgets"].append({"id": "movie", "type": "image", "asset": "anim.gif",
+                                                "x": 0, "y": 30, "width": 64, "height": 48})
+            report = self._report(spec, folder)
+        page = {p["name"]: p["ram"] for p in report["pages"]}["next"]
+        self.assertEqual(page, 168 + 213 + 157 + 24_404 + 4 * 64 * 48)
+        self.assertEqual(report["ram"], page)
+
+    def test_v4_counts_the_resident_context_and_two_pages_during_navigation(self) -> None:
+        report = self._report(_project(generator_api_version=4))
+        pages = sorted((p["ram"] for p in report["pages"]), reverse=True)
+        self.assertEqual(report["transition_ram"], pages[0] + pages[1])
+        self.assertGreater(report["static_ram"], 50_000, "default data-binding queues")
+        self.assertEqual(report["peak_ram"], report["static_ram"] + report["transition_ram"])
+        v2 = self._report(_project())
+        self.assertEqual((v2["transition_ram"], v2["static_ram"]), (v2["ram"], 0))
+
+    def test_data_binding_context_tracks_its_capacities(self) -> None:
+        default = data_bindings_bytes(0, 256, 32, 32)
+        self.assertAlmostEqual(default, 55_604, delta=55_604 * 0.02)  # measured on a 32-bit build
+        self.assertLess(data_bindings_bytes(0, 32, 2, 2), 2_000)
+        self.assertEqual(data_bindings_bytes(3, 256, 32, 32) - default, 2 * (1_400 + 4))
 
 
 if __name__ == "__main__":

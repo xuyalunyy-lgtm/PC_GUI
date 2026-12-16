@@ -25,6 +25,23 @@ class ResourceRecord:
     users: tuple[str, ...]
 
 
+def data_bindings_bytes(points: int, string_capacity: int, event_capacity: int, command_capacity: int) -> int:
+    """Size of the generated ``ui_data_bindings_t`` on a 32-bit MCU.
+
+    Each queued event carries one text buffer of ``string_capacity`` bytes,
+    each command event three, each pending command two, and each cached data
+    point five (current, previous, data, queued and failed text). Entries are
+    rounded to 8 bytes as on Cortex-M, where 64-bit fields are 8-byte aligned.
+    With the default capacities (256 B, 32 events, 32 commands) this gives
+    about 56 KB even without data points; a 32-bit x86 build measured 55,604 B.
+    """
+    def entry(fixed: int, texts: int) -> int:
+        return -(-(fixed + texts * string_capacity) // 8) * 8  # 8-byte aligned
+    return (64 + event_capacity * entry(60, 1)
+            + command_capacity * (entry(52, 3) + entry(44, 2))
+            + max(1, points) * (entry(116, 5) + 4))
+
+
 def _digest_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 

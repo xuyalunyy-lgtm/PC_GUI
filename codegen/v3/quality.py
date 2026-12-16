@@ -10,7 +10,7 @@ from typing import Any
 
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
-from codegen.v3.resources import collect_resources, estimate_context_bytes
+from codegen.v3.resources import collect_resources, data_bindings_bytes, estimate_context_bytes
 from infrastructure.assets import missing_image_message
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 
@@ -154,12 +154,11 @@ def build_budget_report(
         static_ram += int(page_info["pointer_fields"]) * pointer_bytes
     static_ram += int(context["router"]["history_capacity"]) * pointer_bytes
     static_ram += int(context["router"]["page_unions"]) * pointer_bytes
-    # ui_data_bindings_t retains the last value per declared point so a newly
-    # activated page can be populated from push data without a simulator or a
-    # transport-specific global cache.  The estimate deliberately rounds a
-    # value entry up to its likely 32-bit alignment boundary.
-    data_cache_entry = pointer_bytes + 8 + 4 + 4
-    data_binding_context = pointer_bytes * 2 + 4 + max(1, len(project.data_points)) * data_cache_entry
+    # ui_data_bindings_t keeps event and command queues and, per data point,
+    # five text buffers; its size follows the data contract's capacities.
+    capacities = (project.string_capacity, project.event_queue_capacity, project.command_queue_capacity)
+    data_binding_context = data_bindings_bytes(len(project.data_points), *capacities)
+    data_cache_entry = data_bindings_bytes(2, *capacities) - data_bindings_bytes(1, *capacities)
 
     return {
         "schema": "ui_budget.v1",
@@ -167,6 +166,7 @@ def build_budget_report(
             "pointer_bytes": pointer_bytes,
             "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
             "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
+            "data_bindings_proxy": "ui_data_bindings_t 按数据契约容量计算（字符串、事件队列、命令队列），条目按 8 字节对齐",
             "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
             "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定",
         },
@@ -187,6 +187,7 @@ def build_budget_report(
             "static_context": static_ram,
             "data_bindings_context": data_binding_context,
             "data_binding_cache_entry": data_cache_entry,
+            "data_binding_capacities": dict(zip(("string", "event_queue", "command_queue"), capacities)),
             "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆",
         },
         "data_port": {

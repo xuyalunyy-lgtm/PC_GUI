@@ -96,8 +96,8 @@
       "sha256": "ca566dc6b6b9560dd0dbb60f941da69c364165045c4deaa9c6dcb307e9862d01"
     },
     "ui_budget_report.json": {
-      "bytes": 2069,
-      "sha256": "a2378c8e100180cb44aa236b174b13d13e1c8e7eee50aec9831eae814fe4dc14"
+      "bytes": 2335,
+      "sha256": "5eb29d4ddc16ff14167c12455e10a13e5e0900d221830185e897d66e94060f01"
     },
     "ui_common.h": {
       "bytes": 481,

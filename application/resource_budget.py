@@ -16,6 +16,42 @@ from domain.project import normalize_project, ordered_widgets, project_font_size
 from infrastructure.lvgl_simulator import project_text
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs
 
+# LVGL heap per widget as the generator creates it (position and size set,
+# button and arc labels centered with the shared const style, default theme),
+# measured on a 32-bit build with LVGL's built-in allocator, 20 of each type.
+# User style properties and copied text come on top of these.
+_WIDGET_HEAP = {
+    "9": {"container": 123, "label": 213, "button": 219, "button+text": 410, "switch": 198, "checkbox": 182,
+          "slider": 349, "bar": 213, "arc": 421, "led": 156, "spinner": 447, "dropdown": 565, "roller": 449,
+          "textarea": 562, "spinbox": 562, "chart": 308, "table": 434, "tabview": 1677, "tileview": 424,
+          "list": 1406, "line": 164, "spangroup": 180, "image": 157, "scale": 255, "keyboard": 1116},
+    "8": {"container": 113, "label": 161, "button": 190, "button+text": 320, "switch": 203, "checkbox": 173,
+          "slider": 281, "bar": 195, "arc": 310, "led": 125, "spinner": 331, "dropdown": 460, "roller": 345,
+          "textarea": 414, "spinbox": 414, "chart": 309, "table": 380, "tabview": 784, "tileview": 366,
+          "list": 1095, "line": 143, "spangroup": 163, "image": 124, "scale": 113, "keyboard": 657},
+}
+_WIDGET_ALIASES = {"custom_container": "container", "meter": "scale"}
+# The page root (styles removed, project font set).
+_PAGE_ROOT_HEAP = {"9": 168, "8": 148}
+# lv_gif decodes into a width x height ARGB8888 canvas; this is the decoder's
+# own state on top (measured at 64x48 and 200x150 on both versions).
+_GIF_DECODER_HEAP = {"9": 24_404, "8": 1_788}
+# One running lv_anim_t (entry animations, animated value changes).
+_ANIMATION_HEAP = {"9": 144, "8": 108}
+# Widgets whose text the generator copies into the heap (set_text, not set_text_static).
+_COPIED_TEXT = {"textarea", "roller"}
+
+
+def _widget_heap(kind: str, text: str, version: str) -> int:
+    table = _WIDGET_HEAP[version]
+    if kind == "button" and text:
+        return table["button+text"]
+    if kind == "tabview":
+        # Measured with two tabs; each further tab adds a content page and its tab button.
+        tabs = 1 + text.count("\n")
+        return table["tabview"] + max(0, tabs - 2) * (table["container"] + table["button"])
+    return table.get(_WIDGET_ALIASES.get(kind, kind), table["container"])
+
 
 def _extent(value, available: float) -> float:
     if isinstance(value, str) and value.endswith("%"):
@@ -34,7 +70,8 @@ def _asset(name: str, resources: ProjectAssets, v8: bool, first_frame: bool, req
             return row
         with Image.open(file) as image:
             if image.format == "GIF" and not first_frame:
-                row.update(format="GIF 压缩流（按源文件估算）", bytes=file.stat().st_size)
+                row.update(format="GIF 压缩流（按源文件估算）", bytes=file.stat().st_size,
+                           width=image.width, height=image.height)
             elif v8:
                 alpha = image.convert("RGBA").getchannel("A").getextrema()[0] < 255
                 row.update(format="RGB565+A" if alpha else "RGB565", bytes=image.width * image.height * (3 if alpha else 2))
@@ -65,6 +102,7 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             fonts.append({"font_id": fid, "label": named_reg[fid].get("label") or fid, "size": size, "bpp": nf_bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
     screen = project["screen"]
     v8 = project_target(project).major == "8"
+    lvgl = "8" if v8 else "9"
     assets = {}
     first_frame = v8 and project.get("lvgl8_gif_mode") == "first_frame"
     for _, _, name in iter_asset_refs(project):
@@ -80,11 +118,18 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     refs = {}
     inline_by_widget = {}
     api = resolve_generation_target(project)
+    static_ram = 0
     if api >= 3:
         from codegen.v3.lower import lower_project
         ir = lower_project(project, generator_api_version=api)
         embed_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
         plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_font)
+        # Held for the whole run, outside the LVGL heap: the data-binding
+        # context and the router's two page slots.
+        from codegen.v3.resources import data_bindings_bytes, estimate_context_bytes
+        largest_page = max((int(p["pointer_fields"]) for p in estimate_context_bytes(ir)["pages"].values()), default=0)
+        static_ram = (data_bindings_bytes(len(ir.data_points), ir.string_capacity, ir.event_queue_capacity,
+                                          ir.command_queue_capacity) + 2 * 4 * largest_page)
         for prefix, scopes in (("", ir.pages), ("component:", ir.components)):
             for scope in scopes:
                 for w in scope.widgets:
@@ -108,7 +153,8 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
         nonlocal inline_count
         if prefix in cache:
             return cache[prefix]
-        totals = Counter(objects=1, ram=128, saved_style_ram=0)
+        root = _WIDGET_HEAP[lvgl]["container"] if prefix.startswith("component:") else _PAGE_ROOT_HEAP[lvgl]
+        totals = Counter(objects=1, ram=root, saved_style_ram=0)
         width, height = (scope.get(k, screen[k]) for k in ("width", "height"))
         sizes = {}
         for w in ordered_widgets(list(scope.get("widgets", []))):
@@ -150,7 +196,15 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             inline_count += inline
             style_ram, saved = plan.object_ram(attached, inline)
             totals["saved_style_ram"] += saved
-            totals["ram"] += count * 128 + len(text.encode("utf-8")) + style_ram + 48 * animated
+            heap = 0 if kind == "component" else _widget_heap(kind, text, lvgl)
+            gif = assets.get(str(name).replace("\\", "/")) if name and name.lower().endswith(".gif") else None
+            if gif and gif.get("width") and not first_frame:
+                heap += _GIF_DECODER_HEAP[lvgl] + 4 * gif["width"] * gif["height"]
+            if w.get("animation"):
+                heap += _ANIMATION_HEAP[lvgl]
+            if kind in _COPIED_TEXT:
+                heap += len(text.encode("utf-8")) + 1
+            totals["ram"] += heap + style_ram
         cache[prefix] = totals
         return totals
 
@@ -166,17 +220,23 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     style_budget["dynamic_inline"] = inline_count
     flash = sum(row["bytes"] for row in fonts) + sum(row["bytes"] or 0 for row in assets.values()) + style_budget["flash"]
     ram = max((p["ram"] for p in pages), default=0)
+    # API v3/v4 routers build the next page before deleting the current one,
+    # so a page change briefly holds two pages; v2 deletes first.
+    largest = sorted((p["ram"] for p in pages), reverse=True)
+    transition_ram = sum(largest[:2]) if api >= 3 else ram
+    peak_ram = static_ram + transition_ram
     style_budget["page_ram_saved"] = {p["name"]: p["saved_style_ram"] for p in pages}
     style_budget["ram_saved"] = max(style_budget["page_ram_saved"].values(), default=0)
     style_budget["peak_ram_reduction"] = max((p["ram"] + p["saved_style_ram"] for p in pages), default=0) - ram
     limits = project.get("resource_budget") or {}
     for field, value, tip in (("flash", flash, "合并字号、裁切图片或缩小 GIF。"),
-                              ("ram", ram, "减少同页对象、拆分页面或复用控件。")):
+                              ("ram", peak_ram, "减少同页对象、拆分页面或复用控件；GIF 每个实例要占整帧画布。")):
         limit = limits.get(field + "_kb")
         if limit and value > limit * 1024:
             warnings.append(dict(page_id="", widget_id="", code="budget." + field,
-                                 message=f"{field.upper()} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
+                                 message=f"{'RAM 峰值' if field == 'ram' else 'FLASH'} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
     return dict(fonts=fonts, assets=list(assets.values()), pages=pages, flash=flash, ram=ram,
+                transition_ram=transition_ram, static_ram=static_ram, peak_ram=peak_ram,
                 styles=style_budget, limits=limits, warnings=warnings, image_format=spec.get("image_format", "ARGB8888"),
                 image_formats=spec.get("image_formats", {}), project_font=spec.get("project_font", {}), project_fonts=list(spec.get("project_fonts") or []),
                 image_saved_bytes=sum(a.get("saved_bytes", 0) for a in assets.values()))
