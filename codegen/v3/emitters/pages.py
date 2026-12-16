@@ -6,6 +6,7 @@ from codegen.presentation import page_timeline_init
 from codegen.component_props import instance_assets
 
 from codegen.cwriter import CWriter
+from codegen.pipeline import include_styles_header
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags
 from codegen.runtime_state import (
     emit_runtime_state_declarations,
@@ -166,8 +167,8 @@ def emit_page_source(
     source.comment(f"Generated page source v{project.generator_api_version}: {page.name}")
     source.include_local(f"ui_page_{page.name}.h")
     source.include_local("ui_router.h")
-    if pool_plan.pools:
-        source.include_local("ui_styles.h")
+    # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
+    styles_include = source.mark()
     source.include_sys("string.h")
     source.include_sys("stdbool.h")
     if embed_font:
@@ -322,6 +323,7 @@ def emit_page_source(
         source.line(f"if ({widget_access(widget)}) lv_group_add_obj(group, {widget_access(widget)});")
     source.end_block()
     source.line(END)
+    include_styles_header(source, styles_include, pooled=bool(pool_plan.pools))
     return source.text()
 
 

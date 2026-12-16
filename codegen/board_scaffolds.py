@@ -140,7 +140,7 @@ def _emit_esp_idf(
         f"}}"
         if api_version == 2 else
         f"static ui_project_t ui;\n"
-        f"ui_project_hooks_t hooks;\n"
+        f"static ui_project_hooks_t hooks;  /* ui_project_init keeps this pointer */\n"
         f"ui_project_hooks_init(&hooks);\n"
         f"if (ui_project_init(&ui, lv_screen_active(), &hooks, NULL) && encoder_group) {{\n"
         f"    ui_page_{initial_page}_register_group(ui_router_page_{initial_page}(&ui.router), encoder_group);\n"

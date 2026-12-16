@@ -60,7 +60,7 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
         page->power_btn_label = lv_label_create(page->power_btn);
         if (!page->power_btn_label) goto fail;
         lv_label_set_text_static(page->power_btn_label, "Start");
-        lv_obj_center(page->power_btn_label);
+        lv_obj_add_style(page->power_btn_label, (lv_style_t *)&ui_style_center, LV_PART_MAIN);
     }
     lv_obj_add_style(page->power_btn, (lv_style_t *)&ui_style_4cc353fd65f7, LV_PART_MAIN);
     lv_obj_add_style(page->power_btn, (lv_style_t *)&ui_style_7ea8dd10fa56, LV_PART_MAIN | LV_STATE_PRESSED);

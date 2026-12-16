@@ -12,6 +12,7 @@ extern const lv_style_t ui_style_543c6e8d89eb;
 extern const lv_style_t ui_style_4cc353fd65f7;
 extern const lv_style_t ui_style_7ea8dd10fa56;
 extern const lv_style_t ui_style_bf4f3c2017cc;
+extern const lv_style_t ui_style_center;
 
 #ifdef __cplusplus
 }

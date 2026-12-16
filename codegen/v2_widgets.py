@@ -8,7 +8,7 @@ from typing import Any
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
-from codegen.pipeline import emit_const_style_tables
+from codegen.pipeline import center_in_parent, emit_const_style_tables, include_styles_header
 from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
@@ -329,8 +329,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 uses_pooled_styles = True
                 if style_pool is None:
                     register_pooled_style(local_pooled, props)
-    if uses_pooled_styles and style_pool is not None:
-        source.include_local("ui_styles.h")
+    # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
+    styles_include = source.mark()
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     comp_pooled = style_pool if style_pool is not None else local_pooled
@@ -398,7 +398,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             source.line(f"lv_obj_t *{label_ident} = lv_label_create({obj});")
             source.line(f"if (!{label_ident}) goto fail;")
             source.line(f"lv_label_set_text_static({label_ident}, {c_utf8_string(str(widget.props['text']))});")
-            source.line(f"lv_obj_center({label_ident});")
+            center_in_parent(source, label_ident)
         if "text" in widget.props:
             emit_text_options_widget(source, widget.type, obj, text=str(widget.props["text"]))
     if component.visual_props:
@@ -484,4 +484,5 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     if catalog:
         catalog.component_function(header, source, component, version, v2_access=component_widget_expr)
     header.end_cpp_guard()
+    include_styles_header(source, styles_include, pooled=uses_pooled_styles and style_pool is not None)
     return header.text(), source.text()

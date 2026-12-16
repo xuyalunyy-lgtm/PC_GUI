@@ -5,6 +5,7 @@ from typing import Any
 
 from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
+from codegen.pipeline import center_in_parent
 
 
 _TEXT_OPTION_SETTERS = {
@@ -39,13 +40,13 @@ def emit_range_widget(
                 source.line(f"{arc_label_expr} = lv_label_create({obj});")
                 source.line(f"if (!{arc_label_expr}) {arc_label_fail}")
                 source.line(f"lv_label_set_text_static({arc_label_expr}, {c_utf8_string(label_text)});")
-                source.line(f"lv_obj_center({arc_label_expr});")
+                center_in_parent(source, arc_label_expr)
                 source._indent -= 1
                 source.line("}")
             else:
                 source.line(f"{arc_label_expr} = lv_label_create({obj});")
                 source.line(f"lv_label_set_text_static({arc_label_expr}, {c_utf8_string(label_text)});")
-                source.line(f"lv_obj_center({arc_label_expr});")
+                center_in_parent(source, arc_label_expr)
     else:
         source.line(f"lv_{widget_type}_set_value({obj}, {value}, LV_ANIM_OFF);")
     if widget_type == "bar":

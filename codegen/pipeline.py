@@ -60,6 +60,26 @@ def _rgb_int(value: Any) -> int:
     return int(text, 16)
 
 
+# One const style in flash that centers a child in its parent. Buttons' and
+# arcs' labels use it instead of lv_obj_center(), which stores align, x and y
+# as three local style properties per label on the LVGL heap (about 28 B each
+# on LVGL 9.5, measured). Defined in ui_styles.c, declared in ui_styles.h.
+CENTER_STYLE_POOL = {"center": {"align": "center"}}
+CENTER_STYLE = "ui_style_center"
+
+
+def include_styles_header(source: CWriter, at: int, *, pooled: bool) -> None:
+    """Include ui_styles.h at ``at`` if the file uses a pooled style or the centering style."""
+    if pooled or source.mentions(CENTER_STYLE, since=at):
+        source.insert_line(at, '#include "ui_styles.h"')
+
+
+def center_in_parent(source: CWriter, obj: str) -> None:
+    """Center ``obj`` in its parent with the shared const style (no heap)."""
+    # LVGL 8 takes a non-const lv_style_t *; the cast is harmless on LVGL 9.
+    source.line(f"lv_obj_add_style({obj}, (lv_style_t *)&{CENTER_STYLE}, LV_PART_MAIN);")
+
+
 def emit_const_style_tables(
     source: CWriter,
     pools: Mapping[str, Any],
@@ -109,6 +129,8 @@ def emit_const_style_tables(
                     field_expr = f".color = LV_COLOR_MAKE({channels})"
                 elif key == "bg_grad_dir":
                     field_expr = f".num = LV_GRAD_DIR_{value.upper()}"
+                elif key == "align":
+                    field_expr = f".num = LV_ALIGN_{str(value).upper()}"
                 elif key == "text_align":
                     token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
                     if not token:

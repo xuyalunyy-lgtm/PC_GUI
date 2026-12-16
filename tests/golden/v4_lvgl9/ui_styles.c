@@ -65,3 +65,16 @@ static const lv_style_const_prop_t ui_style_d152860ec5abfb58_props[] = {
 };
 LV_STYLE_CONST_INIT(ui_style_d152860ec5abfb58, (void *)ui_style_d152860ec5abfb58_props);
 #undef UI_STYLE_PROPERTY
+
+#if LVGL_VERSION_MAJOR == 8 || LV_VERSION_CHECK(9, 2, 0)
+#define UI_STYLE_PROPERTY(id) (id)
+#else
+/* LVGL 9.0/9.1 store pointers to property IDs in const styles. */
+#define UI_STYLE_PROPERTY(id) (&(const lv_style_prop_t){ (id) })
+#endif
+static const lv_style_const_prop_t ui_style_center_props[] = {
+    { UI_STYLE_PROPERTY(LV_STYLE_ALIGN), { .num = LV_ALIGN_CENTER } },
+    LV_STYLE_CONST_PROPS_END
+};
+LV_STYLE_CONST_INIT(ui_style_center, (void *)ui_style_center_props);
+#undef UI_STYLE_PROPERTY

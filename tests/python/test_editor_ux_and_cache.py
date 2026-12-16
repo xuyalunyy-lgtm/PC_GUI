@@ -610,7 +610,8 @@ class EditorUxAndCacheTests(unittest.TestCase):
             out = Path(tmp)
             generate_v2(spec, out)
             styles_c = (out / "ui_styles.c").read_text(encoding="utf-8")
-            self.assertEqual(styles_c.count("LV_STYLE_CONST_INIT(ui_style_"), 1)
+            pooled = styles_c.count("LV_STYLE_CONST_INIT(ui_style_") - styles_c.count("LV_STYLE_CONST_INIT(ui_style_center,")
+            self.assertEqual(pooled, 1)
             for rel in ("pages/ui_page_p1.c", "pages/ui_page_p2.c", "components/ui_component_chip.c"):
                 src = (out / rel).read_text(encoding="utf-8")
                 self.assertIn('#include "ui_styles.h"', src, rel)

@@ -25,6 +25,7 @@ from codegen.v3.emitters._util import (
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
 from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles
 from codegen.c_support import c_utf8_string
+from codegen.pipeline import center_in_parent
 
 
 def _creator(widget: WidgetIR, project: ProjectIR) -> str:
@@ -158,7 +159,7 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
         label = internal(widget.button_label_ident)
         source.line(f"{label} = lv_label_create({obj});")
         source.line(f"lv_label_set_text_static({label}, {c_utf8_string(widget.text or '')});")
-        source.line(f"lv_obj_center({label});")
+        center_in_parent(source, label)
     if widget.kind == WidgetKind.IMAGE and widget.asset:
         emit_image_source(source, widget, obj)
     if widget.kind in {WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC}:

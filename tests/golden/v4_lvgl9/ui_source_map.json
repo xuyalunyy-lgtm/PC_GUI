@@ -16,7 +16,7 @@
     {"dsl_path":"/pages/0/widgets/power_btn/style","file":"ui_styles.c","line":40,"end_line":46,"marker_line":39,"entity":"style","object_id":"power_btn","page_or_component":"ui_styles.c"},
     {"dsl_path":"/pages/0/widgets/power_btn/styles/0/props","file":"ui_styles.c","line":48,"end_line":53,"marker_line":47,"entity":"style","object_id":"power_btn","page_or_component":"ui_styles.c"},
     {"dsl_path":"/pages/0/widgets/power_btn/styles/1/props","file":"ui_styles.c","line":55,"end_line":60,"marker_line":54,"entity":"style","object_id":"power_btn","page_or_component":"ui_styles.c"},
-    {"dsl_path":"/components/0/widgets/lbl/style","file":"ui_styles.c","line":62,"end_line":67,"marker_line":61,"entity":"style","object_id":"lbl","page_or_component":"ui_styles.c"}
+    {"dsl_path":"/components/0/widgets/lbl/style","file":"ui_styles.c","line":62,"end_line":80,"marker_line":61,"entity":"style","object_id":"lbl","page_or_component":"ui_styles.c"}
   ],
   "note": "行号来自生成器写入的机器可读 marker；重新生成后映射自动更新"
 }

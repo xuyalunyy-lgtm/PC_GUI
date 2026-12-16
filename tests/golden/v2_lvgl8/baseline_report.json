@@ -24,16 +24,16 @@
       "sha256": "65e8d1465322a5cc115e3641636ed1eaaf26ee7dd10429d9d5416a25aefe53a6"
     },
     "pages/ui_page_detail.c": {
-      "bytes": 3666,
-      "sha256": "89746484aed95f11a437a0adad464c26f8ba499ead0223c4662cfdca168091d0"
+      "bytes": 3738,
+      "sha256": "c9f14995d579b8cc6d593780350592efc050c050d7cb79ab5e3d010e5355011f"
     },
     "pages/ui_page_detail.h": {
       "bytes": 1110,
       "sha256": "ba7e69c34f40ea85a3924289b4d2acdc2230c20ea817b6cac98bbd1abafa9a44"
     },
     "pages/ui_page_main.c": {
-      "bytes": 6068,
-      "sha256": "c7a6aabdcb0db18f351d2ac1c2b21696c5ff1503b5f84fa0523ce9541a04ad49"
+      "bytes": 6117,
+      "sha256": "75412ad81ff4d1687a3f3ada7a29f1b38b6da07099680aa76a0c1d5324a0cc06"
     },
     "pages/ui_page_main.h": {
       "bytes": 1560,
@@ -72,12 +72,12 @@
       "sha256": "ddc42b615d79d4cc3f3ea6dadcd9feba3ad416246b72782672287bff3b58e5c0"
     },
     "ui_styles.c": {
-      "bytes": 2883,
-      "sha256": "cac2fcbcc30e924ed343441d00c0425dad95370d57773986a3e653152fb5e2e5"
+      "bytes": 3344,
+      "sha256": "d13be7b15c98eae18e5b4b4dc54bb0421ab96517266311f9832aab510e5fd60c"
     },
     "ui_styles.h": {
-      "bytes": 432,
-      "sha256": "c32b46d6e6127ba9d84a8c82214480bc53ef827bcfa0ae4f1169cf08435e8173"
+      "bytes": 473,
+      "sha256": "e3a8d7e077318b28c109876ebe5adce446b4be62a31d914ae8b88a7e49f34b29"
     },
     "user/ui_user_hooks.c": {
       "bytes": 203,

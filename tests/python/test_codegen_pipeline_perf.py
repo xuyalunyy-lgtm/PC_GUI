@@ -187,7 +187,9 @@ class TestCodegenPipelineAndPerf(unittest.TestCase):
 
                 self.assertIn(f"extern const lv_style_t {symbol};", header)
                 self.assertEqual(shared.count(f"LV_STYLE_CONST_INIT({symbol},"), 1)
-                self.assertEqual(shared.count("LV_STYLE_CONST_INIT("), 5)
+                # Five pooled styles plus the shared label-centering style.
+                self.assertEqual(shared.count("LV_STYLE_CONST_INIT("), 6)
+                self.assertEqual(shared.count("LV_STYLE_CONST_INIT(ui_style_center,"), 1)
                 exported = json.loads((out / "ui_budget_report.json").read_bytes())["styles"]
                 panel = resource_report(spec, ProjectAssets())["styles"]
                 self.assertEqual(exported, {key: panel[key] for key in exported})

@@ -6,6 +6,7 @@ from codegen.component_props import emit_visual_prop, field_type
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.pipeline import include_styles_header
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
@@ -290,8 +291,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
     source.include_local(f"ui_component_{name}.h")
     if catalog:
         source.include_local("ui_i18n.h")
-    if pool_plan.pools:
-        source.include_local("ui_styles.h")
+    # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
+    styles_include = source.mark()
     if embed_font:
         source.include_local("ui_project_font.h")
     if project.generator_api_version >= 4:
@@ -423,4 +424,5 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         catalog.component_function(header, source, component, project.lvgl_version)
     header.end_cpp_guard()
     source.line(END)
+    include_styles_header(source, styles_include, pooled=bool(pool_plan.pools))
     return header.text(), source.text()

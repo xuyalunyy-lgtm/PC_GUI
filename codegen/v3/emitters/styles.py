@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from codegen.cwriter import CWriter
 from codegen.motion import emit_entry
-from codegen.pipeline import emit_const_style_tables
+from codegen.pipeline import CENTER_STYLE, CENTER_STYLE_POOL, emit_const_style_tables
 from codegen.v3.emitters._util import style_obj_target, widget_access
 from codegen.v3.ir import ComponentIR, PageIR, WidgetIR
 from codegen.v3.types import Color
@@ -122,7 +122,9 @@ def emit_style_files(plan: StylePoolPlan, *, embed_font: bool) -> tuple[str, str
     with header.cpp_guard():
         for key in plan.pools:
             header.line(f"extern const lv_style_t ui_style_{key};")
+        header.line(f"extern const lv_style_t {CENTER_STYLE};")
     emit_const_style_tables(source, plan.pools, external=True, embed_font=embed_font, origins=plan.origins)
+    emit_const_style_tables(source, CENTER_STYLE_POOL, external=True)
     return header.text(), source.text()
 
 

@@ -37,7 +37,7 @@ bool ui_page_detail_init(ui_page_detail_t *page, lv_obj_t *parent, ui_router_t *
     lv_obj_set_size(page->widgets.back_btn, 90, 32);
     page->internal.back_btn_label = lv_label_create(page->widgets.back_btn);
     lv_label_set_text_static(page->internal.back_btn_label, "Back");
-    lv_obj_center(page->internal.back_btn_label);
+    lv_obj_add_style(page->internal.back_btn_label, (lv_style_t *)&ui_style_center, LV_PART_MAIN);
     /* @ui-source {"dsl_path":"/pages/1/widgets/mode_dd","entity":"widget","object_id":"mode_dd"} */
     page->widgets.mode_dd = lv_dropdown_create(page->root);
     if (!page->widgets.mode_dd) { ui_page_detail_deinit(page); return false; }

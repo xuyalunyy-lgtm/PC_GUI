@@ -7,6 +7,7 @@
 #include "ui_project_font.h"
 
 /* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */
+#include "ui_styles.h"
 
 static void back_btn_clicked_event_cb(lv_event_t *e) {
     ui_page_detail_t *page = (ui_page_detail_t *)lv_event_get_user_data(e);
@@ -38,7 +39,7 @@ bool ui_page_detail_init(ui_page_detail_t *page, lv_obj_t *parent, ui_router_t *
         page->back_btn_label = lv_label_create(page->back_btn);
         if (!page->back_btn_label) goto fail;
         lv_label_set_text_static(page->back_btn_label, "Back");
-        lv_obj_center(page->back_btn_label);
+        lv_obj_add_style(page->back_btn_label, (lv_style_t *)&ui_style_center, LV_PART_MAIN);
     }
     lv_obj_add_event_cb(page->back_btn, back_btn_clicked_event_cb, LV_EVENT_CLICKED, page);
     /* @ui-source {"dsl_path":"/pages/1/widgets/mode_dd","entity":"widget","object_id":"mode_dd"} */

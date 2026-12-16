@@ -32,7 +32,11 @@ from codegen.ir import BindingIR, PageIR, PixelSize, ProjectIR, WidgetIR
 from codegen.lower import lower_project
 from codegen.pipeline import (
     DeliveryCollector,
+    CENTER_STYLE,
+    CENTER_STYLE_POOL,
+    center_in_parent,
     emit_const_style_tables,
+    include_styles_header,
     materialize_generation_assets,
     prepare_generation_target,
 )
@@ -75,6 +79,7 @@ def emit_project_styles_files(project: ProjectIR, pooled: dict[str, dict[str, An
     with header.cpp_guard():
         for key in pooled:
             header.line(f"extern const lv_style_t ui_style_{key};")
+        header.line(f"extern const lv_style_t {CENTER_STYLE};")
 
     source = CWriter()
     source.comment(f"Generated project-wide const style pool v{project.generator_api_version}")
@@ -85,6 +90,7 @@ def emit_project_styles_files(project: ProjectIR, pooled: dict[str, dict[str, An
         emit_const_style_tables(source, pooled, lvgl_version=project.lvgl_version, external=True)
     else:
         source.line("/* No pooled static styles in this project. */")
+    emit_const_style_tables(source, CENTER_STYLE_POOL, lvgl_version=project.lvgl_version, external=True)
     source.line(END)
     return header.text(), source.text()
 
@@ -368,9 +374,9 @@ def emit_page_files(
                 if style_pool is None:
                     register_pooled_style(local_pooled, props)
     pooled = style_pool if style_pool is not None else local_pooled
-    if page_uses_pooled and style_pool is not None:
-        source.include_local("ui_styles.h")
-    elif local_pooled:
+    # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
+    styles_include = source.mark()
+    if style_pool is None and local_pooled:
         _emit_const_styles(source, local_pooled, project.lvgl_version)
     # event callbacks
     for widget in page.widgets:
@@ -519,7 +525,7 @@ def emit_page_files(
             source.line(f"page->{widget.button_label_ident} = lv_label_create(page->{widget.c_ident});")
             source.line(f"if (!page->{widget.button_label_ident}) goto fail;")
             source.line(f"lv_label_set_text_static(page->{widget.button_label_ident}, {c_utf8_string(str(widget.props.get('text', '')))});")
-            source.line(f"lv_obj_center(page->{widget.button_label_ident});")
+            center_in_parent(source, f"page->{widget.button_label_ident}")
             source._indent -= 1
             source.line("}")
         if widget.type == "image" and widget.props.get("asset"):
@@ -739,6 +745,7 @@ def emit_page_files(
         source.line(f"if (page->{widget.c_ident}) lv_group_add_obj(group, page->{widget.c_ident});")
     source.end_block()
     source.line(END)
+    include_styles_header(source, styles_include, pooled=page_uses_pooled and style_pool is not None)
     return header.text(), source.text()
 
 

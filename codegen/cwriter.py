@@ -82,6 +82,16 @@ class CWriter:
     def include_local(self, name: str) -> None:
         self.line(f'#include "{name}"')
 
+    def mark(self) -> int:
+        """Position of the next line, for a line decided once later output is known."""
+        return len(self._lines)
+
+    def insert_line(self, index: int, text: str) -> None:
+        self._lines.insert(index, text)
+
+    def mentions(self, needle: str, *, since: int = 0) -> bool:
+        return any(needle in line for line in self._lines[since:])
+
     def begin_cpp_guard(self) -> None:
         self.blank()
         self.line("#ifdef __cplusplus")
