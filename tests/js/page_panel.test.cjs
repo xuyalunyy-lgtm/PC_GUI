@@ -204,3 +204,14 @@ test("backend echoes do not interrupt an active resize gesture", () => {
   h.api.applyState({ height: 340, collapsed: false });
   assert.equal(h.changes.length, 1);
 });
+
+test("a tab strip above the page list comes out of the space the list may take", () => {
+  const saved = JSON.stringify({ collapsed: false, height: 1200 });
+  const plain = harness(saved);
+  const tabbed = harness(saved);
+  tabbed.elements.left.querySelector = (selector) => selector === ":scope > .side-tabs" ? { offsetHeight: 34 } : null;
+  plain.resize(720);
+  tabbed.resize(720);
+  // The strip's 34 px row plus the 12 px gap after it.
+  assert.equal(plain.api.getState().renderedHeight - tabbed.api.getState().renderedHeight, 46);
+});

@@ -49,8 +49,12 @@
       if (!container.clientHeight) return currentBounds;
       const style = styleOf(container);
       const handle = styleOf(resizer);
-      const usable = container.clientHeight - px(style.paddingTop) - px(style.paddingBottom)
-        - 2 * px(style.rowGap || style.gap) - (resizer.offsetHeight || 8)
+      const gap = px(style.rowGap || style.gap);
+      // The tab strip above the page list takes a row of the column and a gap.
+      const tabs = typeof container.querySelector === "function" ? container.querySelector(":scope > .side-tabs") : null;
+      const tabRow = tabs && tabs.offsetHeight ? tabs.offsetHeight + gap : 0;
+      const usable = container.clientHeight - px(style.paddingTop) - px(style.paddingBottom) - tabRow
+        - 2 * gap - (resizer.offsetHeight || 8)
         - px(handle.marginTop) - px(handle.marginBottom);
       const treeReserve = Math.min(160, Math.max(64, usable * 0.45));
       const max = Math.min(1200, Math.max(64, Math.floor(usable - treeReserve)));

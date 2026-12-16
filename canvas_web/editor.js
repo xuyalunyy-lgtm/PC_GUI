@@ -596,7 +596,6 @@
       toggle.checked = pref !== false;
     }
   }
-  if ($("welcome-close")) $("welcome-close").addEventListener("click", closeWelcome);
   if ($("welcome-dismiss")) $("welcome-dismiss").addEventListener("click", closeWelcome);
   if ($("welcome-open")) $("welcome-open").addEventListener("click", async () => { closeWelcome(); await openProject(); });
   if ($("welcome-example")) $("welcome-example").addEventListener("click", async () => { closeWelcome(); await loadExample(); });

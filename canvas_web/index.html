@@ -1184,9 +1184,8 @@
     </form>
   </dialog>
   <dialog id="shortcut-dialog" aria-labelledby="shortcut-title">
-    <form method="dialog"><h2 id="shortcut-title">快捷键速查</h2>
-      <dl id="shortcut-list"></dl><button>关闭</button>
-    </form>
+    <header class="popover-head"><h2 id="shortcut-title">快捷键速查</h2><form method="dialog"><button>关闭</button></form></header>
+    <dl id="shortcut-list"></dl>
   </dialog>
   <div id="app-modal" hidden>
     <div class="app-modal-card" role="dialog" aria-modal="true">
@@ -1206,7 +1205,6 @@
           <h2 id="welcome-title">欢迎使用 LVGLGui</h2>
           <p class="welcome-subtitle">纯离线嵌入式 LVGL 界面设计器（LVGL 8.4 / 9.5 · WASM 实时预览 · 目标板导出）</p>
         </div>
-        <button type="button" id="welcome-close">继续当前画布</button>
       </header>
       <div class="welcome-grid">
         <section class="welcome-col">
