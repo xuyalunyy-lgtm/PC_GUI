@@ -15,16 +15,21 @@ from infrastructure.project_assets import ProjectAssets
 from infrastructure.tool_runner import ProgressCallback, _check_cancel, _report, _run_cancellable, _sha256_file, _write_text_if_changed
 
 
+# sha256 of the published archives. Node's is the entry in the release's
+# SHASUMS256.txt; lv_font_conv's was computed from the registry tarball whose
+# sha512 matches the registry's "integrity" value.
 FONT_CONVERTER = {
     "node": {
         "version": "24.11.1",
         "url": "https://nodejs.org/dist/v24.11.1/node-v24.11.1-win-x64.zip",
+        "sha256": "5355ae6d7c49eddcfde7d34ac3486820600a831bf81dc3bdca5c8db6a9bb0e76",
         "directory": "node-v24.11.1-win-x64",
         "executable": "node.exe",
     },
     "lv_font_conv": {
         "version": "1.5.3",
         "url": "https://registry.npmjs.org/lv_font_conv/-/lv_font_conv-1.5.3.tgz",
+        "sha256": "9f64fb8eb553dbab1990402eae74afbafd80b4f39a8314a01484083b6ed1000d",
         "directory": "lv_font_conv-1.5.3",
         "executable": "lv_font_conv.js",
     },

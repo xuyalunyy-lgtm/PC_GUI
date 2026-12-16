@@ -57,22 +57,27 @@ DOWNLOAD_HEADERS = {
 
 # These are portable, pinned Windows x64 packages.  Keeping the versions here
 # makes a simulator build reproducible and avoids modifying the user's PATH.
+# sha256 of each release asset as GitHub reports it (CMake's also matches its
+# published cmake-4.4.3-SHA-256.txt). A download that differs is rejected.
 PORTABLE_TOOLCHAIN = {
     "cmake": {
         "version": "4.4.3",
         "url": "https://github.com/Kitware/CMake/releases/download/v4.4.3/cmake-4.4.3-windows-x86_64.zip",
+        "sha256": "4d52ebab7193a698651639ed80d8d04fd903358843572cf44c7fd234cb7c26ab",
         "directory": "cmake-4.4.3",
         "executable": "bin/cmake.exe",
     },
     "ninja": {
         "version": "1.13.2",
         "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip",
+        "sha256": "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65",
         "directory": "ninja-1.13.2",
         "executable": "ninja.exe",
     },
     "compiler": {
         "version": "20260616",
         "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-x86_64.zip",
+        "sha256": "b9b68a4d276e16fa25802aaba458e4638f64b3884c290aaccdc2d87083b6ca35",
         "directory": "llvm-mingw-20260616-ucrt-x86_64",
         "executable": "bin/clang.exe",
     },
