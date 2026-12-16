@@ -720,6 +720,11 @@ class ProjectIO:
             self._canvas_locale = ""
             self._locale_cache = None
             self._last_transaction = None
+            # A different project: drop the old one's generated code and the
+            # generator's content-keyed caches instead of keeping them around.
+            self._code_files_cache = None
+            from codegen.v3.page_cache import clear_all_caches
+            clear_all_caches()
         self._last_change_set = None
         self.current_page = project.get("initial_page") or (project.get("pages") or [{"name": "main"}])[0].get("name") or "main"
         self.selected_ids = []

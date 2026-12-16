@@ -562,13 +562,31 @@ class UiProjectionMixin:
             self._code_files_cache = result
         return dict(result)
 
+    @staticmethod
+    def _code_view(result: dict[str, Any], payload: Any) -> dict[str, Any]:
+        """The part of a generated-code result the caller asked for.
+
+        A caller that names a ``file`` (the code panel) gets every file name and
+        that one file's text: the full set is often megabytes of image and font
+        arrays the panel never shows at once. Without ``file`` the whole result
+        is returned, as before.
+        """
+        if not (isinstance(payload, dict) and "file" in payload) or result.get("ok") is False:
+            return dict(result)
+        files = result.get("files") or {}
+        wanted = str(payload.get("file") or "")
+        view = {key: value for key, value in result.items() if key not in {"files", "code"}}
+        view["names"] = list(files)
+        view["files"] = {wanted: files[wanted]} if wanted in files else {}
+        return view
+
     def _handle_request_code_command(self, payload: dict[str, Any], *, for_host: bool) -> dict[str, Any]:
         request_id = payload.get("request_id") if isinstance(payload, dict) else None
         with self._timed_command_lock("request_code"):
             revision = self._document.revision
             cached = getattr(self, "_code_files_cache", None)
             if cached and cached["revision"] == revision:
-                cmd_result = {**cached, "command": "request_code"}
+                cmd_result = {**self._code_view(cached, payload), "command": "request_code"}
                 if request_id is not None:
                     cmd_result["request_id"] = request_id
                 self._last_command_result = cmd_result
@@ -581,7 +599,7 @@ class UiProjectionMixin:
                 seq = self._code_request_seq
                 worker = threading.Thread(
                     target=self._run_request_code_async,
-                    args=(request_id, seq, snapshot, revision, resources),
+                    args=(request_id, seq, snapshot, revision, resources, payload),
                     name="editor-request-code",
                     daemon=True,
                 )
@@ -603,7 +621,7 @@ class UiProjectionMixin:
         with self._timed_command_lock("request_code.store"):
             if self._document.revision == revision and self._resources is resources:
                 self._code_files_cache = generated
-            cmd_result = {**generated, "command": "request_code"}
+            cmd_result = {**self._code_view(generated, payload), "command": "request_code"}
             if request_id is not None:
                 cmd_result["request_id"] = request_id
             self._last_command_result = cmd_result
@@ -616,6 +634,7 @@ class UiProjectionMixin:
         snapshot: dict[str, Any],
         revision: int,
         resources: ProjectAssets,
+        payload: Any = None,
     ) -> None:
         try:
             result = self._generate_code_files_snapshot(snapshot, revision, resources)
@@ -627,7 +646,7 @@ class UiProjectionMixin:
                 return
             if result.get("ok") and self._document.revision == revision and self._resources is resources:
                 self._code_files_cache = dict(result)
-            payload_res = {**result, "command": "request_code"}
+            payload_res = {**self._code_view(result, payload), "command": "request_code"}
             if request_id is not None:
                 payload_res["request_id"] = request_id
             if seq == self._code_request_seq:

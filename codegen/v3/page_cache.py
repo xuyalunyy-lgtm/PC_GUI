@@ -3,6 +3,9 @@ from collections import OrderedDict
 from hashlib import sha256
 import marshal
 from threading import Lock
+from weakref import WeakSet
+
+_ALL_CACHES = WeakSet()
 
 
 def fingerprint(value):
@@ -17,6 +20,11 @@ class PageCache:
         self._entries = OrderedDict()
         self._capacity = capacity
         self._lock = Lock()
+        _ALL_CACHES.add(self)
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
 
     def get_or_build(self, key, build):
         with self._lock:
@@ -30,3 +38,19 @@ class PageCache:
             if len(self._entries) > self._capacity:
                 self._entries.popitem(last=False)
         return result
+
+
+def clear_all_caches():
+    """Empty every page cache and the generator's memoized helpers.
+
+    Entries are keyed by content, so they are only useful while the same
+    project stays open. The editor calls this when it opens another project,
+    so a closed project's lowered pages do not stay in memory.
+    """
+    for cache in list(_ALL_CACHES):
+        cache.clear()
+    from codegen.v3.lower import _lower_style_rules
+    from domain.project import _validate_page_snapshot
+
+    _lower_style_rules.cache_clear()
+    _validate_page_snapshot.cache_clear()

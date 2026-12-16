@@ -13,6 +13,7 @@ from PIL import Image
 from application.resource_budget import resource_report
 from codegen.board_scaffolds import _emit_esp_idf
 from codegen.v3.resources import data_bindings_bytes
+from infrastructure.font_subset import CodepointSet, font_codepoints
 from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
 
@@ -116,6 +117,83 @@ class RamEstimateTests(unittest.TestCase):
         self.assertAlmostEqual(default, 55_604, delta=55_604 * 0.02)  # measured on a 32-bit build
         self.assertLess(data_bindings_bytes(0, 32, 2, 2), 2_000)
         self.assertEqual(data_bindings_bytes(3, 256, 32, 32) - default, 2 * (1_400 + 4))
+
+
+class FontCodepointTests(unittest.TestCase):
+    def test_codepoints_are_kept_as_ranges(self) -> None:
+        codes = CodepointSet([0x41, 0x42, 0x43, 0x4E2D, 0x4E2E, 0x1F525])
+        self.assertEqual(len(codes), 6)
+        for code in (0x41, 0x43, 0x4E2E, 0x1F525):
+            self.assertIn(code, codes)
+        for code in (0x40, 0x44, 0x4E2C, 0x1F524, "A", None):
+            self.assertNotIn(code, codes)
+        self.assertEqual(len(codes._starts), 3)
+
+    def test_the_bundled_cjk_font_is_a_few_thousand_ranges(self) -> None:
+        codes = font_codepoints(ROOT / "fonts" / "SourceHanSansSC-Regular.otf")
+        self.assertGreater(len(codes), 40_000)
+        self.assertLess(len(codes._starts), 5_000)
+        self.assertLess(codes._starts.itemsize * len(codes._starts) * 2, 64 * 1024, "was a 3.4 MB frozenset")
+        self.assertIn(ord("中"), codes)
+        self.assertNotIn(0x1F525, codes)
+
+
+class EditorCacheTests(unittest.TestCase):
+    def test_generator_caches_can_be_emptied(self) -> None:
+        import importlib
+        from codegen.v3 import lower
+        generate_v3 = importlib.import_module("codegen.v3.generate_v3")
+        from codegen.v3.page_cache import clear_all_caches
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+            generate({**_project(), "generator_api_version": 4}, Path(tmp))
+        self.assertTrue(lower._widget_nodes._entries)
+        self.assertTrue(generate_v3._page_sources._entries)
+        clear_all_caches()
+        self.assertFalse(lower._widget_nodes._entries)
+        self.assertFalse(generate_v3._page_sources._entries)
+        self.assertEqual(lower._lower_style_rules.cache_info().currsize, 0)
+
+    def test_opening_another_project_drops_the_old_generated_code(self) -> None:
+        from application.editor_service import EditorService
+
+        service = EditorService()
+        try:
+            service._code_files_cache = {"revision": service._document.revision, "files": {"a.c": "x" * 1000}}
+            with mock.patch("codegen.v3.page_cache.clear_all_caches") as cleared:
+                result = service.handle_command({"name": "open_text", "payload": {
+                    "text": json.dumps(_project()), "discard": True}})
+            self.assertTrue(result["ok"], result)
+            self.assertIsNone(service._code_files_cache)
+            cleared.assert_called_once()
+        finally:
+            service.shutdown_lifecycle()
+
+
+class CodePanelPayloadTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from application.ui_projection import UiProjectionMixin
+
+        self.view = UiProjectionMixin._code_view
+        self.result = {"ok": True, "revision": 7, "files": {"pages/ui_page_main.c": "page", "dependencies/img.c": "x" * 10_000},
+                       "code": "page"}
+
+    def test_a_named_file_comes_alone_with_the_list_of_names(self) -> None:
+        view = self.view(self.result, {"file": "pages/ui_page_main.c", "request_id": 1})
+        self.assertEqual(view["names"], ["pages/ui_page_main.c", "dependencies/img.c"])
+        self.assertEqual(view["files"], {"pages/ui_page_main.c": "page"})
+        self.assertNotIn("code", view)
+        self.assertEqual(view["revision"], 7)
+
+    def test_an_empty_or_unknown_name_lists_files_without_content(self) -> None:
+        for name in ("", "missing.c"):
+            self.assertEqual(self.view(self.result, {"file": name})["files"], {})
+
+    def test_callers_that_name_no_file_get_everything_as_before(self) -> None:
+        self.assertEqual(self.view(self.result, {"request_id": 1}), self.result)
+        self.assertEqual(self.view(self.result, None), self.result)
+        failed = {"ok": False, "error": "boom"}
+        self.assertEqual(self.view(failed, {"file": "a.c"}), failed)
 
 
 if __name__ == "__main__":

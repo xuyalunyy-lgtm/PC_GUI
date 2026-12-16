@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 import struct
+from array import array
+from bisect import bisect_right
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -134,7 +136,40 @@ def _generation_font_sizes(spec: dict[str, Any], generated_dir: Path, *, sources
     return sorted(sizes)
 
 
-def _parse_cmap(data: bytes) -> frozenset[int]:
+class CodepointSet:
+    """Codepoints a font maps, stored as sorted inclusive ranges.
+
+    A CJK font maps about 65,000 codepoints; as a frozenset of ints that is
+    about 3.4 MB per cached font, as ranges a few kilobytes.
+    """
+
+    __slots__ = ("_starts", "_ends", "_count")
+
+    def __init__(self, codes) -> None:  # noqa: ANN001
+        starts, ends = array("I"), array("I")
+        for code in sorted(codes):
+            if ends and code == ends[-1] + 1:
+                ends[-1] = code
+            else:
+                starts.append(code)
+                ends.append(code)
+        self._starts, self._ends = starts, ends
+        self._count = sum(end - start + 1 for start, end in zip(starts, ends))
+
+    def __contains__(self, code: object) -> bool:
+        if not isinstance(code, int):
+            return False
+        index = bisect_right(self._starts, code) - 1
+        return index >= 0 and code <= self._ends[index]
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __repr__(self) -> str:
+        return f"CodepointSet({self._count} codepoints in {len(self._starts)} ranges)"
+
+
+def _parse_cmap(data: bytes) -> CodepointSet:
     """Codepoints mapped by a TrueType/OpenType font's Unicode cmap (formats 4 and 12)."""
     offset = 0
     if data[:4] == b"ttcf":  # font collection: the first font
@@ -168,7 +203,7 @@ def _parse_cmap(data: bytes) -> frozenset[int]:
                 codes.update(range(first, last + 1))
             else:
                 codes.update(code for code in range(first, last + 1) if code - first + glyph)
-        return frozenset(codes)
+        return CodepointSet(codes)
     segments = struct.unpack_from(">H", data, start + 6)[0] // 2
     ends = struct.unpack_from(f">{segments}H", data, start + 14)
     starts = struct.unpack_from(f">{segments}H", data, start + 16 + 2 * segments)
@@ -187,18 +222,18 @@ def _parse_cmap(data: bytes) -> frozenset[int]:
                 glyph = (glyph + delta) & 0xFFFF if glyph else 0
             if glyph:
                 codes.add(code)
-    return frozenset(codes)
+    return CodepointSet(codes)
 
 
 @lru_cache(maxsize=16)
-def _cached_codepoints(path: str, size: int, mtime_ns: int) -> frozenset[int] | None:
+def _cached_codepoints(path: str, size: int, mtime_ns: int) -> CodepointSet | None:
     try:
         return _parse_cmap(Path(path).read_bytes())
     except (OSError, ValueError, struct.error):
         return None
 
 
-def font_codepoints(font: Path | None) -> frozenset[int] | None:
+def font_codepoints(font: Path | None) -> CodepointSet | None:
     """Codepoints a font file can draw, or None when it cannot be read."""
     if font is None:
         return None

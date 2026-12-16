@@ -100,32 +100,46 @@
   });
   window.CanvasBridgeClient.intentDispatcher = (intent) => commandClient.intent(intent);
 
+  // The kernel sends generated code one file at a time: the panel shows one, and
+  // the whole set is often megabytes of image and font arrays.
+  function requestCodeFile(name) {
+    return commandAsync("request_code", { file: name || "" });
+  }
+
   function refreshCode() {
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
     const requestedRevision = latestRevision;
     const view = $("code");
+    const select = $("code-file");
+    const wanted = select.value || "";
     // Generation takes a moment; say so instead of leaving the first view empty.
     const firstLoad = view.dataset.revision === undefined;
     if (firstLoad) {
       view.classList.add("is-placeholder");
       view.textContent = "正在生成代码…";
     }
-    codeRequest = commandAsync("request_code", {}).then((result) => {
+    codeRequest = requestCodeFile(wanted).then(async (result) => {
       if (result && result.ok === false && firstLoad) {
         view.textContent = "暂时无法生成代码：" + (result.error || "请查看「问题」页签");
         return;
       }
       if (!result || result.ok === false || Number(result.revision) !== latestRevision) return;
-      codeFiles = result.files || { "preview.c": result.code || "" };
-      const select = $("code-file");
-      const previous = select.value;
-      select.replaceChildren(...Object.keys(codeFiles).map((name) => new Option(name, name)));
-      select.value = Object.prototype.hasOwnProperty.call(codeFiles, previous)
-        ? previous
-        : window.EditorExportDialog.preferredCodeFile(Object.keys(codeFiles), lastUiState && lastUiState.current_page);
+      // Contents fetched for this revision; an older kernel sends every file at once.
+      codeFiles = Object.assign({}, result.files || { "preview.c": result.code || "" });
+      const names = Array.isArray(result.names) ? result.names : Object.keys(codeFiles);
+      select.replaceChildren(...names.map((name) => new Option(name, name)));
+      const chosen = names.includes(wanted)
+        ? wanted
+        : window.EditorExportDialog.preferredCodeFile(names, lastUiState && lastUiState.current_page);
+      select.value = chosen;
+      if (chosen && !Object.prototype.hasOwnProperty.call(codeFiles, chosen)) {
+        const more = await requestCodeFile(chosen);
+        if (!more || more.ok === false || Number(more.revision) !== Number(result.revision)) return;
+        Object.assign(codeFiles, more.files || {});
+      }
       view.classList.remove("is-placeholder");
-      if (!$("bottom-drawer").hidden) view.textContent = codeFiles[select.value] || "";
+      if (!$("bottom-drawer").hidden) view.textContent = codeFiles[chosen] || "";
       view.dataset.revision = String(result.revision);
     }).finally(() => {
       codeRequest = null;
@@ -2514,7 +2528,21 @@
     if (tab.dataset.panel !== "code") return;
     refreshCode();
   });
-  $("code-file").addEventListener("change", () => { $("code").textContent = codeFiles[$("code-file").value] || ""; });
+  $("code-file").addEventListener("change", () => {
+    const name = $("code-file").value;
+    if (Object.prototype.hasOwnProperty.call(codeFiles, name)) {
+      $("code").textContent = codeFiles[name];
+      return;
+    }
+    const revision = Number($("code").dataset.revision);
+    $("code").textContent = "正在读取 " + name + "…";
+    requestCodeFile(name).then((result) => {
+      // A newer revision is refreshed by refreshCode; another pick wins over this one.
+      if (!result || result.ok === false || Number(result.revision) !== revision || $("code-file").value !== name) return;
+      Object.assign(codeFiles, result.files || {});
+      $("code").textContent = codeFiles[name] || "";
+    });
+  });
 
   function relocateTypeBar() {
     const popover = $("add-widget-popover");
