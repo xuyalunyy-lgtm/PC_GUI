@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import socket
 import sys
 import threading
@@ -233,6 +234,14 @@ class CanvasHttpBridge:
                 return (tokens is not None and len(tokens) == 1 and tokens[0].isascii()
                         and hmac.compare_digest(tokens[0], bridge._control_token))
 
+            def _client_gone(self) -> bool:
+                """True when the peer closed its side while this request waited."""
+                try:
+                    readable, _, _ = select.select([self.connection], [], [], 0)
+                    return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                except OSError:
+                    return True
+
             def _reject(self, code: int, body: bytes) -> None:
                 self.close_connection = True
                 self._send(code, body, "text/plain")
@@ -349,6 +358,13 @@ class CanvasHttpBridge:
                     with bridge._outbound_condition:
                         if "wait=" in (parsed.query or "") and not bridge._outbound:
                             bridge._outbound_condition.wait(timeout=20.0)
+                        if self._client_gone():
+                            # The page that asked was closed or reloaded while this
+                            # poll waited. Leave the messages for the poll of the
+                            # page that replaced it, and wake that poll.
+                            bridge._outbound_condition.notify()
+                            self.close_connection = True
+                            return
                         while bridge._outbound:
                             messages.append(bridge._outbound.popleft())
                     sizes = b",".join(str(len(message.wire)).encode("ascii") for message in messages)
@@ -359,7 +375,15 @@ class CanvasHttpBridge:
                         parts.append(message.wire)
                     parts.extend((b'],"message_bytes":[', sizes, b']}'))
                     payload = b"".join(parts)
-                    self._send(200, payload, "application/json; charset=utf-8")
+                    try:
+                        self._send(200, payload, "application/json; charset=utf-8")
+                    except OSError:
+                        # The peer vanished between the check and the write: the
+                        # messages were not delivered, so put them back in order.
+                        with bridge._outbound_condition:
+                            bridge._outbound.extendleft(reversed(messages))
+                            bridge._outbound_condition.notify()
+                        self.close_connection = True
                     return
                 # Asset fetches may be cancelled on page changes. They do not
                 # share the native host's long-lived control connections.
