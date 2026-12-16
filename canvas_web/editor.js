@@ -104,15 +104,29 @@
     if ($("bottom-drawer").hidden || !$("bottom-drawer").querySelector('[data-panel="code"].is-open')) return;
     if (codeRequest || Number($("code").dataset.revision) === latestRevision) return;
     const requestedRevision = latestRevision;
+    const view = $("code");
+    // Generation takes a moment; say so instead of leaving the first view empty.
+    const firstLoad = view.dataset.revision === undefined;
+    if (firstLoad) {
+      view.classList.add("is-placeholder");
+      view.textContent = "正在生成代码…";
+    }
     codeRequest = commandAsync("request_code", {}).then((result) => {
+      if (result && result.ok === false && firstLoad) {
+        view.textContent = "暂时无法生成代码：" + (result.error || "请查看「问题」页签");
+        return;
+      }
       if (!result || result.ok === false || Number(result.revision) !== latestRevision) return;
       codeFiles = result.files || { "preview.c": result.code || "" };
       const select = $("code-file");
       const previous = select.value;
       select.replaceChildren(...Object.keys(codeFiles).map((name) => new Option(name, name)));
-      if (Object.prototype.hasOwnProperty.call(codeFiles, previous)) select.value = previous;
-      if (!$("bottom-drawer").hidden) $("code").textContent = codeFiles[select.value] || "";
-      $("code").dataset.revision = String(result.revision);
+      select.value = Object.prototype.hasOwnProperty.call(codeFiles, previous)
+        ? previous
+        : window.EditorExportDialog.preferredCodeFile(Object.keys(codeFiles), lastUiState && lastUiState.current_page);
+      view.classList.remove("is-placeholder");
+      if (!$("bottom-drawer").hidden) view.textContent = codeFiles[select.value] || "";
+      view.dataset.revision = String(result.revision);
     }).finally(() => {
       codeRequest = null;
       if (requestedRevision !== latestRevision) window.setTimeout(refreshCode, 300);
@@ -2458,14 +2472,34 @@
   }
 
   // The status line and the preview feedback often carry the same sentence. Show
-  // it once, as the feedback: that one carries the success/error colour.
+  // it once, as the feedback (it carries the success/error colour), and drop a
+  // finished feedback once a newer status line has replaced what it said.
   {
     const statusLine = $("status"), feedback = $("preview-operation-status");
-    const dedupe = () => $("status-bar").classList.toggle("has-duplicate-status",
-      !feedback.hidden && feedback.textContent.trim() === statusLine.textContent.trim());
-    new MutationObserver(dedupe).observe($("status-bar"),
+    let feedbackSince = 0, statusIsNewer = false, recheck = 0;
+    const sync = (records) => {
+      const touched = (node) => (records || []).some((record) => node === record.target || node.contains(record.target));
+      if (touched(feedback)) {
+        feedbackSince = performance.now();
+        statusIsNewer = false;
+      } else if (touched(statusLine)) {
+        statusIsNewer = true;
+      }
+      window.clearTimeout(recheck);
+      const next = window.EditorPreviewMode.feedbackDisplay({
+        hidden: feedback.hidden,
+        state: feedback.dataset.state,
+        sameText: feedback.textContent.trim() === statusLine.textContent.trim(),
+        statusIsNewer,
+        ageMs: performance.now() - feedbackSince,
+      });
+      if (next.hide) feedback.hidden = true;
+      if (next.recheckInMs) recheck = window.setTimeout(sync, next.recheckInMs);
+      $("status-bar").classList.toggle("has-duplicate-status", next.duplicate);
+    };
+    new MutationObserver(sync).observe($("status-bar"),
       { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
-    dedupe();
+    sync();
   }
   bindLayerTabs($("bottom-drawer"));
   const bottomNav = document.querySelector('.side-tabs[data-group="bottom"]');

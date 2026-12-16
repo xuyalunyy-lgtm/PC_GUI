@@ -1243,7 +1243,7 @@ body.is-placing #workspace #stage-wrap {
 .project-identity { display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 8px; }
 .project-mark { width: 28px; height: 28px; flex: none; }
 .project-identity > div { min-width: 0; }
-.project-caption { display: block; color: var(--ui-subtle); font-size: 10px; line-height: 13px; font-weight: 600; letter-spacing: .06em; }
+.project-caption { display: block; margin: 0; color: var(--ui-subtle); font-size: 10px; line-height: 13px; font-weight: 600; letter-spacing: .06em; }
 #toolbar .file-title { display: block; max-width: clamp(90px, 12vw, 200px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-text); font-size: 14px; line-height: 19px; font-weight: 650; }
 #toolbar .file-title.is-dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; vertical-align: 2px; border-radius: 50%; background: var(--ui-warning); }
 
@@ -2293,3 +2293,11 @@ dialog::backdrop { background: var(--ui-backdrop); }
 #page-settings-pane .theme-overwrite-toggle input[type="checkbox"] {
   width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; flex: none; border: 0; background: none;
 }
+/* Resource budget summary: totals first, each figure its own item so the row wraps. */
+#budget-total { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 6px 0; }
+#budget-total span {
+  padding: 2px 8px; border: 1px solid var(--ui-divider); border-radius: 999px;
+  background: var(--ui-surface); color: var(--ui-muted); font-size: 11px; white-space: nowrap;
+}
+#budget-total .is-total { color: var(--ui-text); font-weight: 600; }
+#code.is-placeholder { color: var(--ui-subtle); font-family: inherit; }

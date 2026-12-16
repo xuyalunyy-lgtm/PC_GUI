@@ -232,7 +232,10 @@ class CanvasWebRendererTests(unittest.TestCase):
     def test_workbench_layout_gives_each_left_tab_the_column_and_keeps_tools_off_the_canvas(self) -> None:
         html = (WEB / "index.html").read_text(encoding="utf-8")
         css = (WEB / "editor.css").read_text(encoding="utf-8")
-        left = html.split('<aside id="left">', 1)[1].split("</aside>", 1)[0]
+        left = html.split('<aside id="left"', 1)[1].split("</aside>", 1)[0]
+        # Both side columns are named landmarks.
+        self.assertIn('<aside id="left" aria-label="', html)
+        self.assertIn('<aside id="right" aria-label="', html)
         # Two tabs: pages above the widget tree, or the widget library.
         self.assertIn('data-left-tab="layers"', left)
         self.assertIn('data-left-tab="palette"', left)

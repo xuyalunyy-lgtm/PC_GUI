@@ -213,8 +213,9 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   function showBudget(report) {
     budget = report;
     const bytes = n => n == null ? "未知（未计入）" : `${(n / 1024).toFixed(1)} KiB`;
-    $("budget-total").textContent = `Flash ${bytes(report.flash)} · 单页峰值 RAM ${bytes(report.ram)}`;
-    $("budget-total").textContent += ` · 静态图片相对 ARGB8888 节省 ${report.image_saved_bytes} B`;
+    // The two totals first, then the breakdown; each is its own item so the line can wrap.
+    const summary = [`Flash ${bytes(report.flash)}`, `单页峰值 RAM ${bytes(report.ram)}`,
+      `静态图片相对 ARGB8888 节省 ${report.image_saved_bytes} B`];
     const readOnly = !!getState().run_mode;
     $("image-formats").hidden = getState().lvgl_release !== "9.5.0";
     options($("format-asset"), ["", ...report.assets.filter(a => !a.name.toLowerCase().endsWith(".gif")).map(a => a.name)],
@@ -249,9 +250,16 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     $("font-import").disabled = readOnly || !getState().desktop_file_io;
     if (report.styles) {
       const s = report.styles;
-      $("budget-total").textContent += ` · ${s.pool_count} 个常量样式池，${s.flash} B Flash（去重 ${s.flash_dedup_percent}%）` +
-        ` · 动态内联 ${s.dynamic_inline} 项 · 与逐项内联相比，峰值 RAM 节省 ${s.peak_ram_reduction} B · 常量样式本体堆增量 ${s.const_heap} B`;
+      summary.push(`${s.pool_count} 个常量样式池，${s.flash} B Flash（去重 ${s.flash_dedup_percent}%）`,
+        `动态内联 ${s.dynamic_inline} 项`, `与逐项内联相比，峰值 RAM 节省 ${s.peak_ram_reduction} B`,
+        `常量样式本体堆增量 ${s.const_heap} B`);
     }
+    $("budget-total").replaceChildren(...summary.map((text, index) => {
+      const item = document.createElement("span");
+      item.textContent = text;
+      if (index < 2) item.className = "is-total";
+      return item;
+    }));
     $("budget-flash").value = report.limits.flash_kb ?? "";
     $("budget-ram").value = report.limits.ram_kb ?? "";
     $("budget-save").disabled = !!getState().run_mode;

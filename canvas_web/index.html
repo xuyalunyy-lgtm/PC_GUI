@@ -221,7 +221,7 @@
             <path d="M7 19.5 16 24.5 25 19.5" fill="none" stroke="#ffffff" stroke-opacity="0.82" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             <path d="M7.6 13.6a1.1 1.1 0 0 1 0-1.9l7.7-4.4a1.5 1.5 0 0 1 1.4 0l7.7 4.4a1.1 1.1 0 0 1 0 1.9l-7.7 4.4a1.5 1.5 0 0 1-1.4 0z" fill="#ffffff"/>
           </svg>
-          <div><span class="project-caption">LVGL 工作台</span><span id="file-title" class="file-title">未命名工程</span></div>
+          <div><h1 class="project-caption">LVGL 工作台</h1><span id="file-title" class="file-title">未命名工程</span></div>
         </div>
         <button type="button" data-cmd="open" title="打开工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-open"/></svg>打开</button>
         <button type="button" data-cmd="save" title="保存工程"><svg class="ui-icon" aria-hidden="true"><use href="#icon-save"/></svg>保存</button>
@@ -289,7 +289,7 @@
       </form>
     </dialog>
     <div id="workspace">
-      <aside id="left">
+      <aside id="left" aria-label="页面、图层与控件库">
         <nav class="side-tabs" data-group="left" role="tablist" aria-label="左侧面板">
           <button type="button" role="tab" id="left-tab-layers" data-left-tab="layers" class="on" aria-selected="true" title="页面与控件层级"><svg class="ui-icon" aria-hidden="true"><use href="#icon-tree"/></svg>图层</button>
           <button type="button" role="tab" id="left-tab-palette" data-left-tab="palette" aria-selected="false" title="拖到画布或点击添加控件"><svg class="ui-icon" aria-hidden="true"><use href="#icon-widget"/></svg>控件库</button>
@@ -868,7 +868,7 @@
         </footer>
       </dialog>
       <div id="splitter-right" class="splitter" role="separator" aria-orientation="vertical"></div>
-      <aside id="right">
+      <aside id="right" aria-label="属性">
         <section id="page-settings-pane" class="page-settings-pane" hidden>
           <h2>页面设置</h2>
           <div class="prop-grid">

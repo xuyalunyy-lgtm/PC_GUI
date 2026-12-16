@@ -216,5 +216,20 @@
     };
   }
 
-  return { createPreviewModeController };
+  /**
+   * What the status bar does with the preview feedback shown next to the status line.
+   * The same sentence is shown once. A finished (success) feedback is dropped when a
+   * newer, different status line arrives, but not before it was readable for
+   * minVisibleMs. Errors and progress stay until the next action replaces them.
+   */
+  function feedbackDisplay({ hidden, state, sameText, statusIsNewer, ageMs, minVisibleMs = 4000 }) {
+    const keep = { duplicate: false, hide: false, recheckInMs: 0 };
+    if (hidden) return keep;
+    if (sameText) return { ...keep, duplicate: true };
+    if (state !== "success" || !statusIsNewer) return keep;
+    const remaining = minVisibleMs - ageMs;
+    return remaining <= 0 ? { ...keep, hide: true } : { ...keep, recheckInMs: remaining };
+  }
+
+  return { createPreviewModeController, feedbackDisplay };
 });

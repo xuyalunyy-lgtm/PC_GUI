@@ -261,5 +261,22 @@
     return { sdkOptions, generateProject, regenerateLast };
   }
 
-  return { createExportDialog };
+  /**
+   * The generated file to show first: the source of the page being edited, else
+   * the first page source, else the first hand-readable C file. Image and font
+   * data under dependencies/ and the test support files come last.
+   */
+  function preferredCodeFile(names, page) {
+    const list = Array.from(names || []);
+    const readable = (name) => !name.startsWith("dependencies/") && !name.startsWith("test_support/");
+    const pageSource = "pages/ui_page_" + String(page || "") + ".c";
+    return (page && list.includes(pageSource) && pageSource)
+      || list.find((name) => name.startsWith("pages/") && name.endsWith(".c"))
+      || list.find((name) => readable(name) && name.endsWith(".c"))
+      || list.find(readable)
+      || list[0]
+      || "";
+  }
+
+  return { createExportDialog, preferredCodeFile };
 });

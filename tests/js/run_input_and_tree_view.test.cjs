@@ -151,3 +151,32 @@ test("long trees mount only the rows near the viewport", () => {
     globalThis.window = saved.window;
   }
 });
+
+const PreviewMode = require(path.join(web, "preview_mode_commands.js"));
+const ExportDialog = require(path.join(web, "export_dialog.js"));
+
+test("status bar shows a repeated sentence once and drops a finished feedback a newer status replaced", () => {
+  const display = (overrides) => PreviewMode.feedbackDisplay({ hidden: false, state: "success", sameText: false,
+    statusIsNewer: true, ageMs: 10000, ...overrides });
+  assert.deepEqual(display({ sameText: true }), { duplicate: true, hide: false, recheckInMs: 0 });
+  assert.deepEqual(display({}), { duplicate: false, hide: true, recheckInMs: 0 }, "stale success feedback goes away");
+  assert.deepEqual(display({ ageMs: 1500 }), { duplicate: false, hide: false, recheckInMs: 2500 },
+    "but not before it was readable for a few seconds");
+  assert.equal(display({ statusIsNewer: false }).hide, false, "feedback newer than the status line stays");
+  for (const state of ["error", "pending"]) {
+    assert.equal(display({ state }).hide, false, state + " feedback stays until the next action");
+  }
+  assert.deepEqual(display({ hidden: true, sameText: true }), { duplicate: false, hide: false, recheckInMs: 0 });
+});
+
+test("the code panel opens on the page being edited, not on image data", () => {
+  const files = ["dependencies/lvgl_assets/ui_img_placeholder.c", "pages/ui_page_basic.c", "pages/ui_page_basic.h",
+    "pages/ui_page_input.c", "router/ui_router.c", "test_support/ui_mock_data_port.c", "ui_styles.c"];
+  assert.equal(ExportDialog.preferredCodeFile(files, "input"), "pages/ui_page_input.c");
+  assert.equal(ExportDialog.preferredCodeFile(files, "missing"), "pages/ui_page_basic.c");
+  assert.equal(ExportDialog.preferredCodeFile(files, ""), "pages/ui_page_basic.c");
+  assert.equal(ExportDialog.preferredCodeFile(["dependencies/a.c", "test_support/b.c", "ui_main.c"], "main"), "ui_main.c");
+  assert.equal(ExportDialog.preferredCodeFile(["dependencies/a.c", "ui_manifest.json"], "main"), "ui_manifest.json");
+  assert.equal(ExportDialog.preferredCodeFile(["dependencies/a.c"], "main"), "dependencies/a.c");
+  assert.equal(ExportDialog.preferredCodeFile([], "main"), "");
+});
