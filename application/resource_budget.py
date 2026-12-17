@@ -125,10 +125,10 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
         embed_font = bool(project.get("display_target") or project.get("lvgl_release") or project.get("project_font"))
         plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_font)
         # Held for the whole run, outside the LVGL heap: the data-binding
-        # context and the router's two page slots.
+        # context and the router's page slot.
         from codegen.v3.resources import data_binding_layout, data_bindings_bytes, estimate_context_bytes
         largest_page = max((int(p["pointer_fields"]) for p in estimate_context_bytes(ir)["pages"].values()), default=0)
-        static_ram = data_bindings_bytes(data_binding_layout(ir)) + 2 * 4 * largest_page
+        static_ram = data_bindings_bytes(data_binding_layout(ir)) + 4 * largest_page
         for prefix, scopes in (("", ir.pages), ("component:", ir.components)):
             for scope in scopes:
                 for w in scope.widgets:
@@ -219,11 +219,10 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     style_budget["dynamic_inline"] = inline_count
     flash = sum(row["bytes"] for row in fonts) + sum(row["bytes"] or 0 for row in assets.values()) + style_budget["flash"]
     ram = max((p["ram"] for p in pages), default=0)
-    # API v3/v4 routers build the next page before deleting the current one,
-    # so a page change briefly holds two pages; v2 deletes first.
-    largest = sorted((p["ram"] for p in pages), reverse=True)
-    transition_ram = sum(largest[:2]) if api >= 3 else ram
-    peak_ram = static_ram + transition_ram
+    # Routers delete the current page before building the next one, so a
+    # page change never holds two pages (a v3/v4 device build can opt back
+    # into the build-first order with UI_ROUTER_KEEP_PAGE_DURING_SWITCH=1).
+    peak_ram = static_ram + ram
     style_budget["page_ram_saved"] = {p["name"]: p["saved_style_ram"] for p in pages}
     style_budget["ram_saved"] = max(style_budget["page_ram_saved"].values(), default=0)
     style_budget["peak_ram_reduction"] = max((p["ram"] + p["saved_style_ram"] for p in pages), default=0) - ram
@@ -235,7 +234,7 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             warnings.append(dict(page_id="", widget_id="", code="budget." + field,
                                  message=f"{'RAM 峰值' if field == 'ram' else 'FLASH'} 估算 {value / 1024:.1f} KiB，超过 {limit} KiB 预算；{tip}"))
     return dict(fonts=fonts, assets=list(assets.values()), pages=pages, flash=flash, ram=ram,
-                transition_ram=transition_ram, static_ram=static_ram, peak_ram=peak_ram,
+                static_ram=static_ram, peak_ram=peak_ram,
                 styles=style_budget, limits=limits, warnings=warnings, image_format=spec.get("image_format", "ARGB8888"),
                 image_formats=spec.get("image_formats", {}), project_font=spec.get("project_font", {}), project_fonts=list(spec.get("project_fonts") or []),
                 image_saved_bytes=sum(a.get("saved_bytes", 0) for a in assets.values()))

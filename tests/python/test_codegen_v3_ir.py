@@ -249,7 +249,7 @@ class CodegenV3IrTests(unittest.TestCase):
             self.assertIn("UI_PAGE_LIFECYCLE_CREATE", source)
             self.assertNotIn("UI_PAGE_LIFECYCLE_SHOW", source.split("ui_page_main_show")[0])
             self.assertIn("ui_project_init", router_h)
-            self.assertIn("slots[2]", router_h)
+            self.assertIn("slots[UI_ROUTER_PAGE_SLOTS]", router_h)
             self.assertNotIn("calloc", router)
             self.assertNotIn("malloc", router)
             self.assertNotIn("free(", router)
@@ -323,7 +323,7 @@ class CodegenV3IrTests(unittest.TestCase):
             self.assertIn("struct {\n        ui_page_home_runtime_state_t home;", router_header)
             self.assertIn("} runtime;", router_header)
             self.assertIn("ui_router_capture_active(router);", router)
-            self.assertIn("ui_router_restore_page(router, page, pending);", router)
+            self.assertIn("ui_router_restore_page(router, page, slot);", router)
 
 
     def test_generate_v3_embeds_component_context(self) -> None:

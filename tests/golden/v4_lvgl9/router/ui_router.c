@@ -22,7 +22,7 @@ static void ui_router_deinit_active(ui_router_t *router) {
 }
 
 static void ui_router_restore_page(ui_router_t *router, ui_page_id_t page, uint8_t slot) {
-    if (!router || slot > 1) return;
+    if (!router || slot >= UI_ROUTER_PAGE_SLOTS) return;
     switch (page) {
         case UI_PAGE_ID_MAIN:
             ui_page_main_restore_runtime_state(&router->slots[slot].main, &router->runtime.main);
@@ -42,7 +42,7 @@ static lv_obj_t *ui_router_active_root(ui_router_t *router) {
 }
 
 static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page, uint8_t slot) {
-    if (!router || slot > 1) return false;
+    if (!router || slot >= UI_ROUTER_PAGE_SLOTS) return false;
     memset(&router->slots[slot], 0, sizeof(router->slots[slot]));
     switch (page) {
         case UI_PAGE_ID_MAIN:
@@ -58,29 +58,44 @@ static void ui_router_show_page(ui_router_t *router, ui_page_id_t page, uint8_t 
     if (page == UI_PAGE_ID_DETAIL) ui_page_detail_show(&router->slots[slot].detail);
 }
 
+static void ui_router_release_active(ui_router_t *router) {
+    if (!router->has_page) return;
+    if (router->current == UI_PAGE_ID_MAIN) ui_page_main_hide(&router->slots[router->active_slot].main);
+    if (router->current == UI_PAGE_ID_DETAIL) ui_page_detail_hide(&router->slots[router->active_slot].detail);
+    ui_router_deinit_active(router);
+}
+
+static void ui_router_activate(ui_router_t *router, ui_page_id_t page, uint8_t slot) {
+    router->active_slot = slot;
+    router->current = page;
+    router->has_page = true;
+    ui_router_restore_page(router, page, slot);
+    if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }
+    ui_router_show_page(router, page, slot);
+}
+
 static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history) {
     if (!router) return false;
     ui_page_id_t previous = router->current;
     bool had_page = router->has_page;
-    uint8_t pending = router->has_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;
-    if (!ui_router_init_page(router, page, pending)) return false;
+#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH
+    uint8_t slot = had_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;
+    if (!ui_router_init_page(router, page, slot)) return false;
+    ui_router_release_active(router);
+#else
+    uint8_t slot = 0u;
+    ui_router_release_active(router);
+    if (!ui_router_init_page(router, page, slot)) {
+        /* Not enough memory for the next page: rebuild the previous one with its saved state. */
+        if (had_page && ui_router_init_page(router, previous, slot)) ui_router_activate(router, previous, slot);
+        return false;
+    }
+#endif
     if (push_history && had_page) {
         if (router->history_len == UI_ROUTER_HISTORY_CAPACITY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY_CAPACITY - 1) * sizeof(router->history[0])); router->history_len--; }
         router->history[router->history_len++] = previous;
     }
-    if (had_page) {
-        if (router->current == UI_PAGE_ID_MAIN) ui_page_main_hide(&router->slots[router->active_slot].main);
-        if (router->current == UI_PAGE_ID_DETAIL) ui_page_detail_hide(&router->slots[router->active_slot].detail);
-        ui_router_capture_active(router);
-        if (router->current == UI_PAGE_ID_MAIN) ui_page_main_deinit(&router->slots[router->active_slot].main);
-        if (router->current == UI_PAGE_ID_DETAIL) ui_page_detail_deinit(&router->slots[router->active_slot].detail);
-    }
-    router->active_slot = pending;
-    router->current = page;
-    router->has_page = true;
-    ui_router_restore_page(router, page, pending);
-    if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }
-    ui_router_show_page(router, page, pending);
+    ui_router_activate(router, page, slot);
     return true;
 }
 

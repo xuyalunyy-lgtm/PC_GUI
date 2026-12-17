@@ -1,4 +1,5 @@
-"""Memory, batch 2: data bindings sized by the contract."""
+"""Memory, batch 2: data bindings sized by the contract, one page in memory per page change
+and NULL-checked labels."""
 from __future__ import annotations
 
 import json
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from codegen.v3.lower import lower_project
-from codegen.v3.resources import data_binding_layout, data_bindings_bytes
+from codegen.v3.resources import data_binding_layout, data_bindings_bytes, estimate_context_bytes
 from ui_productivity import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,6 +94,46 @@ class DataBindingLayoutTests(unittest.TestCase):
             self.assertIn("sizeof(", call, "every copy is bounded by its own buffer")
         self.assertNotIn("UI_DATA_STRING_CAPACITY && ", source)
         self.assertEqual(budget["ram_estimate_bytes"]["data_binding_capacities"]["point_text"], 1)
+
+
+class RouterPageChangeTests(unittest.TestCase):
+    def test_the_router_frees_the_current_page_before_building_the_next(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            _generate(_project(), out)
+            header = (out / "router" / "ui_router.h").read_text(encoding="utf-8")
+            source = (out / "router" / "ui_router.c").read_text(encoding="utf-8")
+        self.assertIn("#define UI_ROUTER_KEEP_PAGE_DURING_SWITCH 0", header)
+        self.assertIn("} slots[UI_ROUTER_PAGE_SLOTS];", header)
+        load = source[source.index("static bool ui_router_load("):]
+        load = load[:load.index("\n}\n")]
+        keep, destroy_first = load.split("#else")
+        # Build-first (macro set): the old order, both pages alive during the change.
+        self.assertLess(keep.index("ui_router_init_page(router, page, slot)"), keep.index("ui_router_release_active(router)"))
+        # Default: release first; a failed build brings the previous page back.
+        self.assertLess(destroy_first.index("ui_router_release_active(router)"),
+                        destroy_first.index("ui_router_init_page(router, page, slot)"))
+        self.assertIn("ui_router_init_page(router, previous, slot)) ui_router_activate(router, previous, slot);", destroy_first)
+
+    def test_the_context_budget_counts_one_page_slot(self) -> None:
+        context = estimate_context_bytes(lower_project(_project(), generator_api_version=4))
+        self.assertEqual(context["router"]["slots"], 1)
+
+
+class LabelFailureTests(unittest.TestCase):
+    def test_v4_button_and_arc_labels_are_checked_like_their_widgets(self) -> None:
+        spec = _project()
+        spec["components"] = [{"name": "chip", "width": 80, "height": 30, "widgets": [
+            {"id": "press", "type": "button", "text": "Go", "x": 0, "y": 0, "width": 80, "height": 30}]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            _generate(spec, out)
+            page = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+            component = (out / "components" / "ui_component_chip.c").read_text(encoding="utf-8")
+        # LVGL returns NULL when it is out of memory; setting text on NULL would halt in an assert.
+        self.assertIn("if (!page->internal.ok_label) { ui_page_main_deinit(page); return false; }", page)
+        self.assertRegex(page, r"if \(!page->internal\.gauge_\w*label\) \{ ui_page_main_deinit\(page\); return false; \}")
+        self.assertRegex(component, r"if \(!comp->internal\.press_\w*label\) \{ ui_component_chip_deinit\(comp\); return false; \}")
 
 
 if __name__ == "__main__":

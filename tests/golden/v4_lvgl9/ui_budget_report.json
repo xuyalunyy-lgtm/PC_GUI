@@ -18,7 +18,7 @@
     "generated_c_files": 12
   },
   "rom_estimate_bytes": {
-    "generated_sources": 125031,
+    "generated_sources": 126239,
     "note": "未含 LVGL / 图片 / 字体 bin"
   },
   "ram_estimate_bytes": {
@@ -66,7 +66,7 @@
     },
     "router": {
       "history_capacity": 16,
-      "slots": 2,
+      "slots": 1,
       "page_unions": 2
     },
     "pointer_unit": 1

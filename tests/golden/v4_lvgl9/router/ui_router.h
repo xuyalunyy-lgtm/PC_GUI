@@ -16,6 +16,18 @@ extern "C" {
 #ifndef UI_ROUTER_HISTORY_CAPACITY
 #define UI_ROUTER_HISTORY_CAPACITY 16
 #endif
+/* 0: a page change deletes the current page, then builds the next one, so only one page is in */
+/*    memory; if the next page cannot be built, the previous one is rebuilt with its state. */
+/* 1: the next page is built first and the current one stays intact if that fails, at the */
+/*    cost of both pages in memory during the change (the order of generator API 3 and 4 before). */
+#ifndef UI_ROUTER_KEEP_PAGE_DURING_SWITCH
+#define UI_ROUTER_KEEP_PAGE_DURING_SWITCH 0
+#endif
+#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH
+#define UI_ROUTER_PAGE_SLOTS 2
+#else
+#define UI_ROUTER_PAGE_SLOTS 1
+#endif
 
 typedef struct ui_project_t ui_project_t;
 
@@ -35,7 +47,7 @@ struct ui_router_t {
     union {
         ui_page_main_t main;
         ui_page_detail_t detail;
-    } slots[2];
+    } slots[UI_ROUTER_PAGE_SLOTS];
     struct {
         ui_page_main_runtime_state_t main;
         ui_page_detail_runtime_state_t detail;

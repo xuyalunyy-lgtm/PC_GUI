@@ -216,7 +216,6 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     // The two totals first, then the breakdown; each is its own item so the line can wrap.
     const peak = report.peak_ram ?? report.ram;
     const summary = [`Flash ${bytes(report.flash)}`, `RAM 峰值 ${bytes(peak)}`, `单页最大 ${bytes(report.ram)}`];
-    if ((report.transition_ram ?? 0) > report.ram) summary.push(`切页时新旧两页同时在内存 ${bytes(report.transition_ram)}`);
     if (report.static_ram) summary.push(`常驻（数据绑定与路由）${bytes(report.static_ram)}`);
     summary.push(`静态图片相对 ARGB8888 节省 ${report.image_saved_bytes} B`);
     const readOnly = !!getState().run_mode;

@@ -104,15 +104,14 @@ class RamEstimateTests(unittest.TestCase):
         self.assertEqual(page, 168 + 213 + 157 + 24_404 + 4 * 64 * 48)
         self.assertEqual(report["ram"], page)
 
-    def test_v4_counts_the_resident_context_and_two_pages_during_navigation(self) -> None:
+    def test_v4_peak_is_the_resident_context_plus_one_page(self) -> None:
         report = self._report(_project(generator_api_version=4))
-        pages = sorted((p["ram"] for p in report["pages"]), reverse=True)
-        self.assertEqual(report["transition_ram"], pages[0] + pages[1])
         # No data contract: the data-binding context keeps one slot per queue (see test_batch10_memory).
         self.assertLess(report["static_ram"], 2_000)
-        self.assertEqual(report["peak_ram"], report["static_ram"] + report["transition_ram"])
+        self.assertEqual(report["peak_ram"], report["static_ram"] + report["ram"])
+        self.assertNotIn("transition_ram", report, "pages are deleted before the next one is built")
         v2 = self._report(_project())
-        self.assertEqual((v2["transition_ram"], v2["static_ram"]), (v2["ram"], 0))
+        self.assertEqual((v2["static_ram"], v2["peak_ram"]), (0, v2["ram"]))
 
     def test_data_binding_context_tracks_its_capacities(self) -> None:
         full = DataBindingLayout(points=0, string_capacity=256, point_text=256, event_queue=32, command_queue=32,

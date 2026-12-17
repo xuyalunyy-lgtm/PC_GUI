@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Caller-owned project + dual-slot router emission for Generator API v3."""
+"""Caller-owned project + page-slot router emission for Generator API v3."""
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
@@ -10,7 +10,7 @@ from codegen.v3.ir import ProjectIR
 
 
 def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str]:
-    """Emit ui_project_* (caller memory) and dual-slot ui_router_* helpers (no heap)."""
+    """Emit ui_project_* (caller memory) and ui_router_* helpers with one page slot (two when keeping pages)."""
     header = CWriter()
     header.comment(f"Generated project/router API v{project.generator_api_version}")
     header.line("#pragma once")
@@ -33,6 +33,18 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     header.line("#ifndef UI_ROUTER_HISTORY_CAPACITY")
     header.line("#define UI_ROUTER_HISTORY_CAPACITY 16")
     header.line("#endif")
+    header.comment("0: a page change deletes the current page, then builds the next one, so only one page is in")
+    header.comment("   memory; if the next page cannot be built, the previous one is rebuilt with its state.")
+    header.comment("1: the next page is built first and the current one stays intact if that fails, at the")
+    header.comment("   cost of both pages in memory during the change (the order of generator API 3 and 4 before).")
+    header.line("#ifndef UI_ROUTER_KEEP_PAGE_DURING_SWITCH")
+    header.line("#define UI_ROUTER_KEEP_PAGE_DURING_SWITCH 0")
+    header.line("#endif")
+    header.line("#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH")
+    header.line("#define UI_ROUTER_PAGE_SLOTS 2")
+    header.line("#else")
+    header.line("#define UI_ROUTER_PAGE_SLOTS 1")
+    header.line("#endif")
     header.blank()
     header.line("typedef struct ui_project_t ui_project_t;")
     header.blank()
@@ -53,7 +65,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     header.begin_block("union")
     for page in project.pages:
         header.line(f"ui_page_{page.name}_t {page.name};")
-    header.end_block(" slots[2];")
+    header.end_block(" slots[UI_ROUTER_PAGE_SLOTS];")
     # Keep one snapshot for every route. The active-page slots can be a union,
     # but runtime state must survive visits to other pages.
     header.begin_block("struct")
@@ -134,7 +146,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.blank()
 
     source.begin_block("static void ui_router_restore_page(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
-    source.line("if (!router || slot > 1) return;")
+    source.line("if (!router || slot >= UI_ROUTER_PAGE_SLOTS) return;")
     source.begin_block("switch (page)")
     for page in project.pages:
         source.line(f"case UI_PAGE_ID_{page.name.upper()}:")
@@ -161,7 +173,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.blank()
 
     source.begin_block("static bool ui_router_init_page(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
-    source.line("if (!router || slot > 1) return false;")
+    source.line("if (!router || slot >= UI_ROUTER_PAGE_SLOTS) return false;")
     source.line("memset(&router->slots[slot], 0, sizeof(router->slots[slot]));")
     source.begin_block("switch (page)")
     for page in project.pages:
@@ -186,12 +198,54 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.end_block()
     source.blank()
 
+    # Hide and delete the active page, keeping its runtime state for a later visit.
+    source.begin_block("static void ui_router_release_active(ui_router_t *router)")
+    source.line("if (!router->has_page) return;")
+    if project.overlays:
+        source.line("while (router->overlay_top) ui_overlay_hide(router->overlay_top);")
+    for page in project.pages:
+        source.line(
+            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
+            f"ui_page_{page.name}_hide(&router->slots[router->active_slot].{page.name});"
+        )
+    source.line("ui_router_deinit_active(router);")
+    source.end_block()
+    source.blank()
+
+    # Make a freshly built page the active one: state, locale, data, then show.
+    source.begin_block("static void ui_router_activate(ui_router_t *router, ui_page_id_t page, uint8_t slot)")
+    source.line("router->active_slot = slot;")
+    source.line("router->current = page;")
+    source.line("router->has_page = true;")
+    source.line("ui_router_restore_page(router, page, slot);")
+    if project.translations:
+        for p in project.pages:
+            source.line(f"if (page == UI_PAGE_ID_{p.name.upper()} && router->runtime.{p.name}.captured && "
+                        f"router->snapshot_locales[page] != ui_i18n_get_locale()) "
+                        f"ui_page_{p.name}_apply_locale(&router->slots[slot].{p.name});")
+    source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
+    source.line("ui_router_show_page(router, page, slot);")
+    presentation.page_presented(source, project)
+    source.end_block()
+    source.blank()
+
     source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
     source.line("if (!router) return false;")
     source.line("ui_page_id_t previous = router->current;")
     source.line("bool had_page = router->has_page;")
-    source.line("uint8_t pending = router->has_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;")
-    source.line("if (!ui_router_init_page(router, page, pending)) return false;")
+    source.directive("#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH")
+    source.line("uint8_t slot = had_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;")
+    source.line("if (!ui_router_init_page(router, page, slot)) return false;")
+    source.line("ui_router_release_active(router);")
+    source.directive("#else")
+    source.line("uint8_t slot = 0u;")
+    source.line("ui_router_release_active(router);")
+    source.begin_block("if (!ui_router_init_page(router, page, slot))")
+    source.comment("Not enough memory for the next page: rebuild the previous one with its saved state.")
+    source.line("if (had_page && ui_router_init_page(router, previous, slot)) ui_router_activate(router, previous, slot);")
+    source.line("return false;")
+    source.end_block()
+    source.directive("#endif")
     source.begin_block("if (push_history && had_page)")
     source.line(
         "if (router->history_len == UI_ROUTER_HISTORY_CAPACITY) { "
@@ -201,33 +255,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     )
     source.line("router->history[router->history_len++] = previous;")
     source.end_block()
-    source.begin_block("if (had_page)")
-    if project.overlays:
-        source.line("while (router->overlay_top) ui_overlay_hide(router->overlay_top);")
-    for page in project.pages:
-        source.line(
-            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
-            f"ui_page_{page.name}_hide(&router->slots[router->active_slot].{page.name});"
-        )
-    source.line("ui_router_capture_active(router);")
-    for page in project.pages:
-        source.line(
-            f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
-            f"ui_page_{page.name}_deinit(&router->slots[router->active_slot].{page.name});"
-        )
-    source.end_block()
-    source.line("router->active_slot = pending;")
-    source.line("router->current = page;")
-    source.line("router->has_page = true;")
-    source.line("ui_router_restore_page(router, page, pending);")
-    if project.translations:
-        for p in project.pages:
-            source.line(f"if (page == UI_PAGE_ID_{p.name.upper()} && router->runtime.{p.name}.captured && "
-                        f"router->snapshot_locales[page] != ui_i18n_get_locale()) "
-                        f"ui_page_{p.name}_apply_locale(&router->slots[pending].{p.name});")
-    source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
-    source.line("ui_router_show_page(router, page, pending);")
-    presentation.page_presented(source, project)
+    source.line("ui_router_activate(router, page, slot);")
     source.line("return true;")
     source.end_block()
     source.blank()

@@ -356,7 +356,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
                      failure=f"ui_component_{name}_deinit(comp); return false;")
         prop_label = bool(widget.text and widget.text.startswith("{{") and widget.text.endswith("}}")
                           and widget.text[2:-2] in prop_map)
-        configure_widget(source, widget, obj, internal=_comp_internal_access, prop_label=prop_label)
+        configure_widget(source, widget, obj, internal=_comp_internal_access, prop_label=prop_label,
+                         failure=f"ui_component_{name}_deinit(comp); return false;")
         emit_layout(source, widget, obj)
         if widget.grid is not None:
             cell = widget.grid

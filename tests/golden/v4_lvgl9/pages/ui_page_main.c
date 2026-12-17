@@ -58,6 +58,7 @@ bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *rout
     lv_obj_set_pos(page->widgets.power_btn, 12, 44);
     lv_obj_set_size(page->widgets.power_btn, 110, 36);
     page->internal.power_btn_label = lv_label_create(page->widgets.power_btn);
+    if (!page->internal.power_btn_label) { ui_page_main_deinit(page); return false; }
     lv_label_set_text_static(page->internal.power_btn_label, "Start");
     lv_obj_add_style(page->internal.power_btn_label, (lv_style_t *)&ui_style_center, LV_PART_MAIN);
     lv_obj_add_style(page->widgets.power_btn, &ui_style_fc990c74ce908c85, LV_PART_MAIN);

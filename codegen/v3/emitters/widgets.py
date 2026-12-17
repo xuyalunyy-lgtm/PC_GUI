@@ -114,7 +114,7 @@ def emit_widget_create(
         else:
             source.line(f"lv_obj_remove_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
 
-    configure_widget(source, widget, obj)
+    configure_widget(source, widget, obj, failure=f"ui_page_{page.name}_deinit(page); return false;")
     emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value, embed_font=embed_font,
                  failure=f"ui_page_{page.name}_deinit(page); return false;")
     emit_layout(source, widget)
@@ -151,13 +151,17 @@ def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
         source.line(f"lv_image_set_scale({obj}, {widget.image_scale});")
 
 
-def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=internal_access, prop_label=False) -> None:
+def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=internal_access, prop_label=False,
+                     failure: str | None = None) -> None:
     emit_scroll_policy(source, obj, widget.scroll_policy)
     if widget.kind == WidgetKind.LABEL and widget.text is not None and not prop_label:
         source.line(f"lv_label_set_text_static({obj}, {c_utf8_string(widget.text)});")
     if widget.button_label_ident:
         label = internal(widget.button_label_ident)
         source.line(f"{label} = lv_label_create({obj});")
+        if failure:
+            # lv_label_create returns NULL when LVGL is out of memory; using it would halt in an assert.
+            source.line(f"if (!{label}) {{ {failure} }}")
         source.line(f"lv_label_set_text_static({label}, {c_utf8_string(widget.text or '')});")
         center_in_parent(source, label)
     if widget.kind == WidgetKind.IMAGE and widget.asset:
@@ -171,6 +175,7 @@ def configure_widget(source: CWriter, widget: WidgetIR, obj: str, *, internal=in
             min_value=mn, max_value=mx, value=val,
             arc_label_expr=internal(widget.arc_label_ident) if widget.arc_label_ident else None,
             arc_label_text=widget.text,
+            arc_label_fail=f"{{ {failure} }}" if failure else None,
         )
     emit_text_options_widget(source, widget.kind.value, obj, text=widget.text, selected=widget.value)
     if widget.kind == WidgetKind.TEXTAREA:

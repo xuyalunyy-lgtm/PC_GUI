@@ -82,6 +82,10 @@ class CWriter:
     def include_local(self, name: str) -> None:
         self.line(f'#include "{name}"')
 
+    def directive(self, text: str) -> None:
+        """A preprocessor line, always at column 0."""
+        self._lines.append(text)
+
     def mark(self) -> int:
         """Position of the next line, for a line decided once later output is known."""
         return len(self._lines)

@@ -44,16 +44,16 @@
       "sha256": "63d63e1ef77c31a1e2dca5c34a1f5652a81b626b9e77a5bf6ab0be49019b7880"
     },
     "pages/ui_page_detail.c": {
-      "bytes": 7412,
-      "sha256": "2f3c0202ba8dfd1caffb3ef1c6a9584d0bf8ac656cc012aadb94d2725eff7aca"
+      "bytes": 7499,
+      "sha256": "8b0c6ab80b6897b01cbe227b3142050e1a8d2840ed29299fb0389679fc07301e"
     },
     "pages/ui_page_detail.h": {
       "bytes": 3264,
       "sha256": "d116f238c2e2ccbc3af702c5818b163a7616ee31f26b3c9546f1c3eba1d652dc"
     },
     "pages/ui_page_main.c": {
-      "bytes": 11868,
-      "sha256": "bf64fe1fe5ce2d367a26a35b6f8b8f55853788e7513f5b76c13080a3ecb2d8c9"
+      "bytes": 11954,
+      "sha256": "9850a74bd9cb7f7f3047f8b63e7bae53e9f0ceefb64d7b3c1339f774a552a0d4"
     },
     "pages/ui_page_main.h": {
       "bytes": 3657,
@@ -64,12 +64,12 @@
       "sha256": "92a7e7ba9ca0444dccdaaf7e883b5218dc9cfe3eece3bf41c5a8aa1c30ae57c9"
     },
     "router/ui_router.c": {
-      "bytes": 9037,
-      "sha256": "55af44d9038550833521f17a9c64f3beba2efadca6523c2465bb31ba8ff36baa"
+      "bytes": 9460,
+      "sha256": "73394631093d09d78cf4feda749116a2d31bc55f2caafb538144dadc80267de1"
     },
     "router/ui_router.h": {
-      "bytes": 2726,
-      "sha256": "f34f9b59d567ccfaf8228e5a6c222b0b94c6a74f3cb4cb9dd1ccf24caf986a14"
+      "bytes": 3338,
+      "sha256": "d40b195c69a6e3b9a884100e1312a57e22dec20b17a1240afdb9f7bd5b7d799c"
     },
     "test_support/scenario_to_c.py": {
       "bytes": 2724,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2491,
-      "sha256": "8ab692c211418f74bca43dcacb413d2a3899dd2c789c60dfbf737a54d94aaeaf"
+      "sha256": "39218de8cefaec72d3021d4eeecc2b07ffa486d42047390b2b87d206cec18d3b"
     },
     "ui_common.h": {
       "bytes": 481,
@@ -113,11 +113,11 @@
     },
     "ui_manifest.json": {
       "bytes": 5439,
-      "sha256": "914787daf20812ae8ccd367b31a72e5e0f6c4fbc7694b9963d8261759091107c"
+      "sha256": "6db6029e5dd21023978071e23ddb9c8b1499b2b2bedffab4371e917e44dd7389"
     },
     "ui_source_map.json": {
       "bytes": 3352,
-      "sha256": "a1c383c6b30fcf9d61c0b3a3ba3bfd1d5a7b8e232c59bb6056b0d4a1e53797ba"
+      "sha256": "405c716ff1d6e75ca762856af5e08a0d4987954eb0f87ac5278d88961df969a3"
     },
     "ui_styles.c": {
       "bytes": 4594,
@@ -156,8 +156,8 @@
       "sha256": "8137e73163c6882d9ff1c843b68136de1c8677ad72e283419e78aa30e81855c9"
     },
     "user/v2_to_v3_migration_report.json": {
-      "bytes": 1315,
-      "sha256": "dbfe64d82c0f526656528da4e45c172b7c6932a9820cf8af2e515800ed1bde71"
+      "bytes": 1499,
+      "sha256": "5edd15b90a9a2c737955d37e51e089fe8c42a2daa76565c21bc7279b38305235"
     }
   }
 }

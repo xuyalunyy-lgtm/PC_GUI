@@ -167,7 +167,7 @@ def estimate_context_bytes(project: ProjectIR) -> dict[str, Any]:
         }
     router = {
         "history_capacity": 16,
-        "slots": 2,
+        "slots": 1,  # 2 with UI_ROUTER_KEEP_PAGE_DURING_SWITCH
         "page_unions": len(project.pages),
     }
     return {"pages": pages, "router": router, "pointer_unit": ptr}
@@ -184,7 +184,9 @@ def build_migration_report(
         "Caller must provide ui_project_t storage; ui_router_create/calloc is removed in v3.",
         "Page widgets live under page->widgets.<id>; helpers under page->internal.*.",
         "Components embed under page->components.<id> and use ui_component_*_init.",
-        "Page init no longer fires SHOW; router dual-slot calls show after successful pending init.",
+        "Page init no longer fires SHOW; the router calls show once the page is built.",
+        "A page change deletes the current page before building the next (old hide/deinit hooks run "
+        "before the new page's init); define UI_ROUTER_KEEP_PAGE_DURING_SWITCH=1 for the build-first order.",
         "Unsupported widget/event/binding types raise at lower time (no silent fallback).",
     ]
     manual = [

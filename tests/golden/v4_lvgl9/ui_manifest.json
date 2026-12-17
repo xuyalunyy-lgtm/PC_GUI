@@ -205,7 +205,7 @@
     },
     "router": {
       "history_capacity": 16,
-      "slots": 2,
+      "slots": 1,
       "page_unions": 2
     },
     "pointer_unit": 1
