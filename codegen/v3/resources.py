@@ -25,21 +25,81 @@ class ResourceRecord:
     users: tuple[str, ...]
 
 
-def data_bindings_bytes(points: int, string_capacity: int, event_capacity: int, command_capacity: int) -> int:
+# Value types whose data travels as text (anything else is a number, boolean or colour).
+_SCALAR_TYPES = frozenset({"number", "boolean", "color"})
+_STRING_PROPERTIES = frozenset({"text", "options", "asset"})
+
+
+@dataclass(frozen=True)
+class DataBindingLayout:
+    """Capacities of the generated ``ui_data_bindings_t``, sized by the data contract.
+
+    A queue or text buffer the project cannot use takes one element instead
+    of the configured capacity: without commands nothing can be sent, without
+    data points every push is rejected before it is queued, and without a
+    text-valued point no string is ever stored in the point cache.
+    """
+
+    points: int
+    string_capacity: int     # UI_DATA_STRING_CAPACITY, as configured
+    point_text: int          # text kept per cached value and per queued event
+    event_queue: int
+    command_queue: int
+    command_name: int        # longest declared command id + 1
+    command_payload: int     # text payload of a queued or pending command
+    command_result: int      # text result an adapter acknowledges with
+
+
+def _writes_text(mode: str, prop: str, transform: Any) -> bool:
+    """A UI write that sends a string: a text property without a write ``map`` to another type."""
+    if mode not in {"write", "two_way"} or prop not in _STRING_PROPERTIES:
+        return False
+    steps = transform.get("write", ()) if isinstance(transform, dict) else ()
+    return not any(isinstance(step, dict) and step.get("op") == "map" for step in steps)
+
+
+def data_binding_layout(project: ProjectIR) -> DataBindingLayout:
+    string_capacity = max(2, int(project.string_capacity or 256))
+    commands = [str(c.get("id") or c.get("command") or "") for c in project.commands]
+    commands = [name for name in commands if name]
+    text_points = any(point.value_type not in _SCALAR_TYPES for point in project.data_points)
+    text_writes = any(
+        _writes_text(binding.mode, binding.kind.value, binding.transform)
+        for scope in (*project.pages, *project.components) for widget in scope.widgets for binding in widget.bindings
+    ) or any(
+        _writes_text(str(route.get("mode") or ""), str(route.get("property") or ""), route.get("transform"))
+        for route in project.binding_routes
+    )
+    text_payloads = any(
+        str(c.get("payload_type") or "none") not in _SCALAR_TYPES | {"none"} for c in project.commands
+        if c.get("id") or c.get("command")
+    )
+    return DataBindingLayout(
+        points=len(project.data_points),
+        string_capacity=string_capacity,
+        point_text=string_capacity if text_points or text_writes else 1,
+        event_queue=max(2, int(project.event_queue_capacity or 32)) if project.data_points else 1,
+        command_queue=max(2, int(project.command_queue_capacity or 32)) if commands else 1,
+        command_name=max(2, max((len(name.encode("utf-8")) + 1 for name in commands), default=0)),
+        command_payload=string_capacity if text_payloads else 1,
+        command_result=string_capacity if commands else 1,
+    )
+
+
+def data_bindings_bytes(layout: DataBindingLayout) -> int:
     """Size of the generated ``ui_data_bindings_t`` on a 32-bit MCU.
 
-    Each queued event carries one text buffer of ``string_capacity`` bytes,
-    each command event three, each pending command two, and each cached data
-    point five (current, previous, data, queued and failed text). Entries are
-    rounded to 8 bytes as on Cortex-M, where 64-bit fields are 8-byte aligned.
-    With the default capacities (256 B, 32 events, 32 commands) this gives
-    about 56 KB even without data points; a 32-bit x86 build measured 55,604 B.
+    Fixed parts were measured on a 32-bit build; entries are rounded to 8
+    bytes as on Cortex-M, where 64-bit fields are 8-byte aligned. The old
+    layout, with every queue and text buffer at its configured capacity, took
+    about 56 KB with the defaults even without data points (55,604 B measured).
     """
-    def entry(fixed: int, texts: int) -> int:
-        return -(-(fixed + texts * string_capacity) // 8) * 8  # 8-byte aligned
-    return (64 + event_capacity * entry(60, 1)
-            + command_capacity * (entry(52, 3) + entry(44, 2))
-            + max(1, points) * (entry(116, 5) + 4))
+    def entry(fixed: int, text: int) -> int:
+        return -(-(fixed + text) // 8) * 8
+    name, payload = layout.command_name, layout.command_payload
+    return (64 + layout.event_queue * entry(60, layout.point_text)
+            + layout.command_queue * (entry(52, name + payload + layout.command_result) + entry(44, name + payload))
+            + max(1, layout.points) * (entry(116, 5 * layout.point_text) + 4))
 
 
 def _digest_text(text: str) -> str:

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
-from codegen.v3.resources import collect_resources, data_bindings_bytes, estimate_context_bytes
+from codegen.v3.resources import collect_resources, data_binding_layout, data_bindings_bytes, estimate_context_bytes
 from infrastructure.assets import missing_image_message
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
 
@@ -155,10 +156,10 @@ def build_budget_report(
     static_ram += int(context["router"]["history_capacity"]) * pointer_bytes
     static_ram += int(context["router"]["page_unions"]) * pointer_bytes
     # ui_data_bindings_t keeps event and command queues and, per data point,
-    # five text buffers; its size follows the data contract's capacities.
-    capacities = (project.string_capacity, project.event_queue_capacity, project.command_queue_capacity)
-    data_binding_context = data_bindings_bytes(len(project.data_points), *capacities)
-    data_cache_entry = data_bindings_bytes(2, *capacities) - data_bindings_bytes(1, *capacities)
+    # five text buffers, each sized by what the data contract can use.
+    layout = data_binding_layout(project)
+    data_binding_context = data_bindings_bytes(layout)
+    data_cache_entry = data_bindings_bytes(replace(layout, points=2)) - data_bindings_bytes(replace(layout, points=1))
 
     return {
         "schema": "ui_budget.v1",
@@ -166,7 +167,7 @@ def build_budget_report(
             "pointer_bytes": pointer_bytes,
             "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
             "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
-            "data_bindings_proxy": "ui_data_bindings_t 按数据契约容量计算（字符串、事件队列、命令队列），条目按 8 字节对齐",
+            "data_bindings_proxy": "ui_data_bindings_t 按数据契约实际用到的队列与文本缓冲计算（无命令/无数据点/无文本值时只留 1 个元素），条目按 8 字节对齐",
             "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
             "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定",
         },
@@ -187,7 +188,7 @@ def build_budget_report(
             "static_context": static_ram,
             "data_bindings_context": data_binding_context,
             "data_binding_cache_entry": data_cache_entry,
-            "data_binding_capacities": dict(zip(("string", "event_queue", "command_queue"), capacities)),
+            "data_binding_capacities": {key: value for key, value in asdict(layout).items() if key != "points"},
             "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆",
         },
         "data_port": {

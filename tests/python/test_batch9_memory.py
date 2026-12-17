@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ from PIL import Image
 
 from application.resource_budget import resource_report
 from codegen.board_scaffolds import _emit_esp_idf
-from codegen.v3.resources import data_bindings_bytes
+from codegen.v3.resources import DataBindingLayout, data_bindings_bytes
 from infrastructure.font_subset import CodepointSet, font_codepoints
 from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
@@ -107,16 +108,18 @@ class RamEstimateTests(unittest.TestCase):
         report = self._report(_project(generator_api_version=4))
         pages = sorted((p["ram"] for p in report["pages"]), reverse=True)
         self.assertEqual(report["transition_ram"], pages[0] + pages[1])
-        self.assertGreater(report["static_ram"], 50_000, "default data-binding queues")
+        # No data contract: the data-binding context keeps one slot per queue (see test_batch10_memory).
+        self.assertLess(report["static_ram"], 2_000)
         self.assertEqual(report["peak_ram"], report["static_ram"] + report["transition_ram"])
         v2 = self._report(_project())
         self.assertEqual((v2["transition_ram"], v2["static_ram"]), (v2["ram"], 0))
 
     def test_data_binding_context_tracks_its_capacities(self) -> None:
-        default = data_bindings_bytes(0, 256, 32, 32)
-        self.assertAlmostEqual(default, 55_604, delta=55_604 * 0.02)  # measured on a 32-bit build
-        self.assertLess(data_bindings_bytes(0, 32, 2, 2), 2_000)
-        self.assertEqual(data_bindings_bytes(3, 256, 32, 32) - default, 2 * (1_400 + 4))
+        full = DataBindingLayout(points=0, string_capacity=256, point_text=256, event_queue=32, command_queue=32,
+                                 command_name=256, command_payload=256, command_result=256)
+        # Every buffer at its configured size: the layout before sizing by the contract, measured on a 32-bit build.
+        self.assertAlmostEqual(data_bindings_bytes(full), 55_604, delta=55_604 * 0.02)
+        self.assertEqual(data_bindings_bytes(replace(full, points=3)) - data_bindings_bytes(full), 2 * (1_400 + 4))
 
 
 class FontCodepointTests(unittest.TestCase):

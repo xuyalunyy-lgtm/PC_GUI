@@ -439,8 +439,18 @@ class DataContractTests(unittest.TestCase):
             manifest = json.loads((root / "ui_manifest.json").read_text(encoding="utf-8"))
             self.assertIn("#define UI_DATA_STRING_CAPACITY 512u", header)
             self.assertIn("#define UI_DATA_EVENT_QUEUE_CAPACITY 8u", header)
-            self.assertIn("#define UI_DATA_COMMAND_QUEUE_CAPACITY 4u", header)
+            # Without declared commands nothing can be sent: one slot, not the configured four.
+            self.assertIn("#define UI_DATA_COMMAND_QUEUE_CAPACITY 1u", header)
             self.assertEqual(manifest["data_contract"]["runtime"]["string_capacity"], 512)
+        spec["data_contract"]["commands"] = [{"id": "device.start", "payload_type": "boolean"}]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            generate_v4(spec, root)
+            header = (root / "data" / "ui_data_bindings.h").read_text(encoding="utf-8")
+            self.assertIn("#define UI_DATA_COMMAND_QUEUE_CAPACITY 4u", header)
+            self.assertIn("#define UI_DATA_COMMAND_NAME_CAPACITY 13u", header)  # "device.start" + NUL
+            self.assertIn("#define UI_DATA_COMMAND_PAYLOAD_CAPACITY 1u", header)  # boolean payload
+            self.assertIn("#define UI_DATA_COMMAND_RESULT_CAPACITY 512u", header)
 
     def test_invalid_runtime_capacity_is_reported_before_generation(self) -> None:
         spec = _project()

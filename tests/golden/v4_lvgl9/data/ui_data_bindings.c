@@ -82,14 +82,14 @@ static bool ui_data_bindings_accept_push(const ui_data_bindings_t *bindings, con
     return false;
 }
 
-static bool ui_data_value_copy(ui_data_value_t *destination, char *text_storage, const ui_data_value_t *source) {
+static bool ui_data_value_copy(ui_data_value_t *destination, char *text_storage, size_t capacity, const ui_data_value_t *source) {
     if (!destination || !text_storage || !source) return false;
     *destination = *source;
     if (source->type == UI_DATA_VALUE_STRING) {
         if (!source->as.string) return false;
         size_t length = 0;
-        while (length < UI_DATA_STRING_CAPACITY && source->as.string[length] != '\0') ++length;
-        if (length >= UI_DATA_STRING_CAPACITY) return false;
+        while (length < capacity && source->as.string[length] != '\0') ++length;
+        if (length >= capacity) return false;
         memcpy(text_storage, source->as.string, length + 1u);
         destination->as.string = text_storage;
     }
@@ -123,18 +123,18 @@ static bool ui_data_bindings_enqueue_command_ack(ui_data_bindings_t *bindings, c
     ui_data_command_event_t *event = &bindings->command_events[head];
     memset(event, 0, sizeof(*event));
     size_t command_length = 0u;
-    while (command_length < UI_DATA_STRING_CAPACITY && request->command[command_length] != '\0') ++command_length;
-    if (command_length >= UI_DATA_STRING_CAPACITY) return false;
+    while (command_length < sizeof(event->command) && request->command[command_length] != '\0') ++command_length;
+    if (command_length >= sizeof(event->command)) return false;
     memcpy(event->command, request->command, command_length + 1u);
     event->request = *request;
     event->request.command = event->command;
     if (request->payload) {
-        if (!ui_data_value_copy(&event->payload, event->payload_text, request->payload)) return false;
+        if (!ui_data_value_copy(&event->payload, event->payload_text, sizeof(event->payload_text), request->payload)) return false;
         event->has_payload = true;
         event->request.payload = &event->payload;
     }
     if (result) {
-        if (!ui_data_value_copy(&event->result, event->result_text, result)) return false;
+        if (!ui_data_value_copy(&event->result, event->result_text, sizeof(event->result_text), result)) return false;
         event->has_result = true;
     }
     event->accepted = accepted;
@@ -148,7 +148,7 @@ static bool ui_data_bindings_remember(ui_data_bindings_t *bindings, const char *
     point = canonical_point;
     ui_data_binding_cache_entry_t *entry = ui_data_bindings_find(bindings, point);
     if (source == UI_DATA_SOURCE_DATA && entry) {
-        if (!ui_data_value_copy(&entry->data_value, entry->data_text, value)) return false;
+        if (!ui_data_value_copy(&entry->data_value, entry->data_text, sizeof(entry->data_text), value)) return false;
         entry->has_data = true;
     }
     if (source == UI_DATA_SOURCE_DATA && entry && entry->pending_local && ui_data_bindings_ownership(point) == UI_DATA_OWNERSHIP_UI) {
@@ -165,18 +165,18 @@ static bool ui_data_bindings_remember(ui_data_bindings_t *bindings, const char *
     }
     if (!entry) return false;
     if (entry->valid && source == UI_DATA_SOURCE_SESSION) {
-        if (!ui_data_value_copy(&entry->previous_value, entry->previous_text, &entry->value)) return false;
+        if (!ui_data_value_copy(&entry->previous_value, entry->previous_text, sizeof(entry->previous_text), &entry->value)) return false;
         entry->previous_source = entry->source;
         entry->previous_pending = entry->pending_local;
         entry->has_previous = true;
     }
-    if (!ui_data_value_copy(&entry->value, entry->value_text, value)) return false;
+    if (!ui_data_value_copy(&entry->value, entry->value_text, sizeof(entry->value_text), value)) return false;
     entry->point = point;
     entry->source = source;
     entry->sequence = ++bindings->sequence;
     entry->pending_local = source == UI_DATA_SOURCE_SESSION;
     if (source == UI_DATA_SOURCE_DATA) {
-        if (!ui_data_value_copy(&entry->data_value, entry->data_text, value)) return false;
+        if (!ui_data_value_copy(&entry->data_value, entry->data_text, sizeof(entry->data_text), value)) return false;
         entry->has_data = true;
     }
     entry->valid = true;
@@ -253,7 +253,7 @@ void ui_data_bindings_on_change(void *callback_context, const char *point, const
     event.quality = UI_DATA_QUALITY_GOOD;
     event.connected = true;
     event.point = ui_data_bindings_canonical_point(point);
-    if (!bindings || !event.point || !ui_data_bindings_accept_push(bindings, event.point) || !ui_data_value_copy(&event.value, event.text, value)) return;
+    if (!bindings || !event.point || !ui_data_bindings_accept_push(bindings, event.point) || !ui_data_value_copy(&event.value, event.text, sizeof(event.text), value)) return;
     event.has_value = true;
     (void)ui_data_bindings_enqueue(bindings, &event);
 }
@@ -270,7 +270,7 @@ void ui_data_bindings_on_sample(void *callback_context, const ui_data_sample_t *
     event.quality = sample->quality == UI_DATA_QUALITY_UNKNOWN && sample->connected ? UI_DATA_QUALITY_GOOD : sample->quality;
     event.connected = sample->connected;
     if (sample->connected) {
-        if (!ui_data_value_copy(&event.value, event.text, &sample->value)) return;
+        if (!ui_data_value_copy(&event.value, event.text, sizeof(event.text), &sample->value)) return;
         event.has_value = true;
     }
     (void)ui_data_bindings_enqueue(bindings, &event);
@@ -295,7 +295,7 @@ static void ui_data_bindings_apply_write_ack(ui_data_bindings_t *bindings, const
     }
     else {
         const ui_data_value_t *failed = entry->has_queued ? &entry->queued_value : &entry->value;
-        if (ui_data_value_copy(&entry->failed_value, entry->failed_text, failed)) entry->has_failed = true;
+        if (ui_data_value_copy(&entry->failed_value, entry->failed_text, sizeof(entry->failed_text), failed)) entry->has_failed = true;
         entry->has_queued = false;
         entry->pending_local = false;
         if (entry->has_previous) {
@@ -307,8 +307,8 @@ static void ui_data_bindings_apply_write_ack(ui_data_bindings_t *bindings, const
     }
     if (status == UI_DATA_WRITE_ACCEPTED && entry->has_queued) {
         ui_data_value_t queued = {0};
-        char queued_text[UI_DATA_STRING_CAPACITY] = {0};
-        if (!ui_data_value_copy(&queued, queued_text, &entry->queued_value)) return;
+        char queued_text[UI_DATA_POINT_TEXT_CAPACITY] = {0};
+        if (!ui_data_value_copy(&queued, queued_text, sizeof(queued_text), &entry->queued_value)) return;
         entry->has_queued = false;
         (void)ui_data_bindings_write(bindings, request->point, &queued);
     }
@@ -325,7 +325,7 @@ static void ui_data_bindings_on_write_ack(void *callback_context, const ui_data_
     event.request_id = request->request_id;
     event.status = status;
     if (confirmed_value) {
-        if (!ui_data_value_copy(&event.value, event.text, confirmed_value)) return;
+        if (!ui_data_value_copy(&event.value, event.text, sizeof(event.text), confirmed_value)) return;
         event.has_value = true;
     }
     (void)ui_data_bindings_enqueue(bindings, &event);
@@ -409,17 +409,17 @@ bool ui_data_bindings_write(ui_data_bindings_t *bindings, const char *point, con
     if (!bindings || !point || !value || !ui_data_bindings_is_known_point(point) || !ui_data_bindings_can_write(point) || !bindings->port || (!bindings->port->write && !bindings->port->write_async)) return false;
     ui_data_binding_cache_entry_t *before = ui_data_bindings_find(bindings, point);
     if (before && before->write_pending && bindings->port->write_async) {
-        if (!ui_data_value_copy(&before->queued_value, before->queued_text, value)) return false;
+        if (!ui_data_value_copy(&before->queued_value, before->queued_text, sizeof(before->queued_text), value)) return false;
         before->has_queued = true;
         return true;
     }
     bool had_previous = before && before->valid;
     ui_data_value_t previous_value = {0};
-    char previous_text[UI_DATA_STRING_CAPACITY] = {0};
+    char previous_text[UI_DATA_POINT_TEXT_CAPACITY] = {0};
     ui_data_state_source_t previous_source = UI_DATA_SOURCE_DESIGN;
     bool previous_pending = false;
     if (had_previous) {
-        if (!ui_data_value_copy(&previous_value, previous_text, &before->value)) return false;
+        if (!ui_data_value_copy(&previous_value, previous_text, sizeof(previous_text), &before->value)) return false;
         previous_source = before->source;
         previous_pending = before->pending_local;
     }
@@ -450,7 +450,7 @@ bool ui_data_bindings_write(ui_data_bindings_t *bindings, const char *point, con
             }
         }
         else if (entry) {
-            if (!ui_data_value_copy(&entry->value, entry->value_text, &previous_value)) return false;
+            if (!ui_data_value_copy(&entry->value, entry->value_text, sizeof(entry->value_text), &previous_value)) return false;
             entry->source = previous_source;
             entry->pending_local = previous_pending;
             entry->has_previous = false;
@@ -470,8 +470,8 @@ bool ui_data_bindings_retry_failed(ui_data_bindings_t *bindings, const char *poi
     ui_data_binding_cache_entry_t *entry = ui_data_bindings_find(bindings, point);
     if (!entry || !entry->has_failed || entry->write_pending) return false;
     ui_data_value_t failed = {0};
-    char failed_text[UI_DATA_STRING_CAPACITY] = {0};
-    if (!ui_data_value_copy(&failed, failed_text, &entry->failed_value)) return false;
+    char failed_text[UI_DATA_POINT_TEXT_CAPACITY] = {0};
+    if (!ui_data_value_copy(&failed, failed_text, sizeof(failed_text), &entry->failed_value)) return false;
     entry->has_failed = false;
     return ui_data_bindings_write(bindings, point, &failed);
 }
@@ -580,7 +580,7 @@ bool ui_data_bindings_command(ui_data_bindings_t *bindings, const char *command,
     if (!pending) { ++bindings->dropped_commands; return false; }
     memset(pending, 0, sizeof(*pending));
     size_t command_length = strlen(command);
-    if (command_length >= UI_DATA_STRING_CAPACITY) return false;
+    if (command_length >= sizeof(pending->command)) return false;
     memcpy(pending->command, command, command_length + 1u);
     pending->request.session_id = bindings->session_id;
     pending->request.command_request_id = bindings->next_command_request_id++;
@@ -588,7 +588,7 @@ bool ui_data_bindings_command(ui_data_bindings_t *bindings, const char *command,
     pending->request.request_id = pending->request.command_request_id;
     pending->request.command = pending->command;
     if (payload) {
-        if (!ui_data_value_copy(&pending->payload, pending->payload_text, payload)) return false;
+        if (!ui_data_value_copy(&pending->payload, pending->payload_text, sizeof(pending->payload_text), payload)) return false;
         pending->has_payload = true;
         pending->request.payload = &pending->payload;
     }

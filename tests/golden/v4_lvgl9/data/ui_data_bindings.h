@@ -23,21 +23,26 @@ typedef enum {
 #include "ui_common.h"
 #define UI_DATA_BINDING_CACHE_CAPACITY 1
 #define UI_DATA_STRING_CAPACITY 256u
+/* Queues and text buffers the data contract cannot use hold one element (see ui_budget_report.json). */
 #define UI_DATA_EVENT_QUEUE_CAPACITY 32u
-#define UI_DATA_COMMAND_QUEUE_CAPACITY 32u
+#define UI_DATA_COMMAND_QUEUE_CAPACITY 1u
+#define UI_DATA_POINT_TEXT_CAPACITY 1u
+#define UI_DATA_COMMAND_NAME_CAPACITY 2u
+#define UI_DATA_COMMAND_PAYLOAD_CAPACITY 1u
+#define UI_DATA_COMMAND_RESULT_CAPACITY 1u
 #define UI_DATA_DEFAULT_WRITE_TIMEOUT_MS 3000u
 typedef struct ui_data_binding_cache_entry_t {
     const char *point;
     ui_data_value_t value;
-    char value_text[UI_DATA_STRING_CAPACITY];
+    char value_text[UI_DATA_POINT_TEXT_CAPACITY];
     ui_data_value_t previous_value;
-    char previous_text[UI_DATA_STRING_CAPACITY];
+    char previous_text[UI_DATA_POINT_TEXT_CAPACITY];
     ui_data_value_t data_value;
-    char data_text[UI_DATA_STRING_CAPACITY];
+    char data_text[UI_DATA_POINT_TEXT_CAPACITY];
     ui_data_value_t queued_value;
-    char queued_text[UI_DATA_STRING_CAPACITY];
+    char queued_text[UI_DATA_POINT_TEXT_CAPACITY];
     ui_data_value_t failed_value;
-    char failed_text[UI_DATA_STRING_CAPACITY];
+    char failed_text[UI_DATA_POINT_TEXT_CAPACITY];
     ui_data_state_source_t source;
     ui_data_state_source_t previous_source;
     uint32_t sequence;
@@ -65,7 +70,7 @@ typedef struct ui_data_event_t {
     ui_data_event_kind_t kind;
     const char *point;
     ui_data_value_t value;
-    char text[UI_DATA_STRING_CAPACITY];
+    char text[UI_DATA_POINT_TEXT_CAPACITY];
     uint32_t device_sequence;
     uint64_t timestamp_ms;
     ui_data_quality_t quality;
@@ -78,20 +83,20 @@ typedef struct ui_data_event_t {
 } ui_data_event_t;
 typedef struct ui_data_command_event_t {
     ui_data_command_request_t request;
-    char command[UI_DATA_STRING_CAPACITY];
+    char command[UI_DATA_COMMAND_NAME_CAPACITY];
     ui_data_value_t payload;
-    char payload_text[UI_DATA_STRING_CAPACITY];
+    char payload_text[UI_DATA_COMMAND_PAYLOAD_CAPACITY];
     bool has_payload;
     ui_data_value_t result;
-    char result_text[UI_DATA_STRING_CAPACITY];
+    char result_text[UI_DATA_COMMAND_RESULT_CAPACITY];
     bool has_result;
     bool accepted;
 } ui_data_command_event_t;
 typedef struct ui_data_pending_command_t {
     ui_data_command_request_t request;
-    char command[UI_DATA_STRING_CAPACITY];
+    char command[UI_DATA_COMMAND_NAME_CAPACITY];
     ui_data_value_t payload;
-    char payload_text[UI_DATA_STRING_CAPACITY];
+    char payload_text[UI_DATA_COMMAND_PAYLOAD_CAPACITY];
     uint32_t started_ms;
     uint32_t timeout_ms;
     bool has_payload;

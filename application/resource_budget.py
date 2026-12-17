@@ -126,10 +126,9 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
         plan = build_style_pool_plan(*ir.pages, *ir.components, embed_font=embed_font)
         # Held for the whole run, outside the LVGL heap: the data-binding
         # context and the router's two page slots.
-        from codegen.v3.resources import data_bindings_bytes, estimate_context_bytes
+        from codegen.v3.resources import data_binding_layout, data_bindings_bytes, estimate_context_bytes
         largest_page = max((int(p["pointer_fields"]) for p in estimate_context_bytes(ir)["pages"].values()), default=0)
-        static_ram = (data_bindings_bytes(len(ir.data_points), ir.string_capacity, ir.event_queue_capacity,
-                                          ir.command_queue_capacity) + 2 * 4 * largest_page)
+        static_ram = data_bindings_bytes(data_binding_layout(ir)) + 2 * 4 * largest_page
         for prefix, scopes in (("", ir.pages), ("component:", ir.components)):
             for scope in scopes:
                 for w in scope.widgets:

@@ -16,12 +16,12 @@
       "sha256": "8c4fce84a6943bfd54efdd15a2ca15d37325bbc6f1e46e899b547992f1acf5ca"
     },
     "data/ui_data_bindings.c": {
-      "bytes": 30400,
-      "sha256": "eb39cdc0d2f3d2c3920d802aa309390f5df7d037a8b9520bb42bbf0e075e1e77"
+      "bytes": 30804,
+      "sha256": "11357d37ec47e2b9058e19475e20b2855f18126d9735e4338c7d7551ad357c8e"
     },
     "data/ui_data_bindings.h": {
-      "bytes": 5790,
-      "sha256": "9e1e2037cc5ba38179e26aff358c544631f04c701bf2d806fdb16efc8c225a17"
+      "bytes": 6123,
+      "sha256": "98b832264fac68dd6c438c5cc63b89b7ffb1e187cf8efcc53f8d69e4770b19f9"
     },
     "data/ui_data_port.h": {
       "bytes": 4340,
@@ -96,8 +96,8 @@
       "sha256": "ca566dc6b6b9560dd0dbb60f941da69c364165045c4deaa9c6dcb307e9862d01"
     },
     "ui_budget_report.json": {
-      "bytes": 2335,
-      "sha256": "5eb29d4ddc16ff14167c12455e10a13e5e0900d221830185e897d66e94060f01"
+      "bytes": 2491,
+      "sha256": "8ab692c211418f74bca43dcacb413d2a3899dd2c789c60dfbf737a54d94aaeaf"
     },
     "ui_common.h": {
       "bytes": 481,
