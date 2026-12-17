@@ -63,12 +63,12 @@
           "lines": null
         },
         "dependencies/lvgl_assets/ui_img_demo.c": {
-          "sha256": "55977200ed74e511ca0362fdf436faa237e5e1fd2e499ee46aa4492988f44921",
-          "bytes": 20008,
-          "lines": 210
+          "sha256": "241b4628815f07c6753f962294fe6fd0878a438043bb0ad1fe6fbf8d2e9dcf33",
+          "bytes": 5690,
+          "lines": 68
         },
         "dependencies/lvgl_assets/ui_img_demo.meta.json": {
-          "sha256": "ea643b5697728bfb909fe020dc4c32df55e069b3a0bb0647f811f39ae7aab73f",
+          "sha256": "617d99cec7f1cc8eb4560a5b83478c976ce572dbf35cb72ec365907a6f9598e2",
           "bytes": 209,
           "lines": 1
         },

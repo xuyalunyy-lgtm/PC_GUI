@@ -74,6 +74,21 @@ def include_styles_header(source: CWriter, at: int, *, pooled: bool) -> None:
         source.insert_line(at, '#include "ui_styles.h"')
 
 
+def emit_gif_source(source: CWriter, obj: str, symbol: str) -> None:
+    """Start an LVGL 9 GIF; an opaque one decodes into a half-size RGB565 buffer on 16-bit displays.
+
+    The asset converter marks a GIF that can never show transparency with
+    LV_COLOR_FORMAT_RAW and any other with RAW_ALPHA (lvgl_assets.gif_is_opaque).
+    """
+    source.directive("#if LV_COLOR_DEPTH == 16")
+    source.line(f"lv_gif_set_color_format({obj}, {symbol}.header.cf == LV_COLOR_FORMAT_RAW "
+                f"? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888);")
+    source.directive("#else")
+    source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
+    source.directive("#endif")
+    source.line(f"lv_gif_set_src({obj}, &{symbol});")
+
+
 def center_in_parent(source: CWriter, obj: str) -> None:
     """Center ``obj`` in its parent with the shared const style (no heap)."""
     # LVGL 8 takes a non-const lv_style_t *; the cast is harmless on LVGL 9.

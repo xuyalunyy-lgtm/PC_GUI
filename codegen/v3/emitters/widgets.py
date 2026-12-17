@@ -25,7 +25,7 @@ from codegen.v3.emitters._util import (
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
 from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles
 from codegen.c_support import c_utf8_string
-from codegen.pipeline import center_in_parent
+from codegen.pipeline import center_in_parent, emit_gif_source
 
 
 def _creator(widget: WidgetIR, project: ProjectIR) -> str:
@@ -136,8 +136,7 @@ def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
     assert widget.asset is not None
     symbol = image_symbol(widget.asset)
     if widget.asset.lower().endswith(".gif"):
-        source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
-        source.line(f"lv_gif_set_src({obj}, &{symbol});")
+        emit_gif_source(source, obj, symbol)
     else:
         source.line(f"lv_image_set_src({obj}, &{symbol});")
     align = {

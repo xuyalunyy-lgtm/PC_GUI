@@ -33,6 +33,8 @@ except ImportError:  # pragma: no cover - reported to the GUI as a useful error
 LVGL_GIF_MAX_WIDTH = 480
 ASSET_CONVERTER_VERSION = 3
 _LEGACY_ASSET_CONVERTER_VERSION = 2
+# LVGL 9 GIF descriptors say whether the stream can show transparency (RAW_ALPHA) or not (RAW).
+_GIF_ALPHA_CONVERTER_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -155,9 +157,53 @@ def _rgba_rows(rgba: bytes) -> Iterator[str]:
 def _converter_version(native_gif: bool, frame_count: int, lvgl_version: str) -> int:
     if lvgl_version == "8":
         return 6 if native_gif else 7  # Compact GIF stream or native-color still.
-    # Only single-frame LVGL 9 GIF descriptors changed. Keep the exact metadata
-    # serialization of all other assets, including published v2 descriptors.
-    return ASSET_CONVERTER_VERSION if native_gif and frame_count == 1 else _LEGACY_ASSET_CONVERTER_VERSION
+    # Only LVGL 9 GIF descriptors changed. Keep the exact metadata serialization
+    # of all other assets, including published v2 descriptors.
+    return _GIF_ALPHA_CONVERTER_VERSION if native_gif else _LEGACY_ASSET_CONVERTER_VERSION
+
+
+def gif_is_opaque(stream: bytes) -> bool:
+    """True if LVGL's GIF decoder can never leave a transparent pixel in its frame buffer.
+
+    That holds when no frame sets the transparency flag and the first image
+    covers the whole canvas (the buffer starts out transparent black). Such a
+    GIF decodes into an RGB565 buffer exactly as into ARGB8888 on a 16-bit
+    display, at half the RAM. Anything unexpected in the stream counts as
+    not opaque.
+    """
+    try:
+        if stream[:6] not in (b"GIF87a", b"GIF89a"):
+            return False
+        width, height = int.from_bytes(stream[6:8], "little"), int.from_bytes(stream[8:10], "little")
+        pos = 13 + ((3 << ((stream[10] & 7) + 1)) if stream[10] & 0x80 else 0)
+        first_image = True
+
+        def skip_sub_blocks(at: int) -> int:
+            while stream[at]:
+                at += stream[at] + 1
+            return at + 1
+
+        while True:
+            block = stream[pos]
+            if block == 0x3B:                                   # trailer
+                return not first_image
+            if block == 0x21:                                   # extension
+                label = stream[pos + 1]
+                if label == 0xF9 and stream[pos + 3] & 0x01:    # graphic control: transparency flag
+                    return False
+                pos = skip_sub_blocks(pos + 2)
+            elif block == 0x2C:                                 # image descriptor
+                x, y, w, h = (int.from_bytes(stream[pos + i:pos + i + 2], "little") for i in (1, 3, 5, 7))
+                if first_image and (x, y, w, h) != (0, 0, width, height):
+                    return False
+                first_image = False
+                packed = stream[pos + 9]
+                pos += 10 + ((3 << ((packed & 7) + 1)) if packed & 0x80 else 0)
+                pos = skip_sub_blocks(pos + 1)                  # LZW minimum code size, then data
+            else:
+                return False
+    except IndexError:
+        return False
 
 
 def _check_gif_stream(data: bytes) -> None:
@@ -214,6 +260,14 @@ def _prepare_gif(data: bytes, gif_max_width: int) -> bytes:
                         rgba = rgba.resize(size, Image.Resampling.LANCZOS)
                 frames.append(rgba)
                 durations.append(max(20, int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)))
+            if all(frame.getextrema()[3][0] == 255 for frame in frames):
+                # Fully opaque: RGB frames keep the stream free of a transparency
+                # index (an RGBA frame always gets one), so LVGL can decode it into
+                # an RGB565 buffer (see gif_is_opaque). Same pixels, smaller stream.
+                opaque = [frame.convert("RGB") for frame in frames]
+                for frame in frames:
+                    frame.close()
+                frames = opaque
             encoded = BytesIO()
             duration = durations if len(frames) > 1 else durations[0]
             frames[0].save(encoded, format="GIF", save_all=True, append_images=frames[1:],
@@ -347,7 +401,7 @@ def convert_image_to_lvgl(source: Path, destination_dir: Path, symbol: str | Non
         animated_gif = frame_count > 1
         description = f"animated {source.name}" if animated_gif else source.name
         descriptor, color_format = ("lv_img_dsc_t", "LV_IMG_CF_RAW") if lvgl_version == "8" else (
-            "lv_image_dsc_t", "LV_COLOR_FORMAT_RAW")
+            "lv_image_dsc_t", "LV_COLOR_FORMAT_RAW" if gif_is_opaque(raw_gif) else "LV_COLOR_FORMAT_RAW_ALPHA")
         footer = f'''
 const {descriptor} {symbol} = {{
     .header = {{

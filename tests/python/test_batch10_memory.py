@@ -1,5 +1,5 @@
-"""Memory, batch 2: data bindings sized by the contract, one page in memory per page change
-and NULL-checked labels."""
+"""Memory, batch 2: data bindings sized by the contract, one page in memory per page change,
+opaque GIFs in RGB565 and NULL-checked labels."""
 from __future__ import annotations
 
 import json
@@ -7,11 +7,16 @@ import os
 import re
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
+from PIL import Image, ImageSequence
+
 from codegen.v3.lower import lower_project
 from codegen.v3.resources import data_binding_layout, data_bindings_bytes, estimate_context_bytes
+from infrastructure.lvgl_assets import convert_image_to_lvgl, gif_is_opaque, prepare_gif_for_lvgl
+from infrastructure.project_assets import ProjectAssets
 from ui_productivity import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +48,12 @@ _SLIDER = {"id": "level", "type": "slider", "x": 0, "y": 0, "width": 200, "heigh
 def _generate(spec: dict, out: Path, api: int = 4) -> None:
     with mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
         generate({**spec, "generator_api_version": api}, out)
+
+
+def _gif(frames, **save) -> bytes:
+    data = BytesIO()
+    frames[0].save(data, format="GIF", save_all=len(frames) > 1, append_images=frames[1:], **save)
+    return data.getvalue()
 
 
 class DataBindingLayoutTests(unittest.TestCase):
@@ -134,6 +145,52 @@ class LabelFailureTests(unittest.TestCase):
         self.assertIn("if (!page->internal.ok_label) { ui_page_main_deinit(page); return false; }", page)
         self.assertRegex(page, r"if \(!page->internal\.gauge_\w*label\) \{ ui_page_main_deinit\(page\); return false; \}")
         self.assertRegex(component, r"if \(!comp->internal\.press_\w*label\) \{ ui_component_chip_deinit\(comp\); return false; \}")
+
+
+class OpaqueGifTests(unittest.TestCase):
+    def test_opacity_comes_from_the_stream_lvgl_decodes(self) -> None:
+        opaque = _gif([Image.new("RGB", (64, 48), c) for c in ("red", "blue", "green")], duration=100, loop=0)
+        hole = Image.new("RGBA", (64, 48), (255, 0, 0, 255))
+        hole.paste((0, 0, 0, 0), (0, 0, 16, 16))
+        self.assertTrue(gif_is_opaque(prepare_gif_for_lvgl(opaque)))
+        self.assertFalse(gif_is_opaque(prepare_gif_for_lvgl(_gif([hole]))))
+        self.assertFalse(gif_is_opaque(prepare_gif_for_lvgl(
+            _gif([hole, Image.new("RGBA", (64, 48), "blue")], duration=100, loop=0, disposal=2))))
+        # A first image smaller than the canvas leaves the (transparent) background showing.
+        stream = bytearray(_gif([Image.new("RGB", (64, 48), "red")]))
+        at = stream.index(b"\x2c\x00\x00\x00\x00")
+        stream[at + 1] = 1  # image x = 1
+        self.assertFalse(gif_is_opaque(bytes(stream)))
+        self.assertFalse(gif_is_opaque(b"GIF89a"))
+
+    def test_opaque_animations_are_reencoded_without_a_transparency_index(self) -> None:
+        frames = [Image.new("RGB", (64, 48), c) for c in ("red", "blue", "green")]
+        source = _gif(frames, duration=100, loop=0)
+        prepared = prepare_gif_for_lvgl(source)
+        self.assertNotIn(b"\x21\xf9\x04\x09", prepared)  # graphic control with disposal 2 + transparency flag
+        decoded = [f.convert("RGB").tobytes() for f in ImageSequence.Iterator(Image.open(BytesIO(prepared)))]
+        self.assertEqual(decoded, [f.tobytes() for f in frames])
+
+    def test_descriptors_mark_transparency_and_pages_pick_the_buffer_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "movie.gif").write_bytes(_gif([Image.new("RGB", (64, 48), c) for c in ("red", "blue")],
+                                                    duration=100, loop=0))
+            hole = Image.new("RGBA", (64, 48), (255, 0, 0, 255))
+            hole.paste((0, 0, 0, 0), (0, 0, 16, 16))
+            hole.save(folder / "hole.gif")
+            cf = {name: re.search(r"\.cf = (\w+)", convert_image_to_lvgl(folder / name, folder / "out").output
+                                  .read_text(encoding="utf-8"))[1] for name in ("movie.gif", "hole.gif")}
+            self.assertEqual(cf, {"movie.gif": "LV_COLOR_FORMAT_RAW", "hole.gif": "LV_COLOR_FORMAT_RAW_ALPHA"})
+            image = {"id": "movie", "type": "image", "asset": "movie.gif", "x": 0, "y": 0, "width": 64, "height": 48}
+            for api in (2, 4):
+                out = folder / f"v{api}"
+                with mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+                    generate({**_project(widgets=[image]), "generator_api_version": api}, out,
+                             resources=ProjectAssets(folder.absolute()))
+                page = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+                self.assertIn("#if LV_COLOR_DEPTH == 16", page)
+                self.assertIn(".header.cf == LV_COLOR_FORMAT_RAW ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888);", page)
 
 
 if __name__ == "__main__":

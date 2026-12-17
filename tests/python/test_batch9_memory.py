@@ -91,18 +91,26 @@ class RamEstimateTests(unittest.TestCase):
         self.assertEqual(page9, 168 + 410 + 421)
         self.assertEqual(page8, 148 + 320 + 310)
 
-    def test_an_animated_gif_costs_its_decoder_and_a_full_canvas(self) -> None:
+    def test_an_animated_gif_costs_its_decoder_and_a_frame_buffer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             frames = [Image.new("RGB", (64, 48), color) for color in ("red", "blue")]
             frames[0].save(folder / "anim.gif", save_all=True, append_images=frames[1:], duration=100, loop=0)
-            spec = _project()
-            spec["pages"][1]["widgets"].append({"id": "movie", "type": "image", "asset": "anim.gif",
-                                                "x": 0, "y": 30, "width": 64, "height": 48})
-            report = self._report(spec, folder)
-        page = {p["name"]: p["ram"] for p in report["pages"]}["next"]
-        self.assertEqual(page, 168 + 213 + 157 + 24_404 + 4 * 64 * 48)
-        self.assertEqual(report["ram"], page)
+            hole = Image.new("RGBA", (64, 48), (255, 0, 0, 255))
+            hole.paste((0, 0, 0, 0), (0, 0, 16, 16))
+            hole.save(folder / "hole.gif", save_all=True, append_images=[Image.new("RGBA", (64, 48), "blue")],
+                      duration=100, loop=0, disposal=2)
+            costs = {}
+            for name in ("anim.gif", "hole.gif"):
+                spec = _project()
+                spec["pages"][1]["widgets"].append({"id": "movie", "type": "image", "asset": name,
+                                                    "x": 0, "y": 30, "width": 64, "height": 48})
+                report = self._report(spec, folder)
+                costs[name] = {p["name"]: p["ram"] for p in report["pages"]}["next"]
+                self.assertEqual(report["ram"], costs[name])
+        # An opaque GIF decodes into RGB565 on LVGL 9.5 (16-bit display); one with transparency into ARGB8888.
+        self.assertEqual(costs["anim.gif"], 168 + 213 + 157 + 24_404 + 2 * 64 * 48)
+        self.assertEqual(costs["hole.gif"], 168 + 213 + 157 + 24_404 + 4 * 64 * 48)
 
     def test_v4_peak_is_the_resident_context_plus_one_page(self) -> None:
         report = self._report(_project(generator_api_version=4))

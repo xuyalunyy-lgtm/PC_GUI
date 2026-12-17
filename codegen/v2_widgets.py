@@ -8,7 +8,7 @@ from typing import Any
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
-from codegen.pipeline import center_in_parent, emit_const_style_tables, include_styles_header
+from codegen.pipeline import center_in_parent, emit_const_style_tables, emit_gif_source, include_styles_header
 from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
@@ -103,8 +103,7 @@ def _emit_image_source(source: CWriter, widget: WidgetIR, obj: str, version: str
         source.end_block()
         return
     if asset.lower().endswith(".gif"):
-        source.line(f"lv_gif_set_color_format({obj}, LV_COLOR_FORMAT_ARGB8888);")
-        source.line(f"lv_gif_set_src({obj}, &{symbol});")
+        emit_gif_source(source, obj, symbol)
     else:
         source.line(f"lv_image_set_src({obj}, &{symbol});")
     align = {

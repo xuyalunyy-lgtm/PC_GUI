@@ -10,6 +10,7 @@ from PIL import Image
 from domain.display_profile import project_for_display
 from domain.asset_settings import selected_image_format
 from infrastructure.image_pixels import image_format, pixel_layout
+from infrastructure.lvgl_assets import gif_is_opaque, prepare_gif_for_lvgl
 from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
 from domain.project import normalize_project, ordered_widgets, project_font_sizes, project_named_font_pairs, project_named_fonts
@@ -69,7 +70,14 @@ def _asset(name: str, resources: ProjectAssets, v8: bool, first_frame: bool, req
         if file is None:
             return row
         with Image.open(file) as image:
-            if image.format == "GIF" and not first_frame:
+            if image.format == "GIF" and not first_frame and not v8:
+                # The stream embedded in Flash, and whether it can decode into RGB565.
+                stream = prepare_gif_for_lvgl(file.read_bytes())
+                opaque = gif_is_opaque(stream)
+                row.update(format="GIF 压缩流（不透明，16 位屏按 RGB565 解码）" if opaque else "GIF 压缩流（含透明）",
+                           bytes=len(stream), width=int.from_bytes(stream[6:8], "little"),
+                           height=int.from_bytes(stream[8:10], "little"), opaque=opaque)
+            elif image.format == "GIF" and not first_frame:
                 row.update(format="GIF 压缩流（按源文件估算）", bytes=file.stat().st_size,
                            width=image.width, height=image.height)
             elif v8:
@@ -198,7 +206,9 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
             heap = 0 if kind == "component" else _widget_heap(kind, text, lvgl)
             gif = assets.get(str(name).replace("\\", "/")) if name and name.lower().endswith(".gif") else None
             if gif and gif.get("width") and not first_frame:
-                heap += _GIF_DECODER_HEAP[lvgl] + 4 * gif["width"] * gif["height"]
+                # The decoder's frame buffer: ARGB8888, or RGB565 for an opaque GIF on LVGL 9 (16-bit display).
+                pixel = 2 if gif.get("opaque") else 4
+                heap += _GIF_DECODER_HEAP[lvgl] + pixel * gif["width"] * gif["height"]
             if w.get("animation"):
                 heap += _ANIMATION_HEAP[lvgl]
             if kind in _COPIED_TEXT:
