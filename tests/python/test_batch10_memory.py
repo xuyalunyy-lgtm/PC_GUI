@@ -1,5 +1,5 @@
 """Memory, batch 2: data bindings sized by the contract, one page in memory per page change,
-opaque GIFs in RGB565 and NULL-checked labels."""
+opaque GIFs in RGB565, NULL-checked labels and a growing WASM preview heap."""
 from __future__ import annotations
 
 import json
@@ -191,6 +191,15 @@ class OpaqueGifTests(unittest.TestCase):
                 page = (out / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
                 self.assertIn("#if LV_COLOR_DEPTH == 16", page)
                 self.assertIn(".header.cf == LV_COLOR_FORMAT_RAW ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888);", page)
+
+
+class WasmPreviewHeapTests(unittest.TestCase):
+    def test_the_preview_heap_grows_instead_of_reserving_a_fixed_pool(self) -> None:
+        conf = (ROOT / "preview_wasm" / "lv_conf.h").read_text(encoding="utf-8")
+        self.assertIn("#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB", conf)
+        self.assertNotIn("#define LV_MEM_SIZE", conf)
+        cmake = (ROOT / "preview_wasm" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("ALLOW_MEMORY_GROWTH=1", cmake)
 
 
 if __name__ == "__main__":

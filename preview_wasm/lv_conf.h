@@ -3,7 +3,10 @@
 
 #define LV_COLOR_DEPTH 32
 #define LV_USE_SNAPSHOT 1
-#define LV_MEM_SIZE (16U * 1024U * 1024U)
+/* LVGL allocates with the C library's malloc, so WebAssembly memory grows as a
+   preview needs it (-sALLOW_MEMORY_GROWTH=1). The built-in pool reserved a fixed
+   16 MB of LV_MEM_SIZE in every editor window, whatever the project. */
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 #define LV_DEF_REFR_PERIOD 16
 #define LV_DPI_DEF 130
 #define LV_USE_OS LV_OS_NONE
