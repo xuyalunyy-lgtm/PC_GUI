@@ -278,6 +278,7 @@ def generate_v3(
     embed_lvgl_font: bool = False,
     api_version: int = 3,
     resources: ProjectAssets | None = None,
+    per_size_fonts: bool = True,
 ) -> list[Path]:
     out = Path(out)
     prep = prepare_generation_target(
@@ -296,6 +297,7 @@ def generate_v3(
         prep,
         out,
         lvgl_version=ir.lvgl_version,
+        per_size_fonts=per_size_fonts,
     )
 
     delivery = DeliveryCollector(out, dependency_paths)

@@ -14,6 +14,7 @@ from infrastructure.lvgl_assets import gif_is_opaque, prepare_gif_for_lvgl
 from domain.generation import resolve_generation_target
 from domain.lvgl_targets import project_target
 from domain.project import normalize_project, ordered_widgets, project_font_sizes, project_named_font_pairs, project_named_fonts
+from infrastructure.font_subset import font_text_by_size
 from infrastructure.lvgl_simulator import project_text
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs
 
@@ -97,10 +98,12 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     glyphs = project_text(project)
     fonts = []
     bpp = project.get("project_font", {}).get("bpp", 4)
-    for size in project_font_sizes(project):
-        widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in glyphs)
+    # Device fonts hold per size only the characters that can render at it.
+    sizes = project_font_sizes(project)
+    for size, size_glyphs in font_text_by_size(project, sizes).items():
+        widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in size_glyphs)
         bitmap = sum(math.ceil(width * size * bpp / 8) for width in widths)
-        fonts.append({"font_id": "default", "size": size, "bpp": bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
+        fonts.append({"font_id": "default", "size": size, "bpp": bpp, "glyphs": len(size_glyphs), "bytes": bitmap + len(size_glyphs) * 16 + 64})
     named_reg = project_named_fonts(project)
     for fid, nf_sizes in project_named_font_pairs(project).items():
         nf_bpp = int(named_reg[fid].get("bpp", 4))

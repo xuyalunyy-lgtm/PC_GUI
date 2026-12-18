@@ -1371,6 +1371,7 @@ def generate_v2(
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
+    per_size_fonts: bool = True,
 ) -> list[Path]:
     out = Path(out)
     prep = prepare_generation_target(
@@ -1390,6 +1391,7 @@ def generate_v2(
         out,
         lvgl_version=project.lvgl_version,
         lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"],
+        per_size_fonts=per_size_fonts,
     )
     delivery = DeliveryCollector(out, dependency_paths)
     catalog = LocaleCatalog(project_spec) if project.translations else None

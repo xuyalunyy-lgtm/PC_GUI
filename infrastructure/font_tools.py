@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from domain.project import named_font_symbol, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs, project_named_fonts
-from infrastructure.font_subset import _font_range_args, _generation_font_sizes, _patch_converted_font_c, _project_font_header_text, project_font_manifest, project_text
+from infrastructure.font_subset import _font_range_args, _generation_font_sizes, _patch_converted_font_c, _project_font_header_text, font_text_by_size, project_font_manifest, project_text
 from infrastructure.paths import FONT_DIR, runtime_search_roots
 from infrastructure.project_assets import ProjectAssets
 from infrastructure.tool_runner import ProgressCallback, _check_cancel, _report, _run_cancellable, _sha256_file, _write_text_if_changed
@@ -60,11 +60,13 @@ def find_font_converter() -> dict[str, str]:
 _FONT_OUTPUT_FORMAT = 2
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None) -> Path | None:
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
     ``\"bin\"`` (``.bin`` for WASM ``load_font`` / ``lv_binfont_create_from_buffer``).
+    ``per_size`` gives each size only the characters that can render at it
+    (font_text_by_size); previews keep every character at every size.
     """
     wanted_formats = tuple(dict.fromkeys(formats))  # preserve order, drop dupes
     if not wanted_formats:
@@ -83,7 +85,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     sizes = sizes if sizes is not None else _generation_font_sizes(spec, generated_dir)
     dest_c_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
     dest_bin_files = [font_dir / f"{project_font_symbol(size)}.bin" for size in sizes]
-    manifest = project_font_manifest(spec, sizes)
+    by_size = font_text_by_size(spec, sizes) if per_size else None
+    manifest = project_font_manifest(spec, sizes, by_size)
     # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
     cache_manifest = manifest + (f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
                                  f"# output_format: {_FONT_OUTPUT_FORMAT}\n")
@@ -151,14 +154,21 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     if not converter_ready:
         if settings:
             raise ValueError("生成工程自定义字库需要字体文件和随包 lv_font_conv")
-        _write_text_if_changed(chars_path, cache_manifest)
+        # Nothing was converted: mark the manifest so a later run with the
+        # converter never pairs it with fonts converted for older text.
+        _write_text_if_changed(chars_path, cache_manifest + "# converted: no\n")
         if need_c:
             _write_text_if_changed(header, _project_font_header_text(spec, converted=False, sizes=sizes))
         return None
-    range_args = _font_range_args(project_text(spec), font)
+    union = project_text(spec)
+    ranges_by_text: dict[str, list[str]] = {}
     chars_path.unlink(missing_ok=True)
     for size, destination_c, destination_bin in zip(sizes, dest_c_files, dest_bin_files):
         _check_cancel(cancel_event)
+        text = by_size.get(size, union) if by_size else union
+        if text not in ranges_by_text:
+            ranges_by_text[text] = _font_range_args(text, font)
+        range_args = ranges_by_text[text]
         if need_c:
             _report(progress_callback, f"生成 {size}px 项目字体")
             command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", bpp, "--no-compress", "--format", "lvgl", "-o", str(destination_c), *range_args]
@@ -252,10 +262,11 @@ def _convert_named_fonts(spec, font_dir, default_font, node, converter, named_re
                 stale.unlink()
 
 
-def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None) -> list[Path]:
+def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None,
+                              per_size: bool = True) -> list[Path]:
     """Include the same exact bitmap sizes used by interactive preview in a hardware export."""
     sizes = project_font_sizes(spec)
-    if generate_project_font(spec, out, find_font_converter(), sizes=sizes, resources=resources) is None:
+    if generate_project_font(spec, out, find_font_converter(), sizes=sizes, resources=resources, per_size=per_size) is None:
         raise ValueError("等比适配导出需要项目字体与 lv_font_conv 转换工具")
     root = out / "dependencies" / "fonts"
     named_files = [

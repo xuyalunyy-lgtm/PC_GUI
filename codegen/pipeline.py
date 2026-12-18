@@ -276,8 +276,13 @@ def materialize_generation_assets(
     *,
     lvgl_version: str,
     lvgl8_gif_playback: bool = False,
+    per_size_fonts: bool = True,
 ) -> tuple[list[Path], list[str]]:
-    """Materialize image/asset dependencies and packaged display fonts into ``out``."""
+    """Materialize image/asset dependencies and packaged display fonts into ``out``.
+
+    Device fonts hold per size only the characters that can render at it; the
+    simulator, which applies live edits, asks for every character instead.
+    """
     prep.display_spec["lvgl_version"] = lvgl_version
     dep_paths = list(materialize_dependencies(
         prep.display_spec,
@@ -288,7 +293,7 @@ def materialize_generation_assets(
     font_sources: list[str] = []
     if prep.package_fonts:
         from infrastructure.font_tools import materialize_display_fonts
-        fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources)
+        fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources, per_size=per_size_fonts)
         dep_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
     prep.dependency_paths = dep_paths

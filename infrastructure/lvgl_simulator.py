@@ -783,7 +783,10 @@ def create_project(
     root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
-    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources)
+    # Live edits may put any project text at any size, so the simulator converts
+    # every character at every size (below) instead of the per-size device fonts.
+    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources,
+                       per_size_fonts=False)
     sources, includes = _native_ui_inputs(generated_dir, api, emitted)
     dependencies = generated_dir / "dependencies"
     font_dir = dependencies / "fonts"

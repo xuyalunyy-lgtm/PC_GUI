@@ -1344,21 +1344,21 @@ def _append_board_scaffold(project: dict[str, Any], out: Path, paths: list[Path]
     return merged
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
     from domain.display_profile import project_for_display
     project = normalize_project(spec, copy_data=False)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     validate_project(project)
     return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
@@ -1408,22 +1408,23 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
     return paths + dependencies
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
+    """Generate a project; ``per_size_fonts=False`` keeps every character in every packaged font size (simulator builds)."""
     if is_project_spec(spec) or "display_target" in spec or "image_variants" in spec:
-        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources, board_target=board_target)
+        return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources, board_target=board_target, per_size_fonts=per_size_fonts)
     project = normalize_project(spec)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:
         from codegen.v3.generate_v3 import generate_v3
-        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v3(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 4:
         from codegen.v4.generate_v4 import generate_v4
-        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v4(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     if project.get("framework") == "lvgl" and api >= 2:
         from codegen.generate_v2 import generate_v2
-        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources)
+        paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
     # Legacy single-page flat layout (Qt / LVGL 8).
     validate_spec(spec)

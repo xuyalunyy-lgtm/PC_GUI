@@ -22,6 +22,7 @@ def generate_v4(
     live_preview: bool = False,
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
+    per_size_fonts: bool = True,
 ) -> list[Path]:
     # Keep the v4 boundary strict: old component-level point bindings are
     # normalized into public ports and per-instance wires on a private copy,
@@ -35,4 +36,5 @@ def generate_v4(
         embed_lvgl_font=embed_lvgl_font,
         api_version=4,
         resources=resources,
+        per_size_fonts=per_size_fonts,
     )
