@@ -43,9 +43,9 @@ const colors = new Set();
 for (let i = 0; i < frame.length; i += 4) colors.add(`${frame[i]},${frame[i + 1]},${frame[i + 2]}`);
 if (colors.size < 4) throw new Error(`framebuffer appears blank: ${colors.size} colors`);
 
-// 第二页逐个创建能力矩阵中的 24 类控件，任何 creator 缺失都会立即失败。
+// 第二页逐个创建能力矩阵中的 27 类控件，任何 creator 缺失都会立即失败。
 const widgetKinds = Object.keys(globalThis.LvglPreviewRuntime.WIDGET);
-if (widgetKinds.length !== 24) throw new Error(`widget registry mismatch: ${widgetKinds.length}`);
+if (widgetKinds.length !== 27) throw new Error(`widget registry mismatch: ${widgetKinds.length}`);
 const galleryOps = [{ op: "reset", generation: 2 }];
 widgetKinds.forEach((kind, index) => {
   const handle = index + 1;

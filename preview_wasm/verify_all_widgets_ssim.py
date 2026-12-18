@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ from preview_wasm.fixtures.all_widgets import (
     emit_native_capture_c,
 )
 from preview_wasm.ssim import compare_screenshots
+from preview_wasm.verify_fixture_pack import fixture_asset_dir
 
 
 def verify_all_widgets(*, threshold: float = 0.98) -> dict:
@@ -34,6 +36,7 @@ def verify_all_widgets(*, threshold: float = 0.98) -> dict:
     lvgl = str(profile["lvgl_root"])
 
     program = build_all_widgets_program(generation=1)
+    asset_dir = fixture_asset_dir(program)
     artifacts = ROOT / "artifacts" / "preview_consistency" / "all_widgets"
     artifacts.mkdir(parents=True, exist_ok=True)
     program_path = artifacts / "preview_program.json"
@@ -56,7 +59,7 @@ def verify_all_widgets(*, threshold: float = 0.98) -> dict:
 
     native_raw = artifacts / "native.rgba"
     wasm_raw = artifacts / "wasm.rgba"
-    subprocess.check_call([str(executable), str(native_raw)])
+    subprocess.check_call([str(executable), str(native_raw)], env={**os.environ, "PREVIEW_ASSET_DIR": str(asset_dir)})
 
     node = ROOT / "runtime" / "emsdk" / "node" / "22.16.0_64bit" / "bin" / "node.exe"
     if not node.is_file():
@@ -66,6 +69,8 @@ def verify_all_widgets(*, threshold: float = 0.98) -> dict:
         str(HERE / "tests" / "capture_program.mjs"),
         str(program_path),
         str(wasm_raw),
+        "--asset-dir",
+        str(asset_dir),
     ])
 
     expected = SCREEN_W * SCREEN_H * 4

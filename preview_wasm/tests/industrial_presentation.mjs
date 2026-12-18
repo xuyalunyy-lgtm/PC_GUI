@@ -14,6 +14,8 @@ const [first, second] = [processPath, setupPath].map(p => JSON.parse(fs.readFile
 const r = new globalThis.LvglPreviewRuntime();
 const m = r.module = await create({ locateFile: f => path.join(dist, f) });
 const opts = { interactive: true, runEpoch: 1 };
+// A resource that fails to load is only a warning in the runtime; here it must fail the run.
+const clean = result => { assert.deepEqual(result.warnings, []); return result; };
 const enter = { ...opts, entering: true, resetInput: true };
 const status = () => m._js_preview_overlay_visible(r.host, 0, -1);
 const modal = () => m._js_preview_overlay_visible(r.host, 2, -1);
@@ -39,7 +41,7 @@ for (const [name, count] of [["_js_preview_overlay_mount", () => mounted++], ["_
   const original = m[name];
   m[name] = (...args) => { count(); return original(...args); };
 }
-await r.applyProgram(first, enter);
+clean(await r.applyProgram(first, enter));
 const coord = m._malloc(4);
 const readingX = () => {
   assert.equal(m._js_preview_host_get_coords(r.host, first.handles.reading, coord, 0, 0, 0), 1);
@@ -64,12 +66,12 @@ fs.writeFileSync(path.join(output, "wasm-process.rgba"), r.copyFrame());
 const fullReading = crop(16, 34, 160, 40);
 const dataOp = {...first.ops.find(op => op.op === "set_value" && op.handle === first.handles.pressure), value: 71};
 const updated = {...first, generation: 2, ops: first.ops.map(op => op.op === dataOp.op && op.handle === dataOp.handle ? dataOp : op)};
-await r.applyDelta({kind: "hot", base_generation: 1, generation: 2, ops: [dataOp]}, updated, opts);
+clean(await r.applyDelta({kind: "hot", base_generation: 1, generation: 2, ops: [dataOp]}, updated, opts));
 tick(32);
 assert.notDeepEqual(crop(16, 34, 160, 40), fullReading);
 tick(128);
 const halfway = crop(16, 34, 160, 40);
-await r.applyDelta({kind: "hot", base_generation: 2, generation: 3, ops: [dataOp]}, {...updated, generation: 3}, opts);
+clean(await r.applyDelta({kind: "hot", base_generation: 2, generation: 3, ops: [dataOp]}, {...updated, generation: 3}, opts));
 assert.deepEqual(crop(16, 34, 160, 40), halfway);
 tick(150);
 assert.deepEqual(crop(16, 34, 160, 40), fullReading);
@@ -95,7 +97,7 @@ assert.equal(r.focusedId(), "alarm_button");
 r.setOverlay("status", false);
 assert.equal(status(), 0);
 r.setOverlay("alarm", true);
-await r.applyProgram(second, {...enter, transition: {type: "move_left", duration_ms: 180}});
+clean(await r.applyProgram(second, {...enter, transition: {type: "move_left", duration_ms: 180}}));
 assert.equal(transfers, 3);
 assert.equal(mounted, 4);
 assert.equal(modal(), 0);
@@ -120,7 +122,7 @@ r.setEncoderEditing(false, 684);
 assert.equal(r.getValue("setpoint"), 684);
 r.setFocusChain({ops: []});
 // Restore the initial selected digit as well as the value for a static frame comparison.
-await r.applyProgram({...second, generation: 5}, enter);
+clean(await r.applyProgram({...second, generation: 5}, enter));
 r.setFocusChain({ops: []});
 tick(50);
 assert.equal(pixel(3, 8), "335568");

@@ -366,15 +366,41 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 28, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
+    { /* load_image placeholder.png */
+      const char *asset_dir = getenv("PREVIEW_ASSET_DIR");
+      char asset_path[1024];
+      if(asset_dir && asset_dir[0]) snprintf(asset_path, sizeof(asset_path), "%s/%s", asset_dir, "placeholder.png");
+      else snprintf(asset_path, sizeof(asset_path), "%s", "placeholder.png");
+      FILE *asset_stream = fopen(asset_path, "rb");
+      if(!asset_stream) { preview_host_destroy(host); fprintf(stderr, "missing asset %s\n", asset_path); return 7; }
+      fseek(asset_stream, 0, SEEK_END); long asset_size = ftell(asset_stream); fseek(asset_stream, 0, SEEK_SET);
+      uint8_t *asset_bytes = asset_size > 0 ? (uint8_t *)malloc((size_t)asset_size) : NULL;
+      if(!asset_bytes || fread(asset_bytes, 1, (size_t)asset_size, asset_stream) != (size_t)asset_size) {
+        free(asset_bytes); fclose(asset_stream); preview_host_destroy(host);
+        fprintf(stderr, "unreadable asset %s\n", asset_path); return 7;
+      }
+      fclose(asset_stream);
+      rc = preview_host_set_image_png(host, 1, 4, asset_bytes, (uint32_t)asset_size, 0);
+      free(asset_bytes);
+      if(rc != 0) { preview_host_destroy(host); fprintf(stderr, "failed to load asset %s (%d)\n", asset_path, rc); return 8; }
+    }
     rc = preview_host_commit(host, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    preview_host_tick(host, 32);
-    rc = preview_host_commit(host, 1);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    FILE *stream = fopen(output, "wb");
-    if (!stream) { preview_host_destroy(host); return 4; }
-    fwrite(preview_host_rgba(host), 1, preview_host_stride(host) * preview_host_height(host), stream);
-    fclose(stream);
+    static const uint32_t checkpoints[] = {32u};
+    uint32_t elapsed = 0;
+    for (size_t i = 0; i < sizeof(checkpoints) / sizeof(checkpoints[0]); ++i) {
+        while (elapsed < checkpoints[i]) {
+            uint32_t delta = checkpoints[i] - elapsed;
+            preview_host_tick(host, delta);
+            elapsed += delta;
+        }
+        rc = preview_host_commit(host, 1);
+        if (rc != 0) { preview_host_destroy(host); return 3; }
+        FILE *stream = fopen(output, "wb");
+        if (!stream) { preview_host_destroy(host); return 4; }
+        fwrite(preview_host_rgba(host), 1, preview_host_stride(host) * preview_host_height(host), stream);
+        fclose(stream);
+    }
     preview_host_destroy(host);
     return 0;
 }

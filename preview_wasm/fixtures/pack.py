@@ -18,10 +18,17 @@ class SsimFixture:
     tick_ms: int
     screen: tuple[int, int]
     dsl: dict[str, Any]
-    masks: tuple[tuple[int, int, int, int], ...] = ()  # x,y,w,h 排除区域（GIF 等）
+    masks: tuple[tuple[int, int, int, int], ...] = ()  # x,y,w,h 排除区域；不得遮住未做内容校验的图片
     wasm_only: bool = False  # 失败路径等只做 WASM 行为断言
     notes: str = ""
     focused_widget: str = ""
+    # Capture one frame at each checkpoint (ms since apply) instead of one tick_ms frame,
+    # advancing time in tick_step_ms slices so LVGL timers fire as they would in real time.
+    checkpoints_ms: tuple[int, ...] = ()
+    tick_step_ms: int = 0
+    # (image widget id, x,y,w,h on screen): the GIF frame shown there must follow the
+    # asset's own frame timeline at every checkpoint, in both captures.
+    gif_checks: tuple[tuple[str, tuple[int, int, int, int]], ...] = ()
 
 
 def _base(project: str, width: int, height: int, widgets: list[dict], **extra: Any) -> dict[str, Any]:
@@ -316,19 +323,24 @@ def fixture_states() -> SsimFixture:
     )
 
 
-def fixture_gif_masked() -> SsimFixture:
-    """GIF 动画区用 mask 排除；其余区域仍按阈值验收。"""
+def fixture_gif_animated() -> SsimFixture:
+    """GIF 不加 mask：每个检查点的帧须与 demo.gif 时间轴一致，且 Native/WASM 一致。"""
     w, h = 240, 160
     return SsimFixture(
-        id="gif_masked",
-        title="GIF 固定 tick + mask",
+        id="gif_animated",
+        title="GIF 逐帧检查点",
         category="gif",
         threshold=0.98,
         tick_ms=100,
         screen=(w, h),
-        masks=((16, 16, 96, 96),),
+        # demo.gif loops 3 frames of 180 ms: frame 0 at 100 ms, then 10 ms after each
+        # change, frame 1 (180 ms), frame 2 (360 ms) and frame 0 again (540 ms). At
+        # 1000 ms it shows frame 2 of the second loop, which one 450 ms tick would miss.
+        checkpoints_ms=(100, 190, 370, 550, 1000),
+        tick_step_ms=10,
+        gif_checks=(("gif", (16, 16, 96, 96)),),
         dsl=_base(
-            "fixture_gif_masked",
+            "fixture_gif_animated",
             w,
             h,
             [
@@ -361,7 +373,7 @@ def fixture_gif_masked() -> SsimFixture:
                 },
             ],
         ),
-        notes="GIF 矩形已 mask；若缺 demo.gif 则跳过像素验收",
+        notes="demo.gif 随包提供，缺失即失败",
     )
 
 
@@ -417,7 +429,7 @@ def all_fixtures() -> tuple[SsimFixture, ...]:
                          "focus_order": 1, "styles": [{"state": "focused", "part": "main",
                              "props": {"outline_color": "#FF00CC", "outline_width": 4, "outline_opa": 255}}]},
                     ]), focused_widget="power"),
-        fixture_gif_masked(),
+        fixture_gif_animated(),
         fixture_failure_paths(),
     )
 
@@ -435,6 +447,8 @@ def build_program(fixture: SsimFixture, *, generation: int = 1) -> dict[str, Any
         "wasm_only": fixture.wasm_only,
         "notes": fixture.notes,
         "focused_widget": fixture.focused_widget,
+        "checkpoints_ms": list(fixture.checkpoints_ms),
+        "tick_step_ms": fixture.tick_step_ms,
     }
     return payload
 
@@ -447,6 +461,6 @@ __all__ = [
     "fixture_flex_grid",
     "fixture_multi_component",
     "fixture_states",
-    "fixture_gif_masked",
+    "fixture_gif_animated",
     "fixture_failure_paths",
 ]

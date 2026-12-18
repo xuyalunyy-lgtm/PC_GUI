@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SsimFixturePackTests(unittest.TestCase):
-    TEST_SUITES = {"test_optional_ssim_pack_smoke": "e2e"}
+    TEST_SUITES = {
+        "test_optional_ssim_pack_smoke": "e2e",
+        "test_gif_fixture_wasm_frames_follow_gif_timeline": "integration",
+    }
 
     def test_fixture_catalog_thresholds(self) -> None:
         from preview_wasm.fixtures.pack import all_fixtures, build_program
@@ -21,7 +26,7 @@ class SsimFixturePackTests(unittest.TestCase):
         ids = {item.id for item in fixtures}
         self.assertEqual(
             ids,
-            {"dark_cjk", "flex_grid", "multi_component", "states", "focused", "gif_masked", "failure_paths"},
+            {"dark_cjk", "flex_grid", "multi_component", "states", "focused", "gif_animated", "failure_paths"},
         )
         for item in fixtures:
             program = build_program(item)
@@ -34,6 +39,40 @@ class SsimFixturePackTests(unittest.TestCase):
                 self.assertLessEqual(item.threshold, 0.97)
             elif item.category != "failure":
                 self.assertGreaterEqual(item.threshold, 0.98)
+
+    def test_gif_fixture_wasm_frames_follow_gif_timeline(self) -> None:
+        from infrastructure.lvgl_simulator import find_embedded_runtime
+        from preview_wasm.fixtures.pack import build_program, fixture_gif_animated
+        from preview_wasm.verify_fixture_pack import _capture_wasm, check_gif_frames, find_node, fixture_asset_dir
+
+        node = find_node(find_embedded_runtime() or {})
+        if node is None or not (ROOT / "preview_wasm" / "dist" / "lvgl_preview.wasm").is_file():
+            self.skipTest("Node and preview_wasm/dist are required")
+        fixture = fixture_gif_animated()
+        self.assertFalse(fixture.masks)
+        program = build_program(fixture)
+        asset_dir = fixture_asset_dir(program)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            frames = _capture_wasm(fixture, program, root / "wasm.rgba", node, asset_dir)
+            self.assertEqual(sorted(frames), list(fixture.checkpoints_ms))
+            check_gif_frames(fixture, program, frames, asset_dir, "wasm")
+            # Each checkpoint must show its own frame, not just some GIF pixels.
+            times = sorted(frames)
+            shifted = {at: frames[later] for at, later in zip(times, times[1:])}
+            with self.assertRaisesRegex(AssertionError, "should show GIF frame"):
+                check_gif_frames(fixture, program, shifted, asset_dir, "wasm")
+            # Without an asset directory the capture fails instead of drawing an empty widget.
+            program_path = root / "program.json"
+            program_path.write_text(json.dumps(program), encoding="utf-8")
+            completed = subprocess.run(
+                [str(node), str(ROOT / "preview_wasm" / "tests" / "capture_program.mjs"),
+                 str(program_path), str(root / "no_assets.rgba")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+            )
+            self.assertEqual(completed.returncode, 3, completed.stdout + completed.stderr)
+            self.assertIn("ASSET_LOAD_FAILED", completed.stderr)
+            self.assertFalse((root / "no_assets.rgba").exists())
 
     def test_optional_ssim_pack_smoke(self) -> None:
         if os.environ.get("RUN_SSIM_FIXTURES", "").strip() not in {"1", "true", "yes"}:

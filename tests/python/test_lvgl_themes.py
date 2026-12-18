@@ -237,35 +237,41 @@ const assert = require("node:assert/strict"), path = require("node:path");
 const dist = path.resolve("preview_wasm/dist");
 require(path.join(dist, "lvgl_preview_runtime.js"));
 const create = require(path.join(dist, "lvgl_preview.js"));
+// A resource that fails to load is only a runtime warning; here it must fail the test.
+const apply = async (runtime, program) => {
+  const result = await runtime.applyProgram(program);
+  assert.deepEqual(result.warnings, []);
+  return result;
+};
 (async () => {
   const [old, next] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const rt = new LvglPreviewRuntime();
   rt.module = await create({ locateFile: n => path.join(dist, n) });
-  await rt.applyProgram(old);
+  await apply(rt, old);
   rt.setPointer(248, 18, true); rt.flushInput();
   rt.setPointer(248, 18, false); rt.flushInput();
   assert.equal(rt.getValue("tabs"), 2);
-  await rt.applyProgram(next);
+  await apply(rt, next);
   const expected = Buffer.from(rt.copyFrame());
   const hot = structuredClone(next); hot.generation++;
   for (const op of hot.ops) {
     if (op.op === "set_chart_series") op.samples.reverse();
     if (op.op === "set_table") op.rows = [["Q"], ["P", "9"]];
   }
-  await rt.applyProgram(hot);
+  await apply(rt, hot);
   assert.notDeepEqual(Buffer.from(rt.copyFrame()), expected);
   next.generation = hot.generation + 1;
-  assert.equal((await rt.applyProgram(next)).incremental, true);
+  assert.equal((await apply(rt, next)).incremental, true);
   assert.ok(Buffer.from(rt.copyFrame()).equals(expected));
   const smaller = structuredClone(next); smaller.generation++;
   smaller.ops.find(op => op.op === "set_table").rows = [["only"]];
   const table = smaller.ops.find(op => op.op === "set_table");
   table.columns = 1; table.column_width = 0;
   smaller.ops = smaller.ops.filter(op => op.op !== "set_chart_series");
-  await rt.applyProgram(smaller);
+  await apply(rt, smaller);
   const fresh = new LvglPreviewRuntime();
   fresh.module = rt.module;
-  await fresh.applyProgram(smaller);
+  await apply(fresh, smaller);
   assert.ok(Buffer.from(rt.copyFrame()).equals(Buffer.from(fresh.copyFrame())));
   fresh.destroy();
   rt.destroy();
@@ -368,7 +374,8 @@ const program = {json.dumps(program)};
   const rt = new globalThis.LvglPreviewRuntime();
   rt.module = await createModule({{ locateFile: (n) => path.join(root, "preview_wasm/dist", n) }});
   try {{
-    await rt.applyProgram(program);
+    const result = await rt.applyProgram(program);
+    if (result.warnings.length) throw new Error("applyProgram warnings: " + JSON.stringify(result.warnings));
     const frame = rt.copyFrame();
     const idx = (70 * 120 + 100) * 4;
     console.log(JSON.stringify(Array.from(frame.subarray(idx, idx + 4))));

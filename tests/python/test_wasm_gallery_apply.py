@@ -163,9 +163,8 @@ class WasmGalleryApply(unittest.TestCase):
 
     def test_extra_page_images_apply_without_abort(self) -> None:
         payload = self._apply_page("extra")
-        for warning in payload.get("warnings") or []:
-            message = str(warning.get("message") or "")
-            self.assertNotIn("(-6)", message, msg=warning)
+        # Every image on the page ships in images/, so a 404, fetch or decode failure is a bug too.
+        self.assertFalse(payload.get("warnings"), msg=payload)
 
 
 if __name__ == "__main__":

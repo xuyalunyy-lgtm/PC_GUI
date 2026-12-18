@@ -140,8 +140,6 @@ def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
             op["code"] = PREVIEW_OPCODE_CODES[op["op"]]
         if op["op"] == "create" and "kind_code" not in op:
             op["kind_code"] = PREVIEW_WIDGET_CODES[op["kind"]]
-    # 同屏一致性截图不拉外部图片，避免 Node fetch / Native 路径分叉。
-    payload["ops"] = [op for op in payload["ops"] if op.get("op") != "load_image"]
     payload["_meta"] = {
         "widget_kinds": list(ALL_WIDGET_KINDS),
         "created_kinds": sorted(created),
@@ -149,6 +147,44 @@ def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
         "screen": {"width": SCREEN_W, "height": SCREEN_H},
     }
     return payload
+
+
+_IMAGE_ALIGN = {"contain": 0, "stretch": 1, "cover": 2, "center": 3}
+
+
+def _emit_load_image(op: dict[str, Any], gen: int) -> list[str]:
+    """Native twin of LvglPreviewRuntime._loadImage for the raw GIF/PNG paths."""
+    asset = str(op.get("asset") or "")
+    if asset.lower().endswith(".gif"):
+        setter = "preview_host_set_image_gif"
+    elif asset.lower().endswith(".png"):
+        setter = "preview_host_set_image_png"
+    else:
+        raise ValueError(f"native capture cannot load {asset!r}: the preview decodes it in the browser")
+    # The kernel applies image_scale only in its WASM exports.
+    if (op.get("image_scale") or 256) != 256:
+        raise ValueError(f"native capture cannot apply image_scale {op['image_scale']} to {asset!r}")
+    align = _IMAGE_ALIGN.get(str(op.get("align") or "contain"), 0)
+    return [
+        f"    {{ /* load_image {asset} */",
+        '      const char *asset_dir = getenv("PREVIEW_ASSET_DIR");',
+        "      char asset_path[1024];",
+        f'      if(asset_dir && asset_dir[0]) snprintf(asset_path, sizeof(asset_path), "%s/%s", asset_dir, {c_utf8_string(asset)});',
+        f"      else snprintf(asset_path, sizeof(asset_path), \"%s\", {c_utf8_string(asset)});",
+        '      FILE *asset_stream = fopen(asset_path, "rb");',
+        '      if(!asset_stream) { preview_host_destroy(host); fprintf(stderr, "missing asset %s\\n", asset_path); return 7; }',
+        "      fseek(asset_stream, 0, SEEK_END); long asset_size = ftell(asset_stream); fseek(asset_stream, 0, SEEK_SET);",
+        "      uint8_t *asset_bytes = asset_size > 0 ? (uint8_t *)malloc((size_t)asset_size) : NULL;",
+        "      if(!asset_bytes || fread(asset_bytes, 1, (size_t)asset_size, asset_stream) != (size_t)asset_size) {",
+        '        free(asset_bytes); fclose(asset_stream); preview_host_destroy(host);',
+        '        fprintf(stderr, "unreadable asset %s\\n", asset_path); return 7;',
+        "      }",
+        "      fclose(asset_stream);",
+        f"      rc = {setter}(host, {gen}, {int(op['handle'])}, asset_bytes, (uint32_t)asset_size, {align});",
+        "      free(asset_bytes);",
+        '      if(rc != 0) { preview_host_destroy(host); fprintf(stderr, "failed to load asset %s (%d)\\n", asset_path, rc); return 8; }',
+        "    }",
+    ]
 
 
 def emit_native_capture_c(program: dict[str, Any]) -> str:
@@ -174,14 +210,19 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
 
     size_map = {"px": "PREVIEW_SIZE_PX", "pct": "PREVIEW_SIZE_PERCENT",
                 "content": "PREVIEW_SIZE_CONTENT", "auto": "PREVIEW_SIZE_AUTO"}
+    # The JS runtime loads images asynchronously, so they land after every other
+    # op and just before its commit, in program order.
+    images: list[dict[str, Any]] = []
 
     for op in program["ops"]:
         name = op["op"]
         if name == "reset":
             lines.append(f"    rc = preview_host_reset(host, {gen});")
             fail_check()
-        elif name in {"begin_page", "end_page", "register_event", "load_image"}:
+        elif name in {"begin_page", "end_page", "register_event"}:
             continue
+        elif name == "load_image":
+            images.append(op)
         elif name == "load_font":
             asset = str(op.get("asset") or "")
             size = int(op.get("size") or 14)
@@ -332,6 +373,9 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
             lines.append(f"    rc = preview_host_set_visible(host, {gen}, {int(op['handle'])}, 0);")
             fail_check()
         elif name == "commit":
+            for image in images:
+                lines.extend(_emit_load_image(image, gen))
+            images.clear()
             lines.append(f"    rc = preview_host_commit(host, {gen});")
             fail_check()
         elif name == "configure_flex":
@@ -388,22 +432,49 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
         else:
             lines.append(f"    /* skipped op: {name} */")
 
-    tick = int((program.get("_fixture") or {}).get("tick_ms") or 32)
-    if focused := (program.get("_fixture") or {}).get("focused_widget"):
+    for image in images:
+        lines.extend(_emit_load_image(image, gen))
+    fixture = program.get("_fixture") or {}
+    tick = int(fixture.get("tick_ms") or 32)
+    if focused := fixture.get("focused_widget"):
         controls = sorted((op for op in program["ops"] if op["op"] == "create" and op.get("focusable")),
                           key=lambda op: op.get("focus_order", float("inf")))
         expected = next(op["handle"] for op in controls if op["object_id"] == focused)
         handles = ", ".join(str(op["handle"]) for op in controls)
         lines.extend([f"    preview_host_focus_chain(host, (uint32_t[]){{{handles}}}, {len(controls)}, 0);",
                       f"    if (preview_host_focused(host) != {expected}) return 6;"])
+    # Same frames as capture_program.mjs: one tick_ms frame, or <output>_t<ms>.rgba per checkpoint.
+    checkpoints = [int(value) for value in fixture.get("checkpoints_ms") or ()]
+    step = int(fixture.get("tick_step_ms") or 0)
+    if checkpoints:
+        lines.extend([
+            "    const size_t output_length = strlen(output);",
+            "    const int base_length = (int)(output_length >= 5 && strcmp(output + output_length - 5, \".rgba\") == 0",
+            "                                  ? output_length - 5 : output_length);",
+        ])
     lines.extend([
-        f"    preview_host_tick(host, {tick});",
-        f"    rc = preview_host_commit(host, {gen});",
-        "    if (rc != 0) { preview_host_destroy(host); return 3; }",
-        "    FILE *stream = fopen(output, \"wb\");",
-        "    if (!stream) { preview_host_destroy(host); return 4; }",
-        "    fwrite(preview_host_rgba(host), 1, preview_host_stride(host) * preview_host_height(host), stream);",
-        "    fclose(stream);",
+        f"    static const uint32_t checkpoints[] = {{{', '.join(f'{value}u' for value in checkpoints or [tick])}}};",
+        "    uint32_t elapsed = 0;",
+        "    for (size_t i = 0; i < sizeof(checkpoints) / sizeof(checkpoints[0]); ++i) {",
+        "        while (elapsed < checkpoints[i]) {",
+        "            uint32_t delta = checkpoints[i] - elapsed;",
+        *([f"            if (delta > {step}u) delta = {step}u;"] if step else []),
+        "            preview_host_tick(host, delta);",
+        "            elapsed += delta;",
+        "        }",
+        f"        rc = preview_host_commit(host, {gen});",
+        "        if (rc != 0) { preview_host_destroy(host); return 3; }",
+        *([
+            "        char frame_path[1024];",
+            '        snprintf(frame_path, sizeof(frame_path), "%.*s_t%u.rgba", base_length, output, (unsigned)checkpoints[i]);',
+            '        FILE *stream = fopen(frame_path, "wb");',
+        ] if checkpoints else [
+            '        FILE *stream = fopen(output, "wb");',
+        ]),
+        "        if (!stream) { preview_host_destroy(host); return 4; }",
+        "        fwrite(preview_host_rgba(host), 1, preview_host_stride(host) * preview_host_height(host), stream);",
+        "        fclose(stream);",
+        "    }",
         "    preview_host_destroy(host);",
         "    return 0;",
         "}",
