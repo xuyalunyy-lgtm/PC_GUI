@@ -64,8 +64,8 @@
       "sha256": "92a7e7ba9ca0444dccdaaf7e883b5218dc9cfe3eece3bf41c5a8aa1c30ae57c9"
     },
     "router/ui_router.c": {
-      "bytes": 9460,
-      "sha256": "73394631093d09d78cf4feda749116a2d31bc55f2caafb538144dadc80267de1"
+      "bytes": 9733,
+      "sha256": "21dbc8a25d0c0554e58bd372d1481f1d73b783bed601e9b674ca669f65ecb85d"
     },
     "router/ui_router.h": {
       "bytes": 3338,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2491,
-      "sha256": "39218de8cefaec72d3021d4eeecc2b07ffa486d42047390b2b87d206cec18d3b"
+      "sha256": "d663b50ce203f565870c5cbc5fd89ac13c028e7ab6423caadb35eac973e9b05e"
     },
     "ui_common.h": {
       "bytes": 481,

@@ -202,6 +202,8 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.begin_block("static void ui_router_release_active(ui_router_t *router)")
     source.line("if (!router->has_page) return;")
     if project.overlays:
+        # A modal gives input devices back the group it took from the page; do that
+        # while the page's group still exists (its HIDE/DESTROY hooks may delete it).
         source.line("while (router->overlay_top) ui_overlay_hide(router->overlay_top);")
     for page in project.pages:
         source.line(
@@ -225,12 +227,19 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
                         f"ui_page_{p.name}_apply_locale(&router->slots[slot].{p.name});")
     source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
     source.line("ui_router_show_page(router, page, slot);")
+    presented = source.mark()
     presentation.page_presented(source, project)
+    if source.mark() > presented:
+        # A SHOW hook that changed page has already presented the page it went to.
+        source.insert_line(presented, f"{source._indent_prefix}if (!router->has_page || router->current != page || "
+                                      "router->active_slot != slot) return;")
     source.end_block()
     source.blank()
 
-    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history)")
-    source.line("if (!router) return false;")
+    source.line("typedef enum { UI_ROUTE_REPLACE, UI_ROUTE_PUSH, UI_ROUTE_BACK } ui_route_action_t;")
+    source.blank()
+    source.begin_block("static bool ui_router_load(ui_router_t *router, ui_page_id_t page, ui_route_action_t action)")
+    source.line(f"if (!router || (unsigned)page >= {len(project.pages)}u) return false;")
     source.line("ui_page_id_t previous = router->current;")
     source.line("bool had_page = router->has_page;")
     source.directive("#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH")
@@ -246,7 +255,10 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.line("return false;")
     source.end_block()
     source.directive("#endif")
-    source.begin_block("if (push_history && had_page)")
+    source.comment("Change the history once the page is built and before it is shown, so SHOW hooks and data")
+    source.comment("callbacks that navigate see it. (Navigating from CREATE/HIDE/DESTROY hooks mid-change is unsupported.)")
+    source.line("if (action == UI_ROUTE_BACK) router->history_len--;")
+    source.begin_block("else if (action == UI_ROUTE_PUSH && had_page)")
     source.line(
         "if (router->history_len == UI_ROUTER_HISTORY_CAPACITY) { "
         "memmove(router->history, router->history + 1, "
@@ -291,7 +303,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     if project.overlays:
         source.line("if (!ui_overlays_mount(&project->router)) return false;")
     source.line("ui_data_bindings_init(&project->data_bindings, &project->router, data_port);")
-    source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, false)) {{")
+    source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)) {{")
     source._indent += 1
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
     if project.overlays:
@@ -338,20 +350,19 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
 
     source.begin_block("UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page)")
     source.line("if (!project || !project->initialized) return false;")
-    source.line("return ui_router_load(&project->router, page, true);")
+    source.line("return ui_router_load(&project->router, page, UI_ROUTE_PUSH);")
     source.end_block()
     source.blank()
 
     source.begin_block("UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page)")
     source.line("if (!project || !project->initialized) return false;")
-    source.line("return ui_router_load(&project->router, page, false);")
+    source.line("return ui_router_load(&project->router, page, UI_ROUTE_REPLACE);")
     source.end_block()
     source.blank()
 
     source.begin_block("UI_API bool ui_project_back(ui_project_t *project)")
-    source.line("if (!project || !project->initialized || project->router.history_len <= 0) return false;")
-    source.line("ui_page_id_t page = project->router.history[--project->router.history_len];")
-    source.line("return ui_router_load(&project->router, page, false);")
+    source.line("if (!project || !project->initialized) return false;")
+    source.line("return ui_router_back(&project->router);")
     source.end_block()
     source.blank()
 
@@ -366,21 +377,19 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.blank()
 
     source.begin_block("UI_API bool ui_router_navigate(ui_router_t *router, ui_page_id_t page)")
-    source.line("return ui_router_load(router, page, true);")
+    source.line("return ui_router_load(router, page, UI_ROUTE_PUSH);")
     source.end_block()
     source.blank()
 
     source.begin_block("UI_API bool ui_router_replace(ui_router_t *router, ui_page_id_t page)")
-    source.line("return ui_router_load(router, page, false);")
+    source.line("return ui_router_load(router, page, UI_ROUTE_REPLACE);")
     source.end_block()
     source.blank()
 
     source.begin_block("UI_API bool ui_router_back(ui_router_t *router)")
     source.line("if (!router || router->history_len <= 0) return false;")
     source.line("ui_page_id_t page = router->history[router->history_len - 1];")
-    source.line("if (!ui_router_load(router, page, false)) return false;")
-    source.line("router->history_len--;")
-    source.line("return true;")
+    source.line("return ui_router_load(router, page, UI_ROUTE_BACK);")
     source.end_block()
     source.blank()
 

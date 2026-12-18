@@ -74,8 +74,10 @@ static void ui_router_activate(ui_router_t *router, ui_page_id_t page, uint8_t s
     ui_router_show_page(router, page, slot);
 }
 
-static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_history) {
-    if (!router) return false;
+typedef enum { UI_ROUTE_REPLACE, UI_ROUTE_PUSH, UI_ROUTE_BACK } ui_route_action_t;
+
+static bool ui_router_load(ui_router_t *router, ui_page_id_t page, ui_route_action_t action) {
+    if (!router || (unsigned)page >= 2u) return false;
     ui_page_id_t previous = router->current;
     bool had_page = router->has_page;
 #if UI_ROUTER_KEEP_PAGE_DURING_SWITCH
@@ -91,7 +93,10 @@ static bool ui_router_load(ui_router_t *router, ui_page_id_t page, bool push_his
         return false;
     }
 #endif
-    if (push_history && had_page) {
+    /* Change the history once the page is built and before it is shown, so SHOW hooks and data */
+    /* callbacks that navigate see it. (Navigating from CREATE/HIDE/DESTROY hooks mid-change is unsupported.) */
+    if (action == UI_ROUTE_BACK) router->history_len--;
+    else if (action == UI_ROUTE_PUSH && had_page) {
         if (router->history_len == UI_ROUTER_HISTORY_CAPACITY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY_CAPACITY - 1) * sizeof(router->history[0])); router->history_len--; }
         router->history[router->history_len++] = previous;
     }
@@ -122,7 +127,7 @@ UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, c
     project->router.active_slot = 0;
     project->router.data_bindings = &project->data_bindings;
     ui_data_bindings_init(&project->data_bindings, &project->router, data_port);
-    if (!ui_router_load(&project->router, UI_PAGE_ID_MAIN, false)) {
+    if (!ui_router_load(&project->router, UI_PAGE_ID_MAIN, UI_ROUTE_REPLACE)) {
         ui_data_bindings_deinit(&project->data_bindings);
         memset(project, 0, sizeof(*project));
         return false;
@@ -156,18 +161,17 @@ UI_API void ui_project_process_data(ui_project_t *project, uint32_t now_ms) {
 
 UI_API bool ui_project_navigate(ui_project_t *project, ui_page_id_t page) {
     if (!project || !project->initialized) return false;
-    return ui_router_load(&project->router, page, true);
+    return ui_router_load(&project->router, page, UI_ROUTE_PUSH);
 }
 
 UI_API bool ui_project_replace(ui_project_t *project, ui_page_id_t page) {
     if (!project || !project->initialized) return false;
-    return ui_router_load(&project->router, page, false);
+    return ui_router_load(&project->router, page, UI_ROUTE_REPLACE);
 }
 
 UI_API bool ui_project_back(ui_project_t *project) {
-    if (!project || !project->initialized || project->router.history_len <= 0) return false;
-    ui_page_id_t page = project->router.history[--project->router.history_len];
-    return ui_router_load(&project->router, page, false);
+    if (!project || !project->initialized) return false;
+    return ui_router_back(&project->router);
 }
 
 UI_API lv_obj_t *ui_project_current_root(ui_project_t *project) {
@@ -179,19 +183,17 @@ UI_API ui_page_id_t ui_project_current_page(const ui_project_t *project) {
 }
 
 UI_API bool ui_router_navigate(ui_router_t *router, ui_page_id_t page) {
-    return ui_router_load(router, page, true);
+    return ui_router_load(router, page, UI_ROUTE_PUSH);
 }
 
 UI_API bool ui_router_replace(ui_router_t *router, ui_page_id_t page) {
-    return ui_router_load(router, page, false);
+    return ui_router_load(router, page, UI_ROUTE_REPLACE);
 }
 
 UI_API bool ui_router_back(ui_router_t *router) {
     if (!router || router->history_len <= 0) return false;
     ui_page_id_t page = router->history[router->history_len - 1];
-    if (!ui_router_load(router, page, false)) return false;
-    router->history_len--;
-    return true;
+    return ui_router_load(router, page, UI_ROUTE_BACK);
 }
 
 UI_API lv_obj_t *ui_router_current_root(ui_router_t *router) {
