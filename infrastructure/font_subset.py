@@ -11,13 +11,31 @@ from typing import Any
 
 from domain.lvgl_targets import project_target
 from domain.lvgl_symbols import LVGL_SYMBOL_CHARS
-from domain.project import named_font_symbol, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs
+from domain.project import (named_font_symbol, normalize_project, project_default_font_size, project_font_sizes,
+                            project_font_symbol, project_named_font_pairs, resolve_named_font, widget_style_groups)
 
 
 # Keys whose values are text a widget can show (labels, options, tabs, table cells...).
 _VISIBLE_KEYS = frozenset({"text", "title", "placeholder", "hint", "options", "tabs", "rows", "headers", "cells", "items", "label"})
 _SPINBOX_CHARS = "0123456789.-+"
-_KEYBOARD_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" ".,;:?!@#*-_+/="
+# Every printable key of LVGL 8.4's and 9.5's default keyboard maps: lower and
+# upper case, special and number modes, and the "1#"/"abc"/"ABC" mode keys.
+# The Arabic map exists only with LV_USE_ARABIC_PERSIAN_CHARS.
+_KEYBOARD_CHARS = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                   " _-.,:#+&/*=%!?<>\\@$(){}[];\"'")
+# An arc's centre label printing a bound or externally set value with "%d".
+_INTEGER_CHARS = "0123456789-"
+# The labels LVGL 9 lv_scale draws with the defaults the generator keeps
+# (range 0..100, 11 ticks, every 5th major).  LVGL 8's meter scale has no
+# major ticks, so it draws no labels.
+_SCALE_LABELS = ("0", "50", "100")
+# What LVGL 8.4/9.5 shows in these widgets until the generated code sets a text.
+_LVGL_DEFAULT_TEXT = {
+    "label": "Text",
+    "checkbox": "Check box",
+    "dropdown": "Option 1\nOption 2\nOption 3",
+    "roller": "Option 1\nOption 2\nOption 3\nOption 4\nOption 5",
+}
 
 
 def _visible_values(value: Any, key: str | None = None, *, skip: frozenset[str] = frozenset(),
@@ -49,7 +67,10 @@ def project_text(spec: dict[str, Any]) -> str:
     The GUI edits widget properties, while imported/component-based projects
     may keep them under a nested ``properties``/``attrs`` object.  Walking the
     normalized project prevents the generated subset font from silently
-    omitting those labels.
+    omitting those labels.  Text LVGL or the generated code draws without the
+    project spelling it out (keyboard keys, scale labels, arc values, default
+    spans and texts, data-binding output) is added too, so it does not fall
+    back to LV_FONT_DEFAULT.
     """
     project = normalize_project(spec, copy_data=False)
     if (explicit := project.get("project_font", {}).get("characters")):
@@ -62,16 +83,96 @@ def project_text(spec: dict[str, Any]) -> str:
         values.extend(strings.values())
     glyphs = _glyphs(values)
     glyphs.add(" ")
-    if any(w.get("type") == "spinbox" for scope in (*project.get("pages", ()), *project.get("components", ()))
-           for w in scope.get("widgets", ())):
-        glyphs.update(_SPINBOX_CHARS)
-    if any(
-        widget.get("type") == "keyboard"
-        for page in project.get("pages") or []
-        for widget in page.get("widgets") or []
-    ):
-        glyphs.update(_KEYBOARD_CHARS)
+    lvgl9 = project_target(project).major == "9"
+    for scope in (*(project.get("pages") or ()), *(project.get("components") or ())):
+        for widget in scope.get("widgets") or () if isinstance(scope, dict) else ():
+            if isinstance(widget, dict):
+                glyphs.update(_glyphs(_generated_text(widget, lvgl9=lvgl9)))
+    glyphs.update(_glyphs(_bound_text(project)))
     return "".join(sorted(glyphs))
+
+
+def _generated_text(widget: dict[str, Any], *, lvgl9: bool) -> str:
+    """Text a widget shows that the project does not spell out: LVGL's own or the generated code's."""
+    from domain.project import selected_external_control_properties
+    kind = widget.get("type")
+    text = widget.get("text")
+    if kind in _LVGL_DEFAULT_TEXT:
+        return _LVGL_DEFAULT_TEXT[kind] if text is None else ""
+    if kind == "arc":
+        # The centre label starts at the text or the value and follows the value
+        # when a binding or external control sets it.
+        if text is None:
+            value = widget.get("value") if widget.get("value") is not None else widget.get("min_value")
+            try:
+                text = str(int(value or 0))
+            except (TypeError, ValueError):
+                text = ""  # validation rejects the value
+        binding = widget.get("binding")
+        if (isinstance(binding, dict) and "value" in binding) or "value" in selected_external_control_properties(widget):
+            text = f"{text}{_INTEGER_CHARS}"
+        return str(text)
+    if kind == "spangroup" and "spans" not in widget:
+        # The default spans (domain/widget_content.py): the text, or "0", and " %".
+        return ("0" if text is None else "") + " %"
+    if kind in ("scale", "meter"):
+        return "".join(_SCALE_LABELS) if lvgl9 else ""
+    if kind == "spinbox":
+        return _SPINBOX_CHARS
+    if kind == "keyboard":
+        return _KEYBOARD_CHARS
+    return ""
+
+
+# What the format transform's snprintf (codegen/v3/emitters/_data_transforms.py)
+# prints for each value type.  "%.*f" prints "inf" or "nan" for a device value
+# that is not finite; the decimal point is added when decimals > 0.
+_FORMATTED_CHARS = {"number": "0123456789-infa", "boolean": "truefalse", "color": "#0123456789ABCDEF"}
+
+
+def _read_transform_text(steps: Any, value_type: str) -> str:
+    """Characters a read transform can write into a text or options widget.
+
+    Follows the value types the generated C can hold after each step.  Text
+    that comes from the device unchanged is unknown, so only map literals and
+    formatted values count; a result that is not a string is rejected by the
+    route and never shown.
+    """
+    current: dict[str, str] = {value_type: ""}  # possible value type -> characters it can carry
+    for step in steps:
+        op = step.get("op")
+        if op in ("scale", "clamp", "round"):
+            current = {"number": ""} if "number" in current else {}
+        elif op == "map":
+            mapped = dict(current) if step.get("on_missing") == "keep" else {}
+            outputs = [entry.get("to") for entry in step.get("entries") or () if isinstance(entry, dict)]
+            if step.get("on_missing") == "default":
+                outputs.append(step.get("default"))
+            for value in outputs:
+                kind = ("boolean" if isinstance(value, bool) else "number" if isinstance(value, (int, float))
+                        else "string" if isinstance(value, str) else None)
+                if kind is not None:
+                    mapped[kind] = mapped.get(kind, "") + (value if kind == "string" else "")
+            current = mapped
+        elif op == "format" and current:
+            rendered = "".join(_FORMATTED_CHARS.get(kind, chars) for kind, chars in current.items())
+            if "number" in current and int(step.get("decimals") or 0) > 0:
+                rendered += "."
+            current = {"string": str(step.get("template") or "").replace("{value}", "") + rendered}
+    return current.get("string", "")
+
+
+def _bound_text(project: dict[str, Any]) -> str:
+    """Characters the v3/v4 data runtime writes into widgets through read transforms."""
+    from domain.data_binding_graph import iter_binding_routes
+    from domain.data_contract import canonical_data_points
+    try:
+        routes = [route for route in iter_binding_routes(project)
+                  if route.property in ("text", "options") and route.point and route.transform.get("read")]
+        types = {point.point_id: point.value_type for point in canonical_data_points(project)} if routes else {}
+    except ValueError:
+        return ""  # an invalid transform fails generation with its own message
+    return "".join(_read_transform_text(route.transform["read"], types.get(route.point, "string")) for route in routes)
 
 
 # Parts of a widget that are not its own visible text: they belong to other
@@ -80,44 +181,26 @@ def project_text(spec: dict[str, Any]) -> str:
 _NOT_WIDGET_TEXT = frozenset({"spans", "props", "events", "data_bindings", "binding", "external_control", "style", "styles"})
 _TEXT_FIELDS = ("text", "placeholder", "title", "hint")
 # Widgets that draw text LVGL makes up or the user types: keyboard keys, scale and
-# chart ticks, arc value labels, default spans, text input.  Today that text
-# renders from the project font whenever the union happens to contain it.
+# chart ticks, arc value labels, default spans, text input.  project_text adds
+# what they can draw (_generated_text); any size they render at keeps the union.
 _GENERATED_TEXT_TYPES = frozenset({"arc", "chart", "keyboard", "meter", "scale", "spangroup", "textarea"})
-# What LVGL 8.4/9.5 shows in these widgets until the generated code sets a text.
-_LVGL_DEFAULT_TEXT = {
-    "label": "Text",
-    "checkbox": "Check box",
-    "dropdown": "Option 1\nOption 2\nOption 3",
-    "roller": "Option 1\nOption 2\nOption 3\nOption 4\nOption 5",
-}
 
 
-def _style_groups(widget: dict[str, Any]):
-    """Every (part, state, props) style group of a widget, in both DSL shapes."""
-    style = widget.get("style")
-    if isinstance(style, dict):
-        yield "main", "default", style
-    styles = widget.get("styles")
-    if isinstance(styles, list):
-        for entry in styles:
-            if isinstance(entry, dict) and isinstance(entry.get("props"), dict):
-                yield str(entry.get("part") or "main"), str(entry.get("state") or "default"), entry["props"]
-    elif isinstance(styles, dict):
-        for part, part_map in styles.items():
-            if isinstance(part_map, dict):
-                for state, props in part_map.items():
-                    if isinstance(props, dict):
-                        yield str(part), str(state), props
+def _names_font(props: dict[str, Any], named_fonts: Any) -> bool:
+    """Whether a style group selects a registered named font (font_id) instead of a project font size."""
+    return resolve_named_font(props, default_size=0, registered=named_fonts) is not None
 
 
-def _own_font_sizes(widget: dict[str, Any]) -> set[int]:
+def _own_font_sizes(widget: dict[str, Any], named_fonts: Any) -> set[int]:
+    """The project font sizes the widget's own style groups select, as the emitters merge them."""
     from domain.project import _normalize_font_size
-    return {_normalize_font_size(props["font_size"]) for _part, _state, props in _style_groups(widget) if "font_size" in props}
+    return {_normalize_font_size(props["font_size"]) for props in widget_style_groups(widget).values()
+            if "font_size" in props and not _names_font(props, named_fonts)}
 
 
-def _sets_main_font(widget: dict[str, Any]) -> bool:
-    return any(part == "main" and state == "default" and "font_size" in props
-               for part, state, props in _style_groups(widget))
+def _sets_main_font(widget: dict[str, Any], named_fonts: Any) -> bool:
+    props = widget_style_groups(widget).get(("main", "default"), {})
+    return "font_size" in props or _names_font(props, named_fonts)
 
 
 def _keeps_all_characters(widget: dict[str, Any], in_component: bool) -> bool:
@@ -138,11 +221,13 @@ def font_text_by_size(spec: dict[str, Any], sizes: list[int]) -> dict[int, str]:
     """The characters each project font size must contain, for device fonts.
 
     The default size keeps every project character: it is what page and
-    component roots, overlays and dropdown lists fall back to.  Any other size
+    component roots and overlays fall back to.  Any other size
     gets the text of the widgets that can render at it (their own style sizes in
     every part and state, and, for a widget without a main font of its own,
     every ancestor's and component instance's sizes, which covers LVGL font
-    inheritance under every generator), plus text no single widget owns.  A
+    inheritance under every generator, also where the generated code passes
+    that font on itself: dropdown lists, tabviews, tileviews, keyboards), plus
+    text no single widget owns.  A
     size that shows text the project does not spell out (data bindings, setters,
     text input, keyboard keys, scale ticks...) or is not a project size keeps
     every character, as do all sizes when the project
@@ -152,10 +237,12 @@ def font_text_by_size(spec: dict[str, Any], sizes: list[int]) -> dict[int, str]:
     project = normalize_project(spec, copy_data=False)
     if project.get("project_font", {}).get("characters"):
         return {size: union for size in sizes}
-    from domain.project import _normalize_font_size, widget_parent_id, widgets_by_id
+    from domain.project import _normalize_font_size, project_named_fonts, widget_parent_id, widgets_by_id
     from domain.translations import _fields, string_catalog
 
     default = project_default_font_size(spec)
+    # A group naming a registered font draws with that font, never a project font size.
+    named_fonts = project_named_fonts(spec)
     full = {default}
     attributed: dict[int, set[str]] = {}
     shared: set[str] = set()
@@ -167,7 +254,7 @@ def font_text_by_size(spec: dict[str, Any], sizes: list[int]) -> dict[int, str]:
     for scope in (*(project.get("pages") or []), *(project.get("components") or [])):
         for widget in scope.get("widgets") or []:
             if isinstance(widget, dict) and widget.get("type") == "component" and widget.get("component"):
-                instance_sizes.setdefault(str(widget["component"]), set()).update(_own_font_sizes(widget))
+                instance_sizes.setdefault(str(widget["component"]), set()).update(_own_font_sizes(widget, named_fonts))
 
     for collection in ("pages", "components"):
         for scope in project.get(collection) or []:
@@ -177,13 +264,13 @@ def font_text_by_size(spec: dict[str, Any], sizes: list[int]) -> dict[int, str]:
             by_id = widgets_by_id(widgets)
             in_component = collection == "components"
             for widget in widgets:
-                renders_at = _own_font_sizes(widget)
-                if not _sets_main_font(widget):
+                renders_at = _own_font_sizes(widget, named_fonts)
+                if not _sets_main_font(widget, named_fonts):
                     renders_at.add(default)
                     parent, seen = by_id.get(widget_parent_id(widget)), set()
                     while parent is not None and id(parent) not in seen:
                         seen.add(id(parent))
-                        renders_at |= _own_font_sizes(parent)
+                        renders_at |= _own_font_sizes(parent, named_fonts)
                         parent = by_id.get(widget_parent_id(parent))
                     if in_component:
                         renders_at |= instance_sizes.get(str(scope.get("name") or ""), set())
@@ -225,7 +312,8 @@ def font_text_by_size(spec: dict[str, Any], sizes: list[int]) -> dict[int, str]:
     for key, source in string_catalog(project).items():
         values = _glyphs([source, *(str(strings.get(key, source)) for strings in translations.values())])
         key_sizes = owner_sizes.get(key, set()) | (displayed.get(key, set()) if translations else set())
-        if not key_sizes:
+        # A widget drawing only with named fonts owns its text at no project size.
+        if key not in owner_sizes and not (translations and key in displayed):
             shared |= values
         for size in key_sizes:
             attributed.setdefault(size, set()).update(values)

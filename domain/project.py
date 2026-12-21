@@ -99,17 +99,44 @@ def project_default_font_size(spec: dict[str, Any]) -> int:
     return DEFAULT_FONT_SIZE
 
 
+def widget_style_groups(widget: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """A widget's style declarations merged into one group per ``(part, state)``.
+
+    The v2, v3 and v4 emitters resolve fonts per merged group (see
+    codegen/v3/lower.py ``_style_props``): ``style`` is the main/default group,
+    apart from the legacy indicator/knob colours, and each ``styles`` entry adds
+    its props to its selector's group, a later declaration replacing an earlier
+    one.  A ``font_id`` in ``style`` and a ``font_size`` in a main/default rule
+    therefore make one symbol.  Only the validated list form of ``styles``
+    reaches the emitters, so other shapes add nothing.
+    """
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    style = widget.get("style")
+    if isinstance(style, dict):
+        for name, value in style.items():
+            if name in ("indicator_color", "knob_color"):
+                groups.setdefault((name.split("_")[0], "default"), {})["bg_color"] = value
+            else:
+                groups.setdefault(("main", "default"), {})[name] = value
+    styles = widget.get("styles")
+    for entry in styles if isinstance(styles, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("props"), dict):
+            selector = (str(entry.get("part") or "main"), str(entry.get("state") or "default"))
+            groups.setdefault(selector, {}).update(entry["props"])
+    return groups
+
+
 def _collect_widget_font_sizes(widget: dict[str, Any], sizes: set[int]) -> None:
     if widget.get("type") == "spangroup":
         for span in widget.get("spans", ()):
             if "font_size" in span:
                 sizes.add(_normalize_font_size(span["font_size"]))
-    style = widget.get("style")
-    if isinstance(style, dict) and "font_size" in style:
-        sizes.add(_normalize_font_size(style["font_size"]))
-    for entry in widget.get("styles", []) if isinstance(widget.get("styles"), list) else []:
-        props = entry.get("props", {}) if isinstance(entry, dict) else {}
-        if isinstance(props, dict) and "font_size" in props:
+    # A size a later declaration of the same selector replaces is never referenced.
+    # A size that goes with a font_id still counts: the WASM preview draws that
+    # group with the project font at this size when it cannot show the named
+    # font (state rules, a missing font file).
+    for props in widget_style_groups(widget).values():
+        if "font_size" in props:
             sizes.add(_normalize_font_size(props["font_size"]))
 
 
@@ -142,21 +169,17 @@ def resolve_named_font(props: dict[str, Any], *, default_size: int, registered: 
 
 
 def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
-    """Return ``{font_id: sorted_sizes}`` actually referenced by widgets/components."""
+    """Return ``{font_id: sorted_sizes}`` actually referenced by widgets/components.
+
+    Resolved per merged style group, like the emitters, so every symbol the
+    generated code names is converted and declared, and no other.
+    """
     registered = project_named_fonts(spec)
     if not registered:
         return {}
     default_size = project_default_font_size(spec)
     used: dict[str, set[int]] = {}
     project = normalize_project(spec, copy_data=False)
-
-    def scan_style(style_dict: Any) -> None:
-        if not isinstance(style_dict, dict):
-            return
-        resolved = resolve_named_font(style_dict, default_size=default_size, registered=registered)
-        if resolved is not None:
-            used.setdefault(resolved[0], set()).add(resolved[1])
-
     for scope_key in ("pages", "components"):
         for scope in project.get(scope_key) or []:
             if not isinstance(scope, dict):
@@ -164,17 +187,10 @@ def project_named_font_pairs(spec: dict[str, Any]) -> dict[str, list[int]]:
             for widget in scope.get("widgets") or []:
                 if not isinstance(widget, dict):
                     continue
-                scan_style(widget.get("style"))
-                styles = widget.get("styles")
-                if isinstance(styles, list):  # the validated shape: [{part, state, props}]
-                    for entry in styles:
-                        if isinstance(entry, dict):
-                            scan_style(entry.get("props"))
-                elif isinstance(styles, dict):
-                    for part_map in styles.values():
-                        if isinstance(part_map, dict):
-                            for state_props in part_map.values():
-                                scan_style(state_props)
+                for props in widget_style_groups(widget).values():
+                    resolved = resolve_named_font(props, default_size=default_size, registered=registered)
+                    if resolved is not None:
+                        used.setdefault(resolved[0], set()).add(resolved[1])
     return {fid: sorted(sizes) for fid, sizes in sorted(used.items())}
 
 

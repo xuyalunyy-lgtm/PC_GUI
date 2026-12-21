@@ -8,16 +8,16 @@
       "sha256": "b6c2c962d1365fb1eb39abba0a372ab8cff9c31e7e1738b3fda2184fd5a8bec7"
     },
     "dependencies/fonts/ui_project_font.chars.txt": {
-      "bytes": 276,
-      "sha256": "eefe4b565318e75201bb37f70bb5d66fe1271fd47cdd13e5159b3df49fbd7e95"
+      "bytes": 330,
+      "sha256": "797fc8c08ae9ae4c19c852d94518913f228e116200b19772d2389c7ea35aa9eb"
     },
     "dependencies/fonts/ui_project_font.h": {
       "bytes": 188,
       "sha256": "480a96cb366d5cf1e2861714fd429232fc5ebd8da85b2f003d98f191e61e447c"
     },
     "dependencies/fonts/ui_project_font_14.c": {
-      "bytes": 9280,
-      "sha256": "79d6ff9ea7e62de5d6f695cbf4d9d20ff70da18b8d2a68024fc00597f3d57e75"
+      "bytes": 11475,
+      "sha256": "54f27fe6d3ab8261f2e7a2abe0adb1ae70ad36812f6d4aab02ef87a9c4713f38"
     },
     "lv_conf_ui_requirements.h": {
       "bytes": 500,
