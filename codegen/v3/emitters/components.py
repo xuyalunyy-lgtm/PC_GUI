@@ -6,6 +6,7 @@ from codegen.component_props import emit_visual_prop, field_type
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.widget_emit_shared import include_font_helpers
 from codegen.pipeline import include_styles_header
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags, has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
@@ -425,5 +426,6 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         catalog.component_function(header, source, component, project.lvgl_version)
     header.end_cpp_guard()
     source.line(END)
+    include_font_helpers(source, styles_include)
     include_styles_header(source, styles_include, pooled=bool(pool_plan.pools))
     return header.text(), source.text()

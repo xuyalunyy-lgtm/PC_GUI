@@ -7,6 +7,15 @@
 
 /* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */
 #include "ui_styles.h"
+/* LVGL opens a dropdown's list on the screen, where it inherits nothing from the dropdown:
+   give it the dropdown's font, in the state it opens in, each time it opens. */
+static void ui_dropdown_list_font(lv_event_t *e)
+{
+    lv_obj_t *dropdown = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_obj_t *list = lv_dropdown_get_list(dropdown);
+    if (list) lv_obj_set_style_text_font(list, lv_obj_get_style_text_font(dropdown, LV_PART_MAIN), LV_PART_MAIN);
+}
+
 
 static void back_btn_clicked_event_cb(lv_event_t *e) {
     ui_page_detail_t *page = (ui_page_detail_t *)lv_event_get_user_data(e);
@@ -47,7 +56,7 @@ bool ui_page_detail_init(ui_page_detail_t *page, lv_obj_t *parent, ui_router_t *
     lv_obj_set_pos(page->mode_dd, 16, 64);
     lv_obj_set_size(page->mode_dd, 140, 34);
     lv_dropdown_set_selected(page->mode_dd, 1);
-    if (lv_dropdown_get_list(page->mode_dd)) lv_obj_set_style_text_font(lv_dropdown_get_list(page->mode_dd), &ui_project_font, LV_PART_MAIN);
+    lv_obj_add_event_cb(page->mode_dd, ui_dropdown_list_font, LV_EVENT_READY, NULL);
     page->initialized = true;
     if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_CREATE, page->user_data);
     if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_SHOW, page->user_data);

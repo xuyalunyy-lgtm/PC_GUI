@@ -3,7 +3,7 @@
 from __future__ import annotations
 from codegen.component_props import instance_assets, instance_fields
 from codegen.v2_widgets import (
-    _POOLED_STYLE_KEYS, _creator, _emit_image_source, _emit_layout, _emit_motion,
+    _POOLED_STYLE_KEYS, _creator, _emit_font_fixups, _emit_image_source, _emit_layout, _emit_motion,
     _emit_widget_style_rules, _size_expr, _style_fingerprint, _widget_creation,
     emit_component_files, register_pooled_style, resolve_pooled_style,
 )
@@ -13,6 +13,7 @@ from codegen.widget_emit_shared import (
     emit_range_widget,
     emit_text_options_widget,
     emit_textarea_config,
+    include_font_helpers,
 )
 from codegen.theme_tokens import is_token, mark_style
 from codegen import presentation
@@ -572,10 +573,13 @@ def emit_page_files(
                     # v8 supports const styles but its attachment API lacks const.
                     style = f"(lv_style_t *){style}"
                 source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
-        if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
-            source.line(f"if (lv_dropdown_get_list(page->{widget.c_ident})) lv_obj_set_style_text_font(lv_dropdown_get_list(page->{widget.c_ident}), &ui_project_font, LV_PART_MAIN);")
+                if widget.visual_ident and "text_color" in props:
+                    # The frame draws no text: children inherit their colour from the content object.
+                    source.line(f"lv_obj_set_style_text_color(page->{widget.c_ident}, lv_color_hex(0x{props['text_color'][1:]}), LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version,
                                  default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
+        _emit_font_fixups(source, widget, f"page->{widget.c_ident}", embed_font, project.lvgl_version,
+                          default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
         if live_preview:
@@ -745,6 +749,7 @@ def emit_page_files(
         source.line(f"if (page->{widget.c_ident}) lv_group_add_obj(group, page->{widget.c_ident});")
     source.end_block()
     source.line(END)
+    include_font_helpers(source, styles_include)
     include_styles_header(source, styles_include, pooled=page_uses_pooled and style_pool is not None)
     return header.text(), source.text()
 

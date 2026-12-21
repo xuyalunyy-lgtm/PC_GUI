@@ -23,7 +23,7 @@ from codegen.v3.emitters._util import (
     widget_access,
 )
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
-from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles
+from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles, sets_main_font
 from codegen.c_support import c_utf8_string
 from codegen.pipeline import center_in_parent, emit_gif_source
 
@@ -125,6 +125,10 @@ def emit_widget_create(
         pool_plan,
         embed_font=embed_font,
     )
+    if embed_font and widget.kind == WidgetKind.COMPONENT and sets_main_font(pool_plan, widget):
+        # The component root sets the project font as a local style (for instances
+        # the firmware creates itself), and a local style outranks the instance's.
+        source.line(f"lv_obj_remove_local_style_prop({obj}, LV_STYLE_TEXT_FONT, LV_PART_MAIN);")
 
     if live_preview:
         source.line(f'ui_live_register("{widget.object_id}", {obj});')

@@ -44,8 +44,8 @@
       "sha256": "63d63e1ef77c31a1e2dca5c34a1f5652a81b626b9e77a5bf6ab0be49019b7880"
     },
     "pages/ui_page_detail.c": {
-      "bytes": 7499,
-      "sha256": "8b0c6ab80b6897b01cbe227b3142050e1a8d2840ed29299fb0389679fc07301e"
+      "bytes": 7897,
+      "sha256": "b45718472f4ade3af49df5a63b0e4666e84662bbe082d52d454add96f15bf9ea"
     },
     "pages/ui_page_detail.h": {
       "bytes": 3264,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2491,
-      "sha256": "8a2c6abe5c9937935cba57b577088f53be49b951ec4b26da4f20ccb813952c7e"
+      "sha256": "9b886a285f183d69e6eb12e58e7bde22a785fee7cf13908679270cbc4f901a9b"
     },
     "ui_common.h": {
       "bytes": 481,
@@ -117,7 +117,7 @@
     },
     "ui_source_map.json": {
       "bytes": 3352,
-      "sha256": "405c716ff1d6e75ca762856af5e08a0d4987954eb0f87ac5278d88961df969a3"
+      "sha256": "37b9356b86f67cba9027cb1bcb6d1c91b62fa864079da0ac438b24d1014ae1ff"
     },
     "ui_styles.c": {
       "bytes": 4594,

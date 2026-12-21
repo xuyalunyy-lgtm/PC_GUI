@@ -297,6 +297,22 @@ static void ui_live_apply_font_tree(lv_obj_t *obj, const lv_font_t *font) {{
     }}
 }}
 
+/* Give the project font only to objects that would draw with no font or LV_FONT_DEFAULT,
+   keeping fonts the generated code set (component widgets, keyboards, theme-styled widgets). */
+static void ui_live_fill_font_tree(lv_obj_t *obj, const lv_font_t *font) {{
+    if (!obj) return;
+    const lv_font_t *own = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+    if (!own || own == LV_FONT_DEFAULT) {{
+        lv_obj_set_style_text_font(obj, font, LV_PART_MAIN);
+        own = font;
+    }}
+    lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+    uint32_t child_count = lv_obj_get_child_count(obj);
+    for (uint32_t index = 0; index < child_count; index++) {{
+        ui_live_fill_font_tree(lv_obj_get_child(obj, (int32_t)index), own);
+    }}
+}}
+
 static void ui_live_ensure_font_tree(lv_obj_t *obj) {{
     if (!obj) return;
     const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
@@ -342,18 +358,11 @@ static void ui_on_dropdown_font(lv_event_t *event) {{
 
 void ui_live_register(const char *id, lv_obj_t *obj) {{
     if (!id || !obj) return;
-    if (lv_obj_check_type(obj, &lv_keyboard_class)) {{
-        lv_obj_set_style_text_font(obj, &lv_font_montserrat_14, LV_PART_MAIN);
-        lv_obj_set_style_text_font(obj, &lv_font_montserrat_14, LV_PART_ITEMS);
-        lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_ITEMS);
-    }} else {{
-        /* Prefer the project subset font. Tabview/tileview themes often resolve
-           to LV_FONT_DEFAULT (compact CJK), which is missing many UI glyphs. */
-        const lv_font_t *font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
-        if (!font || font == LV_FONT_DEFAULT) font = &ui_project_font;
-        ui_live_apply_font_tree(obj, font);
-    }}
+    /* Prefer the project subset font where LVGL would fall back to LV_FONT_DEFAULT
+       (compact CJK, missing many UI glyphs); like the device, keep fonts the
+       generated code set, keyboards included (their symbols fall back per glyph). */
+    ui_live_fill_font_tree(obj, &ui_project_font);
+    if (lv_obj_check_type(obj, &lv_keyboard_class)) lv_obj_set_style_text_opa(obj, LV_OPA_COVER, LV_PART_ITEMS);
     if (lv_obj_check_type(obj, &lv_dropdown_class)) {{
         lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_CLICKED, NULL);
         lv_obj_add_event_cb(obj, ui_on_dropdown_font, LV_EVENT_PRESSED, NULL);

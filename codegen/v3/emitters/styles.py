@@ -12,7 +12,17 @@ from codegen.v3.emitters._util import style_obj_target, widget_access
 from codegen.v3.ir import ComponentIR, PageIR, WidgetIR
 from codegen.v3.types import Color
 from codegen.theme_tokens import is_token, mark_style
+from codegen.widget_emit_shared import THEME_FONT_WIDGETS, emit_dropdown_list_font, emit_parent_font_follow
 from domain.project import named_font_symbol, resolve_named_font
+
+
+# Main-part properties LVGL passes on to children.  A framed container draws on
+# its __visual sibling, but its children live in the content object, so these go
+# there instead.
+_INHERITED_TEXT_PROPS = frozenset({
+    "font_size", "font_symbol", "text_color", "text_align", "text_letter_space", "text_line_space",
+})
+_FONT_PROPS = frozenset({"font_size", "font_symbol"})
 
 
 def _property_names(name: str) -> tuple[str, ...]:
@@ -59,6 +69,21 @@ class StylePoolPlan:
         return report
 
 
+def _frame_split(widget: WidgetIR, part: str, props: dict) -> list[dict]:
+    """A framed widget's main group as frame properties and inherited text properties."""
+    if not (widget.visual_ident and part == "main"):
+        return [props] if props else []
+    frame = {name: value for name, value in props.items() if name not in _INHERITED_TEXT_PROPS}
+    text = {name: value for name, value in props.items() if name in _INHERITED_TEXT_PROPS}
+    return [group for group in (frame, text) if group]
+
+
+def sets_main_font(plan: StylePoolPlan, widget: WidgetIR) -> bool:
+    """True if the widget's own default-state main style selects a font."""
+    return any(part == "main" and state == "default" and _FONT_PROPS & set(plan.pools[key])
+               for part, state, key in plan.references.get(widget.dsl_path, ()))
+
+
 def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = False,
                           default_font_size: int = 14, named_fonts=None) -> StylePoolPlan:
     plan = StylePoolPlan()
@@ -93,16 +118,15 @@ def build_style_pool_plan(*scopes: PageIR | ComponentIR, embed_font: bool = Fals
                         if named is not None:
                             props.pop("font_size", None)
                             props["font_symbol"] = named_font_symbol(*named)
-                    if not props:
-                        continue
-                    identity = (part, state, tuple(sorted(props.items())))
-                    key = keys.get(identity)
-                    if key is None:
-                        key = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()[:16]
-                        keys[identity] = key
-                        plan.pools[key] = dict(identity[2])
-                        plan.origins[key] = (origins[part, state].rsplit("/", 1)[0], widget.object_id)
-                    refs.append((part, state, key))
+                    for subset in _frame_split(widget, part, props):
+                        identity = (part, state, tuple(sorted(subset.items())))
+                        key = keys.get(identity)
+                        if key is None:
+                            key = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()[:16]
+                            keys[identity] = key
+                            plan.pools[key] = dict(identity[2])
+                            plan.origins[key] = (origins[part, state].rsplit("/", 1)[0], widget.object_id)
+                        refs.append((part, state, key))
             inline = sum(b.kind.value in ("bg_color", "text_color") for b in widget.bindings)
             inline += int(bool(widget.value_ms)) + int(widget.object_id in opacity_targets or widget.entry == "fade")
             inline += int(embed_font and widget.kind.value != "keyboard" and
@@ -132,17 +156,21 @@ def emit_widget_styles(source: CWriter, widget: WidgetIR, plan: StylePoolPlan, *
                        embed_font: bool, obj: str | None = None, control: str | None = None) -> None:
     obj = obj or style_obj_target(widget)
     control = control or widget_access(widget)
+    # ``obj`` is the frame of a framed widget; inherited text styles and other parts
+    # belong to ``control``, the object that holds the children and draws content.
     for part, state, prop, token in plan.tokens.get(widget.dsl_path, ()):
-        mark_style(source, obj if part == "main" else control, prop, token,
+        mark_style(source, obj if part == "main" and prop not in _INHERITED_TEXT_PROPS else control, prop, token,
                    f"LV_PART_{part.upper()} | LV_STATE_{state.upper()}")
     if widget.value_ms:
         source.line(f"lv_obj_set_style_anim_duration({control}, {widget.value_ms}, LV_PART_MAIN);")
     for part, state, key in plan.references.get(widget.dsl_path, ()):
-        target = obj if part == "main" else control
+        target = obj if part == "main" and not set(plan.pools[key]) <= _INHERITED_TEXT_PROPS else control
         selector = f"LV_PART_{part.upper()}"
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
         source.line(f"lv_obj_add_style({target}, &ui_style_{key}, {selector});")
-    if embed_font and widget.kind.value == "dropdown" and not any(p.name == "font_size" for p in widget.style_props):
-        source.line(f"if (lv_dropdown_get_list({control})) lv_obj_set_style_text_font(lv_dropdown_get_list({control}), &ui_project_font, LV_PART_MAIN);")
+    if embed_font and widget.kind.value in THEME_FONT_WIDGETS and not sets_main_font(plan, widget):
+        emit_parent_font_follow(source, control)
+    if widget.kind.value == "dropdown" and (embed_font or sets_main_font(plan, widget)):
+        emit_dropdown_list_font(source, control)
     emit_entry(source, control, widget.entry, widget.entry_ms, obj, delay_ms=widget.entry_delay_ms, easing=widget.entry_easing)

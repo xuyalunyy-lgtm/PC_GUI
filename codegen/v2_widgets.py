@@ -14,7 +14,9 @@ from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
 from codegen.motion import emit_entry
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
-from codegen.widget_emit_shared import emit_text_options_widget
+from codegen.widget_emit_shared import (
+    THEME_FONT_WIDGETS, emit_dropdown_list_font, emit_parent_font_follow, emit_text_options_widget, include_font_helpers,
+)
 from domain.identifiers import image_safe_identifiers, image_symbol
 from domain.project import named_font_symbol, resolve_named_font
 from domain.widget_schema import WIDGET_SCHEMAS
@@ -189,6 +191,23 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, s
                         key = "transform_scale"
                     key = {"transform_scale": "transform_zoom", "transform_rotation": "transform_angle"}.get(key, key)
                 source.line(f"lv_obj_set_style_{key}({obj}, {expr}, {selector});")
+
+
+def _sets_main_font(widget, embed_font, *, default_font_size=14, named_fonts=None) -> bool:
+    """True if _emit_widget_style_rules gives the widget a default-state main font."""
+    props = widget.style.props if widget.style else {}
+    if "font_size" in props:
+        return True
+    return embed_font and resolve_named_font(props, default_size=default_font_size, registered=named_fonts) is not None
+
+
+def _emit_font_fixups(source, widget, obj, embed_font, version, *, default_font_size=14, named_fonts=None):
+    """Fonts the widget would not get by inheritance; emit after its own style rules."""
+    own_font = _sets_main_font(widget, embed_font, default_font_size=default_font_size, named_fonts=named_fonts)
+    if embed_font and version != "8" and widget.type in THEME_FONT_WIDGETS and not own_font:
+        emit_parent_font_follow(source, obj)
+    if widget.type == "dropdown" and (embed_font or own_font):
+        emit_dropdown_list_font(source, obj)
 
 
 def _grid_track(value: Any) -> str:
@@ -377,10 +396,9 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 if version == "8":
                     style_ref = f"(lv_style_t *){style_ref}"
                 source.line(f"lv_obj_add_style({obj}, {style_ref}, LV_PART_MAIN);")
-        if embed_font and widget.type == "dropdown" and not (widget.style and "font_size" in widget.style.props):
-            source.line(f"if (lv_dropdown_get_list({obj})) lv_obj_set_style_text_font(lv_dropdown_get_list({obj}), &ui_project_font, LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version,
                                  default_font_size=default_font_size, named_fonts=named_fonts)
+        _emit_font_fixups(source, widget, obj, embed_font, version, default_font_size=default_font_size, named_fonts=named_fonts)
         _emit_motion(source, widget, obj, version)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj, version, on_failure="goto fail;")
@@ -483,5 +501,6 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     if catalog:
         catalog.component_function(header, source, component, version, v2_access=component_widget_expr)
     header.end_cpp_guard()
+    include_font_helpers(source, styles_include)
     include_styles_header(source, styles_include, pooled=uses_pooled_styles and style_pool is not None)
     return header.text(), source.text()

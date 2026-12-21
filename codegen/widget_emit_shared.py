@@ -92,3 +92,82 @@ def emit_keyboard_config(source: CWriter, obj: str, *, height_px: int) -> None:
     source.line(f"lv_obj_align({obj}, LV_ALIGN_BOTTOM_MID, 0, 0);")
     source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_FLOATING);")
     source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+
+
+# The LVGL 9 default theme gives these widgets its screen style, whose text_font
+# (LV_FONT_DEFAULT) replaces the font their parent passes on. LVGL 8.4's theme
+# sets no font on them, so there they inherit without help.
+THEME_FONT_WIDGETS = frozenset({"tabview", "tileview", "keyboard"})
+
+# LVGL 9 only. A style added after the theme's keeps the widget's font equal to
+# its parent's while that changes (a component instance's font is set after the
+# component is built; parents have state fonts). A font the application sets on
+# the widget itself is a local style and still wins.
+_FONT_FOLLOW_HELPERS = """\
+/* Tabviews, tileviews and keyboards follow their parent's font past the LVGL 9 theme font. */
+typedef struct {
+    lv_style_t style;
+    lv_obj_t *obj;
+} ui_font_follow_t;
+
+static void ui_font_follow_event(lv_event_t *e)
+{
+    ui_font_follow_t *follow = (ui_font_follow_t *)lv_event_get_user_data(e);
+    if (lv_event_get_code(e) == LV_EVENT_DELETE) {
+        lv_obj_remove_event_cb_with_user_data(follow->obj, ui_font_follow_event, follow);
+        lv_obj_remove_style(follow->obj, &follow->style, LV_PART_MAIN);
+        lv_style_reset(&follow->style);
+        lv_free(follow);
+        return;
+    }
+    lv_obj_t *parent = lv_obj_get_parent(follow->obj);
+    if (!parent) return;
+    const lv_font_t *font = lv_obj_get_style_text_font(parent, LV_PART_MAIN);
+    lv_style_value_t current;
+    if (lv_style_get_prop(&follow->style, LV_STYLE_TEXT_FONT, &current) == LV_STYLE_RES_FOUND && current.ptr == font) return;
+    lv_style_set_text_font(&follow->style, font);
+    lv_obj_report_style_change(&follow->style);
+}
+
+static void ui_font_follow_parent(lv_obj_t *obj)
+{
+    ui_font_follow_t *follow = obj ? (ui_font_follow_t *)lv_malloc(sizeof(*follow)) : NULL;
+    if (!follow) return;
+    lv_style_init(&follow->style);
+    follow->obj = obj;
+    lv_obj_add_style(obj, &follow->style, LV_PART_MAIN);
+    lv_obj_add_event_cb(obj, ui_font_follow_event, LV_EVENT_STYLE_CHANGED, follow);
+    lv_obj_add_event_cb(obj, ui_font_follow_event, LV_EVENT_DELETE, follow);
+    lv_obj_send_event(obj, LV_EVENT_STYLE_CHANGED, NULL);
+}
+"""
+
+_DROPDOWN_LIST_FONT_HELPER = """\
+/* LVGL opens a dropdown's list on the screen, where it inherits nothing from the dropdown:
+   give it the dropdown's font, in the state it opens in, each time it opens. */
+static void ui_dropdown_list_font(lv_event_t *e)
+{
+    lv_obj_t *dropdown = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_obj_t *list = lv_dropdown_get_list(dropdown);
+    if (list) lv_obj_set_style_text_font(list, lv_obj_get_style_text_font(dropdown, LV_PART_MAIN), LV_PART_MAIN);
+}
+"""
+
+
+def emit_parent_font_follow(source: CWriter, obj: str) -> None:
+    """LVGL 9: keep a theme-styled widget's font equal to its parent's."""
+    source.line(f"ui_font_follow_parent({obj});")
+
+
+def emit_dropdown_list_font(source: CWriter, obj: str) -> None:
+    """Show the open list in the dropdown's font (LVGL sends LV_EVENT_READY as the list opens)."""
+    source.line(f"lv_obj_add_event_cb({obj}, ui_dropdown_list_font, LV_EVENT_READY, NULL);")
+
+
+def include_font_helpers(source: CWriter, at: int) -> None:
+    """Define, at ``at``, the font helpers the code written since then calls."""
+    helpers = [text for name, text in (("ui_font_follow_parent(", _FONT_FOLLOW_HELPERS),
+                                       ("ui_dropdown_list_font,", _DROPDOWN_LIST_FONT_HELPER))
+               if source.mentions(name, since=at)]
+    for text in reversed(helpers):
+        source.insert_line(at, text)

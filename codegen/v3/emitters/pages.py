@@ -6,6 +6,7 @@ from codegen.presentation import page_timeline_init
 from codegen.component_props import instance_assets
 
 from codegen.cwriter import CWriter
+from codegen.widget_emit_shared import include_font_helpers
 from codegen.pipeline import include_styles_header
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags
 from codegen.runtime_state import (
@@ -323,6 +324,7 @@ def emit_page_source(
         source.line(f"if ({widget_access(widget)}) lv_group_add_obj(group, {widget_access(widget)});")
     source.end_block()
     source.line(END)
+    include_font_helpers(source, styles_include)
     include_styles_header(source, styles_include, pooled=bool(pool_plan.pools))
     return source.text()
 
