@@ -26,6 +26,10 @@ class WorkspaceSettingsMixin:
             data = json.loads(self._settings_path().read_text(encoding="utf-8"))
             layout = data.get("workspace_layout") if isinstance(data, dict) else None
             if isinstance(data, dict):
+                targets = data.get("firmware_targets")
+                if isinstance(targets, dict):
+                    self._firmware_targets = {k: v for k, v in list(targets.items())[-32:]
+                                              if isinstance(v, str) and Path(v).is_absolute()}
                 raw_recent = data.get("recent_projects")
                 if isinstance(raw_recent, list):
                     self.recent_projects = self._normalize_recent_projects(raw_recent)
@@ -100,6 +104,7 @@ class WorkspaceSettingsMixin:
             "workspace_layout": dict(self._workspace_layout),
             "recent_projects": list(self.recent_projects),
             "project_exports": dict(list(self.project_export_settings.items())[-32:]),
+            "firmware_targets": dict(list(getattr(self, "_firmware_targets", {}).items())[-32:]),
         }
         try:
             atomic_write_text(

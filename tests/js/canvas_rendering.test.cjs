@@ -228,6 +228,24 @@ test("a dense leaf edit clips the old and new pixels and redraws overlapping out
   assert.ok(drawn.every(([, , clip]) => !clip));
 });
 
+test("full scene refresh after leaf replacement keeps the mounted widget and stacking order", () => {
+  const h = harness();
+  load(h, scene([widget("a"), widget("b")]));
+  h.send({ type: "patch", revision: 2, base_revision: 1, operations: [],
+    scene_delta: {kind: "incremental", leaf_only: true, upsert_nodes: [widget("b", {text: "leaf"})]} });
+  const replacement = h.screen.children[1];
+  assert.equal(replacement.textContent, "leaf");
+  const refresh = nodes => h.send({ type: "scene", revision: 2, scene: scene(nodes) });
+  refresh([widget("a"), widget("b", {text: "leaf", x: 17})]);
+  assert.equal(h.screen.children[1], replacement);
+  assert.equal(replacement.style.left, "17px");
+  refresh([widget("b", {text:"front"}), widget("a")]);
+  refresh([widget("b", {text:"updated"}), widget("a")]);
+  assert.deepEqual(ids(h.screen), ["b", "a"]);
+  assert.equal(h.screen.children[0].textContent, "updated");
+  assert.equal(h.screen.children[0], h.screen.__widgetElements.get("b"));
+});
+
 test("full text and lock updates reuse the spatial grid and dense outlines while replacing live nodes", () => {
   let paints = 0;
   const h = harness({

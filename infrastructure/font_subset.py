@@ -575,6 +575,14 @@ def font_codepoints(font: Path | None) -> CodepointSet | None:
     return _cached_codepoints(str(font), stat.st_size, stat.st_mtime_ns)
 
 
+def device_glyphs(chars: str, font: Path | None) -> str:
+    """Apply the device converter's coverage filter and empty-subset fallback."""
+    available = font_codepoints(font)
+    if available is None:
+        return chars
+    return "".join(c for c in chars if ord(c) in available) or (" " if 0x20 in available else chars)
+
+
 def _font_range_args(chars: str, font: Path | None = None) -> list[str]:
     """Turn codepoints into compact lv_font_conv --range arguments.
 
@@ -583,10 +591,7 @@ def _font_range_args(chars: str, font: Path | None = None) -> list[str]:
     fail the whole export. Those characters fall back to the device's other
     fonts at runtime.
     """
-    codes = sorted({ord(char) for char in chars})
-    available = font_codepoints(font)
-    if available is not None:
-        codes = [code for code in codes if code in available] or ([0x20] if 0x20 in available else codes)
+    codes = sorted({ord(char) for char in device_glyphs(chars, font)})
     args: list[str] = []
     start = prev = None
     for code in codes:

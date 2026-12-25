@@ -8,6 +8,7 @@
   <title>UI Productivity</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="editor.css" />
+  <link rel="stylesheet" href="resource_workbench.css" />
 </head>
 <body class="editor-shell">
   <div id="kernel-error" hidden>
@@ -238,6 +239,7 @@
             <button type="button" data-cmd="pack-project">导出离线工程包…</button>
             <button type="button" data-cmd="unpack-project">导入离线工程包…</button>
             <button type="button" data-cmd="regenerate-last">按上次设置重新生成</button>
+            <button type="button" id="firmware-sync-open">同步 LVGL 到固件…</button>
             <button type="button" data-cmd="example">加载示例</button>
             <button type="button" data-cmd="welcome">欢迎页与新手引导</button>
             <button type="button" data-cmd="install-native-sdk">安装 Native SDK 离线包…</button>
@@ -1092,6 +1094,7 @@
         <table class="project-table"><thead><tr><th>文案键</th><th>原文</th><th>译文</th></tr></thead><tbody id="translation-rows"></tbody></table>
       </section>
       <section class="side-panel" data-panel="budget" aria-label="MCU 资源预算体检">
+        <div class="project-tools-bar"><button id="budget-analyze" class="primary">资源分析与组合试算…</button></div>
         <div class="project-tools-bar"><label>Flash (KiB) <input id="budget-flash" type="number" min="1" placeholder="512" /></label>
           <label>RAM (KiB) <input id="budget-ram" type="number" min="1" placeholder="64" /></label><button id="budget-save">应用预算</button></div>
         <p id="budget-total"></p>
@@ -1164,6 +1167,7 @@
       <span id="status-target" title="工程 SDK · 设计尺寸"></span>
       <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
       <button type="button" id="retry-preview" title="重新加载当前工程版本的 LVGL 内核" hidden>重试预览</button>
+      <button type="button" id="status-resources" title="查看 Flash、RAM 与上次固件同步的差异">资源分析</button>
       <button type="button" id="status-diagnostics" title="查看性能、资源和预览诊断">诊断</button>
     </footer>
   </div>
@@ -1389,7 +1393,26 @@
   <script src="theme_editor.js"></script>
   <script src="state_preview_timeline.js"></script>
   <script src="workspace_guidance.js"></script>
+  <dialog id="resource-workbench" aria-labelledby="rw-title">
+    <header class="rw-head">
+      <h2 id="rw-title">LVGL 资源分析</h2>
+      <span id="rw-release"></span>
+      <label>色深 <select id="rw-depth"><option value="16">16 位</option><option value="32">32 位</option></select></label>
+      <label title="按 UI_ROUTER_KEEP_PAGE_DURING_SWITCH 模拟"><input type="checkbox" id="rw-keep"> 切页保留旧页</label>
+      <button type="button" id="rw-refresh">刷新</button>
+      <button type="button" id="rw-close" aria-label="关闭资源分析">关闭</button>
+    </header>
+    <div id="rw-summary"></div>
+    <nav id="rw-nav" aria-label="资源分析">
+      <button data-view="flash">Flash</button><button data-view="ram">RAM</button>
+      <button data-view="remove">精简组件</button><button data-view="trial">组合试算</button>
+      <button data-view="sync">固件同步</button>
+    </nav>
+    <div id="rw-body"></div>
+    <footer><span role="status" id="rw-status"></span><div id="rw-actions"></div></footer>
+  </dialog>
   <script src="editor.js"></script>
+  <script src="resource_workbench.js"></script>
   <script src="presentation_panel.js"></script>
 </body>
 </html>

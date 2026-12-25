@@ -498,10 +498,11 @@
 
   function sameWidgetAppearance(previous, node) {
     if (previous.type !== node.type || previous.text !== node.text || previous.hidden !== node.hidden
-        || previous.checked !== node.checked || previous.value !== node.value
-        || previous.min_value !== node.min_value || previous.max_value !== node.max_value
-        || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align || previous.native_mp4 !== node.native_mp4
-        || previous.asset !== node.asset || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale) return false;
+        || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align) return false;
+    if (node.type !== "button" && node.type !== "label" && (previous.checked !== node.checked
+        || previous.value !== node.value || previous.min_value !== node.min_value || previous.max_value !== node.max_value
+        || previous.native_mp4 !== node.native_mp4 || previous.asset !== node.asset
+        || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale)) return false;
     if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
     if (node.type === "chart" && String(previous.samples) !== String(node.samples)) return false;
     if (node.type === "spinbox" && (previous.digits !== node.digits || previous.separator !== node.separator)) return false;
@@ -522,7 +523,15 @@
   function syncWidget(node, el) {
     if (!el || !sameWidgetAppearance(el.__paintedNode, node)) {
       const next = renderNode(node);
-      if (el) el.replaceWith(next);
+      if (el) {
+        el.replaceWith(next);
+        // Leaf updates can replace a mounted widget between full scene paints.
+        if (el.__slot) {
+          next.__slot = el.__slot;
+          next.__slot.element = next;
+          el.__slot = null;
+        }
+      }
       return next;
     }
     updateRect(el, node);
@@ -549,22 +558,24 @@
     // Keep the mounted order separate from the live scene. During a deferred
     // paint, hit testing can already point to another page.
     if (order && order.length === ordered.length && existing.size === ordered.length
-        && ordered.every((node, i) => node.id === order[i])) {
-      for (const node of ordered) {
-        const current = existing.get(node.id);
+        && ordered.every((node, i) => node.id === order[i].id)) {
+      for (let i = 0; i < ordered.length; ++i) {
+        const node = ordered[i];
+        const current = order[i].element;
         const el = syncWidget(node, current);
         if (el !== current) existing.set(node.id, el);
       }
       return;
     }
-    const nextOrder = ordered.map(node => node.id);
-    if (ordered.length && (!existing.size || (screen.replaceChildren && !nextOrder.some(id => existing.has(id))))) {
+    const nextOrder = [];
+    if (ordered.length && (!existing.size || (screen.replaceChildren && !ordered.some(node => existing.has(node.id))))) {
       // New page without shared widgets. Mount once instead of detaching
       // hundreds of siblings individually before installing the new stack.
       const fragment = document.createDocumentFragment();
       const next = new Map();
       for (const node of ordered) {
         const el = renderNode(node);
+        nextOrder.push(el.__slot = {id: node.id, element: el});
         next.set(node.id, el);
         fragment.appendChild(el);
       }
@@ -583,8 +594,8 @@
     }
     // Bringing a widget to the front should move that single element. A
     // forward walk alone would detach every sibling following the widget.
-    const front = nextOrder[nextOrder.length - 1];
-    if (order && front !== order[order.length - 1] && existing.has(front)) {
+    const front = ordered[ordered.length - 1]?.id;
+    if (order && front !== order[order.length - 1]?.id && existing.has(front)) {
       screen.appendChild(existing.get(front));
     }
     let cursor = screen.firstChild;
@@ -597,6 +608,7 @@
       }
       // Only move a node if it is not already at its scene z-order position.
       if (el !== cursor) screen.insertBefore(el, cursor);
+      nextOrder.push(el.__slot || (el.__slot = {id: node.id, element: el}));
       cursor = el.nextSibling;
     }
     screen.__widgetOrder = nextOrder;
@@ -635,7 +647,7 @@
         });
       }
       const { id, x, y, w, h } = leaf;
-      rectangles.set(id, { x, y, w, h });
+      Object.assign(previous, { x, y, w, h });
       if (!regions.length) return true;
       ctx.save();
       try {
@@ -651,9 +663,9 @@
       }
       return true;
     }
-    if (sameSize && scene.nodes.every(node => {
-          const old = rectangles.get(node.id);
-          return old && old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
+    if (sameSize && scene.nodes.every((node, i) => {
+          const old = layer.order[i];
+          return old.id === node.id && old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
         })) return true;
     layer.width = width;
     layer.height = height;
@@ -664,6 +676,7 @@
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, width, height);
     rectangles.clear();
+    layer.order = [];
     drawDenseOutlines(layer, scale, scene.nodes);
     return true;
   }
@@ -680,7 +693,11 @@
       target.stroke();
     }
     for (const { id, x, y, w, h } of nodes) {
-      if (!regions) rectangles.set(id, { x, y, w, h });
+      if (!regions) {
+        const rect = { id, x, y, w, h };
+        rectangles.set(id, rect);
+        layer.order.push(rect);
+      }
       if (w <= 1 || h <= 1 || x >= width || y >= height || x + w <= 0 || y + h <= 0) continue;
       if (regions && !regions.some(r => x < r.right && y < r.bottom && x + w > r.left && y + h > r.top)) continue;
       const key = w + "x" + h;

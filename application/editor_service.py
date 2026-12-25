@@ -20,6 +20,7 @@ from application.project_settings import ProjectSettings
 from application.runtime_preview import RuntimePreview
 from application.inspector_ops import InspectorOps
 from application.project_io import ProjectIO
+from application.resource_workbench import RESOURCE_QUERIES, ResourceWorkbench
 from application.workspace_settings import WorkspaceSettingsMixin
 from application.scenario_ops import ScenarioOpsMixin
 from application.ui_projection import UiProjectionMixin
@@ -130,6 +131,7 @@ _RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_rev
 
 
 class EditorService(
+    ResourceWorkbench,
     RuntimePreview,
     InspectorOps,
     ProjectIO,
@@ -148,6 +150,7 @@ class EditorService(
         # intents can arrive concurrently.  Serialize document/history/UI
         # mutations while retaining re-entrancy for command -> ui_state calls.
         self._command_lock = threading.RLock()
+        self._init_workbench()
         self._document = ProjectDocument(empty_project())
         self._document_open_revision = self._document.revision
         self._canvas_locale = ""
@@ -463,6 +466,9 @@ class EditorService(
             # _picked_* key came from the page, and handle_command would read it
             # whenever the payload is missing or empty.
             message = {key: value for key, value in message.items() if not str(key).startswith("_picked_")}
+            if message.get("name") in RESOURCE_QUERIES:
+                self._dispatch_resource_query(message, host)
+                return
             if message.get("name") in {"preview_ai_patch", "preview_offline_draft"}:
                 def generate_draft():
                     response = self.handle_command(message, for_host=True)
@@ -571,6 +577,8 @@ class EditorService(
         try:
             name = str(command.get("name") or command.get("type") or "")
             raw_payload = command.get("payload") if isinstance(command.get("payload"), dict) else command
+            if name in RESOURCE_QUERIES:
+                return self._resource_query(name, raw_payload)
             if name == "request_code":
                 return self._handle_request_code_command(raw_payload, for_host=for_host)
             if name in {"preflight_export", "cancel_preflight_export"}:
@@ -643,6 +651,7 @@ class EditorService(
             "export_translations": lambda: self._export_translations(payload),
             "set_canvas_locale": lambda: self._set_canvas_locale(payload),
             "resource_report": self._resource_report,
+            "apply_resource_trial": lambda: self._apply_resource_trial(payload),
             "apply_ai_patch": lambda: self._apply_ai_patch(payload),
             "apply_offline_draft": lambda: self._apply_ai_patch(payload),
             "discard_offline_draft": lambda: self._discard_offline_draft(payload),

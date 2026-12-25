@@ -276,6 +276,8 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: dict[str
         f"{APP_NAME}.exe",
         "_internal/canvas_web/index.html",
         "_internal/canvas_web/editor.js",
+        "_internal/canvas_web/resource_workbench.js",
+        "_internal/canvas_web/resource_workbench.css",
         "_internal/canvas_web/stage_pan.js",
         "_internal/canvas_web/command_dispatch.js",
         "_internal/canvas_web/file_dialogs.js",

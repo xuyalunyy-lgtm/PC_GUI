@@ -112,7 +112,8 @@ def _guide(manifest: dict, current: dict[str, str], previous: dict[str, str] | N
         "3. 将 board/ 的内容复制到 UI 根目录。若已自定义板级文件，请手动合并。",
         "4. " + _NOTES[board],
         "5. 每个源文件只编译一次。不要同时加入完整导出目录、复制包目录或 user_template/。",
-        "", "本工具不会访问或删除固件工程中的文件。若跳过中间版本，请按下方完整清单逐项核对。",
+        "", "生成复制包不会自动同步固件。桌面版经确认后可同步 firmware/ 中的 LVGL 文件，业务和板级代码仍需手动核对。",
+        "手动复制时若跳过中间版本，请按下方完整清单逐项核对。",
         "", "## 本版完整构建清单", "",
         f"入口头文件 `{build['entry_header']}`，以下路径均相对 UI 根目录。",
         "", "头文件搜索目录 " + "、".join(f"`{d}`" for d in includes),
@@ -144,7 +145,10 @@ def _previous(baseline: _Baseline, owner: dict) -> dict[str, str] | None:
     raw = baseline.read(_RECORD)
     if raw is None:
         return None
-    record = json.loads(raw)
+    return _validated_record(json.loads(raw), owner)
+
+
+def _validated_record(record: dict, owner: dict) -> dict[str, str]:
     if (not isinstance(record, dict) or record.get("schema") != _SCHEMA
             or not isinstance(record.get("files"), dict) or _GUIDE not in record["files"]
             or not isinstance(record.get("project"), str) or not record["project"].strip()

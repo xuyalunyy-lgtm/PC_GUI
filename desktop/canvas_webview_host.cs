@@ -785,7 +785,18 @@ internal static class Program
                             string initialDir = SafeInitialDir(MessageString(commandPayload, "initial_dir"));
                             var picked = new Dictionary<string, object>();
                             bool needsDialog = true;
-                            if (messageName == "pack_project" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_archive_dst")))
+                            if (messageName == "pick_firmware_target")
+                            {
+                                string chosen = PickFolder(form, "选择固件工程中独立的 LVGL UI 目录", initialDir);
+                                if (chosen != null) picked["_picked_firmware_target"] = chosen;
+                            }
+                            else if (messageName == "pick_firmware_receipt")
+                            {
+                                string chosen = PickOpenFile(form, "选择上次复制包的交付清单",
+                                    "固件交付清单 (firmware-delivery.json)|firmware-delivery.json", initialDir);
+                                if (chosen != null) picked["_picked_firmware_receipt"] = chosen;
+                            }
+                            else if (messageName == "pack_project" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_archive_dst")))
                             {
                                 string initialFile = MessageString(commandPayload, "initial_file");
                                 string chosen = PickSaveFile(form, "导出工程包", "LVGL 工程包 (*.lvglproj.zip)|*.lvglproj.zip|所有文件 (*.*)|*.*",

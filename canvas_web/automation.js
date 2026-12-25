@@ -1952,6 +1952,58 @@
     }
   }
 
+  async function checkResourceWorkbench(fixture, checks) {
+    const dialog = document.getElementById("resource-workbench");
+    const get = selector => dialog.querySelector(selector);
+    const ready = () => dialog.open && dialog.getAttribute("aria-busy") === "false";
+    const find = text => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent.includes(text));
+    async function until(predicate, title) {
+      await waitFor(() => {
+        const error = get("#rw-status.error");
+        if (error) throw new Error(title + " · " + error.textContent);
+        return ready() && predicate();
+      }, title, 30000);
+    }
+    document.getElementById("status-resources").click();
+    await until(() => get(".rank tbody tr"), "resource analysis");
+    const gif = Array.from(dialog.querySelectorAll(".rank tbody tr")).find(tr => tr.textContent.includes(".gif"));
+    gif.click();
+    find("加入图片试算").click();
+    await until(() => get("#rw-status.gain"), "GIF trial");
+    get('[data-view="trial"]').click();
+    await until(() => {
+      const frames = Array.from(dialog.querySelectorAll(".frame canvas"));
+      return frames.length === 2 && frames.every(c => c.width === 240 && c.height === 140 &&
+        c.getContext("2d").getImageData(32, 32, 1, 1).data[3] === 255);
+    }, "isolated comparison frames");
+    checks.comparison = true;
+    get("#rw-actions input").click();
+    const revision = bridge.revision;
+    get("#rw-actions button.primary").click();
+    await waitFor(() => !dialog.open && bridge.revision > revision, "single trial apply");
+    await command("undo", {});
+    await command("generate", { folder: fixture.output });
+    const path = fixture.document.replaceAll("\\", "/");
+    const expected = path.replace(/\/project-a\/project\.json$/, "/test-ui");
+    requireWorkflow(/\/run-[0-9a-f]{32}\/test-ui$/.test(expected) &&
+      fixture.target.replaceAll("\\", "/") === expected, "Unsafe workbench fixture");
+    document.getElementById("firmware-sync-open").click();
+    await until(() => find("预览同步差异"), "synchronization entry");
+    const targetMatches = () => Array.from(dialog.querySelectorAll(".box p")).some(p => p.textContent === fixture.target);
+    requireWorkflow(targetMatches(), "Unexpected firmware target");
+    for (const operation of ["预览同步差异", "预览回滚"]) {
+      find(operation).click();
+      await until(() => get("#rw-actions input"), operation);
+      requireWorkflow(targetMatches(), "Firmware target changed");
+      get("#rw-actions input").click();
+      get("#rw-actions button.primary").click();
+      await until(() => get("#rw-status.gain") && get(".files"), "verify firmware changes");
+      requireWorkflow(get(".files").value.includes(".c"), "Missing compilation list");
+    }
+    checks.synchronized_and_rolled_back = true;
+    get("#rw-close").click();
+  }
+
   async function runProjectResources(scenario) {
     const fixture = scenario.resources;
     const checks = {};
@@ -2020,7 +2072,8 @@
         return gifFrames.size === fixture.gif_rgba.length;
       }, "both wide-GIF frames in a component", 10000);
       checks.gif_frames = Array.from(gifFrames.values());
-      await command("generate", { folder: fixture.first.output });
+      if (fixture.first.target) await checkResourceWorkbench(fixture.first, checks);
+      else await command("generate", { folder: fixture.first.output });
 
       postAutomationProgress("resources_open_b");
       // Probe the old URL as soon as B's open command is acknowledged, before

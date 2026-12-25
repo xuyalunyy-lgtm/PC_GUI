@@ -14,6 +14,7 @@
 
     function isFileDialogCommand(name, payload) {
       if (!getDesktopFileIo() && name !== "pick_output_folder") return false;
+      if (name === "pick_firmware_target" || name === "pick_firmware_receipt") return true;
       if (name === "pick_output_folder" || name === "pack_project" || name === "unpack_project"
           || name === "import_video" || name === "add_project_font" || name === "install_native_sdk") return true;
       if (name === "open_file") return !(payload && payload.path);
@@ -41,6 +42,10 @@
 
     function commandAsync(name, payload) {
       if (!isFileDialogCommand(name, payload)) {
+        if (name === "firmware_commit") return commandClient.commandAsync(name, payload, { timeoutMs: 0 });
+        if (/^(resource_(overview|trial|preview)|firmware_preview)$/.test(name)) {
+          return commandClient.commandAsync(name, payload, { timeoutMs: 180000 });
+        }
         return commandClient.commandAsync(name, payload);
       }
       payload = withDialogHints(name, payload);

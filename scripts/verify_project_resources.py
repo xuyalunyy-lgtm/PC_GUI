@@ -94,6 +94,13 @@ def _prepare_fixtures(run_dir: Path, run_id: str) -> tuple[dict, dict[Path, str]
     # A same-name file in the process CWD must not mask the missing legacy
     # asset or replace the resource explicitly approved in the issue drawer.
     write_png(run_dir / "third-cwd" / "images" / LEGACY_ASSET, GIF_RGBA[0])
+    # Only the per-run fixture may be managed by the automation. This is the
+    # same local setting produced by the editor's native folder picker.
+    target = run_dir / "test-ui"
+    target.mkdir()
+    (run_dir / "user-data" / "ui_productivity_settings.json").write_text(
+        json.dumps({"firmware_targets": {first["document"].casefold(): str(target)}}), encoding="utf-8")
+    first["target"] = str(target)
     expected_files[legacy_doc.parent / "images" / LEGACY_ASSET] = expected_files[legacy_source]
     return {
         "schema": "agent-gui-webview2-automation-v1",
@@ -119,6 +126,8 @@ def _verify_browser(report: dict, run_id: str) -> list[str]:
     if browser.get("kind") != "project-resources" or browser.get("run_id") != run_id:
         errors.append("Browser result is not for this resource workflow invocation")
     checks = browser.get("checks") or {}
+    if not checks.get("comparison") or not checks.get("synchronized_and_rolled_back"):
+        errors.append("Missing resource trial, firmware synchronization or rollback evidence")
     for name, rgba in (("first", A_RGBA), ("second", B_RGBA), ("migrated", LEGACY_RGBA)):
         if (checks.get(name) or {}).get("rgba") != list(rgba):
             errors.append(f"Incorrect WASM framebuffer RGBA: {name}")
@@ -169,6 +178,8 @@ def verify_project_resources(*, output: Path, exe: Path | None = None, timeout: 
         report = _read_report(report_path)
         summary["report"] = report
         errors.extend(_verify_browser(report, run_id))
+        if any(p.is_file() for p in (run_dir / "test-ui").rglob("*")):
+            errors.append("Firmware rollback left generated files in the empty test target")
         screenshot = screenshots / "webview2-final.png"
         if not screenshot.is_file() or screenshot.stat().st_size == 0:
             errors.append("Final WebView2 screenshot is missing")

@@ -725,6 +725,7 @@ def publish_files(
     output: Path | None = None,
     guard: Callable[[], None] | None = None,
     source_digests: Mapping[Path, str] | None = None,
+    verify_written: bool = False,
 ) -> None:
     """Publish expected-old -> staged-new intents; None as new means deletion.
 
@@ -733,6 +734,8 @@ def publish_files(
     commits last. The guard runs under the OS lock before any visible writes.
     source_digests pins approved copy inputs by destination. A file can be
     its own source only for a pinned, check-only intent, never a rewrite.
+    With verify_written, read back every intent (including unchanged files)
+    before committing the durable decision so a failed read can still undo it.
     A destination's newly created empty parents may remain after an I/O error;
     rollback never removes a user-visible directory.
     """
@@ -815,7 +818,7 @@ def publish_files(
             journal = _Journal(uuid.uuid4().hex, scope, entries, work)
             try:
                 journal.persist(registry)
-                _commit(journal, intents, guard, dirs, registry)
+                _commit(journal, intents, guard, dirs, registry, verify_written)
             except Exception:
                 # A durable journal transition may have completed before a flush
                 # error. Reload the persisted decision instead of guessing.
@@ -837,7 +840,8 @@ def publish_files(
 
 
 def _commit(journal: _Journal, intents: dict[Path, tuple[str | None, Path | bytes | None]],
-            guard: Callable[[], None] | None, dirs: _Directories, registry: Path) -> None:
+            guard: Callable[[], None] | None, dirs: _Directories, registry: Path,
+            verify_written: bool) -> None:
     with ExitStack() as stack:
         pinned = _Directories(stack)
         for parent, (parent_id, _) in journal.work.items():
@@ -872,5 +876,10 @@ def _commit(journal: _Journal, intents: dict[Path, tuple[str | None, Path | byte
             if pinned.check(journal.directory(entry.target.parent)) != journal.work[entry.target.parent][1]:
                 raise RecoveryRequired(f"Publication workspace changed: {entry.target.parent}")
             _apply(journal, entry, i, registry)
+        if verify_written:
+            changed = {entry.target: entry.new for entry in journal.entries}
+            for path, (old, _) in intents.items():
+                dirs.check(path.parent)
+                _verify(path, changed.get(path, old))
         journal.state = "clean"
         journal.persist(registry)

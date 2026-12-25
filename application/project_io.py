@@ -1029,6 +1029,7 @@ class ProjectIO:
     def shutdown_lifecycle(self) -> None:
         with self._command_lock:
             self._closing = True
+            self._shutdown_workbench()
             if self._preflight_request is not None:
                 self._preflight_request.cancelled.set()
             if self._run_controller.current is not None or self._simulator_process is not None:
@@ -1242,6 +1243,7 @@ class ProjectIO:
 
     def _capture_export(self, folder: str | None, payload: dict[str, Any]) -> _ExportRequest | dict[str, Any]:
         """Called under the command lock, before the worker can see a newer document."""
+        self._fresh_delivery = None
         if not self._desktop_file_io:
             return {"ok": False, "error": "浏览器调试模式不写入生成目录，请使用桌面编辑器或 CLI 生成"}
         flush = self._flush_pending_edits(payload)
@@ -1272,6 +1274,7 @@ class ProjectIO:
                 raise PublicationConflict("磁盘上的工程已改变；请重新打开或保存后再生成")
 
         try:
+            inputs = self._start_workbench_export(request)
             recover_publication(document=request.path, output=request.output)
             issues = diagnose_project(request.spec, resources=request.resources,
                                       generator=self._generator_api_version(request.spec), revision=request.revision)
@@ -1331,6 +1334,8 @@ class ProjectIO:
                         message += " · " + scope["summary"]
                     with self._command_lock:
                         if self._document is request.document and self._document.revision == request.revision:
+                            if "delivery_path" in copy_result and "delivery_error" not in copy_result:
+                                self._remember_workbench_export(request, inputs, delivery)
                             self._set_status(message)
                 return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
                         **copy_result,

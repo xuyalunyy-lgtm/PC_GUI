@@ -94,8 +94,31 @@ def main() -> int:
     sdk_stat = sub.add_parser("sdk-status", help="检查配套 Windows Native SDK 的安装与校验状态")
     sdk_stat.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON 格式结果")
     sub.add_parser("doctor")
+    resources = sub.add_parser("resource-report", help="只读输出 LVGL 资源估算 JSON")
+    resources.add_argument("spec", type=Path)
+    resources.add_argument("-o", "--output", type=Path, help="写入新的报告文件，已有文件不会被覆盖")
+    resources.add_argument("--color-depth", type=int, choices=(16, 32), default=16)
+    resources.add_argument("--keep-page", action="store_true", help="模拟 API v3/v4 在切页时保留旧页")
     args = parser.parse_args()
     try:
+        if args.command == "resource-report":
+            from application.resource_budget import detailed_resource_report
+            from domain.project import validate_spec
+            from infrastructure.project_assets import ProjectAssets as ReportAssets
+            source = Path(os.path.abspath(args.spec))
+            project = json.loads(source.read_text(encoding="utf-8-sig"))
+            validate_spec(project)
+            if project.get("framework") != "lvgl":
+                raise ValueError("仅支持 LVGL 工程")
+            report = detailed_resource_report(project, ReportAssets(source.parent / "images"),
+                                              color_depth=args.color_depth, keep_page=args.keep_page)
+            result = json.dumps(report, ensure_ascii=False, indent=2)
+            if args.output:
+                with args.output.open("x", encoding="utf-8") as stream:
+                    stream.write(result + "\n")
+            else:
+                print(result)
+            return 0
         if args.command in ("pack", "unpack"):
             from application.project_archive import pack_project, unpack_project
             if args.command == "pack":

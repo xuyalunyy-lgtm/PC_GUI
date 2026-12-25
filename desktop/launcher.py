@@ -9,7 +9,7 @@ import sys
 import traceback
 
 
-CLI_SUBCOMMANDS = frozenset({"generate", "pack", "unpack", "install-sdk", "sdk-status", "doctor"})
+CLI_SUBCOMMANDS = frozenset({"generate", "pack", "unpack", "install-sdk", "sdk-status", "doctor", "resource-report"})
 
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
