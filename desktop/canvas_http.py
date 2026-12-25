@@ -2,6 +2,7 @@
 """Local offline HTTP bridge for the instant Web canvas (stdlib only)."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from infrastructure.project_assets import ProjectAssets
 
@@ -26,6 +27,11 @@ from infrastructure.project_assets import ProjectAssets
 MessageHandler = Callable[[dict[str, Any]], None]
 MAX_POST_BYTES = 8 * 1024 * 1024
 LATEST_WINS_TYPES = frozenset({"preview_program", "options"})
+
+
+def _selection_ack(message: dict[str, Any]) -> bool:
+    result = message.get("result")
+    return message.get("type") == "command_result" and isinstance(result, dict) and result.get("command") == "select"
 
 
 @dataclass(slots=True)
@@ -142,6 +148,9 @@ class CanvasHttpBridge:
         self.on_message = on_message
         self._project_assets: ProjectAssets | None = None
         self._preview_font_root: Path | None = None
+        self._previous_font_roots: deque[Path] = deque(maxlen=2)
+        self.preview_fetch = False
+        self._preview_frames: deque[tuple[str, bytes]] = deque(maxlen=2)
         self.extra_roots: dict[str, Path] = {
             key: Path(value).resolve() for key, value in (extra_roots or {}).items()
         }
@@ -200,10 +209,43 @@ class CanvasHttpBridge:
 
     def set_project_assets(self, resources: ProjectAssets) -> None:
         with self._lock:
+            if self._project_assets is None or self._project_assets.token != resources.token:
+                self._previous_font_roots.clear()
+                self._preview_frames.clear()
             self._project_assets = resources
 
     def set_preview_font_root(self, folder: Path) -> None:
-        self._preview_font_root = Path(folder).resolve()
+        root = Path(folder).resolve()
+        with self._lock:
+            if root == self._preview_font_root:
+                return
+            if root in self._previous_font_roots:
+                self._previous_font_roots.remove(root)
+            if self._preview_font_root is not None:
+                self._previous_font_roots.appendleft(self._preview_font_root)
+            self._preview_font_root = root
+
+    def _preview_font_bytes(self, name: str, digest: str | None) -> bytes | None:
+        # A new compilation may remount a different subset with the same
+        # filename while WebView is still fetching the preceding frame.
+        if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return None
+        with self._lock:
+            current = self._preview_font_root
+            if current is None:
+                return None
+            roots = (current, *self._previous_font_roots) if digest else (current,)
+        for root in roots:
+            try:
+                path = (root / name).resolve()
+                if not _is_within(root, path) or not path.is_file():
+                    continue
+                data = path.read_bytes()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if digest is None or hashlib.sha256(data).hexdigest() == digest:
+                return data
+        return None
 
     def set_extra_root(self, mount: str, folder: Path) -> None:
         self.extra_roots[mount.strip("/")] = Path(folder).resolve()
@@ -346,6 +388,27 @@ class CanvasHttpBridge:
                     self._send_project_asset(parsed.path[len(project_prefix):])
                     return
                 path = unquote(parsed.path)
+                if path == "/api/preview":
+                    # WebView receives a capability for one frame only. Never
+                    # put the ticket in URLs or expose the bridge control token.
+                    self.close_connection = True
+                    tickets = self.headers.get_all("X-Preview-Ticket") or []
+                    if not self._origin_ok() or len(tickets) != 1 or not tickets[0].isascii():
+                        self._reject(403, b"invalid preview request")
+                        return
+                    with bridge._lock:
+                        data = next((raw for key, raw in bridge._preview_frames
+                                     if hmac.compare_digest(tickets[0], key)), None)
+                    if data is None:
+                        self._send(404, b"expired", "text/plain")
+                    else:
+                        try:
+                            self._send(200, data, "application/json")
+                        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                            # The WebView aborts the old fetch on a newer frame.
+                            # This response owns no state or acknowledgement.
+                            return
+                    return
                 if path == "/api/pull":
                     if not self._origin_ok():
                         self._reject(403, b"invalid origin")
@@ -389,12 +452,14 @@ class CanvasHttpBridge:
                 # share the native host's long-lived control connections.
                 self.close_connection = True
                 if path.startswith("/assets/"):
-                    root = bridge._preview_font_root
-                    if root is not None and path.startswith("/assets/preview_fonts/"):
-                        file_path = (root / path[len("/assets/preview_fonts/"):]).resolve()
-                        if _is_within(root, file_path) and file_path.is_file():
-                            mime = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-                            self._send_static_file(file_path, mime, parsed.query or "")
+                    if path.startswith("/assets/preview_fonts/"):
+                        name = path[len("/assets/preview_fonts/"):]
+                        versions = parse_qs(parsed.query, keep_blank_values=True).get("v", [None])
+                        digest = versions[0] if len(versions) == 1 else ""
+                        data = bridge._preview_font_bytes(name, digest)
+                        if data is not None:
+                            cache = "public, max-age=31536000, immutable" if digest else "no-cache"
+                            self._send(200, data, "application/octet-stream", cache_control=cache)
                             return
                     self._send(404, b"not found", "text/plain")
                     return
@@ -542,13 +607,29 @@ class CanvasHttpBridge:
         queued = _OutboundMessage.encode(payload)
         self._record_telemetry("out", payload, len(queued.wire))
         message_type = str(payload.get("type") or "")
+        if (self.preview_fetch and message_type == "preview_program" and payload.get("page_preview")
+                and not payload.get("preview_delta")
+                and payload.get("program") and len(queued.wire) >= 65536):
+            # Keep large programs out of the ordered control pipe. Selection
+            # responses can be delivered while Chromium decodes the frame.
+            # Keep hot edits in order so that the next indexed edit has a base.
+            ticket = secrets.token_urlsafe(32)
+            with self._lock:
+                self._preview_frames.append((ticket, queued.wire))
+            queued = _OutboundMessage.encode({
+                "type": message_type, "ticket": ticket, "bytes": len(queued.wire),
+                "document_revision": payload.get("document_revision"), "sequence": payload["sequence"],
+                "page": payload.get("page"), "lvgl_release": payload.get("lvgl_release"),
+                "resource_scope": payload["program"].get("resource_scope"),
+                "runtime_revision": payload.get("runtime_revision"),
+            })
         with self._outbound_condition:
             if message_type == "ui_delta":
-                # A full projection resets the delta base. Coalesce only
-                # contiguous projections after that boundary, not across it.
+                # The inspector and canvas options for a confirmed selection
+                # must both reach the client before its acknowledgement.
                 for offset, item in enumerate(reversed(self._outbound), 1):
                     item = item.payload
-                    if item.get("type") == "ui_state":
+                    if item.get("type") == "ui_state" or _selection_ack(item):
                         break
                     if item.get("type") == "ui_delta":
                         if item.get("projection_sequence") == payload.get("base_projection_sequence") and item.get("revision") == payload.get("base_revision"):
@@ -556,15 +637,15 @@ class CanvasHttpBridge:
                             del self._outbound[-offset]
                         break
             elif message_type in LATEST_WINS_TYPES:
-                retained: deque[_OutboundMessage] = deque()
-                for item in self._outbound:
-                    if str(item.payload.get("type") or "") == message_type:
-                        if message_type == "options":
-                            payload = _merge_transient_message(item.payload, payload)
-                            queued = _OutboundMessage.encode(payload)
-                    else:
-                        retained.append(item)
-                self._outbound = retained
+                for offset, item in enumerate(reversed(self._outbound), 1):
+                    if message_type == "options" and _selection_ack(item.payload):
+                        break
+                    if item.payload.get("type") != message_type:
+                        continue
+                    if message_type == "options":
+                        queued = _OutboundMessage.encode(_merge_transient_message(item.payload, payload))
+                    del self._outbound[-offset]
+                    break
             self._outbound.append(queued)
             self._outbound_condition.notify()
 

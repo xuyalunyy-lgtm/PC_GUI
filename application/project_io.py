@@ -621,7 +621,8 @@ class ProjectIO:
             data.setdefault("lvgl_release", project_target(data).release)
         if data.get("pages") and not data.get("initial_page"):
             data["initial_page"] = str(data["pages"][0].get("name") or "main")
-        project = normalize_project(data)
+        # json.loads created a private tree. No published state aliases it.
+        project = normalize_project(data, copy_data=False)
         project.pop("qt_version", None)  # The shared legacy normalizer also serves Qt projects.
         for page in project.get("pages") or []:
             ensure_page_keyboard_links(list(page.get("widgets") or []))
@@ -1035,11 +1036,21 @@ class ProjectIO:
             if self._ui_analysis_timer is not None:
                 self._ui_analysis_timer.cancel()
                 self._ui_analysis_timer = None
+            if self._analysis_pool is not None:
+                self._analysis_pool.shutdown(wait=False, cancel_futures=True)
+                self._analysis_pool = None
             with self._preview_compile_state_lock:
                 if self._preview_compile_timer is not None:
                     self._preview_compile_timer.cancel()
                     self._preview_compile_timer = None
                 self._preview_compile_pending = None
+                if changed := getattr(self, "_preview_font_changed", None):
+                    self._preview_font_next = None
+                    if self._preview_font_running:
+                        self._preview_font_running.cancelled.set()
+                    changed.notify_all()
+        if converter := getattr(self, "_preview_font_converter", None):
+            converter.close()
         with self._runtime_timeout_lock:
             timer = self._runtime_timeout_timer
             self._runtime_timeout_timer = None

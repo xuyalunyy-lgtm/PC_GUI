@@ -581,6 +581,10 @@ function previewHarness() {
     document: { getElementById: id => ({"lvgl-canvas": canvas, stage, "preview-mode": mode, "retry-preview": retry})[id] || null },
     ImageData: class { constructor(data, w, h) { Object.assign(this, { data, width: w, height: h }); } },
     location: { hash: "", search: "?automation=1&defer_wasm=1" },
+    // Keep the bridge's outbound hooks and sequence handling in the test path.
+    chrome: { webview: { postMessage(message) {
+      if (message.type === "intent") intents.push(JSON.parse(JSON.stringify(message.intent)));
+    } } },
     addEventListener(name, handle) { windowEvents.set(name, [...(windowEvents.get(name) || []), handle]); },
     requestAnimationFrame(callback) { raf.set(++nextRaf, callback); return nextRaf; },
     cancelAnimationFrame(id) { raf.delete(id); },
@@ -603,7 +607,6 @@ function previewHarness() {
   run("canvas_web/bridge.js");
   run("preview_wasm/js/lvgl_preview_runtime.js");
   const bridge = sandbox.CanvasBridgeClient;
-  bridge.push = (message) => { if (message.type === "intent") intents.push(JSON.parse(JSON.stringify(message.intent))); };
   bridge.pullLoop = () => {};
   let runtime;
   sandbox.LvglPreviewRuntime = class extends sandbox.LvglPreviewRuntime {
@@ -1021,6 +1024,134 @@ function switchSdk(h, release, checked = false, generation = 1) {
   h.send(program);
   return program;
 }
+
+async function selectionPreview(t) {
+  const h = previewHarness();
+  t.after(h.destroy);
+  h.send(loadPreview("project", 12, 1));
+  h.send(switchProgram(1, 1, false));
+  h.load.resolve();
+  await h.start();
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  const bridge = h.sandbox.CanvasBridgeClient;
+  const selections = [];
+  h.sandbox.CanvasRenderer.updateSelectionOnly = scene => selections.push(Array.from(scene.selected_ids));
+  // Only advance the page clock, never the test runner or the WASM loader.
+  let time = 0;
+  const timers = new Map();
+  h.sandbox.performance = { now: () => time };
+  h.sandbox.setTimeout = (callback, delay) => {
+    timers.set(callback, time + delay);
+    return callback;
+  };
+  h.sandbox.clearTimeout = callback => timers.delete(callback);
+  const advance = ms => {
+    time += ms;
+    for (const [callback, due] of [...timers]) {
+      if (due <= time && timers.delete(callback)) callback();
+    }
+  };
+  // The public inspectPreview only exposes values to run-mode input.
+  const checked = () => h.runtime().module._js_preview_host_get_value(h.runtime().host, 1);
+  return { ...h, bridge, selections, advance, timers, checked };
+}
+
+test("a selection gives a full preview only the remaining 16 ms, even during continuous multi-select", async t => {
+  const h = await selectionPreview(t);
+  h.bridge.push({ type: "command", name: "select", payload: { ids: ["enabled"] } });
+  h.advance(6);
+  const next = switchProgram(2, 2, true);
+  h.send(next);
+  assert.deepEqual([...h.timers.values()], [16]);
+  for (let i = 0; i < 3; i++) {
+    h.advance(3);
+    const ids = ["enabled", "button" + i];
+    h.bridge.intent({ type: "select", ids, additive: true });
+    h.send({ type: "options", options: { selected_ids: ids } });
+    h.send(next);
+    await h.waitForApply();
+    assert.deepEqual(h.selections.at(-1), ids);
+    assert.equal(h.snapshot().requested_generation, 2);
+    assert.equal(h.snapshot().painted_generation, 1);
+    assert.equal(h.accepted(), false);
+    assert.deepEqual([...h.timers.values()], [16], "selection must not reset the deadline");
+  }
+  h.advance(1);
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  assert.equal(h.checked(), 1);
+  assert.equal(h.timers.size, 0);
+  h.advance(16);
+  h.send(switchProgram(3, 3, false));
+  await h.waitForApply();
+  assert.equal(h.snapshot().painted_generation, 3, "an expired selection must not defer the next program");
+});
+
+test("a delayed canvas selection cannot paint the old page or start the next page early", async t => {
+  const h = await selectionPreview(t);
+  h.bridge.intent({ type: "select", ids: ["enabled"] });
+  const old = switchProgram(2, 2, true);
+  h.send(old);
+  assert.deepEqual([...h.timers.values()], [16]);
+  h.advance(5);
+  h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(3, "next") });
+  h.bridge.intent({ type: "select", ids: ["enabled"] });
+  const next = switchProgram(3, 3, false);
+  next.page = next.program.initial_page = "next";
+  h.send(next);
+  const blits = h.blits.length;
+  h.advance(11);
+  h.send(old);
+  await h.waitForApply();
+  assert.equal(h.blits.length, blits);
+  assert.equal(h.canvas.hidden, true);
+  assert.equal(h.snapshot().requested_generation, 3);
+  h.advance(5);
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  assert.equal(h.snapshot().painted_page, "next");
+  assert.equal(h.checked(), 0);
+});
+
+test("a hot preview delta during selection bypasses the full-program delay", async t => {
+  const h = await selectionPreview(t);
+  h.bridge.intent({ type: "select", ids: ["enabled"] });
+  const update = switchProgram(2, 2, true);
+  update.preview_delta = {
+    kind: "hot", generation: 2, base_generation: 1,
+    ops: update.program.ops.filter(op => op.op === "set_state"),
+  };
+  h.send(update);
+  await h.waitForApply();
+  assert.equal(h.timers.size, 0);
+  assert.ok(h.accepted());
+  assert.equal(h.snapshot().delta_count, 1);
+  assert.equal(h.checked(), 1);
+});
+
+test("retiring the SDK discards its delayed frame and run mode never waits for editor selection", async t => {
+  const h = await selectionPreview(t);
+  h.bridge.intent({ type: "select", ids: ["enabled"] });
+  const old = switchProgram(2, 1, false);
+  h.send(old);
+  assert.equal(h.timers.size, 1);
+  const previous = h.runtime();
+  switchSdk(h, "8.4.0", true, 2);
+  await h.start();
+  await h.waitForApply();
+  assert.equal(previous.module, null);
+  assert.ok(h.accepted());
+  assert.equal(h.snapshot().painted_lvgl_release, "8.4.0");
+  const blits = h.blits.length;
+  h.advance(16);
+  h.send(old);
+  await h.waitForApply();
+  assert.equal(h.blits.length, blits);
+  assert.equal(h.value(), 1);
+  assert.ok(h.accepted());
+  assert.equal(h.timers.size, 0);
+});
 
 test("only the latest SDK can paint and dispatch after 8→9→8 with unresolved loads and held input", { timeout: 10000 }, async () => {
   const h = previewHarness();

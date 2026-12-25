@@ -33,8 +33,10 @@ def _kill_process_tree(pid: int) -> None:
     if pid <= 0:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=15,
-                       **consoleless_process_options())
+        # Localized taskkill output uses the console code page even when
+        # Python runs in UTF-8 mode. Cancellation needs only the exit status.
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **consoleless_process_options())
         return
     try:
         subprocess.run(["kill", "-TERM", str(pid)], capture_output=True, timeout=5)

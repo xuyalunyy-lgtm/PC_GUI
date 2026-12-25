@@ -166,6 +166,135 @@ class DualPreviewTests(unittest.TestCase):
             self.assertEqual(analyze.call_args.args[1], 12)
             self.assertIsNone(editor._ui_analysis_timer)
 
+    def test_host_open_validates_first_and_publishes_large_project_issues_later(self):
+        editor = self.editor
+        spec = project("9.5.0")
+        with (patch.object(editor, "_on_ui", Mock()),
+              patch.object(editor, "_large_project", return_value=True),
+              patch.object(editor, "_compute_ui_analysis", wraps=editor._compute_ui_analysis) as check,
+              patch.object(editor, "_schedule_preview_compile"),
+              patch("application.ui_projection.threading.Timer") as timer):
+            opened = editor.handle_command({"name": "open_text", "payload": {
+                "text": json.dumps(spec), "discard": True,
+            }}, for_host=True)
+            self.assertTrue(opened["result"]["ok"])
+            self.assertEqual(opened["state"]["issues"], [])
+            check.assert_not_called()
+            editor._ui_analysis_changed_at -= 0.25  # Timer fired after the edit quiet period.
+            timer.call_args.args[1]()
+            self.assertEqual(editor._ui_analysis_cache["key"], editor._document.revision)
+            self.assertTrue(check.call_args.kwargs["background"])
+            self.assertTrue(editor._on_ui.called)
+            original = editor._document.spec
+            failed = editor.handle_command({"name": "open_text", "payload": {
+                "text": "invalid", "discard": True,
+            }}, for_host=True)
+            self.assertFalse(failed.get("result", failed).get("ok"))
+            self.assertIs(editor._document.spec, original)
+
+    def test_large_diagnostics_are_lazy_and_fall_back_if_processes_are_unavailable(self):
+        editor = self.editor
+        editor._analysis_worker_enabled = True
+        spec = project("9.5.0")
+        with (patch("concurrent.futures.ProcessPoolExecutor") as pool,
+              patch("application.ui_projection.diagnose_project", return_value=[]) as check,
+              patch("application.ui_projection.legacy_candidates", return_value=[]),
+              patch.object(editor.logger, "exception") as error):
+            editor._compute_ui_analysis(spec, 1, include_code=False, background=True)
+            spec["pages"][0]["widgets"] *= 500
+            editor._compute_ui_analysis(spec, 2, include_code=False)
+            pool.assert_not_called()
+            self.assertEqual(check.call_count, 2)
+            worker = pool.return_value
+            worker.submit.return_value.result.return_value = []
+            editor._compute_ui_analysis(spec, 3, include_code=False, background=True)
+            pool.assert_called_once()
+            self.assertEqual(worker.submit.call_args.args, (check, spec))
+            self.assertEqual(worker.submit.call_args.kwargs["revision"], 3)
+            self.assertEqual(check.call_count, 2)
+            worker.submit.side_effect = OSError("process unavailable")
+            for revision in (4, 5):
+                editor._compute_ui_analysis(spec, revision, include_code=False, background=True)
+            self.assertEqual(worker.submit.call_count, 2)
+            self.assertEqual(check.call_count, 4)
+            error.assert_called_once()
+            editor.shutdown_lifecycle()
+            worker.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+
+    def test_selection_publishes_before_ack_and_reselect_reuses_only_current_inspector(self):
+        editor = self.editor
+        with patch.object(editor, "_schedule_preview_compile"):
+            editor._load_text(json.dumps(project("9.5.0")))
+        events = []
+        editor.attach_host(SimpleNamespace(post_json=events.append, set_project_assets=Mock(),
+                                           set_preview_font_root=Mock()))
+        editor.publish_ui_state()
+
+        def select(wid, request):
+            events.clear()
+            editor.handle_host_message({"type": "command", "name": "select",
+                                        "payload": {"request_id": request, "ids": [wid]}})
+            self.assertEqual(events[-1]["type"], "command_result")
+            self.assertEqual(events[-1]["result"]["request_id"], request)
+            self.assertEqual(events[-2]["type"], "ui_delta")
+            self.assertEqual(events[-2]["changes"]["command_result"], events[-1]["result"])
+            return events[-2]
+
+        first = select("save", "one")
+        with patch.object(editor, "ui_state", wraps=editor.ui_state) as project_state:
+            repeated = select("save", "two")
+            self.assertEqual(repeated["base_projection_sequence"], first["projection_sequence"])
+            self.assertEqual(set(repeated["changes"]), {"command_result"})
+            events.clear()
+            editor.handle_host_message({"type": "intent", "intent": {"type": "select", "ids": ["save"]}})
+            self.assertEqual(events[-1]["base_projection_sequence"], repeated["projection_sequence"])
+            project_state.assert_not_called()
+            self.assertFalse(editor._confirm_same_selection({"ids": ["save", "level"]}))
+            for name, value in (("current_page", "other"), ("_document_open_revision", 999),
+                                ("_edit_scope", {"kind": "component", "name": "card"}),
+                                ("preview_state_mode", "pressed"), ("run_mode", True)):
+                with self.subTest(name=name), patch.object(editor, name, value):
+                    self.assertFalse(editor._confirm_same_selection({"ids": ["save"]}))
+            changed = select("level", "three")
+            self.assertEqual(changed["changes"]["selected_ids"], ["level"])
+            project_state.assert_called_once()
+
+    def test_selection_from_an_old_page_cannot_change_the_new_page_or_reuse_its_ack(self):
+        editor = self.editor
+        with patch.object(editor, "_schedule_preview_compile"):
+            editor._load_text(json.dumps(project("9.5.0")))
+        events = []
+        editor.attach_host(SimpleNamespace(post_json=events.append, set_project_assets=Mock(),
+                                           set_preview_font_root=Mock()))
+        editor.publish_ui_state()
+        options = editor._canvas_options_payload()
+        context = {key: options[key] for key in ("page", "run_epoch", "asset_context_token", "edit_scope")}
+        intent = {"type": "select", "ids": ["save"], "selection_context": context}
+        editor.handle_host_message({"type": "intent", "intent": intent})
+        self.assertEqual(editor.selected_ids, ["save"])
+        for change in ({"page": "other"}, {"run_epoch": context["run_epoch"] - 1},
+                       {"asset_context_token": "previous"}, {"edit_scope": {"kind": "component", "name": "card"}}):
+            with self.subTest(change=change):
+                stale = {**intent, "selection_context": {**context, **change}}
+                editor.handle_host_message({"type": "intent", "intent": {**stale, "ids": ["level"]}})
+                self.assertEqual(editor.selected_ids, ["save"])
+                editor.handle_host_message({"type": "command", "name": "select",
+                                            "payload": {**stale, "request_id": "stale"}})
+                self.assertEqual(events[-1]["result"]["request_id"], "stale")
+                self.assertTrue(events[-1]["result"]["cancelled"])
+                self.assertFalse(events[-1]["result"]["ok"])
+
+    def test_page_switch_skips_typing_delay_but_text_edit_is_debounced(self):
+        editor = self.editor
+        spec = project("9.5.0")
+        with patch("application.preview_compiler.threading.Timer") as timer:
+            editor._schedule_preview_compile(spec, 7)
+            self.assertEqual(timer.call_args.args[0], 0)
+            editor._schedule_preview_compile(spec, 8, operations=[
+                {"op": "replace", "path": "/pages/0/widgets/0/text", "value": "参数"},
+            ])
+            self.assertEqual(timer.call_args.args[0], 0.04)
+
     def test_text_fast_path_falls_back_for_new_glyphs_or_custom_fonts(self):
         editor = self.editor
         spec = project("9.5.0")

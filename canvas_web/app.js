@@ -260,10 +260,42 @@
       && runInput.valueSequence() <= frame.inputSequence;
   }
 
+  let lastSelectionAt = -Infinity;
+  window.CanvasBridgeClient.onSelectionStart = () => { lastSelectionAt = performance.now(); };
+
+  function canApplyDelta(frame) {
+    const delta = frame.delta;
+    return delta && delta.generation === frame.generation
+      && (delta.kind === "hot" || delta.kind === "resource")
+      && paintedFrame && paintedFrame.target.page === frame.target.page
+      && paintedFrame.target.runEpoch === frame.target.runEpoch
+      && paintedFrame.target.runMode === frame.target.runMode
+      && paintedFrame.target.release === frame.target.release
+      && paintedFrame.target.resourceScope === frame.target.resourceScope
+      && paintedFrame.target.document === frame.target.document
+      && delta.base_generation === paintedFrame.generation && previewRuntime.generation === delta.base_generation;
+  }
+
   function resumeWasmProgram() {
     const frame = requestedFrame;
     if (!wasmReady || !frame || !isCurrentRequest(frame) || !canApplyWasmFrame(frame) || frame.applying) return;
-    if (frame.retryPending || (paintedFrame !== frame && !frame.failed)) applyWasmProgram(frame, !!frame.retryPending);
+    if (!frame.retryPending && (paintedFrame === frame || frame.failed)) return;
+    // A full page rebuild validates thousands of operations before it yields.
+    // Leave the first display interval to the selection and inspector. Budget
+    // this only once per request, even during a stream of clicks.
+    if (!frame.target.runMode && (frame.retryPending || !canApplyDelta(frame)) && !frame.selectionYielded) {
+      const remaining = 16 - (performance.now() - lastSelectionAt);
+      if (remaining > 0) {
+        frame.selectionYielded = true;
+        frame.waitingForSelection = true;
+        setTimeout(() => {
+          frame.waitingForSelection = false;
+          if (requestedFrame === frame) resumeWasmProgram();
+        }, remaining);
+        return;
+      }
+    }
+    if (!frame.waitingForSelection) applyWasmProgram(frame, !!frame.retryPending);
   }
 
   function updatePreviewTarget(documentRevision, nextScene) {
@@ -530,13 +562,7 @@
           && paintedFrame.target.documentRevision === frame.target.documentRevision,
       };
       let result;
-      if (!resetInput && !fontRetry && delta && delta.generation === frame.generation
-          && (delta.kind === "hot" || delta.kind === "resource")
-          && paintedFrame && paintedFrame.target.page === frame.target.page
-          && paintedFrame.target.release === frame.target.release
-          && paintedFrame.target.resourceScope === frame.target.resourceScope
-          && paintedFrame.target.document === frame.target.document
-          && delta.base_generation === paintedFrame.generation && previewRuntime.generation === delta.base_generation) {
+      if (!fontRetry && canApplyDelta(frame)) {
         result = await previewRuntime.applyDelta(delta, frame.program, options);
       } else {
         result = await previewRuntime.applyProgram(frame.program, options);

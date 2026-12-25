@@ -386,6 +386,254 @@
     return global.CanvasApp.isPreviewFrameCurrent(state);
   }
 
+  // Match the exact request. A diagnostic update can also advance the
+  // projection sequence while a repeated click is still in flight.
+  function observeSelection(id, sample, projected) {
+    const record = bridge._recordMessage;
+    const apply = bridge.onUiState;
+    const sequence = bridge.uiProjection?.projection_sequence || 0;
+    let requestId, intentId;
+    function commandReply(result, channel) {
+      if (!projected && requestId && sample.reply == null && result?.request_id === requestId && result.ok) {
+        sample.reply = now();
+        sample.channel = channel;
+      }
+    }
+    bridge._recordMessage = function (direction, message, bytes) {
+      const body = message.intent || message.payload || message.result;
+      if (direction === "out" && (message.name || message.intent?.type) === "select"
+          && body?.ids?.length === 1 && body.ids[0] === id) {
+        sample.sent = now();
+        sample.transport = message.type;
+        requestId = body.request_id;
+        intentId = message.intent?.interaction_id;
+      } else if (direction === "in" && message.type === "command_result") {
+        commandReply(message.result || message, "command_result");
+      }
+      return record.call(this, direction, message, bytes);
+    };
+    bridge.onUiState = function (next) {
+      // A UI delta can carry the result before the standalone ACK. Only
+      // count accepted projections and the first matching successful reply.
+      commandReply(next.command_result, "ui_state");
+      const arrived = now();
+      const result = apply.call(this, next);
+      if (projected && sample.sent != null && sample.reply == null && next.projection_sequence > sequence
+          && (intentId ? next.selection_interaction_id === intentId
+            : requestId && next.command_result?.request_id === requestId && next.command_result.ok)
+          && next.current_page === currentPage() && next.revision === bridge.revision
+          && next.selected_ids?.length === 1 && next.selected_ids[0] === id) {
+        sample.reply = arrived;
+        sample.projection_sequence = next.projection_sequence;
+        projected();
+      }
+      return result;
+    };
+    return () => { bridge._recordMessage = record; bridge.onUiState = apply; };
+  }
+
+  function selectionSegments(sample, start, panel, end) {
+    return { dispatch_ms: sample.sent - start, reply_ms: sample.reply - sample.sent,
+      panel_ms: panel - sample.reply, frame_ms: end - panel, elapsed_ms: end - start };
+  }
+
+  function selectionMatches(widget) {
+    const key = JSON.stringify([widget.id]);
+    const projected = bridge.uiProjection?.selected_widget;
+    const boxes = document.querySelectorAll("#selection .sel-box");
+    const active = document.querySelectorAll("#widget-tree .widget-tree-row.active");
+    const rect = boxes[0]?.style;
+    return JSON.stringify(bridge.options.selected_ids) === key
+      && JSON.stringify(bridge.uiProjection?.selected_ids) === key
+      && projected?.id === widget.id && projected.text === widget.text && projected.width === widget.width
+      && document.getElementById("props").dataset.selectionKey === key
+      && document.querySelector('#props [name="text"]')?.value === widget.text
+      && document.querySelector('#props [name="width"]')?.value === String(widget.width)
+      && active.length === 1 && active[0].dataset.widget === widget.id
+      && boxes.length === 1 && boxes[0].dataset.id === widget.id
+      && parseFloat(rect.left) === widget.x && parseFloat(rect.top) === widget.y
+      && parseFloat(rect.width) === widget.width && parseFloat(rect.height) === widget.height;
+  }
+
+  async function clickSelection(widget, row) {
+    let click;
+    if (row) click = () => row.click();
+    else {
+      const stage = document.getElementById("stage");
+      const bounds = stage.getBoundingClientRect();
+      const scale = Number(stage.dataset.scale);
+      // The fixture overlaps 48x24 buttons on a 12x8 grid. Use the exposed
+      // strip of the rightmost column and avoid its selection handles.
+      const x = bounds.left + (widget.x + 36) * scale;
+      const y = bounds.top + (widget.y + 5) * scale;
+      const target = document.elementFromPoint(x, y);
+      requireWorkflow(target && stage.contains(target) && !target.closest(".sel-handle")
+        && global.CanvasInteract.hitTest(widget.x + 36, widget.y + 5)?.id === widget.id,
+        "Canvas target is covered: " + widget.id);
+      click = () => {
+        pointer(target, "pointerdown", x, y);
+        pointer(global, "pointerup", x, y);
+      };
+    }
+    const sample = {};
+    let projected, timer;
+    const confirmed = new Promise((resolve, reject) => {
+      projected = resolve;
+      timer = global.setTimeout(() => reject(new Error("No fresh selection projection for " + widget.id)), 5000);
+    });
+    const restore = observeSelection(widget.id, sample, projected);
+    try {
+      const start = now();
+      click();
+      await confirmed;
+      while (!selectionMatches(widget)) {
+        if (now() - start > 3000) throw new Error("Selection panel, tree or box mismatch for " + widget.id);
+        await frame();
+      }
+      const panel = now();
+      await frame();
+      const end = now();
+      requireWorkflow(selectionMatches(widget), "Selection changed before paint: " + widget.id);
+      return { id: widget.id, page: currentPage(), transport: sample.transport,
+        projection_sequence: sample.projection_sequence, ...selectionSegments(sample, start, panel, end) };
+    } finally {
+      global.clearTimeout(timer);
+      restore();
+    }
+  }
+
+  function pageLink(page) {
+    return document.querySelector('#page-list li[data-page="' + CSS.escape(page) + '"] .page-link');
+  }
+
+  async function openCanvasPage(page) {
+    // Start hit testing as soon as the new scene exists, before waiting for
+    // the inspector or WASM. Polling on a timer here would hide a busy page.
+    const load = bridge.onLoad;
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = global.setTimeout(() => reject(new Error("No canvas scene for " + page)), 10000);
+        bridge.onLoad = function (...args) {
+          const result = load.apply(this, args);
+          if (currentPage() === page && global.CanvasInteract.scene?.page === page) {
+            global.clearTimeout(timer);
+            resolve();
+          }
+          return result;
+        };
+        pageLink(page).click();
+      });
+    } finally {
+      bridge.onLoad = load;
+    }
+  }
+
+  async function chinesePageFrame(page, release, input, text, widget, source) {
+    const link = pageLink(page);
+    const prior = global.CanvasApp.getPerformanceSnapshot();
+    const canvas = document.getElementById("lvgl-canvas");
+    requireWorkflow(hasCurrentPreviewFrame(prior) && !canvas.hidden, "Chinese edit started without a real WASM frame");
+    const start = now();
+    if (input) inputValue(input, text);
+    link.click();
+    while (now() - start < 10000) {
+      await frame();
+      const state = global.CanvasApp.getPerformanceSnapshot();
+      if (!canvas.hidden && state.painted_page !== currentPage()) throw new Error("Stale WASM page was visible");
+      if (currentPage() !== page || state.painted_page !== page || canvas.hidden || !hasCurrentPreviewFrame(state)
+          || state.painted_generation === prior.painted_generation || state.painted_lvgl_release !== release) continue;
+      const elapsed = now() - start;
+      const saved = bridge.snapshot.pages.find(p => p.name === source).widgets.find(w => w.id === widget.id);
+      const base = bridge.previewBase;
+      const program = base?.program;
+      requireWorkflow(saved.text === text && bridge.revision === prior.painted_document_revision + (input ? 1 : 0)
+        && base?.revision === bridge.revision && program?.generation === state.painted_generation
+        && program.initial_page === page && program.resource_scope === state.painted_resource_scope,
+        "Chinese edit or WASM generation mismatch on " + page);
+      if (!input) {
+        const handle = program.handles[widget.id];
+        requireWorkflow(sceneNode(widget.id)?.text === text
+          && program.ops.some(op => op.op === "set_text" && op.handle === handle && op.text === text),
+          "Returned WASM program has stale Chinese text for " + widget.id);
+      }
+      return { elapsed_ms: elapsed, page, text, id: widget.id, revision: bridge.revision,
+        previous_generation: prior.painted_generation, generation: state.painted_generation,
+        runtime_revision: state.painted_runtime_revision, scope: state.painted_resource_scope, release,
+        frame_current: state.frame_current, visible: !canvas.hidden };
+    }
+    throw new Error("No current visible Chinese edit WASM frame on " + page);
+  }
+
+  async function runInteractionChecks(scenario, original) {
+    const pages = bridge.snapshot.pages;
+    const multi = pages.length > 1;
+    const samples = { original_select: original.select, same_page: [], reselect: [], tree: [] };
+    if (multi) Object.assign(samples, { after_page: [], page_followup: [], chinese_away: [], chinese_return: [] });
+    const checks = { ok: false, samples, timings: {}, original_page_wasm: original.page_wasm };
+    if (multi) {
+      checks.first_page_wasm = original.page_wasm[0];
+      checks.slowest_page_wasm = original.page_wasm.reduce((worst, row) => row.elapsed_ms > worst.elapsed_ms ? row : worst);
+    }
+    const errors = browserErrors.length;
+    try {
+      await chrome.commands.execute("fit");
+      await frame();
+      for (let i = 0; i < scenario.rounds; i++) {
+        postAutomationProgress("interaction_checks", i);
+        if (multi) {
+          const next = (pages.findIndex(p => p.name === currentPage()) + 1) % pages.length;
+          await openCanvasPage(pages[next].name);
+        }
+        const index = pages.findIndex(p => p.name === currentPage());
+        const widget = n => pages[index].widgets.find(w => w.id === "p" + index + "_btn_" + n);
+        if (multi) {
+          samples.after_page.push(await clickSelection(widget(59)));
+          samples.page_followup.push(await clickSelection(widget(119)));
+          // The next group measures continuous selection on a loaded page.
+          // Do not charge the tail of the previous page compile to this group.
+          await waitFor(() => hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot()), "same-page WASM");
+        }
+        const first = widget(bridge.options.selected_ids?.[0] === widget(89).id ? 109 : 89), second = widget(149);
+        samples.same_page.push(await clickSelection(first));
+        samples.same_page.push(await clickSelection(second));
+        samples.reselect.push(await clickSelection(second));
+        const host = document.getElementById("widget-tree");
+        const bounds = host.getBoundingClientRect();
+        const row = Array.from(host.querySelectorAll(".widget-tree-row:not(.active)")).find(element => {
+          const rect = element.getBoundingClientRect();
+          return rect.height && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+            && element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        });
+        requireWorkflow(row, "No visible alternate tree row");
+        const selected = pages[index].widgets.find(w => w.id === row.dataset.widget);
+        samples.tree.push(await clickSelection(selected, row));
+        if (multi) {
+          const source = currentPage();
+          const away = pages[(index + 1) % pages.length].name;
+          const release = scenario.project.lvgl_release || "9.5.0";
+          await waitFor(() => hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot()), "pre-edit WASM");
+          const text = "即时切页" + String.fromCodePoint(0x4e00 + i) + i;
+          const input = document.querySelector('#props [name="text"]');
+          samples.chinese_away.push(await chinesePageFrame(away, release, input, text, selected, source));
+          samples.chinese_return.push(await chinesePageFrame(source, release, null, text, selected, source));
+        }
+      }
+      requireWorkflow(browserErrors.length === errors && !bridge.getTelemetry().revision_discontinuities,
+        "Interaction checks encountered browser or document errors");
+      checks.ok = true;
+    } catch (err) {
+      checks.error = String(err.stack || err);
+    }
+    for (const [key, rows] of Object.entries(samples)) {
+      checks.timings[key] = summarize(rows.map(row => row.elapsed_ms));
+      if (!key.startsWith("chinese_")) {
+        checks.timings[key].segments = Object.fromEntries(["dispatch_ms", "reply_ms", "panel_ms", "frame_ms"]
+          .map(segment => [segment, summarize(rows.map(row => row[segment]))]));
+      }
+    }
+    return checks;
+  }
+
   async function startWasmAcceptance() {
     const app = global.CanvasApp;
     if (!app || typeof app.startWasmPreview !== "function") {
@@ -1933,6 +2181,7 @@
     if (scenario.kind === "editor-workflow") return runEditorWorkflow(scenario);
     const scaleMatrix = scenario.kind === "scale-matrix";
     const daily = scenario.layout === "daily";
+    const interaction = scenario.interaction_checks ? { select: [], page_wasm: [] } : null;
     if (scenario.capture_trace === true) trace = startTrace();
     const started = now();
     const frameDurations = [];
@@ -2049,10 +2298,17 @@
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
       if (scaleMatrix) await selectWidgets(["p0_btn_43"]);
+      const measured = interaction && {};
+      const restore = interaction && observeSelection(firstId, measured);
       let began = now();
       await selectWidgets([firstId]);
+      const panel = interaction && now();
       await frame();
       timings.select.push(now() - began);
+      if (interaction) {
+        restore();
+        interaction.select.push({ channel: measured.channel, ...selectionSegments(measured, began, panel, began + timings.select[round]) });
+      }
 
       if (!scaleMatrix) {
         began = now();
@@ -2146,6 +2402,7 @@
           return hasCurrentPreviewFrame(state) && state.painted_generation !== priorPaint;
         }, "preview sync", 10000);
         timings.page_wasm.push(now() - wasmStarted);
+        if (interaction) interaction.page_wasm.push({ round: round + 1, page, elapsed_ms: timings.page_wasm[round] });
         await setSelectedPage(firstPage, firstId);
       }
       performanceEvidence.rounds += 1;
@@ -2207,7 +2464,7 @@
 
     const bridgeTelemetry = bridge.getTelemetry ? bridge.getTelemetry() : {};
     const longFrames = frameDurations.filter(function (duration) { return duration > 33; }).length;
-    return {
+    const report = {
       ok: true,
       run_id: String(scenario.run_id || ""),
       elapsed_ms: Number((now() - started).toFixed(3)),
@@ -2238,6 +2495,9 @@
       frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),
       long_frame_ratio: frameDurations.length ? Number((longFrames / frameDurations.length).toFixed(5)) : 1,
     };
+    // Freeze the scored work and its frame history before additional input.
+    if (interaction) report.interaction_checks = await runInteractionChecks(scenario, interaction);
+    return report;
   }
 
   function postAutomationResult(result) {

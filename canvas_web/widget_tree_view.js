@@ -167,7 +167,10 @@
 
   function updateTreeSelectionOnly(host, selectedIds) {
     if (host.__treeRows && selectedIds?.length) {
-      const current = host.scrollTop, height = host.clientHeight;
+      // Reusing the last mounted viewport avoids forcing a layout of the
+      // inspector on every click. Scroll and resize invalidate it below.
+      const viewport = host.__virtualTree?.viewport;
+      const current = viewport?.top ?? host.scrollTop, height = viewport?.height ?? host.clientHeight;
       const target = treeScrollTop(host.__treeRows, current, height, selectedIds);
       if (target !== current) {
         host.scrollTop = target;
@@ -185,6 +188,7 @@
   function mountWidgetRows(host, rows, renderRow, scrollTop, selectedIds, viewport) {
     if (host.__virtualTree) {
       host.removeEventListener("scroll", host.__virtualTree.onScroll);
+      host.__virtualTree.observer?.disconnect();
       if (host.__virtualTree.raf) window.cancelAnimationFrame(host.__virtualTree.raf);
       host.__virtualTree = null;
     }
@@ -235,6 +239,7 @@
         return true;
       },
       mount(scroll = host.scrollTop, viewport = host.clientHeight) {
+        if (state.observer) state.viewport = { top: scroll, height: viewport };
         const count = Math.max(1, Math.ceil(viewport / rowHeight) + 20);
         const start = Math.max(0, Math.floor(scroll / rowHeight) - 10);
         const end = Math.min(rows.length, start + count);
@@ -248,6 +253,7 @@
         host.replaceChildren(top, frag, bottom);
       },
       onScroll() {
+        state.viewport = null;
         if (state.raf) return;
         state.raf = window.requestAnimationFrame(() => {
           state.raf = 0;
@@ -256,6 +262,12 @@
       },
     };
     host.__virtualTree = state;
+    if (typeof root.ResizeObserver === "function") {
+      state.observer = new root.ResizeObserver(() => {
+        if (host.__virtualTree === state) state.mount();
+      });
+      state.observer.observe(host);
+    }
     state.mount(target, height);
     if (target > previous) host.scrollTop = target;
     host.addEventListener("scroll", state.onScroll, { passive: true });

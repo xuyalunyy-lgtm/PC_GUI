@@ -34,6 +34,18 @@ class PagePanelSettingsTests(unittest.TestCase):
                 self.assertIs(app._workspace_layout["page_panel_collapsed"], False)
                 self.assertEqual(app._workspace_layout["zoom"], 125)
 
+    def test_explicit_layout_save_reports_write_failure_and_can_retry(self) -> None:
+        app = EditorService()
+        self.addCleanup(app.shutdown_lifecycle)
+        command = {"name": "set_workspace_layout", "payload": {"zoom": 150, "request_id": "layout"}}
+        with mock.patch("application.workspace_settings.atomic_write_text", side_effect=OSError("disk full")):
+            result = app.handle_command(command)
+            self.assertFalse(result["result"]["ok"])
+            self.assertEqual(result["result"]["request_id"], "layout")
+            app._save_workspace_settings()  # Non-interactive settings remain best effort.
+        self.assertTrue(app.handle_command(command)["result"]["ok"])
+        self.assertEqual(json.loads(self.settings.read_text("utf8"))["workspace_layout"]["zoom"], 150)
+
     def test_load_clamps_height_and_rejects_malformed_values(self) -> None:
         for value, expected in ((20, 180), (5000, 1200), ("420", 420), ("bad", 260),
                                 (None, 260), (True, 260), (float("inf"), 260)):

@@ -159,6 +159,11 @@
     treeStructureKey, needsTreeReveal, updateTreeSelectionOnly, mountWidgetRows } = window.EditorWidgetTreeView;
   const treeSearch = createTreeSearch();
 
+  function treeSelectionPayload(ids) {
+    const bridge = window.CanvasBridgeClient;
+    return { ids, selection_context: bridge.selectionContext(bridge.uiProjection?.options) };
+  }
+
   function renderWidgetTree(next) {
     const host = $("widget-tree");
     if (!host) return;
@@ -294,9 +299,10 @@
       visBtn.setAttribute("aria-label", visBtn.title);
       visBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
+        const selection = treeSelectionPayload([widget.id]);
         const flushed = await flushPendingEdits();
         if (!flushed.ok) return;
-        const selectedResult = await commandAsync("select", { ids: [widget.id] });
+        const selectedResult = await commandAsync("select", selection);
         if (selectedResult && selectedResult.ok === false) return;
         await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { visible: widget.visible === false } }));
       });
@@ -307,9 +313,10 @@
       lockBtn.setAttribute("aria-label", lockBtn.title);
       lockBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
+        const selection = treeSelectionPayload([widget.id]);
         const flushed = await flushPendingEdits();
         if (!flushed.ok) return;
-        const selectedResult = await commandAsync("select", { ids: [widget.id] });
+        const selectedResult = await commandAsync("select", selection);
         if (selectedResult && selectedResult.ok === false) return;
         await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { locked: !widget.locked } }));
       });
@@ -323,7 +330,7 @@
           const set = new Set(ids);
           if (set.has(widget.id)) set.delete(widget.id);
           else set.add(widget.id);
-          command("select", { ids: Array.from(set) });
+          command("select", treeSelectionPayload(Array.from(set)));
           return;
         }
         if (ev.shiftKey && ids.length) {
@@ -336,11 +343,11 @@
           if (a >= 0 && b >= 0) {
             const lo = Math.min(a, b);
             const hi = Math.max(a, b);
-            command("select", { ids: order.slice(lo, hi + 1) });
+            command("select", treeSelectionPayload(order.slice(lo, hi + 1)));
             return;
           }
         }
-        command("select", { ids: [widget.id] });
+        void commandAsync("select", treeSelectionPayload([widget.id]));
       });
       row.addEventListener("dblclick", (ev) => {
         ev.preventDefault();
@@ -487,7 +494,28 @@
   const askConfirm = fileDialogs.askConfirm;
   const handleExternalConflict = fileDialogs.handleExternalConflict;
   const saveProject = fileDialogs.saveProject;
-  const handleCloseRequest = fileDialogs.handleCloseRequest;
+  async function handleCloseRequest(requestId) {
+    if (!requestId) return;
+    // A close can arrive before the wheel's next frame or the settings debounce.
+    flushWheelZoom();
+    let result;
+    do {
+      result = await flushWorkspaceLayout();
+    } while (layoutSaveTimer !== null);
+    if (result && !result.ok) {
+      const choice = await askConfirm("布局设置保存失败",
+        (result.error ? result.error + "\n" : "") + "继续退出将丢失本次布局调整。工程修改仍会单独确认。",
+        [
+          { label: "返回编辑器", value: "cancel", primary: true },
+          { label: "继续退出", value: "continue" },
+        ]);
+      if (choice !== "continue") {
+        window.chrome?.webview?.postMessage({ type: "host_control", name: "close_cancelled", request_id: requestId });
+        return;
+      }
+    }
+    await fileDialogs.handleCloseRequest(requestId);
+  }
 
   const issuesPanel = window.EditorIssuesPanel.createIssuesPanel({
     $,
@@ -682,7 +710,11 @@
     return commandClient.resolveCommandResult(result);
   }
 
-  function updateFileTitle(next) {
+  function updateFileTitle(next, previous) {
+    if (!fieldsChanged(previous, next, "dirty", "desktop_file_io", "launch_mode", "debug_notice", "document_title", "document_path")) {
+      $("file-title")?.classList.toggle("is-dirty", !!(editorDirty || dslUserEdited));
+      return;
+    }
     editorDirty = !!(next && next.dirty);
     desktopFileIo = next && next.desktop_file_io !== false;
     const debugMode = next && next.launch_mode === "browser_debug";
@@ -1378,8 +1410,13 @@
         }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      // Selection reveal reads scrollTop/clientHeight. Do it before changing
+      // the toolbar and inspector so those writes don't force a layout here.
+      if (fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope", "document_open_revision")) {
+        safeRender("控件树", () => renderWidgetTree(next));
+      }
       safeRender("设计校对", () => window.DesignReview.sync(next, previous));
-      safeRender("标题栏", () => updateFileTitle(next));
+      safeRender("标题栏", () => updateFileTitle(next, previous));
       safeRender("编辑引导", () => guidance.sync(next, previous));
       if (fieldsChanged(previous, next, "recent_projects")) {
         safeRender("最近工程", () => renderRecentProjects(next.recent_projects));
@@ -1396,27 +1433,30 @@
       if (Array.isArray(next.recovery_sessions) && next.recovery_sessions.length) {
         showRecoverySessions(next.recovery_sessions);
       }
-      $("status").textContent = next.status || "";
-      $("badge").textContent = next.badge || "";
+      if ($("status").textContent !== (next.status || "")) $("status").textContent = next.status || "";
+      if ($("badge").textContent !== (next.badge || "")) $("badge").textContent = next.badge || "";
       // The document bridge owns DSL. Do not serialise it per page or
       // mark text as synced to a revision we never showed in the editor.
       syncDslEditor();
       if (typeof next.log === "string" && fieldsChanged(previous, next, "log")) $("log").textContent = next.log;
       if (next.screen) {
-        const width = next.screen.width || 320;
-        const height = next.screen.height || 240;
-        $("screen-w").value = width;
-        $("screen-h").value = height;
-        if ($("page-screen-w")) $("page-screen-w").value = width;
-        if ($("page-screen-h")) $("page-screen-h").value = height;
-        if (next.page_background) {
+        const width = String(next.screen.width || 320);
+        const height = String(next.screen.height || 240);
+        for (const prefix of ["screen-", "page-screen-"]) {
+          const w = $(prefix + "w"), h = $(prefix + "h");
+          if (w && w.value !== width) w.value = width;
+          if (h && h.value !== height) h.value = height;
+        }
+        if (next.page_background && fieldsChanged(previous, next, "page_background", "active_theme",
+            "active_theme_tokens", "document_open_revision", "revision")) {
           $("page-background-value").textContent = colorLabel(next.page_background);
           $("page-background").style.setProperty("--swatch", resolveEditorColor(next.page_background));
         }
-        $("status-target").textContent = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
+        const target = [next.lvgl_release && "LVGL " + next.lvgl_release, `${width} × ${height}`].filter(Boolean).join(" · ");
+        if ($("status-target").textContent !== target) $("status-target").textContent = target;
       }
       const scopeBreadcrumb = $("scope-breadcrumb");
-      if (scopeBreadcrumb) {
+      if (scopeBreadcrumb && fieldsChanged(previous, next, "edit_scope", "current_page", "lvgl_release")) {
         const scope = next.edit_scope;
         $("artboard-name").textContent = scope ? (scope.name || scope.label) : next.current_page;
         $("artboard-sdk").textContent = next.lvgl_release ? "LVGL " + next.lvgl_release : "";
@@ -1429,7 +1469,7 @@
       if ("grid_enabled" in next) $("grid-enabled").checked = !!next.grid_enabled;
       if (next.language) $("language").value = next.language === "English" ? "English" : "中文";
       safeRender("工程工具", () => projectTools.sync(next, previous));
-      if ("run_mode" in next) {
+      if ("run_mode" in next && fieldsChanged(previous, next, "run_mode", "edit_scope")) {
         $("btn-design").classList.toggle("on", !next.run_mode);
         $("btn-run").classList.toggle("on", !!next.run_mode);
         $("btn-design").setAttribute("aria-pressed", String(!next.run_mode));
@@ -1445,7 +1485,8 @@
       safeRender("列表与面板", () => renderLists(next, previous));
       if (fieldsChanged(previous, next, "selected_widget", "selected_ids", "mixed_fields", "property_sources",
           "editable_properties", "event_capability", "widgets", "pages", "parent_options", "current_page", "edit_scope",
-          "lvgl_release", "generator", "desktop_file_io", "data_contract", "asset_context_token", "run_mode")) {
+          "lvgl_release", "generator", "desktop_file_io", "data_contract", "asset_context_token", "run_mode",
+          "project_fonts", "arrange_count")) {
         safeRender("属性面板", () => renderProps(next.selected_widget, next));
       }
       if (fieldsChanged(previous, next, "scenario")) safeRender("场景状态", () => renderScenarioStatus(next.scenario));
@@ -1550,8 +1591,6 @@
         const pageSelect = $("page-current-select");
         if (pageSelect) pageSelect.value = next.current_page;
       }
-      const widgets = $("widget-tree");
-      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope", "document_open_revision")) safeRender("控件树", () => renderWidgetTree(next));
       // A new revision alone does not rebuild rows that already show exactly this list.
       if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues", "revision", "document_open_revision"))
         safeRender("问题列表", () => refreshIssues(next.issues, compileFindings));
@@ -1610,14 +1649,20 @@
           btn.classList.toggle("on", !!(placing && btn.dataset.type === placing));
         });
       }
-      renderCompositeTemplates(next);
-      renderThemePresets(next); if (next.active_theme_tokens) themeEditorController.sync(next.active_theme_tokens); statePreviewController.sync(next); if (Array.isArray(next.page_animations)) timelineController.render(next);
+      if (fieldsChanged(previous, next, "composite_templates")) renderCompositeTemplates(next);
+      if (fieldsChanged(previous, next, "theme_presets", "active_theme")) renderThemePresets(next);
+      if (next.active_theme_tokens && fieldsChanged(previous, next, "active_theme_tokens", "active_theme",
+          "current_page", "edit_scope", "document_open_revision")) themeEditorController.sync(next.active_theme_tokens);
+      statePreviewController.sync(next);
+      if (Array.isArray(next.page_animations) && fieldsChanged(previous, next, "page_animations",
+          "current_page", "edit_scope", "document_open_revision")) timelineController.render(next);
       const addContext = $("add-widget-context");
       if (addContext) {
         const widget = next.selected_widget;
         const parent = CONTAINER_TYPES.has(widget?.type) ? widget.id : widget?.parent;
-        addContext.textContent = parent ? "普通控件将添加到容器：" + parent
+        const hint = parent ? "普通控件将添加到容器：" + parent
           : next.edit_scope ? "将添加到组件定义：" + next.edit_scope.name : "将添加到页面：" + next.current_page;
+        if (addContext.textContent !== hint) addContext.textContent = hint;
       }
       document.body.classList.toggle("is-placing", !!placing);
     } catch (err) {
@@ -1997,10 +2042,11 @@
   }
 
   async function prepareContextSelection(widgetId, selectedIds) {
+    const selection_context = window.CanvasBridgeClient.selectionContext();
     const flushed = await flushPendingEdits();
     if (!flushed.ok) return null;
     const ids = contextTargetIds(widgetId, selectedIds);
-    const result = await commandAsync("select", { ids: ids });
+    const result = await commandAsync("select", { ids, selection_context });
     if (result && (result.ok === false || result.error)) return null;
     return ids;
   }
@@ -2042,7 +2088,7 @@
     const ids = contextTargetIds(widget.id, selectedIds);
     // Give immediate visual feedback, while each action still awaits selection
     // and pending Inspector input before modifying the document.
-    command("select", { ids: ids });
+    const selection = command("select", { ids, selection_context: window.CanvasBridgeClient.selectionContext() });
     const multi = ids.length > 1;
     const isVisible = widget.visible !== false;
     const isLocked = !!widget.locked;
@@ -2112,6 +2158,11 @@
       if (choice === "delete") await commandAsync("delete", {});
     } });
     showContextMenu(x, y, items);
+    const firstItem = $("ctx-menu")?.firstElementChild;
+    selection.then(result => {
+      if (!result.ok && firstItem && $("ctx-menu")?.firstElementChild === firstItem) hideContextMenu();
+    });
+    return selection;
   }
 
   function showContextMenu(x, y, items) {
@@ -2675,23 +2726,40 @@
     "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
     "btn-fit-canvas": "fit", "btn-focus-selection": "focus", "btn-binding-wizard": "bind-data",
   };
+  const boundActionButtons = new Set();
+  const paletteTypes = window.EditorWidgetPalette?.PALETTE_GROUPS.flatMap(group => group.types) || [];
+  let paletteReasons = null;
+  function refreshWidgetPalette() {
+    // A palette refresh replaces every draggable button. Search is handled
+    // by the palette itself; ordinary selection leaves its availability intact.
+    const reasons = paletteTypes.map(widgetUnavailable);
+    if (paletteReasons && reasons.every((reason, i) => reason === paletteReasons[i])) return;
+    widgetPaletteController.refresh();
+    paletteReasons = reasons;
+  }
   function refreshActionButtons() {
-    document.querySelectorAll("[data-editor-command]").forEach((button) => {
+    boundActionButtons.forEach((button) => {
       const entry = editorCommands.get(button.dataset.editorCommand);
       if (!entry) return;
-      button.disabled = !entry.enabled;
-      if (entry.id === "add-widget" || entry.id === "focus") button.hidden = !!entry.reason;
-      button.setAttribute("aria-busy", String(entry.busy));
+      if (button.disabled !== !entry.enabled) button.disabled = !entry.enabled;
+      if ((entry.id === "add-widget" || entry.id === "focus") && button.hidden !== !!entry.reason) button.hidden = !!entry.reason;
+      const busy = String(entry.busy);
+      if (button.getAttribute("aria-busy") !== busy) button.setAttribute("aria-busy", busy);
       if (entry.reason || entry.description || entry.shortcut) {
-        button.title = entry.reason || (entry.description || entry.label) + (entry.shortcut ? " (" + entry.shortcut + ")" : "");
+        const title = entry.reason || (entry.description || entry.label) + (entry.shortcut ? " (" + entry.shortcut + ")" : "");
+        if (button.title !== title) button.title = title;
       }
-      if (entry.id === "bind-data") $("binding-entry-hint").textContent = entry.reason || entry.description;
+      if (entry.id === "bind-data") {
+        const hint = entry.reason || entry.description;
+        if ($("binding-entry-hint").textContent !== hint) $("binding-entry-hint").textContent = hint;
+      }
     });
     if (!$("add-widget-popover").hidden) filterWidgetTypes();
-    if (widgetPaletteController) widgetPaletteController.refresh();
+    refreshWidgetPalette();
   }
   function bindActionButton(button, id) {
     if (!button) return;
+    boundActionButtons.add(button);
     button.dataset.editorCommand = id;
     button.addEventListener("click", () => { void editorCommands.execute(id); });
   }
@@ -3237,6 +3305,7 @@
     }));
     $("shortcut-dialog").showModal();
   }
+  let flushWheelZoom = () => {};
   const stageWrap = $("stage-wrap");
   if (stageWrap) {
     window.EditorStagePan.attachStagePan({ stageWrap, targetWindow: window });
@@ -3260,7 +3329,6 @@
     }
     const WHEEL_STEP_PX = 100;
     let zoomWheelRaf = 0;
-    let zoomPersistTimer = 0;
     let zoomWheelResetTimer = 0;
     let zoomWheelDelta = 0;
     let zoomWheelPending = null;
@@ -3285,44 +3353,54 @@
         zoomWheelPending = { steps: step, clientX: ev.clientX, clientY: ev.clientY };
       }
       if (zoomWheelRaf) return;
-      zoomWheelRaf = window.requestAnimationFrame(() => {
-        zoomWheelRaf = 0;
-        const pending = zoomWheelPending;
-        zoomWheelPending = null;
-        if (!pending) return;
-        const mode = $("zoom-mode");
-        const input = $("zoom-pct");
-        const manualZoom = $("manual-zoom");
-        const stage = $("stage");
-        const oldRect = stage.getBoundingClientRect();
-        const oldScale = Number(stage.dataset.scale) || 1;
-        const oldPhysScale = Number(stage.dataset.physicalScale) || (oldScale * (Number(stage.dataset.dpr) || 1));
-        const point = { x: (pending.clientX - oldRect.left) / oldScale, y: (pending.clientY - oldRect.top) / oldScale };
-        const zoom = stepZoomStop(oldPhysScale * 100, pending.steps);
-        if (mode) mode.value = "manual";
-        if (input) {
-          input.value = String(zoom);
-          input.disabled = false;
-        }
-        if (manualZoom) manualZoom.hidden = false;
-        workspaceLayout.zoom_mode = "manual";
-        workspaceLayout.zoom = zoom;
-        if (typeof window.CanvasRenderer.setZoom === "function") {
-          window.CanvasRenderer.setZoom(zoom / 100);
-        } else {
-          applyWorkspaceLayout(workspaceLayout);
-        }
-        const newRect = stage.getBoundingClientRect();
-        const newScale = Number(stage.dataset.scale) || 1;
-        stageWrap.scrollLeft += newRect.left + point.x * newScale - pending.clientX;
-        stageWrap.scrollTop += newRect.top + point.y * newScale - pending.clientY;
-        if (window.CanvasInteract && typeof window.CanvasInteract.refreshStageMetrics === "function") {
-          window.CanvasInteract.refreshStageMetrics();
-        }
-        if (zoomPersistTimer) window.clearTimeout(zoomPersistTimer);
-        zoomPersistTimer = window.setTimeout(() => { zoomPersistTimer = 0; persistWorkspaceLayout(); }, 200);
-      });
+      zoomWheelRaf = window.requestAnimationFrame(applyWheelZoom);
     }, { passive: false, capture: true });
+    flushWheelZoom = () => {
+      if (!zoomWheelRaf) return;
+      window.cancelAnimationFrame(zoomWheelRaf);
+      applyWheelZoom();
+    };
+    function applyWheelZoom() {
+      zoomWheelRaf = 0;
+      const pending = zoomWheelPending;
+      zoomWheelPending = null;
+      if (!pending) return;
+      const mode = $("zoom-mode");
+      const input = $("zoom-pct");
+      const manualZoom = $("manual-zoom");
+      const stage = $("stage");
+      const oldScale = Number(stage.dataset.scale) || 1;
+      const oldPhysScale = Number(stage.dataset.physicalScale) || (oldScale * (Number(stage.dataset.dpr) || 1));
+      const zoom = stepZoomStop(oldPhysScale * 100, pending.steps);
+      if (workspaceLayout.zoom_mode === "manual" && workspaceLayout.zoom === zoom
+          && Math.abs(oldPhysScale * 100 - zoom) < 0.5) {
+        persistWorkspaceLayout(false, 350);
+        return;
+      }
+      const oldRect = stage.getBoundingClientRect();
+      const point = { x: (pending.clientX - oldRect.left) / oldScale, y: (pending.clientY - oldRect.top) / oldScale };
+      if (mode) mode.value = "manual";
+      if (input) {
+        input.value = String(zoom);
+        input.disabled = false;
+      }
+      if (manualZoom) manualZoom.hidden = false;
+      workspaceLayout.zoom_mode = "manual";
+      workspaceLayout.zoom = zoom;
+      if (typeof window.CanvasRenderer.setZoom === "function") {
+        window.CanvasRenderer.setZoom(zoom / 100);
+      } else {
+        applyWorkspaceLayout(workspaceLayout);
+      }
+      const newRect = stage.getBoundingClientRect();
+      const newScale = Number(stage.dataset.scale) || 1;
+      stageWrap.scrollLeft += newRect.left + point.x * newScale - pending.clientX;
+      stageWrap.scrollTop += newRect.top + point.y * newScale - pending.clientY;
+      if (window.CanvasInteract && typeof window.CanvasInteract.refreshStageMetrics === "function") {
+        window.CanvasInteract.refreshStageMetrics();
+      }
+      persistWorkspaceLayout(false, 350);
+    }
   }
   $("props").querySelectorAll("[name]").forEach((input) => {
     const label = input.closest(".color-field, label");
@@ -3463,7 +3541,7 @@
       } else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
         const toggle = treeRow.querySelector(".widget-tree-toggle:not(:disabled)");
         if (toggle && ((ev.key === "ArrowLeft" && toggle.textContent === "▾") || (ev.key === "ArrowRight" && toggle.textContent === "▸"))) toggle.click();
-      } else if (ev.key === "Enter") command("select", { ids: [treeRow.dataset.widget] });
+      } else if (ev.key === "Enter") command("select", treeSelectionPayload([treeRow.dataset.widget]));
       else if (ev.key === "F2") renameWidget(treeRow.dataset.widget);
       ev.preventDefault();
       return;
@@ -3496,7 +3574,8 @@
   window.__workspaceLayout = workspaceLayout;
   let layoutSaveTimer = null;
   let layoutSavePending = false;
-  let layoutSaveSequence = 0;
+  let layoutWrite = null;
+  let savedLayoutKey = null;
   let pagePanelApplied = false;
 
   function applyWorkspaceLayout(layout) {
@@ -3523,6 +3602,7 @@
     }
     const pagePanelChanged = !pagePanelApplied || workspaceLayout.page_panel_height !== layout.page_panel_height ||
       workspaceLayout.page_panel_collapsed !== layout.page_panel_collapsed;
+    const fromHost = layout !== workspaceLayout;
     workspaceLayout = Object.assign(workspaceLayout, layout);
     const theme = workspaceLayout.theme === "light" ? "light" : "dark";
     if (document.documentElement.dataset.theme !== theme) {
@@ -3533,6 +3613,7 @@
     workspaceLayout.layout_version = 2;
     workspaceLayout.left_width = Math.max(200, Math.min(360, Number(workspaceLayout.left_width) || 240));
     workspaceLayout.right_width = Math.max(280, Math.min(440, Number(workspaceLayout.right_width) || 300));
+    if (fromHost && savedLayoutKey !== JSON.stringify(workspaceLayout)) savedLayoutKey = null;
     if (pagePanel && pagePanelChanged) {
       pagePanel.applyState({ collapsed: !!workspaceLayout.page_panel_collapsed, height: Number(workspaceLayout.page_panel_height) || 260 });
       pagePanelApplied = true;
@@ -3574,21 +3655,45 @@
     }
   }
 
-  function persistWorkspaceLayout(immediate = false) {
+  function persistWorkspaceLayout(immediate = false, delay = 150) {
     clearTimeout(layoutSaveTimer);
-    const sequence = ++layoutSaveSequence;
-    layoutSavePending = true;
-    const flush = async () => {
+    layoutSaveTimer = null;
+    layoutSavePending = !!layoutWrite || savedLayoutKey !== JSON.stringify(workspaceLayout);
+    if (!layoutSavePending) return;
+    if (immediate) return flushWorkspaceLayout();
+    layoutSaveTimer = setTimeout(flushWorkspaceLayout, delay);
+  }
+
+  function flushWorkspaceLayout() {
+    clearTimeout(layoutSaveTimer);
+    layoutSaveTimer = null;
+    if (layoutSavePending && !layoutWrite) {
+      layoutWrite = saveWorkspaceLayout().finally(() => { layoutWrite = null; });
+    }
+    return layoutWrite;
+  }
+
+  async function saveWorkspaceLayout() {
+    // Serialize writes, including A → B → A while B is still awaiting its reply.
+    while (layoutSavePending) {
+      const snapshot = Object.assign({}, workspaceLayout);
+      const key = JSON.stringify(snapshot);
+      let result;
+      try {
+        result = await commandAsync("set_workspace_layout", { workspace_layout: snapshot });
+      } catch (error) {
+        result = { ok: false, error: String(error?.message || error) };
+      }
+      savedLayoutKey = result.ok ? key : null;
+      if (key !== JSON.stringify(workspaceLayout)) {
+        if (layoutSaveTimer !== null) return;
+        continue;
+      }
+      clearTimeout(layoutSaveTimer);
       layoutSaveTimer = null;
-      const result = await commandAsync("set_workspace_layout", { workspace_layout: Object.assign({}, workspaceLayout) });
-      if (sequence !== layoutSaveSequence) return;
-      layoutSavePending = false;
+      layoutSavePending = !result.ok;
       if (!result.ok) $("status").textContent = "布局设置保存失败：" + (result.error || "请重试");
-    };
-    if (immediate) {
-      void flush();
-    } else {
-      layoutSaveTimer = setTimeout(flush, 150);
+      return result;
     }
   }
   window.__persistWorkspaceLayout = persistWorkspaceLayout;

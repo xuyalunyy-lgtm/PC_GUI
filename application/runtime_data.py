@@ -133,12 +133,17 @@ class RuntimeDataSession:
         if changed or set(next_points) != set(self._points):
             self.revision += 1
         self._points = next_points
-        self._project = copy.deepcopy(project)
+        # The retained copy is only used to recover active-page subscriptions.
+        # A static project has no subscriptions to recover.
+        self._project = copy.deepcopy(project) if next_points else None
         self.set_active_page(project, self._active_page)
 
     def set_active_page(self, project: dict[str, Any] | None, page_name: str | None) -> None:
         """Reconcile active-page subscriptions without discarding cached data."""
         self._active_page = str(page_name or "")
+        if not self._points and not (project or {}).get("data_contract"):
+            self._active_subscriptions = set()
+            return
         point_policies = {
             point.point_id: point.subscription
             for point in canonical_data_points(project or self._project or {})

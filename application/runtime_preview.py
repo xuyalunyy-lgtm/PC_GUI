@@ -243,7 +243,9 @@ class RuntimePreview(PreviewCompiler):
         if self._canvas_host is not None:
             self._canvas_host.post_json(message)
             if message.get("type") in {"load", "patch"}:
-                self._schedule_preview_compile(self._document.spec, int(message["revision"]), operations=message.get("operations"))
+                # A document load may immediately replace the startup design.
+                # Reserve the zero-delay page path for an existing document.
+                self._schedule_preview_compile(self._document.spec, int(message["revision"]), operations=message.get("operations", ()))
 
     def _try_incremental_hot_scene(
         self,
@@ -452,8 +454,12 @@ class RuntimePreview(PreviewCompiler):
         # ProjectDocument publishes immutable revisions; bridge/load performs
         # its own defensive copy only for a full sync.
         spec = self._document.spec
-        if force_full or self._canvas_bridge.revision == 0:
-            emitted = self._canvas_bridge.load(spec, self._document.revision)
+        # A different document has no useful patch base. Diffing and then
+        # applying a replacement of every widget clones the new tree twice.
+        opening = (self._document_open_revision == self._document.revision
+                   and self._canvas_bridge.revision != self._document.revision)
+        if force_full or self._canvas_bridge.revision == 0 or opening:
+            emitted = self._canvas_bridge.load(spec, self._document.revision, published=True)
         else:
             emitted = self._canvas_bridge.sync_from_document(
                 spec,
@@ -560,10 +566,11 @@ class RuntimePreview(PreviewCompiler):
             if "run_epoch" in intent and not self._matches_run_input_context(intent):
                 return
             if kind == "select":
-                if self.run_mode:
+                if self.run_mode or not self._matches_selection_context(intent) or self._confirm_same_selection(intent):
                     return
                 self._select_ids(intent.get("ids") or [])
-                self._emit_ui(include_scene=False, include_analysis=False)
+                self._emit_ui(include_scene=False, include_analysis=False,
+                              selection_interaction_id=intent.get("interaction_id"))
                 return
             if kind == "enter_component":
                 if self.run_mode:

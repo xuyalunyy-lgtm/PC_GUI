@@ -211,6 +211,9 @@ class EditorService(
         self._last_transaction: dict[str, Any] | None = None
         self._ui_analysis_spec: dict[str, Any] | None = None
         self._ui_analysis_timer: threading.Timer | None = None
+        self._ui_analysis_cache = None
+        self._analysis_pool = None
+        self._analysis_worker_enabled = False
         self._ui_analysis_running = False
         self._ui_contract_cache: tuple[dict, dict] | None = None
         self._ui_widget_rows: tuple[list, list[dict]] | None = None
@@ -475,6 +478,8 @@ class EditorService(
             # worker can enqueue its terminal response for the same request.
             with self._timed_command_lock(f"host:{message.get('name') or ''}"):
                 name = str(message.get("name") or "")
+                if name == "select" and self._confirm_same_selection(message.get("payload") or message, command=True):
+                    return
                 result = self.handle_command(message, for_host=True)
                 if name in _RESULT_ONLY_COMMANDS:
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
@@ -483,9 +488,14 @@ class EditorService(
                 if "options" in state:
                     self._post_canvas_options(state["options"])
                 cmd_result = result.get("result") or {}
+                # A selection becomes usable once the inspector projection has
+                # arrived. Never let a waiting client race a later UI envelope.
+                if name == "select":
+                    host.post_json(self.format_ui_message(state))
                 if isinstance(cmd_result, dict) and cmd_result.get("request_id") is not None:
                     host.post_json({"type": "command_result", "result": cmd_result})
-                host.post_json(self.format_ui_message(state))
+                if name != "select":
+                    host.post_json(self.format_ui_message(state))
                 if cmd_result.get("allow") and name in {"request_close", "confirm_close"}:
                     host.post_json({
                         "type": "host_control", "name": "allow_close",
@@ -507,6 +517,7 @@ class EditorService(
             raise ValueError(f"unsupported launch mode: {mode}")
         self._recovery.start_session()
         self._launch_mode = mode
+        self._analysis_worker_enabled = True
         self._desktop_file_io = mode != "browser_debug"
         if not self._desktop_file_io:
             self._recovery_prompt = []
@@ -643,7 +654,7 @@ class EditorService(
             "unpack_project": lambda: self._project_archive(payload, unpack=True),
             "install_native_sdk": lambda: self._install_native_sdk(payload),
             "set_page": lambda: self._select_page(str(payload.get("page") or "")),
-            "select": lambda: self._select_ids(list(payload.get("ids") or [])),
+            "select": lambda: self._command_select(payload),
             "apply_properties": lambda: self.apply_widget_patch(
                 payload.get("patch") or {},
                 interaction_id=str(payload.get("interaction_id") or ""),
@@ -768,9 +779,18 @@ class EditorService(
                 "validate", "generate", "open_text", "open_file", "open_example",
                 "new_project", "dsl_replace", "restore_recovery", "migrate_legacy_assets", "save_as", "save",
             } and not deferred
+            # Opening already parsed and validated the document. Clear any
+            # previous issues now, then run the deeper checks on its immutable
+            # snapshot without delaying the first editable projection.
+            analyze_after_open = (for_host and self._on_ui is not None and self._ui_analysis_cache is None
+                                  and cmd_result and cmd_result.get("ok")
+                                  and name in {"open_text", "open_file", "open_example"}
+                                  and self._large_project(self._document.spec))
+            if analyze_after_open:
+                self._ui_analysis_cache = {}
             state = self.ui_state(
                 include_scene=not fast and not for_host,
-                include_analysis=analysis_now,
+                include_analysis=analysis_now and not analyze_after_open,
                 lean=fast,
                 include_catalog=False,
                 # Code generation is intentionally lazy.  Validation and
@@ -779,6 +799,8 @@ class EditorService(
                 # projection.
                 include_code=name in {"validate", "generate"} and not deferred,
             )
+            if analyze_after_open:
+                state["issues"] = []
             return {
                 "ok": True,
                 "result": None if deferred else cmd_result,
@@ -801,6 +823,47 @@ class EditorService(
     def _command_place(self, payload: dict) -> None:
         self._start_widget_placement(str(payload.get("widget_type") or "button"), asset=payload.get("asset"))
         self._place_widget_at(float(payload.get("x", 8)), float(payload.get("y", 8)))
+
+    def _matches_selection_context(self, payload: dict) -> bool:
+        if "selection_context" not in payload:  # Legacy clients and internal commands.
+            return True
+        return payload["selection_context"] == {
+            "page": self.current_page, "run_epoch": self._run_epoch,
+            "asset_context_token": self._resources.token, "edit_scope": self._edit_scope,
+        }
+
+    def _command_select(self, payload: dict) -> dict | None:
+        if not self._matches_selection_context(payload):
+            return {"ok": False, "cancelled": True, "error": "编辑页面已切换"}
+        self._select_ids(list(payload.get("ids") or []))
+        return None
+
+    def _confirm_same_selection(self, payload: dict, *, command: bool = False) -> bool:
+        """Reuse only an inspector already published for this exact design context."""
+        previous = self._last_ui_projection
+        if (not previous or not self._on_ui or self.run_mode or self.preview_state_mode != "default"
+                or self._last_command_result is not None or not isinstance(payload, dict)
+                or not self._matches_selection_context(payload)
+                or not self.selected_widget or self.selected_ids != [self.selected_widget]
+                or payload.get("ids") != self.selected_ids or previous.get("selected_ids") != self.selected_ids
+                or (previous.get("selected_widget") or {}).get("id") != self.selected_widget
+                or previous.get("revision") != self._document.revision
+                or previous.get("document_open_revision") != self._document_open_revision
+                or previous.get("options") != self._published_canvas_options
+                or previous.get("options") != self._canvas_options_payload()):
+            return False
+        # Preserve projection sequencing and per-request acknowledgements,
+        # including for legacy clients that read the result from the delta.
+        result = {"ok": True, "command": "select"} if command else None
+        if command and payload.get("request_id") is not None:
+            result["request_id"] = payload["request_id"]
+        state = {"revision": self._document.revision, "command_result": result}
+        if not command and payload.get("interaction_id"):
+            state["selection_interaction_id"] = payload["interaction_id"]
+        self._on_ui(self.format_ui_message(state))
+        if result and "request_id" in result:
+            self._on_ui({"type": "command_result", "result": result})
+        return True
 
     def _select_ids(self, ids: list[str]) -> None:
         selection = [str(i) for i in ids if i]

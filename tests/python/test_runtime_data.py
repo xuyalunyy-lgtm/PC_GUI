@@ -24,6 +24,16 @@ def project(ownership: str = "external", value_type: str = "number") -> dict:
 
 
 class RuntimeDataSessionTests(unittest.TestCase):
+    def test_static_document_drops_previous_subscription_snapshot(self) -> None:
+        state = self.session()
+        self.assertIsNotNone(state._project)
+        static = project()
+        del static["data_contract"]
+        state.configure(static, preserve=False)
+        state.set_active_page(None, "main")
+        self.assertIsNone(state._project)
+        self.assertEqual(state._active_subscriptions, set())
+
     def session(self, ownership: str = "external", value_type: str = "number") -> RuntimeDataSession:
         state = RuntimeDataSession(log_capacity=8)
         state.configure(project(ownership, value_type), preserve=False)

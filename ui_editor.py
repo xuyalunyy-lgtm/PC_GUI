@@ -58,7 +58,12 @@ def run_editor(
 
     host.on_message = on_message
     host.on_state = on_state
+    # Preview compilation and diagnostics are CPU-bound Python workers. Give
+    # the input and response threads a chance to run within a display frame.
+    previous_interval = sys.getswitchinterval()
+    interval = min(previous_interval, 0.001)
     try:
+        sys.setswitchinterval(interval)
         service.configure_launch_mode(mode)
         service.attach_host(host)
         if not host.initialize():
@@ -67,6 +72,7 @@ def run_editor(
             return 1
         return host.wait()
     finally:
+        sys.setswitchinterval(previous_interval)
         service.shutdown_lifecycle()
         host.destroy()
 

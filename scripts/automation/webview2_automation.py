@@ -47,10 +47,37 @@ ABSOLUTE_LIMITS: dict[str, float] = {
     "page_wasm": 1000.0,
     "long_frame_ratio": 0.05,
 }
+# The release fixture has 4 x 500 widgets and a real two-way data binding.
+# The unbound scale-matrix "4x500" fixture is a different workload.
+RESPONSIVENESS_LIMITS = {
+    ("release", "9.5.0"): {
+        "timings.select.p50_ms": 16.7,
+        "timings.select.p95_ms": 50.0,
+        "timings.page_overlay.p95_ms": 220.0,
+        "timings.page_wasm.p95_ms": 350.0,
+        "timings.page_wasm.max_ms": 1000.0,
+    },
+    ("1x2000", "8.4.0"): {
+        "timings.select.p95_ms": 25.0,
+        "frontend.overlay_ms.p95": 2.0,
+    },
+}
+# Additional checks run after the last scored frame. Only the optional
+# interaction report uses these budgets. Each Chinese page trip must pass.
+INTERACTION_LIMITS = {
+    "after_page": ("切页后立即点选", "p95_ms", 65),
+    "page_followup": ("切页首选后立即换选", "p95_ms", None),
+    "same_page": ("连续换选", "p95_ms", 50),
+    "reselect": ("重选", "p95_ms", 50),
+    "tree": ("控件树点击", "p95_ms", 50),
+    "chinese_away": ("中文输入至切出页 WASM", "max_ms", 1000),
+    "chinese_return": ("返回至新中文 WASM", "max_ms", 1000),
+}
 
 
 def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
-                   layout: str = "release", release: str = "9.5.0", soak_minutes: float = 0) -> dict[str, Any]:
+                   layout: str = "release", release: str = "9.5.0", soak_minutes: float = 0,
+                   interaction_checks: bool = False) -> dict[str, Any]:
     """Build the 9.5 release workload, mixed daily project, or matched scale workload."""
     if rounds < 1 or stress_cycles < 0:
         raise ValueError("Use at least one round and a nonnegative stress operation count")
@@ -60,6 +87,8 @@ def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PER
         raise ValueError("Unknown workload or SDK release")
     if layout == "release" and release != "9.5.0":
         raise ValueError("The release workload uses LVGL 9 data contracts. Select a scale layout for LVGL 8.")
+    if interaction_checks and layout == "daily":
+        raise ValueError("Interaction checks require the release, 4x500 or 1x2000 fixture")
     project = daily_project() if layout == "daily" else build_multi_page_spec(2000, 1 if layout == "1x2000" else 4)
     scenario = {
         "schema": "agent-gui-webview2-automation-v1",
@@ -67,6 +96,8 @@ def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PER
         "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
         "rounds": rounds, "stress_cycles": stress_cycles, "project": project,
     }
+    if interaction_checks:
+        scenario["interaction_checks"] = True
     if layout != "release":
         project.update(lvgl_version=release[0], lvgl_release=release)
         if soak_minutes:
@@ -286,7 +317,123 @@ def _check_soak_process(report: dict, scenario: dict, process: dict) -> list[str
     return failures
 
 
-def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolute: bool = False) -> list[str]:
+def _validate_interactions(browser: dict, scenario: dict) -> list[str]:
+    checks = browser.get("interaction_checks")
+    if not isinstance(checks, dict) or checks.get("ok") is not True:
+        return ["interaction checks missing or failed: " + str(_at(browser, "interaction_checks.error") or "no evidence")]
+    rounds = scenario["rounds"]
+    multi = len(scenario["project"]["pages"]) > 1
+    failures = []
+    for name in ("original_select", *INTERACTION_LIMITS):
+        if not multi and name in ("after_page", "page_followup", "chinese_away", "chinese_return"):
+            if _at(checks, f"timings.{name}") is not None:
+                failures.append("single-page interaction checks included " + name)
+            continue
+        count = rounds * (2 if name == "same_page" else 1)
+        rows = _at(checks, f"samples.{name}")
+        stats = _at(checks, f"timings.{name}")
+        if (not isinstance(rows, list) or len(rows) != count or not isinstance(stats, dict)
+                or stats.get("count") != count or any(_number_at(row, "elapsed_ms") is None for row in rows)):
+            failures.append("incomplete interaction samples: " + name)
+            continue
+        values = sorted(row["elapsed_ms"] for row in rows)
+        # Match the browser's linear interpolation and three-decimal reporting.
+        rank = (count - 1) * .95
+        p95 = values[int(rank)] + (values[math.ceil(rank)] - values[int(rank)]) * (rank % 1)
+        expected = {"p50_ms": statistics.median(values), "p95_ms": p95, "max_ms": values[-1]}
+        if any(_number_at(stats, k) is None or abs(stats[k] - v) > .000501 for k, v in expected.items()):
+            failures.append("interaction summary disagrees with samples: " + name)
+        if name in INTERACTION_LIMITS:
+            _, key, limit = INTERACTION_LIMITS[name]
+            if limit is not None and expected[key] > limit:
+                failures.append(f"interaction {name}.{key}={expected[key]:.3f} exceeds {limit} ms")
+        if name.startswith("chinese_"):
+            if any(row.get("frame_current") is not True or row.get("visible") is not True
+                   or row.get("release") != scenario["project"].get("lvgl_release", "9.5.0") or not row.get("scope")
+                   or type(row.get("revision")) is not int or type(row.get("runtime_revision")) is not int
+                   or type(row.get("generation")) is not int or type(row.get("previous_generation")) is not int
+                   or row["generation"] <= row["previous_generation"] for row in rows):
+                failures.append("missing current visible WASM frame: " + name)
+            continue
+        segments = ("dispatch_ms", "reply_ms", "panel_ms", "frame_ms")
+        if any(any(_number_at(row, k) is None for k in segments)
+               or abs(sum(row[k] for k in segments) - row["elapsed_ms"]) > .001 for row in rows):
+            failures.append("invalid selection segments: " + name)
+        if name != "original_select" and any(
+                row.get("transport") != ("command" if name == "tree" else "intent")
+                or type(row.get("projection_sequence")) is not int or not isinstance(row.get("id"), str) or not row["id"]
+                or not isinstance(row.get("page"), str) or not row["page"] for row in rows):
+            failures.append("missing selection confirmation: " + name)
+    if failures:
+        return failures
+    samples = checks["samples"]
+    for i in range(rounds):
+        selections = [samples[key][i] for key in ("after_page", "page_followup")] if multi else []
+        selections.extend(samples["same_page"][2 * i:2 * i + 2])
+        selections.extend([samples["reselect"][i], samples["tree"][i]])
+        if (any(a["projection_sequence"] >= b["projection_sequence"] or a.get("page") != b.get("page")
+                for a, b in zip(selections, selections[1:]))
+                or len({row["id"] for row in selections[:-2]}) != len(selections) - 2
+                or selections[-2]["id"] != selections[-3]["id"] or selections[-1]["id"] == selections[-2]["id"]):
+            return [f"stale or mismatched selection in interaction round {i + 1}"]
+        if multi:
+            away, back = samples["chinese_away"][i], samples["chinese_return"][i]
+            if (away.get("page") == back.get("page") or back.get("page") != selections[-1].get("page")
+                    or away.get("id") != selections[-1]["id"] or away["generation"] != back["previous_generation"]
+                    or not isinstance(away.get("text"), str) or not away["text"]
+                    or any(away.get(k) != back.get(k) for k in ("id", "scope", "revision", "text"))):
+                return [f"unmatched Chinese edit and return in interaction round {i + 1}"]
+    if multi and len({row["text"] for row in samples["chinese_return"]}) != rounds:
+        failures.append("Chinese interaction text was reused")
+    return failures
+
+
+def _responsiveness_profile(scenario: dict) -> tuple[str, str]:
+    layout = scenario.get("layout", "release")
+    project = scenario.get("project")
+    if not isinstance(project, dict):
+        raise ValueError("Responsiveness requires an original project fixture")
+    release = project.get("lvgl_release", "9.5.0")
+    if (not isinstance(layout, str) or not isinstance(release, str)
+            or (layout, release) not in RESPONSIVENESS_LIMITS or scenario.get("soak_minutes")):
+        raise ValueError("Responsiveness requires release (9.5.0, with bindings) or 1x2000 (8.4.0)")
+    if (type(scenario.get("rounds")) is not int or scenario["rounds"] < PERFORMANCE_ROUNDS
+            or type(scenario.get("stress_cycles")) is not int or scenario["stress_cycles"] < PERFORMANCE_STRESS_CYCLES):
+        raise ValueError(f"Responsiveness requires at least {PERFORMANCE_ROUNDS} rounds and {PERFORMANCE_STRESS_CYCLES} stress operations")
+    # Check the actual fixture when revalidating a saved report. A layout
+    # label alone cannot establish that the binding and workload were kept.
+    expected = build_scenario(layout=layout, release=release)
+    if scenario.get("kind") != expected.get("kind") or project != expected["project"]:
+        raise ValueError("Responsiveness requires the original project fixture and workload")
+    return layout, release
+
+
+def _validate_responsiveness(browser: dict, profile: tuple[str, str]) -> list[str]:
+    failures = []
+    release = profile[1]
+    if (browser.get("release", release) != release or _at(browser, "frontend.scene_lvgl_release") != release
+            or _at(browser, "frontend.painted_lvgl_release") != release):
+        failures.append("responsiveness: wrong or unverified LVGL release")
+    for path, limit in RESPONSIVENESS_LIMITS[profile].items():
+        value = _number_at(browser, path)
+        if value is None:
+            failures.append(f"responsiveness: missing or invalid metric: {path}")
+        elif value > limit:
+            failures.append(f"responsiveness: {path}={value:.3f} exceeds {limit:.3f} ms")
+    groups = {path.rsplit(".", 1)[0] for path in RESPONSIVENESS_LIMITS[profile]}
+    for name in sorted(groups):
+        stats = _at(browser, name)
+        if not isinstance(stats, dict):
+            continue  # The original gate checks all required metric counts.
+        keys = ("p50", "p95") if name == "frontend.overlay_ms" else ("p50_ms", "p95_ms", "max_ms")
+        values = [_number_at(stats, key) for key in keys if key in stats]
+        if None in values or values != sorted(values):
+            failures.append(f"responsiveness: inconsistent percentiles in {name}")
+    return failures
+
+
+def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolute: bool = False,
+                    responsiveness: bool = False) -> list[str]:
     """Check observed behavior and samples against the scenario sent to the SDK host."""
     startup = host_startup_failure(report)
     if startup is not None:
@@ -305,6 +452,12 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
     if browser.get("ok") is not True:
         failures.append("browser automation did not finish successfully: " + str(browser.get("error") or "no error detail"))
         return failures
+    if responsiveness:
+        try:
+            profile = _responsiveness_profile(scenario)
+        except ValueError as exc:
+            return failures + [str(exc)]
+        failures.extend(_validate_responsiveness(browser, profile))
     matrix = scenario.get("kind") == "scale-matrix"
     for key, message in (
         ("stale_guard_ok", "stale page/preview guard did not hold"),
@@ -347,6 +500,8 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
 
     if scenario.get("soak_minutes"):
         return failures + _validate_soak(browser, scenario)
+    if scenario.get("interaction_checks"):
+        failures.extend(_validate_interactions(browser, scenario))
     rounds = scenario["rounds"]
     if scenario.get("layout") == "daily":
         if any(_at(browser, f"daily.{key}") is not True for key in ("nested_override", "png_alpha", "pressed_restored")):
@@ -418,7 +573,8 @@ def _baseline_failures(report: dict, baseline: dict, scenario: dict) -> list[str
         return ["relative baseline must use the same fixture, SDK, layout, workload, machine, platform and launch mode"]
     if prior.get("run_id") == harness.get("run_id"):
         return ["relative baseline cannot refer to the current run"]
-    prior_scenario = {**scenario, "run_id": prior.get("run_id"), "collect_segments": prior.get("collect_segments", False)}
+    prior_scenario = {**scenario, "run_id": prior.get("run_id"), "collect_segments": prior.get("collect_segments", False),
+                      "interaction_checks": prior.get("interaction_checks", False)}
     if not prior.get("run_id") or validate_report(baseline, scenario=prior_scenario):
         return ["relative baseline lacks complete evidence for the requested workload"]
     failures = []
@@ -532,6 +688,36 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
             if isinstance(part, dict) and _number_at(part, "long_ratio") is not None:
                 lines.append(f"| {label} | {part.get('count')} | {part.get('long_count')} | {part['long_ratio']:.2%} "
                              f"| {part.get('p95_ms')} | {part.get('excess_ms')} |")
+    if harness.get("responsiveness"):
+        lines.extend(["", "## 响应性门槛", "", "| 原始指标 | 实测 (ms) | 上限 (ms) |", "|---|---:|---:|"])
+        for path, limit in RESPONSIVENESS_LIMITS[(layout, harness["release"])].items():
+            value = _number_at(browser, path)
+            observed = f"{value:.3f}" if value is not None else "未记录"
+            lines.append(f"| `{path}` | {observed} | {limit:g} |")
+    if harness.get("interaction_checks"):
+        checks = browser.get("interaction_checks") or {}
+        lines.extend(["", "## 真实点选与中文切页专项", "",
+                      "原测试完成后单独采样。点选从点击到后台确认、选框、属性值和控件树活跃行一致后的下一帧。"
+                      "中文切页包含首次，每次切出和返回分别等待对应版本真实可见的当前 WASM 帧。",
+                      "", "| 操作 | 次数 | P50 (ms) | P95 (ms) | 最大 (ms) | 目标 |",
+                      "|---|---:|---:|---:|---:|---|"])
+        for name, (label, metric, limit) in INTERACTION_LIMITS.items():
+            stats = _at(checks, f"timings.{name}")
+            if isinstance(stats, dict):
+                target = "P95" if metric == "p95_ms" else "最大"
+                goal = f"{target} ≤ {limit} ms" if limit is not None else "仅记录"
+                lines.append(f"| {label} | {stats.get('count')} | {stats.get('p50_ms')} | {stats.get('p95_ms')} | "
+                             f"{stats.get('max_ms')} | {goal} |")
+        segments = _at(checks, "timings.original_select.segments")
+        if isinstance(segments, dict):
+            lines.extend(["", "原选中计时各阶段的 P95 如下。", "",
+                          "| 开始到发出 (ms) | 发出到回执 (ms) | 回执到面板就绪 (ms) | 面板就绪到下一帧 (ms) |",
+                          "|---:|---:|---:|---:|", "| " + " | ".join(str(_at(segments, key + ".p95_ms"))
+                            for key in ("dispatch_ms", "reply_ms", "panel_ms", "frame_ms")) + " |"])
+        for key, label in (("first_page_wasm", "首次"), ("slowest_page_wasm", "最慢")):
+            value = _number_at(checks, f"{key}.elapsed_ms")
+            if value is not None:
+                lines.append(f"\n原切页 WASM {label}为第 {checks[key].get('round')} 轮，耗时 {value:.3f} ms。")
     if failures:
         lines.extend(["", "## 失败原因", ""] + [f"- {item}" for item in failures])
     return "\n".join(lines) + "\n"
@@ -541,6 +727,7 @@ def run_automation(
     *, out_dir: Path = DEFAULT_OUT, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
     timeout_sec: float = 240.0, absolute: bool = False, baseline: Path | None = None, exe: Path | None = None,
     layout: str = "release", release: str = "9.5.0", source: Path | None = None, soak_minutes: float = 0,
+    interaction_checks: bool = False, responsiveness: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
     if platform.system() != "Windows":
         raise RuntimeError("真实 WebView2 自动化只能在 Windows 上运行")
@@ -561,7 +748,10 @@ def run_automation(
     if source and exe:
         raise ValueError("Specify either an executable or a source tree")
     source = (source or ROOT).resolve()
-    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles, layout=layout, release=release, soak_minutes=soak_minutes)
+    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles, layout=layout, release=release,
+                              soak_minutes=soak_minutes, interaction_checks=interaction_checks)
+    if responsiveness:
+        _responsiveness_profile(scenario)
     if soak_minutes:
         timeout_sec = max(timeout_sec, soak_minutes * 60 + 180)
     run_id = scenario["run_id"]
@@ -599,8 +789,10 @@ def run_automation(
         "exe": str(exe) if exe is not None else None,
         "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest() if exe is not None else None,
         "absolute": absolute,
+        "responsiveness": responsiveness,
         "soak_minutes": soak_minutes,
         "collect_segments": scenario.get("collect_segments", False),
+        "interaction_checks": interaction_checks,
         "baseline": str(baseline.resolve()) if baseline is not None else None,
         "rounds": rounds,
         "stress_cycles": stress_cycles,
@@ -614,9 +806,10 @@ def run_automation(
     report: dict[str, Any] = {}
     failures: list[str] = []
     try:
+        sample_memory = layout != "release" or responsiveness
         process = _run_process(command, cwd=exe.parent if exe is not None else source, env=env, monitor_soak=bool(soak_minutes),
-                               sample_memory=layout != "release", timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
-        if layout != "release" and (not process.get("tree_peak_working_set_bytes") or process.get("tree_max_processes", 0) < 2):
+                               sample_memory=sample_memory, timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
+        if sample_memory and (not process.get("tree_peak_working_set_bytes") or process.get("tree_max_processes", 0) < 2):
             failures.append("missing editor process-tree working-set samples")
         harness["process"] = process
         harness["command_exit_code"] = process["exit_code"]
@@ -625,7 +818,7 @@ def run_automation(
         elif process["exit_code"] != 0:
             failures.append(f"editor process exited with {process['exit_code']}")
         report = _read_report(host_result)
-        failures.extend(validate_report(report, scenario=scenario, absolute=absolute))
+        failures.extend(validate_report(report, scenario=scenario, absolute=absolute, responsiveness=responsiveness))
         if soak_minutes:
             failures.extend(_check_soak_process(report, scenario, process))
         screenshot = shots / "webview2-final.png"
@@ -647,6 +840,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--rounds", type=int, default=PERFORMANCE_ROUNDS)
     parser.add_argument("--stress-cycles", type=int, default=PERFORMANCE_STRESS_CYCLES)
+    parser.add_argument("--interaction-checks", action="store_true", help="原测试后独立检查画布和控件树点选、中文编辑与真实切页帧")
     parser.add_argument("--soak-minutes", type=float, default=0, help="仅 daily，持续编辑、保存和监控，单独运行")
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--exe", type=Path, help="验证指定便携版 EXE，而不是通过 Python 启动源码")
@@ -654,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layout", choices=("release", "daily", "4x500", "1x2000"), default="release")
     parser.add_argument("--release", choices=("8.4.0", "9.5.0"), default="9.5.0")
     parser.add_argument("--absolute", action="store_true", help="启用专用性能 Runner 的绝对门槛")
+    parser.add_argument("--responsiveness", action="store_true",
+                        help="校验原始指标的响应性门槛，适用 9.5.0 release 或 8.4.0 1x2000，至少 30 轮与 1000 次压力操作")
     parser.add_argument("--baseline", type=Path, help="使用同机、同规模且通过验收的完整报告比较相对退化")
     args = parser.parse_args(argv)
     try:
@@ -661,6 +857,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out, rounds=args.rounds, stress_cycles=args.stress_cycles,
             timeout_sec=args.timeout, absolute=args.absolute, baseline=args.baseline, exe=args.exe,
             layout=args.layout, release=args.release, source=args.source, soak_minutes=args.soak_minutes,
+            interaction_checks=args.interaction_checks, responsiveness=args.responsiveness,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print("WebView2 automation failed:", exc, file=sys.stderr)

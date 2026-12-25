@@ -196,6 +196,41 @@ test("long trees mount only the rows near the viewport", () => {
     assert.equal(rendered.at(-1), "w519");
     assert.equal(host.mounted[0].style.height, (490 * 30) + "px");
 
+    const savedObserver = globalThis.ResizeObserver;
+    try {
+      let resize, reads = 0, height = 300, position = 0, disconnected = false;
+      globalThis.ResizeObserver = class {
+        constructor(callback) { resize = callback; }
+        observe() {}
+        disconnect() { disconnected = true; }
+      };
+      const measured = {
+        get clientHeight() { reads++; return height; },
+        get scrollTop() { reads++; return position; },
+        set scrollTop(value) { position = value; },
+        querySelectorAll() { return []; },
+        replaceChildren() {},
+        addEventListener(type, fn) { this[type] = fn; },
+        removeEventListener() {},
+      };
+      TreeView.mountWidgetRows(measured, rows, renderRow, 0, [], { top: 0, height });
+      TreeView.updateTreeSelectionOnly(measured, ["w5"]);
+      TreeView.updateTreeSelectionOnly(measured, ["w6"]);
+      assert.equal(reads, 0, "nearby selections use the measured viewport");
+      height = 90;
+      resize();
+      TreeView.updateTreeSelectionOnly(measured, ["w6"]);
+      assert.equal(position, 120);
+      position = 300;
+      measured.scroll();
+      TreeView.updateTreeSelectionOnly(measured, ["w12"]);
+      assert.equal(position, 300);
+      TreeView.mountWidgetRows(measured, rows.slice(0, 1), renderRow, 0);
+      assert.ok(disconnected);
+    } finally {
+      globalThis.ResizeObserver = savedObserver;
+    }
+
     const small = { ...host, mounted: [], replaceChildren(...children) { this.mounted = children; } };
     TreeView.mountWidgetRows(small, rows.slice(0, 200), renderRow, 12);
     assert.equal(small.mounted.length, 200, "short trees are mounted whole");

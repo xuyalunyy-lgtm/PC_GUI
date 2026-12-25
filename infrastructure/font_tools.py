@@ -5,8 +5,11 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
+import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,7 @@ from domain.asset_settings import project_font_compression
 from domain.project import named_font_symbol, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs, project_named_fonts
 from infrastructure.font_subset import _font_range_args, _generation_font_sizes, _patch_converted_font_c, _project_font_header_text, font_text_by_size, project_font_manifest, project_text
 from infrastructure.paths import FONT_DIR, runtime_search_roots
+from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
 from infrastructure.tool_runner import ProgressCallback, _check_cancel, _report, _run_cancellable, _sha256_file, _write_text_if_changed
 
@@ -72,34 +76,61 @@ _PREVIEW_FONT_CACHE_ENTRIES = 32
 # (about 0.3 s and 360 MB for the bundled Source Han Sans).  process.argv is
 # set as the CLI would see it: lvgl output records it in its "Opts:" comment.
 _BATCH_DRIVER_JS = r"""'use strict';
-// usage: node <this file> <lv_font_conv.js> <jobs.json>; jobs.json = [[lv_font_conv argument, ...], ...]
+// usage: node <this file> <lv_font_conv.js> <jobs.json> [bundled preview font]
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const converter = process.argv[2];
+const previewFont = process.argv[4];
 const root = path.dirname(converter);
 const opentype = require(path.join(root, 'node_modules', 'opentype.js'));
 const AppError = require(path.join(root, 'lib', 'app_error'));
 const cli = require(path.join(root, 'lib', 'cli'));
 const parse = opentype.parse;
 let parsed = null;  // jobs arrive grouped by font: keep only the last parsed font
+let lowMemory = false;
 opentype.parse = function (buffer, options) {
   const digest = crypto.createHash('sha256').update(new Uint8Array(buffer)).digest('hex');
-  if (!parsed || parsed.digest !== digest || parsed.options !== options) {
+  if (!parsed || parsed.digest !== digest || parsed.options !== options || parsed.lowMemory !== lowMemory) {
     parsed = null;
-    parsed = { digest, options, font: parse.call(this, buffer, options) };
+    // Only the bundled preview face uses lazy CFF glyph loading.
+    const opts = lowMemory ? { ...options, lowMemory: true } : options;
+    parsed = { digest, options, lowMemory, font: parse.call(this, buffer, opts) };
   }
   return parsed.font;
 };
-(async () => {
-  const jobs = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+async function run(jobs) {
   const node = process.argv[0];
   for (const argv of jobs) {
+    lowMemory = Boolean(previewFont && argv[argv.indexOf('--font') + 1] === previewFont);
     process.argv = [node, converter, ...argv];
     await cli.run(argv);
   }
+}
+const describe = err => err instanceof AppError ? err.message.trim() : String(err.stack || err);
+(async () => {
+  if (process.argv[3] !== '--preview') {
+    return run(JSON.parse(fs.readFileSync(process.argv[3], 'utf8')));
+  }
+  // Sequential requests only. Retain the last parsed face between keystrokes,
+  // and release it even if the editor never sends another request.
+  const idleMs = Number(process.argv[5]);
+  const lines = require('readline').createInterface({ input: process.stdin });
+  let timer;
+  for await (const line of lines) {
+    clearTimeout(timer);
+    try {
+      await run(JSON.parse(line));
+      console.log(JSON.stringify({ ok: true, rss: process.memoryUsage().rss }));
+    } catch (err) {
+      console.log(JSON.stringify({ error: describe(err) }));
+      break;
+    }
+    timer = setTimeout(() => process.exit(0), idleMs);
+  }
+  clearTimeout(timer);
 })().catch(err => {
-  console.error(err instanceof AppError ? err.message.trim() : err.stack);
+  console.error(describe(err));
   process.exitCode = 1;
 });
 """
@@ -120,6 +151,106 @@ class _FontJob:
         return self.output.suffix == ".c"
 
 
+class PreviewFontConverter:
+    """One short-lived Node process owned by a single editor's serial font queue."""
+
+    IDLE_MS = 8000
+    TIMEOUT = 8.0
+    MAX_BATCHES = 64
+    MAX_RSS = 320 * 1024 * 1024
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._process = None
+        self._scope = self._tools = None
+        self._batches = 0
+
+    def _stop(self) -> None:
+        proc, self._process = self._process, None
+        if proc is not None:
+            # The bundled driver runs all work in this Node process, without a shell.
+            if proc.poll() is None:
+                with suppress(OSError):
+                    proc.kill()
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2)
+            for stream in (proc.stdin, proc.stdout):
+                with suppress(OSError):
+                    stream.close()
+
+    def close(self) -> None:
+        self._closed.set()
+        with self._lock:
+            self._stop()
+
+    def set_scope(self, scope: tuple) -> None:
+        with self._lock:
+            if self._scope != scope:
+                self._stop()
+                self._scope = scope
+
+    def _exchange(self, proc, jobs, cancel_event):
+        # Either pipe can block on Windows. Killing Node wakes both the write
+        # and the read, without leaving a reader competing for the next reply.
+        done = threading.Event()
+
+        def watchdog():
+            deadline = time.monotonic() + self.TIMEOUT
+            while not done.wait(0.05):
+                if self._closed.is_set() or (cancel_event and cancel_event.is_set()) or time.monotonic() >= deadline:
+                    with suppress(OSError):
+                        proc.kill()
+                    return
+
+        threading.Thread(target=watchdog, name="preview-font-timeout", daemon=True).start()
+        try:
+            proc.stdin.write(json.dumps([job.args for job in jobs]) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+        finally:
+            done.set()
+
+    def convert(self, jobs: list[_FontJob], node: str, converter: str, cancel_event) -> bool:
+        """Return False for a broken transport so the one-shot CLI can retry."""
+        with self._lock:
+            try:
+                _check_cancel(self._closed)
+                _check_cancel(cancel_event)
+                tools = (node, converter, Path(node).stat().st_mtime_ns, _sha256_file(Path(converter)))
+                if self._process is None or self._process.poll() is not None or tools != self._tools:
+                    self._stop()
+                    self._tools, self._batches = tools, 0
+                    self._process = subprocess.Popen(
+                        [node, "-e", _BATCH_DRIVER_JS, "preview.js", converter, "--preview",
+                         str(jobs[0].font), str(self.IDLE_MS)],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding="utf-8", errors="replace", **consoleless_process_options())
+                reply = self._exchange(self._process, jobs, cancel_event)
+                _check_cancel(self._closed)
+                _check_cancel(cancel_event)
+                if not isinstance(reply, dict):
+                    raise ValueError("invalid preview font response")
+                if "error" in reply:
+                    failed = next((job for job in jobs if not job.output.is_file()), jobs[-1])
+                    raise RuntimeError(failed.error + str(reply["error"]))
+                if (reply.get("ok") is not True or type(reply.get("rss")) is not int
+                        or not all(j.output.stat().st_size for j in jobs)):
+                    raise ValueError("incomplete preview font response")
+                self._batches += 1
+                if self._batches >= self.MAX_BATCHES or reply["rss"] >= self.MAX_RSS:
+                    self._stop()
+                return True
+            except (OSError, ValueError):
+                self._stop()
+                _check_cancel(self._closed)
+                _check_cancel(cancel_event)
+                return False
+            except Exception:
+                self._stop()
+                raise
+
+
 def _conversion_args(font: Path, size: int, bpp: str, fmt: str, output: Path, ranges: list[str], *,
                      named: bool, compress: bool) -> list[str]:
     """lv_font_conv arguments, in the order earlier builds used (lvgl output records them)."""
@@ -132,14 +263,22 @@ def _conversion_args(font: Path, size: int, bpp: str, fmt: str, output: Path, ra
             "-o", str(output), *ranges]
 
 
-def _run_font_jobs(jobs: list[_FontJob], node: str, converter: str, *,
+def _run_font_jobs(jobs: list[_FontJob], node: str, converter: str, *, preview: bool = False,
+                   preview_converter: PreviewFontConverter | None = None,
                    cancel_event: threading.Event | None = None) -> None:
     """Convert every job; several jobs share one node process that parses each font once."""
     if not jobs:
         return
     for job in jobs:
         job.output.unlink(missing_ok=True)
-    if len(jobs) == 1:
+    bundled = FONT_DIR / "SourceHanSansSC-Regular.otf"
+    lazy_font = [str(bundled)] if preview and any(job.font == bundled for job in jobs) else []
+    if preview_converter and lazy_font and all(j.font == bundled and j.output.suffix == ".bin" for j in jobs):
+        if preview_converter.convert(jobs, node, converter, cancel_event):
+            return
+        for job in jobs:
+            job.output.unlink(missing_ok=True)
+    if len(jobs) == 1 and not lazy_font:
         result = _run_cancellable([node, converter, *jobs[0].args], cancel_event=cancel_event)
         failed = jobs[0] if result.returncode or not jobs[0].output.is_file() else None
     else:
@@ -147,7 +286,7 @@ def _run_font_jobs(jobs: list[_FontJob], node: str, converter: str, *,
             driver, job_file = Path(folder) / "batch.js", Path(folder) / "jobs.json"
             driver.write_text(_BATCH_DRIVER_JS, encoding="utf-8")
             job_file.write_text(json.dumps([job.args for job in jobs], ensure_ascii=False), encoding="utf-8")
-            result = _run_cancellable([node, str(driver), converter, str(job_file)], cancel_event=cancel_event)
+            result = _run_cancellable([node, str(driver), converter, str(job_file), *lazy_font], cancel_event=cancel_event)
         # Jobs run in order: the first one without output is the one that failed.
         failed = next((job for job in jobs if not job.output.is_file()), None)
         if result.returncode and failed is None:
@@ -213,16 +352,16 @@ class _FontCache:
         _prune_cache_dirs(self.root, _FONT_CACHE_ENTRIES if limit is None else limit)
 
 
-def _prune_cache_dirs(root: Path, limit: int, *, keep: Path | None = None) -> None:
+def _prune_cache_dirs(root: Path, limit: int, *, keep: Path | None = None, mounted: Path | None = None) -> None:
     """Keep the ``limit`` most recently used entry directories of ``root`` (and ``keep``)."""
     try:
         entries = sorted((entry for entry in root.iterdir() if entry.is_dir()),
                          key=lambda entry: entry.stat().st_mtime, reverse=True)
     except OSError:
         return
-    if keep is not None:
-        entries = [entry for entry in entries if entry.name != keep.name]
-        limit -= 1
+    protected = {keep, mounted}
+    limit -= sum(entry in protected for entry in entries)
+    entries = [entry for entry in entries if entry not in protected]
     for stale in entries[max(limit, 0):]:
         shutil.rmtree(stale, ignore_errors=True)
 
@@ -239,7 +378,7 @@ def _export_font_cache(converter: str) -> _FontCache | None:
         return None
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False, export_cache: bool = True) -> Path | None:
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False, export_cache: bool = True, preview_converter: PreviewFontConverter | None = None) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
@@ -300,7 +439,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
                 + ([] if not need_bin else [*dest_bin_files, *dest_named_bin_files]))
     manifest_ok = chars_path.is_file() and chars_path.read_text(encoding="utf-8") == cache_manifest
     header_ok = (not need_c) or header.is_file()
-    if manifest_ok and header_ok and required and all(path.is_file() for path in required):
+    if manifest_ok and header_ok and required and all(path.is_file() and path.stat().st_size for path in required):
         if need_c:
             # The header is derived text: write it from the current generator
             # instead of trusting a copy left by an older build.
@@ -343,7 +482,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     _check_cancel(cancel_event)
     # Grouped by font so the batch keeps only one parsed font in memory.
     pending.sort(key=lambda job: str(job.font))
-    _run_font_jobs(pending, str(node), str(converter), cancel_event=cancel_event)
+    _run_font_jobs(pending, str(node), str(converter), cancel_event=cancel_event,
+                   preview=not export_cache and wanted_formats == ("bin",), preview_converter=preview_converter)
     for job in pending:
         if job.is_c:
             job.output.write_text(_patch_converted_font_c(job.output.read_text(encoding="utf-8"), job.font, job.output),
@@ -435,6 +575,7 @@ def generate_preview_font_bins(
     resources: ProjectAssets | None = None,
     cancel_event: threading.Event | None = None,
     progress_callback: ProgressCallback | None = None,
+    preview_converter: PreviewFontConverter | None = None,
 ) -> list[dict[str, Any]]:
     """Build WASM-loadable project subset fonts; returns ``[{size, asset, path}, ...]``."""
     selected_profile = find_font_converter()
@@ -443,6 +584,8 @@ def generate_preview_font_bins(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # Reuse the simulator layout: out_dir/dependencies/fonts/ui_project_font_N.bin
+    if profile or spec.get("project_fonts") or spec.get("project_font", {}).get("source"):
+        preview_converter = None
     try:
         generate_project_font(
             spec,
@@ -454,9 +597,12 @@ def generate_preview_font_bins(
             resources=resources,
             # Preview bins live in out_dir; in the export cache they would evict device fonts.
             export_cache=False,
+            preview_converter=preview_converter,
         )
     except Exception:
-        if spec.get("project_font"):
+        # The editor worker must see a cancellation or failed conversion so
+        # it cannot publish an empty set as a successful cache entry.
+        if spec.get("project_font") or cancel_event is not None:
             raise
         return []
     sizes = project_font_sizes(spec)
@@ -489,7 +635,7 @@ def generate_preview_font_bins(
     return fonts
 
 
-def prune_preview_font_cache(entry: Path, limit: int | None = None) -> None:
+def prune_preview_font_cache(entry: Path, limit: int | None = None, *, mounted: Path | None = None) -> None:
     """Mark ``entry``, one glyph set of the preview font cache, as just used and
     keep only the ``limit`` most recently used entries of its parent, ``entry`` included."""
     entry = Path(entry)
@@ -497,4 +643,5 @@ def prune_preview_font_cache(entry: Path, limit: int | None = None) -> None:
         os.utime(entry, None)
     except OSError:
         return
-    _prune_cache_dirs(entry.parent, _PREVIEW_FONT_CACHE_ENTRIES if limit is None else limit, keep=entry)
+    _prune_cache_dirs(entry.parent, _PREVIEW_FONT_CACHE_ENTRIES if limit is None else limit,
+                      keep=entry, mounted=mounted)

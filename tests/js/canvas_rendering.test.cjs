@@ -165,6 +165,69 @@ test("dense outlines refresh only for geometry and release their canvas on small
   assert.equal(h.assist.__bounds.size, 1);
 });
 
+test("a dense leaf edit clips the old and new pixels and redraws overlapping outlines once", () => {
+  const cleared = [], drawn = [], clips = [], scales = [];
+  let path, clipped = false;
+  const h = harness({
+    setTransform(scale) { scales.push(scale); },
+    save() { assert.equal(clipped, false); },
+    restore() { assert.equal(clipped, true); clipped = false; },
+    beginPath() { path = []; },
+    rect(...args) { path.push(args); },
+    clip() { clips.push(path); clipped = true; },
+    clearRect(...args) { cleared.push(args); },
+    drawImage(_stamp, x, y) { drawn.push([x, y, clipped]); },
+    scale() {}, roundRect() {}, setLineDash() {}, stroke() {},
+  });
+  const nodes = [
+    widget("moving"), widget("left", { x: 15 }), widget("gap", { x: 41 }),
+    widget("right", { x: 70, y: 8 }),
+    ...Array.from({ length: 160 }, (_, i) => widget("off" + i, { x: -200 })),
+  ];
+  load(h, scene(nodes));
+  const layer = h.assist.__boundsLayer;
+  const gap = layer.rectangles.get("gap");
+  let revision = 1;
+  function change(props, other = [], screen) {
+    cleared.length = drawn.length = clips.length = 0;
+    h.send({ type: "patch", base_revision: revision, revision: ++revision, operations: [],
+      scene_delta: { kind: "incremental", leaf_only: true, screen, upsert_nodes: [widget("moving", props), ...other] } });
+    assert.equal(clipped, false);
+    assert.equal(layer.rectangles.get("moving").x, props.x);
+    assert.equal(layer.rectangles.size, nodes.length);
+  }
+  change({ x: 76.25, y: 7.25 });
+  assert.deepEqual(scales, [2]);
+  assert.deepEqual(cleared, [[1, 2, 20, 10], [76, 7, 20.5, 10.5]]);
+  assert.deepEqual(clips, [cleared]);
+  assert.deepEqual(drawn, [[76.25, 7.25, true], [15, 2, true], [70, 8, true]]);
+  assert.equal(layer.rectangles.get("gap"), gap);
+  change({ x: 73, y: 7, w: 16 });
+  assert.deepEqual(cleared, [[76, 7, 20.5, 10.5], [73, 7, 16, 10]]);
+  assert.deepEqual(drawn, [[73, 7, true], [70, 8, true]]);
+  change({ x: -30 });
+  assert.deepEqual(cleared, [[73, 7, 16, 10]]);
+  assert.deepEqual(drawn, [[70, 8, true]]);
+  change({ x: 180 });
+  assert.deepEqual([cleared, clips, drawn], [[], [], []]);
+  change({ x: 96.6, y: 77.7 });
+  assert.deepEqual(cleared, [[96.5, 77.5, 3.5, 2.5]]);
+  assert.deepEqual(drawn, [[96.6, 77.7, true]]);
+  change({ x: 96.6, y: 77.7, text: "no geometry change" });
+  assert.deepEqual(cleared, []);
+
+  // Resizing the backing store or replacing several leaves requires the full pass.
+  change({ x: 8.25 }, [], { width: 1024, height: 720 });
+  assert.deepEqual(scales, [2, 1]);
+  assert.deepEqual(cleared, [[0, 0, 1024, 720]]);
+  change({ x: -3.75, y: -2.5 });
+  assert.deepEqual(cleared, [[8, 2, 21, 10], [0, 0, 17, 8]]);
+  change({ x: 45 }, [widget("gap", { x: 15 })]);
+  assert.deepEqual(cleared, [[0, 0, 1024, 720]]);
+  assert.equal(layer.rectangles.get("gap").x, 15);
+  assert.ok(drawn.every(([, , clip]) => !clip));
+});
+
 test("full text and lock updates reuse the spatial grid and dense outlines while replacing live nodes", () => {
   let paints = 0;
   const h = harness({
@@ -207,6 +270,20 @@ test("full text and lock updates reuse the spatial grid and dense outlines while
   assert.equal(h.interact.hitTestAll(3, 4).length, 1999);
   assert.equal(h.interact.hitTest(3, 4), restored.nodes[1999]);
   assert.equal(h.assist.__boundsLayer.rectangles.get("w1999").x, 1);
+});
+
+test("bringing a widget to the front moves only that widget in the fallback layer", () => {
+  const h = harness();
+  const nodes = Array.from({length: 250}, (_, i) => widget("w" + i));
+  load(h, scene(nodes));
+  h.writes.length = 0;
+  const reordered = nodes.slice();
+  reordered.push(...reordered.splice(42, 1));
+  updateScene(h, scene(reordered));
+  assert.deepEqual(ids(h.screen), reordered.map(node => node.id));
+  assert.equal(h.writes.filter(([el, action]) => el === h.screen && action === "insert").length, 1);
+  updateScene(h, scene(nodes));
+  assert.deepEqual(ids(h.screen), nodes.map(node => node.id));
 });
 
 test("reordered, deferred and unrelated pages keep DOM order and hit testing aligned", () => {

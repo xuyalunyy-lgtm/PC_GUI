@@ -389,6 +389,10 @@ class WebView2Host:
             self.on_state(state, detail)
 
     def _on_http_message(self, message: dict[str, Any]) -> None:
+        if message.get("type") == "ready":
+            self._http.preview_fetch = self._stdio_bridge and message.get("preview_fetch") is True
+        elif message.get("type") == "request_full_sync" and message.get("inline_preview"):
+            self._http.preview_fetch = False
         if self.on_message is not None:
             self.on_message(json.dumps(message, ensure_ascii=False))
 

@@ -5,20 +5,68 @@ import hashlib
 import json
 import threading
 import time
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import project_target
-from domain.project import normalize_project
-from infrastructure.paths import PREVIEW_CACHE_DIR
+from domain.project import normalize_project, project_default_font_size, project_font_sizes, project_named_font_pairs
+from infrastructure.paths import FONT_DIR, PREVIEW_CACHE_DIR
 from infrastructure.project_assets import ProjectAssets
+from infrastructure.publication import file_digest
+
+
+@lru_cache(maxsize=2)
+def _bundled_digest(path: Path, size: int, mtime_ns: int) -> str | None:
+    """Hash the packaged 16 MB font once, not on every edit."""
+    return file_digest(path)
+
+
+def _bundled_font_digest() -> str | None:
+    path = FONT_DIR / "SourceHanSansSC-Regular.otf"
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return _bundled_digest(path, st.st_size, st.st_mtime_ns)
+
+
+@dataclass
+class _FontSubset:
+    root: Path
+    profile: str
+    text: str
+    resources: ProjectAssets
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    assets: list[dict] | None = None
+    error: str | None = None
+
+    def compatible(self, other: _FontSubset) -> bool:
+        return (self.resources is other.resources and self.profile == other.profile
+                and self.root.parent == other.root.parent and not self.cancelled.is_set())
+
+    def available(self, required: set[tuple]) -> bool:
+        if not self.assets:
+            return False
+        try:
+            if not all(a.get("digest") and a["path"].is_file() and a["path"].stat().st_size for a in self.assets):
+                return False
+            return required.issubset((a["family"], a["size"], a["bpp"]) for a in self.assets)
+        except OSError:
+            return False
+
+
+def _required_faces(sizes, bpp, named, pairs):
+    faces = {("cjk", size, bpp) for size in sizes}
+    faces.update((f"font:{fid}", size, depth) for fid, _, depth, *_ in named for size in pairs.get(fid, ()))
+    return faces
 
 
 def _named_font_signature(spec: dict[str, Any], resources: ProjectAssets) -> list[list[Any]]:
     """Identify each registered project font by id, settings and file content."""
     from domain.project import project_named_fonts
-    from infrastructure.publication import file_digest
 
     rows: list[list[Any]] = []
     for font_id, entry in sorted(project_named_fonts(spec).items()):
@@ -73,6 +121,7 @@ class _PreviewRequest(NamedTuple):
     context: tuple | None
     edits: dict | None
     base_revision: int
+    page_preview: bool
 
 
 def _merge_pixel_edits(earlier, later):
@@ -84,8 +133,95 @@ def _merge_pixel_edits(earlier, later):
 
 
 class PreviewCompiler:
+    def _convert_preview_fonts(self, batch: _FontSubset, design: dict) -> None:
+        """One converter at a time. Completing a subset never mounts or publishes it."""
+        from infrastructure.font_tools import prune_preview_font_cache
+        from infrastructure.lvgl_simulator import generate_preview_font_bins
+
+        while True:
+            try:
+                self._preview_font_converter.set_scope((batch.resources.token, batch.root.parent, batch.profile))
+                assets = generate_preview_font_bins(design, batch.root, resources=batch.resources,
+                                                    cancel_event=batch.cancelled,
+                                                    preview_converter=self._preview_font_converter)
+                mounted = getattr(self, "_last_preview_font_dir", None)
+                prune_preview_font_cache(batch.root, mounted=mounted.parents[1] if mounted else None)
+                error = None
+            except Exception as exc:
+                assets, error = [], str(exc) or type(exc).__name__
+            with self._preview_compile_state_lock:
+                batch.assets, batch.error = assets, error
+                if assets and not batch.cancelled.is_set() and not self._closing:
+                    self._preview_font_ready = batch
+                self._preview_font_changed.notify_all()
+                following = self._preview_font_next
+                self._preview_font_next = None
+                if not following or self._closing:
+                    self._preview_font_running = None
+                    return
+                batch, design = following
+                self._preview_font_running = batch
+
+    def _prepare_preview_fonts(self, wanted: _FontSubset, design: dict, page_view: dict,
+                               material: dict, interruptible: bool) -> _FontSubset | None:
+        """Reuse complete page coverage while the full project subset catches up.
+
+        The preview compiler is the only consumer. A newer page wakes its wait
+        immediately without killing a conversion that a return visit can use.
+        """
+        from infrastructure.lvgl_simulator import project_text
+
+        mounted = getattr(self, "_preview_mounted_subset", None)
+        ready = getattr(self, "_preview_font_ready", None)
+        bpp, named = material["bpp"], material["named"]
+        required = _required_faces(material["sizes"], bpp, named, material["named_pairs"])
+        fallback = None
+        if interruptible:
+            # The page view retains components, translations and bindings. A
+            # different page may have added a new size as well as new text.
+            candidates = [c for c in (mounted, ready) if c and c.compatible(wanted) and c.root != wanted.root]
+            if candidates:
+                page_text = set(project_text(page_view))
+                page_faces = _required_faces(project_font_sizes(page_view), bpp, named,
+                                             project_named_font_pairs(page_view))
+                fallback = next((c for c in candidates if page_text.issubset(c.text) and c.available(page_faces)), None)
+        with self._preview_compile_state_lock:
+            if not hasattr(self, "_preview_font_changed"):
+                from infrastructure.font_tools import PreviewFontConverter
+                self._preview_font_converter = PreviewFontConverter()
+                self._preview_font_changed = threading.Condition(self._preview_compile_state_lock)
+                self._preview_font_running = self._preview_font_next = self._preview_font_ready = None
+            if self._closing or (interruptible and self._preview_compile_pending is not None):
+                return None
+            running = self._preview_font_running
+            if running and not running.compatible(wanted):
+                running.cancelled.set()
+            self._preview_font_next = None
+            for cached in (self._preview_font_ready, mounted):
+                if (cached and cached.compatible(wanted) and cached.root == wanted.root
+                        and cached.available(required)):
+                    return cached
+            if running is None:
+                self._preview_font_running = wanted
+                threading.Thread(target=self._convert_preview_fonts, args=(wanted, design),
+                                 name="preview-fonts", daemon=True).start()
+            elif running.compatible(wanted) and running.root == wanted.root:
+                wanted = running
+            else:
+                self._preview_font_next = (wanted, design)
+            if fallback is not None:
+                return fallback
+            while wanted.assets is None and not self._closing:
+                if interruptible and self._preview_compile_pending is not None:
+                    return None
+                self._preview_font_changed.wait()
+            if self._closing or wanted.cancelled.is_set() or (interruptible and self._preview_compile_pending is not None):
+                return None
+            return wanted
+
     def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
-                               resources: ProjectAssets, *, font_design: dict | None = None) -> dict[str, Any]:
+                               resources: ProjectAssets, *, font_design: dict | None = None,
+                               interruptible: bool = False) -> dict[str, Any] | None:
         target = project_target(preview_source)
         if not target.wasm_preview:
             return {}
@@ -94,12 +230,8 @@ class PreviewCompiler:
         try:
             from codegen.v3.lower import lower_project
             from codegen.v3.preview_program import emit_preview_program
-            from infrastructure.font_tools import prune_preview_font_cache
-            from infrastructure.lvgl_simulator import (
-                generate_preview_font_bins,
-                project_font_sizes,
-                project_text,
-            )
+            from infrastructure.font_tools import FONT_CONVERTER, _FONT_OUTPUT_FORMAT
+            from infrastructure.lvgl_simulator import project_text
 
             # Normalize legacy pages without copying published document roots.
             preview_spec = normalize_project(preview_source, copy_data=False)
@@ -134,12 +266,11 @@ class PreviewCompiler:
                 # Which ids are registered changes the program; their files change the font bins.
                 preview_payload["project_fonts"] = named_fonts
             if font_settings:
-                from infrastructure.publication import file_digest
                 preview_payload["font"] = font_settings
                 preview_payload["glyphs"] = project_text(font_design)
                 preview_payload["sizes"] = project_font_sizes(font_design)
-                if font_settings.get("source"):
-                    preview_payload["font_digest"] = file_digest(resources.font_path(font_settings["source"]))
+            source = font_settings.get("source")
+            preview_payload["font_digest"] = file_digest(resources.font_path(source)) if source else _bundled_font_digest()
             preview_key = hashlib.sha256(
                 json.dumps(preview_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
@@ -157,46 +288,34 @@ class PreviewCompiler:
                 if isinstance(cached_delta, dict):
                     scene["preview_delta"] = cached_delta
             else:
-                self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
                 font_material = {
                     "lvgl_release": target.release,
-                    "text": preview_payload["glyphs"] if font_settings else project_text(preview_spec),
-                    "sizes": preview_payload["sizes"] if font_settings else project_font_sizes(preview_spec),
+                    "default_size": project_default_font_size(font_design),
                     "bpp": font_settings.get("bpp", 4),
                     "source": preview_payload.get("font_digest"),
-                    **({"named": named_fonts} if named_fonts else {}),
+                    "settings": font_settings,
+                    "named": named_fonts,
+                    "format": _FONT_OUTPUT_FORMAT,
+                    "converter": FONT_CONVERTER["lv_font_conv"]["version"],
                 }
+                profile = json.dumps(font_material, ensure_ascii=False, sort_keys=True)
+                text = preview_payload["glyphs"] if font_settings else project_text(preview_spec)
+                sizes = preview_payload["sizes"] if font_settings else project_font_sizes(preview_spec)
+                font_material.update(text=text, sizes=sizes, named_pairs=project_named_font_pairs(font_design))
                 font_key = hashlib.sha256(
                     json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 ).hexdigest()
-                font_assets: list[dict] = []
-                with self._preview_cache_lock:
-                    cached_font_key = getattr(self, "_preview_font_key", None)
-                    cached_font_assets = getattr(self, "_preview_font_assets", [])
-                if cached_font_key == font_key:
-                    font_assets = list(cached_font_assets or [])
-                    self._ensure_preview_font_mount()
-                else:
-                    try:
-                        cache_root = PREVIEW_CACHE_DIR / "font-subsets" / font_key
-                        font_assets = generate_preview_font_bins(
-                            font_design,
-                            cache_root,
-                            resources=resources,
-                        )
-                        font_dir = cache_root / "dependencies" / "fonts"
-                        with self._preview_cache_lock:
-                            self._last_preview_font_dir = font_dir if font_assets else None
-                            self._preview_font_key = font_key
-                            self._preview_font_assets = list(font_assets)
-                        self._ensure_preview_font_mount()
-                        prune_preview_font_cache(cache_root)
-                    except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
-                        if font_settings:
-                            raise
-                        scene["preview_font_error"] = str(font_exc)
-                        with self._preview_cache_lock:
-                            self._last_preview_font_dir = None
+                subset = self._prepare_preview_fonts(
+                    _FontSubset(PREVIEW_CACHE_DIR / "font-subsets" / font_key, profile, text, resources),
+                    font_design, {**preview_spec, "pages": [active_page]}, font_material, interruptible)
+                if subset is None:
+                    return None if interruptible else {}
+                if subset.error:
+                    if font_settings:
+                        raise ValueError(subset.error)
+                    scene["preview_font_error"] = subset.error
+                font_assets = subset.assets or []
+                self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
                 project_ir = lower_project(preview_spec, preview_page=active_page.get("name"))
                 previous_program = cached_program if isinstance(cached_program, dict) else None
                 program = emit_preview_program(
@@ -241,14 +360,17 @@ class PreviewCompiler:
                 if preview_fonts:
                     scene["preview_fonts"] = preview_fonts
                 with self._preview_cache_lock:
-                    self._preview_program_key = preview_key
+                    self._preview_program_key = None if subset.error else preview_key
+                    self._preview_mounted_subset = subset
+                    self._last_preview_font_dir = subset.root / "dependencies" / "fonts" if font_assets else None
                     self._preview_font_source_digest = preview_payload.get("font_digest")
                     self._preview_named_font_signature = named_fonts
-                    self._preview_font_text = None if scene.get("preview_font_error") else font_material["text"]
+                    self._preview_font_text = None if subset.error else subset.text
                     self._preview_edit_slots = None
                     self._last_preview_program = scene["preview_program"]
                     self._last_preview_delta = scene.get("preview_delta")
                     self._last_preview_fonts = preview_fonts
+                self._ensure_preview_font_mount()
         except Exception as exc:  # 无效编辑内容仍保留 DOM 降级画面和明确原因。
             scene["preview_error"] = str(exc)
         return scene
@@ -287,7 +409,10 @@ class PreviewCompiler:
                 context,
                 edits,
                 base_revision,
+                operations is None and context is not None,
             )
+            if changed := getattr(self, "_preview_font_changed", None):
+                changed.notify_all()
         previous = self._preview_compile_timer
         if previous is not None:
             previous.cancel()
@@ -303,7 +428,7 @@ class PreviewCompiler:
                             return
                     (snapshot, requested_revision, requested_page, requested_runtime_revision,
                      requested_input_sequence, resources, requested_release, font_design, context, edits,
-                     base_revision) = pending
+                     base_revision, page_preview) = pending
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
@@ -311,7 +436,9 @@ class PreviewCompiler:
                                                                  base_revision=base_revision)
                             if compiled is None:
                                 compiled = self._build_preview_program(snapshot, requested_page, resources,
-                                    **({"font_design": font_design} if font_design is not None else {}))
+                                                                       font_design=font_design, interruptible=True)
+                                if compiled is None:
+                                    continue  # A later page interrupted the wait for fonts.
                             self._previous_design_frame = (context, requested_revision, compiled.get("preview_program"))
                     except Exception as exc:  # noqa: BLE001
                         # A failed background build must not leave the worker
@@ -340,6 +467,7 @@ class PreviewCompiler:
                         "runtime_revision": requested_runtime_revision,
                         "run_input_sequence": requested_input_sequence,
                         "page": requested_page,
+                        "page_preview": page_preview,
                         "preview_generation": (compiled.get("preview_program") or {}).get("generation"),
                         "program": compiled.get("preview_program"),
                         "preview_delta": compiled.get("preview_delta"),
@@ -374,9 +502,10 @@ class PreviewCompiler:
                 )
                 self._preview_compile_thread.start()
 
-        # A confirmed geometry transaction is already batched; it needs no typing debounce.
+        # A page change has no keystrokes to debounce. Start the program while
+        # WebView2 is installing its scene, before the first selection arrives.
         geometry_only = edits and all("text" not in changes for changes in edits.values())
-        timer = threading.Timer(0 if geometry_only else 0.04, start_worker)
+        timer = threading.Timer(0 if geometry_only or operations is None else 0.04, start_worker)
         timer.daemon = True
         with self._preview_compile_state_lock:
             if self._closing:
@@ -386,7 +515,7 @@ class PreviewCompiler:
             timer.start()
 
     def _reuse_pixel_preview(self, context, revision, edits, spec, resources, *, base_revision=None):
-        if not edits:
+        if not edits or getattr(self, "_preview_font_text", None) is None:
             return None
         from codegen.v3.preview_delta import index_edit_ops, update_indexed_ops
         previous = self._previous_design_frame
@@ -405,11 +534,11 @@ class PreviewCompiler:
                 return None
             if _named_font_signature(spec, resources) != self._preview_named_font_signature:
                 return None
-            if source := spec.get("project_font", {}).get("source"):
-                # A local font can change without a DSL edit.
-                from infrastructure.publication import file_digest
-                if file_digest(resources.font_path(source)) != self._preview_font_source_digest:
-                    return None
+            # A local font can change without a DSL edit.
+            source = spec.get("project_font", {}).get("source")
+            digest = file_digest(resources.font_path(source)) if source else _bundled_font_digest()
+            if digest != self._preview_font_source_digest:
+                return None
             generation = self._wasm_preview_generation + 1
             if self._preview_edit_slots is None:
                 self._preview_edit_slots = index_edit_ops(previous[2])

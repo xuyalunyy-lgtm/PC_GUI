@@ -84,6 +84,7 @@ function createInteractHarness() {
 
   return {
     interact: window.CanvasInteract,
+    window,
     intents,
     transientCalls,
     captured,
@@ -99,6 +100,94 @@ function createInteractHarness() {
     scrollWrap: () => emit(wrapListeners, "scroll", {}),
   };
 }
+
+test("an invalid inspector draft rolls back optimistic selection and releases its drag", async () => {
+  const h = createInteractHarness();
+  for (const file of ["edit_session.js", "command_client.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../../canvas_web", file), "utf8"), h.window, { filename: file });
+  }
+  let invalid = true;
+  const client = h.window.CommandClient.create({
+    editSession: h.window.EditSession.create({
+      needsFlush: () => invalid,
+      validate: () => invalid ? { ok: false, error: "invalid width" } : null,
+    }),
+    sendIntent: h.window.CanvasBridgeClient.intent,
+    setTimeout, clearTimeout,
+  });
+  h.window.CanvasBridgeClient.intent = client.intent;
+  h.window.CanvasBridgeClient.options.selected_ids = ["a"];
+  const painted = [];
+  h.window.CanvasRenderer.updateInteraction = scene => painted.push(Array.from(scene.selected_ids));
+  const scene = { page: "main", screen: { width: 320, height: 240 }, selected_ids: ["a"], nodes: [
+    { id: "a", type: "button", x: 100, y: 30, w: 60, h: 30 },
+    { id: "b", type: "button", x: 20, y: 30, w: 60, h: 30 },
+  ] };
+  h.interact.setScene(scene);
+  const click = { clientX: 130, clientY: 90 };
+  h.down(click);
+  assert.deepEqual(painted.at(-1), ["b"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["a"]);
+  assert.equal(h.interact.drag, null);
+  assert.deepEqual(h.released, [1]);
+  h.move({ clientX: 160, clientY: 90 });
+  h.up({ clientX: 160, clientY: 90 });
+  assert.equal(scene.nodes[1].x, 20);
+  assert.equal(h.intents.length, 0);
+  h.down({ ...click, shiftKey: true });
+  assert.deepEqual(painted.at(-1), ["a", "b"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["a"]);
+  h.down({ clientX: 105, clientY: 55 });
+  h.up(click);
+  assert.deepEqual(painted.at(-1), ["b"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["a"]);
+  h.window.EditorChrome = { showWidgetContextMenu: (_x, _y, _node, ids) => client.command("select", { ids }) };
+  h.interact.onContextMenu({ ...click, preventDefault() {} });
+  assert.deepEqual(painted.at(-1), ["b"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["a"]);
+  scene.nodes[0].parent = "frame";
+  h.interact.selectParent();
+  assert.deepEqual(painted.at(-1), ["frame"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["a"]);
+  assert.equal(h.intents.length, 0);
+  invalid = false;
+  h.down(click);
+  assert.deepEqual(painted.at(-1), ["b"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(painted.at(-1), ["b"]);
+  assert.equal(h.intents.length, 1);
+  assert.deepEqual(Array.from(h.intents[0].ids), ["b"]);
+});
+
+test("late selection failures cannot undo a later click, confirmation or page change", async () => {
+  for (const update of ["click", "confirmation", "page"]) {
+    const h = createInteractHarness();
+    const scene = { page: "main", screen: { width: 320, height: 240 }, selected_ids: [], nodes: [
+      { id: "a", type: "button", x: 20, y: 30, w: 60, h: 30 },
+      { id: "b", type: "button", x: 100, y: 30, w: 60, h: 30 },
+    ] };
+    h.interact.setScene(scene);
+    h.window.CanvasBridgeClient.options.selected_ids = [];
+    let finish;
+    h.window.CanvasBridgeClient.intent = () => new Promise(resolve => { finish = resolve; });
+    h.down({ clientX: 130, clientY: 90 });
+    h.up({ clientX: 130, clientY: 90 });
+    if (update === "click") {
+      h.window.CanvasBridgeClient.intent = () => Promise.resolve({ ok: true });
+      h.down({ clientX: 210, clientY: 90 });
+    } else if (update === "confirmation") scene.selected_ids = ["b"];
+    else h.interact.setScene({ ...scene, page: "settings", selected_ids: ["b"] });
+    finish({ ok: false, blocked: true });
+    await new Promise(setImmediate);
+    assert.deepEqual(Array.from(h.interact.scene.selected_ids), ["b"]);
+    if (update === "click") assert.equal(h.interact.drag.id, "b");
+  }
+});
 
 test("resize paints a repeated release point once, and a newer release wins over a queued frame", () => {
   for (const [painted, release, expected] of [[true, 200, 80], [false, 210, 90]]) {

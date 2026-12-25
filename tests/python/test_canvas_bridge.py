@@ -14,6 +14,19 @@ from desktop.canvas_http import CanvasHttpBridge
 
 
 class CanvasBridgeTests(unittest.TestCase):
+    def test_only_published_document_roots_are_shared_and_patches_leave_them_unchanged(self) -> None:
+        bridge = CanvasBridge()
+        document = {"pages": [{"name": "one"}, {"name": "two"}]}
+        bridge.load(document, 1)
+        document["pages"][0]["name"] = "changed"
+        self.assertEqual(bridge.snapshot["pages"][0]["name"], "one")
+        bridge.load(document, 2, published=True)
+        self.assertIs(bridge.snapshot, document)
+        bridge.patch([{"op": "replace", "path": "/pages/0/name", "value": "patched"}], 3)
+        self.assertEqual(document["pages"][0]["name"], "changed")
+        self.assertEqual(bridge.snapshot["pages"][0]["name"], "patched")
+        self.assertIs(bridge.snapshot["pages"][1], document["pages"][1])
+
     def test_load_and_patch(self) -> None:
         outbound: list[dict] = []
         bridge = CanvasBridge(on_outbound=outbound.append)

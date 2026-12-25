@@ -14,7 +14,7 @@ import desktop.webview2_embed as wv
 from scripts.automation import scale_matrix
 from scripts.automation.daily_fixture import ASSET_NAME, stage_daily_project
 from scripts.automation.webview2_automation import _check_soak_process
-from scripts.automation.webview2_automation import _baseline_failures, build_scenario, main, validate_report
+from scripts.automation.webview2_automation import _baseline_failures, build_scenario, main, markdown_summary, validate_report
 
 
 def _passing_report(scenario: dict) -> dict:
@@ -75,6 +75,184 @@ def _scale_report(scenario):
         "process": {"tree_peak_working_set_bytes": 3145728, "tree_max_processes": 4, "tree_samples": 20},
     })
     return report
+
+
+def _interaction_report(scenario):
+    report = _scale_report(scenario)
+    report["harness"].update(interaction_checks=True, baseline=None, absolute=False)
+    multi = scenario["layout"] == "4x500"
+    samples = {}
+    checks = {"ok": True, "samples": samples, "timings": {}, "original_page_wasm": []}
+    report["browser"]["interaction_checks"] = checks
+    for i in range(scenario["rounds"]):
+        selected = f"page_{i % 4}" if multi else "page_0"
+        order = [("original_select", 42)]
+        if multi:
+            order.extend([("after_page", 59), ("page_followup", 119)])
+        order.extend([("same_page", 89), ("same_page", 149), ("reselect", 149), ("tree", 147)])
+        for seq, (name, widget) in enumerate(order):
+            samples.setdefault(name, []).append({
+                "page": selected, "id": f"p{selected[-1]}_btn_{widget}", "projection_sequence": i * 10 + seq,
+                "transport": "command" if name == "tree" else "intent", "elapsed_ms": 20,
+                "dispatch_ms": 1, "reply_ms": 5, "panel_ms": 4, "frame_ms": 10,
+            })
+        if multi:
+            checks["original_page_wasm"].append({"round": i + 1, "elapsed_ms": 20, "page": selected})
+            for offset, name in enumerate(("chinese_away", "chinese_return")):
+                generation = 20 + 3 * i + offset
+                samples.setdefault(name, []).append({
+                    "page": selected if offset else f"page_{(i+1) % 4}", "id": samples["tree"][i]["id"],
+                    "text": f"即时切页{i}", "revision": 43 + i, "runtime_revision": 3 + 2 * i + offset,
+                    "scope": "asset-scope", "release": scenario["project"]["lvgl_release"], "elapsed_ms": 20,
+                    "generation": generation, "previous_generation": generation - 1, "visible": True, "frame_current": True,
+                })
+    if multi:
+        checks["first_page_wasm"] = checks["slowest_page_wasm"] = checks["original_page_wasm"][0]
+    for name, rows in samples.items():
+        checks["timings"][name] = {"count": len(rows), "p50_ms": 20, "p95_ms": 20, "max_ms": 20}
+    return report
+
+
+class InteractionCheckTests(unittest.TestCase):
+    def test_optional_flag_keeps_the_same_fixture_and_original_gate(self):
+        normal = build_scenario()
+        extra = build_scenario(interaction_checks=True)
+        self.assertNotIn("interaction_checks", normal)
+        self.assertEqual(extra["project"], normal["project"])
+        self.assertEqual(validate_report(_passing_report(normal), scenario=normal, absolute=True), [])
+        self.assertIn("interaction checks missing", str(validate_report(_passing_report(extra), scenario=extra)))
+        with self.assertRaises(ValueError):
+            build_scenario(layout="daily", interaction_checks=True)
+        with mock.patch("scripts.automation.webview2_automation.run_automation", return_value=({}, [])) as run:
+            self.assertEqual(main(["--interaction-checks", "--rounds", "3", "--stress-cycles", "0"]), 0)
+            self.assertTrue(run.call_args.kwargs["interaction_checks"])
+
+    def test_three_round_smoke_checks_multiple_layouts_separately(self):
+        for layout, release in (("4x500", "9.5.0"), ("4x500", "8.4.0"), ("1x2000", "8.4.0")):
+            scenario = build_scenario(layout=layout, release=release, rounds=3, stress_cycles=0, interaction_checks=True)
+            report = _interaction_report(scenario)
+            self.assertEqual(validate_report(report, scenario=scenario), [])
+            summary = markdown_summary(report, [])
+            self.assertIn("真实点选", summary)
+            self.assertEqual("中文输入至切出页" in summary, layout == "4x500")
+            self.assertEqual(report["browser"]["timings"]["select"]["count"], 3)
+            report["browser"]["interaction_checks"]["samples"]["same_page"].pop()
+            self.assertIn("incomplete interaction samples", str(validate_report(report, scenario=scenario)))
+
+    def test_real_selection_needs_a_fresh_reply_and_both_visible_wasm_generations(self):
+        scenario = build_scenario(layout="4x500", rounds=3, stress_cycles=0, interaction_checks=True)
+        for key, field, bad in (("tree", "transport", "intent"), ("reselect", "projection_sequence", 0),
+                                ("reselect", "id", "other"), ("same_page", "panel_ms", -0.1),
+                                ("after_page", "elapsed_ms", float("nan")), ("chinese_away", "visible", False),
+                                ("chinese_return", "frame_current", False), ("chinese_return", "release", "8.4.0"),
+                                ("chinese_return", "previous_generation", 19), ("chinese_return", "text", "旧值")):
+            with self.subTest(key=key, field=field):
+                report = _interaction_report(scenario)
+                report["browser"]["interaction_checks"]["samples"][key][0][field] = bad
+                self.assertTrue(validate_report(report, scenario=scenario))
+
+    def test_interaction_budgets_apply_without_absolute_and_include_the_first_trip(self):
+        scenario = build_scenario(layout="4x500", rounds=30, stress_cycles=0, interaction_checks=True)
+        for key, limit in (("after_page", 65), ("same_page", 50), ("reselect", 50),
+                           ("tree", 50), ("chinese_away", 1000), ("chinese_return", 1000)):
+            with self.subTest(key=key):
+                report = _interaction_report(scenario)
+                checks = report["browser"]["interaction_checks"]
+                rows, metric = checks["samples"][key], checks["timings"][key]
+                for value in (limit, limit + .1):
+                    if key.startswith("chinese_"):
+                        rows[0]["elapsed_ms"] = metric["max_ms"] = value
+                    else:
+                        for row in rows:
+                            row.update(elapsed_ms=value, frame_ms=value - 10)
+                        metric.update(p50_ms=value, p95_ms=value, max_ms=value)
+                    failures = validate_report(report, scenario=scenario)
+                    if value == limit:
+                        self.assertEqual(failures, [])
+                    else:
+                        self.assertIn("exceeds", str(failures))
+
+
+class ResponsivenessTests(unittest.TestCase):
+    def test_both_original_workloads_at_their_limits_and_just_over(self):
+        for layout, release, limits in (
+            ("release", "9.5.0", {"timings.select.p50_ms": 16.7, "timings.select.p95_ms": 50,
+                                 "timings.page_overlay.p95_ms": 220, "timings.page_wasm.p95_ms": 350,
+                                 "timings.page_wasm.max_ms": 1000}),
+            ("1x2000", "8.4.0", {"timings.select.p95_ms": 25, "frontend.overlay_ms.p95": 2}),
+        ):
+            scenario = build_scenario(layout=layout, release=release)
+            report = _passing_report(scenario) if layout == "release" else _scale_report(scenario)
+            browser = report["browser"]
+            browser["frontend"].update(scene_lvgl_release=release, painted_lvgl_release=release)
+            for path, limit in limits.items():
+                group, metric, key = path.split(".")
+                browser[group][metric][key] = limit
+            self.assertEqual(validate_report(report, scenario=scenario, absolute=True, responsiveness=True), [])
+            for path, limit in limits.items():
+                with self.subTest(path=path, layout=layout):
+                    group, metric, key = path.split(".")
+                    browser[group][metric][key] = limit + .01
+                    self.assertEqual(validate_report(report, scenario=scenario, absolute=True), [])
+                    failures = validate_report(report, scenario=scenario, responsiveness=True)
+                    self.assertTrue(any(path in item and "exceeds" in item for item in failures), failures)
+                    browser[group][metric][key] = limit
+
+    def test_missing_invalid_or_inconsistent_measurements_and_incomplete_counts_fail(self):
+        scenario = build_scenario()
+        valid = _passing_report(scenario)
+        valid["browser"]["frontend"].update(scene_lvgl_release="9.5.0", painted_lvgl_release="9.5.0")
+        valid["browser"]["timings"]["select"]["p50_ms"] = 10
+        valid["browser"]["timings"]["page_wasm"]["max_ms"] = 42
+        self.assertEqual(validate_report(valid, scenario=scenario, responsiveness=True), [])
+        for field, value in (
+            ("timings.select.p50_ms", None), ("timings.select.p50_ms", True), ("timings.select.p50_ms", -1),
+            ("timings.page_wasm.max_ms", "10"), ("timings.page_wasm.max_ms", float("nan")),
+            ("timings.page_wasm.max_ms", float("inf")), ("timings.page_wasm.max_ms", 19),
+            ("timings.select.p95_ms", 9), ("timings.page_overlay.count", 29), ("timings.select.count", 29),
+            ("timings.page_wasm.count", 29), ("timings.binding_preflight.count", 0), ("stress_cycles", 999),
+            ("frontend.scene_lvgl_release", "8.4.0"), ("frontend.painted_lvgl_release", None),
+            ("fixture_page_widget_counts", [2000]),
+        ):
+            with self.subTest(field=field, value=value):
+                report = copy.deepcopy(valid)
+                target = report["browser"]
+                for key in field.split(".")[:-1]:
+                    target = target[key]
+                target[field.split(".")[-1]] = value
+                self.assertTrue(validate_report(report, scenario=scenario, responsiveness=True))
+        del scenario["project"]["pages"][0]["widgets"][0]["binding"]
+        self.assertIn("original project fixture", str(validate_report(valid, scenario=scenario, responsiveness=True)))
+
+    def test_single_page_requires_overlay_samples_and_optional_checks_are_independent(self):
+        scenario = build_scenario(layout="1x2000", release="8.4.0", interaction_checks=True)
+        report = _interaction_report(scenario)
+        report["harness"]["responsiveness"] = True
+        overlay = report["browser"]["frontend"]["overlay_ms"]
+        overlay["p95"] = 1.9
+        self.assertEqual(validate_report(report, scenario=scenario, responsiveness=True), [])
+        self.assertIn("frontend.overlay_ms.p95", markdown_summary(report, []))
+        overlay["count"] = 29
+        self.assertIn("overlay_ms.count", str(validate_report(report, scenario=scenario, responsiveness=True)))
+        overlay["count"] = 120
+        overlay["p50"] = 2
+        self.assertIn("inconsistent percentiles", str(validate_report(report, scenario=scenario, responsiveness=True)))
+        overlay["p50"] = 1
+        del report["browser"]["interaction_checks"]
+        self.assertIn("interaction checks missing", str(validate_report(report, scenario=scenario, responsiveness=True)))
+
+    def test_cli_rejects_short_runs_and_wrong_layout_or_sdk_before_launch(self):
+        with mock.patch("scripts.automation.webview2_automation.platform.system", return_value="Windows"), \
+             mock.patch("scripts.automation.webview2_automation._run_process") as process:
+            for args in (["--rounds", "29"], ["--stress-cycles", "999"], ["--layout", "4x500"],
+                         ["--layout", "daily"], ["--layout", "1x2000"], ["--release", "8.4.0"]):
+                with self.subTest(args=args):
+                    self.assertEqual(main(["--responsiveness", *args]), 1)
+            process.assert_not_called()
+        with mock.patch("scripts.automation.webview2_automation.run_automation", return_value=({}, [])) as run:
+            self.assertEqual(main(["--responsiveness", "--absolute", "--interaction-checks"]), 0)
+            for flag in ("responsiveness", "absolute", "interaction_checks"):
+                self.assertTrue(run.call_args.kwargs[flag])
 
 
 class ScaleMatrixTests(unittest.TestCase):

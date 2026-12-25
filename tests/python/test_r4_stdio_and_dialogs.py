@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,13 +13,31 @@ from pathlib import Path
 from unittest import mock
 
 from desktop.canvas_http import CanvasHttpBridge
-from desktop.webview2_embed import LAUNCH_BROWSER_DEBUG, LAUNCH_DESKTOP, WebView2Host, ensure_webview2_host
+from desktop.webview2_embed import (
+    LAUNCH_BROWSER_DEBUG, LAUNCH_DESKTOP, WebView2Host, ensure_webview2_host, webview2_sdk_directory,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class R4StdioAndNativeDialogsTests(unittest.TestCase):
+    def test_queued_selection_projection_cannot_be_merged_past_its_ack(self) -> None:
+        bridge = CanvasHttpBridge(ROOT)
+        self.addCleanup(bridge.stop)
+        for number in (1, 2):
+            bridge.post_json({"type": "options", "options": {"selected_ids": [str(number)]}})
+            bridge.post_json({"type": "ui_delta", "revision": 9, "base_revision": 9,
+                              "projection_sequence": number, "base_projection_sequence": number - 1,
+                              "changes": {"selected_ids": [str(number)]}})
+            bridge.post_json({"type": "command_result", "result": {
+                "command": "select", "ok": True, "request_id": str(number)}})
+        queued = json.loads(bridge.drain_outbound_envelope())["messages"]
+        self.assertEqual([m["type"] for m in queued], ["options", "ui_delta", "command_result"] * 2)
+        for options, projection, ack in zip(queued[::3], queued[1::3], queued[2::3]):
+            self.assertEqual(options["options"]["selected_ids"], projection["changes"]["selected_ids"])
+            self.assertEqual(projection["changes"]["selected_ids"], [ack["result"]["request_id"]])
+
     def test_canvas_http_drain_outbound_envelope_and_inbound_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bridge = CanvasHttpBridge(Path(tmp))
@@ -128,9 +147,15 @@ class R4StdioAndNativeDialogsTests(unittest.TestCase):
         # The window closes when the kernel's output ends without an allowed close.
         self.assertIn("onKernelExit()", source)
         if sys.platform == "win32":
-            host, status = ensure_webview2_host()
-            self.assertIsNotNone(host, f"CanvasWebViewHost compilation failed: {status}")
-            self.assertTrue(host.is_file())
+            # Compile the current source even if a running editor has the
+            # workspace copy locked or an older binary has a newer timestamp.
+            with tempfile.TemporaryDirectory() as folder:
+                sdk = Path(folder)
+                for dll in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
+                    shutil.copyfile(webview2_sdk_directory() / dll, sdk / dll)
+                host, status = ensure_webview2_host(sdk_directory=sdk)
+                self.assertIsNotNone(host, f"CanvasWebViewHost compilation failed: {status}")
+                self.assertIn(b"PostWebMessageAsString", host.read_bytes())
 
 
 if __name__ == "__main__":

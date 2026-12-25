@@ -15,6 +15,28 @@ python -m scripts.automation.webview2_automation --absolute --timeout 1800 --out
 
 首条命令运行两版日常工程，第二条独立运行 9.5 发行验收。两者均要求浏览器启动握手至工程可编辑 ≤2000 ms，覆盖层 P95 ≤33 ms，属性反馈 P95 ≤80 ms，选中和搜索 P95 各 ≤150 ms，切页覆盖层和实际 WASM 帧 P95 分别 ≤250 ms 和 ≤1000 ms，长帧比例 ≤5%。发行验收还要求绑定预检查和来源展开 P95 各 ≤150 ms。
 
+## 选中响应与首次切页
+
+以下命令使用两个固定大工程，默认各运行 30 轮和 1000 次压力操作。冻结版追加 `--exe <LVGLGui.exe>` 并更换输出目录。
+
+```powershell
+python -m scripts.automation.webview2_automation --layout release --release 9.5.0 --absolute --responsiveness --interaction-checks --out artifacts/perf/select9
+python -m scripts.automation.webview2_automation --layout 1x2000 --release 8.4.0 --responsiveness --interaction-checks --out artifacts/perf/select8
+```
+
+`--responsiveness` 检查原有交互样本并采集进程树峰值工作集。9.5 使用有绑定的发行工程。首次切页计入最大值。8.4 单页工程只检查同页选择和覆盖层。
+
+| 工程 | 选中 P50 | 选中 P95 | 覆盖层 P95 | 切页至 WASM P95 | 最慢切页 |
+|---|---:|---:|---:|---:|---:|
+| 9.5，四页各 500 个控件 | ≤16.7 ms | ≤50 ms | 切页及目标控件就绪 ≤220 ms | ≤350 ms | ≤1000 ms |
+| 8.4，单页 2000 个控件 | 记录 | ≤25 ms | 前端更新 ≤2 ms | 不适用 | 不适用 |
+
+`--interaction-checks` 在原有压力测试结束后追加画布指针和控件树点击。计时覆盖输入、对应回执、属性面板、选框和下一次动画帧。连续换选、重选、树选中各要求 P95 ≤50 ms。多页工程还要求切页后立即点选 P95 ≤65 ms，另记录紧接着的换选。每轮输入新的中文后立即切出、再切回，各自要求可见的真实 WASM 帧在 1000 ms 内同步，并核对返回页文字。可单独对无绑定的 `4x500` 工程使用这组检查。
+
+每个工程分别用源码和 Windows 包测试。每种启动方式使用三个独立的输出和用户数据目录，串行运行。首轮启用 `--interaction-checks`，另两轮保留 `--responsiveness` 并省略 `--interaction-checks`。每轮均检查原始选中和切页数据，不用三轮中位数替代单轮门槛。需要对照旧基线时，为 8.4 源码命令追加 `--baseline <同机原始报告.json>`。
+
+跨轮比较时先核对机器、版本、启动方式、工程哈希、窗口和 DPI。冷启动取三次从浏览器握手到工程可编辑的中位数，允许比同机旧版增加 5%。进程树工作集取未追加点选专项的两次测试中的较大峰值，与相同负载的旧版比较，允许增加 10%。这两项跨报告比较需要单独计算。旧版若没有进程树采样，使用当前 Python 测试入口，分别以 `--source` 和 `--exe` 指向旧版并加上 `--responsiveness` 补测。旧版不支持新交互场景时不要追加 `--interaction-checks`。
+
 ## 大型工程相对对照
 
 ```powershell

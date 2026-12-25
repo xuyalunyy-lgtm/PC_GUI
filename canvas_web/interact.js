@@ -350,6 +350,22 @@
       global.CanvasBridgeClient.intent({ type: "enter_component", id: node.id });
     },
 
+    previewSelection(ids, dispatch) {
+      const scene = this.scene;
+      scene.selected_ids = ids;
+      global.CanvasRenderer.updateInteraction(scene, this.roots);
+      // The edit session can veto a click before sending it to the host.
+      // Only roll back our own preview, never a newer click or scene refresh.
+      dispatch?.then?.(result => {
+        if (result?.ok !== false || this.scene !== scene || scene.selected_ids !== ids) return;
+        const confirmed = global.CanvasBridgeClient.options?.selected_ids;
+        if (!Array.isArray(confirmed)) return;
+        this.cancelDrag();
+        scene.selected_ids = confirmed.slice();
+        global.CanvasRenderer.updateInteraction(scene, this.roots);
+      });
+    },
+
     onContextMenu(ev) {
       ev.preventDefault();
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
@@ -370,11 +386,8 @@
       const selectedIds = (this.scene.selected_ids || []).includes(node.id)
         ? (this.scene.selected_ids || []).slice()
         : [node.id];
-      this.scene.selected_ids = selectedIds;
-      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
-      if (typeof global.EditorChrome.showWidgetContextMenu === "function") {
-        global.EditorChrome.showWidgetContextMenu(ev.clientX, ev.clientY, node, selectedIds);
-      }
+      const dispatch = global.EditorChrome.showWidgetContextMenu?.(ev.clientX, ev.clientY, node, selectedIds);
+      this.previewSelection(selectedIds, dispatch);
     },
 
     onDown(ev) {
@@ -478,9 +491,7 @@
       const ids = multi
         ? toggleId(currentIds, node && node.id)
         : (node && currentIds.length > 1 && currentIds.includes(node.id) ? currentIds.slice() : (node ? [node.id] : []));
-      global.CanvasBridgeClient.intent({ type: "select", ids, additive: multi });
-      this.scene.selected_ids = ids;
-      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
+      this.previewSelection(ids, global.CanvasBridgeClient.intent({ type: "select", ids, additive: multi }));
       if (!node && !multi) {
         if (ev.button === 0 || ev.button === undefined) {
           this.drag = { mode: "marquee", pointerId: ev.pointerId, startX: pt.x, startY: pt.y, stageRect: metrics.rect, stageScale: metrics.scale };
@@ -856,12 +867,10 @@
           return node.x < rect.x + rect.w && node.x + node.w > rect.x
             && node.y < rect.y + rect.h && node.y + node.h > rect.y;
         }).map((node) => node.id);
-        this.scene.selected_ids = ids;
         this._releasePointer(this.drag);
         this.drag = null;
         global.CanvasRenderer.updateMarquee(this.roots, null);
-        global.CanvasRenderer.updateInteraction(this.scene, this.roots);
-        global.CanvasBridgeClient.intent({ type: "select", ids: ids, additive: false });
+        this.previewSelection(ids, global.CanvasBridgeClient.intent({ type: "select", ids, additive: false }));
         return;
       }
       const activeNode = (this.scene.nodes || []).find((item) => item.id === this.drag.id);
@@ -956,9 +965,8 @@
       if (!this.scene || !(this.scene.selected_ids || []).length) return false;
       const node = this.getNode(this.scene.selected_ids[0]);
       if (!node || !node.parent) return false;
-      this.scene.selected_ids = [node.parent];
-      global.CanvasRenderer.updateInteraction(this.scene, this.roots);
-      global.CanvasBridgeClient.intent({ type: "select", ids: [node.parent], additive: false });
+      const ids = [node.parent];
+      this.previewSelection(ids, global.CanvasBridgeClient.intent({ type: "select", ids, additive: false }));
       return true;
     },
   };

@@ -1,5 +1,6 @@
 """Exercise project image ownership over the real canvas HTTP transport."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -112,6 +113,22 @@ class ProjectAssetTransportTests(unittest.TestCase):
         self.assertEqual(self.fetch(resources.url("shadow.png"))[0], 404)
         status, _, body = self.fetch("/assets/preview_fonts/cjk.bin")
         self.assertEqual((status, body), (200, font_bytes))
+
+    def test_versioned_fonts_never_return_another_subset_with_the_same_name(self) -> None:
+        path = "/assets/preview_fonts/cjk.bin"
+        old_url = path + "?v=" + hashlib.sha256(b"old").hexdigest()
+        for data in (b"old", b"new"):
+            folder = self.root / data.decode()
+            folder.mkdir()
+            (folder / "cjk.bin").write_bytes(data)
+            self.bridge.set_preview_font_root(folder)
+        self.assertEqual(self.fetch(path)[2], b"new")
+        self.assertEqual(self.fetch(old_url)[2], b"old")
+        self.assertEqual(self.fetch(path + "?v=" + hashlib.sha256(b"new").hexdigest())[2], b"new")
+        for suffix in ("?v=", "?v=wrong", "?v=" + "1" * 64, old_url[len(path):] + "&v=wrong"):
+            self.assertEqual(self.fetch(path + suffix)[0], 404)
+        (self.root / "old" / "cjk.bin").write_bytes(b"replaced")
+        self.assertEqual(self.fetch(old_url)[0], 404)
 
     def test_context_can_switch_while_an_old_asset_is_resolving(self) -> None:
         resolving = Event()

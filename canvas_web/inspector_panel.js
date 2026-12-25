@@ -6,6 +6,24 @@ window.createInspectorPanel = function ({
   bindingUnavailable, commandAvailable, commandAsync, getFormState, summaryBusy, queueComponentProperty,
 }) {
   const colorPalette = $("color-palette");
+  const emptyOptions = [];
+  const defaultParents = [{ id: "", label: "（页面）" }];
+  const optionSources = new WeakMap();
+
+  // Unchanged arrays retain their identity in a UI delta. Keep the option
+  // elements, but always reconcile the selected value with the actual input.
+  function syncOptions(select, source, createOptions) {
+    if (optionSources.get(select) === source) return;
+    select.replaceChildren(...createOptions(source));
+    optionSources.set(select, source);
+  }
+
+  function syncValue(input, value) {
+    const text = String(value ?? "");
+    if (input.value !== text || input.validity?.badInput || (text === "" && input.selectedIndex === -1)) {
+      input.value = text;
+    }
+  }
 
   const EVENT_LABELS = {
     clicked: "点击",
@@ -38,7 +56,9 @@ window.createInspectorPanel = function ({
     const type = widget && widget.type;
     const isContainer = !!(type && CONTAINER_TYPES.has(type)) && !multi;
     const managed = !!(widget && widget.managed_by_layout);
-    panel.hidden = multi || (!isContainer && !managed);
+    const hidden = multi || (!isContainer && !managed);
+    if (panel.hidden !== hidden) panel.hidden = hidden;
+    if (hidden) return;
     panel.querySelector(".layout-hint").hidden = !isContainer;
     $("layout-child-hint").hidden = !managed;
     $("btn-apply-layout").hidden = !isContainer && widget?.parent_layout_type !== "grid";
@@ -128,6 +148,28 @@ window.createInspectorPanel = function ({
     });
   }
 
+  // Keep the small-page datalist ready. On a large page, creating thousands
+  // of options should only be part of editing an action that needs a target.
+  const eagerEventTargetLimit = 200;
+  let eventWidgets = emptyOptions;
+  let listedWidgets = emptyOptions;
+  function syncEventTargets(needed) {
+    const rows = needed || eventWidgets.length <= eagerEventTargetLimit ? eventWidgets : emptyOptions;
+    if (rows === listedWidgets) return;
+    const list = $("event-target-options");
+    if (!list) return;
+    // Text and style edits change widget rows, but leave the target IDs intact.
+    if (rows.length !== listedWidgets.length || rows.some((row, i) => row?.id !== listedWidgets[i]?.id)) {
+      list.replaceChildren(...rows.filter(row => row?.id).map(row => new Option(String(row.id), String(row.id))));
+    }
+    listedWidgets = rows;
+  }
+
+  const eventTarget = $("props").elements.event_target;
+  eventTarget?.addEventListener("focus", () => {
+    if (!eventTarget.disabled) syncEventTargets(true);
+  });
+
   function setEventDependentFields(form) {
     if (!form) return;
     const action = String((form.elements.event_action && form.elements.event_action.value) || "");
@@ -144,6 +186,7 @@ window.createInspectorPanel = function ({
     Object.entries(visibility).forEach(([name, shown]) => {
       setFieldEnabled(form, name, supported && shown);
     });
+    syncEventTargets(supported && visibility.event_target);
     const valueInput = form.elements.event_value;
     const property = String((form.elements.event_property && form.elements.event_property.value) || "value");
     if (valueInput) {
@@ -211,9 +254,9 @@ window.createInspectorPanel = function ({
   function setFieldEnabled(form, name, enabled) {
     const input = form.elements[name];
     if (!input) return;
-    input.disabled = !enabled;
+    if (input.disabled !== !enabled) input.disabled = !enabled;
     const label = input.closest(".color-field, label");
-    if (label) label.hidden = !enabled;
+    if (label && label.hidden !== !enabled) label.hidden = !enabled;
     if (!enabled && input.hasAttribute("aria-invalid")) {
       input.removeAttribute("aria-invalid");
       input.classList.remove("is-invalid");
@@ -313,7 +356,9 @@ window.createInspectorPanel = function ({
     renderComponentSummary(widget, next, mixed, hasSelection);
     const selectionKey = JSON.stringify(next.selected_ids || []);
     if (colorPalette.open && colorPalette.dataset.selection !== selectionContextKey(next)) colorPalette.close();
+    eventWidgets = form.hidden ? emptyOptions : next.widgets || emptyOptions;
     if (form.hidden) {
+      syncEventTargets(false);
       form.dataset.selectionKey = selectionKey;
       delete form.dataset.contextKey;
       heading.textContent = "交互预览";
@@ -336,24 +381,23 @@ window.createInspectorPanel = function ({
     if (sameContext && (pending || unfinished ||
         colorPalette.open ||
         (form.contains(document.activeElement) && !document.activeElement.matches(".color-swatch")) ||
-        $("component-summary-name") === document.activeElement)) return;
-    form.dataset.contextKey = contextKey;
+        $("component-summary-name") === document.activeElement)) {
+      // Keep suggestions current without overwriting a draft or an IME composition.
+      syncEventTargets(eventTarget && !eventTarget.disabled);
+      return;
+    }
+    if (form.dataset.contextKey !== contextKey) form.dataset.contextKey = contextKey;
     const hasVideo = !!widget?.native_mp4 && !multi;
     $("video-properties").hidden = !hasVideo;
     $("video-filename").value = hasVideo ? widget.native_mp4 : "";
     $("btn-replace-video").hidden = !hasVideo || !desktopFileIo;
     const fontSelect = form.elements.font_id;
     if (fontSelect) {
-      const registered = Array.isArray(next?.project_fonts) ? next.project_fonts : [];
-      const wanted = String(widget?.font_id || "");
-      fontSelect.replaceChildren(
-        Object.assign(document.createElement("option"), { value: "", textContent: "工程默认字体" }),
-        ...registered.map((entry) => Object.assign(document.createElement("option"), {
-          value: entry.id,
-          textContent: `${entry.label || entry.id} (${entry.id})`,
-        }))
-      );
-      fontSelect.value = registered.some((e) => e.id === wanted) ? wanted : "";
+      const registered = Array.isArray(next?.project_fonts) ? next.project_fonts : emptyOptions;
+      syncOptions(fontSelect, registered, entries => [
+        new Option("工程默认字体", ""),
+        ...entries.map(entry => new Option(`${entry.label || entry.id} (${entry.id})`, entry.id)),
+      ]);
     }
     const fields = [
       "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
@@ -363,35 +407,36 @@ window.createInspectorPanel = function ({
     ];
     const textLabel = { tabview: "页签名称（每行一个）", table: "单元格（换行分行，| 或制表符分列）",
       dropdown: "选项（每行一个）", roller: "选项（每行一个）" }[type];
-    $("widget-text-label").textContent = textLabel || "文字";
-    form.elements.text.rows = textLabel ? 3 : 1;
+    if ($("widget-text-label").textContent !== (textLabel || "文字")) $("widget-text-label").textContent = textLabel || "文字";
+    if (form.elements.text.rows !== (textLabel ? 3 : 1)) form.elements.text.rows = textLabel ? 3 : 1;
     fields.forEach((name) => {
       const input = form.elements[name];
       if (!input) return;
       const label = input.closest(".color-field, label");
       if (mixed.has(name)) {
-        input.value = "";
-        input.placeholder = "混合值";
-        if (label) label.classList.add("is-mixed");
+        syncValue(input, "");
+        if (input.placeholder !== "混合值") input.placeholder = "混合值";
       } else {
         if (input.placeholder === "混合值") input.placeholder = input.dataset.placeholder || "";
-        if (label) label.classList.remove("is-mixed");
         if (["checked", "visible", "locked"].includes(name)) {
-          const fallback = name === "visible" ? true : false;
-          input.value = String(widget && widget[name] != null ? !!widget[name] : fallback);
+          syncValue(input, widget && widget[name] != null ? !!widget[name] : name === "visible");
         } else {
-          input.value = widget && widget[name] != null ? widget[name] : "";
+          syncValue(input, widget?.[name]);
         }
       }
       if (label) {
+        label.classList.toggle("is-mixed", mixed.has(name));
         if (label.classList.contains("color-field")) syncColorSwatch(input);
         const binding = !multi && widget?.binding?.[name];
         const source = sources[name] || (name === "pressed_bg_color" && widget?.pressed_bg_color ? "按下态 style" : "默认");
-        label.dataset.valueSource = source;
-        if (binding) label.dataset.sourceMark = "bound";
-        else if (source !== "默认" && !mixed.has(name)) label.dataset.sourceMark = "set";
-        else delete label.dataset.sourceMark;
-        label.title = (binding ? "数据绑定 · " : "") + "值来源：" + (mixed.has(name) ? "混合值" : source) + " · 预览：" + label.dataset.updateKind;
+        if (label.dataset.valueSource !== source) label.dataset.valueSource = source;
+        const mark = binding ? "bound" : source !== "默认" && !mixed.has(name) ? "set" : undefined;
+        if (label.dataset.sourceMark !== mark) {
+          if (mark) label.dataset.sourceMark = mark;
+          else delete label.dataset.sourceMark;
+        }
+        const title = (binding ? "数据绑定 · " : "") + "值来源：" + (mixed.has(name) ? "混合值" : source) + " · 预览：" + label.dataset.updateKind;
+        if (label.title !== title) label.title = title;
       }
     });
     updateOpacityPercent(form.elements.opa);
@@ -403,44 +448,19 @@ window.createInspectorPanel = function ({
     });
     const parentSelect = form.elements.parent;
     if (parentSelect) {
-      const options = (next && next.parent_options) || [{ id: "", label: "（页面）" }];
-      parentSelect.innerHTML = "";
-      options.forEach((item) => {
-        const option = document.createElement("option");
-        option.value = item.id || "";
-        option.textContent = item.label || item.id || "（页面）";
-        parentSelect.appendChild(option);
-      });
-      parentSelect.value = mixed.has("parent") ? "" : ((widget && widget.parent) || "");
+      syncOptions(parentSelect, next.parent_options || defaultParents, items =>
+        items.map(item => new Option(item.label || item.id || "（页面）", item.id || "")));
+      syncValue(parentSelect, mixed.has("parent") ? "" : widget?.parent);
       const parentLabel = parentSelect.closest("label");
       if (parentLabel) parentLabel.classList.toggle("is-mixed", mixed.has("parent"));
     }
     const pageSelect = form.elements.event_page;
     if (pageSelect) {
-      const current = (widget && widget.event_page) || "";
-      pageSelect.innerHTML = "";
-      const blank = document.createElement("option");
-      blank.value = "";
-      blank.textContent = "选择页面";
-      pageSelect.appendChild(blank);
-      ((next && next.pages) || knownPages).forEach((page) => {
-        const option = document.createElement("option");
-        option.value = page.name;
-        option.textContent = page.name + (page.initial ? " (初始)" : "");
-        pageSelect.appendChild(option);
-      });
-      pageSelect.value = current;
-    }
-    const targetList = $("event-target-options");
-    if (targetList && targetList.__widgets !== next.widgets) {
-      const previous = targetList.__widgets;
-      targetList.__widgets = next.widgets;
-      // Text and style edits change widget rows, but leave the target IDs intact.
-      if (!previous || previous.length !== next.widgets?.length
-          || previous.some((item, i) => item.id !== next.widgets[i].id)) {
-        targetList.replaceChildren(...(next.widgets || []).filter((item) => item && item.id)
-          .map((item) => new Option(String(item.id), String(item.id))));
-      }
+      syncOptions(pageSelect, next.pages || knownPages, pages => [
+        new Option("选择页面", ""),
+        ...pages.map(page => new Option(page.name + (page.initial ? " (初始)" : ""), page.name)),
+      ]);
+      syncValue(pageSelect, widget?.event_page);
     }
     if (form.elements.event_trigger) {
       const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
@@ -453,8 +473,9 @@ window.createInspectorPanel = function ({
     const triggerSelect = form.elements.event_trigger;
     if (triggerSelect && eventCapability) {
       const requested = (widget && widget.event_trigger) || triggerSelect.value;
-      triggerSelect.replaceChildren(...supportedEvents.map((eventName) => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
-      triggerSelect.value = supportedEvents.includes(requested) ? requested : (supportedEvents[0] || "");
+      syncOptions(triggerSelect, supportedEvents, events =>
+        events.map(eventName => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
+      syncValue(triggerSelect, supportedEvents.includes(requested) ? requested : (supportedEvents[0] || ""));
     }
     for (const name of ["id", ...LIVE_PROPERTY_FIELDS, "asset", "image_align"]) {
       setFieldEnabled(form, name, editable.has(name));
@@ -483,7 +504,7 @@ window.createInspectorPanel = function ({
     form.querySelector('[data-group="data"]').hidden = !canBind && !editable.has("value");
     renderComponentProps(widget, next, sources);
     renderLayoutPanel(widget, next);
-    form.dataset.selectionKey = selectionKey;
+    if (form.dataset.selectionKey !== selectionKey) form.dataset.selectionKey = selectionKey;
   }
 
   function renderComponentProps(widget, next, sources) {
@@ -491,7 +512,7 @@ window.createInspectorPanel = function ({
     const grid = host.querySelector("[data-role='component-props']");
     const defaults = widget?.component_prop_defaults || {};
     host.hidden = widget?.type !== "component" || next.selected_ids.length !== 1 || !Object.keys(defaults).length;
-    grid.replaceChildren();
+    if (grid.firstChild) grid.replaceChildren();
     if (host.hidden) return;
     const props = widget.component_props || {};
     Object.entries(defaults).forEach(([key, defaultValue]) => {

@@ -25,7 +25,7 @@
       name: "webview2",
       start: function (bridge) {
         global.chrome.webview.addEventListener("message", function (event) {
-          const envelope = event.data || {};
+          const envelope = typeof event.data === "string" ? JSON.parse(event.data) : event.data || {};
           bridge.handleEnvelope(envelope);
         });
       },
@@ -164,11 +164,46 @@
       this.push({ type: "request_ui_sync" });
     },
 
+    cancelPreviewFetch() {
+      this.pendingPreview?.controller.abort();
+      this.pendingPreview = null;
+    },
+
+    async fetchPreview(ref) {
+      const controller = new AbortController();
+      const { page, asset_context_token, lvgl_release, run_epoch } = this.options;
+      const current = () => this.pendingPreview?.controller === controller && this.revision === ref.document_revision
+        && this.options.page === page && this.options.asset_context_token === asset_context_token
+        && this.options.lvgl_release === lvgl_release && this.options.run_epoch === run_epoch;
+      this.pendingPreview = { controller, ref };
+      const timeout = global.setTimeout(() => controller.abort(), 3000);
+      try {
+        const response = await global.fetch("/api/preview", {
+          headers: { "X-Preview-Ticket": ref.ticket }, cache: "no-store", redirect: "error",
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Preview HTTP " + response.status);
+        const frame = await response.json();
+        if (!current()) return;
+        if (frame.type !== "preview_program" || frame.sequence !== ref.sequence || !frame.program || frame.ticket) {
+          throw new Error("Invalid preview response");
+        }
+        this.pendingPreview = null;
+        this.safeHandleInbound(frame, ref.bytes);
+      } catch (_error) {
+        if (current()) this.push({ type: "request_full_sync", inline_preview: true });
+      } finally {
+        if (this.pendingPreview?.controller === controller) this.pendingPreview = null;
+        global.clearTimeout(timeout);
+      }
+    },
+
     handleInbound(message, bytes) {
       if (!message || typeof message !== "object") return;
-      this._recordMessage("in", message, bytes);
       const type = String(message.type || "");
+      if (type !== "preview_program" || !message.ticket) this._recordMessage("in", message, bytes);
       if (type === "load") {
+        this.cancelPreviewFetch();
         const rev = Number(message.revision) || 0;
         this.previewBase = null;
         this.revision = rev;
@@ -188,6 +223,7 @@
           this.requestFullSync();
           return;
         }
+        this.cancelPreviewFetch();
         this.revision = rev;
         // The bridge owns its snapshot exclusively.  Applying patches in
         // place avoids structured-cloning the complete project on every
@@ -208,6 +244,8 @@
       }
       if (type === "scene") {
         if (message.revision != null && Number(message.revision) !== this.revision) return;
+        if (message.scene?.runtime_revision < this.pendingPreview?.ref.runtime_revision) return;
+        this.cancelPreviewFetch();
         if (message.options) Object.assign(this.options, message.options);
         if (this.onLoad) this.onLoad(null, this.revision, message.scene);
         return;
@@ -215,12 +253,21 @@
       if (type === "preview_program") {
         const revision = Number(message.document_revision);
         if (Number.isFinite(revision) && revision !== this.revision) return;
+        const pending = this.pendingPreview?.ref;
+        if (pending && (message.runtime_revision < pending.runtime_revision
+            || message.sequence < pending.sequence)) return;
         // Older hosts send untagged programs only for the original 9.5 SDK.
         const release = this.options.lvgl_release || "9.5.0";
         if ((message.lvgl_release || message.program?.lvgl_release || "9.5.0") !== release
             || (message.program && (message.program.lvgl_release || "9.5.0") !== release)) return;
         if ((message.page && this.options.page && message.page !== this.options.page)
+            || (message.resource_scope != null && message.resource_scope !== (this.options.asset_context_token || ""))
             || (message.program && (message.program.resource_scope || "") !== (this.options.asset_context_token || ""))) return;
+        this.cancelPreviewFetch();
+        if (message.ticket) {
+          void this.fetchPreview(message);
+          return;
+        }
         if (message.op_edits) {
           const base = this.previewBase;
           if (message.page !== this.options.page || message.resource_scope !== this.options.asset_context_token) return;
@@ -311,11 +358,21 @@
     },
 
     ready() {
-      this.push({ type: "ready", preview_op_edits: true });
+      this.push({ type: "ready", preview_op_edits: true,
+        preview_fetch: typeof global.fetch === "function" && typeof AbortController === "function" });
+    },
+
+    selectionContext(options = this.options) {
+      // Capture the page at input time. Flushing a property edit may advance
+      // the revision before this selection is actually dispatched.
+      const { page, run_epoch, asset_context_token, edit_scope } = options;
+      if (!page || run_epoch == null) return undefined;
+      return { page, run_epoch, asset_context_token, edit_scope: edit_scope || null };
     },
 
     intent(intent) {
       const payload = Object.assign({}, intent || {});
+      if (payload.type === "select") payload.selection_context = this.selectionContext();
       if (this.intentDispatcher) return this.intentDispatcher(payload);
       return this.sendIntent(payload);
     },
@@ -327,6 +384,9 @@
     },
 
     push(message) {
+      if (message.name === "select" || message.intent?.type === "select") {
+        this.onSelectionStart?.();
+      }
       const payload = Object.assign({}, message || {}, {
         sequence: ++this.sequence,
         kind: String(message && message.type || "message"),

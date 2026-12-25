@@ -1006,6 +1006,14 @@ internal static class Program
         Application.Run(form);
     }
 
+    private static void PostEditorEnvelope(CoreWebView2 core, string json)
+    {
+        // Large document loads can contain thousands of widget objects. Send
+        // them as UTF-16 once and parse them in the receiving JS context.
+        if (json.Length > 65536) core.PostWebMessageAsString(json);
+        else core.PostWebMessageAsJson(json);
+    }
+
     private static Task RelayStdioOutboundAsync(
         CoreWebView2 core,
         string editorDocument,
@@ -1058,7 +1066,7 @@ internal static class Program
                     web.BeginInvoke(new Action(() =>
                     {
                         if (!web.IsDisposed && IsEditorDocument(editorDocument, core.Source))
-                            core.PostWebMessageAsJson(json);
+                            PostEditorEnvelope(core, json);
                     }));
                 }
                 catch (Exception ex)
@@ -1103,7 +1111,7 @@ internal static class Program
                 web.BeginInvoke(new Action(() =>
                 {
                     if (!web.IsDisposed && IsEditorDocument(editorDocument, core.Source))
-                        core.PostWebMessageAsJson(json);
+                        PostEditorEnvelope(core, json);
                 }));
             }
             catch (Exception ex)

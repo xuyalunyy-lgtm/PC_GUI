@@ -89,7 +89,7 @@ class WorkspaceSettingsMixin:
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             pass
 
-    def _save_workspace_settings(self) -> None:
+    def _save_workspace_settings(self, *, report_errors: bool = False) -> None:
         self._workspace_layout["page_panel_height"] = self._normalize_page_panel_height(
             self._workspace_layout.get("page_panel_height", 260)
         )
@@ -107,7 +107,8 @@ class WorkspaceSettingsMixin:
                 json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             )
         except OSError:
-            pass
+            if report_errors:
+                raise
 
     @staticmethod
     def _normalize_recent_projects(items: list[Any], *, limit: int = 10) -> list[str]:
@@ -286,4 +287,4 @@ class WorkspaceSettingsMixin:
             mode = str(layout["zoom_mode"] or "fit")
             self._workspace_layout["zoom_mode"] = mode if mode in {"fit", "manual"} else "fit"
             self._canvas_scale_mode = "fit" if self._workspace_layout["zoom_mode"] == "fit" else "manual"
-        self._save_workspace_settings()
+        self._save_workspace_settings(report_errors=True)

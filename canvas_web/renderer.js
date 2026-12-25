@@ -581,6 +581,12 @@
         existing.delete(id);
       }
     }
+    // Bringing a widget to the front should move that single element. A
+    // forward walk alone would detach every sibling following the widget.
+    const front = nextOrder[nextOrder.length - 1];
+    if (order && front !== order[order.length - 1] && existing.has(front)) {
+      screen.appendChild(existing.get(front));
+    }
     let cursor = screen.firstChild;
     for (const node of ordered) {
       const current = existing.get(node.id);
@@ -599,7 +605,7 @@
   // The outlines are decorative. On a dense page a separate dashed DOM
   // border per item makes the browser repaint the entire stack on zoom.
   // Keep the selection, handles, layout labels and hit testing independent.
-  function paintDenseBounds(scene, assist) {
+  function paintDenseBounds(scene, assist, leaf) {
     const { width, height } = scene.screen;
     let layer = assist.__boundsLayer;
     if (!layer) {
@@ -613,8 +619,39 @@
     }
     const { canvas, ctx, rectangles } = layer;
     const scale = width * height <= 524288 ? 2 : 1;
-    if (layer.width === width && layer.height === height && rectangles.size === scene.nodes.length
-        && scene.nodes.every(node => {
+    const sameSize = layer.width === width && layer.height === height && rectangles.size === scene.nodes.length;
+    const previous = sameSize && leaf && ctx.clip && rectangles.get(leaf.id);
+    if (previous) {
+      // Clip to whole backing pixels. A long move should not repaint the
+      // strip between the two outlines, and overlapping clips must draw once.
+      const regions = [];
+      for (const { x, y, w, h } of [previous, leaf]) {
+        if (w <= 1 || h <= 1 || x >= width || y >= height || x + w <= 0 || y + h <= 0) continue;
+        regions.push({
+          left: Math.max(0, Math.floor(x * scale) / scale),
+          top: Math.max(0, Math.floor(y * scale) / scale),
+          right: Math.min(width, Math.ceil((x + w) * scale) / scale),
+          bottom: Math.min(height, Math.ceil((y + h) * scale) / scale),
+        });
+      }
+      const { id, x, y, w, h } = leaf;
+      rectangles.set(id, { x, y, w, h });
+      if (!regions.length) return true;
+      ctx.save();
+      try {
+        ctx.beginPath();
+        for (const { left, top, right, bottom } of regions) {
+          ctx.clearRect(left, top, right - left, bottom - top);
+          ctx.rect(left, top, right - left, bottom - top);
+        }
+        ctx.clip();
+        drawDenseOutlines(layer, scale, rectangles.values(), regions);
+      } finally {
+        ctx.restore();
+      }
+      return true;
+    }
+    if (sameSize && scene.nodes.every(node => {
           const old = rectangles.get(node.id);
           return old && old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
         })) return true;
@@ -627,6 +664,12 @@
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, width, height);
     rectangles.clear();
+    drawDenseOutlines(layer, scale, scene.nodes);
+    return true;
+  }
+
+  function drawDenseOutlines(layer, scale, nodes, regions) {
+    const { ctx, width, height, rectangles } = layer;
     // Per-paint cache only, bounded even for many distinct widget sizes.
     const stamps = new Map();
     function outline(target, x, y, w, h) {
@@ -636,9 +679,10 @@
       target.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, 2.5);
       target.stroke();
     }
-    for (const { id, x, y, w, h } of scene.nodes) {
-      rectangles.set(id, { x, y, w, h });
+    for (const { id, x, y, w, h } of nodes) {
+      if (!regions) rectangles.set(id, { x, y, w, h });
       if (w <= 1 || h <= 1 || x >= width || y >= height || x + w <= 0 || y + h <= 0) continue;
+      if (regions && !regions.some(r => x < r.right && y < r.bottom && x + w > r.left && y + h > r.top)) continue;
       const key = w + "x" + h;
       let stamp = stamps.get(key);
       if (!stamp && stamps.size < 16 && w * h <= 16384 && Number.isInteger(w) && Number.isInteger(h)) {
@@ -655,7 +699,6 @@
       if (stamp) ctx.drawImage(stamp, x, y, w, h);
       else outline(ctx, x, y, w, h);
     }
-    return true;
   }
 
   function updateAssist(scene, assist) {
@@ -806,7 +849,7 @@
     existing.forEach((box, id) => { if (!selected.has(id) || !nodes.has(id)) { box.remove(); existing.delete(id); } });
   }
 
-  function paintChangedNodes(scene, roots, changed, options) {
+  function paintChangedNodes(scene, roots, changed, options, leafOnly = true) {
     const layer = roots.assist.__boundsLayer;
     let boundsChanged = false;
     for (const changedNode of changed) {
@@ -825,14 +868,14 @@
         if (guide) updateRect(guide, changedNode);
       }
     }
-    if (boundsChanged) paintDenseBounds(scene, roots.assist);
+    if (boundsChanged) paintDenseBounds(scene, roots.assist, leafOnly && changed.length === 1 && changed[0]);
     updateSelection(scene, roots.selection);
   }
 
   /** Selection updates leave both the widget stack and the layout assist alone. */
   function updateInteraction(scene, roots, changedNode, options) {
     if (!scene || !roots) return;
-    paintChangedNodes(scene, roots, changedNode ? [changedNode] : [], options);
+    paintChangedNodes(scene, roots, changedNode ? [changedNode] : [], options, false);
   }
 
   function updateTransientNode(node, roots, base) {

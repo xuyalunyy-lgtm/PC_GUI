@@ -139,6 +139,7 @@ class UiProjectionMixin:
         include_analysis: bool = True,
         lean: bool | None = None,
         include_catalog: bool = False,
+        selection_interaction_id: str | None = None,
     ) -> None:
         if self._on_ui is None:
             return
@@ -151,11 +152,17 @@ class UiProjectionMixin:
             include_catalog=include_catalog,
         )
         self._post_canvas_options(state.get("options"))
+        if selection_interaction_id:
+            state["selection_interaction_id"] = selection_interaction_id
         self._on_ui(self.format_ui_message(state))
 
     def _generator_api_version(self, spec: dict[str, Any] | None = None) -> str:
         data = spec or self._document.spec
         return f"v{resolve_generation_target(data)}"
+
+    @staticmethod
+    def _large_project(spec: dict[str, Any]) -> bool:
+        return sum(len(page.get("widgets") or ()) for page in spec.get("pages", ())) >= 1000
 
     def _compute_ui_analysis(
         self,
@@ -165,6 +172,7 @@ class UiProjectionMixin:
         include_code: bool = True,
         change_set: dict[str, Any] | None = None,
         resources: ProjectAssets | None = None,
+        background: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         resources = resources or self._resources
@@ -174,25 +182,31 @@ class UiProjectionMixin:
             previous_issues = previous.get("issue_objects") if isinstance(previous, dict) else None
             previous_key = previous.get("key") if isinstance(previous, dict) else None
             previous_spec = getattr(self, "_ui_analysis_spec", None)
+            check = diagnose_project
+            kwargs = dict(resources=resources, generator=generator, revision=key, include_pass=False)
             if previous_key == key - 1 and isinstance(previous_spec, dict) and isinstance(previous_issues, list):
-                diagnosed = diagnose_project_incremental(
-                    spec,
-                    previous_spec=previous_spec,
-                    previous_issues=previous_issues,
-                    change_set=change_set,
-                    resources=resources,
-                    generator=generator,
-                    revision=key,
-                    include_pass=False,
-                )
-            else:
-                diagnosed = diagnose_project(
-                    spec,
-                    resources=resources,
-                    generator=generator,
-                    revision=key,
-                    include_pass=False,
-                )
+                check = diagnose_project_incremental
+                kwargs.update(previous_spec=previous_spec, previous_issues=previous_issues, change_set=change_set)
+            diagnosed = None
+            if background and self._analysis_worker_enabled and self._large_project(spec):
+                # CPU-heavy validation in another Python thread still stalls
+                # the command pipe. Spawn lazily, with at most one snapshot in
+                # flight. Only this session can publish the resulting issues.
+                try:
+                    from concurrent.futures import ProcessPoolExecutor
+                    from multiprocessing import get_context
+                    with self._command_lock:
+                        if not self._closing and self._analysis_pool is None:
+                            self._analysis_pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
+                        pool = self._analysis_pool
+                    if pool is not None:
+                        diagnosed = pool.submit(check, spec, **kwargs).result()
+                except Exception:  # A restricted host may disallow child processes.
+                    if not self._closing:
+                        self.logger.exception("后台诊断进程不可用，切回编辑器内诊断")
+                        self._analysis_worker_enabled = False
+            if diagnosed is None:
+                diagnosed = check(spec, **kwargs)
             issues = issues_to_ui(diagnosed)
         except Exception as exc:  # noqa: BLE001
             issues = [{
@@ -260,7 +274,7 @@ class UiProjectionMixin:
             result = None
             try:
                 result = self._compute_ui_analysis(snapshot, revision, resources=resources,
-                                                   include_code=False, change_set=change_set)
+                                                   include_code=False, change_set=change_set, background=True)
             finally:
                 with self._command_lock:
                     self._ui_analysis_running = False

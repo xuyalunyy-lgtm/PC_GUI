@@ -53,8 +53,10 @@ class CanvasBridge:
     def mark_ready(self) -> None:
         self.set_state(CanvasState.READY)
 
-    def load(self, snapshot: dict[str, Any], revision: int) -> dict[str, Any]:
-        self.snapshot = copy.deepcopy(snapshot)
+    def load(self, snapshot: dict[str, Any], revision: int, *, published: bool = False) -> dict[str, Any]:
+        # Only the editor's copy-on-write document can share its published
+        # root. The public API still isolates ordinary mutable inputs.
+        self.snapshot = snapshot if published else copy.deepcopy(snapshot)
         self.revision = int(revision)
         self._expected_web_revision = self.revision
         message = {
