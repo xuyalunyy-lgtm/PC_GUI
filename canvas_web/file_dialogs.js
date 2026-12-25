@@ -14,6 +14,10 @@
     const commandAsync = deps.commandAsync;
     const showToast = deps.showToast || (() => {});
     const onDslSaved = deps.onDslSaved || (() => {});
+    const postHostMessage = deps.postHostMessage || ((message) => {
+      const webview = typeof window !== "undefined" && window.chrome && window.chrome.webview;
+      if (webview) webview.postMessage(message);
+    });
     let confirmResolver = null;
 
     function askConfirm(title, hint, buttons) {
@@ -114,11 +118,47 @@
       return result;
     }
 
+    // Answers the host's close_request. Only the kernel's acknowledgement lets the
+    // native window close; every other outcome posts close_cancelled.
+    async function handleCloseRequest(requestId) {
+      if (!requestId) return;
+      let allowed = false;
+      try {
+        const flushed = await flushPendingEdits();
+        if (!flushed.ok) return;
+        const close = { close_request_id: requestId };
+        let result = await commandAsync("request_close", Object.assign({}, flushed.payload, close));
+        if (result.needs_confirm === "dirty") {
+          const choice = await askConfirm("退出前有未保存修改", "保存失败或取消将保持窗口打开。", [
+            { label: "取消", value: "cancel" },
+            { label: "放弃并退出", value: "discard" },
+            { label: "保存并退出", value: "save", primary: true },
+          ]);
+          const action = choice || "cancel";
+          const state = getLastUiState();
+          if (action === "save" && getDesktopFileIo() && !(state && state.document_path)) {
+            // Only the host shows file dialogs: an untitled project is saved through
+            // the normal Save flow first, then confirm_close saves to that file.
+            const saved = await saveProject(false);
+            if (!saved || !saved.ok) return;
+          }
+          const edits = action === "save" ? await flushPendingEdits() : { ok: true, payload: {} };
+          if (!edits.ok) return;
+          result = await commandAsync("confirm_close", Object.assign({}, edits.payload, close, { action }));
+        }
+        allowed = result.allow === true && result.close_request_id === requestId;
+        if (!allowed && result.error && $("status")) $("status").textContent = result.error;
+      } finally {
+        if (!allowed) postHostMessage({ type: "host_control", name: "close_cancelled", request_id: requestId });
+      }
+    }
+
     return {
       askConfirm,
       cancelConfirm,
       isConfirmOpen: () => !!confirmResolver,
       handleExternalConflict,
+      handleCloseRequest,
       saveProject,
     };
   }

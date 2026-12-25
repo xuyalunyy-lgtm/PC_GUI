@@ -22,12 +22,49 @@ from domain.project import normalize_project, validate_project, validate_spec
 from infrastructure.assets import materialize_dependencies
 from infrastructure.project_assets import ProjectAssets
 
-_TEXT_ALIGN_TOKENS = {
-    "left": "LV_TEXT_ALIGN_LEFT",
-    "center": "LV_TEXT_ALIGN_CENTER",
-    "right": "LV_TEXT_ALIGN_RIGHT",
-    "auto": "LV_TEXT_ALIGN_AUTO",
-}
+# lv_text_align_t, in declaration order (lv_text.h in LVGL 9.5, lv_txt.h in 8.4).
+# The device emitters spell the C token; the WASM preview receives the number.
+TEXT_ALIGN_CODES = {"auto": 0, "left": 1, "center": 2, "right": 3}
+_TEXT_ALIGN_TOKENS = {name: f"LV_TEXT_ALIGN_{name.upper()}" for name in TEXT_ALIGN_CODES}
+
+
+def text_align_token(value: Any) -> str:
+    token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
+    if not token:
+        raise ValueError(f"unsupported text_align '{value}'")
+    return token
+
+
+# Local style setters LVGL 9 renamed; LVGL 8.4 only has the old names.
+LVGL8_STYLE_SETTERS = {"transform_rotation": "transform_angle", "transform_scale": "transform_zoom"}
+
+
+def local_style_calls(props: Mapping[str, Any], lvgl_version: str = "9") -> list[tuple[str, str]]:
+    """``(property, C value)`` pairs for ``lv_obj_set_style_<property>`` from plain DSL style values.
+
+    Colours, text_align, bg_grad_dir and numbers are converted; LVGL 8 gets its
+    own setter names, and its single zoom for transform_scale_x/y (which must
+    then be equal).  Callers handle fonts, design tokens and part-specific keys.
+    """
+    calls = []
+    v8 = str(lvgl_version) == "8"
+    for key, value in props.items():
+        if key.endswith("_color"):
+            expr = f"lv_color_hex(0x{str(value)[1:].upper()})"
+        elif key == "text_align":
+            expr = text_align_token(value)
+        elif key == "bg_grad_dir":
+            expr = f"LV_GRAD_DIR_{str(value).upper()}"
+        else:
+            expr = str(int(value))
+        if v8 and key in {"transform_scale_x", "transform_scale_y"}:
+            if props.get("transform_scale_x", 256) != props.get("transform_scale_y", 256):
+                raise ValueError("LVGL 8 仅支持等比缩放，请使用 transform_scale")
+            if key == "transform_scale_y" and "transform_scale_x" in props:
+                continue
+            key = "transform_scale"
+        calls.append((LVGL8_STYLE_SETTERS.get(key, key) if v8 else key, expr))
+    return calls
 
 _LVGL9_STYLE_PROP_MAP = {
     "shadow_ofs_x": "shadow_offset_x",
@@ -147,10 +184,7 @@ def emit_const_style_tables(
                 elif key == "align":
                     field_expr = f".num = LV_ALIGN_{str(value).upper()}"
                 elif key == "text_align":
-                    token = _TEXT_ALIGN_TOKENS.get(str(value).lower())
-                    if not token:
-                        raise ValueError(f"unsupported text_align '{value}'")
-                    field_expr = f".num = {token}"
+                    field_expr = f".num = {text_align_token(value)}"
                 else:
                     field_expr = f".num = {int(value)}"
                 if key == "pad_all":
@@ -280,8 +314,8 @@ def materialize_generation_assets(
 ) -> tuple[list[Path], list[str]]:
     """Materialize image/asset dependencies and packaged display fonts into ``out``.
 
-    Device fonts hold per size only the characters that can render at it; the
-    simulator, which applies live edits, asks for every character instead.
+    Device fonts hold per size only the characters that can render at it;
+    ``per_size_fonts=False`` keeps every character at every size.
     """
     prep.display_spec["lvgl_version"] = lvgl_version
     dep_paths = list(materialize_dependencies(

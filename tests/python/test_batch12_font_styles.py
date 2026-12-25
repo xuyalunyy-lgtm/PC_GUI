@@ -100,8 +100,13 @@ class FramedContainerTextTests(unittest.TestCase):
     def test_v2_text_color_reaches_the_content_object_like_the_font(self) -> None:
         for label, extra, options, _ in (V2, V2_LVGL8):
             with self.subTest(label):
-                page = _generate(_project(FRAMED, CHILD, **extra), **options)["pages/ui_page_main.c"]
-                self.assertIn("lv_obj_set_style_text_color(page->box, lv_color_hex(0xC00000), LV_PART_MAIN);", page)
+                files = _generate(_project(FRAMED, CHILD, **extra), **options)
+                page = files["pages/ui_page_main.c"].replace("(lv_style_t *)", "")
+                # v2 pools the colour like v4 (codegen.framed): on the content object, not the frame.
+                content = _attached(page, files["ui_styles.c"], "page->box")
+                self.assertIn("LV_STYLE_TEXT_COLOR", content)
+                self.assertIn("LV_COLOR_MAKE(0xC0, 0x00, 0x00)", content)
+                self.assertNotIn("LV_STYLE_TEXT_COLOR", _attached(page, files["ui_styles.c"], "page->box__visual"))
                 self.assertIn("lv_obj_set_style_text_font(page->box, &ui_project_font_20, LV_PART_MAIN);", page)
 
 

@@ -52,12 +52,14 @@ class PreviewProgramTests(unittest.TestCase):
         self.assertIn("set_text", ops)
         create_kinds = {item["kind"] for item in program.ops if item["op"] == "create"}
         self.assertEqual(create_kinds, {"label", "button"})
+        # CJK by default, as on the device: one page font that every widget inherits.
+        default_fonts = [item for item in program.ops if item["op"] == "set_default_font"]
+        self.assertEqual([(item["size"], item["family"]) for item in default_fonts], [(14, "cjk")])
         font_family_ops = [
             item for item in program.ops
             if item["op"] == "apply_style" and item.get("name") == "font_family"
         ]
-        self.assertGreaterEqual(len(font_family_ops), 2)
-        self.assertTrue(all(item.get("value") == "cjk" for item in font_family_ops))
+        self.assertEqual(font_family_ops, [])
 
     def test_toggles_emit_only_checked_state_including_runtime_and_value_only_inputs(self) -> None:
         for kind in ("switch", "checkbox", "led"):

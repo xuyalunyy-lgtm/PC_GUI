@@ -2,10 +2,11 @@
 """LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
 from __future__ import annotations
 from codegen.component_props import instance_assets, instance_fields
+from codegen.framed import emit_follow_state_callback, follow_state_registration, frame_objects
 from codegen.v2_widgets import (
     _POOLED_STYLE_KEYS, _creator, _emit_font_fixups, _emit_image_source, _emit_layout, _emit_motion,
     _emit_widget_style_rules, _size_expr, _style_fingerprint, _widget_creation,
-    emit_component_files, register_pooled_style, resolve_pooled_style,
+    emit_component_files, frame_follows_state, pooled_style_sets, register_pooled_style,
 )
 from codegen.widget_content import content_parent, emit_content, emit_initial_state
 from codegen.widget_emit_shared import (
@@ -47,7 +48,7 @@ from codegen.runtime_state import (
     has_mutable_route_widgets,
 )
 from codegen.c_support import BEGIN, END, c_utf8_string
-from domain.project import CONTAINER_TYPES, normalize_project, validate_spec
+from domain.project import normalize_project, validate_spec
 from domain.focus import is_focusable
 from infrastructure.assets import materialize_dependencies
 from infrastructure.project_assets import ProjectAssets
@@ -61,14 +62,8 @@ def _collect_project_style_pool(project: ProjectIR) -> dict[str, dict[str, Any]]
     pooled: dict[str, dict[str, Any]] = {}
     for scope in (*project.pages, *project.components):
         for widget in scope.widgets:
-            if not widget.style:
-                continue
-            for style_props in (widget.style.props, *(rule.props for rule in widget.style.rules)):
-                if not style_props:
-                    continue
-                props = {k: style_props[k] for k in _POOLED_STYLE_KEYS if k in style_props and not is_token(style_props[k])}
-                if props:
-                    register_pooled_style(pooled, props)
+            for *_selector, props in pooled_style_sets(widget):
+                register_pooled_style(pooled, props)
     return pooled
 
 
@@ -338,7 +333,7 @@ def emit_page_files(
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
-        source.line("void ui_live_register(const char *id, lv_obj_t *obj);")
+        source.line("void ui_sim_widget_created(lv_obj_t *obj);")
     source.blank()
     source.line(BEGIN)
     has_keyboard = any(widget.type == "keyboard" for widget in page.widgets)
@@ -363,22 +358,22 @@ def emit_page_files(
     local_pooled: dict[str, dict[str, Any]] = {}
     page_uses_pooled = False
     for widget in page.widgets:
-        if not widget.style:
-            continue
-        style_dicts = [widget.style.props, *(rule.props for rule in widget.style.rules)]
-        for style_props in style_dicts:
-            if not style_props:
-                continue
-            props = {key: style_props[key] for key in _POOLED_STYLE_KEYS if key in style_props and not is_token(style_props[key])}
-            if props:
-                page_uses_pooled = True
-                if style_pool is None:
-                    register_pooled_style(local_pooled, props)
+        for *_selector, props in pooled_style_sets(widget):
+            page_uses_pooled = True
+            if style_pool is None:
+                register_pooled_style(local_pooled, props)
     pooled = style_pool if style_pool is not None else local_pooled
     # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
     styles_include = source.mark()
     if style_pool is None and local_pooled:
         _emit_const_styles(source, local_pooled, project.lvgl_version)
+    if any(widget.visual_ident and frame_follows_state(widget) for widget in page.widgets):
+        emit_follow_state_callback(source, project.lvgl_version)
+
+    def framed(target: WidgetIR) -> tuple[str, ...]:
+        """A framed container's content object and frame: visibility, opacity and state reach both."""
+        return frame_objects(f"page->{target.c_ident}", f"page->{target.visual_ident}" if target.visual_ident else None)
+
     # event callbacks
     for widget in page.widgets:
         for event in widget.events:
@@ -396,11 +391,13 @@ def emit_page_files(
             elif action == "show":
                 target = by_id.get(str(event.payload.get("target")))
                 if target:
-                    source.line(f"if (page->{target.c_ident}) lv_obj_remove_flag(page->{target.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+                    for obj in framed(target):
+                        source.line(f"if ({obj}) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
             elif action == "hide":
                 target = by_id.get(str(event.payload.get("target")))
                 if target:
-                    source.line(f"if (page->{target.c_ident}) lv_obj_add_flag(page->{target.c_ident}, LV_OBJ_FLAG_HIDDEN);")
+                    for obj in framed(target):
+                        source.line(f"if ({obj}) lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
             elif action == "toggle":
                 target = by_id.get(str(event.payload.get("target")))
                 if target:
@@ -408,6 +405,9 @@ def emit_page_files(
                     source._indent += 1
                     source.line(f"if (lv_obj_has_state(page->{target.c_ident}, LV_STATE_CHECKED)) lv_obj_remove_state(page->{target.c_ident}, LV_STATE_CHECKED);")
                     source.line(f"else lv_obj_add_state(page->{target.c_ident}, LV_STATE_CHECKED);")
+                    for frame in framed(target)[1:]:
+                        source.line(f"if ({frame}) {{ if (lv_obj_has_state(page->{target.c_ident}, LV_STATE_CHECKED)) lv_obj_add_state({frame}, LV_STATE_CHECKED); "
+                                    f"else lv_obj_remove_state({frame}, LV_STATE_CHECKED); }}")
                     source._indent -= 1
                     source.line("}")
             elif action == "callback":
@@ -420,9 +420,11 @@ def emit_page_files(
                 if target:
                     obj = f"page->{target.c_ident}"
                     if prop == "visible":
-                        source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+                        for item in framed(target):
+                            source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({item}, LV_OBJ_FLAG_HIDDEN);")
                     elif prop == "checked":
-                        source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({obj}, LV_STATE_CHECKED);")
+                        for item in framed(target):
+                            source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({item}, LV_STATE_CHECKED);")
                     elif prop == "value" and target.type in {"slider", "bar", "arc", "spinbox"}:
                         setter = f"lv_{target.type}_set_value"
                         if target.type in {"arc", "spinbox"}:
@@ -445,7 +447,8 @@ def emit_page_files(
                         elif target.type == "button" and target.button_label_ident:
                             source.line(f"if (page->{target.button_label_ident}) lv_label_set_text_static(page->{target.button_label_ident}, {text});")
                     elif prop == "opa":
-                        source.line(f"lv_obj_set_style_opa({obj}, {int(value)}, LV_PART_MAIN);")
+                        for item in framed(target):
+                            source.line(f"lv_obj_set_style_opa({item}, {int(value)}, LV_PART_MAIN);")
             source.end_block()
 
     source.blank()
@@ -506,14 +509,16 @@ def emit_page_files(
             source.line(f"page->{widget.c_ident} = {_widget_creation(widget, parent_c, project.lvgl_version)};")
         source.line(f"if (!page->{widget.c_ident}) goto fail;")
         if widget.needs_visual_frame and widget.visual_ident:
+            # Style-less content object of a framed container (codegen.framed).
             source.line(f"lv_obj_remove_style_all(page->{widget.c_ident});")
-            source.line(f"lv_obj_set_style_pad_all(page->{widget.c_ident}, 0, LV_PART_MAIN);")
         if widget.type != "keyboard":
             if not skip_pos:
                 source.line(f"lv_obj_set_pos(page->{widget.c_ident}, {_size_expr(widget.x)}, {_size_expr(widget.y)});")
             source.line(f"lv_obj_set_size(page->{widget.c_ident}, {_size_expr(widget.width)}, {_size_expr(widget.height)});")
         parents[widget.user_id] = content_parent(f"page->{widget.c_ident}", widget.content)
-        if widget.type in CONTAINER_TYPES and not widget.needs_visual_frame:
+        # Only plain containers opt out of scrolling (as in v3/v4 and the preview);
+        # list, table, tabview and tileview keep LVGL's own scrolling.
+        if widget.type in {"container", "custom_container"}:
             if widget.props.get("scrollable"):
                 source.line(f"lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_SCROLLABLE);")
             else:
@@ -565,27 +570,20 @@ def emit_page_files(
             )
         emit_initial_state(source, f"page->{widget.c_ident}", widget.type, widget.props.get("checked"), widget.props.get("value"))
         _emit_layout(source, widget, f"page->{widget.c_ident}", project.lvgl_version)
-        if widget.style and widget.style.props:
-            props = {key: widget.style.props[key] for key in _POOLED_STYLE_KEYS if key in widget.style.props and not is_token(widget.style.props[key])}
-            if props:
-                style = f"&ui_style_{resolve_pooled_style(pooled, props)}"
-                if project.lvgl_version == "8":
-                    # v8 supports const styles but its attachment API lacks const.
-                    style = f"(lv_style_t *){style}"
-                source.line(f"lv_obj_add_style(page->{widget.visual_ident or widget.c_ident}, {style}, LV_PART_MAIN);")
-                if widget.visual_ident and "text_color" in props:
-                    # The frame draws no text: children inherit their colour from the content object.
-                    source.line(f"lv_obj_set_style_text_color(page->{widget.c_ident}, lv_color_hex(0x{props['text_color'][1:]}), LV_PART_MAIN);")
+        frame = f"page->{widget.visual_ident}" if widget.visual_ident else None
         _emit_widget_style_rules(source, widget, f"page->{widget.c_ident}", embed_font, pooled=True, style_pool=pooled, version=project.lvgl_version,
-                                 default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
+                                 default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids),
+                                 frame=frame)
+        if frame and frame_follows_state(widget):
+            source.line(follow_state_registration(f"page->{widget.c_ident}", frame, project.lvgl_version))
         _emit_font_fixups(source, widget, f"page->{widget.c_ident}", embed_font, project.lvgl_version,
                           default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
         if live_preview:
-            source.line(f'ui_live_register("{widget.user_id}", page->{widget.c_ident});')
+            source.line(f"ui_sim_widget_created(page->{widget.c_ident});")
             if widget.visual_ident:
-                source.line(f'ui_live_register("{widget.user_id}__visual", page->{widget.visual_ident});')
+                source.line(f"ui_sim_widget_created(page->{widget.visual_ident});")
         for event in widget.events:
             code = _event_code(event.name, event.dsl_path)
             source.line(f"lv_obj_add_event_cb(page->{widget.c_ident}, {widget.c_ident}_{event.name}_event_cb, {code}, page);")
@@ -706,20 +704,24 @@ def emit_page_files(
                 w.line("}")
 
     def checked_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
-        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_add_state(page->{widget.c_ident}, LV_STATE_CHECKED); else lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_CHECKED); }}")
+        for obj in framed(widget):
+            w.line(f"if ({obj}) {{ if (value) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
 
     def visible_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
-        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_remove_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(page->{widget.c_ident}, LV_OBJ_FLAG_HIDDEN); }}")
+        for obj in framed(widget):
+            w.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
 
     def enabled_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
-        w.line(f"if (page->{widget.c_ident}) {{ if (value) lv_obj_remove_state(page->{widget.c_ident}, LV_STATE_DISABLED); else lv_obj_add_state(page->{widget.c_ident}, LV_STATE_DISABLED); }}")
+        for obj in framed(widget):
+            w.line(f"if ({obj}) {{ if (value) lv_obj_remove_state({obj}, LV_STATE_DISABLED); else lv_obj_add_state({obj}, LV_STATE_DISABLED); }}")
 
     def asset_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         if widget.type == "image":
             w.line(f"if (page->{widget.c_ident}) lv_image_set_src(page->{widget.c_ident}, value);")
 
     def bg_color_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
-        w.line(f"if (page->{widget.c_ident}) lv_obj_set_style_bg_color(page->{widget.c_ident}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
+        obj = framed(widget)[-1]  # a framed container draws its background on the frame
+        w.line(f"if ({obj}) lv_obj_set_style_bg_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
 
     def text_color_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         target = widget.arc_label_ident if widget.type == "arc" and widget.arc_label_ident else widget.c_ident

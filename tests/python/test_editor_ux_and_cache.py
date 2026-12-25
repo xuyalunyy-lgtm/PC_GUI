@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
+import sys
 import logging.handlers
 import tempfile
 import unittest
@@ -508,8 +511,7 @@ class EditorUxAndCacheTests(unittest.TestCase):
                     self.assertEqual(svc.last_export_settings.get("lvgl_release"), "8.4.0")
 
                     # 2. First save migrates session export settings to saved_path key
-                    with mock.patch("application.project_io.pick_save_json_file", return_value=saved_path):
-                        saved = svc.handle_command({"name": "save_as", "payload": {}})
+                    saved = svc.handle_command({"name": "save_as", "payload": {"_picked_save_path": str(saved_path)}})
                     self.assertTrue(saved["ok"], saved)
                     self.assertEqual(svc.last_export_settings.get("folder"), str(out_dir.absolute()))
                     self.assertEqual(svc.last_export_settings.get("lvgl_release"), "8.4.0")
@@ -617,38 +619,27 @@ class EditorUxAndCacheTests(unittest.TestCase):
                 self.assertIn('#include "ui_styles.h"', src, rel)
                 self.assertNotIn("LV_STYLE_CONST_INIT(", src, rel)
 
-    def test_tk_file_dialog_runs_outside_command_lock(self) -> None:
-        import threading
-
+    def test_file_commands_without_the_host_choice_never_open_a_kernel_dialog(self) -> None:
+        # The desktop host owns every file dialog. A command that arrives without
+        # its choice is reported back, immediately and without touching the document.
         svc = editor_service.EditorService()
-        dialog_open = threading.Event()
-        release_dialog = threading.Event()
-        open_result: dict = {}
-
-        def fake_open_dialog(**_kwargs):
-            dialog_open.set()
-            release_dialog.wait(timeout=5)
-            return None
-
         try:
-            with mock.patch("application.project_io.pick_open_json_file", side_effect=fake_open_dialog):
-                worker = threading.Thread(
-                    target=lambda: open_result.update(svc.handle_command({"name": "open_file", "payload": {"discard": True}}))
-                )
-                worker.start()
-                self.assertTrue(dialog_open.wait(timeout=5), "dialog never opened")
-                # While the Tk dialog is open, _command_lock MUST NOT be held
-                acquired = svc._command_lock.acquire(blocking=False)
-                self.assertTrue(acquired, "Tk file dialog blocked _command_lock!")
-                svc._command_lock.release()
-                # Concurrent commands complete immediately without waiting for the dialog
-                val_res = svc.handle_command({"name": "validate", "payload": {}})
-                self.assertTrue(val_res["ok"])
-                release_dialog.set()
-                worker.join(timeout=5)
-            self.assertTrue(open_result["result"].get("cancelled"))
+            svc.handle_command({"name": "open_example", "payload": {"discard": True}})
+            before = (json.dumps(svc.read_spec(), sort_keys=True), svc._document.revision, svc._document_path)
+            for name, payload in (
+                ("open_file", {"discard": True}), ("save_as", {}), ("save", {}), ("pack_project", {}),
+                ("unpack_project", {"discard": True}), ("unpack_project", {"discard": True, "_picked_archive_src": "x.zip"}),
+                ("import_video", {}),
+            ):
+                with self.subTest(command=name, payload=payload):
+                    result = svc.handle_command({"name": name, "payload": payload})["result"]
+                    self.assertFalse(result["ok"], result)
+                    self.assertTrue(result.get("needs_file_dialog"), result)
+                    self.assertIn("文件对话框", result["error"])
+            generated = svc.handle_command({"name": "generate", "payload": {}})["result"]
+            self.assertTrue(generated.get("requires_folder"), generated)
+            self.assertEqual(before, (json.dumps(svc.read_spec(), sort_keys=True), svc._document.revision, svc._document_path))
         finally:
-            release_dialog.set()
             svc.shutdown_lifecycle()
 
     def test_v2_lowering_uses_v3_typed_ir_lowerer(self) -> None:
@@ -710,37 +701,20 @@ class EditorUxAndCacheTests(unittest.TestCase):
                 finally:
                     svc2.shutdown_lifecycle()
 
-    def test_concurrent_file_dialog_mutex_rejects_second_dialog(self) -> None:
-        import threading
-
-        svc = editor_service.EditorService()
-        dialog_open = threading.Event()
-        release_dialog = threading.Event()
-        first_result: dict = {}
-
-        def fake_open_dialog(**_kwargs):
-            dialog_open.set()
-            release_dialog.wait(timeout=5)
-            return None
-
-        try:
-            with mock.patch("application.project_io.pick_open_json_file", side_effect=fake_open_dialog),                  mock.patch("application.project_io.pick_save_json_file") as save_picker:
-                worker = threading.Thread(
-                    target=lambda: first_result.update(svc.handle_command({"name": "open_file", "payload": {"discard": True}}))
-                )
-                worker.start()
-                self.assertTrue(dialog_open.wait(timeout=5))
-                second = svc.handle_command({"name": "save_as", "payload": {}})
-                self.assertFalse(second["ok"])
-                self.assertTrue(second["result"].get("busy"))
-                self.assertTrue(second["result"].get("cancelled"))
-                save_picker.assert_not_called()
-                release_dialog.set()
-                worker.join(timeout=5)
-            self.assertTrue(first_result["result"].get("cancelled"))
-        finally:
-            release_dialog.set()
-            svc.shutdown_lifecycle()
+    def test_kernel_imports_no_tk(self) -> None:
+        # PIL.ImageTk imports tkinter, which made PyInstaller bundle Tcl/Tk and,
+        # where tkinter is missing, silently disabled Image and ImageDraw too.
+        root = Path(__file__).resolve().parents[2]
+        probe = subprocess.run(
+            [sys.executable, "-c", "import sys, application.editor_service as s; "
+             "print(sorted(m for m in ('tkinter', '_tkinter', 'PIL.ImageTk') if m in sys.modules), s.Image is not None)"],
+            cwd=root, capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(root)},
+        )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertEqual(probe.stdout.split()[-2:], ["[]", "True"])
+        for source in sorted((root / "application").glob("*.py")):
+            with self.subTest(source=source.name):
+                self.assertNotRegex(source.read_text(encoding="utf-8"), r"\btkinter\b|\bImageTk\b")
 
     def test_project_id_backfill_on_open_and_regenerate_on_save_as(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

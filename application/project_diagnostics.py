@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from codegen.issues import GenerationIssue
+from codegen.v3.capability import DEFAULT_REGISTRY
+from codegen.v3.enums import BindingKind, EventKind, StylePart, WidgetKind
 from domain.data_contract import collect_data_contract_issues
 from application.editor_capabilities import EDITOR_ONLY_FIELDS, known_property_names, property_support, widget_capability
 from infrastructure.assets import image_output_conflicts, missing_image_message
 from infrastructure.project_assets import ProjectAssets, normalize_asset_name
-from domain.project import STYLE_PROPERTIES, normalize_project, validate_spec
+from domain.project import STYLE_PROPERTIES, normalize_project, validate_spec, widget_value_problems
 
 
 LEVEL_MAP = {"错误": "error", "警告": "warning", "提示": "info", "通过": "info"}
@@ -181,6 +183,12 @@ def _check_event_targets(
                     dsl_path=event_path, page_id=page_id, widget_id=str(widget.get("id") or ""),
                     property="event_page", revision=revision,
                 ))
+        if action == "callback" and (problem := _reserved_name_message(str(event.get("name") or ""), "回调名")):
+            findings.append(_issue(
+                "error", "codegen", "codegen.reserved_name", f"{page_id}.{widget.get('id')}: {problem}",
+                dsl_path=f"{event_path}/name", page_id=page_id, widget_id=str(widget.get("id") or ""),
+                property="event_callback", revision=revision,
+            ))
         if action in {"toggle", "show", "hide"}:
             target = str(event.get("target") or "")
             if not target:
@@ -197,6 +205,64 @@ def _check_event_targets(
                     dsl_path=event_path, page_id=page_id, widget_id=str(widget.get("id") or ""),
                     property="event_target", revision=revision,
                 ))
+    return findings
+
+
+def _check_widget_values(
+    page_id: str,
+    widget: dict[str, Any],
+    dsl_path: str,
+    *,
+    generator: str,
+    lvgl_version: str,
+    revision: int,
+) -> list[GenerationIssue]:
+    """Located rows for the per-widget rules validation and lowering enforce at export.
+
+    Value rules come from the validator itself; event, style part and binding
+    support per widget kind come from the lowering's capability registry, so no
+    project lowering runs here.
+    """
+    wid = str(widget.get("id") or "")
+    findings = [
+        _issue("error", "validate", "widget.value.invalid", message, dsl_path=f"{dsl_path}/{path}",
+               page_id=page_id, widget_id=wid, property=path.split("/", 1)[0], revision=revision)
+        for path, message in widget_value_problems(widget, lvgl_major=lvgl_version)
+    ]
+    if generator == "v1":
+        return findings  # the legacy emitter does not lower through the capability registry
+    events = widget.get("events") if isinstance(widget.get("events"), dict) else {}
+    style = widget.get("style") if isinstance(widget.get("style"), dict) else {}
+    styles = widget.get("styles") if isinstance(widget.get("styles"), list) else ()
+    binding = widget.get("binding") if isinstance(widget.get("binding"), dict) else {}
+    if not (events or styles or binding or "indicator_color" in style or "knob_color" in style):
+        return findings
+    kind = WidgetKind._value2member_map_.get(str(widget.get("type") or ""))
+    try:
+        cap = DEFAULT_REGISTRY.get(kind)
+    except KeyError:
+        return findings
+    type_name = cap.kind.value
+
+    def unsupported(code: str, message: str, path: str, prop: str) -> None:
+        findings.append(_issue("error", "capability", code, f"{page_id}.{wid}: {message}", dsl_path=f"{dsl_path}/{path}",
+                               page_id=page_id, widget_id=wid, property=prop, revision=revision))
+
+    for name in events:
+        event = EventKind._value2member_map_.get(name)
+        if event is not None and event not in cap.supported_events:
+            unsupported("event.unsupported_for_widget", f"{type_name} 不支持 {name} 事件", f"events/{name}", "events")
+    for key, part in (("indicator_color", StylePart.INDICATOR), ("knob_color", StylePart.KNOB)):
+        if key in style and part not in cap.supported_parts:
+            unsupported("style.part.unsupported", f"{type_name} 没有 {part.value} 部件，{key} 无法生成", f"style/{key}", "style")
+    for index, entry in enumerate(styles):
+        part = StylePart._value2member_map_.get(entry.get("part", "main") if isinstance(entry, dict) else "main")
+        if part is not None and part not in cap.supported_parts:
+            unsupported("style.part.unsupported", f"{type_name} 没有 {part.value} 部件", f"styles/{index}/part", "styles")
+    for prop in binding:
+        bound = BindingKind._value2member_map_.get(prop)
+        if bound is None or bound not in cap.supported_bindings:
+            unsupported("binding.unsupported", f"{type_name} 不支持绑定 {prop}", f"binding/{prop}", "binding")
     return findings
 
 
@@ -276,6 +342,8 @@ def _check_capability_fields(
         for skey, svalue in style.items():
             if skey in STYLE_PROPERTIES or skey in _CAP_SKIP_ROOT_KEYS:
                 continue
+            if skey in {"indicator_color", "knob_color"} and generator != "v1":
+                continue  # _check_widget_values reports a missing part as the export error it is
             _check_plain(skey, svalue)
     return findings
 
@@ -439,6 +507,8 @@ def _structure_issue_from_exc(exc: Exception, *, revision: int) -> GenerationIss
     elif "unsupported widget type" in message:
         code = "widget.unsupported"
         property_name = "type"
+    elif "is a C keyword or standard macro" in message or "collides with the generated page hook" in message:
+        code = "codegen.reserved_name"
     return _issue(
         "error",
         "validate",
@@ -457,7 +527,19 @@ _EVENT_STRUCTURE_CODES = frozenset({
     "event.navigate.unknown_page",
     "event.navigate.missing_page",
     "event.unsupported",
+    # Reported with their location by the reserved-name checks below.
+    "codegen.reserved_name",
 })
+
+
+def _reserved_name_message(name: str, kind: str) -> str | None:
+    from domain.identifiers import C_KEYWORDS, PAGE_HOOK_MEMBERS
+
+    if name in C_KEYWORDS:
+        return f"{kind} {name!r} 是 C 关键字或标准宏，生成的代码无法编译，请改名"
+    if kind == "回调名" and name in PAGE_HOOK_MEMBERS:
+        return f"{kind} {name!r} 与生成的页面生命周期钩子同名，请改名"
+    return None
 
 
 def _check_data_contract(project: dict[str, Any], *, revision: int) -> list[GenerationIssue]:
@@ -657,6 +739,9 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
         name = str(page.get("name") or "")
         if not name:
             continue
+        if problem := _reserved_name_message(name, "页面名"):
+            findings.append(_issue("error", "codegen", "codegen.reserved_name", problem,
+                                   dsl_path=f"/pages/{name}", page_id=name, property="name", revision=revision))
         token = f"UI_PAGE_ID_{name.upper()}"
         prev = seen_pages.get(token)
         if prev is not None and prev != name:
@@ -673,6 +758,11 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
         if not isinstance(comp, dict):
             continue
         comp_name = str(comp.get("name") or "")
+        for prop_name in comp.get("props") if isinstance(comp.get("props"), dict) else ():
+            if problem := _reserved_name_message(str(prop_name), "组件属性名"):
+                findings.append(_issue("error", "codegen", "codegen.reserved_name", f"组件 {comp_name}: {problem}",
+                                       dsl_path=f"/components/{comp_name}/props/{prop_name}",
+                                       page_id=f"component:{comp_name}", property="props", revision=revision))
         ports = comp.get("ports") if isinstance(comp.get("ports"), dict) else {}
         seen_ports: dict[str, str] = {}
         for port_key in ports:
@@ -853,6 +943,7 @@ def diagnose_project(
     for page_id, widget, dsl_path in _iter_page_widgets(project):
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision, backend=backend))
+        findings.extend(_check_widget_values(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -862,6 +953,7 @@ def diagnose_project(
         page_id = f"component:{comp_name}"
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision, backend=backend))
+        findings.extend(_check_widget_values(page_id, widget, dsl_path, generator=generator, lvgl_version=lvgl_version, revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -873,6 +965,11 @@ def diagnose_project(
     if structure_issue is None:
         findings.extend(_focus_findings(project, revision))
         findings.extend(_budget_findings(project, resources, revision))
+
+    if structure_issue is not None and any(
+            item is not structure_issue and item.dsl_path and item.message == structure_issue.message for item in findings):
+        # validate_spec stops at the first problem; the located row above already reports it.
+        findings = [item for item in findings if item is not structure_issue]
 
     reachable = compute_reachable_pages(project)
     for page in project.get("pages") or []:
@@ -1009,6 +1106,7 @@ def diagnose_project_incremental(
             continue
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
+        findings.extend(_check_widget_values(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -1018,6 +1116,7 @@ def diagnose_project_incremental(
             continue
         findings.extend(_check_event_targets(targets, page_id, widget, dsl_path, revision=revision))
         findings.extend(_check_capability_fields(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
+        findings.extend(_check_widget_values(page_id, widget, dsl_path, generator=generator, lvgl_version=str(project.get("lvgl_version")), revision=revision))
         findings.extend(_check_assets(
             page_id, widget, dsl_path, resources, revision=revision, missing_file_level=missing_asset_level,
         ))
@@ -1050,6 +1149,9 @@ def issues_to_ui(issues: list[GenerationIssue]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in issues:
         data = item.to_dict()
+        # The projection carries the revision once. Per row it made every edit
+        # resend an unchanged list (and rebuild the issues panel).
+        data.pop("revision", None)
         # 兼容旧前端 level 中文显示
         data["level_zh"] = {"error": "错误", "warning": "警告", "info": "信息"}.get(item.level, item.level)
         rows.append(data)

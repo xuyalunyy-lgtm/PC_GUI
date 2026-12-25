@@ -5,18 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from domain.identifiers import C_RESERVED_IDENTIFIERS
 
-C_RESERVED = frozenset({
-    "auto", "break", "case", "char", "const", "continue", "default", "do",
-    "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
-    "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
-    "static", "struct", "switch", "typedef", "union", "unsigned", "void",
-    "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex",
-    "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
-    "bool", "true", "false", "nullptr",
-    "root", "page", "view", "router", "parent", "group", "event", "index",
-    "value", "key", "e", "hooks", "user_data",
-})
+
+# One reserved list for the whole project (see domain.identifiers).
+C_RESERVED = C_RESERVED_IDENTIFIERS
 
 
 def enum_token(prefix: str, key: str) -> str:

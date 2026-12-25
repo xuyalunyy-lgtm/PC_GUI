@@ -393,7 +393,14 @@ lv_font_t ui_project_font_14 = {
 #endif
     .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
 #if LV_VERSION_CHECK(8, 2, 0) || LVGL_VERSION_MAJOR >= 9
-    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */
+    /* Characters missing here (LV_SYMBOL_* icons, text set at run time): see ui_project_font.h. */
+#if defined(UI_PROJECT_FONT_FALLBACK)
+    .fallback = UI_PROJECT_FONT_FALLBACK,
+#elif defined(__GNUC__) || defined(__clang__)
+    .fallback = LV_FONT_DEFAULT == &ui_project_font_14 ? NULL : LV_FONT_DEFAULT,
+#else
+    .fallback = LV_FONT_DEFAULT,
+#endif
 #endif
     .user_data = NULL,
 };

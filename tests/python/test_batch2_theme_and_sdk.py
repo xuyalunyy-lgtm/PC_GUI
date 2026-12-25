@@ -218,10 +218,35 @@ class NativeSdkInstallTests(_ServiceCase):
             self.assertEqual(first["result"]["archive"], str(archive))
             self.assertTrue(self.svc.ui_state(include_scene=False)["native_sdk_missing"])
 
-            second = self.svc.handle_command({"name": "install_native_sdk", "payload": {
+            # The page cannot waive the checksum by itself, for this or any other archive.
+            forged = self.svc.handle_command({"name": "install_native_sdk", "payload": {
                 "_picked_sdk_archive": str(archive), "allow_unverified": True}})
+            self.assertTrue(forged["result"]["checksum_missing"])
+            token = forged["result"]["unverified_token"]
+            self.assertNotEqual(token, first["result"]["unverified_token"])
+            stale = self.svc.handle_command({"name": "install_native_sdk", "payload": {
+                "unverified_token": first["result"]["unverified_token"]}})
+            self.assertFalse(stale["result"]["ok"])
+            self.assertIn("已失效", stale["result"]["error"])
+
+            # The grant is for the archive as checked: a changed file needs a new check.
+            again = self.svc.handle_command({"name": "install_native_sdk", "payload": {"_picked_sdk_archive": str(archive)}})
+            with archive.open("ab") as handle:
+                handle.write(b"tampered")
+            changed = self.svc.handle_command({"name": "install_native_sdk", "payload": {
+                "unverified_token": again["result"]["unverified_token"]}})
+            self.assertFalse(changed["result"]["ok"])
+            self.assertIn("已改变", changed["result"]["error"])
+
+            confirmed = self.svc.handle_command({"name": "install_native_sdk", "payload": {"_picked_sdk_archive": str(archive)}})
+            second = self.svc.handle_command({"name": "install_native_sdk", "payload": {
+                "unverified_token": confirmed["result"]["unverified_token"], "_picked_sdk_archive": "/elsewhere/other.zip"}})
             self.assertTrue(second["result"]["ok"], second)
-        self.assertEqual([c["require_checksum"] for c in calls], [True, False])
+            reused = self.svc.handle_command({"name": "install_native_sdk", "payload": {
+                "unverified_token": confirmed["result"]["unverified_token"]}})
+            self.assertFalse(reused["result"]["ok"])
+        self.assertEqual([c["require_checksum"] for c in calls], [True, True, True, True, False])
+        self.assertTrue(all(c["path"] == archive for c in calls))
         self.assertFalse(self.svc.ui_state(include_scene=False)["native_sdk_missing"], "installing clears the prompt flag")
 
 

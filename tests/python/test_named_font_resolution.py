@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -135,6 +136,42 @@ class NamedFontResolutionTests(unittest.TestCase):
                 widget = svc.read_spec()["pages"][0]["widgets"][0]
                 self.assertNotIn("font_id", widget.get("style", {}))
                 self.assertEqual(widget["styles"][0]["props"], {"font_size": 22})
+            finally:
+                svc._closing = True
+
+    def test_named_font_travels_with_save_save_as_and_archive(self) -> None:
+        project_dir, copy_dir = self.root / "proj", self.root / "copy"
+        project_dir.mkdir()
+        copy_dir.mkdir()
+        font_bytes = (FONT_DIR / "SourceHanSansSC-Regular.otf").read_bytes()
+        with mock.patch.object(editor_service, "SETTINGS_PATH", self.root / "settings.json"):
+            svc = editor_service.EditorService()
+            try:
+                svc.handle_command({"name": "new_project", "payload": {"discard": True, "starter": "blank"}})
+                saved = svc.handle_command({"name": "save_as", "payload": {"_picked_save_path": str(project_dir / "demo.json")}})
+                self.assertTrue(saved["ok"], saved)
+                added = svc.handle_command({"name": "add_project_font", "payload": {
+                    "_picked_font": str(FONT_DIR / "SourceHanSansSC-Regular.otf"), "id": "title", "label": "标题"}})
+                self.assertTrue(added["ok"], added)
+                source = svc.read_spec()["project_fonts"][0]["source"]
+
+                saved = svc.handle_command({"name": "save", "payload": {}})
+                self.assertTrue(saved["ok"], saved)
+                saved = svc.handle_command({"name": "save_as", "payload": {"_picked_save_path": str(copy_dir / "demo.json")}})
+                self.assertTrue(saved["ok"], saved)
+                self.assertEqual((copy_dir / source).read_bytes(), font_bytes)
+
+                archive = self.root / "demo.lvglproj.zip"
+                packed = svc.handle_command({"name": "pack_project", "payload": {"_picked_archive_dst": str(archive)}})
+                self.assertTrue(packed["ok"], packed)
+                with zipfile.ZipFile(archive) as zipped:
+                    self.assertEqual(sorted(zipped.namelist()), sorted(["project.json", source]))
+
+                unpacked = svc.handle_command({"name": "unpack_project", "payload": {
+                    "_picked_archive_src": str(archive), "_picked_archive_dest": str(self.root / "unpacked")}})
+                self.assertTrue(unpacked["ok"], unpacked)
+                self.assertEqual((self.root / "unpacked" / source).read_bytes(), font_bytes)
+                self.assertEqual(svc.read_spec()["project_fonts"][0]["source"], source)
             finally:
                 svc._closing = True
 

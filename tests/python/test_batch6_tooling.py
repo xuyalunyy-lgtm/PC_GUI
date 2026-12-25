@@ -51,6 +51,40 @@ class RunnerTimingTests(unittest.TestCase):
         self.assertEqual(quiet.getvalue(), "")
 
 
+class UndefinedNameGateTests(unittest.TestCase):
+    """Fast-suite gate: a name nobody defines fails only when its line runs (e.g. Save with a named font)."""
+
+    def test_sources_have_no_undefined_names(self) -> None:
+        try:
+            problems = run_tests.undefined_names()
+        except ModuleNotFoundError:
+            message = "缺少 pyflakes，无法检查未定义名称：python -m pip install -r requirements.txt"
+            # CI installs requirements.txt, so a missing pyflakes there is a broken gate.
+            # A developer machine whose Python belongs to another toolchain may lack it:
+            # skip there, with the same message, instead of failing every local run.
+            if os.environ.get("CI"):
+                self.fail(message)
+            self.skipTest(message)
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_gate_reports_an_undefined_name_but_not_a_star_import(self) -> None:
+        try:
+            import pyflakes  # noqa: F401
+        except ModuleNotFoundError:
+            self.skipTest("pyflakes missing (reported by test_sources_have_no_undefined_names)")
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "package"
+            (package / "__pycache__").mkdir(parents=True)
+            (package / "sample.py").write_text("def save(spec):\n    names.add(spec)\n", encoding="utf-8")
+            (package / "star.py").write_text("from os.path import *\n\nprint(join)\n", encoding="utf-8")
+            (package / "__pycache__" / "stale.py").write_text("print(missing)\n", encoding="utf-8")
+            with mock.patch.object(run_tests, "ROOT", Path(folder)):
+                problems = run_tests.undefined_names(("package",))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("sample.py:2:", problems[0])
+        self.assertIn("undefined name 'names'", problems[0])
+
+
 class LineEndingTests(unittest.TestCase):
     def test_normalize_converts_only_line_endings(self) -> None:
         self.assertEqual(normalize_eol.normalize(b"a\r\nb\nc\r\n", b"\n"), b"a\nb\nc\n")

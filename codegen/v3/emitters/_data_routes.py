@@ -35,10 +35,32 @@ def _setter_value_expr(property_name: str, value_ref: str = "value") -> str:
     if prop in {"text", "options"}:
         return f"{ref}->as.string"
     if prop == "value":
-        return f"(int32_t){ref}->as.number"
+        return f"ui_data_to_i32({ref}->as.number)"
     if prop in {"bg_color", "text_color"}:
         return f"{ref}->as.color"
     return f"{ref}->as.boolean"
+
+
+def write_trigger(property_name: str, *, route: bool = False) -> str:
+    """LVGL event on which a widget's value is written to its data point.
+
+    A textarea's text is written when the user confirms it (READY). Component
+    instance routes keep their historical mapping (only options on READY).
+    """
+    prop = str(property_name)
+    if route:
+        return "LV_EVENT_READY" if prop == BindingKind.OPTIONS.value else "LV_EVENT_VALUE_CHANGED"
+    return "LV_EVENT_READY" if prop == BindingKind.TEXT.value else "LV_EVENT_VALUE_CHANGED"
+
+
+def _emit_writer_prologue(w: CWriter, trigger: str) -> None:
+    """Writers also run from ui_data_bindings_write_widget() (the private write event) for their own trigger."""
+    w.line("ui_data_bindings_t *bindings = lv_event_get_user_data(event);")
+    w.line("if (!bindings || bindings->applying) return;")
+    w.begin_block("if (lv_event_get_code(event) == ui_data_bindings_write_event())")
+    w.line("const lv_event_code_t *trigger = lv_event_get_param(event);")
+    w.line(f"if (!trigger || *trigger != {trigger}) return;")
+    w.end_block()
 
 
 def _setter_kind(binding: Any) -> str:
@@ -88,10 +110,8 @@ def _emit_component_route_write_callback(
     }.get(value_type)
     if member is None:
         return
-    target = f"page->components.{instance.c_ident}.widgets.{child.c_ident}"
     w.begin_block(f"static void {callback}(lv_event_t *event)")
-    w.line("ui_data_bindings_t *bindings = lv_event_get_user_data(event);")
-    w.line("if (!bindings || bindings->applying) return;")
+    _emit_writer_prologue(w, write_trigger(property_name, route=True))
     w.line(f"ui_data_value_t value = {{ .type = {value_type} }};")
     w.line(f"value.as.{member} = {expression};")
     if transform_name:
@@ -254,8 +274,7 @@ def _emit_write_callback(w: CWriter, project: ProjectIR, page: PageIR, widget: W
     value_type, expression = _read_expression(widget, binding)
     member = {"UI_DATA_VALUE_NUMBER": "number", "UI_DATA_VALUE_BOOLEAN": "boolean", "UI_DATA_VALUE_STRING": "string", "UI_DATA_VALUE_COLOR": "color"}[value_type]
     w.begin_block(f"static void {callback}(lv_event_t *event)")
-    w.line("ui_data_bindings_t *bindings = lv_event_get_user_data(event);")
-    w.line("if (!bindings || bindings->applying) return;")
+    _emit_writer_prologue(w, write_trigger(binding.kind.value))
     w.line(f"ui_data_value_t value = {{ .type = {value_type} }};")
     w.line(f"value.as.{member} = {expression};")
     if transform_name:
@@ -274,8 +293,7 @@ def _emit_component_write_callback(w: CWriter, project: ProjectIR, component: Co
     value_type, expression = _read_expression(widget, binding)
     member = {"UI_DATA_VALUE_NUMBER": "number", "UI_DATA_VALUE_BOOLEAN": "boolean", "UI_DATA_VALUE_STRING": "string", "UI_DATA_VALUE_COLOR": "color"}[value_type]
     w.begin_block(f"static void {callback}(lv_event_t *event)")
-    w.line("ui_data_bindings_t *bindings = lv_event_get_user_data(event);")
-    w.line("if (!bindings || bindings->applying) return;")
+    _emit_writer_prologue(w, write_trigger(binding.kind.value))
     w.line(f"ui_data_value_t value = {{ .type = {value_type} }};")
     w.line(f"value.as.{member} = {expression};")
     if transform_name:
@@ -301,22 +319,16 @@ def _emit_bind_for_page(w: CWriter, project: ProjectIR, page: PageIR) -> None:
         for binding in widget.bindings:
             if binding.mode not in {"write", "two_way"} or not _binding_point(binding):
                 continue
-            event_code = "LV_EVENT_READY" if binding.kind == BindingKind.TEXT else "LV_EVENT_VALUE_CHANGED"
-            w.line(
-                f"if ({widget_access(widget)}) lv_obj_add_event_cb({widget_access(widget)}, "
-                f"{_write_callback_name(page, widget, binding)}, {event_code}, bindings);"
-            )
+            _emit_writer_registration(w, widget_access(widget), _write_callback_name(page, widget, binding),
+                                      write_trigger(binding.kind.value))
     for instance, component in _component_instances(project, page):
         for widget in component.widgets:
             for binding in widget.bindings:
                 if binding.mode not in {"write", "two_way"} or not _binding_point(binding):
                     continue
-                event_code = "LV_EVENT_READY" if binding.kind == BindingKind.TEXT else "LV_EVENT_VALUE_CHANGED"
                 target = f"page->components.{instance.c_ident}.widgets.{widget.c_ident}"
-                w.line(
-                    f"if ({target}) lv_obj_add_event_cb({target}, "
-                    f"{_write_component_callback_name(component, widget, binding)}, {event_code}, bindings);"
-                )
+                _emit_writer_registration(w, target, _write_component_callback_name(component, widget, binding),
+                                          write_trigger(binding.kind.value))
     # Public component ports are wired per instance.  Attach their callback
     # to the concrete child object, never to a component-global data point.
     instances = {widget.object_id: (widget, component) for widget, component in _component_instances(project, page)}
@@ -337,19 +349,20 @@ def _emit_bind_for_page(w: CWriter, project: ProjectIR, page: PageIR) -> None:
             binding_kind = BindingKind(str(route.get("property") or ""))
         except ValueError:
             continue
-        if binding_kind in {BindingKind.OPTIONS, BindingKind.VISIBLE, BindingKind.ASSET}:
-            event_code = "LV_EVENT_READY" if binding_kind == BindingKind.OPTIONS else "LV_EVENT_VALUE_CHANGED"
-        else:
-            event_code = "LV_EVENT_VALUE_CHANGED"
         target = f"page->components.{instance.c_ident}.widgets.{child.c_ident}"
-        w.line(
-            f"if ({target}) lv_obj_add_event_cb({target}, "
-            f"{_route_callback_name(page, instance, child, str(route.get('property') or ''))}, {event_code}, bindings);"
-        )
+        _emit_writer_registration(w, target, _route_callback_name(page, instance, child, str(route.get("property") or "")),
+                                  write_trigger(binding_kind.value, route=True))
     w.line("break;")
     w._indent -= 1
     w.line("}")
     w._indent -= 1
+
+
+def _emit_writer_registration(w: CWriter, target: str, callback: str, trigger: str) -> None:
+    w.begin_block(f"if ({target})")
+    w.line(f"lv_obj_add_event_cb({target}, {callback}, {trigger}, bindings);")
+    w.line(f"lv_obj_add_event_cb({target}, {callback}, ui_data_bindings_write_event(), bindings);")
+    w.end_block()
 
 
 def _read_bindings(project: ProjectIR, update_modes: frozenset[str]) -> list[tuple[str, str]]:

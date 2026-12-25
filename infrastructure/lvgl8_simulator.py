@@ -11,6 +11,7 @@ def config(width: int, height: int, memory_bytes: int) -> str:
 #define UI_WIDTH {width}
 #define UI_HEIGHT {height}
 #define LV_FONT_MONTSERRAT_14 1
+#define LV_USE_FONT_COMPRESSED 1
 #endif
 """
 

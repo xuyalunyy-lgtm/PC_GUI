@@ -44,20 +44,21 @@ class NamedFontPreviewProgramTests(unittest.TestCase):
         program = emit_preview_program(lower_project(_spec(label_style={"font_id": "title"})))
         ops = _font_ops(program)
         self.assertEqual([(op["name"], op["value"]) for op in ops],
-                         [("font_family", "cjk"), ("font_size", 18), ("font_family", "font:title")])
+                         [("font_size", 18), ("font_family", "font:title")])
         self.assertEqual(ops[-1]["dsl_path"], "/pages/0/widgets/readout/style/font_id")
 
     def test_an_explicit_size_is_kept(self) -> None:
         program = emit_preview_program(lower_project(_spec(label_style={"font_id": "title", "font_size": 24})))
         self.assertEqual([(op["name"], op["value"]) for op in _font_ops(program)],
-                         [("font_family", "cjk"), ("font_size", 24), ("font_family", "font:title")])
+                         [("font_size", 24), ("font_family", "font:title")])
 
     def test_unregistered_ids_and_state_rules_do_not_switch_the_preview_font(self) -> None:
         ghost = emit_preview_program(lower_project(_spec(label_style={"font_id": "title"}, fonts=False)))
-        self.assertEqual([op["value"] for op in _font_ops(ghost)], ["cjk"])
+        # Without a usable named font the label inherits the page's CJK font (set_default_font).
+        self.assertEqual([op["value"] for op in _font_ops(ghost)], [])
         pressed = [{"part": "main", "state": "pressed", "props": {"font_id": "title"}}]
         rule_only = emit_preview_program(lower_project(_spec(rules=pressed)))
-        self.assertEqual([op["value"] for op in _font_ops(rule_only)], ["cjk"])
+        self.assertEqual([op["value"] for op in _font_ops(rule_only)], [])
 
     def test_preview_notice_only_for_fonts_used_in_state_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

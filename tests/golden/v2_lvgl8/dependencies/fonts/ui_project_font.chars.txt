@@ -25,4 +25,4 @@ U+0074	t
 U+0075	u
 # formats: lvgl
 # default: 14
-# output_format: 2
+# output_format: 3

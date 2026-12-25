@@ -8,7 +8,7 @@ from unicodedata import east_asian_width
 from PIL import Image
 
 from domain.display_profile import project_for_display
-from domain.asset_settings import selected_image_format
+from domain.asset_settings import compressed_bitmap_ratio, project_font_compression, selected_image_format
 from infrastructure.image_pixels import image_format, pixel_layout
 from infrastructure.lvgl_assets import gif_is_opaque, prepare_gif_for_lvgl
 from domain.generation import resolve_generation_target
@@ -98,11 +98,14 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
     glyphs = project_text(project)
     fonts = []
     bpp = project.get("project_font", {}).get("bpp", 4)
+    compress = project_font_compression(project)
     # Device fonts hold per size only the characters that can render at it.
     sizes = project_font_sizes(project)
     for size, size_glyphs in font_text_by_size(project, sizes).items():
         widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in size_glyphs)
         bitmap = sum(math.ceil(width * size * bpp / 8) for width in widths)
+        if compress:
+            bitmap = math.ceil(bitmap * compressed_bitmap_ratio(size, bpp))
         fonts.append({"font_id": "default", "size": size, "bpp": bpp, "glyphs": len(size_glyphs), "bytes": bitmap + len(size_glyphs) * 16 + 64})
     named_reg = project_named_fonts(project)
     for fid, nf_sizes in project_named_font_pairs(project).items():
@@ -110,6 +113,8 @@ def resource_report(spec: dict, resources: ProjectAssets) -> dict:
         for size in nf_sizes:
             widths = (size if east_asian_width(char) in "FW" else math.ceil(size * .6) for char in glyphs)
             bitmap = sum(math.ceil(width * size * nf_bpp / 8) for width in widths)
+            if compress:
+                bitmap = math.ceil(bitmap * compressed_bitmap_ratio(size, nf_bpp))
             fonts.append({"font_id": fid, "label": named_reg[fid].get("label") or fid, "size": size, "bpp": nf_bpp, "glyphs": len(glyphs), "bytes": bitmap + len(glyphs) * 16 + 64})
     screen = project["screen"]
     v8 = project_target(project).major == "8"

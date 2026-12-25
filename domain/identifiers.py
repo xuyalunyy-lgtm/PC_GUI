@@ -6,17 +6,47 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 
-C_RESERVED_IDENTIFIERS = frozenset({
+# C11/C23 keywords (with the GNU ``asm``/``typeof``) and the standard macros a
+# generated header can meet in a firmware build (<stddef.h>, <stdbool.h>,
+# <stdio.h>, <errno.h>; newlib defines stdin/stdout/stderr as expressions).
+# No generated declaration may spell one of these.
+C_KEYWORDS = frozenset({
     "auto", "break", "case", "char", "const", "continue", "default", "do",
     "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
     "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
     "static", "struct", "switch", "typedef", "union", "unsigned", "void",
     "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Bool", "_Complex",
     "_Generic", "_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
-    "bool", "true", "false", "nullptr",
-    "root", "page", "view", "router", "parent", "group", "event", "index",
-    "value", "key", "e",
+    "alignas", "alignof", "bool", "constexpr", "false", "nullptr", "static_assert",
+    "thread_local", "true", "typeof", "typeof_unqual", "_BitInt", "_Decimal32",
+    "_Decimal64", "_Decimal128", "asm",
+    "NULL", "EOF", "stdin", "stdout", "stderr", "errno",
 })
+
+# Names the generated code declares itself next to widget fields: parameters,
+# locals and page/router members.
+GENERATOR_NAMES = frozenset({
+    "root", "page", "view", "router", "parent", "group", "event", "index",
+    "value", "key", "e", "hooks", "user_data",
+})
+
+# The one reserved-identifier list.  Code generation renames a widget id found
+# here (``c_ident`` and ``codegen.names.CNameRegistry``); the validator rejects
+# page, callback and component property names that are C keywords, because
+# those are emitted as written.
+C_RESERVED_IDENTIFIERS = C_KEYWORDS | GENERATOR_NAMES
+
+# Members every generated page hooks struct declares beside the callbacks.
+PAGE_HOOK_MEMBERS = frozenset({"on_lifecycle"})
+
+
+def reserved_name_problem(name: str, kind: str) -> str | None:
+    """Why ``name`` cannot be used as a page, callback or component property name."""
+    if name in C_KEYWORDS:
+        return f"{kind} '{name}' is a C keyword or standard macro and cannot be used in the generated code; rename it"
+    if kind == "callback" and name in PAGE_HOOK_MEMBERS:
+        return f"callback '{name}' collides with the generated page hook of the same name; rename it"
+    return None
 
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

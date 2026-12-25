@@ -370,21 +370,56 @@ def project_font_manifest(spec: dict[str, Any], sizes: list[int] | None = None,
     return "\n".join(lines) + "\n"
 
 
+# Characters a font lacks are looked up in LV_FONT_DEFAULT, never in the font
+# itself: lv_font_get_glyph_dsc follows .fallback without a cycle check, so a
+# project font made LV_FONT_DEFAULT would loop forever on any missing glyph.  GCC
+# and Clang fold the address comparison in this constant initializer.  A build
+# that defines UI_PROJECT_FONT_FALLBACK chooses the fallback itself (see
+# ui_project_font.h); comparing it here would warn (-Waddress) when it is NULL.
+def _fallback_initializer(symbol: str) -> str:
+    return ("\n    /* Characters missing here (LV_SYMBOL_* icons, text set at run time): see ui_project_font.h. */"
+            "\n#if defined(UI_PROJECT_FONT_FALLBACK)"
+            "\n    .fallback = UI_PROJECT_FONT_FALLBACK,"
+            "\n#elif defined(__GNUC__) || defined(__clang__)"
+            f"\n    .fallback = LV_FONT_DEFAULT == &{symbol} ? NULL : LV_FONT_DEFAULT,"
+            "\n#else"
+            "\n    .fallback = LV_FONT_DEFAULT,"
+            "\n#endif")
+
+
 def _patch_converted_font_c(text: str, font: Path, destination: Path) -> str:
     text = text.replace(str(font), font.name).replace(str(destination), destination.name)
     text = text.replace('#include "lvgl/lvgl.h"', '#include "lvgl.h"')
+    fallback = _fallback_initializer(destination.stem)
     if ".fallback =" in text:
-        return re.sub(
-            r"\s*\.fallback\s*=\s*[^,]+,",
-            "\n    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
-            text,
-            count=1,
-        )
+        return re.sub(r"\n\s*\.fallback\s*=\s*[^,]+,[^\n]*", lambda _match: fallback, text, count=1)
     return text.replace(
         "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */",
-        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */\n"
-        "    .fallback = LV_FONT_DEFAULT, /* Use the built-in CJK font for text outside this UI subset. */",
+        "    .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */"
+        + fallback,
     )
+
+
+_FALLBACK_DOC = """/*
+ * Fallback font
+ * The project fonts hold only the characters this UI shows.  Other characters,
+ * such as LV_SYMBOL_* icons (never put in the project fonts) or text set at run
+ * time, are looked up in LV_FONT_DEFAULT, or in UI_PROJECT_FONT_FALLBACK when
+ * lv_conf.h or the build defines it (NULL: no fallback).  LVGL's default
+ * LV_FONT_DEFAULT, Montserrat 14, holds the LV_SYMBOL_* icons.
+ *
+ * To leave Montserrat out of the firmware, make a project font the default
+ * font in lv_conf.h:
+ *     #define LV_FONT_MONTSERRAT_14 0
+ *     #define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE({default})
+ *     #define LV_FONT_DEFAULT &{default}
+ * The other project fonts then fall back to {default}, which has no
+ * fallback: a font falling back to itself would make LVGL loop forever on a
+ * missing glyph.  That check needs GCC or Clang; with another compiler also
+ * define UI_PROJECT_FONT_FALLBACK as NULL.  LV_SYMBOL_* icons then need a font
+ * of your own, named as UI_PROJECT_FONT_FALLBACK.
+ */
+"""
 
 
 def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list[int] | None = None) -> str:
@@ -401,7 +436,8 @@ def _project_font_header_text(spec: dict[str, Any], converted: bool, sizes: list
             "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
             f"{externs}\n\n"
             "#ifdef __cplusplus\n}\n#endif\n\n"
-            f"#define ui_project_font {default}\n"
+            f"#define ui_project_font {default}\n\n"
+            + _FALLBACK_DOC.format(default=default)
         )
     fallback = "(*LV_FONT_DEFAULT)" if project_target(spec).major == "8" else "lv_font_source_han_sans_sc_14_cjk"
     all_aliases = [f"#define {project_font_symbol(size)} {fallback}" for size in sizes]

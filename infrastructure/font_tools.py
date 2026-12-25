@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
+import tempfile
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from domain.asset_settings import project_font_compression
 from domain.project import named_font_symbol, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs, project_named_fonts
 from infrastructure.font_subset import _font_range_args, _generation_font_sizes, _patch_converted_font_c, _project_font_header_text, font_text_by_size, project_font_manifest, project_text
 from infrastructure.paths import FONT_DIR, runtime_search_roots
@@ -57,16 +61,192 @@ def find_font_converter() -> dict[str, str]:
 
 # Bump when the layout or post-processing of generated font files changes, so
 # output directories and the export cache written by an older build are redone.
-_FONT_OUTPUT_FORMAT = 2
+_FONT_OUTPUT_FORMAT = 3
+# Export cache entries (one converted file each) kept by most recent use.
+_FONT_CACHE_ENTRIES = 256
+# Preview glyph sets (PREVIEW_CACHE_DIR/font-subsets/<key>) kept by most recent use.
+_PREVIEW_FONT_CACHE_ENTRIES = 32
+
+# Runs lv_font_conv's own CLI entry (lib/cli.js run()) once per job in one node
+# process, so the font file is parsed once instead of once per size and format
+# (about 0.3 s and 360 MB for the bundled Source Han Sans).  process.argv is
+# set as the CLI would see it: lvgl output records it in its "Opts:" comment.
+_BATCH_DRIVER_JS = r"""'use strict';
+// usage: node <this file> <lv_font_conv.js> <jobs.json>; jobs.json = [[lv_font_conv argument, ...], ...]
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const converter = process.argv[2];
+const root = path.dirname(converter);
+const opentype = require(path.join(root, 'node_modules', 'opentype.js'));
+const AppError = require(path.join(root, 'lib', 'app_error'));
+const cli = require(path.join(root, 'lib', 'cli'));
+const parse = opentype.parse;
+let parsed = null;  // jobs arrive grouped by font: keep only the last parsed font
+opentype.parse = function (buffer, options) {
+  const digest = crypto.createHash('sha256').update(new Uint8Array(buffer)).digest('hex');
+  if (!parsed || parsed.digest !== digest || parsed.options !== options) {
+    parsed = null;
+    parsed = { digest, options, font: parse.call(this, buffer, options) };
+  }
+  return parsed.font;
+};
+(async () => {
+  const jobs = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+  const node = process.argv[0];
+  for (const argv of jobs) {
+    process.argv = [node, converter, ...argv];
+    await cli.run(argv);
+  }
+})().catch(err => {
+  console.error(err instanceof AppError ? err.message.trim() : err.stack);
+  process.exitCode = 1;
+});
+"""
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False) -> Path | None:
+@dataclass
+class _FontJob:
+    """One lv_font_conv run: ``args`` follow the converter path on its command line."""
+
+    label: str
+    font: Path
+    output: Path
+    args: list[str]
+    error: str
+
+    @property
+    def is_c(self) -> bool:
+        return self.output.suffix == ".c"
+
+
+def _conversion_args(font: Path, size: int, bpp: str, fmt: str, output: Path, ranges: list[str], *,
+                     named: bool, compress: bool) -> list[str]:
+    """lv_font_conv arguments, in the order earlier builds used (lvgl output records them)."""
+    no_compress = [] if compress and fmt == "lvgl" else ["--no-compress"]
+    if named:
+        include = ["--lv-include", "lvgl.h"] if fmt == "lvgl" else []
+        return ["--font", str(font), "--size", str(size), "--bpp", bpp, "--format", fmt, *no_compress, *include,
+                "-o", str(output), *ranges]
+    return ["--font", str(font), "--size", str(size), "--bpp", bpp, *no_compress, "--format", fmt,
+            "-o", str(output), *ranges]
+
+
+def _run_font_jobs(jobs: list[_FontJob], node: str, converter: str, *,
+                   cancel_event: threading.Event | None = None) -> None:
+    """Convert every job; several jobs share one node process that parses each font once."""
+    if not jobs:
+        return
+    for job in jobs:
+        job.output.unlink(missing_ok=True)
+    if len(jobs) == 1:
+        result = _run_cancellable([node, converter, *jobs[0].args], cancel_event=cancel_event)
+        failed = jobs[0] if result.returncode or not jobs[0].output.is_file() else None
+    else:
+        with tempfile.TemporaryDirectory(prefix="ui_font_jobs_") as folder:
+            driver, job_file = Path(folder) / "batch.js", Path(folder) / "jobs.json"
+            driver.write_text(_BATCH_DRIVER_JS, encoding="utf-8")
+            job_file.write_text(json.dumps([job.args for job in jobs], ensure_ascii=False), encoding="utf-8")
+            result = _run_cancellable([node, str(driver), converter, str(job_file)], cancel_event=cancel_event)
+        # Jobs run in order: the first one without output is the one that failed.
+        failed = next((job for job in jobs if not job.output.is_file()), None)
+        if result.returncode and failed is None:
+            failed = jobs[-1]
+    if failed is not None:
+        raise RuntimeError(failed.error + (result.stderr or result.stdout or "").strip())
+
+
+class _FontCache:
+    """Export cache of converted font files, one entry per file.
+
+    An entry is keyed by everything that decides the file's bytes: the font's
+    and converter's sha256, the converter arguments (size, bpp, format,
+    compression, glyph ranges), the output name and _FONT_OUTPUT_FORMAT.  So
+    a text edit only converts again the sizes whose characters changed.
+    """
+
+    def __init__(self, root: Path, converter: Path) -> None:
+        self.root = root
+        self.converter_digest = _sha256_file(converter)
+        self._font_digests: dict[Path, str] = {}
+
+    def _material(self, job: _FontJob) -> str:
+        font = job.font
+        if font not in self._font_digests:
+            self._font_digests[font] = _sha256_file(font)
+        args = [font.name if arg == str(font) else job.output.name if arg == str(job.output) else arg
+                for arg in job.args]
+        return json.dumps({"output_format": _FONT_OUTPUT_FORMAT, "converter_sha256": self.converter_digest,
+                           "font_sha256": self._font_digests[font], "output": job.output.name, "args": args},
+                          ensure_ascii=False, indent=0) + "\n"
+
+    def _entry(self, material: str) -> Path:
+        return self.root / hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def restore(self, job: _FontJob) -> bool:
+        try:
+            material = self._material(job)
+            entry = self._entry(material)
+            record, cached = entry / "job.json", entry / job.output.name
+            if not (record.is_file() and cached.is_file() and record.read_text(encoding="utf-8") == material):
+                return False
+            shutil.copy2(cached, job.output)
+            os.utime(entry, None)
+            return True
+        except OSError:
+            return False
+
+    def store(self, job: _FontJob) -> None:
+        try:
+            material = self._material(job)
+            entry = self._entry(material)
+            entry.mkdir(parents=True, exist_ok=True)
+            partial = entry / (job.output.name + ".partial")
+            shutil.copy2(job.output, partial)
+            os.replace(partial, entry / job.output.name)
+            # The record is written last: an entry without it is never used.
+            _write_text_if_changed(entry / "job.json", material)
+        except OSError:
+            pass
+
+    def prune(self, limit: int | None = None) -> None:
+        _prune_cache_dirs(self.root, _FONT_CACHE_ENTRIES if limit is None else limit)
+
+
+def _prune_cache_dirs(root: Path, limit: int, *, keep: Path | None = None) -> None:
+    """Keep the ``limit`` most recently used entry directories of ``root`` (and ``keep``)."""
+    try:
+        entries = sorted((entry for entry in root.iterdir() if entry.is_dir()),
+                         key=lambda entry: entry.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    if keep is not None:
+        entries = [entry for entry in entries if entry.name != keep.name]
+        limit -= 1
+    for stale in entries[max(limit, 0):]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def _export_font_cache(converter: str) -> _FontCache | None:
+    setting = os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR")
+    if setting == "0":
+        return None
+    from infrastructure.paths import PREVIEW_CACHE_DIR
+    base = Path(setting) if setting else PREVIEW_CACHE_DIR / "export_cache"
+    try:
+        return _FontCache(base / "fonts", Path(converter))
+    except OSError:
+        return None
+
+
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False, export_cache: bool = True) -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
     ``\"bin\"`` (``.bin`` for WASM ``load_font`` / ``lv_binfont_create_from_buffer``).
     ``per_size`` gives each size only the characters that can render at it
     (font_text_by_size); previews keep every character at every size.
+    ``export_cache=False`` neither reads nor fills the shared export cache.
     """
     wanted_formats = tuple(dict.fromkeys(formats))  # preserve order, drop dupes
     if not wanted_formats:
@@ -79,6 +259,7 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     settings = spec.get("project_font", {})
     font = (resources or ProjectAssets()).font_path(settings["source"]) if settings.get("source") else FONT_DIR / "SourceHanSansSC-Regular.otf"
     bpp = str(settings.get("bpp", 4))
+    compress = project_font_compression(spec)
     font_dir = generated_dir / "dependencies" / "fonts"
     font_dir.mkdir(parents=True, exist_ok=True)
     header = font_dir / "ui_project_font.h"
@@ -92,6 +273,8 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
                                  f"# output_format: {_FONT_OUTPUT_FORMAT}\n")
     if settings:
         cache_manifest += f"# bpp: {bpp}\n# font: {font.name}\n# sha256: {_sha256_file(font)}\n"
+    if compress and "lvgl" in wanted_formats:
+        cache_manifest += "# compress: rle (.c)\n"
     named_reg = project_named_fonts(spec)
     named_pairs = project_named_font_pairs(spec)
     dest_named_c_files = [
@@ -124,33 +307,6 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
             _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
         return (dest_c_files[0] if need_c else dest_bin_files[0])
     converter_ready = bool(node and converter and Path(node).is_file() and Path(converter).is_file() and font.is_file())
-    font_cache_dir: Path | None = None
-    if converter_ready and os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") != "0":
-        from infrastructure.paths import PREVIEW_CACHE_DIR
-        cache_base = Path(os.environ["AGENT_GUI_EXPORT_CACHE_DIR"]) if os.environ.get("AGENT_GUI_EXPORT_CACHE_DIR") else (PREVIEW_CACHE_DIR / "export_cache")
-        try:
-            font_digest = _sha256_file(font)
-            conv_digest = _sha256_file(Path(converter))
-            cache_key = hashlib.sha256((cache_manifest + f"# font_sha256: {font_digest}\n# conv_sha256: {conv_digest}\n").encode("utf-8")).hexdigest()
-            font_cache_dir = cache_base / "fonts" / cache_key
-            cached_manifest_file = font_cache_dir / "ui_project_font.chars.txt"
-            cached_expected = [font_cache_dir / p.name for p in required]
-            if (cached_manifest_file.is_file()
-                    and cached_manifest_file.read_text(encoding="utf-8") == cache_manifest
-                    and all(p.is_file() for p in cached_expected)):
-                for src_f, dst_f in zip([font_cache_dir / p.name for p in required], required):
-                    shutil.copy2(src_f, dst_f)
-                if need_c:
-                    # Only converter output is cached; the header is always regenerated.
-                    _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
-                _write_text_if_changed(chars_path, cache_manifest)
-                try:
-                    os.utime(font_cache_dir, None)
-                except OSError:
-                    pass
-                return (dest_c_files[0] if need_c else dest_bin_files[0])
-        except OSError:
-            pass
     if not converter_ready:
         if settings:
             raise ValueError("生成工程自定义字库需要字体文件和随包 lv_font_conv")
@@ -163,75 +319,75 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     union = project_text(spec)
     ranges_by_text: dict[str, list[str]] = {}
     chars_path.unlink(missing_ok=True)
-    for size, destination_c, destination_bin in zip(sizes, dest_c_files, dest_bin_files):
-        _check_cancel(cancel_event)
-        text = by_size.get(size, union) if by_size else union
-        if text not in ranges_by_text:
-            ranges_by_text[text] = _font_range_args(text, font)
-        range_args = ranges_by_text[text]
-        if need_c:
-            _report(progress_callback, f"生成 {size}px 项目字体")
-            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", bpp, "--no-compress", "--format", "lvgl", "-o", str(destination_c), *range_args]
-            result = _run_cancellable(command, cancel_event=cancel_event)
-            if result.returncode:
-                raise RuntimeError(f"LVGL 字体转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
-            destination_c.write_text(_patch_converted_font_c(destination_c.read_text(encoding="utf-8"), font, destination_c), encoding="utf-8", newline="\n")
-        if need_bin:
-            _report(progress_callback, f"生成 {size}px 预览字体 bin")
-            command = [node, converter, "--font", str(font), "--size", str(size), "--bpp", bpp, "--no-compress", "--format", "bin", "-o", str(destination_bin), *range_args]
-            result = _run_cancellable(command, cancel_event=cancel_event)
-            if result.returncode:
-                raise RuntimeError(f"LVGL 预览字体 bin 转换失败（{size}px）: " + (result.stderr or result.stdout).strip())
+    jobs: list[_FontJob] = []
+    formats_wanted = [fmt for fmt, wanted in (("lvgl", need_c), ("bin", need_bin)) if wanted]
+    for fmt in formats_wanted:
+        for size, destination in zip(sizes, dest_c_files if fmt == "lvgl" else dest_bin_files):
+            text = by_size.get(size, union) if by_size else union
+            if text not in ranges_by_text:
+                ranges_by_text[text] = _font_range_args(text, font)
+            error = (f"LVGL 字体转换失败（{size}px）: " if fmt == "lvgl"
+                     else f"LVGL 预览字体 bin 转换失败（{size}px）: ")
+            jobs.append(_FontJob(f"{size}px", font, destination,
+                                 _conversion_args(font, size, bpp, fmt, destination, ranges_by_text[text],
+                                                  named=False, compress=compress), error))
+    named_jobs, wanted_named = _named_font_jobs(spec, font, named_reg, named_pairs, formats_wanted,
+                                                font_dir, resources=resources, compress=compress)
+    jobs.extend(named_jobs)
+    cache = _export_font_cache(converter) if export_cache else None
+    pending = [job for job in jobs if cache is None or not cache.restore(job)]
+    for fmt, kind in (("lvgl", "项目字体"), ("bin", "预览字体 bin")):
+        labels = [job.label for job in pending if (job.output.suffix == ".c") == (fmt == "lvgl")]
+        if labels:
+            _report(progress_callback, f"生成 {'、'.join(labels)} {kind}")
+    _check_cancel(cancel_event)
+    # Grouped by font so the batch keeps only one parsed font in memory.
+    pending.sort(key=lambda job: str(job.font))
+    _run_font_jobs(pending, str(node), str(converter), cancel_event=cancel_event)
+    for job in pending:
+        if job.is_c:
+            job.output.write_text(_patch_converted_font_c(job.output.read_text(encoding="utf-8"), job.font, job.output),
+                                  encoding="utf-8", newline="\n")
+        if cache is not None:
+            cache.store(job)
     leftover = font_dir / "ui_project_font.c"
     if leftover.is_file():
         leftover.unlink()
-    if need_c:
-        wanted = {path.name for path in dest_c_files}
-        for stale in font_dir.glob("ui_project_font_*.c"):
+    for fmt, project_files in (("lvgl", dest_c_files), ("bin", dest_bin_files)):
+        if fmt not in formats_wanted:
+            continue
+        suffix = "c" if fmt == "lvgl" else "bin"
+        wanted = {path.name for path in project_files}
+        for stale in font_dir.glob(f"ui_project_font_*.{suffix}"):
             if stale.name not in wanted:
                 stale.unlink()
-        _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
-    _convert_named_fonts(spec, font_dir, font, node, converter, named_reg, named_pairs,
-                         need_c=need_c, need_bin=need_bin, resources=resources, cancel_event=cancel_event)
-    if need_bin:
-        wanted_bins = {path.name for path in dest_bin_files}
-        for stale in font_dir.glob("ui_project_font_*.bin"):
-            if stale.name not in wanted_bins:
+        for stale in font_dir.glob(f"ui_font_*.{suffix}"):
+            if stale.name not in wanted_named:
                 stale.unlink()
+    if need_c:
+        _write_text_if_changed(header, _project_font_header_text(spec, converted=True, sizes=sizes))
     _write_text_if_changed(chars_path, cache_manifest)
-    if font_cache_dir is not None:
-        try:
-            font_cache_dir.mkdir(parents=True, exist_ok=True)
-            for dst_f in required:
-                if dst_f.is_file():
-                    shutil.copy2(dst_f, font_cache_dir / dst_f.name)
-            _write_text_if_changed(font_cache_dir / "ui_project_font.chars.txt", cache_manifest)
-            fonts_root = font_cache_dir.parent
-            entries = sorted(
-                (entry for entry in fonts_root.iterdir() if entry.is_dir()),
-                key=lambda entry: entry.stat().st_mtime,
-                reverse=True,
-            )
-            for stale_dir in entries[64:]:
-                shutil.rmtree(stale_dir, ignore_errors=True)
-        except OSError:
-            pass
+    if cache is not None and pending:
+        cache.prune()
     if need_c:
         return dest_c_files[0]
     return dest_bin_files[0] if dest_bin_files else None
 
 
-def _convert_named_fonts(spec, font_dir, default_font, node, converter, named_reg, named_pairs, *,
-                         need_c: bool, need_bin: bool, resources, cancel_event) -> None:
-    """Convert each named project font at its used sizes: .c for devices, .bin for the WASM preview."""
-    formats = [fmt for fmt, wanted in (("lvgl", need_c), ("bin", need_bin)) if wanted]
+def _named_font_jobs(spec, default_font, named_reg, named_pairs, formats, font_dir, *, resources,
+                     compress: bool) -> tuple[list[_FontJob], set[str]]:
+    """Jobs converting each named project font at its used sizes: .c for devices, .bin for the WASM preview.
+
+    Also returns the file names the font directory should keep.
+    """
+    jobs: list[_FontJob] = []
     wanted_files: set[str] = set()
     for fid, nf_sizes in named_pairs.items():
         entry = named_reg.get(fid) or {}
         try:
             nf_path = (resources or ProjectAssets()).font_path(entry["source"]) if entry.get("source") else default_font
         except (OSError, ValueError):
-            if need_c:
+            if "lvgl" in formats:
                 raise  # device code references this font: the export must not pass silently
             continue  # preview only: diagnostics report the missing file
         nf_bpp = str(entry.get("bpp", 4))
@@ -247,19 +403,11 @@ def _convert_named_fonts(spec, font_dir, default_font, node, converter, named_re
                 wanted_files.add(dest_nf.name)
                 if not nf_path.is_file():
                     continue
-                _check_cancel(cancel_event)
-                include = ["--lv-include", "lvgl.h"] if fmt == "lvgl" else []
-                cmd = [str(node), str(converter), "--font", str(nf_path), "--size", str(sz), "--bpp", nf_bpp,
-                       "--format", fmt, "--no-compress", *include, "-o", str(dest_nf), *nf_ranges]
-                res = _run_cancellable(cmd, cancel_event=cancel_event)
-                if res.returncode != 0 or not dest_nf.is_file():
-                    raise RuntimeError(f"命名字体 {fid}({sz}px) 转换失败: {(res.stderr or res.stdout or '').strip()}")
-                if fmt == "lvgl":
-                    dest_nf.write_text(_patch_converted_font_c(dest_nf.read_text(encoding="utf-8"), nf_path, dest_nf), encoding="utf-8")
-    for fmt in formats:
-        for stale in font_dir.glob("ui_font_*." + ("c" if fmt == "lvgl" else "bin")):
-            if stale.name not in wanted_files:
-                stale.unlink()
+                jobs.append(_FontJob(f"{fid} {sz}px", nf_path, dest_nf,
+                                     _conversion_args(nf_path, sz, nf_bpp, fmt, dest_nf, nf_ranges,
+                                                      named=True, compress=compress),
+                                     f"命名字体 {fid}({sz}px) 转换失败: "))
+    return jobs, wanted_files
 
 
 def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None,
@@ -304,6 +452,8 @@ def generate_preview_font_bins(
             progress_callback=progress_callback,
             formats=("bin",),
             resources=resources,
+            # Preview bins live in out_dir; in the export cache they would evict device fonts.
+            export_cache=False,
         )
     except Exception:
         if spec.get("project_font"):
@@ -337,3 +487,14 @@ def generate_preview_font_bins(
                     "bpp": (named_reg.get(fid) or {}).get("bpp", 4),
                 })
     return fonts
+
+
+def prune_preview_font_cache(entry: Path, limit: int | None = None) -> None:
+    """Mark ``entry``, one glyph set of the preview font cache, as just used and
+    keep only the ``limit`` most recently used entries of its parent, ``entry`` included."""
+    entry = Path(entry)
+    try:
+        os.utime(entry, None)
+    except OSError:
+        return
+    _prune_cache_dirs(entry.parent, _PREVIEW_FONT_CACHE_ENTRIES if limit is None else limit, keep=entry)

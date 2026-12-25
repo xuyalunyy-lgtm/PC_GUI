@@ -80,8 +80,11 @@ class DataBindingLayoutTests(unittest.TestCase):
     def test_commands_size_names_payloads_and_results(self) -> None:
         commands = [{"id": "device.start", "payload_type": "boolean"}, {"id": "motor.go", "payload_type": "none"}]
         layout = self._layout(_project(commands=commands))
+        # Eight commands in flight by default (32 before); commands without a result type may answer with text.
         self.assertEqual((layout.command_queue, layout.command_name, layout.command_payload, layout.command_result),
-                         (32, len("device.start") + 1, 1, 256))
+                         (8, len("device.start") + 1, 1, 256))
+        typed = [{**command, "result_type": kind} for command, kind in zip(commands, ("boolean", "none"))]
+        self.assertEqual(self._layout(_project(commands=typed)).command_result, 1)
         layout = self._layout(_project(commands=[{"id": "say", "payload_type": "string"}]))
         self.assertEqual(layout.command_payload, 256)
 

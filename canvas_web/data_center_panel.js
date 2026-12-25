@@ -1,5 +1,49 @@
 /* Data Center: project points, runtime diagnostics, commands, and component ports. */
 "use strict";
+
+/* Runtime capacities from the "运行时容量" form: blank means the generator default (null). */
+window.dataRuntimeCapacities = function (values) {
+  const fields = [
+    ["string_capacity", "文本上限", 2, 65535],
+    ["event_queue_capacity", "事件队列", 2, 4096],
+    ["command_queue_capacity", "命令队列", 2, 4096],
+  ];
+  const runtime = {};
+  for (const [key, label, min, max] of fields) {
+    const raw = String((values && values[key]) == null ? "" : values[key]).trim();
+    if (!raw) { runtime[key] = null; continue; }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < min || value > max) {
+      return { error: label + "必须是 " + min + "–" + max + " 的整数" };
+    }
+    runtime[key] = value;
+  }
+  return { runtime };
+};
+
+/* What a command's acknowledgement may carry back; "text" keeps a result text buffer on the device. */
+window.dataCommandResultTypes = [["text", "文本"], ["none", "无"], ["number", "数值"], ["boolean", "布尔"]];
+
+window.dataCommandResultSelect = function (doc, command, readOnly, onChange) {
+  const select = doc.createElement("select");
+  select.className = "data-command-result";
+  select.setAttribute("aria-label", String(command.id || "") + " 结果类型");
+  select.title = "设备确认时可返回的结果；只有“文本”在设备上保留结果文本缓冲区";
+  window.dataCommandResultTypes.forEach(([value, label]) => {
+    const option = doc.createElement("option");
+    option.value = value;
+    option.textContent = "结果 " + label;
+    select.appendChild(option);
+  });
+  select.value = String(command.result_type || "text");
+  select.disabled = !!readOnly;
+  select.addEventListener("change", (ev) => {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    onChange(select.value);
+  });
+  return select;
+};
+
 window.createDataCenterPanel = function ({
   $, command, commandAsync, getState, dataSdkReason, currentPageName, showContextMenu, askConfirm,
 }) {
@@ -67,6 +111,23 @@ window.createDataCenterPanel = function ({
     if (hint) hint.textContent = "设计值只读；页面快照、当前会话和数据源按优先级叠加。数据绑定会显示最终仲裁策略。";
   }
 
+  function renderRuntimeCapacities(projection, readOnly) {
+    const runtimeForm = $("data-runtime-form");
+    if (!runtimeForm) return;
+    const hasContract = (projection.points || []).length > 0 || (projection.commands || []).length > 0;
+    runtimeForm.hidden = readOnly || !hasContract;
+    const runtime = projection.runtime || {};
+    const defaults = runtime.defaults || {};
+    // Leave the fields alone while the user is typing in them.
+    if (runtimeForm.contains(document.activeElement)) return;
+    ["string_capacity", "event_queue_capacity", "command_queue_capacity"].forEach((key) => {
+      const input = runtimeForm.elements[key];
+      if (!input) return;
+      input.value = runtime[key] == null ? "" : String(runtime[key]);
+      input.placeholder = defaults[key] == null ? "默认" : "默认 " + defaults[key];
+    });
+  }
+
   function renderDataCenter(next) {
     const list = $("data-point-list");
     const form = $("data-point-form");
@@ -81,6 +142,7 @@ window.createDataCenterPanel = function ({
     $("btn-data-new").hidden = !!sdkReason || !!next.run_mode;
     form.hidden = !!sdkReason || !!next.run_mode;
     const projection = (next && next.data_contract) || { points: [], bindings: [] };
+    renderRuntimeCapacities(projection, !!sdkReason || !!next.run_mode);
     const incomingRuntime = (next && next.runtime_data) || { points: [], log: [] };
     const incomingPoints = Array.isArray(incomingRuntime.points) ? incomingRuntime.points : [];
     const incomingCount = Number(incomingRuntime.point_count);
@@ -159,6 +221,12 @@ window.createDataCenterPanel = function ({
           payloadInput.setAttribute("aria-label", String(command.id || "") + " payload");
           controls.appendChild(payloadInput);
         }
+        const contractCommand = (projection.commands || []).find((item) => item && item.id === command.id) || command;
+        controls.appendChild(window.dataCommandResultSelect(document, contractCommand, !!sdkReason || !!next.run_mode, (resultType) => {
+          commandAsync("set_data_command_result", { id: command.id, result_type: resultType }).then((result) => {
+            if (!result || result.ok === false) $("status").textContent = (result && result.error) || "保存命令结果类型失败";
+          });
+        }));
         const invoke = document.createElement("button");
         invoke.type = "button";
         invoke.textContent = "调用";
@@ -503,6 +571,20 @@ window.createDataCenterPanel = function ({
       const result = await commandAsync("upsert_data_point", { point: point, old_id: dataPointEditingId || point.id });
       if (!result || result.ok === false) $("status").textContent = (result && result.error) || "保存数据点失败";
       else dataPointEditingId = point.id;
+    });
+  }
+  if ($("data-runtime-form")) {
+    $("data-runtime-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const elements = ev.target.elements;
+      const parsed = window.dataRuntimeCapacities({
+        string_capacity: elements.string_capacity.value,
+        event_queue_capacity: elements.event_queue_capacity.value,
+        command_queue_capacity: elements.command_queue_capacity.value,
+      });
+      if (parsed.error) { $("status").textContent = parsed.error; return; }
+      const result = await commandAsync("set_data_runtime", { runtime: parsed.runtime });
+      if (!result || result.ok === false) $("status").textContent = (result && result.error) || "保存运行时容量失败";
     });
   }
   if ($("btn-data-delete")) {

@@ -3,7 +3,7 @@
   "runtime": {
     "string_capacity": 256,
     "event_queue_capacity": 32,
-    "command_queue_capacity": 32
+    "command_queue_capacity": 8
   },
   "points": [
     {

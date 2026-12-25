@@ -39,11 +39,10 @@ from infrastructure.tool_runner import (  # noqa: F401
 )
 from infrastructure.font_tools import (  # noqa: F401
     FONT_CONVERTER, font_converter_profile_at, find_font_converter, _FONT_OUTPUT_FORMAT, generate_project_font,
-    _convert_named_fonts, materialize_display_fonts, generate_preview_font_bins,
+    materialize_display_fonts, generate_preview_font_bins,
 )
 from infrastructure.simulator_sources import (  # noqa: F401
-    PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS, DEFAULT_PREVIEW_BACKEND, LIVE_GEOMETRY_FIELDS,
-    LIVE_HOT_FIELDS, normalize_preview_backend, live_hot_fields_for, lvgl_structure_key, dsl_ipc_fingerprint,
+    PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS, DEFAULT_PREVIEW_BACKEND, normalize_preview_backend,
     _cmake_text, simulator_memory_budget, _lv_conf_text, _main_text,
 )
 
@@ -783,17 +782,18 @@ def create_project(
     root = output_dir / (".ui_simulator_v8" if v8 else ".ui_simulator")
     generated_dir = root / "generated"
     build_dir = root / "build"
-    # Live edits may put any project text at any size, so the simulator converts
-    # every character at every size (below) instead of the per-size device fonts.
+    # Like the device, each font size holds only the characters that can render at it.
+    # live_preview makes the pages call ui_sim_widget_created (simulator_main.c) for every widget.
     emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources,
-                       per_size_fonts=False)
+                       per_size_fonts=True)
     sources, includes = _native_ui_inputs(generated_dir, api, emitted)
     dependencies = generated_dir / "dependencies"
     font_dir = dependencies / "fonts"
     ui_sources = [path for path in sources if dependencies not in path.parents]
     sizes = _generation_font_sizes(project_spec, generated_dir, sources=ui_sources)
     font_profile = {**find_font_converter(), **profile}
-    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes, resources=resources)
+    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes, resources=resources,
+                                 per_size=True)
     sources = [path for path in sources if path.parent != font_dir]
     if font is not None:
         sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)

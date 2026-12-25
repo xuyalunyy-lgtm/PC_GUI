@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.framed import frame_objects
 from codegen.presentation import bound_update
 from codegen.i18n import has_locale_binding
 from codegen.v3.capability import DEFAULT_REGISTRY
@@ -13,6 +14,7 @@ from codegen.v3.emitters._util import (
     enum_token,
     page_prefix,
     page_type_name,
+    visual_access,
     widget_access,
 )
 
@@ -58,12 +60,9 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
             return
         cap = DEFAULT_REGISTRY.get(widget.kind)
         if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
-            if widget.kind == WidgetKind.ROLLER:
-                w.line(f"if ({obj}) lv_roller_set_options({obj}, value, LV_ROLLER_MODE_NORMAL);")
-            elif widget.kind == WidgetKind.DROPDOWN:
-                w.line(f"if ({obj}) lv_dropdown_set_options({obj}, value);")
-            else:
+            if widget.kind not in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
                 raise ValueError(f"options binding unsupported for {widget.kind.value}")
+            emit_options_update(w, widget.kind, obj)
             return
         if not cap.text_setter:
             raise ValueError(f"text binding unsupported for {widget.kind.value} at {binding.dsl_path}")
@@ -94,8 +93,8 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
         w.line(f"if ({obj}) {{ if (value) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
 
     def visible_body(w: CWriter, widget: WidgetIR, _binding) -> None:
-        obj = widget_access(widget)
-        w.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+        for obj in frame_objects(widget_access(widget), visual_access(widget) if widget.visual_ident else None):
+            w.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
 
     def enabled_body(w: CWriter, widget: WidgetIR, _binding) -> None:
         obj = widget_access(widget)
@@ -107,7 +106,7 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
             w.line(f"if ({obj}) lv_image_set_src({obj}, value);")
 
     def bg_color_body(w: CWriter, widget: WidgetIR, _binding) -> None:
-        obj = widget_access(widget)
+        obj = visual_access(widget)  # a framed container draws its background on the frame
         w.line(f"if ({obj}) lv_obj_set_style_bg_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
 
     def text_color_body(w: CWriter, widget: WidgetIR, _binding) -> None:
@@ -122,6 +121,38 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
     emit_setter("asset", "const void *", asset_body)
     emit_setter("bg_color", "uint32_t", bg_color_body)
     emit_setter("text_color", "uint32_t", text_color_body)
+
+
+def emit_options_update(w: CWriter, kind: WidgetKind, obj: str) -> None:
+    """Replace dropdown/roller options from data, keeping the user's choice.
+
+    LVGL selects the first option whenever options are set, so an identical
+    push (a polled or re-sent snapshot) does nothing, and a real change keeps
+    the selected index while it still exists (as ui_page_*_apply_locale does).
+    """
+    name = "dropdown" if kind == WidgetKind.DROPDOWN else "roller"
+    mode = ", LV_ROLLER_MODE_NORMAL" if kind == WidgetKind.ROLLER else ""
+    anim = ", LV_ANIM_OFF" if kind == WidgetKind.ROLLER else ""
+    w.begin_block(f"if ({obj} && value)")
+    w.line(f"const char *current = lv_{name}_get_options({obj});")
+    w.begin_block("if (!current || strcmp(current, value) != 0)")
+    w.line(f"uint32_t selected = lv_{name}_get_selected({obj});")
+    w.line(f"lv_{name}_set_options({obj}, value{mode});")
+    w.line(f"if (selected < lv_{name}_get_option_count({obj})) lv_{name}_set_selected({obj}, selected{anim});")
+    w.end_block()
+    w.end_block()
+
+
+def data_options_widgets(page: PageIR) -> list[WidgetIR]:
+    """Dropdowns and rollers whose options a data point may replace."""
+    return [
+        widget for widget in page.widgets
+        if widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER} and any(
+            binding.kind in {BindingKind.OPTIONS, BindingKind.TEXT} and binding.mode in {"read", "two_way"}
+            and getattr(binding, "point", None)
+            for binding in widget.bindings
+        )
+    ]
 
 
 def emit_external_control_declarations(header: CWriter, page: PageIR) -> None:

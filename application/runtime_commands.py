@@ -138,7 +138,7 @@ class RuntimeCommandSession:
             "commands": [
                 {"id": item.command_id, "payload_type": item.payload_type,
                  "requires_confirmation": item.requires_confirmation, "timeout_ms": item.timeout_ms,
-                 "description": item.description}
+                 "description": item.description, "result_type": item.result_type}
                 for item in self._commands.values()
             ],
             "pending": [

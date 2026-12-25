@@ -6,7 +6,31 @@ from codegen.cwriter import CWriter
 from codegen import presentation
 from codegen.i18n import emit_router_locale
 from codegen.runtime_state import runtime_state_type_name
+from codegen.v3.emitters.bindings import data_options_widgets
+from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
+
+
+def _emit_restore_data_options_selection(source: CWriter, project: ProjectIR) -> None:
+    """Select the saved option again once data has replaced a dropdown's or roller's options.
+
+    The page state is restored while the page still holds its design options,
+    where a saved index past their end is clamped; the data options arrive after.
+    """
+    for page in project.pages:
+        widgets = data_options_widgets(page)
+        if not widgets:
+            continue
+        state = f"router->runtime.{page.name}"
+        source.begin_block(f"if (page == UI_PAGE_ID_{page.name.upper()} && router->data_bindings && {state}.captured)")
+        source.line(f"ui_page_{page.name}_t *active = &router->slots[slot].{page.name};")
+        for widget in widgets:
+            name = "dropdown" if widget.kind == WidgetKind.DROPDOWN else "roller"
+            anim = ", LV_ANIM_OFF" if widget.kind == WidgetKind.ROLLER else ""
+            obj = f"active->widgets.{widget.c_ident}"
+            saved = f"(uint32_t){state}.{widget.c_ident}_value"
+            source.line(f"if ({obj} && {saved} < lv_{name}_get_option_count({obj})) lv_{name}_set_selected({obj}, {saved}{anim});")
+        source.end_block()
 
 
 def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str]:
@@ -114,11 +138,12 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.include_sys("string.h")
     presentation.router_functions(source, project, embed_font)
     source.blank()
-    source.begin_block("static void ui_project_data_timer_cb(lv_timer_t *timer)")
-    source.line("ui_project_t *project = (ui_project_t *)lv_timer_get_user_data(timer);")
-    source.line("if (project && project->initialized) ui_data_bindings_process_pending(&project->data_bindings, lv_tick_get());")
-    source.end_block()
-    source.blank()
+    if project.data_points or project.commands:
+        source.begin_block("static void ui_project_data_timer_cb(lv_timer_t *timer)")
+        source.line("ui_project_t *project = (ui_project_t *)lv_timer_get_user_data(timer);")
+        source.line("if (project && project->initialized) ui_data_bindings_process_pending(&project->data_bindings, lv_tick_get());")
+        source.end_block()
+        source.blank()
 
     # Active page helpers
     source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
@@ -226,6 +251,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
                         f"router->snapshot_locales[page] != ui_i18n_get_locale()) "
                         f"ui_page_{p.name}_apply_locale(&router->slots[slot].{p.name});")
     source.line("if (router->data_bindings) { ui_data_bindings_bind_active(router->data_bindings); ui_data_bindings_refresh_active(router->data_bindings); }")
+    _emit_restore_data_options_selection(source, project)
     source.line("ui_router_show_page(router, page, slot);")
     presented = source.mark()
     presentation.page_presented(source, project)
@@ -313,7 +339,10 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source._indent -= 1
     source.line("}")
     source.line("project->initialized = true;")
-    source.line("project->data_timer = lv_timer_create(ui_project_data_timer_cb, 10u, project);")
+    if project.data_points or project.commands:
+        # Drains device callbacks, polls `poll` points and times out writes/commands.
+        # A project without data points and commands has nothing to drain and lets LVGL sleep.
+        source.line("project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);")
     source.line("return true;")
     source.end_block()
     source.blank()

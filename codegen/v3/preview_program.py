@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from codegen.framed import sides_before_pad_all
+from codegen.pipeline import TEXT_ALIGN_CODES
 from domain.project import resolve_named_font
 from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText, led_is_on
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
@@ -42,6 +44,7 @@ PREVIEW_OPCODE_CODES = {
     "set_keyboard_target": 22, "set_scrollable": 23,
     "set_chart_series": 24, "set_tabs": 25, "set_table": 26,
     "set_spinbox": 27, "set_line": 28, "set_spans": 29, "set_scroll_policy": 30, "presentation": 31,
+    "set_default_font": 32,
 }
 PREVIEW_WIDGET_CODES = {kind.value: index for index, kind in enumerate(WidgetKind)}
 _PART_CODES = {part.value: index for index, part in enumerate(StylePart)}
@@ -67,6 +70,9 @@ def _set_wire_codes(op: dict[str, Any]) -> None:
         op["style_code"] = PREVIEW_STYLE_CODES[op["name"]]
         op["part_code"] = _PART_CODES[op["part"]]
         op["state_code"] = _STATE_CODES[op["state"]]
+        if op["name"] == "text_align":
+            # lv_text_align_t from the table the device emitters use.
+            op["value_code"] = TEXT_ALIGN_CODES[str(op["value"]).lower()]
 
 
 @dataclass
@@ -107,6 +113,23 @@ def _size_payload(size: SizeExpr) -> dict[str, Any]:
     if isinstance(size, AutoSize):
         return {"kind": "auto"}
     raise TypeError(f"unsupported size: {size!r}")
+
+
+def _framed_overridden_sides(widget: WidgetIR) -> frozenset[int]:
+    """Style props a container's content object must not get (codegen.framed.split_frame_props).
+
+    The preview draws every container on a frame with a content object; ``pad_all``
+    reaches only the frame, so per-side padding that a later ``pad_all`` of the same
+    group replaces is left out, as the device's split leaves it off the content.
+    """
+    if widget.kind != WidgetKind.CONTAINER:
+        return frozenset()
+    groups: dict[str, list[int]] = {}
+    for index, prop in enumerate(widget.style_props):
+        if prop.part == StylePart.MAIN:
+            groups.setdefault(prop.state.value, []).append(index)
+    return frozenset(indexes[i] for indexes in groups.values()
+                     for i in sides_before_pad_all([widget.style_props[n].name for n in indexes]))
 
 
 def _style_value(value: Any) -> Any:
@@ -158,6 +181,9 @@ class PreviewProgramEmitter:
         self._next_handle = 1
         self._handles: dict[str, int] = {}  # object_id -> handle (scoped per page rebuild)
         self._components = {component.name: component for component in project.components}
+        # Keyboard targets are bound once the page exists, as the device code does:
+        # a keyboard may come before its textarea in the widget list.
+        self._keyboard_targets: list[tuple[int, str, str, str]] = []
         self.ops: list[dict[str, Any]] = []
         self.unsupported: list[dict[str, str]] = []
 
@@ -224,6 +250,9 @@ class PreviewProgramEmitter:
             "screen_h": self.project.screen_height,
         })
         self._emit_fonts()
+        # The device sets the project font on the page root and every widget without
+        # a font of its own inherits it (theme-font widgets follow their parent).
+        self.ops.append({"op": "set_default_font", "size": self.project.default_font_size, "family": "cjk"})
         page_by_name = {page.name: page for page in self.project.pages}
         initial = page_by_name.get(self.page_name or self.project.initial_page) or self.project.pages[0]
         self._emit_page(initial)
@@ -304,6 +333,7 @@ class PreviewProgramEmitter:
 
     def _emit_page(self, page: PageIR) -> None:
         self._handles.clear()
+        self._keyboard_targets.clear()
         self.ops.append({
             "op": "begin_page",
             "page": page.name,
@@ -312,6 +342,16 @@ class PreviewProgramEmitter:
         self._emit_page_backdrop(page)
         for widget in page.widgets:
             self._emit_widget(widget, scope="", root_parent=0, component_values={})
+        for handle, scope, target, dsl_path in self._keyboard_targets:
+            target_key = f"{scope}{target}"
+            if target_key not in self._handles:
+                raise ValueError(f"keyboard target '{target}' not found for {dsl_path}")
+            self.ops.append({
+                "op": "set_keyboard_target",
+                "handle": handle,
+                "target": self._handles[target_key],
+                "dsl_path": dsl_path,
+            })
         self.ops.append({"op": "end_page", "page": page.name})
 
     def _emit_widget(
@@ -330,7 +370,8 @@ class PreviewProgramEmitter:
             self.ops.append({
                 "op": PreviewOpcode.CREATE.value,
                 "handle": handle,
-                "kind": WidgetKind.CONTAINER.value,
+                # One object, like the device's component root: children sit inside its padding.
+                "kind": WidgetKind.COMPONENT.value,
                 "object_id": scoped_id,
                 "component": widget.component_name,
                 **({"plain_root": True} if self._components[widget.component_name].plain_root else {}),
@@ -399,6 +440,11 @@ class PreviewProgramEmitter:
             self.ops.append({"op": PreviewOpcode.SET_TABLE.value, "handle": handle, "rows": [list(row) for row in content.rows],
                              "columns": content.columns, "column_width": content.column_width,
                              "dsl_path": widget.dsl_path})
+        elif kind == WidgetKind.ARC and text is None:
+            # The device's arc label shows the value when the arc has no text.
+            value = widget.value if widget.value is not None else (widget.min_value or 0)
+            self.ops.append({"op": PreviewOpcode.SET_TEXT.value, "handle": handle, "text": str(int(value)),
+                             "role": "arc_value", "dsl_path": widget.dsl_path})
         elif text is not None and kind not in {WidgetKind.TABLE, WidgetKind.CHART}:
             if kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
                 self.ops.append({
@@ -456,15 +502,7 @@ class PreviewProgramEmitter:
                 "dsl_path": widget.dsl_path,
             })
         if widget.target:
-            target_key = f"{scope}{widget.target}"
-            if target_key not in self._handles:
-                raise ValueError(f"keyboard target '{widget.target}' not created before {widget.dsl_path}")
-            self.ops.append({
-                "op": "set_keyboard_target",
-                "handle": handle,
-                "target": self._handles[target_key],
-                "dsl_path": widget.dsl_path,
-            })
+            self._keyboard_targets.append((handle, scope, widget.target, widget.dsl_path))
         if widget.kind in {WidgetKind.CONTAINER, WidgetKind.CUSTOM_CONTAINER}:
             self.ops.append({
                 "op": "set_scrollable",
@@ -475,20 +513,10 @@ class PreviewProgramEmitter:
         if widget.scroll_policy:
             self.ops.append({"op": "set_scroll_policy", "handle": handle, **dict(widget.scroll_policy)})
 
-        # 与编辑器 / SDL 模拟器一致：未显式指定时默认 CJK，避免中文落成 Montserrat 方块。
-        style_names = {prop.name for prop in widget.style_props}
-        if "font_family" not in style_names:
-            self.ops.append({
-                "op": PreviewOpcode.APPLY_STYLE.value,
-                "handle": handle,
-                "name": "font_family",
-                "value": "cjk",
-                "part": StylePart.MAIN.value,
-                "state": StyleState.DEFAULT.value,
-                "dsl_path": f"{widget.dsl_path}/style/font_family",
-            })
-        for prop in widget.style_props:
-            if prop.name == "font_id":
+        # Fonts are inherited from set_default_font unless the widget sets its own.
+        overridden = _framed_overridden_sides(widget)
+        for index, prop in enumerate(widget.style_props):
+            if prop.name == "font_id" or index in overridden:
                 continue
             self.ops.append({
                 "op": PreviewOpcode.APPLY_STYLE.value,

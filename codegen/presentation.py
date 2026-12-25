@@ -86,6 +86,37 @@ def timeline_objects(page, track):
     raise ValueError(f"unknown timeline widget {track['widget']}")
 
 
+def _v3_track_target(page, track):
+    """The Generator API v3/v4 widget a value track animates, or None (v2 pages, other properties)."""
+    if track.get("property") != "value":
+        return None
+    for w in page.widgets:
+        if not hasattr(w, "user_id") and w.object_id == track["widget"]:
+            return w
+    return None
+
+
+def _bound_value_point(widget):
+    """The data point a v3/v4 widget's value is bound to (any binding mode), or None."""
+    return next((b.point for b in widget.bindings if b.kind.value == "value" and b.point), None)
+
+
+def _emit_show_data_track(source, point, playtime):
+    """A track without effect that lasts the whole timeline; when it completes, after every track has
+    set its final value, the data-bound value shows its point's current value again."""
+    source.line("{")
+    source._indent += 1
+    source.line("lv_anim_t a;")
+    source.line("lv_anim_init(&a);")
+    source.line("lv_anim_set_var(&a, page->router);")
+    source.line(f"lv_anim_set_duration(&a, {playtime});")
+    source.line(f"lv_anim_set_user_data(&a, (void *){c_utf8_string(point)});")
+    source.line("lv_anim_set_completed_cb(&a, ui_timeline_show_data);")
+    source.line("lv_anim_timeline_add(timeline, 0, &a);")
+    source._indent -= 1
+    source.line("}")
+
+
 def page_timeline_init(source, page):
     for timeline in page.timelines:
         source.line("{")
@@ -93,11 +124,24 @@ def page_timeline_init(source, page):
         source.line("lv_anim_timeline_t *timeline = lv_anim_timeline_create();")
         source.line(f"if (!timeline) {{ ui_page_{page.name}_deinit(page); return false; }}")
         source.line("lv_obj_add_event_cb(page->root, ui_timeline_dispose, LV_EVENT_DELETE, timeline);")
+        bound_points = []
         for t in timeline["tracks"]:
             objs, prop = timeline_objects(page, t)
-            for obj in objs:
-                source.line(f"ui_timeline_track(timeline, {obj}, ui_track_{prop}, {t['from']}, {t['to']}, "
+            target = _v3_track_target(page, t)
+            point = _bound_value_point(target) if target is not None else None
+            if point and point not in bound_points:
+                bound_points.append(point)
+            for index, obj in enumerate(objs):
+                exec_cb = f"ui_track_{prop}"
+                if index == 0 and target is not None and prop == "arc" and target.arc_label_ident and target.text is None:
+                    exec_cb = "ui_track_arc_value"  # the centre label shows the animated value
+                source.line(f"ui_timeline_track(timeline, {obj}, {exec_cb}, {t['from']}, {t['to']}, "
                             f"{t.get('delay_ms', 0)}, {t.get('duration_ms', 250)}, lv_anim_path_{t.get('easing', 'linear')});")
+        # The data stays the source of truth: a timeline neither writes the value it animates to the
+        # device nor leaves it showing something else than the point (v3/v4 data bindings only).
+        playtime = max((t.get("delay_ms", 0) + t.get("duration_ms", 250) for t in timeline["tracks"]), default=0)
+        for point in bound_points:
+            _emit_show_data_track(source, point, playtime)
         trigger = timeline["trigger"]
         code = {"page_enter": "ui_timeline_enter_event()", "clicked": "LV_EVENT_CLICKED", "data_changed": "ui_timeline_data_event()"}[trigger["event"]]
         obj = "page->root" if trigger["event"] == "page_enter" else timeline_objects(page, {**trigger, "property": ""})[0][0]

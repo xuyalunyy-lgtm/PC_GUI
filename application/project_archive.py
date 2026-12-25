@@ -3,10 +3,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
 import json
+import os
 import shutil
 import zipfile
 
-from application.project_assets import portable_asset_intents
+from application.project_assets import portable_asset_intents, project_font_sources
 from domain.project import validate_spec
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import file_digest, publish_files, recover_publication
@@ -14,7 +15,7 @@ from infrastructure.publication import file_digest, publish_files, recover_publi
 
 def pack_project(spec, resources, archive):
     validate_spec(spec)
-    archive = Path(archive).absolute()
+    archive = Path(os.path.abspath(archive))  # fold '..' lexically; asset roots must not contain it
     if not archive.name.lower().endswith(".lvglproj.zip"):
         raise ValueError("工程归档扩展名应为 .lvglproj.zip")
     old = file_digest(archive)
@@ -38,7 +39,7 @@ def pack_project(spec, resources, archive):
 
 
 def unpack_project(archive, directory):
-    directory = Path(directory).absolute()
+    directory = Path(os.path.abspath(directory))
     document = directory / "project.json"
     recover_publication(document=document, output=directory)
     with TemporaryDirectory() as folder:
@@ -52,12 +53,7 @@ def unpack_project(archive, directory):
                 spec = json.loads(raw.decode("utf-8-sig"))
                 validate_spec(spec)
                 expected = {"images/" + normalize_asset_name(n) for _, _, n in iter_asset_refs(spec)}
-                for entry in spec.get("project_fonts") or []:
-                    if isinstance(entry, dict) and entry.get("source"):
-                        fp = resources.font_path(str(entry["source"]))
-                        archive.write(fp, str(entry["source"]))
-                if font := spec.get("project_font", {}).get("source"):
-                    expected.add(font)
+                expected.update(project_font_sources(spec))
                 for page in spec.get("pages", [spec]):
                     expected.update(w["native_mp4"] for w in page.get("widgets", []) if "native_mp4" in w)
                 if set(names) != expected | {"project.json"}:

@@ -21,48 +21,6 @@ from infrastructure.paths import (
 )
 
 
-def pick_directory(
-    *,
-    title: str = "选择生成目录",
-    initialdir: Path | str | None = None,
-) -> Path | None:
-    """Show a native folder picker. Returns None if cancelled, busy, or unavailable."""
-    from application.document_lifecycle import FILE_DIALOG_LOCK
-
-    if not FILE_DIALOG_LOCK.acquire(blocking=False):
-        return None
-    try:
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-        except Exception:
-            return None
-
-        root = tk.Tk()
-        root.withdraw()
-        root.update_idletasks()
-        try:
-            root.attributes("-topmost", True)
-        except Exception:
-            pass
-        start = str(initialdir) if initialdir else str(Path.home())
-        try:
-            chosen = filedialog.askdirectory(
-                parent=root,
-                title=title,
-                initialdir=start,
-                mustexist=True,
-            )
-        finally:
-            try:
-                root.destroy()
-            except Exception:
-                pass
-        return Path(chosen) if chosen else None
-    finally:
-        FILE_DIALOG_LOCK.release()
-
-
 LANGUAGE_PAIRS = {
     "打开 DSL": "Open DSL", "打开": "Open", "空白工程": "New Project", "添加图片": "Add Image", "重命名图片": "Rename Image", "加载示例": "Load Example",
     "校验": "Validate", "生成文件": "Generate", "保存 DSL": "Save DSL", "另存为": "Save As", "屏幕": "Screen",

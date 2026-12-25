@@ -4,6 +4,7 @@ import json
 import re
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from PIL import Image
@@ -114,6 +115,24 @@ class PortableResources(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_project(archive, dest)
         self.assertEqual((dest / "fonts/demo.otf").read_bytes(), b"existing different font")
+
+    def test_archive_carries_each_named_font_once(self):
+        (self.root / "fonts").mkdir()
+        (self.root / "fonts/body.otf").write_bytes(b"body font")
+        (self.root / "fonts/title.ttf").write_bytes(b"title font")
+        self.spec["project_font"] = {"source": "fonts/body.otf"}
+        self.spec["project_fonts"] = [{"id": "body", "source": "fonts/body.otf"},
+                                      {"id": "title", "source": "fonts/title.ttf"},
+                                      {"id": "title_bold", "source": "fonts/title.ttf", "bpp": 2}]
+        archive = pack_project(self.spec, self.resources, self.root / "fonts.lvglproj.zip")
+        with zipfile.ZipFile(archive) as zipped:
+            names = zipped.namelist()
+        self.assertEqual(sorted(name for name in names if name.startswith("fonts/")), ["fonts/body.otf", "fonts/title.ttf"])
+        self.assertEqual(len(names), len(set(names)))
+        dest = self.root / "relocated"
+        self.assertEqual(self.spec, json.loads(unpack_project(archive, dest).read_bytes()))
+        for path in ("fonts/body.otf", "fonts/title.ttf"):
+            self.assertEqual((dest / path).read_bytes(), (self.root / path).read_bytes())
 
     def test_page_edit_reuses_unchanged_ir_and_shared_edits_match_cold_generation(self):
         from unittest.mock import patch

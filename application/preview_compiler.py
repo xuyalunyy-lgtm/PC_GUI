@@ -61,6 +61,7 @@ class PreviewCompiler:
         try:
             from codegen.v3.lower import lower_project
             from codegen.v3.preview_program import emit_preview_program
+            from infrastructure.font_tools import prune_preview_font_cache
             from infrastructure.lvgl_simulator import (
                 generate_preview_font_bins,
                 project_font_sizes,
@@ -151,6 +152,7 @@ class PreviewCompiler:
                             self._preview_font_key = font_key
                             self._preview_font_assets = list(font_assets)
                         self._ensure_preview_font_mount()
+                        prune_preview_font_cache(cache_root)
                     except Exception as font_exc:  # 字库失败时仍可用紧凑 CJK 降级预览。
                         if font_settings:
                             raise

@@ -6,6 +6,7 @@ import hashlib
 import re
 import json
 import logging
+import secrets
 import threading
 import time
 import uuid
@@ -16,10 +17,6 @@ from typing import Any
 
 from application.document_lifecycle import (
     canonical_dsl_text,
-    FILE_DIALOG_LOCK,
-    pick_open_file,
-    pick_open_json_file,
-    pick_save_json_file,
     content_fingerprint,
     spec_fingerprint,
 )
@@ -29,7 +26,6 @@ from application.editor_core import (
     EXAMPLE,
     ProjectDocument,
     empty_project,
-    pick_directory,
 )
 from application.project_assets import migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
@@ -47,7 +43,6 @@ from domain.project import (
     widget_parent_id,
     widgets_by_id,
 )
-from infrastructure.paths import DEFAULT_GENERATED_DIR
 from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
 from codegen.api import generate, verify_source
@@ -68,177 +63,52 @@ class _ExportRequest:
 
 
 class ProjectIO:
-    @staticmethod
-    def _run_exclusive_picker(picker):
-        if not FILE_DIALOG_LOCK.acquire(blocking=False):
-            return None, {"ok": False, "busy": True, "cancelled": True, "error": "已有文件对话框打开，请先完成或取消当前操作"}
-        try:
-            return picker(), None
-        finally:
-            FILE_DIALOG_LOCK.release()
-
-    def _prepare_unlocked_file_pick(self, name: str, payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """Run blocking Tk file/folder pickers OUTSIDE self._command_lock so concurrent reads/previews never stall."""
-        if not isinstance(payload, dict):
-            return payload, None
-        if name == "open_file" and not payload.get("path"):
-            with self._command_lock:
-                if not self._desktop_file_io or self._guard_dirty_replace(payload):
-                    return payload, None
-                initial = self._document_path.parent if self._document_path else Path.home()
-            chosen, busy = self._run_exclusive_picker(lambda: pick_open_json_file(title="打开 DSL", initialdir=initial))
-            if busy is not None:
-                return payload, busy
-            if chosen is None:
-                with self._command_lock:
-                    self._set_status("已取消打开")
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "path": str(chosen)}, None
-
-        if name in {"save", "save_as", "save_text"} and not payload.get("_picked_save_path"):
-            save_as = name == "save_as"
-            with self._command_lock:
-                if not self._desktop_file_io:
-                    return payload, None
-                need_pick = save_as or self._document_path is None
-                if not need_pick:
-                    return payload, None
-                path = self._document_path
-                initialdir = path.parent if path else Path.home()
-                initialfile = path.name if path else "project.json"
-            chosen, busy = self._run_exclusive_picker(lambda: pick_save_json_file(
-                title="另存为" if need_pick else "保存 DSL",
-                initialdir=initialdir,
-                initialfile=initialfile,
-            ))
-            if busy is not None:
-                return payload, busy
-            if chosen is None:
-                with self._command_lock:
-                    self._set_status("已取消保存")
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "_picked_save_path": str(chosen)}, None
-
-        if name == "generate" and not payload.get("folder"):
-            with self._command_lock:
-                if not self._desktop_file_io or self._on_ui is not None:
-                    return payload, None
-                default_dir = Path(
-                    self.last_export_settings.get("folder")
-                    or (str(self._document_path.parent / "generated") if self._document_path else str(DEFAULT_GENERATED_DIR))
-                )
-            picker_start = default_dir if default_dir.is_dir() else (default_dir.parent if default_dir.parent.is_dir() else DEFAULT_GENERATED_DIR)
-            chosen, busy = self._run_exclusive_picker(lambda: pick_directory(title="选择生成目录", initialdir=picker_start))
-            if busy is not None:
-                return payload, busy
-            if chosen is None:
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "folder": str(chosen)}, None
-
-        if name == "unpack_project" and not payload.get("_picked_archive_src"):
-            with self._command_lock:
-                if not self._desktop_file_io or self._guard_dirty_replace(payload):
-                    return payload, None
-                start = self._resources.project_dir or Path.home()
-            def _pick_unpack():
-                src_picked = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
-                dest_picked = pick_directory(title="展开工程到目录", initialdir=start) if src_picked else None
-                return src_picked, dest_picked
-            picked, busy = self._run_exclusive_picker(_pick_unpack)
-            if busy is not None:
-                return payload, busy
-            src, dest = picked
-            if not dest:
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "_picked_archive_src": str(src), "_picked_archive_dest": str(dest)}, None
-
-        if name == "pack_project" and not payload.get("_picked_archive_dst"):
-            with self._command_lock:
-                if not self._desktop_file_io:
-                    return payload, None
-                start = self._resources.project_dir or Path.home()
-                init_file = (self._document_path.stem if self._document_path else "project") + ".lvglproj.zip"
-            dst, busy = self._run_exclusive_picker(
-                lambda: pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip", initialfile=init_file)
-            )
-            if busy is not None:
-                return payload, busy
-            if not dst:
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "_picked_archive_dst": str(dst)}, None
-
-        if ((name == "set_asset_settings" and payload.get("import_font")) or name == "add_project_font") and not payload.get("_picked_font"):
-            with self._command_lock:
-                if not self._desktop_file_io or not self._resources.project_dir:
-                    return payload, None
-                start = self._resources.project_dir
-            src, busy = self._run_exclusive_picker(
-                lambda: pick_open_file(title="导入项目字体", initialdir=start, filetypes=[("TrueType / OpenType", "*.ttf *.otf")])
-            )
-            if busy is not None:
-                return payload, busy
-            if not src:
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "_picked_font": str(src)}, None
-
-        if name == "import_video" and not payload.get("_picked_video"):
-            with self._command_lock:
-                if not self._desktop_file_io or not self._resources.project_dir:
-                    return payload, None
-                start = self._document_path.parent if self._document_path else Path.home()
-            chosen, busy = self._run_exclusive_picker(
-                lambda: pick_open_file(title="选择 MP4 视频", initialdir=start, filetypes=[("MP4 视频", "*.mp4")])
-            )
-            if busy is not None:
-                return payload, busy
-            if chosen is None:
-                return payload, {"ok": False, "cancelled": True}
-            return {**payload, "_picked_video": str(chosen)}, None
-
-        return payload, None
+    def _needs_file_dialog(self, title: str) -> dict[str, Any]:
+        """Every file dialog belongs to the desktop host, which adds the choice to the payload."""
+        message = f"{title}：没有收到文件对话框的选择，请重新操作"
+        self._set_status(message)
+        return {"ok": False, "needs_file_dialog": True, "error": message}
 
     def _project_archive(self, payload, *, unpack):
         from application.project_archive import pack_project, unpack_project
         if not self._desktop_file_io:
             raise ValueError("工程归档需要桌面文件访问")
-        start = self._resources.project_dir or Path.home()
         if unpack:
             blocked = self._guard_dirty_replace(payload)
             if blocked:
                 return blocked
-            if payload.get("_picked_archive_src") and payload.get("_picked_archive_dest"):
-                src = Path(str(payload["_picked_archive_src"]))
-                dest = Path(str(payload["_picked_archive_dest"]))
-            else:
-                src = pick_open_file(title="导入工程包", initialdir=start, filetypes=[("LVGL 工程", "*.lvglproj.zip")])
-                dest = pick_directory(title="展开工程到目录", initialdir=start) if src else None
-            if dest:
-                return self._command_open_file({**payload, "path": str(unpack_project(src, dest))})
-        else:
-            flushed = self._flush_pending_edits(payload)
-            if not flushed.get("ok"):
-                return flushed
-            if payload.get("_picked_archive_dst"):
-                dst = Path(str(payload["_picked_archive_dst"]))
-            else:
-                dst = pick_save_json_file(title="导出工程包", initialdir=start, extension=".lvglproj.zip",
-                                         initialfile=(self._document_path.stem if self._document_path else "project") + ".lvglproj.zip")
-            if dst:
-                return {"ok": True, "path": str(pack_project(self._document.spec, self._resources, dst))}
-        return {"ok": False, "cancelled": True}
+            if not (payload.get("_picked_archive_src") and payload.get("_picked_archive_dest")):
+                return self._needs_file_dialog("导入工程包")
+            src = Path(str(payload["_picked_archive_src"]))
+            dest = Path(str(payload["_picked_archive_dest"]))
+            return self._command_open_file({**payload, "path": str(unpack_project(src, dest))})
+        flushed = self._flush_pending_edits(payload)
+        if not flushed.get("ok"):
+            return flushed
+        if not payload.get("_picked_archive_dst"):
+            return self._needs_file_dialog("导出工程包")
+        dst = Path(str(payload["_picked_archive_dst"]))
+        return {"ok": True, "path": str(pack_project(self._document.spec, self._resources, dst))}
 
     def _install_native_sdk(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Install the companion Native SDK from the archive the host's file dialog picked."""
+        """Install the companion Native SDK from the archive the host's file dialog picked.
+
+        Installing without a checksum is never a page flag: it needs the one-time
+        token this kernel issued for the archive whose checksum it found missing.
+        """
         if not self._desktop_file_io:
             raise ValueError("安装 Native SDK 需要桌面编辑器")
-        archive = str(payload.get("_picked_sdk_archive") or "").strip()
-        if not archive:
+        token = str(payload.get("unverified_token") or "")
+        archive = "" if token else str(payload.get("_picked_sdk_archive") or "").strip()
+        if not token and not archive:
             return {"ok": False, "cancelled": True}
         if getattr(self, "_sdk_install_thread", None) is not None:
             return {"ok": False, "busy": True, "error": "Native SDK 正在安装，请稍候"}
-        allow_unverified = bool(payload.get("allow_unverified"))
+        allow_unverified = bool(token)
+        if token:
+            archive = str(self._redeem_unverified_sdk_grant(token))
         if self._on_ui is None:
-            result = self._run_native_sdk_install(Path(archive), allow_unverified)
+            result = self._grant_unverified_sdk(self._run_native_sdk_install(Path(archive), allow_unverified), Path(archive))
             if result.get("ok"):
                 self._native_sdk_missing = False
             return result
@@ -254,6 +124,33 @@ class ProjectIO:
             self._sdk_install_thread = None
             raise
         return {"ok": True, "pending": True, "_defer_command_result": True}
+
+    @staticmethod
+    def _archive_fingerprint(archive: Path) -> tuple[int, int] | None:
+        try:
+            stat = archive.stat()
+        except OSError:
+            return None
+        return stat.st_size, stat.st_mtime_ns
+
+    def _grant_unverified_sdk(self, result: dict[str, Any], archive: Path) -> dict[str, Any]:
+        """Let the user's "install anyway" apply to exactly this unchanged archive, once."""
+        self._sdk_unverified_grant = None
+        if result.get("checksum_missing"):
+            token = secrets.token_urlsafe(24)
+            self._sdk_unverified_grant = token, archive, self._archive_fingerprint(archive)
+            result["unverified_token"] = token
+        return result
+
+    def _redeem_unverified_sdk_grant(self, token: str) -> Path:
+        grant = getattr(self, "_sdk_unverified_grant", None)
+        self._sdk_unverified_grant = None
+        if grant is None or not secrets.compare_digest(grant[0], token):
+            raise ValueError("未校验安装的确认已失效，请重新选择 Native SDK 离线包")
+        _, archive, fingerprint = grant
+        if fingerprint is None or self._archive_fingerprint(archive) != fingerprint:
+            raise ValueError(f"Native SDK 离线包在确认后已改变，请重新选择：{archive}")
+        return archive
 
     @staticmethod
     def _run_native_sdk_install(archive: Path, allow_unverified: bool) -> dict[str, Any]:
@@ -275,6 +172,7 @@ class ProjectIO:
             result = {"ok": False, "error": str(exc)}
         with self._command_lock:
             self._sdk_install_thread = None
+            self._grant_unverified_sdk(result, archive)
             if result.get("ok"):
                 self._native_sdk_missing = False
                 self._set_status("Native SDK 已安装，可以重新执行原生验证")
@@ -302,12 +200,9 @@ class ProjectIO:
             if payload.get("import_font"):
                 if not self._desktop_file_io or not self._resources.project_dir:
                     raise ValueError("请先保存工程，再导入本地字体")
-                src = Path(str(payload["_picked_font"])) if payload.get("_picked_font") else pick_open_file(
-                    title="导入项目字体", initialdir=self._resources.project_dir,
-                    filetypes=[("TrueType / OpenType", "*.ttf *.otf")],
-                )
-                if not src:
-                    return {"ok": False, "cancelled": True}
+                if not payload.get("_picked_font"):
+                    return self._needs_file_dialog("导入项目字体")
+                src = Path(str(payload["_picked_font"]))
                 from PIL import ImageFont
                 ImageFont.truetype(str(src), 14)
                 digest = file_digest(src)
@@ -335,12 +230,9 @@ class ProjectIO:
         spec = self.read_spec()
         if not self._desktop_file_io or not self._resources.project_dir:
             raise ValueError("请先保存工程，再导入命名字体")
-        src = Path(str(payload["_picked_font"])) if payload.get("_picked_font") else pick_open_file(
-            title="添加工程字体", initialdir=self._resources.project_dir,
-            filetypes=[("TrueType / OpenType", "*.ttf *.otf")],
-        )
-        if not src:
-            return {"ok": False, "cancelled": True}
+        if not payload.get("_picked_font"):
+            return self._needs_file_dialog("添加工程字体")
+        src = Path(str(payload["_picked_font"]))
         from PIL import ImageFont
         ImageFont.truetype(str(src), 14)
         digest = file_digest(src)
@@ -490,12 +382,9 @@ class ProjectIO:
         resolve_generation_target(spec)
         self._write_project_page_widgets(spec, widgets)
         validate_spec(spec)
-        chosen = Path(str(payload["_picked_video"])) if payload.get("_picked_video") else pick_open_file(
-            title="选择 MP4 视频", initialdir=self._document_path.parent if self._document_path else Path.home(),
-            filetypes=[("MP4 视频", "*.mp4")],
-        )
-        if chosen is None:
-            return {"ok": False, "cancelled": True}
+        if not payload.get("_picked_video"):
+            return self._needs_file_dialog("选择 MP4 视频")
+        chosen = Path(str(payload["_picked_video"]))
         video["native_mp4"] = import_project_mp4(self._resources.project_dir, chosen)
         self.selected_widget = video["id"]
         self.selected_ids = [video["id"]]
@@ -810,7 +699,8 @@ class ProjectIO:
                     pass
                 else:
                     digest = hashlib.sha256(raw).hexdigest()
-                    if raw.decode("utf-8").replace("\r\n", "\n") != text.replace("\r\n", "\n"):
+                    # The page's file reader drops a UTF-8 BOM, so compare without one.
+                    if raw.decode("utf-8-sig").replace("\r\n", "\n") != text.replace("\r\n", "\n"):
                         raise PublicationConflict("导入的内容与磁盘文件不同，请重新打开工程")
             self._load_text(text, path=path, mark_saved=True, disk_digest=digest)
             if path is not None:
@@ -827,18 +717,14 @@ class ProjectIO:
         if not self._desktop_file_io:
             return {"ok": False, "error": "浏览器调试模式请使用“打开”导入 JSON 文件"}
         path_raw = payload.get("path")
-        if path_raw:
-            path = Path(str(path_raw))
-        else:
-            initial = self._document_path.parent if self._document_path else Path.home()
-            path = pick_open_json_file(title="打开 DSL", initialdir=initial)
-            if path is None:
-                self._set_status("已取消打开")
-                return {"ok": False, "cancelled": True}
+        if not path_raw:
+            return self._needs_file_dialog("打开 DSL")
+        path = Path(str(path_raw))
         try:
             recover_publication(document=path)
             raw = path.read_bytes()
-            self._load_text(raw.decode("utf-8"), path=path, mark_saved=True,
+            # Accept a BOM (PowerShell 5, old Notepad); the CAS digest stays over the raw bytes.
+            self._load_text(raw.decode("utf-8-sig"), path=path, mark_saved=True,
                             disk_digest=hashlib.sha256(raw).hexdigest())
             self._record_recent_project(path)
         except (ValueError, OSError) as exc:
@@ -891,20 +777,9 @@ class ProjectIO:
 
         path = self._document_path
         if save_as or path is None:
-            if payload.get("_picked_save_path"):
-                chosen = Path(str(payload["_picked_save_path"]))
-            else:
-                initialdir = path.parent if path else Path.home()
-                initialfile = path.name if path else "project.json"
-                chosen = pick_save_json_file(
-                    title="另存为" if save_as or path is None else "保存 DSL",
-                    initialdir=initialdir,
-                    initialfile=initialfile,
-                )
-            if chosen is None:
-                self._set_status("已取消保存")
-                return {"ok": False, "cancelled": True}
-            path = chosen
+            if not payload.get("_picked_save_path"):
+                return self._needs_file_dialog("另存为")
+            path = Path(str(payload["_picked_save_path"]))
 
         path = path.absolute()
         revision = self._document.revision
@@ -1227,17 +1102,8 @@ class ProjectIO:
         if not flush.get("ok"):
             return {**flush, "open_issues": True}
         if not folder:
-            if self._on_ui is not None:
-                return {"ok": False, "requires_folder": True, "error": "请先选择生成文件的存放目录"}
-            default_dir = Path(
-                self.last_export_settings.get("folder")
-                or (str(self._document_path.parent / "generated") if self._document_path else str(DEFAULT_GENERATED_DIR))
-            )
-            picker_start = default_dir if default_dir.is_dir() else (default_dir.parent if default_dir.parent.is_dir() else DEFAULT_GENERATED_DIR)
-            chosen = pick_directory(title="选择生成目录", initialdir=picker_start)
-            if chosen is None:
-                return {"ok": False, "cancelled": True}
-            folder = str(chosen)
+            # The page asks the host for a folder (pick_output_folder) first.
+            return {"ok": False, "requires_folder": True, "error": "请先选择生成文件的存放目录"}
         spec = self._export_target_spec(self._document.spec, payload)
         if "lvgl_release" in payload:
             resolve_generation_target(spec)

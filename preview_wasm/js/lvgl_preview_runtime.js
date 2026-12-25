@@ -43,8 +43,13 @@
   const FLEX_FLOW = Object.freeze({ row: 0, row_wrap: 1, row_reverse: 2, row_wrap_reverse: 3, column: 4, column_wrap: 5, column_reverse: 6, column_wrap_reverse: 7 });
   const FLEX_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, space_evenly: 3, space_around: 4, space_between: 5 });
   const GRID_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, stretch: 3, space_evenly: 4, space_around: 5, space_between: 6 });
-  const TEXT_ALIGN = Object.freeze({ left: 0, center: 1, right: 2, auto: 3 });
+  /* lv_text_align_t (lv_text.h): AUTO, LEFT, CENTER, RIGHT. Programs carry the
+   * code as value_code (codegen.pipeline.TEXT_ALIGN_CODES); this table only
+   * serves programs without it. */
+  const TEXT_ALIGN = Object.freeze({ auto: 0, left: 1, center: 2, right: 3 });
   /* 增量路径跳过：对象树 / 布局配置已由 structureKey 锁定，勿重复 create。 */
+  /* set_text roles; arc_value: an arc without text shows (and follows) its value, as on the device. */
+  const TEXT_ROLE = Object.freeze({ button_label: 1, arc_label: 2, arc_value: 3 });
   const TREE_OPS = Object.freeze({
     reset: 1, create: 1, attach: 1, delete: 1,
     configure_flex: 1, configure_grid: 1, set_grid_cell: 1,
@@ -575,7 +580,7 @@
         break;
       }
       case "set_text":
-        rc = this._withString(op.text, (ptr) => m._js_preview_host_set_text(h, g, op.handle, ptr, op.role === "arc_label" ? 2 : op.role === "button_label" ? 1 : 0));
+        rc = this._withString(op.text, (ptr) => m._js_preview_host_set_text(h, g, op.handle, ptr, TEXT_ROLE[op.role] || 0));
         break;
       case "set_options":
         rc = this._withString(op.text, (ptr) => m._js_preview_host_set_options(h, g, op.handle, ptr));
@@ -619,6 +624,10 @@
       case "load_font":
         /* 由 _applyProgramNow 预加载，避免控件样式先于工程字到位。 */
         break;
+      case "set_default_font":
+        /* 设备在页面根对象上设置工程字体，未单独设字体的控件继承它。 */
+        rc = m._js_preview_host_set_default_font(h, g, op.size || 14, fontFamilyCode(this, op.family));
+        break;
       case "apply_style": {
         if (!(op.name in STYLE)) throw new Error("未知预览样式: " + op.name);
         if (op.token_slot != null) {
@@ -628,7 +637,9 @@
         let value = op.value, rgb = 0;
         if (value && typeof value === "object" && value.kind === "color") { rgb = Number(value.rgb) >>> 0; value = 0; }
         if (op.name === "bg_grad_dir") value = ["none", "ver", "hor"].indexOf(value);
-        else if (op.name === "text_align") value = TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
+        else if (op.name === "text_align") {
+          value = op.value_code != null ? op.value_code : TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
+        }
         else if (op.name === "font_family") value = fontFamilyCode(this, value);
         rc = m._js_preview_host_set_style(h, g, op.handle,
           op.style_code == null ? STYLE[op.name] : op.style_code, Number(value) || 0, rgb,

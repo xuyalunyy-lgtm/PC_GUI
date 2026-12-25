@@ -18,12 +18,12 @@
     "generated_c_files": 12
   },
   "rom_estimate_bytes": {
-    "generated_sources": 128091,
+    "generated_sources": 147183,
     "note": "未含 LVGL / 图片 / 字体 bin"
   },
   "ram_estimate_bytes": {
     "static_context": 144,
-    "data_bindings_context": 2348,
+    "data_bindings_context": 2338,
     "data_binding_cache_entry": 132,
     "data_binding_capacities": {
       "string_capacity": 256,
@@ -32,7 +32,10 @@
       "command_queue": 1,
       "command_name": 2,
       "command_payload": 1,
-      "command_result": 1
+      "command_result": 1,
+      "text_points": 0,
+      "write_text_points": 0,
+      "text_event_queue": 1
     },
     "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆"
   },

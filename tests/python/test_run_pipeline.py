@@ -9,7 +9,6 @@ from unittest.mock import patch
 from application.run_pipeline import RunController, RunStage
 from infrastructure.lvgl_simulator import OperationCancelled, SimulatorProject, _run_cancellable, _stop_stale_build_processes, configure_and_build
 from ui_productivity import lvgl_code, validate_spec
-from ui_productivity_gui import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
 
 
 class RunPipelineTests(unittest.TestCase):
@@ -143,13 +142,6 @@ class RunPipelineTests(unittest.TestCase):
             "widgets": [{"id": "caption", "type": "label", "text": "dark theme", "width": "content", "height": 20}],
         }
         self.assertNotIn(("错误", "could not convert string to float: 'content'"), analyze_project_issues(spec))
-
-    def test_container_geometry_requires_a_safe_rebuild(self):
-        panel = {"id": "panel", "type": "container", "x": 2, "y": 3, "width": 40, "height": 30}
-        moved = {**panel, "x": 12}
-        base = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [panel]}
-        self.assertFalse(LIVE_GEOMETRY_FIELDS <= live_hot_fields_for(panel))
-        self.assertNotEqual(lvgl_structure_key(base), lvgl_structure_key({**base, "widgets": [moved]}))
 
 
 if __name__ == "__main__":

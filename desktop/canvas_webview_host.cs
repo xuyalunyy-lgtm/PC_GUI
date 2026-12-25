@@ -20,7 +20,11 @@ using Microsoft.Web.WebView2.WinForms;
 /// </summary>
 internal static class Program
 {
-    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
+    // Far deeper than any editor message (the default is 100): a page message the host
+    // cannot read is dropped instead of being forwarded unchecked.
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024, RecursionLimit = 512 };
+    // A second X click within this time after posting close_request is ignored.
+    private static readonly TimeSpan CloseFallbackGrace = TimeSpan.FromSeconds(3);
 
     private static bool MessageBool(System.Collections.Generic.IDictionary<string, object> message, string key)
     {
@@ -87,6 +91,19 @@ internal static class Program
         object value;
         return message != null && message.TryGetValue(key, out value)
             ? value as System.Collections.Generic.IDictionary<string, object> : null;
+    }
+
+    // Payload keys that only this host adds after its own file dialog. A command
+    // from the page (or a script injected into it) must not pick a file path for the
+    // user, so page-supplied values are dropped before the host decides on a dialog.
+    private static bool RemoveHostOnlyKeys(System.Collections.Generic.IDictionary<string, object> payload)
+    {
+        if (payload == null) return false;
+        var keys = new List<string>();
+        foreach (var key in payload.Keys)
+            if (key.StartsWith("_picked_", StringComparison.Ordinal)) keys.Add(key);
+        foreach (var key in keys) payload.Remove(key);
+        return keys.Count > 0;
     }
 
     private static System.Collections.Generic.IDictionary<string, object> ParseMessage(string json)
@@ -301,10 +318,29 @@ internal static class Program
         bool allowClose = false;
         int closeRequestSeq = 0;
         bool closePromptPending = false;
+        // When the pending close_request was posted. The page answers it within
+        // moments, or shows its own save prompt. A later X click while it is still
+        // pending offers the native exit, so a hung page or kernel never traps the window.
+        var closePromptClock = new Stopwatch();
+        bool closeFallbackOpen = false;
         bool automationStarted = false;
         Action startAutomation = null;
         System.Threading.Timer automationFallback = null;
         CoreWebView2 core = null;
+        // Never close underneath the exit prompt below: it closes the window itself
+        // once it returns and finds allowClose set.
+        Action closeWindow = () =>
+        {
+            if (!form.IsDisposed && !closeFallbackOpen) form.Close();
+        };
+        // Exit without the editor's confirmation. The kernel then writes the recovery
+        // draft on shutdown and keeps it while the document has unsaved changes.
+        Action exitKeepingDrafts = () =>
+        {
+            allowClose = true;
+            closePromptPending = false;
+            form.BeginInvoke(closeWindow);
+        };
 
         form.FormClosing += (sender, e) =>
         {
@@ -312,12 +348,41 @@ internal static class Program
                 return;
             e.Cancel = true;
             if (closePromptPending)
+            {
+                // A quick second click is ignored; after the grace period the user may
+                // leave even if the page or the kernel never answers the close request.
+                if (closeFallbackOpen || closePromptClock.Elapsed < CloseFallbackGrace)
+                    return;
+                closeFallbackOpen = true;
+                DialogResult waited;
+                try
+                {
+                    waited = MessageBox.Show(
+                        form,
+                        "编辑器尚未完成关闭确认（可能正在询问是否保存，也可能已停止响应）。\n\n是否保留恢复草稿并直接退出？选择“否”返回编辑器。",
+                        "退出确认",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                }
+                finally
+                {
+                    closeFallbackOpen = false;
+                }
+                // The editor may have allowed the close (or exited) while the prompt was open.
+                if (waited == DialogResult.Yes || allowClose)
+                {
+                    if (!allowClose) AutomationTrace(automationResult, "close request unanswered; exiting with recovery drafts");
+                    exitKeepingDrafts();
+                }
                 return;
+            }
             try
             {
                 if (core != null && IsEditorDocument(editorDocument, core.Source))
                 {
                     closePromptPending = true;
+                    closePromptClock.Restart();
                     int requestId = ++closeRequestSeq;
                     string payload = "{\"messages\":[{\"type\":\"host_event\",\"name\":\"close_request\",\"request_id\":\"" + requestId + "\"}]}";
                     core.PostWebMessageAsJson(payload);
@@ -370,6 +435,76 @@ internal static class Program
                 {
                     windowArgs.Handled = true;
                     AutomationTrace(automationResult, "new window blocked");
+                };
+                bool processFailurePrompt = false;
+                var unresponsiveQuiet = new Stopwatch();
+                core.ProcessFailed += (failedSender, failedArgs) =>
+                {
+                    var kind = failedArgs.ProcessFailedKind;
+                    AutomationTrace(automationResult, "WebView2 process failed: " + kind);
+                    // GPU, utility and sub-frame processes are restarted by WebView2. Only
+                    // the editor page's renderer or the browser itself leave the window
+                    // without anyone to answer a close request.
+                    bool browserExited = kind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+                    bool unresponsive = kind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive;
+                    if (!browserExited && !unresponsive && kind != CoreWebView2ProcessFailedKind.RenderProcessExited)
+                        return;
+                    closePromptPending = false;
+                    if (automation || allowClose || processFailurePrompt
+                        || (unresponsive && unresponsiveQuiet.IsRunning && unresponsiveQuiet.Elapsed < TimeSpan.FromSeconds(30)))
+                        return;
+                    processFailurePrompt = true;
+                    Action ask = () =>
+                    {
+                        try
+                        {
+                            if (allowClose || form.IsDisposed) return;
+                            if (browserExited)
+                            {
+                                MessageBox.Show(form,
+                                    "WebView2 浏览器进程已退出，编辑器页面无法继续使用，窗口将关闭。\n最近的修改如已写入恢复草稿，下次启动时可以恢复。",
+                                    "LVGL GUI", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                exitKeepingDrafts();
+                                return;
+                            }
+                            var choice = MessageBox.Show(form,
+                                (unresponsive ? "编辑器页面没有响应。" : "编辑器页面意外退出。")
+                                + "\n\n是：重新加载编辑器页面\n否：保留恢复草稿并退出"
+                                + (unresponsive ? "\n取消：继续等待" : ""),
+                                "LVGL GUI",
+                                unresponsive ? MessageBoxButtons.YesNoCancel : MessageBoxButtons.YesNo,
+                                MessageBoxIcon.Warning);
+                            if (allowClose || form.IsDisposed) return;
+                            if (choice == DialogResult.No)
+                            {
+                                exitKeepingDrafts();
+                            }
+                            else if (choice == DialogResult.Yes)
+                            {
+                                // The document lives in the kernel: the reloaded page
+                                // sends "ready" and receives the full state again.
+                                try { core.Reload(); }
+                                catch (Exception ex)
+                                {
+                                    AutomationTrace(automationResult, "reload after process failure failed: " + ex);
+                                    MessageBox.Show(form, "无法重新加载编辑器页面，窗口将关闭。\n最近的修改如已写入恢复草稿，下次启动时可以恢复。",
+                                        "LVGL GUI", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                    exitKeepingDrafts();
+                                }
+                            }
+                            else
+                            {
+                                unresponsiveQuiet.Restart();  // "继续等待": do not ask again for a while
+                            }
+                        }
+                        finally
+                        {
+                            processFailurePrompt = false;
+                        }
+                    };
+                    // Never show a modal dialog inside a WebView2 callback.
+                    try { form.BeginInvoke(ask); }
+                    catch { processFailurePrompt = false; }
                 };
                 var bridgeBase = editorUri.GetLeftPart(UriPartial.Authority) + "/";
                 // Do not send the loopback credential to a redirect target or proxy.
@@ -457,6 +592,12 @@ internal static class Program
                         if (!IsEditorDocument(editorDocument, core.Source)) return;
                         var json = message.WebMessageAsJson;
                         var parsed = ParseMessage(json);
+                        if (parsed == null)
+                        {
+                            // Forwarding it unread would skip the checks below.
+                            AutomationTrace(automationResult, "unreadable web message dropped");
+                            return;
+                        }
                         var messageType = MessageString(parsed, "type");
                         var messageName = MessageString(parsed, "name");
                         if (messageType == "host_control" && messageName == "workspace_theme")
@@ -487,6 +628,18 @@ internal static class Program
                             AutomationTrace(automationResult, "browser bridge ready");
                         if (automation && messageType == "command")
                             AutomationTrace(automationResult, "browser command: " + json);
+                        if (messageType == "command")
+                        {
+                            // The kernel reads the top level when the payload is missing or
+                            // empty, so page keys are dropped there as well.
+                            bool dropped = RemoveHostOnlyKeys(parsed);
+                            if (RemoveHostOnlyKeys(MessageObject(parsed, "payload"))) dropped = true;
+                            if (dropped)
+                            {
+                                AutomationTrace(automationResult, "page-supplied _picked_* keys dropped: " + messageName);
+                                json = Json.Serialize(parsed);
+                            }
+                        }
                         if (messageType == "host_control" && messageName == "close_cancelled" && closePromptPending
                             && MessageString(parsed, "request_id") == closeRequestSeq.ToString())
                         {
@@ -649,8 +802,10 @@ internal static class Program
                                     picked["_picked_archive_dest"] = extractDir;
                                 }
                             }
-                            else if (messageName == "install_native_sdk" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "_picked_sdk_archive")))
+                            else if (messageName == "install_native_sdk" && String.IsNullOrWhiteSpace(MessageString(commandPayload, "unverified_token")))
                             {
+                                // A token is the kernel's grant for the archive picked here
+                                // before; only a first attempt asks for a file.
                                 string chosen = PickOpenFile(form, "选择 Native SDK 离线包", "Native SDK 离线包 (*.zip)|*.zip", initialDir);
                                 if (chosen != null) picked["_picked_sdk_archive"] = chosen;
                             }
@@ -784,10 +939,7 @@ internal static class Program
                         if (!closePromptPending || requestId != closeRequestSeq.ToString()) return;
                         allowClose = true;
                         closePromptPending = false;
-                        form.BeginInvoke(new Action(() =>
-                        {
-                            if (!form.IsDisposed) form.Close();
-                        }));
+                        form.BeginInvoke(closeWindow);
                     };
                     Action<int> handleShowSim = async pid => await FocusSimulatorAsync(form, pid);
                     // The kernel's output ended without an allowed close: it exited or
@@ -807,7 +959,7 @@ internal static class Program
                                     MessageBox.Show(form,
                                         "编辑器内核已退出，窗口将关闭。\n最近的修改如已写入恢复草稿，下次启动时可以恢复。",
                                         "LVGL GUI", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                form.Close();
+                                closeWindow();
                             }));
                         }
                         catch { /* The form is already closing. */ }

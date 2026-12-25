@@ -91,7 +91,6 @@ from application.editor_core import (
 from application.project_diagnostics import diagnose_project, diagnose_project_incremental, issues_to_ui
 from application.runtime_data import RuntimeDataSession
 from application.runtime_commands import RuntimeCommandSession
-from infrastructure.lvgl_simulator import lvgl_structure_key
 from application.run_pipeline import RunController
 from domain.lvgl_themes import (
     active_theme_id,
@@ -118,11 +117,10 @@ from domain.project import (
 from codegen.api import generate, lvgl_code
 
 try:
-    from PIL import Image, ImageDraw, ImageTk
+    from PIL import Image, ImageDraw
 except ImportError:
     Image = None
     ImageDraw = None
-    ImageTk = None
 
 
 Outbound = Callable[[dict[str, Any]], None]
@@ -215,6 +213,8 @@ class EditorService(
         self._ui_widget_rows: tuple[list, list[dict]] | None = None
         self._close_request_id: str | None = None
         self._close_snapshot: tuple[ProjectDocument, int] | None = None
+        # One-time grant to install the SDK archive whose checksum file was missing.
+        self._sdk_unverified_grant: tuple[str, Path, tuple[int, int] | None] | None = None
         self._preview_job = None
         self._preview_compile_lock = threading.Lock()
         self._preview_cache_lock = threading.RLock()
@@ -452,6 +452,10 @@ class EditorService(
             raise RuntimeError("Attach an editor host before dispatching messages")
         kind = str(message.get("type") or "")
         if kind == "command":
+            # The desktop host adds file choices only to "payload". A top-level
+            # _picked_* key came from the page, and handle_command would read it
+            # whenever the payload is missing or empty.
+            message = {key: value for key, value in message.items() if not str(key).startswith("_picked_")}
             if message.get("name") in {"preview_ai_patch", "preview_offline_draft"}:
                 def generate_draft():
                     response = self.handle_command(message, for_host=True)
@@ -554,18 +558,6 @@ class EditorService(
             raw_payload = command.get("payload") if isinstance(command.get("payload"), dict) else command
             if name == "request_code":
                 return self._handle_request_code_command(raw_payload, for_host=for_host)
-            updated_payload, early_cancel = self._prepare_unlocked_file_pick(name, raw_payload)
-            if early_cancel is not None:
-                with self._timed_command_lock(name):
-                    request_id = raw_payload.get("request_id") if isinstance(raw_payload, dict) else None
-                    result = {"command": name, **early_cancel, "request_id": request_id}
-                    self._last_command_result = result
-                    return {"ok": bool(result.get("ok")), "result": result, "state": self.ui_state(lean=True)}
-            if updated_payload is not raw_payload:
-                if isinstance(command.get("payload"), dict):
-                    command = {**command, "payload": updated_payload}
-                else:
-                    command = updated_payload
             with self._timed_command_lock(name):
                 return self._handle_command_locked(command, for_host=for_host)
         finally:
@@ -710,6 +702,8 @@ class EditorService(
             "set_layout_assist": lambda: self._set_layout_assist(bool(payload.get("enabled"))),
             "upsert_data_point": lambda: self._upsert_data_point(payload),
             "delete_data_point": lambda: self._delete_data_point(payload),
+            "set_data_runtime": lambda: self._set_data_runtime(payload),
+            "set_data_command_result": lambda: self._set_data_command_result(payload),
             "set_workspace_layout": lambda: self._set_workspace_layout(payload),
             "nudge": lambda: self.nudge(str(payload.get("keysym") or "Right"), int(payload.get("state") or 0)),
             "enter_component": lambda: self.enter_component_scope(str(payload.get("id") or "") or None),

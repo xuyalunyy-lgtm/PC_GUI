@@ -8,7 +8,11 @@ from typing import Any
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
-from codegen.pipeline import center_in_parent, emit_const_style_tables, emit_gif_source, include_styles_header
+from codegen.framed import FRAME_CONTENT_PROPS, FRAME_SHARED_PROPS, frame_objects, sides_before_pad_all, split_frame_props
+from codegen.pipeline import (
+    LVGL8_STYLE_SETTERS, center_in_parent, emit_const_style_tables, emit_gif_source, include_styles_header,
+    text_align_token,
+)
 from codegen.theme_tokens import is_token, mark_style
 from codegen.i18n import LocaleCatalog, v2_component_locale_override
 from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
@@ -128,31 +132,81 @@ def _emit_motion(source, widget, obj, version, visual=None):
     emit_entry(source, obj, animation.get("entry"), animation.get("duration_ms", 250), visual, delay_ms=animation.get("delay_ms", 0), easing=animation.get("easing", "ease_out"))
 
 
-def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9",
-                             default_font_size=14, named_fonts=None):
+def _style_groups(widget) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(part, state, props)``: the main style, then every state rule, in DSL order."""
     if not widget.style:
-        return
+        return []
     groups = [("main", "default", widget.style.props)]
     groups.extend((rule.part, rule.state, rule.props) for rule in widget.style.rules)
-    for index, (part, state, props) in enumerate(groups):
+    return groups
+
+
+def _object_groups(widget, part: str, props: dict[str, Any]) -> list[tuple[dict[str, Any], bool]]:
+    """``(props, on_frame)``; a framed container splits its main part between frame and content."""
+    if widget.visual_ident and part == "main":
+        frame, content = split_frame_props(props)
+        return [(frame, True), (content, False)]
+    return [(props, False)]
+
+
+def pooled_style_sets(widget) -> list[tuple[str, str, bool, dict[str, Any]]]:
+    """Every pooled const style of a widget: ``(part, state, on_frame, props)``."""
+    result = []
+    for part, state, props in _style_groups(widget):
+        for subset, on_frame in _object_groups(widget, part, props):
+            pooled = {k: subset[k] for k in _POOLED_STYLE_KEYS if k in subset and not is_token(subset[k])}
+            if pooled:
+                result.append((part, state, on_frame, pooled))
+    return result
+
+
+def frame_follows_state(widget) -> bool:
+    """True if a framed container's frame has state styles, so it must take the content object's state."""
+    return any(state != "default" and part == "main" and split_frame_props(props)[0]
+               for part, state, props in _style_groups(widget)[1:]) if widget.visual_ident else False
+
+
+def _style_selectors(groups, version):
+    for part, state, *values in groups:
         selector = f"LV_PART_{part.upper()}"
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
-        if pooled and index > 0:
-            rule_pooled = {k: props[k] for k in _POOLED_STYLE_KEYS if k in props and not is_token(props[k])}
-            if rule_pooled:
-                key = resolve_pooled_style(style_pool, rule_pooled) if style_pool is not None else _style_fingerprint(rule_pooled)
-                style_ref = f"&ui_style_{key}"
-                if version == "8":
-                    style_ref = f"(lv_style_t *){style_ref}"
-                source.line(f"lv_obj_add_style({obj}, {style_ref}, {selector});")
+        yield part, selector, *values
+
+
+def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9",
+                             default_font_size=14, named_fonts=None, frame=None):
+    """Emit a widget's style and state rules; ``frame`` is a framed container's frame object."""
+    groups = _style_groups(widget)
+    if pooled:
+        for part, selector, on_frame, props in _style_selectors(pooled_style_sets(widget), version):
+            key = resolve_pooled_style(style_pool, props) if style_pool is not None else _style_fingerprint(props)
+            style_ref = f"&ui_style_{key}"
+            if version == "8":
+                # v8 supports const styles but its attachment API lacks const.
+                style_ref = f"(lv_style_t *){style_ref}"
+            source.line(f"lv_obj_add_style({frame if on_frame and frame else obj}, {style_ref}, {selector});")
+    for part, selector, props in _style_selectors(groups, version):
+
+        def targets(key: str) -> tuple[str, ...]:
+            if not (frame and part == "main") or key in FRAME_CONTENT_PROPS:
+                return (obj,)
+            return frame_objects(obj, frame) if key in FRAME_SHARED_PROPS else (frame,)
+
         named = resolve_named_font(props, default_size=default_font_size, registered=named_fonts) if embed_font else None
-        for key, value in props.items():
+        # pad_all is pooled but per-side padding is set locally, and a local style wins
+        # whatever the order: skip the sides a later pad_all overrides, as v4 and the
+        # preview do (and split_frame_props for a framed container's content object).
+        overridden = sides_before_pad_all(list(props)) if pooled else frozenset()
+        for index, (key, value) in enumerate(props.items()):
+            if index in overridden:
+                continue
             if is_token(value):
                 if key in ("indicator_color", "knob_color"):
                     mark_style(source, obj, "bg_color", value, "LV_PART_" + key.split("_")[0].upper())
                 else:
-                    mark_style(source, obj, key, value, selector)
+                    for target in targets(key):
+                        mark_style(source, target, key, value, selector)
                 continue
             if key == "font_family" or (pooled and key in _POOLED_STYLE_KEYS):
                 continue
@@ -177,20 +231,22 @@ def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, s
                 if key.endswith("_color"):
                     expr = f"lv_color_hex(0x{value[1:]})"
                 elif key == "text_align":
-                    expr = f"LV_TEXT_ALIGN_{value.upper()}"
+                    expr = text_align_token(value)
                 elif key == "bg_grad_dir":
                     expr = f"LV_GRAD_DIR_{value.upper()}"
                 else:
                     expr = str(int(value))
+                setter = key
                 if version == "8":
                     if key in {"transform_scale_x", "transform_scale_y"}:
                         if props.get("transform_scale_x", 256) != props.get("transform_scale_y", 256):
                             raise ValueError("LVGL 8 仅支持等比缩放，请使用 transform_scale")
                         if key == "transform_scale_y":
                             continue
-                        key = "transform_scale"
-                    key = {"transform_scale": "transform_zoom", "transform_rotation": "transform_angle"}.get(key, key)
-                source.line(f"lv_obj_set_style_{key}({obj}, {expr}, {selector});")
+                        setter = "transform_scale"
+                    setter = LVGL8_STYLE_SETTERS.get(setter, setter)
+                for target in targets(key):
+                    source.line(f"lv_obj_set_style_{setter}({target}, {expr}, {selector});")
 
 
 def _sets_main_font(widget, embed_font, *, default_font_size=14, named_fonts=None) -> bool:
@@ -337,16 +393,10 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
     uses_pooled_styles = False
     local_pooled: dict[str, dict[str, Any]] = {}
     for widget in component.widgets:
-        if not widget.style:
-            continue
-        for style_props in [widget.style.props, *(rule.props for rule in widget.style.rules)]:
-            if not style_props:
-                continue
-            props = {k: style_props[k] for k in _POOLED_STYLE_KEYS if k in style_props and not is_token(style_props[k])}
-            if props:
-                uses_pooled_styles = True
-                if style_pool is None:
-                    register_pooled_style(local_pooled, props)
+        for *_selector, props in pooled_style_sets(widget):
+            uses_pooled_styles = True
+            if style_pool is None:
+                register_pooled_style(local_pooled, props)
     # ui_styles.h goes here once the body shows it is needed (pooled or centering styles).
     styles_include = source.mark()
     for symbol in image_assets:
@@ -389,13 +439,6 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
             source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
         emit_initial_state(source, obj, widget.type, widget.props.get("checked"), widget.props.get("value"))
-        if widget.style and widget.style.props:
-            default_pooled = {k: widget.style.props[k] for k in _POOLED_STYLE_KEYS if k in widget.style.props and not is_token(widget.style.props[k])}
-            if default_pooled:
-                style_ref = f"&ui_style_{resolve_pooled_style(comp_pooled, default_pooled)}"
-                if version == "8":
-                    style_ref = f"(lv_style_t *){style_ref}"
-                source.line(f"lv_obj_add_style({obj}, {style_ref}, LV_PART_MAIN);")
         _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version,
                                  default_font_size=default_font_size, named_fonts=named_fonts)
         _emit_font_fixups(source, widget, obj, embed_font, version, default_font_size=default_font_size, named_fonts=named_fonts)

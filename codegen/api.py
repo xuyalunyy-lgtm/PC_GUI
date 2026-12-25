@@ -66,6 +66,7 @@ from codegen.c_support import (
     END,
     c_utf8_string,
 )
+from codegen.pipeline import local_style_calls
 from infrastructure.assets import (
     materialize_dependencies,
 )
@@ -221,10 +222,16 @@ def _qt_widget_body(widget: dict[str, Any], *, root: str, local: bool = False) -
     return lines
 
 
+_V1_POOLED_STYLE_KEYS = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
+# Style keys v1 emits on its own (pooled, fonts, part colours); the rest are direct setters.
+# font_id resolves to Generator API v2 (domain.generation), which embeds named fonts.
+_V1_SPECIAL_STYLE_KEYS = frozenset({*_V1_POOLED_STYLE_KEYS, "font_size", "font_family", "font_id",
+                                    "indicator_color", "knob_color"})
+
+
 def _main_style_items(style: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
     """Return hashable MAIN-part style items used for shared lv_style_t pooling."""
-    keys = ("bg_color", "text_color", "border_color", "border_width", "radius", "opa", "pad_all")
-    return tuple((key, style[key]) for key in keys if key in style)
+    return tuple((key, style[key]) for key in _V1_POOLED_STYLE_KEYS if key in style)
 
 
 def _lvgl_dimension(value: Any) -> str:
@@ -306,6 +313,7 @@ def _lvgl_code(
             bindings.append((view_member(widget), str(prop), str(key), str(widget.get("type", ""))))
     lvgl_version = str(spec.get("lvgl_version", "8"))
     remove_state = "lv_obj_remove_state" if lvgl_version == "9" else "lv_obj_clear_state"
+    remove_flag = "lv_obj_remove_flag" if lvgl_version == "9" else "lv_obj_clear_flag"
     image_declare = "LV_IMG_DECLARE" if lvgl_version == "8" else "LV_IMAGE_DECLARE"
     image_creator = "lv_img_create" if lvgl_version == "8" else "lv_image_create"
     image_set_source = "lv_img_set_src" if lvgl_version == "8" else "lv_image_set_src"
@@ -349,23 +357,29 @@ def _lvgl_code(
             result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, LV_PART_MAIN);")
         if style.get("font_family") in {"latin", "montserrat"}:
             result.append(f"    lv_obj_set_style_text_font({widget_id}, &lv_font_montserrat_14, LV_PART_MAIN);")
+        # Every other main style property is a direct setter, with the target's own names.
+        direct = {key: value for key, value in style.items() if key not in _V1_SPECIAL_STYLE_KEYS}
+        for prop, expr in local_style_calls(direct, lvgl_version):
+            result.append(f"    lv_obj_set_style_{prop}({widget_id}, {expr}, LV_PART_MAIN);")
         # Modern DSL styles are explicit about LVGL part and state.  Direct
         # setters keep generated C compact while legacy `style` stays pooled.
         for entry in widget.get("styles", []):
-            part_state = f"{_lvgl_part(entry.get('part', 'main'))} | {_lvgl_state(entry.get('state', 'default'))}"
-            for key, value in entry.get("props", {}).items():
-                if key.endswith("_color"):
-                    result.append(f"    lv_obj_set_style_{key}({widget_id}, lv_color_hex({color_hex(value)}), {part_state});")
-                elif key == "text_align":
-                    result.append(f"    lv_obj_set_style_text_align({widget_id}, LV_TEXT_ALIGN_{str(value).upper()}, {part_state});")
-                elif key == "font_size":
+            state = _lvgl_state(entry.get('state', 'default'))
+            part_state = f"{_lvgl_part(entry.get('part', 'main'))} | {state}"
+            props = entry.get("props", {})
+            for key, value in props.items():
+                if key == "font_size":
                     size = _normalize_font_size(value, f"{widget_id}.styles.font_size")
                     result.append(f"    lv_obj_set_style_text_font({widget_id}, &{project_font_symbol(size)}, {part_state});")
                 elif key == "font_family":
                     if value in {"latin", "montserrat"}:
                         result.append(f"    lv_obj_set_style_text_font({widget_id}, &lv_font_montserrat_14, {part_state});")
-                else:
-                    result.append(f"    lv_obj_set_style_{key}({widget_id}, {int(value)}, {part_state});")
+                elif key in {"indicator_color", "knob_color"}:
+                    part = "LV_PART_INDICATOR" if key == "indicator_color" else "LV_PART_KNOB"
+                    result.append(f"    lv_obj_set_style_bg_color({widget_id}, lv_color_hex({color_hex(value)}), {part} | {state});")
+            direct = {key: value for key, value in props.items() if key not in _V1_SPECIAL_STYLE_KEYS or key in _V1_POOLED_STYLE_KEYS}
+            for prop, expr in local_style_calls(direct, lvgl_version):
+                result.append(f"    lv_obj_set_style_{prop}({widget_id}, {expr}, {part_state});")
         return result
 
     def layout_lines(widget_id: str, widget: dict[str, Any]) -> list[str]:
@@ -437,7 +451,7 @@ def _lvgl_code(
             lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
     }
 }
-""")
+""".replace("lv_obj_remove_flag", remove_flag))
     callback_names = sorted({str(event.get("name")) for widget in spec["widgets"] for event in (widget.get("events", {}) or {}).values() if isinstance(event, dict) and event.get("action") == "callback"})
     for w in ordered_widgets(spec["widgets"]):
         wid = object_name(w)
@@ -450,7 +464,7 @@ def _lvgl_code(
                 f"    lv_obj_t *{frame} = lv_obj_create({parent_c});",
                 f"    lv_obj_set_pos({frame}, {_lvgl_dimension(w.get('x', 0))}, {_lvgl_dimension(w.get('y', 0))});",
                 f"    lv_obj_set_size({frame}, {_lvgl_dimension(w.get('width', 0))}, {_lvgl_dimension(w.get('height', 0))});",
-                f"    lv_obj_remove_flag({frame}, LV_OBJ_FLAG_SCROLLABLE);",
+                f"    {remove_flag}({frame}, LV_OBJ_FLAG_SCROLLABLE);",
                 f"    lv_obj_set_scrollbar_mode({frame}, LV_SCROLLBAR_MODE_OFF);",
                 f"    {wid} = lv_obj_create({parent_c});",
                 f"    lv_obj_remove_style_all({wid});",
@@ -462,12 +476,11 @@ def _lvgl_code(
             if w.get("scrollable"):
                 lines += [f"    lv_obj_add_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_AUTO);"]
             else:
-                lines += [f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);"]
+                lines += [f"    {remove_flag}({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);"]
             lines.extend(style_lines(frame, w))
             lines.extend(layout_lines(wid, w))
             if live_preview:
-                orig = str(w.get("id"))
-                lines += [f'    ui_live_register("{orig}", {wid});', f'    ui_live_register("{orig}__visual", {frame});']
+                lines += [f"    ui_sim_widget_created({wid});", f"    ui_sim_widget_created({frame});"]
             continue
         if w.get("component"):
             creator = f"comp_{w['component']}_create"
@@ -501,7 +514,7 @@ def _lvgl_code(
                 ]
             else:
                 lines += [
-                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLLABLE);",
+                    f"    {remove_flag}({wid}, LV_OBJ_FLAG_SCROLLABLE);",
                     f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);",
                 ]
         if w.get("type") == "label" and "text" in w:
@@ -565,8 +578,8 @@ def _lvgl_code(
             else:
                 lines.append(f"    lv_bar_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")
                 lines += [
-                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_CLICKABLE);",
-                    f"    lv_obj_remove_flag({wid}, LV_OBJ_FLAG_SCROLL_CHAIN);",
+                    f"    {remove_flag}({wid}, LV_OBJ_FLAG_CLICKABLE);",
+                    f"    {remove_flag}({wid}, LV_OBJ_FLAG_SCROLL_CHAIN);",
                     f"    lv_obj_set_style_pad_ver({wid}, {max(1, int(w.get('height', 18)) // 3)}, LV_PART_MAIN);",
                     f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0xD7DEE9), LV_PART_MAIN);",
                     f"    lv_obj_set_style_bg_color({wid}, lv_color_hex(0x3478C9), LV_PART_INDICATOR);",
@@ -618,7 +631,7 @@ def _lvgl_code(
                 # children; that built-in CJK subset is missing many UI glyphs.
                 lines.append(f"    lv_obj_set_style_text_font({wid}, &ui_project_font, LV_PART_MAIN);")
         if live_preview:
-            lines.append(f'    ui_live_register("{str(w.get("id"))}", {wid});')
+            lines.append(f"    ui_sim_widget_created({wid});")
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         events = w.get("events", {}) if isinstance(w.get("events", {}), dict) else {}
@@ -631,7 +644,7 @@ def _lvgl_code(
             elif action == "back":
                 body = "ui_router_back(router);" if with_router else ""
             elif action == "show":
-                body = f"lv_obj_remove_flag({target_c}, LV_OBJ_FLAG_HIDDEN);"
+                body = f"{remove_flag}({target_c}, LV_OBJ_FLAG_HIDDEN);"
             elif action == "hide":
                 body = f"lv_obj_add_flag({target_c}, LV_OBJ_FLAG_HIDDEN);"
             elif action == "toggle":
@@ -639,7 +652,7 @@ def _lvgl_code(
             elif action == "set":
                 prop, value = str(event.get("property", "opa")), event["value"]
                 if prop == "visible":
-                    body = f"{'lv_obj_remove_flag' if bool(value) else 'lv_obj_add_flag'}({target_c}, LV_OBJ_FLAG_HIDDEN);"
+                    body = f"{remove_flag if bool(value) else 'lv_obj_add_flag'}({target_c}, LV_OBJ_FLAG_HIDDEN);"
                 elif prop == "checked":
                     body = f"{'lv_obj_add_state' if bool(value) else remove_state}({target_c}, LV_STATE_CHECKED);"
                 elif prop == "value":
@@ -658,10 +671,12 @@ def _lvgl_code(
                 body = f"{event['name']}(e);"
             else:
                 body = f'{page}_user_event("{wname(w)}", "{event_name}", e);'
+            # Flat specs have no router type; only a routed page reads it from user data.
+            prologue = ("ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);\n    (void)router;"
+                        if with_router else "(void)e;")
             router_callbacks.append(
                 f'''static void {callback}(lv_event_t *e) {{
-    ui_router_t *router = (ui_router_t *)lv_event_get_user_data(e);
-    (void)router;
+    {prologue}
     {body}
 }}'''
             )
@@ -740,7 +755,7 @@ static void ui_init_shared_styles(void) {{
 }}
 '''
         generated = "    ui_init_shared_styles();\n" + generated
-    live_prototype = "void ui_live_register(const char *id, lv_obj_t *obj);\n" if live_preview else ""
+    live_prototype = "void ui_sim_widget_created(lv_obj_t *obj);\n" if live_preview else ""
     text_bindings = []
     value_bindings = []
     for widget_id, prop, key, widget_type in bindings:
@@ -761,7 +776,7 @@ static void ui_init_shared_styles(void) {{
             elif prop == "checked":
                 value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) lv_obj_add_state(view->{widget_id}, LV_STATE_CHECKED); else {remove_state}(view->{widget_id}, LV_STATE_CHECKED); return; }}')
             else:
-                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) lv_obj_remove_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); return; }}')
+                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) {remove_flag}(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); return; }}')
     source = f'''#include "{page}.h"
  #include <string.h>
 {font_include}
@@ -796,7 +811,7 @@ lv_obj_t *{page}_create_view(lv_obj_t *parent{', ui_router_t *router' if with_ro
     lv_obj_remove_style_all(page);
     lv_obj_set_size(page, LV_PCT(100), LV_PCT(100));
     lv_obj_set_pos(page, 0, 0);
-    lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+    {remove_flag}(page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(page, {page}_event_cb, LV_EVENT_CLICKED, NULL);
 {BEGIN}
@@ -820,7 +835,7 @@ void {page}_apply_text({view_type} *view, const char *key, const char *value) {{
 
 void {page}_apply_value({view_type} *view, const char *key, int32_t value) {{
     if (!view || !key) return;
-{chr(10).join(value_bindings)}
+{chr(10).join(value_bindings) or "    (void)value;"}
 }}
 
 void {page}_register_group({view_type} *view, lv_group_t *group) {{
@@ -837,6 +852,7 @@ def component_code(spec: dict[str, Any], component: dict[str, Any]) -> tuple[str
     width, height = int(component.get("width", 0)), int(component.get("height", 0))
     props = component.get("props", {})
     props_type = component_props_type(name)
+    remove_flag = "lv_obj_clear_flag" if str(spec.get("lvgl_version", "8")) == "8" else "lv_obj_remove_flag"
     prop_fields = "\n".join(f"    const char *{key};" for key in props) or "    uint8_t _unused;"
     prop_defaults = "\n".join(f"    .{key} = {c_utf8_string(default)}," for key, default in props.items())
     component_widgets = component.get("widgets", [])
@@ -933,16 +949,17 @@ static const {props_type} comp_{name}_defaults = {{
 }};
 
 lv_obj_t *comp_{name}_create_with_props(lv_obj_t *parent, int w, int h, const {props_type} *props) {{
+    (void)props;
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, w, h);
-    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    {remove_flag}(root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
 {BEGIN}
     // Child geometry is relative to the host dimensions.
     lv_obj_t *content = lv_obj_create(root);
     lv_obj_remove_style_all(content);
     lv_obj_set_size(content, LV_PCT(100), LV_PCT(100));
-    lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    {remove_flag}(content, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_OFF);
 {child_declarations}
 {child_body}

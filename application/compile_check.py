@@ -75,7 +75,10 @@ def check_generated_c(root: Path, spec: dict, *, config: Path | None = None) -> 
             path = "/translations"
         if file.startswith("router/"):
             path = "/initial_page"
-        if file == "lv_conf_ui_requirements.h" and (macro := re.search(r"requires (LV_(?:USE|FONT)_\w+)=1", reason)):
+        macro = re.search(r"requires (LV_(?:USE|FONT)_\w+)=1", reason) if file == "lv_conf_ui_requirements.h" else None
+        if macro and macro[1] == "LV_USE_FONT_COMPRESSED":
+            path = "/project_font"  # project_font.compress, not a widget
+        elif macro:
             for collection in ("pages", "components"):
                 for i, scope in enumerate(spec.get(collection, ())):
                     for widget in scope["widgets"]:

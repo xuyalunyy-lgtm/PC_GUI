@@ -114,9 +114,8 @@ class DisplayProfileTests(unittest.TestCase):
             editor._redo_edit()
             self.assertFalse(editor._canvas_options_payload()["wasm_preview"])
             saved = root / "copy" / "test.json"
-            with patch("application.project_io.pick_save_json_file", return_value=saved):
-                result = editor._command_save({}, save_as=True)
-                self.assertTrue(result["ok"], result)
+            result = editor._command_save({"_picked_save_path": str(saved)}, save_as=True)
+            self.assertTrue(result["ok"], result)
             self.assertEqual({p.name for p in (saved.parent / "images").iterdir()},
                              {"power.png", "power2.png", "power4.png"})
             self.assertTrue(editor._command_open_file({"path": str(saved)})["ok"])

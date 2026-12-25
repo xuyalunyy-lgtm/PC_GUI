@@ -43,7 +43,7 @@ def resolve_generation_target(spec: dict[str, Any], override: int | str | None =
             (w["type"] == "chart" and w.get("samples"))
             or w["type"] in {"line", "spangroup", "spinbox"} or {"scroll_snap_x", "scroll_snap_y", "scrollbar_mode"}.intersection(w)
             or w.get("animation") or any(e.get("transition") for e in (w.get("events") or {}).values())
-            or any({"transform_scale", "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width"}.intersection(props)
+            or any({"transform_scale", "outline_color", "shadow_color", "bg_grad_color", "bg_grad_dir", "line_color", "line_width", "font_id"}.intersection(props)
                    for props in [w.get("style", {}), *(r.get("props", {}) for r in w.get("styles", []))])
             or (w["type"] == "table" and w.get("text"))
             or (w["type"] == "tabview" and any(sep in str(w.get("text", "")) for sep in ("\n", "\r")))

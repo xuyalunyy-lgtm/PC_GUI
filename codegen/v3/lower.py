@@ -477,7 +477,7 @@ def _lower_node(widget, cap, dsl_path, c_ident, parent, sibling_index, visual, b
     )
 
 
-def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
+def _runtime_limits(project: dict[str, Any], points: int = 0) -> tuple[int, int, int]:
     """Read bounded generated-runtime capacities from the data contract.
 
     Both the compact top-level form and ``data_contract.runtime`` are
@@ -485,6 +485,9 @@ def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
     leaking them into page/component definitions.  Invalid values fall back
     to safe defaults; the DSL validator remains responsible for reporting
     contract errors elsewhere.
+
+    The default event queue holds the snapshot an adapter sends when the UI
+    subscribes, one event per data point (a ring of N slots holds N - 1).
     """
     contract = project.get("data_contract") if isinstance(project.get("data_contract"), dict) else {}
     runtime = contract.get("runtime") if isinstance(contract.get("runtime"), dict) else {}
@@ -499,8 +502,9 @@ def _runtime_limits(project: dict[str, Any]) -> tuple[int, int, int]:
 
     return (
         read("string_capacity", 256, 2, 65535),
-        read("event_queue_capacity", 32, 2, 4096),
-        read("command_queue_capacity", 32, 2, 4096),
+        read("event_queue_capacity", max(32, min(4096, points + 1)), 2, 4096),
+        # Commands in flight at once (confirmed ones wait for their acknowledgement).
+        read("command_queue_capacity", 8, 2, 4096),
     )
 
 
@@ -618,13 +622,14 @@ def lower_project(
     commands, command_issues = declared_commands(project)
     if command_issues:
         raise ValueError(command_issues[0].message)
-    string_capacity, event_queue_capacity, command_queue_capacity = _runtime_limits(project)
     # Both contract views walk the complete widget graph. Projects without
     # bindings still carry their declared points, but need no route expansion.
     binding_project = project
     if not any(w.get("binding") for scope in (*project["pages"], *project.get("components", ()))
                for w in scope.get("widgets", ())):
         binding_project = {**project, "pages": [], "components": []}
+    data_points = canonical_data_points(binding_project)
+    string_capacity, event_queue_capacity, command_queue_capacity = _runtime_limits(project, len(data_points))
     return ProjectIR(
         default_font_size=project_default_font_size(project),
         named_font_ids=tuple(sorted(project_named_fonts(project))),
@@ -654,7 +659,7 @@ def lower_project(
                 subscription=point.subscription,
                 interval_ms=point.interval_ms,
             )
-            for point in canonical_data_points(binding_project)
+            for point in data_points
         ),
         generator_api_version=generator_api_version,
         warnings=tuple(warnings),
@@ -665,6 +670,7 @@ def lower_project(
             "requires_confirmation": item.requires_confirmation,
             "timeout_ms": item.timeout_ms,
             "description": item.description,
+            "result_type": item.result_type,
         } for item in commands),
         string_capacity=string_capacity,
         control_text_capacity=_control_text_capacity(project, string_capacity),

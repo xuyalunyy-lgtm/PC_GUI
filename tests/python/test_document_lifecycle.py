@@ -40,6 +40,17 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertTrue(path.is_file())
 
 
+class _RecordingHost:
+    def __init__(self) -> None:
+        self.messages: list[dict] = []
+
+    def set_project_assets(self, _assets) -> None:  # noqa: ANN001
+        return
+
+    def post_json(self, message: dict) -> None:
+        self.messages.append(message)
+
+
 class EditorLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -230,6 +241,64 @@ class EditorLifecycleTests(unittest.TestCase):
         draft = self.service._recovery.load_draft(self.service._recovery.session_id)
         self.assertEqual(draft.document["screen"]["width"], 500)
         self.assertFalse((self.service._recovery.session_dir / "clean_shutdown").exists())
+
+    def _host_command(self, host: "_RecordingHost", name: str, **payload) -> dict:
+        host.messages.clear()
+        self.service.handle_host_message({"type": "command", "name": name, "payload": {"request_id": name, **payload}})
+        return next(m["result"] for m in host.messages if m.get("type") == "command_result")
+
+    def test_save_and_exit_of_an_untitled_project_saves_through_the_host_dialog(self) -> None:
+        # The kernel never opens a file dialog: for 保存并退出 on an untitled project
+        # the page first runs the normal Save (the host adds its dialog's choice),
+        # then confirm_close saves to that file and lets the window close.
+        host = _RecordingHost()
+        self.service.attach_host(host)
+        self.service.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+        self.assertIsNone(self.service._document_path)
+        clean_mark = self.service._recovery.session_dir / "clean_shutdown"
+
+        self.assertEqual(self._host_command(host, "request_close", close_request_id="1")["needs_confirm"], "dirty")
+        unpicked = self._host_command(host, "confirm_close", close_request_id="1", action="save")
+        self.assertFalse(unpicked["allow"])
+        self.assertTrue(unpicked.get("needs_file_dialog"), unpicked)
+        self.assertFalse([m for m in host.messages if m.get("name") == "allow_close"])
+        self.assertFalse(clean_mark.exists())
+
+        path = self.root / "untitled.json"
+        self.assertEqual(self._host_command(host, "request_close", close_request_id="2")["needs_confirm"], "dirty")
+        saved = self._host_command(host, "save", need_file_dialog=True, _picked_save_path=str(path))
+        self.assertTrue(saved["ok"], saved)
+        closed = self._host_command(host, "confirm_close", close_request_id="2", action="save")
+        self.assertTrue(closed["allow"], closed)
+        self.assertEqual([m["request_id"] for m in host.messages if m.get("name") == "allow_close"], ["2"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["screen"]["width"], 400)
+        self.assertFalse(self.service._dirty)
+        self.assertTrue(clean_mark.exists())
+
+    def test_page_keys_outside_the_payload_cannot_pick_a_file(self) -> None:
+        # The host adds a dialog's choice only inside "payload". handle_command reads
+        # the top level when the payload is missing or empty, so a page script must
+        # not get a file written there by putting _picked_* next to it.
+        host = _RecordingHost()
+        self.service.attach_host(host)
+        self.service.handle_command({"name": "set_screen", "payload": {"width": 400, "height": 240}})
+        target = self.root / "forged"
+        for message in (
+            {"type": "command", "name": "save", "_picked_save_path": str(target / "top_level.json")},
+            {"type": "command", "name": "save_text", "payload": {}, "_picked_save_path": str(target / "empty.json")},
+            {"type": "command", "name": "save_as", "payload": None, "_picked_save_path": str(target / "none.json")},
+            {"type": "command", "name": "pack_project", "payload": {}, "_picked_archive_dst": str(target / "x.lvglproj.zip")},
+        ):
+            with self.subTest(name=message["name"], payload=message.get("payload", "missing")):
+                host.messages.clear()
+                self.service.handle_host_message(message)
+                self.assertIsNone(self.service._document_path)
+        self.assertFalse(target.exists())
+        self.assertTrue(self.service._dirty)
+        # The host's own choice, inside the payload, still saves.
+        picked = self.root / "picked.json"
+        self.assertTrue(self._host_command(host, "save", _picked_save_path=str(picked))["ok"])
+        self.assertEqual(self.service._document_path, picked.absolute())
 
     def test_recovery_serial_write_and_restore(self) -> None:
         store = RecoveryStore(root=self.recovery_root)

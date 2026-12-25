@@ -291,14 +291,19 @@ ui_control_result_t result = ui_controls_end_update(router);
 - 含声明数据点或对象式绑定的 LVGL 9 工程会自动使用 Generator API v3，避免旧生成器静默丢失设备接口；既有字符串式绑定仍可在同一工程中保留，并会以 `legacy` 数据点标记，方便逐项迁移。
 - 生成目录包含 `data/ui_data_port.h`、`data/ui_data_bindings.c`、可保留修改的 `user/ui_device_data_port.c`、测试专用 `test_support/ui_mock_data_port.*` 与 `ui_data_test_vectors.json`。生产 CMake 只依赖 `lvgl`，不链接 WebView2、WASM、SDL 或 PC 模拟器。
 - `preview/preview_program.json` 仅供编辑器诊断/预览使用；清单明确标记为非交付运行时依赖。设备侧将 `ui_device_data_port_init()` 填入实际总线、网络或应用模型回调，再通过 `ui_project_init_with_data()` 或 `ui_project_set_data_port()` 接入。
-- 刷新策略有明确运行时语义：`push` 由端口订阅推送并缓存，端口注册后应主动发送当前快照；`on_page_show` 在进入页面时读取，`poll` 由设备的 LVGL/UI 定时器调用 `ui_data_bindings_poll_active()`，`manual` 则按需调用 `ui_data_bindings_refresh_point()`。端口的 `subscribe` 回调必须在 LVGL/UI 线程执行；来自 ISR、网络或工作线程的数据应先投递回应用的 UI 任务。文本数据的指针需由设备适配层保持有效，直到该数据点的下一次更新或端口卸载。
+- 刷新策略有明确运行时语义：`push` 由端口订阅推送并缓存，端口注册后应主动发送当前快照；`on_page_show` 在进入页面时读取，`poll` 按数据点的 `interval_ms` 由生成的数据定时器读取，`manual` 则按需调用 `ui_data_bindings_refresh_point()`。含数据点或命令的工程在 `ui_project_init_with_data()` 中创建一个 LVGL 数据定时器，每 `UI_DATA_POLL_PERIOD_MS`（默认 10 ms，可在编译选项中重定义）调用一次 `ui_data_bindings_process_pending()`：取出端口回调排队的数据和确认、轮询到期的 `poll` 数据点并处理写入/命令超时；没有数据点和命令的工程不创建该定时器。端口的所有回调（变化推送、采样、写入确认和命令确认）都必须在 LVGL/UI 线程执行：生成的运行时不加锁，不能从其他线程或中断直接调用；来自 ISR、网络或工作线程的数据应先投递回应用的 UI 任务。`session` 订阅的数据点在切换页面时保持订阅（新页面直接显示缓存值，适配层无需重发快照），`active_page` 数据点随所在页面订阅和取消订阅；适配层若只提供整端口订阅（`subscribe_sample` 或 v1/v2 的 `subscribe`），进入含 `active_page` 数据点的页面时会重新订阅整端口以取得快照。订阅调用全部失败（例如链路尚未建立）时不会记为已订阅，下次切换页面时重试，也可调用 `ui_project_set_data_port()` 立即重新订阅。文本数据的指针需由设备适配层保持有效，直到该数据点的下一次更新或端口卸载。
 
 ### 运行态仲裁与 v2 端口
 
 - 设计态（DSL）、页面态、会话态和数据态相互隔离：保存、撤销和生成只处理 DSL；数据注入、写入确认、断线与 Mock 操作只影响当前运行会话。刷新 WebView2、重建预览和切页都会恢复会话态；关闭工程或进程才创建新会话。
 - `external`（设备优先）在设备确认前短暂显示用户输入，确认后采用最新设备值；`ui`（用户覆盖优先）会缓存设备新值，点击“恢复数据控制”后立即显示该缓存；`last_write_wins` 以会话操作序号裁决，迟到确认不会回写较新的值。当前页重置只清页面态，会话/全部重置会释放用户覆盖与导航/焦点，但都会保留最新设备数据。
 - `ui_data_port_t` 仍兼容 v1 同步 `write()`：返回 `true` 即表示同步接受。新生成的 v2 端口可实现 `write_async()`，其 `ui_data_write_request_t` 携带 `session_id`、`point_sequence`、`request_id`；设备必须原样回传这些字段到确认回调，并在 LVGL/UI 线程中回调。每个数据点最多一个异步写入在途，后续输入合并为最后一个待发送值。
-- 生成端的数据缓存自有字符串与值存储，默认字符串上限为 255 个 UTF-8 字节加终止符；超长值会显式失败，绝不保存 LVGL 或设备回调的临时文本指针。`test_support/ui_mock_data_port.*` 提供断线、拒绝、延迟确认和手动确认控制，不进入生产 CMake。
+- 生成端的数据缓存自有字符串与值存储，默认字符串上限为 255 个 UTF-8 字节加终止符；超长值会显式失败，绝不保存 LVGL 或设备回调的临时文本指针。只有 `string` 类型的数据点保留文本缓冲区；排队的文本值共用少量文本槽，同一数据点较新的文本会替换仍在排队的旧文本（两者之间隔着该数据点的断线或写入确认时，旧文本被跳过，新文本排在最后），必要时还会占用写入确认所带确认文本的槽位，因此最新的文本不会因文本槽不足而丢失。
+- 数据契约的 `runtime` 可设置 `string_capacity`（默认 256 字节）、`event_queue_capacity`（默认为 32 与数据点数 + 1 中的较大者，足以容纳订阅时的初始快照；设得更小会有警告）和 `command_queue_capacity`（默认 8），也可在数据中心的“运行时容量”中修改。生成的 `UI_DATA_*_CAPACITY` 宏都可在编译选项中为所有源文件统一重定义。
+- 设置值、设置选中、切换以及文本框的设置文本动作会把目标控件的新值写入其写入/双向绑定的数据点。时间轴动画不写入设备：动画控件的数值绑定了数据点时，整个时间轴结束后控件重新显示该数据点的当前值，数据始终以设备为准。
+- 设备送来的值必须与数据点类型一致，数值不能是 NaN 或无穷大；不合格的值被拒绝并计入 `ui_data_bindings_rejected_values()`，控件保留上一个有效值。
+- 命令可声明 `result_type`：`text`（默认，与旧工程一致）、`none`、`number` 或 `boolean`，数据中心的命令列表中也可修改；只有可能返回文本的命令在设备上保留结果文本缓冲区。超长的文本结果在 UTF-8 字符边界截断，与声明不符的结果被舍弃，确认本身总会送达；超时后才到达的确认或上一会话的确认会被忽略，并计入 `ui_data_bindings_late_command_acks()`。
+- `test_support/ui_mock_data_port.*` 提供断线、拒绝、延迟确认和手动确认控制，不进入生产 CMake。
 - 生成的 `test_support/ui_data_test_vectors.json` 包含 external/UI/last-write-wins、拒绝写入和乱序确认的公共测试向量；可作为设备适配器、模拟器和预览集成的对照输入。
 
 ```c
@@ -306,8 +311,7 @@ ui_data_port_t port;
 ui_device_data_port_init(&port, app_context);
 ui_project_init_with_data(&project, lv_screen_active(), NULL, app_context, &port);
 
-/* 在应用自己的 LVGL 定时器/主循环中调用；生成器不擅自创建轮询节奏。 */
-ui_data_bindings_poll_active(&project.data_bindings);
+/* 之后只需照常调用 lv_timer_handler()：生成的数据定时器每 UI_DATA_POLL_PERIOD_MS 处理一次端口数据和 poll 数据点。 */
 ```
 
 绑定向导、状态来源解释、`.agscenario.json` 录制/重放和设备侧场景运行器见 [数据绑定与三端场景调试](docs/data_binding_scenarios.md)。

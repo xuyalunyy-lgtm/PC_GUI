@@ -75,16 +75,22 @@ def _emit_transform_function(
         if op == "scale":
             factor = repr(float(step.get("factor", 1)))
             offset = repr(float(step.get("offset", 0)))
-            w.line(f"if (current.type != UI_DATA_VALUE_NUMBER) return false; current.as.number = current.as.number * ({factor}) + ({offset});")
+            w.line("if (current.type != UI_DATA_VALUE_NUMBER) return false;")
+            w.line(f"current.as.number = current.as.number * ({factor}) + ({offset});")
         elif op == "clamp":
             low = repr(float(step.get("min")))
             high = repr(float(step.get("max")))
-            w.line(f"if (current.type != UI_DATA_VALUE_NUMBER) return false; if (current.as.number < ({low})) current.as.number = ({low}); if (current.as.number > ({high})) current.as.number = ({high});")
+            w.line("if (current.type != UI_DATA_VALUE_NUMBER) return false;")
+            w.line(f"if (current.as.number < ({low})) current.as.number = ({low});")
+            w.line(f"if (current.as.number > ({high})) current.as.number = ({high});")
         elif op == "round":
             quantum = repr(float(step.get("step", 1)))
             # C casts truncate toward zero.  The signed branches implement
             # nearest-step rounding without requiring libm/-lm at link time.
-            w.line(f"if (current.type != UI_DATA_VALUE_NUMBER) return false; {{ double q = ({quantum}); double scaled = current.as.number / q; scaled = scaled >= 0.0 ? (double)((long long)(scaled + 0.5)) : (double)((long long)(scaled - 0.5)); current.as.number = scaled * q; }}")
+            # From 2^53 on every double is a whole number of steps already,
+            # and a cast of a larger (or non-finite) value is undefined.
+            w.line("if (current.type != UI_DATA_VALUE_NUMBER) return false;")
+            w.line(f"{{ double q = ({quantum}); double scaled = current.as.number / q; if (scaled > -9007199254740992.0 && scaled < 9007199254740992.0) {{ scaled = scaled >= 0.0 ? (double)((long long)(scaled + 0.5)) : (double)((long long)(scaled - 0.5)); current.as.number = scaled * q; }} }}")
         elif op == "map":
             w.line("bool mapped = false;")
             for entry in step.get("entries", ()) if isinstance(step.get("entries"), list) else ():

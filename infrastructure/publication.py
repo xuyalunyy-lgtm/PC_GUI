@@ -43,6 +43,9 @@ class RecoveryRequired(OSError):
 
 _WORK_PREFIX = ".agent-gui-publication-"
 _ID = re.compile(r"[0-9a-f]{32}\Z")
+# One fixed-width record per entry about to be applied: "00000007\n".
+_PROGRESS = re.compile(rb"([0-9]{8})\n\Z")
+_PROGRESS_SIZE = 9
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _BLOCK = 1024 * 1024
 _WINDOWS = os.name == "nt"
@@ -348,6 +351,27 @@ class _Journal:
     def file(self, entry: _Entry, index: int, name: str) -> Path:
         return self.directory(entry.target.parent) / f"{index}.{name}"
 
+    def progress(self, registry: Path) -> Path:
+        return registry / (self.name + ".progress")
+
+    def start_progress(self, registry: Path) -> None:
+        """Create the progress log; the next persist() makes its name durable."""
+        with self.progress(registry).open("xb") as file:
+            os.fsync(file.fileno())
+
+    def advance(self, registry: Path, attempt: int) -> None:
+        """Durably record the entry about to be applied with one small append.
+
+        Rewriting the whole journal for every entry made publication O(n^2).
+        """
+        path = self.progress(registry)
+        _kind(path)
+        with path.open("ab") as file:
+            file.write(b"%08d\n" % attempt)
+            file.flush()
+            os.fsync(file.fileno())
+        self.attempt = attempt
+
     def persist(self, registry: Path) -> None:
         data = {
             "version": 1,
@@ -394,6 +418,25 @@ def _id_field(value: object) -> tuple[int, int] | None:
     return value[0], value[1]
 
 
+def _progress_attempt(path: Path, attempt: int) -> int:
+    """Return the last entry recorded in the progress log (or the journal's own attempt)."""
+    if _kind(path) is None:
+        return attempt  # Journals written before the progress log, or not yet active.
+    data = path.read_bytes()
+    recorded = 0
+    for offset in range(0, len(data), _PROGRESS_SIZE):
+        match = _PROGRESS.match(data[offset:offset + _PROGRESS_SIZE])
+        if match is None:
+            # Only the final append can be torn: its entry was never applied.
+            if offset + _PROGRESS_SIZE < len(data):
+                raise ValueError("invalid publication progress")
+            break
+        if int(match.group(1)) != recorded + 1:
+            raise ValueError("invalid publication progress")
+        recorded += 1
+    return max(attempt, recorded)
+
+
 def _load_journal(path: Path, registry: Path) -> _Journal:
     try:
         _kind(path)
@@ -430,7 +473,11 @@ def _load_journal(path: Path, registry: Path) -> _Journal:
         if work.keys() != {e.target.parent for e in entries}:
             raise ValueError("invalid journal workspace")
         attempt = data["attempt"]
-        if type(attempt) is not int or not 0 <= attempt < len(entries):
+        if type(attempt) is not int:
+            raise ValueError("invalid journal progress")
+        if data["state"] == "active":
+            attempt = _progress_attempt(registry / (path.stem + ".progress"), attempt)
+        if not 0 <= attempt < len(entries):
             raise ValueError("invalid journal progress")
         return _Journal(path.stem, scope, entries, work, data["state"], attempt)
     except (AttributeError, KeyError, IndexError, TypeError, ValueError, OSError) as exc:
@@ -610,7 +657,8 @@ def _clean(journal: _Journal, dirs: _Directories, registry: Path) -> None:
                 child.unlink()
         path.rmdir()
         _sync_directory(parent)
-    for suffix in (".draft", ".json"):
+    # The journal goes last: until it is gone, recovery can still finish this cleanup.
+    for suffix in (".progress", ".draft", ".json"):
         path = registry / (journal.name + suffix)
         if _kind(path) is not None:
             path.unlink()
@@ -642,9 +690,10 @@ def _recover(journal: _Journal, dirs: _Directories, registry: Path) -> None:
 
 
 def _recover_scope(scope: _Scope, dirs: _Directories, registry: Path) -> None:
-    for draft in registry.glob("*.draft"):
-        if _ID.fullmatch(draft.stem) and _kind(draft.with_suffix(".json")) is None and _kind(draft) is not None:
-            draft.unlink()
+    for pattern in ("*.draft", "*.progress"):
+        for draft in registry.glob(pattern):
+            if _ID.fullmatch(draft.stem) and _kind(draft.with_suffix(".json")) is None and _kind(draft) is not None:
+                draft.unlink()
     for path in sorted(registry.glob("*.json")):
         if not _ID.fullmatch(path.stem):
             raise RecoveryRequired(f"Unrecognized publication journal: {path}")
@@ -797,7 +846,9 @@ def _commit(journal: _Journal, intents: dict[Path, tuple[str | None, Path | byte
             work_id = pinned.check(workspace)
             journal.work[parent] = parent_id, work_id
             _sync_directory(parent)
-            journal.persist(registry)
+        # One record for all workspaces: until it is durable they are empty, and
+        # recovery removes an empty workspace whose identity was not recorded.
+        journal.persist(registry)
         for i, entry in enumerate(journal.entries):
             if entry.new is not None:
                 staged = journal.file(entry, i, "new")
@@ -811,12 +862,12 @@ def _commit(journal: _Journal, intents: dict[Path, tuple[str | None, Path | byte
         for path, (old, _) in intents.items():
             dirs.check(path.parent)
             _verify(path, old)
+        journal.start_progress(registry)
         journal.state = "active"
         journal.persist(registry)
         for i, entry in enumerate(journal.entries):
             if i:
-                journal.attempt = i
-                journal.persist(registry)
+                journal.advance(registry, i)
             dirs.check(entry.target.parent)
             if pinned.check(journal.directory(entry.target.parent)) != journal.work[entry.target.parent][1]:
                 raise RecoveryRequired(f"Publication workspace changed: {entry.target.parent}")

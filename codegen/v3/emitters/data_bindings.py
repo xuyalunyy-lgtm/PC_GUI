@@ -27,13 +27,14 @@ from codegen.v3.emitters.data_port import (
 )
 from codegen.v3.enums import BindingKind, WidgetKind
 from codegen.v3.ir import ProjectIR
-from codegen.v3.resources import data_binding_layout
+from codegen.v3.resources import data_binding_layout, text_data_points, writable_text_data_points
 
 
 def emit_data_bindings_header(project: ProjectIR) -> str:
     w = CWriter()
     w.comment("Generated data-to-widget routing API; backed by ui_data_port_t.")
     w.line("#pragma once")
+    w.include_local("lvgl.h")
     w.include_local("ui_data_port.h")
     w.include_sys("stdbool.h")
     w.include_sys("stdint.h")
@@ -52,28 +53,61 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.blank()
     w.include_local("ui_common.h")
     layout = data_binding_layout(project)
-    w.line(f"#define UI_DATA_BINDING_CACHE_CAPACITY {max(1, layout.points)}")
-    w.line(f"#define UI_DATA_STRING_CAPACITY {layout.string_capacity}u")
-    w.comment("Queues and text buffers the data contract cannot use hold one element (see ui_budget_report.json).")
-    w.line(f"#define UI_DATA_EVENT_QUEUE_CAPACITY {layout.event_queue}u")
-    w.line(f"#define UI_DATA_COMMAND_QUEUE_CAPACITY {layout.command_queue}u")
-    w.line(f"#define UI_DATA_POINT_TEXT_CAPACITY {layout.point_text}u")
-    w.line(f"#define UI_DATA_COMMAND_NAME_CAPACITY {layout.command_name}u")
-    w.line(f"#define UI_DATA_COMMAND_PAYLOAD_CAPACITY {layout.command_payload}u")
-    w.line(f"#define UI_DATA_COMMAND_RESULT_CAPACITY {layout.command_result}u")
+    text = "UI_DATA_STRING_CAPACITY" if layout.point_text > 1 else "1u"
+    w.comment("Capacities sized by the data contract (see ui_budget_report.json); a queue or text buffer the")
+    w.comment("contract cannot use holds one element. A board may define any of them, for every translation")
+    w.comment("unit (for example with -D), to resize the data runtime.")
+    for name, value, note in (
+        ("UI_DATA_BINDING_CACHE_CAPACITY", f"{max(1, layout.points)}", "One entry per data point."),
+        ("UI_DATA_STRING_CAPACITY", f"{layout.string_capacity}u", "Bytes of one text value, terminator included."),
+        ("UI_DATA_EVENT_QUEUE_CAPACITY", f"{layout.event_queue}u", "Holds the snapshot sent on subscription (one event per point) plus one free slot."),
+        ("UI_DATA_TEXT_EVENT_QUEUE_CAPACITY", f"{layout.text_event_queue}u", "Queued events that carry text share these text slots."),
+        ("UI_DATA_COMMAND_QUEUE_CAPACITY", f"{layout.command_queue}u", None),
+        ("UI_DATA_POINT_TEXT_CAPACITY", text, "Bytes of each text buffer of a text point and of a text slot."),
+        ("UI_DATA_COMMAND_NAME_CAPACITY", f"{layout.command_name}u", None),
+        ("UI_DATA_COMMAND_PAYLOAD_CAPACITY", "UI_DATA_STRING_CAPACITY" if layout.command_payload > 1 else "1u", None),
+        ("UI_DATA_COMMAND_RESULT_CAPACITY", "UI_DATA_STRING_CAPACITY" if layout.command_result > 1 else "1u", None),
+    ):
+        if note:
+            w.comment(note)
+        w.line(f"#ifndef {name}")
+        w.line(f"#define {name} {value}")
+        w.line("#endif")
+    w.line(f"#if UI_DATA_BINDING_CACHE_CAPACITY < {max(1, layout.points)}")
+    w.line('#error "UI_DATA_BINDING_CACHE_CAPACITY must hold every data point"')
+    w.line("#endif")
+    w.line(f"#if UI_DATA_COMMAND_NAME_CAPACITY < {layout.command_name}")
+    w.line('#error "UI_DATA_COMMAND_NAME_CAPACITY must hold the longest command id"')
+    w.line("#endif")
+    w.comment("Text points (type string), and those of them the UI writes; only they own text buffers.")
+    w.line(f"#define UI_DATA_TEXT_POINTS {layout.text_points}")
+    w.line(f"#define UI_DATA_WRITE_TEXT_POINTS {layout.write_text_points}")
     w.line("#define UI_DATA_DEFAULT_WRITE_TIMEOUT_MS 3000u")
+    w.comment("Period of the project's data timer, which calls ui_data_bindings_process_pending(): it drains")
+    w.comment("device callbacks, polls `poll` points at their interval and times out writes and commands.")
+    w.comment("Projects without data points and commands create no timer.")
+    w.line("#ifndef UI_DATA_POLL_PERIOD_MS")
+    w.line("#define UI_DATA_POLL_PERIOD_MS 10u")
+    w.line("#endif")
+    w.begin_block("typedef struct ui_data_point_text_t")
+    w.line("char value_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.line("char data_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.end_block(" ui_data_point_text_t;")
+    w.begin_block("typedef struct ui_data_write_text_t")
+    w.line("char previous_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.line("char queued_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.line("char failed_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.end_block(" ui_data_write_text_t;")
     w.begin_block("typedef struct ui_data_binding_cache_entry_t")
     w.line("const char *point;")
     w.line("ui_data_value_t value;")
-    w.line("char value_text[UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("ui_data_value_t previous_value;")
-    w.line("char previous_text[UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("ui_data_value_t data_value;")
-    w.line("char data_text[UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("ui_data_value_t queued_value;")
-    w.line("char queued_text[UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("ui_data_value_t failed_value;")
-    w.line("char failed_text[UI_DATA_POINT_TEXT_CAPACITY];")
+    w.comment("Text storage of a text point (NULL otherwise); write_text only for a writable one.")
+    w.line("ui_data_point_text_t *text;")
+    w.line("ui_data_write_text_t *write_text;")
     w.line("ui_data_state_source_t source;")
     w.line("ui_data_state_source_t previous_source;")
     w.line("uint32_t sequence;")
@@ -95,13 +129,14 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.end_block(" ui_data_binding_cache_entry_t;")
     w.begin_block("typedef enum")
     w.line("UI_DATA_EVENT_CHANGE = 0,")
-    w.line("UI_DATA_EVENT_WRITE_ACK")
+    w.line("UI_DATA_EVENT_WRITE_ACK,")
+    w.comment("A text change replaced by a newer one of the same point; processing skips it.")
+    w.line("UI_DATA_EVENT_SKIPPED")
     w.end_block(" ui_data_event_kind_t;")
     w.begin_block("typedef struct ui_data_event_t")
     w.line("ui_data_event_kind_t kind;")
     w.line("const char *point;")
     w.line("ui_data_value_t value;")
-    w.line("char text[UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("uint32_t device_sequence;")
     w.line("uint64_t timestamp_ms;")
     w.line("ui_data_quality_t quality;")
@@ -111,13 +146,14 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.line("uint32_t request_id;")
     w.line("ui_data_write_status_t status;")
     w.line("bool has_value;")
+    w.comment("A string value lives in event_texts[text_slot] until the event is processed.")
+    w.line("bool has_text;")
+    w.line("uint16_t text_slot;")
     w.end_block(" ui_data_event_t;")
+    w.comment("A queued command acknowledgement; the command itself stays in its pending slot.")
     w.begin_block("typedef struct ui_data_command_event_t")
-    w.line("ui_data_command_request_t request;")
-    w.line("char command[UI_DATA_COMMAND_NAME_CAPACITY];")
-    w.line("ui_data_value_t payload;")
-    w.line("char payload_text[UI_DATA_COMMAND_PAYLOAD_CAPACITY];")
-    w.line("bool has_payload;")
+    w.line("uint32_t session_id;")
+    w.line("uint32_t command_request_id;")
     w.line("ui_data_value_t result;")
     w.line("char result_text[UI_DATA_COMMAND_RESULT_CAPACITY];")
     w.line("bool has_result;")
@@ -138,6 +174,8 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.line("ui_router_t *router;")
     w.line("const ui_data_port_t *port;")
     w.line("bool subscribed;")
+    w.line("bool session_points_subscribed;")
+    w.line("bool sample_stream;")
     w.line("bool applying;")
     w.line("uint32_t sequence;")
     w.line("uint32_t session_id;")
@@ -148,17 +186,26 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.line("uint32_t now_ms;")
     w.line("uint32_t poll_last_ms[UI_DATA_BINDING_CACHE_CAPACITY];")
     w.line("uint32_t write_timeout_ms;")
-    w.comment("SPSC queue: a host with multiple producer threads must serialize callbacks in its data adapter.")
+    w.comment("Filled by the port callbacks and drained by ui_data_bindings_process_pending(), all on the LVGL/UI")
+    w.comment("thread: the queues take no locks and are not safe to fill from other threads or interrupts.")
     w.line("volatile uint16_t event_head;")
     w.line("volatile uint16_t event_tail;")
     w.line("uint32_t dropped_events;")
+    w.line("uint32_t rejected_values;")
     w.line("ui_data_event_t events[UI_DATA_EVENT_QUEUE_CAPACITY];")
+    w.line("bool event_text_used[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY];")
+    w.line("char event_texts[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY][UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("volatile uint16_t command_head;")
     w.line("volatile uint16_t command_tail;")
     w.line("uint32_t dropped_commands;")
+    w.line("uint32_t late_command_acks;")
     w.line("ui_data_command_event_t command_events[UI_DATA_COMMAND_QUEUE_CAPACITY];")
     w.line("ui_data_pending_command_t pending_commands[UI_DATA_COMMAND_QUEUE_CAPACITY];")
     w.line("ui_data_binding_cache_entry_t cache[UI_DATA_BINDING_CACHE_CAPACITY];")
+    if layout.text_points:
+        w.line("ui_data_point_text_t point_texts[UI_DATA_TEXT_POINTS];")
+    if layout.write_text_points:
+        w.line("ui_data_write_text_t write_texts[UI_DATA_WRITE_TEXT_POINTS];")
     w.end_block(" ui_data_bindings_t;")
     w.blank()
     w.line("void ui_data_bindings_init(ui_data_bindings_t *bindings, ui_router_t *router, const ui_data_port_t *port);")
@@ -172,15 +219,28 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.line("bool ui_data_bindings_retry_failed(ui_data_bindings_t *bindings, const char *point);")
     w.line("void ui_data_bindings_bind_active(ui_data_bindings_t *bindings);")
     w.line("bool ui_data_bindings_refresh_point(ui_data_bindings_t *bindings, const char *point);")
+    w.comment("Shows point's current value again on the active page (a timeline that animated it has ended).")
+    w.line("bool ui_data_bindings_show_cached(ui_data_bindings_t *bindings, const char *point);")
     w.line("void ui_data_bindings_refresh_active(ui_data_bindings_t *bindings);")
     w.line("void ui_data_bindings_poll_active(ui_data_bindings_t *bindings);")
-    w.comment("Call from the LVGL/UI thread. Device callbacks only enqueue owned copies.")
+    w.comment("Every function here, like every ui_data_port_t callback, runs on the LVGL/UI thread. Callbacks only")
+    w.comment("queue owned copies; the project's data timer applies them by calling process_pending every")
+    w.comment("UI_DATA_POLL_PERIOD_MS, which also polls `poll` points and times out writes and commands.")
     w.line("void ui_data_bindings_process_pending(ui_data_bindings_t *bindings, uint32_t now_ms);")
     w.line("void ui_data_bindings_set_write_timeout(ui_data_bindings_t *bindings, uint32_t timeout_ms);")
     w.line("uint32_t ui_data_bindings_dropped_events(const ui_data_bindings_t *bindings);")
+    w.comment("Device values refused because their type differs from the point's or a number is NaN or infinite.")
+    w.line("uint32_t ui_data_bindings_rejected_values(const ui_data_bindings_t *bindings);")
     w.line("uint32_t ui_data_bindings_dropped_commands(const ui_data_bindings_t *bindings);")
+    w.comment("Command acknowledgements ignored because the command had already timed out or belonged to an earlier session.")
+    w.line("uint32_t ui_data_bindings_late_command_acks(const ui_data_bindings_t *bindings);")
     w.line("bool ui_data_bindings_command(ui_data_bindings_t *bindings, const char *command, const ui_data_value_t *payload);")
     w.line("void ui_data_bindings_set_command_ack_handler(ui_data_bindings_t *bindings, ui_data_command_ack_cb_t callback, void *callback_context);")
+    w.comment("Write obj's bound value(s) now, as if LVGL had sent `trigger` (LV_EVENT_VALUE_CHANGED or LV_EVENT_READY),")
+    w.comment("without running other callbacks for that event. Generated code calls it before an event leaves the")
+    w.comment("page and after set/toggle actions and timelines change a bound widget.")
+    w.line("void ui_data_bindings_write_widget(lv_obj_t *obj, lv_event_code_t trigger);")
+    w.line("lv_event_code_t ui_data_bindings_write_event(void);")
     w.end_cpp_guard()
     return w.text()
 
@@ -190,10 +250,17 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.comment("Generated data routing implementation; device data arrives through ui_data_port_t.")
     w.include_local("ui_data_bindings.h")
     w.include_local("ui_router.h")
+    w.include_sys("float.h")
     w.include_sys("stddef.h")
     w.include_sys("stdio.h")
     w.include_sys("string.h")
     w.blank()
+    w.comment("Device values are untrusted: a number is used only when it is finite.")
+    w.begin_block("static bool ui_data_number_is_finite(double number)")
+    w.line("return number == number && number <= DBL_MAX && number >= -DBL_MAX;")
+    w.end_block()
+    w.blank()
+    helpers_at = w.mark()
     transform_catalog, transform_definitions = _transform_catalog(project)
     for name, pipeline, input_type, output_type in transform_definitions:
         _emit_transform_function(w, name, pipeline, input_type, output_type)
@@ -204,6 +271,9 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.blank()
     w.begin_block("static void ui_data_bindings_on_command_ack(void *callback_context, const ui_data_command_request_t *request, bool accepted, const ui_data_value_t *result)")
     w.line("ui_data_bindings_t *bindings = (ui_data_bindings_t *)callback_context;")
+    w.line("if (!bindings || !request) return;")
+    w.comment("Command request ids restart with every session: an ack for an earlier session is not this one's.")
+    w.line("if (request->session_id != bindings->session_id) { ++bindings->late_command_acks; return; }")
     w.line("(void)ui_data_bindings_enqueue_command_ack(bindings, request, accepted, result);")
     w.end_block()
     w.blank()
@@ -254,6 +324,16 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("return false;")
     w.end_block()
     w.blank()
+    w.comment("A value is kept only when it has the point's declared type; NaN and infinities are rejected.")
+    w.begin_block("static bool ui_data_bindings_value_ok(const char *point, const ui_data_value_t *value)")
+    w.line("if (!point || !value) return false;")
+    w.line("if (value->type == UI_DATA_VALUE_NUMBER && !ui_data_number_is_finite(value->as.number)) return false;")
+    w.line("if (value->type == UI_DATA_VALUE_STRING && !value->as.string) return false;")
+    for point in project.data_points:
+        w.line(f"if (strcmp(point, {_c_string(point.point_id)}) == 0) return value->type == {_value_type_name(point.value_type)};")
+    w.line("return false;")
+    w.end_block()
+    w.blank()
     if any(binding.kind == BindingKind.ASSET and binding.mode in {"read", "two_way"}
            for scope in (*project.pages, *project.components) for widget in scope.widgets for binding in widget.bindings):
         w.begin_block("static const void *ui_data_bindings_resolve_asset(const ui_data_bindings_t *bindings, const char *asset_id)")
@@ -295,6 +375,20 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
             timeout = max(0, int(command.get("timeout_ms", 3000) or 3000))
             w.line(f"if (strcmp(command, {_c_string(command_id)}) == 0) return {timeout}u;")
     w.line("return UI_DATA_DEFAULT_WRITE_TIMEOUT_MS;")
+    w.end_block()
+    w.blank()
+    w.comment("Kind of result a command's acknowledgement may carry (data_contract result_type; text by default).")
+    w.begin_block("static bool ui_data_bindings_command_result_ok(const char *command, const ui_data_value_t *result)")
+    w.line("if (!command || !result) return false;")
+    w.line("if (result->type == UI_DATA_VALUE_NUMBER && !ui_data_number_is_finite(result->as.number)) return false;")
+    for command in project.commands:
+        command_id = str(command.get("id") or command.get("command") or "")
+        result_type = str(command.get("result_type") or "text")
+        if not command_id or result_type == "text":
+            continue
+        condition = "false" if result_type == "none" else f"result->type == {_value_type_name(result_type)}"
+        w.line(f"if (strcmp(command, {_c_string(command_id)}) == 0) return {condition};")
+    w.line("return true;")
     w.end_block()
     w.blank()
     w.begin_block("static ui_data_pending_command_t *ui_data_bindings_find_pending_command(ui_data_bindings_t *bindings, uint32_t session_id, uint32_t request_id)")
@@ -344,6 +438,24 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("return NULL;")
     w.end_block()
     w.blank()
+    w.begin_block("static ui_data_point_text_t *ui_data_bindings_point_text(ui_data_bindings_t *bindings, const char *point)")
+    w.line("if (!bindings || !point) return NULL;")
+    if not text_data_points(project):
+        w.line("(void)bindings;")
+    for index, point in enumerate(text_data_points(project)):
+        w.line(f"if (strcmp(point, {_c_string(point.point_id)}) == 0) return &bindings->point_texts[{index}];")
+    w.line("return NULL;")
+    w.end_block()
+    w.blank()
+    w.begin_block("static ui_data_write_text_t *ui_data_bindings_write_text(ui_data_bindings_t *bindings, const char *point)")
+    w.line("if (!bindings || !point) return NULL;")
+    if not writable_text_data_points(project):
+        w.line("(void)bindings;")
+    for index, point in enumerate(writable_text_data_points(project)):
+        w.line(f"if (strcmp(point, {_c_string(point.point_id)}) == 0) return &bindings->write_texts[{index}];")
+    w.line("return NULL;")
+    w.end_block()
+    w.blank()
     w.begin_block("static bool ui_data_bindings_accept_push(const ui_data_bindings_t *bindings, const char *point)")
     w.line("if (!bindings || !point) return false;")
     for point in project.data_points:
@@ -362,19 +474,10 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.end_block()
     w.blank()
     emit_cache_and_queue(w)
-    w.begin_block("static bool ui_data_bindings_apply_internal(ui_data_bindings_t *bindings, const char *point, const ui_data_value_t *value, ui_data_state_source_t source)")
-    w.line("if (!bindings || !point || !value) return false;")
-    w.line("if (!ui_data_bindings_is_known_point(point)) return false;")
-    w.line("if (source == UI_DATA_SOURCE_DATA && !ui_data_bindings_can_read(point)) return false;")
-    w.line("ui_data_binding_cache_entry_t *entry = ui_data_bindings_find(bindings, point);")
-    w.begin_block("if (source == UI_DATA_SOURCE_DATA && entry && entry->pending_local && ui_data_bindings_ownership(point) == UI_DATA_OWNERSHIP_UI)")
-    w.line("if (!ui_data_bindings_remember(bindings, point, value, source)) return false;")
-    w.line("return false;")
-    w.end_block()
-    w.line("if (!ui_data_bindings_remember(bindings, point, value, source)) return false;")
-    w.line("entry = ui_data_bindings_find(bindings, point);")
-    w.line("if (!entry) return false;")
-    w.line("value = &entry->value;")
+    w.comment("Shows value on the widgets of the active page bound to point; the cache is left as it is.")
+    w.begin_block("static bool ui_data_bindings_show(ui_data_bindings_t *bindings, const char *point, const ui_data_value_t *value)")
+    w.line("(void)point;")
+    w.line("(void)value;")
     w.line("if (!bindings->router || !ui_router_has_page(bindings->router)) return false;")
     w.line("bool applied = false;")
     w.line("bindings->applying = true;")
@@ -387,69 +490,116 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("return applied;")
     w.end_block()
     w.blank()
+    w.begin_block("static bool ui_data_bindings_apply_internal(ui_data_bindings_t *bindings, const char *point, const ui_data_value_t *value, ui_data_state_source_t source)")
+    w.line("if (!bindings || !point || !value) return false;")
+    w.line("if (!ui_data_bindings_is_known_point(point)) return false;")
+    w.line("if (source == UI_DATA_SOURCE_DATA && !ui_data_bindings_can_read(point)) return false;")
+    w.line("ui_data_binding_cache_entry_t *entry = ui_data_bindings_find(bindings, point);")
+    w.begin_block("if (source == UI_DATA_SOURCE_DATA && entry && entry->pending_local && ui_data_bindings_ownership(point) == UI_DATA_OWNERSHIP_UI)")
+    w.line("if (!ui_data_bindings_remember(bindings, point, value, source)) return false;")
+    w.line("return false;")
+    w.end_block()
+    w.line("if (!ui_data_bindings_remember(bindings, point, value, source)) return false;")
+    w.line("entry = ui_data_bindings_find(bindings, point);")
+    w.line("if (!entry) return false;")
+    w.line("return ui_data_bindings_show(bindings, entry->point, &entry->value);")
+    w.end_block()
+    w.blank()
+    w.begin_block("bool ui_data_bindings_show_cached(ui_data_bindings_t *bindings, const char *point)")
+    w.line("const char *canonical_point = ui_data_bindings_canonical_point(point);")
+    w.line("ui_data_binding_cache_entry_t *entry = bindings && canonical_point ? ui_data_bindings_find(bindings, canonical_point) : NULL;")
+    w.line("return entry && entry->valid && ui_data_bindings_show(bindings, entry->point, &entry->value);")
+    w.end_block()
+    w.blank()
+    session_points = [point for point in project.data_points if point.subscription == "session"]
+    page_points = [point for point in project.data_points if point.subscription == "active_page"]
+    active_points_by_page = {page.name: _active_page_points(project, page) for page in project.pages}
+    # Session points stay subscribed across page changes (the cache repaints a new page), so a
+    # page change does not make the adapter send their snapshot again. Only active_page points
+    # follow the visible page.
+    w.begin_block("static void ui_data_bindings_unsubscribe_page(ui_data_bindings_t *bindings)")
+    w.line("if (!bindings || !bindings->port) return;")
+    if not page_points:
+        w.line("(void)bindings;")
+    for point in page_points:
+        w.line(f"if (bindings->port->unsubscribe_sample_point) bindings->port->unsubscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings);")
+        w.line(f"if (bindings->port->unsubscribe_point) bindings->port->unsubscribe_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_change, bindings);")
+    w.end_block()
+    w.blank()
     w.begin_block("static void ui_data_bindings_unsubscribe_active(ui_data_bindings_t *bindings)")
     w.line("if (!bindings || !bindings->port) return;")
+    w.line("ui_data_bindings_unsubscribe_page(bindings);")
     w.begin_block("if (bindings->port->unsubscribe_sample)")
     w.line("bindings->port->unsubscribe_sample(bindings->port->context, ui_data_bindings_on_sample, bindings);")
     w.end_block()
-    for point in project.data_points:
-        if point.subscription in {"session", "active_page"}:
-            w.line(f"if (bindings->port->unsubscribe_sample_point) bindings->port->unsubscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings);")
+    for point in session_points:
+        w.line(f"if (bindings->port->unsubscribe_sample_point) bindings->port->unsubscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings);")
     w.begin_block("if (bindings->subscribed && bindings->port->unsubscribe)")
     w.line("bindings->port->unsubscribe(bindings->port->context, ui_data_bindings_on_change, bindings);")
     w.end_block()
-    for point in project.data_points:
-        if point.subscription == "active_page":
-            w.line(f"if (bindings->port->unsubscribe_point) bindings->port->unsubscribe_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_change, bindings);")
     w.line("bindings->subscribed = false;")
+    w.line("bindings->sample_stream = false;")
+    w.line("bindings->session_points_subscribed = false;")
     w.end_block()
     w.blank()
     w.begin_block("static void ui_data_bindings_subscribe_if_active(ui_data_bindings_t *bindings)")
-    w.line("if (!bindings || !bindings->router || !ui_router_has_page(bindings->router)) return;")
-    w.line("bool sample_subscribed = false;")
-    w.begin_block("if (bindings->port && bindings->port->subscribe_sample_point)")
-    for point in project.data_points:
-        if point.subscription == "session":
-            w.line(f"sample_subscribed = bindings->port->subscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings) || sample_subscribed;")
-    if any(point.subscription == "active_page" for point in project.data_points):
-        active_points_by_page = {page.name: _active_page_points(project, page) for page in project.pages}
+    w.line("if (!bindings || !bindings->port || !bindings->router || !ui_router_has_page(bindings->router)) return;")
+    w.line("const ui_data_port_t *port = bindings->port;")
+    w.line("(void)port;")
+    pages_with_points = [page for page in project.pages
+                         if any(point.point_id in active_points_by_page.get(page.name, set()) for point in page_points)]
+    stream = "stream_subscribed = " if pages_with_points else ""
+    if pages_with_points:
+        w.comment("A whole-port stream (sample or v1/v2) subscribed by this call has just sent its snapshot,")
+        w.comment("the current page's points included.")
+        w.line("bool stream_subscribed = false;")
+    if session_points:
+        # A v3 adapter exposes the metadata callback as the authoritative stream;
+        # do not also register the legacy callback or every sample would repaint
+        # twice.  Legacy subscriptions remain the fallback when the adapter only
+        # implements the v1/v2 surface.  Session points are subscribed once: by
+        # point, or through a whole-port stream, which carries every point.  When
+        # every call fails (for example while the link is down) nothing is kept,
+        # so the next page change tries again.
+        w.begin_block("if (!bindings->session_points_subscribed && !bindings->sample_stream && !bindings->subscribed)")
+        w.line("bool sample_subscribed = false;")
+        w.begin_block("if (port->subscribe_sample_point)")
+        for point in session_points:
+            w.line(f"sample_subscribed = port->subscribe_sample_point(port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings) || sample_subscribed;")
+        w.end_block()
+        w.line("bindings->session_points_subscribed = sample_subscribed;")
+        w.line(f"if (!sample_subscribed && port->subscribe_sample) {stream}bindings->sample_stream = port->subscribe_sample(port->context, ui_data_bindings_on_sample, bindings);")
+        w.line(f"if (!sample_subscribed && !bindings->sample_stream && port->subscribe) {stream}bindings->subscribed = port->subscribe(port->context, ui_data_bindings_on_change, bindings);")
+        w.end_block()
+    if pages_with_points:
+        w.line("bool page_subscribed = stream_subscribed;")
         w.begin_block("switch (ui_router_current_page(bindings->router))")
-        for page in project.pages:
+        for page in pages_with_points:
+            ids = [point.point_id for point in page_points if point.point_id in active_points_by_page.get(page.name, set())]
             w.line(f"case UI_PAGE_ID_{page.name.upper()}:")
             w._indent += 1
-            for point in project.data_points:
-                if point.subscription == "active_page" and point.point_id in active_points_by_page.get(page.name, set()):
-                    w.line(f"sample_subscribed = bindings->port->subscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings) || sample_subscribed;")
+            w.begin_block("if (!page_subscribed && port->subscribe_sample_point)")
+            for point_id in ids:
+                w.line(f"page_subscribed = port->subscribe_sample_point(port->context, {_c_string(point_id)}, ui_data_bindings_on_sample, bindings) || page_subscribed;")
+            w.end_block()
+            w.begin_block("if (!page_subscribed && port->subscribe_sample)")
+            w.comment("A whole-port stream sends its snapshot when subscribed: renew it for this page's points.")
+            w.line("if (bindings->sample_stream && port->unsubscribe_sample) port->unsubscribe_sample(port->context, ui_data_bindings_on_sample, bindings);")
+            w.line("page_subscribed = bindings->sample_stream = port->subscribe_sample(port->context, ui_data_bindings_on_sample, bindings);")
+            w.end_block()
+            w.begin_block("if (!page_subscribed && port->subscribe_point)")
+            for point_id in ids:
+                w.line(f"page_subscribed = port->subscribe_point(port->context, {_c_string(point_id)}, ui_data_bindings_on_change, bindings) || page_subscribed;")
+            w.end_block()
+            w.begin_block("if (!page_subscribed && port->subscribe)")
+            w.comment("The same for a v1/v2 port that only streams the whole port.")
+            w.line("if (bindings->subscribed && port->unsubscribe) port->unsubscribe(port->context, ui_data_bindings_on_change, bindings);")
+            w.line("bindings->subscribed = port->subscribe(port->context, ui_data_bindings_on_change, bindings);")
+            w.end_block()
             w.line("break;")
             w._indent -= 1
         w.line("default: break;")
         w.end_block()
-    w.end_block()
-    w.begin_block("if (bindings->port && bindings->port->subscribe_sample)")
-    w.line("if (!sample_subscribed) sample_subscribed = bindings->port->subscribe_sample(bindings->port->context, ui_data_bindings_on_sample, bindings);")
-    w.end_block()
-    # A v3 adapter exposes the metadata callback as the authoritative stream;
-    # do not also register the legacy callback or every sample would repaint
-    # twice.  Legacy point subscriptions remain the fallback when the adapter
-    # only implements the v1/v2 surface.
-    w.begin_block("if (!sample_subscribed)")
-    if any(point.subscription == "session" for point in project.data_points):
-        w.line("if (bindings->port && bindings->port->subscribe)")
-        w.line("    bindings->subscribed = bindings->port->subscribe(bindings->port->context, ui_data_bindings_on_change, bindings);")
-    if any(point.subscription == "active_page" for point in project.data_points):
-        active_points_by_page = {page.name: _active_page_points(project, page) for page in project.pages}
-        w.begin_block("switch (ui_router_current_page(bindings->router))")
-        for page in project.pages:
-            w.line(f"case UI_PAGE_ID_{page.name.upper()}:")
-            w._indent += 1
-            for point in project.data_points:
-                if point.subscription == "active_page" and point.point_id in active_points_by_page.get(page.name, set()):
-                    w.line(f"if (bindings->port && bindings->port->subscribe_point) (void)bindings->port->subscribe_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_change, bindings);")
-            w.line("break;")
-            w._indent -= 1
-        w.line("default: break;")
-        w.end_block()
-    w.end_block()
     w.end_block()
     w.blank()
     emit_port_transactions(w)
@@ -462,7 +612,7 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.blank()
     w.begin_block("void ui_data_bindings_bind_active(ui_data_bindings_t *bindings)")
     w.line("if (!bindings || !bindings->router || !ui_router_has_page(bindings->router)) return;")
-    w.line("ui_data_bindings_unsubscribe_active(bindings);")
+    w.line("ui_data_bindings_unsubscribe_page(bindings);")
     w.line("ui_data_bindings_subscribe_if_active(bindings);")
     w.begin_block("switch (ui_router_current_page(bindings->router))")
     for page in project.pages:
@@ -585,4 +735,29 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("bindings->command_ack = callback;")
     w.line("bindings->command_ack_context = callback_context;")
     w.end_block()
+    w.blank()
+    w.begin_block("lv_event_code_t ui_data_bindings_write_event(void)")
+    w.line("static uint32_t code;")
+    w.line("if (!code) code = lv_event_register_id();")
+    w.line("return (lv_event_code_t)code;")
+    w.end_block()
+    w.blank()
+    w.begin_block("void ui_data_bindings_write_widget(lv_obj_t *obj, lv_event_code_t trigger)")
+    w.comment("Only the data writers listen to this private event; the user's VALUE_CHANGED/READY actions do not run.")
+    w.line("if (obj) lv_obj_send_event(obj, ui_data_bindings_write_event(), &trigger);")
+    w.end_block()
+    if w.mentions("ui_data_to_i32(", since=helpers_at):
+        w.insert_line(helpers_at, _TO_I32_HELPER)
     return w.text()
+
+
+_TO_I32_HELPER = """\
+/* LVGL values are int32_t; a cast of a double outside that range is undefined, so saturate. */
+static int32_t ui_data_to_i32(double number)
+{
+    if (!(number == number)) return 0;
+    if (number >= 2147483647.0) return INT32_MAX;
+    if (number <= -2147483648.0) return INT32_MIN;
+    return (int32_t)number;
+}
+"""

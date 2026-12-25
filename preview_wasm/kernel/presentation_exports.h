@@ -57,8 +57,9 @@ EXPORT int js_preview_palette_select(preview_host_t *h, unsigned theme)
 
 EXPORT int js_preview_palette_attach(preview_host_t *h, unsigned id, unsigned slot, int part, int state)
 {
-    lv_obj_t *obj = style_target(find_object(h, id), part);
-    if (!h->palette || slot >= h->palette->count || !obj) return -5;
+    if (!h->palette || slot >= h->palette->count) return -5;
+    lv_obj_t *obj = token_target(find_object(h, id), part, h->palette->slots[slot].props[0].prop);
+    if (!obj) return -5;
     lv_obj_add_style(obj, &h->palette->slots[slot].style, selector_from_ids(part, state));
     return 0;
 }

@@ -41,6 +41,30 @@ class DeltaAndExportCacheTests(unittest.TestCase):
         finally:
             svc.shutdown_lifecycle()
 
+    def test_edit_that_keeps_the_warnings_does_not_resend_the_issue_list(self) -> None:
+        svc = EditorService()
+        try:
+            example = Path(__file__).resolve().parents[2] / "examples" / "lvgl_extended.json"
+            opened = svc.handle_command({"name": "open_file", "payload": {"path": str(example), "discard": True}})
+            self.assertTrue(opened["result"]["ok"], opened["result"])
+            before = svc.ui_state(include_scene=False, include_code=False, include_analysis=True)
+            self.assertTrue(before["issues"])
+            self.assertTrue(all("revision" not in row for row in before["issues"]))
+            svc.format_ui_message(before, force_full=True)
+
+            widget = svc.read_spec()["pages"][0]["widgets"][0]
+            svc._select_ids([widget["id"]])
+            self.assertTrue(svc.apply_widget_patch({"x": int(widget.get("x", 0)) + 1})["ok"])
+            after = svc.ui_state(include_scene=False, include_code=False, include_analysis=True)
+            self.assertGreater(after["revision"], before["revision"])
+            self.assertEqual(after["issues"], before["issues"])
+            delta = svc.format_ui_message(after)
+            self.assertEqual(delta["type"], "ui_delta")
+            self.assertEqual(delta["revision"], after["revision"])
+            self.assertNotIn("issues", delta["changes"])
+        finally:
+            svc.shutdown_lifecycle()
+
     def test_merge_transient_message_composes_consecutive_widgets_patches(self) -> None:
         older = {
             "type": "ui_delta",

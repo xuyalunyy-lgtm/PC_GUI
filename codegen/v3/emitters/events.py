@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
+from codegen.framed import frame_objects
 from codegen.motion import emit_navigation
 from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import EventAction, WidgetKind
@@ -22,10 +23,41 @@ from codegen.v3.emitters._util import (
     widget_access,
     widgets_by_id,
 )
+from codegen.v3.emitters._data_routes import write_trigger
+
+
+def _frame(owner: str, widget: WidgetIR) -> str | None:
+    """The frame a framed container draws its card with; visibility and opacity must reach it too."""
+    return f"{owner}->internal.{widget.visual_ident}" if widget.visual_ident else None
 
 
 def _callback_name(widget: WidgetIR, event: EventIR) -> str:
     return f"{widget.c_ident}_{event.kind.value}_event_cb"
+
+
+def _written_triggers(widget: WidgetIR, properties: frozenset[str] | None = None) -> list[str]:
+    """LVGL events whose data writers a write/two_way binding of ``widget`` registers (see bind_active)."""
+    triggers: list[str] = []
+    for binding in widget.bindings:
+        if binding.mode not in {"write", "two_way"} or not (binding.point or binding.port):
+            continue
+        if properties is not None and binding.kind.value not in properties:
+            continue
+        # A component port is written through its instance route, which keeps the route mapping.
+        trigger = write_trigger(binding.kind.value, route=bool(binding.port) and not binding.point)
+        if trigger not in triggers:
+            triggers.append(trigger)
+    return triggers
+
+
+def _emit_write_widget(source: CWriter, obj: str, triggers: list[str]) -> None:
+    for trigger in triggers:
+        source.line(f"ui_data_bindings_write_widget({obj}, {trigger});")
+
+
+def _shows_arc_value(widget: WidgetIR) -> bool:
+    """An arc without its own text shows its value in the centre label."""
+    return widget.kind == WidgetKind.ARC and bool(widget.arc_label_ident) and widget.text is None
 
 
 def emit_event_callbacks(source: CWriter, page: PageIR, project: ProjectIR | None = None) -> None:
@@ -38,14 +70,24 @@ def emit_event_callbacks(source: CWriter, page: PageIR, project: ProjectIR | Non
             source.begin_block(f"static void {cb}(lv_event_t *e)")
             source.line(f"{type_name} *page = ({type_name} *)lv_event_get_user_data(e);")
             source.line("if (!page || !page->initialized || page->restoring_runtime_state) return;")
-            _emit_action(source, page, event, by_id, project)
+            _emit_action(source, page, event, by_id, project, widget=widget)
             source.end_block()
 
 
 def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str, WidgetIR], project: ProjectIR | None = None,
-                 *, owner: str = "page", access=None) -> None:
+                 *, owner: str = "page", access=None, widget: WidgetIR | None = None) -> None:
     access = access or widget_access
     payload = event.payload
+    if event.action in {EventAction.NAVIGATE, EventAction.BACK} and widget is not None:
+        # Leaving the page deletes this widget before LVGL reaches its data writers, which
+        # bind_active registered after this callback: write the user's input first.
+        # (Back with an empty history stays on the page, where the writers still run as usual.)
+        code = event_code(event.kind, dsl_path=event.dsl_path)
+        if code in _written_triggers(widget):
+            if event.action == EventAction.BACK:
+                source.line(f"if ({owner}->router->history_len > 0) ui_data_bindings_write_widget({access(widget)}, {code});")
+            else:
+                _emit_write_widget(source, access(widget), [code])
     if event.action == EventAction.NAVIGATE and isinstance(payload, EventActionNavigate):
         emit_navigation(source, owner, payload.page, payload.transition, payload.duration_ms)
         return
@@ -56,13 +98,15 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
         target = by_id.get(payload.target)
         if target is None:
             raise ValueError(f"show target '{payload.target}' not found at {event.dsl_path}")
-        source.line(f"if ({access(target)}) lv_obj_remove_flag({access(target)}, LV_OBJ_FLAG_HIDDEN);")
+        for obj in frame_objects(access(target), _frame(owner, target)):
+            source.line(f"if ({obj}) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
         return
     if event.action == EventAction.HIDE and isinstance(payload, EventActionShowHide):
         target = by_id.get(payload.target)
         if target is None:
             raise ValueError(f"hide target '{payload.target}' not found at {event.dsl_path}")
-        source.line(f"if ({access(target)}) lv_obj_add_flag({access(target)}, LV_OBJ_FLAG_HIDDEN);")
+        for obj in frame_objects(access(target), _frame(owner, target)):
+            source.line(f"if ({obj}) lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
         return
     if event.action == EventAction.TOGGLE and isinstance(payload, EventActionToggle):
         target = by_id.get(payload.target)
@@ -72,6 +116,8 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
         source.begin_block(f"if ({obj})")
         source.line(f"if (lv_obj_has_state({obj}, LV_STATE_CHECKED)) lv_obj_remove_state({obj}, LV_STATE_CHECKED);")
         source.line(f"else lv_obj_add_state({obj}, LV_STATE_CHECKED);")
+        # LVGL sends no VALUE_CHANGED for a state set in code: write the bound point like the preview does.
+        _emit_write_widget(source, obj, _written_triggers(target, frozenset({"checked"})))
         source.end_block()
         return
     if event.action == EventAction.CALLBACK and isinstance(payload, EventActionCallback):
@@ -119,29 +165,48 @@ def _emit_action(source: CWriter, page: PageIR, event: EventIR, by_id: dict[str,
         value = payload.value
         obj = access(target)
         if prop == "visible":
-            source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+            for item in frame_objects(obj, _frame(owner, target)):
+                source.line(f"lv_obj_{'remove' if bool(value) else 'add'}_flag({item}, LV_OBJ_FLAG_HIDDEN);")
             return
         if prop == "checked":
             source.line(f"lv_obj_{'add' if bool(value) else 'remove'}_state({obj}, LV_STATE_CHECKED);")
+            _emit_write_widget(source, obj, _written_triggers(target, frozenset({"checked"})))
             return
         if prop == "opa":
-            source.line(f"lv_obj_set_style_opa({obj}, {int(value)}, LV_PART_MAIN);")
+            for item in frame_objects(obj, _frame(owner, target)):
+                source.line(f"lv_obj_set_style_opa({item}, {int(value)}, LV_PART_MAIN);")
             return
         if prop == "value":
             cap = DEFAULT_REGISTRY.get(target.kind)
             if not cap.value_setter:
                 raise ValueError(f"set value unsupported for '{target.kind.value}' at {event.dsl_path}")
+            literal = _set_value_literal(target, value)
             if target.kind in (WidgetKind.ARC, WidgetKind.SPINBOX):
-                source.line(f"{cap.value_setter}({obj}, {int(value)});")
+                source.line(f"{cap.value_setter}({obj}, {literal});")
             else:
                 ease = "LV_ANIM_ON" if target.value_ms else "LV_ANIM_OFF"
-                source.line(f"{cap.value_setter}({obj}, {int(value)}, {ease});")
+                source.line(f"{cap.value_setter}({obj}, {literal}, {ease});")
+            if _shows_arc_value(target):
+                source.line(f"ui_arc_show_value({obj});")
+            _emit_write_widget(source, obj, _written_triggers(target, frozenset({"value"})))
             return
         if prop == "text":
             _emit_set_text(source, target, obj, str(value), event.dsl_path, owner=owner)
+            if target.kind == WidgetKind.TEXTAREA:
+                _emit_write_widget(source, obj, _written_triggers(target, frozenset({"text"})))
             return
         raise ValueError(f"unsupported set property '{prop}' at {event.dsl_path}")
     raise ValueError(f"unsupported event action '{event.action.value}' at {event.dsl_path}")
+
+
+def _set_value_literal(target: WidgetIR, value) -> int:
+    """A "set value" literal within the widget's range (LVGL takes int32_t; 3e9 would wrap)."""
+    number = int(value)
+    if target.kind in (WidgetKind.SLIDER, WidgetKind.BAR, WidgetKind.ARC):
+        low = target.min_value if target.min_value is not None else 0
+        high = target.max_value if target.max_value is not None else 100
+        return max(min(low, high), min(max(low, high), number))
+    return max(-2147483648, min(2147483647, number))
 
 
 def _emit_set_text(source: CWriter, target: WidgetIR, obj: str, value: str, dsl_path: str, *, owner: str = "page") -> None:
@@ -186,7 +251,7 @@ def emit_component_event_callbacks(source: CWriter, component: ComponentIR, proj
             source.begin_block(f"static void {cb}(lv_event_t *e)")
             source.line(f"{type_name} *comp = ({type_name} *)lv_event_get_user_data(e);")
             source.line("if (!comp || !comp->initialized || !comp->router) return;")
-            _emit_action(source, fake_page, event, by_id, project, owner="comp", access=access)
+            _emit_action(source, fake_page, event, by_id, project, owner="comp", access=access, widget=widget)
             source.end_block()
 
 

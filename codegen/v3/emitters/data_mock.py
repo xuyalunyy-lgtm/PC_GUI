@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.v3.emitters._data_transforms import _c_value_type_for_raw
 from codegen.v3.emitters.data_port import _binding_point, _c_string, _value_type_name
 from codegen.v3.ir import ProjectIR
 
@@ -182,7 +183,14 @@ def emit_mock_data_port(project: ProjectIR) -> tuple[str, str]:
         source.line(f"mock->entries[{index}].value.type = {_value_type_name(point.value_type)};")
         if point.default is not None:
             member = {"number": "number", "boolean": "boolean", "string": "string", "color": "color"}[point.value_type]
-            literal = _c_string(point.default) if isinstance(point.default, str) else ("true" if point.default is True else "false" if point.default is False else str(point.default))
+            if point.value_type == "color":
+                # A colour travels as 0xRRGGBB, never as the "#RRGGBB" text of the contract.
+                typed = _c_value_type_for_raw(point.default, "UI_DATA_VALUE_COLOR")
+                if typed is None or typed[0] != "UI_DATA_VALUE_COLOR":
+                    continue
+                literal = typed[2]
+            else:
+                literal = _c_string(point.default) if isinstance(point.default, str) else ("true" if point.default is True else "false" if point.default is False else str(point.default))
             source.line(f"mock->entries[{index}].value.as.{member} = {literal};")
     source.line(f"mock->count = {len(entries)};")
     source.end_block()
@@ -287,7 +295,7 @@ def data_test_vectors(project: ProjectIR) -> dict[str, Any]:
         "runtime": {
             "string_capacity": getattr(project, "string_capacity", 256),
             "event_queue_capacity": getattr(project, "event_queue_capacity", 32),
-            "command_queue_capacity": getattr(project, "command_queue_capacity", 32),
+            "command_queue_capacity": getattr(project, "command_queue_capacity", 8),
         },
         "points": [
             {

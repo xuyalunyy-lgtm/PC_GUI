@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from ui_productivity import BEGIN, END, SLOT_BEGIN, generate, parse_compile_diagnostics, validate_spec, verify_source
-from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, lvgl_structure_key, rename_image_asset
+from ui_productivity_gui import add_image_widget, analyze_project_issues, english_asset_name, rename_image_asset
 from infrastructure.lvgl_simulator import PORTABLE_TOOLCHAIN, create_project, download_lvgl9, download_portable_toolchain, preflight as simulator_preflight, project_font_manifest, project_text, runtime_profile_at, simulator_memory_budget
 
 TEST_SUITE = "integration"
@@ -959,7 +959,7 @@ class UiProductivityTests(unittest.TestCase):
 
     def test_layout_view_does_not_embed_jpeg_bitmaps(self):
         import ui_productivity_gui as gui
-        if gui.Image is None or gui.ImageTk is None:
+        if gui.Image is None:
             self.skipTest("Pillow is not installed")
         asset = gui.IMAGE_DIR / "zz_test_preview.jpg"
         asset.parent.mkdir(parents=True, exist_ok=True)
@@ -984,7 +984,7 @@ class UiProductivityTests(unittest.TestCase):
 
     def test_layout_view_does_not_animate_gif(self):
         import ui_productivity_gui as gui
-        if gui.Image is None or gui.ImageTk is None:
+        if gui.Image is None:
             self.skipTest("Pillow is not installed")
         asset = gui.IMAGE_DIR / "zz_test_preview.gif"
         asset.parent.mkdir(parents=True, exist_ok=True)
@@ -1134,28 +1134,10 @@ class UiProductivityTests(unittest.TestCase):
             paths = generate(spec, Path(folder))
             source = next(path for path in paths if path.suffix == ".c")
             text = source.read_text(encoding="utf-8")
-            self.assertNotIn("ui_live_register", text)
+            self.assertNotIn("ui_sim_widget_created", text)
             self.assertNotIn("SDL2", text)
             self.assertNotIn("LV_USE_SDL", text)
             self.assertNotIn("--ipc-port", text)
-
-    def test_hot_fields_do_not_change_structure_key(self):
-        page = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "A", "x": 1, "y": 2, "width": 10, "height": 10, "style": {"bg_color": "#FFFFFF"}}]}
-        moved = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "B", "x": 8, "y": 9, "width": 12, "height": 14, "style": {"bg_color": "#000000"}}]}
-        self.assertEqual(lvgl_structure_key(page), lvgl_structure_key(moved))
-        added = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": page["widgets"] + [{"id": "extra", "type": "label"}]}
-        self.assertNotEqual(lvgl_structure_key(page), lvgl_structure_key(added))
-        resized = {"page": "main", "screen": {"width": 80, "height": 80}, "widgets": [{"id": "ok", "type": "button", "text": "A", "x": 1, "y": 2, "width": 10, "height": 10, "style": {"bg_color": "#FFFFFF", "font_size": 20}}]}
-        self.assertNotEqual(lvgl_structure_key(page), lvgl_structure_key(resized))
-        project = {
-            "project": "gallery", "framework": "lvgl", "lvgl_version": "9",
-            "screen": {"width": 80, "height": 80},
-            "pages": [
-                {"name": "home", "widgets": [{"id": "a", "type": "label"}]},
-                {"name": "next", "widgets": [{"id": "b", "type": "button"}]},
-            ],
-        }
-        self.assertEqual(lvgl_structure_key(project), lvgl_structure_key({**project, "initial_page": "next"}))
 
     def test_font_converter_ranges_are_compact(self):
         from infrastructure.lvgl_simulator import _font_range_args

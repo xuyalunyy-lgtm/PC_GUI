@@ -17,6 +17,9 @@
     const openIssuesPanel = deps.openIssuesPanel || (() => {});
     const onLatestIssues = deps.onLatestIssues || (() => {});
     let legacyAssetMigrationPending = false;
+    // The list the #issues rows were drawn from by the latest renderIssues call;
+    // null when that call drew no rows (drawer hidden, or rendering failed).
+    let renderedIssues = null;
 
     function renderLegacyAssets(state) {
       const panel = $("legacy-assets");
@@ -66,6 +69,7 @@
     function renderIssues(list) {
       const latestIssues = Array.isArray(list) ? list : [];
       onLatestIssues(latestIssues);
+      renderedIssues = null;
       const host = $("issues");
       try {
         const counts = { error: 0, warning: 0, info: 0 };
@@ -129,6 +133,7 @@
           });
           host.appendChild(li);
         });
+        renderedIssues = latestIssues;
       } catch (err) {
         host.innerHTML = "";
         const li = doc.createElement("li");
@@ -137,7 +142,16 @@
       }
     }
 
-    return { renderLegacyAssets, migrateLegacyAssets, renderIssues };
+    // Rebuilds the rows unless they already show exactly this list, so a new
+    // revision with an unchanged list costs nothing. Extra rows (compile
+    // findings) always rebuild.
+    function refreshIssues(issues, extra) {
+      if (!Array.isArray(issues)) return;
+      if (extra && extra.length) renderIssues([...issues, ...extra]);
+      else if (renderedIssues !== issues) renderIssues(issues);
+    }
+
+    return { renderLegacyAssets, migrateLegacyAssets, renderIssues, refreshIssues };
   }
 
   return { createIssuesPanel };

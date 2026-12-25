@@ -12,6 +12,8 @@ int main(int argc, char **argv)
     int rc = 0;
     rc = preview_host_reset(host, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_default_font(host, 1, 14, 1);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 1, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_attach(host, 1, 1, 0);
@@ -19,8 +21,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 1, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_text(host, 1, 1, "LAB", 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 1, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 1, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -32,8 +32,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_text(host, 1, 2, "BUT", 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 2, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 2, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 3, 2);
@@ -44,8 +42,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_value(host, 1, 3, 0, 100, 40);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 3, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 3, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 4, 3);
@@ -53,8 +49,6 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 4, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 4, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 4, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 4, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -65,8 +59,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 5, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 78.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_scrollable(host, 1, 5, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 5, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 5, 0, 0, 0x2a3340u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -82,21 +74,17 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_scrollable(host, 1, 6, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 6, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 6, 0, 0, 0x2a3340u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 6, 4, 4, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 6, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_create_object(host, 1, 7, 4);
+    rc = preview_host_create_object(host, 1, 7, 6);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_attach(host, 1, 7, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 7, PREVIEW_SIZE_PX, 232.0f, PREVIEW_SIZE_PX, 78.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 7, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 7, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -108,8 +96,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_text(host, 1, 8, "OK", 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 8, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 8, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 9, 7);
@@ -119,8 +105,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 9, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 78.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_checked(host, 1, 9, 1);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 9, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 9, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -134,8 +118,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_checked(host, 1, 10, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 10, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 10, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 11, 9);
@@ -145,8 +127,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 11, PREVIEW_SIZE_PX, 120.0f, PREVIEW_SIZE_PX, 148.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_value(host, 1, 11, 0, 100, 40);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 11, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 11, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -160,8 +140,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_value(host, 1, 12, 0, 100, 40);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 12, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 12, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 13, 11);
@@ -172,8 +150,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_options(host, 1, 13, "A\nB\nC");
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 13, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 13, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 14, 12);
@@ -183,8 +159,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 14, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 218.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_options(host, 1, 14, "A\nB\nC");
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 14, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 14, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -198,8 +172,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_placeholder(host, 1, 15, "ph");
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 15, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 15, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 16, 14);
@@ -208,10 +180,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 16, PREVIEW_SIZE_PX, 232.0f, PREVIEW_SIZE_PX, 218.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 48.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_keyboard_target(host, 1, 16, 15);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 16, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 16, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 17, 15);
@@ -219,8 +187,6 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 17, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 17, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 218.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 17, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 17, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -240,8 +206,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_table_cell(host, 1, 18, 1, 1, "2");
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 18, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 18, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 19, 17);
@@ -254,8 +218,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_tab(host, 1, 19, 1, "B");
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 19, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 19, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 20, 18);
@@ -263,8 +225,6 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 20, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 20, PREVIEW_SIZE_PX, 232.0f, PREVIEW_SIZE_PX, 288.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 20, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 20, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -276,8 +236,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_chart_series(host, 1, 21, (const int32_t[]){14, 60, 30, 80}, 4, 2201331, 0, 100);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 21, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 21, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 22, 20);
@@ -285,8 +243,6 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 22, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 22, PREVIEW_SIZE_PX, 8.0f, PREVIEW_SIZE_PX, 358.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 22, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 22, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -296,8 +252,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 23, PREVIEW_SIZE_PX, 120.0f, PREVIEW_SIZE_PX, 358.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 23, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 23, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 24, 22);
@@ -305,8 +259,6 @@ int main(int argc, char **argv)
     rc = preview_host_attach(host, 1, 24, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_geometry(host, 1, 24, PREVIEW_SIZE_PX, 232.0f, PREVIEW_SIZE_PX, 358.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 24, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 24, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -317,8 +269,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 25, PREVIEW_SIZE_PX, 344.0f, PREVIEW_SIZE_PX, 358.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_checked(host, 1, 25, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 25, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 25, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -332,8 +282,6 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_value(host, 1, 26, 0, 9999, 684);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 26, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 26, 1);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_create_object(host, 1, 27, 25);
@@ -343,8 +291,6 @@ int main(int argc, char **argv)
     rc = preview_host_set_geometry(host, 1, 27, PREVIEW_SIZE_PX, 120.0f, PREVIEW_SIZE_PX, 428.0f, PREVIEW_SIZE_PX, 100.0f, PREVIEW_SIZE_PX, 60.0f);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_line(host, 1, 27, (int32_t[]){4, 16, 48, 3, 90, 27}, 3);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 27, 22, 1, 0x000000u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_style(host, 1, 27, 30, 0, 0x228877u, 0, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
@@ -362,9 +308,9 @@ int main(int argc, char **argv)
     if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_span(host, 1, 28, " kPa", 1339767, 0);
     if (rc != 0) { preview_host_destroy(host); return 3; }
-    rc = preview_host_set_style(host, 1, 28, 22, 1, 0x000000u, 0, 0);
-    if (rc != 0) { preview_host_destroy(host); return 3; }
     rc = preview_host_set_visible(host, 1, 28, 1);
+    if (rc != 0) { preview_host_destroy(host); return 3; }
+    rc = preview_host_set_keyboard_target(host, 1, 16, 15);
     if (rc != 0) { preview_host_destroy(host); return 3; }
     { /* load_image placeholder.png */
       const char *asset_dir = getenv("PREVIEW_ASSET_DIR");

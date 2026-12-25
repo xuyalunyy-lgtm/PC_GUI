@@ -9,19 +9,19 @@
     },
     "dependencies/fonts/ui_project_font.chars.txt": {
       "bytes": 330,
-      "sha256": "797fc8c08ae9ae4c19c852d94518913f228e116200b19772d2389c7ea35aa9eb"
+      "sha256": "d101d6da6ec511a724fed283aeb61435c2eb9cb22b93c2370365a36534db57d7"
     },
     "dependencies/fonts/ui_project_font.h": {
-      "bytes": 188,
-      "sha256": "480a96cb366d5cf1e2861714fd429232fc5ebd8da85b2f003d98f191e61e447c"
+      "bytes": 1219,
+      "sha256": "fc2367770e91803d244277c1d4fd720ee6db2e57eb43d5649d43836a7ea89dd7"
     },
     "dependencies/fonts/ui_project_font_14.c": {
-      "bytes": 11475,
-      "sha256": "54f27fe6d3ab8261f2e7a2abe0adb1ae70ad36812f6d4aab02ef87a9c4713f38"
+      "bytes": 11730,
+      "sha256": "3a308fe72b72493cc4e46caebfaea75792b8dfa00a24c39334a0fda7632b99d1"
     },
     "lv_conf_ui_requirements.h": {
-      "bytes": 500,
-      "sha256": "65e8d1465322a5cc115e3641636ed1eaaf26ee7dd10429d9d5416a25aefe53a6"
+      "bytes": 2393,
+      "sha256": "9cf4caec652a392a1fdf818d2c07d448d232712228c19e56d7494e320a6a6cb7"
     },
     "pages/ui_page_detail.c": {
       "bytes": 4144,

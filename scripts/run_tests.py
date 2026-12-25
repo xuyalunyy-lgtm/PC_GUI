@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 SUITES = ("dist", "fast", "integration", "e2e")
+# Python sources checked for names that only fail (NameError) when the line runs.
+LINT_ROOTS = ("application", "codegen", "desktop", "domain", "infrastructure", "preview_wasm", "scripts", "tests",
+              "ui_editor.py", "ui_productivity.py", "ui_productivity_gui.py")
+_LINT_SKIP_DIRS = {"__pycache__", "node_modules", "dist", "out", "build-emscripten", "native-build", "native-build-fixtures"}
 
 
 def flatten(suite: unittest.TestSuite):
@@ -69,6 +73,43 @@ def report_durations(durations: dict[str, float], count: int, *, stream=sys.stde
     print(f"Slowest {min(count, len(modules))} modules:", file=stream)
     for module, seconds in sorted(modules.items(), key=lambda item: -item[1])[:count]:
         print(f"  {seconds:7.2f}s  {module}  ({100 * seconds / total:.0f}%)", file=stream)
+
+
+def _lint_files(roots) -> list[Path]:  # noqa: ANN001
+    files: list[Path] = []
+    for name in roots:
+        root = ROOT / name
+        if root.is_file():
+            files.append(root)
+            continue
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in _LINT_SKIP_DIRS and not d.startswith("."))
+            files.extend(Path(folder) / file for file in sorted(names) if file.endswith(".py"))
+    return files
+
+
+def undefined_names(roots=LINT_ROOTS) -> list[str]:  # noqa: ANN001
+    """Return pyflakes' undefined-name (and syntax) errors; requires the pinned pyflakes."""
+    from pyflakes import api, messages
+
+    undefined = (messages.UndefinedName, messages.UndefinedExport, messages.UndefinedLocal)
+    found: list[str] = []
+
+    class Collect:
+        def unexpectedError(self, filename, message) -> None:  # noqa: ANN001, N802
+            found.append(f"{filename}: {message}")
+
+        def syntaxError(self, filename, message, lineno, offset, text) -> None:  # noqa: ANN001, N802
+            found.append(f"{filename}:{lineno}: {message}")
+
+        def flake(self, message) -> None:  # noqa: ANN001
+            if isinstance(message, undefined):
+                found.append(str(message))
+
+    reporter = Collect()
+    for path in _lint_files(roots):
+        api.checkPath(str(path), reporter)
+    return found
 
 
 def partition(tests) -> dict[str, list[unittest.TestCase]]:

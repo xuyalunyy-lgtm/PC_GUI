@@ -5,12 +5,18 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import sys
+from pathlib import Path
 
 from domain.generation import resolve_generation_target
 from domain.generator_versions import parse_api_version
 from domain.project import normalize_project, validate_spec
 from infrastructure.project_assets import ProjectAssets
+
+
+def _absolute(path: Path) -> Path:
+    return Path(os.path.abspath(path))
 
 
 def publish_cli_project(args: argparse.Namespace, *, generate, set_property, verify) -> int:
@@ -21,13 +27,14 @@ def publish_cli_project(args: argparse.Namespace, *, generate, set_property, ver
     from infrastructure.publication import file_digest, publish_files, recover_publication
     from application.project_diagnostics import has_errors
 
-    # Retain lexical path components: publication rejects reparse points
-    # rather than silently following them into a different output tree.
-    document_path, output = args.spec.absolute(), args.output.absolute()
+    # Normalise lexically like prepare_export (os.path.abspath folds '..'), but
+    # never resolve(): publication rejects reparse points rather than silently
+    # following them into a different output tree.
+    document_path, output = _absolute(args.spec), _absolute(args.output)
     recover_publication(document=document_path, output=output)
     raw = document_path.read_bytes()
     base_digest = hashlib.sha256(raw).hexdigest()
-    original = json.loads(raw.decode("utf-8"))
+    original = json.loads(raw.decode("utf-8-sig"))  # BOM accepted; base_digest covers the raw bytes
     validate_spec(original)
     document = ProjectDocument(original)
     tuning = args.command == "tune"
@@ -81,9 +88,11 @@ def publish_cli_project(args: argparse.Namespace, *, generate, set_property, ver
         files = dict(prepared.files)
         if tuning and transaction is not None:
             files[document_path] = (base_digest, canonical_dsl_text(spec).encode("utf-8"))
+        # Everything that can fail happens before publishing: a published export reports success.
+        written = [args.output / path.relative_to(output) for path in prepared.paths]
         publish_files(files, document=document_path, output=output, guard=guard)
-        for path in prepared.paths:
-            print(args.output / path.relative_to(output))
+        for path in written:
+            print(path)
     return 0
 
 
@@ -91,10 +100,10 @@ def migrate_cli_assets(args: argparse.Namespace) -> int:
     from application.project_assets import legacy_candidates, migrate_legacy_assets
     from infrastructure.publication import recover_publication
 
-    document_path = args.spec.absolute()
+    document_path = _absolute(args.spec)
     if args.apply:
         recover_publication(document=document_path)
-    spec = json.loads(document_path.read_text(encoding="utf-8"))
+    spec = json.loads(document_path.read_text(encoding="utf-8-sig"))
     validate_spec(spec)
     resources = ProjectAssets(document_path.parent / "images")
     candidates = legacy_candidates(spec, resources)

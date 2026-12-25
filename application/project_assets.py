@@ -45,6 +45,13 @@ def _check_layout(name: str, seen: dict[str, tuple[str, bool]]) -> None:
             raise AssetConflict(f"图片资源路径冲突: {name} ({previous} / {prefix})")
 
 
+def project_font_sources(spec: dict) -> list[str]:
+    """Project-local font files: the default project font and every named font, once each."""
+    sources = [(spec.get("project_font") or {}).get("source")]
+    sources += [entry.get("source") for entry in spec.get("project_fonts") or [] if isinstance(entry, dict)]
+    return list(dict.fromkeys(str(source) for source in sources if source))
+
+
 def portable_asset_intents(spec: dict, resources: ProjectAssets, target: ProjectAssets) -> AssetIntents:
     """Prepare referenced images and original MP4 sidecars for one guarded publication.
 
@@ -73,12 +80,10 @@ def portable_asset_intents(spec: dict, resources: ProjectAssets, target: Project
             intents.transfer(name, destination, old, source, digest)
         except (OSError, ValueError) as exc:
             raise AssetConflict(f"{location}: {exc}") from exc
-    for entry in spec.get("project_fonts") or []:
-        if isinstance(entry, dict) and entry.get("source"):
-            names.add(str(entry["source"]))
-    font = (spec.get("project_font") or {}).get("source")
-    if font:
+    for font in project_font_sources(spec):
         source, destination = resources.font_path(font), target.font_path(font, must_exist=False)
+        if destination in intents:
+            continue
         digest, old = file_digest(source), file_digest(destination)
         if digest is None or old is not None and old != digest:
             raise AssetConflict(f"源字体已消失或目标已有不同内容的字体：{font}")

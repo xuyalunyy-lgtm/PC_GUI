@@ -5,9 +5,9 @@ import copy
 from functools import lru_cache
 import marshal
 import re
-from typing import Any
+from typing import Any, Iterator
 
-from domain.identifiers import c_ident, image_symbol
+from domain.identifiers import c_ident, image_symbol, reserved_name_problem
 from domain.generator_versions import parse_api_version
 from domain.lvgl_targets import project_target
 from domain.presentation import GRADIENTS, SNAP, SCROLLBARS, color_ref, validate_presentation
@@ -332,8 +332,11 @@ def _validate_event(widget: dict[str, Any], event_name: str, event: Any, page_na
         }
         if prop in allowed and target_type not in allowed[prop]:
             raise ValueError(f"{widget.get('id')}.events.{event_name} cannot set {prop} on {target_type}")
-    if event.get("action") == "callback" and not _IDENT_RE.fullmatch(str(event.get("name", ""))):
-        raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
+    if event.get("action") == "callback":
+        if not _IDENT_RE.fullmatch(str(event.get("name", ""))):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}.callback requires a valid name")
+        if problem := reserved_name_problem(str(event["name"]), "callback"):
+            raise ValueError(f"{widget.get('id')}.events.{event_name}: {problem}")
 
 
 def _validate_project_page(page_data, page_names):
@@ -353,6 +356,17 @@ def _validate_page_snapshot(snapshot: bytes, page_names: frozenset[str]) -> None
     # Only in-process bytes produced directly below. Preserve container and numeric
     # types so invalid Python callers cannot hit a successful JSON-shaped entry.
     _validate_project_page(marshal.loads(snapshot), page_names)
+
+
+def _target_major(data: dict[str, Any]) -> str:
+    """The LVGL major a spec generates for (see ``normalize_project``).
+
+    A project spec without a version targets the default release; only a legacy
+    page spec without ``lvgl_version`` or ``lvgl_release`` keeps LVGL 8.
+    """
+    if "lvgl_version" in data:
+        return str(data["lvgl_version"])
+    return project_target(data).major if is_project_spec(data) or "lvgl_release" in data else "8"
 
 
 def validate_project(data: dict[str, Any]) -> None:
@@ -402,13 +416,15 @@ def validate_project(data: dict[str, Any]) -> None:
         name = page.get("name") if isinstance(page, dict) else None
         if not isinstance(name, str) or not _IDENT_RE.fullmatch(name):
             raise ValueError("each page name must be a valid identifier")
+        if problem := reserved_name_problem(name, "page name"):
+            raise ValueError(problem)
         if name in page_names:
             raise ValueError(f"duplicate page name: {name}")
         page_names.add(name)
     initial = data.get("initial_page")
     if not isinstance(initial, str) or initial not in page_names:
         raise ValueError(f"initial_page must reference an existing page: {initial}")
-    base = {"framework": data["framework"], "screen": data["screen"], "lvgl_version": data.get("lvgl_version", "8"),
+    base = {"framework": data["framework"], "screen": data["screen"], "lvgl_version": _target_major(data),
             "components": data.get("components", [])}
     for page in data["pages"]:
         page_data = {**base, "page": page["name"], "widgets": page.get("widgets", [])}
@@ -446,9 +462,110 @@ _RANGE_WIDGET_TYPES = frozenset({"slider", "bar", "arc"})
 _IMAGE_ALIGNS = frozenset({"contain", "stretch", "cover", "center"})
 _FONT_FAMILIES = frozenset({"cjk", "latin", "montserrat"})
 _CONTENT_SIZE_TOKENS = frozenset({"content", "auto"})
+TEXT_ALIGNS = frozenset({"auto", "left", "center", "right"})
+_CHECKED_TYPES = frozenset({"switch", "checkbox", "led"})
 
 
-def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: dict | None = None) -> None:
+def _style_problems(props: dict[str, Any], label: str, path: str, *, rule: bool,
+                    design_tokens: dict | None, lvgl_major: str | None) -> Iterator[tuple[str, str]]:
+    """One rule set for ``style`` and every ``styles[].props``: what the generators accept."""
+    allowed = STYLE_PROPERTIES if rule else _ALLOWED_STYLE_KEYS
+    unsupported = sorted(set(props) - allowed)
+    if unsupported:
+        yield path, f"{label} has unsupported properties: {', '.join(unsupported)}"
+    for key, value in props.items():
+        if key not in allowed:
+            continue
+        where, at = f"{label}.{key}", f"{path}/{key}"
+        if key in _STYLE_COLORS:
+            if not color_ref(value):
+                yield at, f"{where} must be a #RRGGBB color"
+            elif design_tokens is not None and value.startswith("$") and value[1:] not in design_tokens:
+                yield at, f"{where}: unknown design token {value}"
+        elif key == "text_align":
+            if value not in TEXT_ALIGNS:
+                yield at, f"{where} must be left, center, right, or auto"
+        elif key == "bg_grad_dir":
+            if value not in GRADIENTS:
+                yield at, f"{where}: expected none / ver / hor"
+        elif key == "font_family":
+            if value not in _FONT_FAMILIES:
+                yield at, f"{where} must be cjk, latin, or montserrat"
+        elif key == "font_size":
+            try:
+                _normalize_font_size(value, where)
+            except ValueError as exc:
+                yield at, str(exc)
+        elif key == "font_id":
+            # An empty id means "no named font"; the editor stores it when a field is cleared.
+            if not isinstance(value, str):
+                yield at, f"{where} must be a project font id"
+        else:
+            # Every other style property is an integer LVGL style value.
+            low, high = _STYLE_NUMBERS.get(key, (None, None))
+            if type(value) is not int or (low is not None and not low <= value <= high):
+                yield at, f"{where} must be an integer" + (f" from {low} to {high}" if low is not None else "")
+    if str(lvgl_major) == "8" and props.get("transform_scale_x", 256) != props.get("transform_scale_y", 256):
+        yield f"{path}/transform_scale_x", f"{label}: LVGL 8 仅支持等比缩放，请使用 transform_scale"
+
+
+def widget_value_problems(widget: dict[str, Any], *, design_tokens: dict | None = None,
+                          lvgl_major: str | None = None) -> list[tuple[str, str]]:
+    """Every invalid style, state or size value of one widget as ``(path below the widget, message)``.
+
+    validate_editable_widget_values raises the first one; editor diagnostics
+    report all of them at their DSL path.
+    """
+    wid = widget.get("id")
+    problems: list[tuple[str, str]] = []
+    style = widget.get("style")
+    if style is not None:
+        if not isinstance(style, dict):
+            problems.append(("style", f"{wid}.style must be an object"))
+        else:
+            problems.extend(_style_problems(style, f"{wid}.style", "style", rule=False,
+                                            design_tokens=design_tokens, lvgl_major=lvgl_major))
+    styles = widget.get("styles", [])
+    if styles and not isinstance(styles, list):
+        problems.append(("styles", f"{wid}.styles must be an array"))
+        styles = []
+    for index, entry in enumerate(styles or ()):
+        path = f"styles/{index}"
+        if not isinstance(entry, dict) or entry.get("part", "main") not in STYLE_PARTS or entry.get("state", "default") not in STYLE_STATES:
+            problems.append((path, f"{wid}.styles entries require a supported part and state"))
+            continue
+        props = entry.get("props", {})
+        if not isinstance(props, dict):
+            problems.append((f"{path}/props", f"{wid}.styles has unsupported properties"))
+            continue
+        problems.extend(_style_problems(props, f"{wid}.styles", f"{path}/props", rule=True,
+                                        design_tokens=design_tokens, lvgl_major=lvgl_major))
+    if widget.get("type") in _CHECKED_TYPES and "checked" in widget and not isinstance(widget["checked"], bool):
+        problems.append(("checked", f"{wid}.checked must be true or false"))
+    for key in ("x", "y", "width", "height"):
+        value = widget.get(key, 0)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if (key == "width" or key == "height") and value < 0:
+                problems.append((key, f"{wid} dimensions cannot be negative"))
+        elif isinstance(value, str) and (value in _CONTENT_SIZE_TOKENS or _is_percent(value)):
+            continue
+        else:
+            problems.append((key, f"{wid}.{key} must be numeric, a percentage, or content"))
+    return problems
+
+
+def _is_percent(value: str) -> bool:
+    if not value.endswith("%"):
+        return False
+    try:
+        float(value[:-1])
+    except ValueError:
+        return False
+    return True
+
+
+def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: dict | None = None,
+                                    lvgl_major: str | None = None) -> None:
     """Widget-local invariants shared by full preflight and incremental edits."""
     wid = widget.get("id")
     wtype = widget.get("type")
@@ -481,41 +598,11 @@ def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: di
         value = widget.get("value", minimum)
         if not (isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and isinstance(value, (int, float))) or not minimum <= value <= maximum:
             raise ValueError(f"{wid} slider range/value is invalid")
-    style = widget.get("style")
-    if style is not None:
-        if not isinstance(style, dict):
-            raise ValueError(f"{wid}.style must be an object")
-        if style:
-            if not _ALLOWED_STYLE_KEYS.issuperset(style):
-                unsupported = sorted(set(style) - _ALLOWED_STYLE_KEYS)
-                raise ValueError(f"{wid}.style has unsupported properties: {', '.join(unsupported)}")
-            for key, sval in style.items():
-                if key in _STYLE_COLORS:
-                    if not color_ref(sval):
-                        raise ValueError(f"{wid}.style.{key} must be a #RRGGBB color")
-                    if design_tokens is not None and sval.startswith("$") and sval[1:] not in design_tokens:
-                        raise ValueError(f"{wid}.style.{key}: unknown design token {sval}")
-                elif key == "bg_grad_dir" and sval not in GRADIENTS:
-                    raise ValueError(f"{wid}.style.bg_grad_dir: expected none / ver / hor")
-                elif key in _STYLE_NUMBERS:
-                    minimum, maximum = _STYLE_NUMBERS[key]
-                    if not isinstance(sval, int) or not minimum <= sval <= maximum:
-                        raise ValueError(f"{wid}.style.{key} must be an integer from {minimum} to {maximum}")
-                elif key == "font_family" and sval not in _FONT_FAMILIES:
-                    raise ValueError(f"{wid}.style.font_family must be cjk, latin, or montserrat")
+    for _path, message in widget_value_problems(widget, design_tokens=design_tokens, lvgl_major=lvgl_major):
+        raise ValueError(message)
     if wtype in {"chart", "table", "spinbox", "line", "spangroup"}:
         from domain.widget_content import widget_content
         widget_content(widget)
-    for key in ("x", "y", "width", "height"):
-        value = widget.get(key, 0)
-        if isinstance(value, (int, float)):
-            if (key == "width" or key == "height") and value < 0:
-                raise ValueError(f"{wid} dimensions cannot be negative")
-        elif isinstance(value, str):
-            if value not in _CONTENT_SIZE_TOKENS and not value.endswith("%"):
-                raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
-        else:
-            raise ValueError(f"{wid}.{key} must be numeric, a percentage, or content")
 
 
 def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
@@ -582,40 +669,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                 old_asset, old_location = image_symbols.setdefault(symbol, (asset, location))
                 if old_asset != asset:
                     raise ValueError(f"{location} ({asset}) collides with {old_location} ({old_asset}): duplicate LVGL image symbol {symbol}")
-        validate_editable_widget_values(widget)
-        styles = widget.get("styles", [])
-        if styles and not isinstance(styles, list):
-            raise ValueError(f"{wid}.styles must be an array")
-        for entry in styles:
-            if not isinstance(entry, dict) or entry.get("part", "main") not in STYLE_PARTS or entry.get("state", "default") not in STYLE_STATES:
-                raise ValueError(f"{wid}.styles entries require a supported part and state")
-            props = entry.get("props", {})
-            if not isinstance(props, dict) or set(props) - STYLE_PROPERTIES:
-                raise ValueError(f"{wid}.styles has unsupported properties")
-            for key, value in props.items():
-                if key in _STYLE_NUMBERS and key != "font_size":
-                    lo, hi = _STYLE_NUMBERS[key]
-                    if type(value) is not int or not lo <= value <= hi:
-                        raise ValueError(f"{wid}.styles.{key} must be an integer from {lo} to {hi}")
-                if key.endswith("_color") and not color_ref(value):
-                    raise ValueError(f"{wid}.styles.{key} must be a #RRGGBB color")
-                if key == "text_align" and value not in {"left", "center", "right", "auto"}:
-                    raise ValueError(f"{wid}.styles.text_align must be left, center, right, or auto")
-                if key == "font_family" and value not in {"cjk", "latin", "montserrat"}:
-                    raise ValueError(f"{wid}.styles.font_family must be cjk, latin, or montserrat")
-                if key == "font_size":
-                    _normalize_font_size(value, f"{wid}.styles.font_size")
-                    continue
-                if key == "bg_grad_dir" and value not in GRADIENTS:
-                    raise ValueError(f"{wid}.styles.bg_grad_dir: expected none / ver / hor")
-                if key in {"font_family", "bg_grad_dir"}:
-                    continue
-                if key == "font_id":
-                    if not isinstance(value, str):
-                        raise ValueError(f"{wid}.styles.font_id must be a project font id")
-                    continue
-                if key != "text_align" and not key.endswith("_color") and not isinstance(value, int):
-                    raise ValueError(f"{wid}.styles.{key} must be an integer")
+        validate_editable_widget_values(widget, lvgl_major=_target_major(data))
         layout = widget.get("layout")
         if layout is not None:
             if not isinstance(layout, dict) or layout.get("type") not in {"flex", "grid"}:
@@ -714,6 +768,9 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         props = component.get("props", {})
         if not isinstance(props, dict) or not all(isinstance(prop, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop) and isinstance(default, str) for prop, default in props.items()):
             raise ValueError(f"{name}.props must map valid names to string defaults")
+        for prop in props:
+            if problem := reserved_name_problem(prop, "component property"):
+                raise ValueError(f"{name}.props: {problem}")
         component_props[name] = set(props)
         if "prop_bindings" in component:
             from domain.component_props import validate_visual_props

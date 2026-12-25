@@ -122,11 +122,24 @@ class RamEstimateTests(unittest.TestCase):
         self.assertEqual((v2["static_ram"], v2["peak_ram"]), (0, v2["ram"]))
 
     def test_data_binding_context_tracks_its_capacities(self) -> None:
-        full = DataBindingLayout(points=0, string_capacity=256, point_text=256, event_queue=32, command_queue=32,
-                                 command_name=256, command_payload=256, command_result=256)
-        # Every buffer at its configured size: the layout before sizing by the contract, measured on a 32-bit build.
-        self.assertAlmostEqual(data_bindings_bytes(full), 55_604, delta=55_604 * 0.02)
-        self.assertEqual(data_bindings_bytes(replace(full, points=3)) - data_bindings_bytes(full), 2 * (1_400 + 4))
+        # Gallery with 10 numeric points and one read-only text point, measured with gcc -m32 and the
+        # LVGL 9.5 headers: 4,500 B (25,680 B when every point and queued event carried text buffers).
+        text = DataBindingLayout(points=11, string_capacity=256, point_text=256, event_queue=32, command_queue=1,
+                                 command_name=2, command_payload=1, command_result=1, text_points=1, text_event_queue=2)
+        self.assertAlmostEqual(data_bindings_bytes(text), 4_500, delta=4_500 * 0.06)
+        # Gallery with one numeric point and two commands that may answer with text: 4,872 B measured
+        # (14,664 B with 32 queued acknowledgements that copied the command and its payload).
+        commands = replace(text, points=1, text_points=0, text_event_queue=1, point_text=1, command_queue=8,
+                           command_name=13, command_result=256)
+        self.assertAlmostEqual(data_bindings_bytes(commands), 4_872, delta=4_872 * 0.06)
+        # 40 read-only text points (event queue 41, 41 text slots): 38,744 B measured.
+        many = replace(text, points=40, event_queue=41, text_points=40, text_event_queue=41)
+        self.assertAlmostEqual(data_bindings_bytes(many), 38_744, delta=38_744 * 0.03)
+        # A numeric point costs its cache entry only; a text point adds its value and device text,
+        # and a writable one its previous, queued and failed text.
+        self.assertEqual(data_bindings_bytes(replace(text, points=13)) - data_bindings_bytes(text), 2 * (128 + 4))
+        self.assertEqual(data_bindings_bytes(replace(text, text_points=2)) - data_bindings_bytes(text), 2 * 256)
+        self.assertEqual(data_bindings_bytes(replace(text, write_text_points=1)) - data_bindings_bytes(text), 3 * 256)
 
 
 class FontCodepointTests(unittest.TestCase):

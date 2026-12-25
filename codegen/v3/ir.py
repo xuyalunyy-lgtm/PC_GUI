@@ -138,7 +138,7 @@ class ProjectIR:
     # Bytes kept per externally controlled text and per snapshotted label text.
     control_text_capacity: int = 256
     event_queue_capacity: int = 32
-    command_queue_capacity: int = 32
+    command_queue_capacity: int = 8
     palettes: dict = field(default_factory=dict)
     theme_slots: tuple = ()
     overlays: tuple = ()

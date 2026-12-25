@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from infrastructure.lvgl_simulator import (
     PREVIEW_BACKEND_SDL, PREVIEW_BACKEND_WINDOWS, SDL2_RUNTIME, _lv_conf_text, _main_text,
-    create_project, dsl_ipc_fingerprint, prepare_sdl2_runtime, sdl2_paths_at,
+    create_project, prepare_sdl2_runtime, sdl2_paths_at,
 )
 from ui_productivity import generate
 from ui_productivity_gui import PreviewSession
@@ -24,15 +24,13 @@ def _dummy_sdl_profile(root: Path) -> dict[str, str]:
 
 
 class PreviewSessionTests(unittest.TestCase):
-    def test_simulator_protocol_has_ack_and_shared_frame(self):
+    def test_simulator_keeps_shared_frame_without_live_edit_ipc(self):
         source = _main_text({"screen": {"width": 320, "height": 240}})
-        self.assertIn('strcmp(job->op, "TEXT")', source)
-        self.assertIn("ui_live_set_text", source)
-        self.assertIn('strcmp(job->op, "SLIDER")', source)
-        self.assertIn('strcmp(job->op, "GEOMETRY")', source)
-        self.assertIn("ui_live_recv_enqueue", source)
-        self.assertIn("ui_live_run_queue", source)
-        self.assertIn('ok ? "ACK" : "ERR"', source)
+        # Live UDP editing is gone; the per-widget hook only fills fonts.
+        for removed in ("ui_live_set_text", "ui_live_recv_enqueue", "ui_live_run_queue", "--ipc-port", "winsock2.h",
+                        "UI_DSL_FINGERPRINT", "ui_live_register"):
+            self.assertNotIn(removed, source)
+        self.assertIn("void ui_sim_widget_created(lv_obj_t *obj)", source)
         self.assertIn("OpenFileMappingW", source)
         self.assertIn("CreateFileMappingW", source)
         self.assertIn("SetUnhandledExceptionFilter", source)
@@ -135,12 +133,6 @@ class PreviewSessionTests(unittest.TestCase):
         self.assertIsNone(session.snapshot)
         self.assertEqual(session.state, "rebuilding")
 
-    def test_ipc_stale_object_command_is_rejected_in_source(self):
-        source = _main_text({"screen": {"width": 80, "height": 60}})
-        self.assertIn("lv_obj_is_valid", source)
-        self.assertIn("ui_live_allows", source)
-        self.assertIn("UI_DSL_FINGERPRINT", source)
-
     def test_blank_preview_image_is_rejected(self):
         from PIL import Image
         from ui_productivity_gui import UiProductivityApp
@@ -182,7 +174,7 @@ class PreviewSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             paths = generate(spec, Path(folder))
             text = "\n".join(path.read_text(encoding="utf-8") for path in paths if path.suffix in {".c", ".h"})
-            self.assertNotIn("ui_live_register", text)
+            self.assertNotIn("ui_sim_widget_created", text)
             self.assertNotIn("SDL2", text)
             self.assertNotIn("LV_USE_SDL", text)
             self.assertNotIn("--ipc-port", text)
@@ -299,11 +291,6 @@ class PreviewSessionTests(unittest.TestCase):
                 app._simulator_process = None
         finally:
             app.destroy()
-
-    def test_fingerprint_is_stable_for_hot_fields(self):
-        spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "A"}]}
-        changed = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 80, "height": 60}, "widgets": [{"id": "ok", "type": "label", "text": "B"}]}
-        self.assertEqual(dsl_ipc_fingerprint(spec), dsl_ipc_fingerprint(changed))
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows Media Foundation")

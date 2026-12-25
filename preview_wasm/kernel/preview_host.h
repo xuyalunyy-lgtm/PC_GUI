@@ -121,6 +121,8 @@ int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32
                                const uint8_t *bytes, uint32_t byte_count, int align);
 int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32_t handle,
                                const uint8_t *bytes, uint32_t byte_count, int align);
+/* The font widgets without one of their own inherit (the project's screen.font_size). */
+int preview_host_set_default_font(preview_host_t *host, uint32_t generation, int size, int family);
 int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, int family,
                            const uint8_t *bytes, uint32_t byte_count);
 int preview_host_set_checked(preview_host_t *host, uint32_t generation, uint32_t handle, int checked);

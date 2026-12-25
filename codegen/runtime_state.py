@@ -180,9 +180,11 @@ def _emit_capture_fields(source: CWriter, widget: Any, obj: str) -> None:
         source.line(f"if ({obj}) state->{ident}_{field} = {value};")
 
 
-def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str | None) -> None:
+def _emit_restore_fields(source: CWriter, widget: Any, obj: str, arc_label: str | None, frame: str | None = None) -> None:
     ident, kind = widget.c_ident, _kind(widget)
     source.line(f"ui_restore_visible({obj}, state->{ident}_visible);")
+    if frame:
+        source.line(f"ui_restore_visible({frame}, state->{ident}_visible);")
     if _tracks_checked(widget):
         source.line(f"ui_restore_checked({obj}, state->{ident}_checked);")
     if kind in {"slider", "bar"}:
@@ -206,6 +208,7 @@ def emit_runtime_state_functions(
     arc_label_access: Callable[[Any], str | None] | None = None,
     page_validity: str = "page->initialized",
     localized: bool = False,
+    frame_access: Callable[[Any], str | None] | None = None,
 ) -> None:
     """Emit capture/restore functions using the caller's page field layout."""
     state_type = runtime_state_type_name(page)
@@ -264,7 +267,8 @@ def emit_runtime_state_functions(
     for widget in page.widgets:
         ident = widget.c_ident
         obj = widget_access(widget)
-        _emit_restore_fields(source, widget, obj, arc_label_access(widget) if arc_label_access else None)
+        _emit_restore_fields(source, widget, obj, arc_label_access(widget) if arc_label_access else None,
+                             frame_access(widget) if frame_access else None)
         if text := text_widgets.get(ident):
             text_obj, _getter, setter = text
             if localized and has_locale_binding(widget):
@@ -281,6 +285,8 @@ def _route_kind(widget: WidgetIR) -> str:
         return "textarea" if widget.type == "textarea" else "label"
     if _tracks_checked(widget):
         return "checked"
+    if getattr(widget, "visual_ident", None):
+        return "framed"  # label_offset holds the frame, which follows the container's visibility
     return "plain"
 
 
@@ -337,7 +343,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
         source.blank()
         source.begin_block(f"static const ui_route_widget_t ui_route_widgets_{page.name}[] =")
         for widget in tracked:
-            label = widget.button_label_ident or widget.arc_label_ident
+            label = widget.button_label_ident or widget.arc_label_ident or getattr(widget, "visual_ident", None)
             offset = f"offsetof({page_type}, {label})" if label else "0u"
             source.line(f"{{offsetof({page_type}, {widget.c_ident}), {offset}, UI_ROUTE_{_route_kind(widget).upper()}}},")
         source.end_block(";")
@@ -443,6 +449,8 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
             source.line("text += length + 1u;")
             source.line("break;")
             source.end_block()
+        if "framed" in kinds:
+            source.line("case UI_ROUTE_FRAMED: break;")
         if "plain" in kinds:
             source.line("case UI_ROUTE_PLAIN: break;")
         source.end_block()
@@ -509,6 +517,12 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
             source.line("    if (obj) lv_textarea_set_text(obj, text);")
             source.line("    text += strlen(text) + 1u;")
             source.line("    break;")
+        if "framed" in kinds:
+            source.begin_block("case UI_ROUTE_FRAMED:")
+            source.line("obj = ui_route_object(page, widget->label_offset);")
+            source.line("if (obj) { if (flags[i] & UI_ROUTE_VISIBLE) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN); }")
+            source.line("break;")
+            source.end_block()
         if "plain" in kinds:
             source.line("case UI_ROUTE_PLAIN: break;")
         source.end_block()

@@ -33,7 +33,7 @@ from codegen.v3.emitters.bindings import (
 )
 from codegen.v3.emitters.events import emit_event_callbacks, emit_event_registrations
 from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan
-from codegen.v3.emitters.widgets import emit_all_widgets
+from codegen.v3.emitters.widgets import emit_all_widgets, emit_frame_state_callback
 from codegen.c_support import BEGIN, END
 
 
@@ -184,7 +184,7 @@ def emit_page_source(
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     if live_preview:
-        source.line("void ui_live_register(const char *id, lv_obj_t *obj);")
+        source.line("void ui_sim_widget_created(lv_obj_t *obj);")
     source.blank()
     source.line(BEGIN)
 
@@ -207,6 +207,7 @@ def emit_page_source(
         source.end_block()
         source.blank()
 
+    emit_frame_state_callback(source, page.widgets, pool_plan, project.lvgl_version)
     emit_event_callbacks(source, page, project)
 
     source.blank()
@@ -306,6 +307,7 @@ def emit_page_source(
         arc_label_access=lambda widget: (
             f"page->internal.{widget.arc_label_ident}" if widget.arc_label_ident else None
         ),
+        frame_access=lambda widget: f"page->internal.{widget.visual_ident}" if widget.visual_ident else None,
     )
 
     emit_binding_setters(source, page, localized=bool(catalog))

@@ -173,12 +173,13 @@ test("a failed native validation offers the SDK install only when the SDK is wha
 test("installing asks before using an archive without a checksum, then reports the outcome", async () => {
   const flow = previewController({
     answers: ["install"],
-    results: [{ ok: false, checksum_missing: true, archive: "D:/sdk.zip", error: "no checksum" }, { ok: true }],
+    results: [{ ok: false, checksum_missing: true, archive: "D:/sdk.zip", unverified_token: "grant-1", error: "no checksum" }, { ok: true }],
   });
   const result = await flow.controller.installNativeSdk();
   assert.equal(result.ok, true);
   assert.deepEqual(flow.confirms, ["未找到校验文件"]);
-  assert.deepEqual(flow.commands.map((c) => c.payload), [{}, { _picked_sdk_archive: "D:/sdk.zip", allow_unverified: true }]);
+  // The retry carries only the kernel's grant: no page-chosen path and no allow flag.
+  assert.deepEqual(flow.commands.map((c) => c.payload), [{}, { unverified_token: "grant-1" }]);
   assert.deepEqual(flow.toasts.map((t) => t.level), ["success"]);
 
   const declined = previewController({ answers: ["cancel"], results: [{ ok: false, checksum_missing: true, archive: "D:/sdk.zip" }] });

@@ -27,7 +27,7 @@ class ResourceRecord:
 
 # Value types whose data travels as text (anything else is a number, boolean or colour).
 _SCALAR_TYPES = frozenset({"number", "boolean", "color"})
-_STRING_PROPERTIES = frozenset({"text", "options", "asset"})
+_WRITABLE_ACCESS = frozenset({"write", "read_write"})
 
 
 @dataclass(frozen=True)
@@ -37,69 +37,81 @@ class DataBindingLayout:
     A queue or text buffer the project cannot use takes one element instead
     of the configured capacity: without commands nothing can be sent, without
     data points every push is rejected before it is queued, and without a
-    text-valued point no string is ever stored in the point cache.
+    text-valued point no string is ever stored. Only text points own text
+    buffers (value and device copy; a writable one also previous, queued and
+    failed), and queued events borrow one of ``text_event_queue`` text slots
+    only when they carry a string.
     """
 
     points: int
     string_capacity: int     # UI_DATA_STRING_CAPACITY, as configured
-    point_text: int          # text kept per cached value and per queued event
+    point_text: int          # bytes of each text buffer of a text point or queued text event
     event_queue: int
     command_queue: int
     command_name: int        # longest declared command id + 1
     command_payload: int     # text payload of a queued or pending command
     command_result: int      # text result an adapter acknowledges with
+    text_points: int = 0         # points of type string: value and device text
+    write_text_points: int = 0   # writable string points: previous, queued and failed text too
+    text_event_queue: int = 1    # text slots shared by queued string values
 
 
-def _writes_text(mode: str, prop: str, transform: Any) -> bool:
-    """A UI write that sends a string: a text property without a write ``map`` to another type."""
-    if mode not in {"write", "two_way"} or prop not in _STRING_PROPERTIES:
-        return False
-    steps = transform.get("write", ()) if isinstance(transform, dict) else ()
-    return not any(isinstance(step, dict) and step.get("op") == "map" for step in steps)
+def text_data_points(project: ProjectIR) -> list:
+    """Points whose values are text, in contract order: each owns one text slot."""
+    return [point for point in project.data_points if point.value_type not in _SCALAR_TYPES]
+
+
+def writable_text_data_points(project: ProjectIR) -> list:
+    return [point for point in text_data_points(project) if point.access in _WRITABLE_ACCESS]
 
 
 def data_binding_layout(project: ProjectIR) -> DataBindingLayout:
     string_capacity = max(2, int(project.string_capacity or 256))
     commands = [str(c.get("id") or c.get("command") or "") for c in project.commands]
     commands = [name for name in commands if name]
-    text_points = any(point.value_type not in _SCALAR_TYPES for point in project.data_points)
-    text_writes = any(
-        _writes_text(binding.mode, binding.kind.value, binding.transform)
-        for scope in (*project.pages, *project.components) for widget in scope.widgets for binding in widget.bindings
-    ) or any(
-        _writes_text(str(route.get("mode") or ""), str(route.get("property") or ""), route.get("transform"))
-        for route in project.binding_routes
-    )
+    text_points = text_data_points(project)
     text_payloads = any(
         str(c.get("payload_type") or "none") not in _SCALAR_TYPES | {"none"} for c in project.commands
         if c.get("id") or c.get("command")
     )
+    event_queue = max(2, int(project.event_queue_capacity or 32)) if project.data_points else 1
     return DataBindingLayout(
         points=len(project.data_points),
         string_capacity=string_capacity,
-        point_text=string_capacity if text_points or text_writes else 1,
-        event_queue=max(2, int(project.event_queue_capacity or 32)) if project.data_points else 1,
-        command_queue=max(2, int(project.command_queue_capacity or 32)) if commands else 1,
+        point_text=string_capacity if text_points else 1,
+        event_queue=event_queue,
+        command_queue=max(2, int(project.command_queue_capacity or 8)) if commands else 1,
         command_name=max(2, max((len(name.encode("utf-8")) + 1 for name in commands), default=0)),
         command_payload=string_capacity if text_payloads else 1,
-        command_result=string_capacity if commands else 1,
+        # Only a command that may answer with text needs a result text buffer.
+        command_result=string_capacity if any(
+            str(c.get("result_type") or "text") == "text" for c in project.commands if c.get("id") or c.get("command")
+        ) else 1,
+        text_points=len(text_points),
+        write_text_points=len(writable_text_data_points(project)),
+        # A text point keeps one queued text change (newer ones replace it), a writable one may wait
+        # for one acknowledgement too, and the event being processed holds its slot.
+        text_event_queue=len(text_points) + len(writable_text_data_points(project)) + 1 if text_points else 1,
     )
 
 
 def data_bindings_bytes(layout: DataBindingLayout) -> int:
     """Size of the generated ``ui_data_bindings_t`` on a 32-bit MCU.
 
-    Fixed parts were measured on a 32-bit build; entries are rounded to 8
-    bytes as on Cortex-M, where 64-bit fields are 8-byte aligned. The old
-    layout, with every queue and text buffer at its configured capacity, took
-    about 56 KB with the defaults even without data points (55,604 B measured).
+    Fixed parts were measured on a 32-bit build (gcc -m32 with the LVGL 9.5
+    headers); entries are rounded to 8 bytes as on Cortex-M, where 64-bit
+    fields are 8-byte aligned. When one text point still gave every cached
+    point and every queued event 256-byte text buffers, a gallery with ten
+    numeric points and one text point measured 25,680 B; it measures 4,500 B.
     """
     def entry(fixed: int, text: int) -> int:
         return -(-(fixed + text) // 8) * 8
-    name, payload = layout.command_name, layout.command_payload
-    return (64 + layout.event_queue * entry(60, layout.point_text)
-            + layout.command_queue * (entry(52, name + payload + layout.command_result) + entry(44, name + payload))
-            + max(1, layout.points) * (entry(116, 5 * layout.point_text) + 4))
+    name, payload, text = layout.command_name, layout.command_payload, layout.point_text
+    points = max(1, layout.points)
+    return (76 + 4 * points
+            + layout.event_queue * entry(60, 0) + max(1, layout.text_event_queue) * (text + 1)
+            + points * entry(124, 0) + layout.text_points * 2 * text + layout.write_text_points * 3 * text
+            + layout.command_queue * (entry(24, layout.command_result) + entry(44, name + payload)))
 
 
 def _digest_text(text: str) -> str:

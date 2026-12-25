@@ -2,6 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
+  <!-- Scripts only from this editor's own origin: no inline script, handler or eval. WASM preview needs wasm-unsafe-eval. -->
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>UI Productivity</title>
   <link rel="stylesheet" href="styles.css" />
@@ -966,6 +968,16 @@
               </div>
               <div id="scenario-difference" class="scenario-difference" hidden></div>
             </section>
+            <form id="data-runtime-form" class="data-point-form" aria-label="运行时容量">
+              <strong class="span-2">运行时容量</strong>
+              <label>文本上限 (字节) <input name="string_capacity" type="number" min="2" max="65535" step="1" /></label>
+              <label>事件队列 <input name="event_queue_capacity" type="number" min="2" max="4096" step="1" /></label>
+              <label>命令队列 <input name="command_queue_capacity" type="number" min="2" max="4096" step="1" /></label>
+              <p id="data-runtime-hint" class="panel-hint span-2">留空使用默认值。设备工程也可在编译选项中定义同名 UI_DATA_*_CAPACITY 宏覆盖。</p>
+              <div class="data-point-actions span-2">
+                <button type="submit">保存容量</button>
+              </div>
+            </form>
             <form id="data-point-form" class="data-point-form">
               <label>数据点 ID <input name="id" required placeholder="device.temperature" spellcheck="false" /></label>
               <label>类型
@@ -1069,6 +1081,7 @@
           <label>像素格式 <select id="format-choice"></select></label></div>
         <div class="project-tools-bar"><label>工程字体 <output id="budget-font"></output></label>
           <label>bpp <select id="font-bpp"><option>1</option><option>2</option><option>4</option></select></label>
+          <label title="设备 .c 字库使用 RLE 压缩：字库 Flash 约减少 15%–50%（字号越大越多），文字绘制约慢一倍；需在 lv_conf.h 启用 LV_USE_FONT_COMPRESSED。1 bpp 不压缩，预览不受影响。"><input type="checkbox" id="font-compress"> 压缩字库</label>
           <label>字符范围 <input id="font-chars" placeholder="留空自动收集；例如 0-9.%:-"></label>
           <button id="font-import">导入 TTF / OTF…</button><button id="font-save">应用字库</button><button id="font-reset">恢复内置字体</button></div>
         <div class="project-tools-bar" id="named-fonts-bar">

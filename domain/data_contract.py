@@ -311,9 +311,13 @@ class DataCommand:
     requires_confirmation: bool = False
     timeout_ms: int = 3000
     description: str = ""
+    # What an acknowledgement may carry back. "text" (the default, as before result
+    # types existed) keeps a UI_DATA_STRING_CAPACITY result buffer on the device.
+    result_type: str = "text"
 
 
 COMMAND_PAYLOAD_TYPES = frozenset({"none", "number", "boolean", "string", "color"})
+COMMAND_RESULT_TYPES = frozenset({"text", "none", "number", "boolean"})
 
 
 def declared_commands(project: dict[str, Any]) -> tuple[tuple[DataCommand, ...], list[DataContractIssue]]:
@@ -353,12 +357,19 @@ def declared_commands(project: dict[str, Any]) -> tuple[tuple[DataCommand, ...],
         if timeout_ms < 100:
             issues.append(DataContractIssue("error", "data.command.timeout", f"命令 {command_id} 的超时至少为 100ms", dsl_path=f"{path}/timeout_ms"))
             continue
+        result_type = str(raw.get("result_type") or "text")
+        if result_type == "string":
+            result_type = "text"
+        if result_type not in COMMAND_RESULT_TYPES:
+            issues.append(DataContractIssue("error", "data.command.result_type", f"命令 {command_id} 的结果类型无效（text、none、number 或 boolean）", dsl_path=f"{path}/result_type"))
+            continue
         commands.append(DataCommand(
             command_id=command_id,
             payload_type=payload_type,
             requires_confirmation=bool(raw.get("requires_confirmation", raw.get("confirmation", False))),
             timeout_ms=timeout_ms,
             description=str(raw.get("description") or ""),
+            result_type=result_type,
         ))
     return tuple(commands), issues
 
@@ -606,6 +617,31 @@ def iter_widget_bindings(project: dict[str, Any]) -> Iterable[tuple[str, str, di
                 yield scope, widget_id, widget, path, binding, issues
 
 
+# Generated-runtime capacities a contract may set (data_contract.runtime), with their valid range.
+RUNTIME_CAPACITY_LIMITS = (
+    ("string_capacity", 2, 65535),
+    ("event_queue_capacity", 2, 4096),
+    ("command_queue_capacity", 2, 4096),
+)
+
+
+def runtime_capacities(project: dict[str, Any]) -> dict[str, Any]:
+    """Configured runtime capacities (None when the generator default applies) and those defaults."""
+    contract = project.get("data_contract") if isinstance(project.get("data_contract"), dict) else {}
+    runtime = contract.get("runtime") if isinstance(contract.get("runtime"), dict) else {}
+    configured: dict[str, Any] = {}
+    for key, _minimum, _maximum in RUNTIME_CAPACITY_LIMITS:
+        raw = runtime.get(key, contract.get(key))
+        configured[key] = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+    configured["defaults"] = {
+        "string_capacity": 256,
+        # One snapshot event per point plus a free slot (codegen/v3/lower.py).
+        "event_queue_capacity": max(32, min(4096, len(canonical_data_points(project)) + 1)),
+        "command_queue_capacity": 8,
+    }
+    return configured
+
+
 def collect_data_contract_issues(project: dict[str, Any]) -> list[DataContractIssue]:
     """Collect contract/binding correctness findings without mutating a project."""
     declared, issues, _has_contract = declared_data_points(project)
@@ -613,11 +649,7 @@ def collect_data_contract_issues(project: dict[str, Any]) -> list[DataContractIs
     issues.extend(command_issues)
     contract = project.get("data_contract") if isinstance(project.get("data_contract"), dict) else {}
     runtime = contract.get("runtime") if isinstance(contract.get("runtime"), dict) else {}
-    for key, minimum, maximum in (
-        ("string_capacity", 2, 65535),
-        ("event_queue_capacity", 2, 4096),
-        ("command_queue_capacity", 2, 4096),
-    ):
+    for key, minimum, maximum in RUNTIME_CAPACITY_LIMITS:
         if key not in runtime and key not in contract:
             continue
         raw = runtime.get(key, contract.get(key))
@@ -629,6 +661,14 @@ def collect_data_contract_issues(project: dict[str, Any]) -> list[DataContractIs
             issues.append(DataContractIssue(
                 "error", "data.runtime.capacity",
                 f"{key} must be an integer between {minimum} and {maximum}",
+                dsl_path=f"/data_contract/runtime/{key}",
+            ))
+        elif key == "event_queue_capacity" and value < len(canonical_data_points(project)) + 1:
+            # On subscription the adapter sends one value per point; the queue keeps capacity - 1.
+            needed = len(canonical_data_points(project)) + 1
+            issues.append(DataContractIssue(
+                "warning", "data.runtime.event_queue_small",
+                f"event_queue_capacity 为 {value}，小于数据点数 + 1（{needed}）：订阅时设备发送的初始数据放不下，部分控件会停留在设计值",
                 dsl_path=f"/data_contract/runtime/{key}",
             ))
     command_by_id = {item.command_id: item for item in _commands}
@@ -1019,9 +1059,11 @@ def contract_projection(project: dict[str, Any]) -> dict[str, Any]:
                 "requires_confirmation": command.requires_confirmation,
                 "timeout_ms": command.timeout_ms,
                 "description": command.description,
+                "result_type": command.result_type,
             }
             for command in commands
         ],
+        "runtime": runtime_capacities(project),
         "component_ports": [
             {
                 "component": str(component.get("name") or ""),

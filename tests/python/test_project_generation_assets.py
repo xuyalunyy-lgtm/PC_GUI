@@ -80,6 +80,7 @@ static inline void lv_obj_delete(lv_obj_t *obj) { free(obj); }
 #define lv_obj_set_size(...) ((void)0)
 #define lv_obj_set_pos(...) ((void)0)
 #define lv_obj_remove_flag(...) ((void)0)
+#define lv_obj_clear_flag lv_obj_remove_flag
 #define lv_obj_set_scrollbar_mode(...) ((void)0)
 #define lv_obj_add_event_cb(...) ((void)0)
 #define lv_obj_set_style_pad_all(...) ((void)0)
@@ -200,6 +201,40 @@ class ProjectGenerationAssetsTests(unittest.TestCase):
         self.assertIn("component:card.indicator.asset", rejected.stderr)
         self.assert_delivery(out)
         self.assertFalse(source.parent.exists())
+
+    def test_cli_paths_with_parent_segments(self) -> None:
+        document = self.images.parent / "project.json"
+        document.write_text(json.dumps(project(), ensure_ascii=False), encoding="utf-8")
+        spec, out = "../original/project.json", "../delivered/out"
+        generated = self.cli("generate", spec, "-o", out, "--strict")
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assert_delivery(self.root / "delivered/out")
+        self.assertIn(str(Path(out) / "ui_manifest.json"), generated.stdout.splitlines())
+        tuned = self.cli("tune", spec, "--set", "home.hero.width=16", "-o", out, "--strict")
+        self.assertEqual(tuned.returncode, 0, tuned.stderr)
+        self.assertEqual(json.loads(document.read_text(encoding="utf-8"))["pages"][0]["widgets"][0]["width"], 16)
+        migrated = self.cli("migrate-assets", spec)
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        packed = self.cli("pack", spec, "-o", "../archive/project.lvglproj.zip")
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        unpacked = self.cli("unpack", "../archive/project.lvglproj.zip", "-o", "../unpacked")
+        self.assertEqual(unpacked.returncode, 0, unpacked.stderr)
+        self.assertEqual((self.root / "unpacked/images/图标/徽章.png").read_bytes(), self.indicator)
+
+    def test_cli_reads_project_json_with_utf8_bom(self) -> None:
+        document = self.images.parent / "project.json"
+        document.write_bytes(b"\xef\xbb\xbf" + json.dumps(project(), ensure_ascii=False).encode("utf-8"))
+        out = self.root / "bom-out"
+        generated = self.cli("generate", document, "-o", out, "--strict")
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assert_delivery(out)
+        migrated = self.cli("migrate-assets", document)
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        tuned = self.cli("tune", document, "--set", "home.hero.width=16", "-o", out, "--strict")
+        self.assertEqual(tuned.returncode, 0, tuned.stderr)
+        raw = document.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(json.loads(raw)["pages"][0]["widgets"][0]["width"], 16)
 
     def test_strict_cli_qt_nested_resource_and_path_verification(self) -> None:
         asset = "icons/home/logo.png"

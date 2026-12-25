@@ -25,7 +25,8 @@
           [{ label: "取消", value: "cancel" }, { label: "继续安装", value: "install", primary: true }],
         );
         if (choice !== "install") return { ok: false, cancelled: true };
-        return installNativeSdk({ _picked_sdk_archive: result.archive, allow_unverified: true });
+        // Only the kernel's one-time grant for the archive it checked allows this.
+        return installNativeSdk({ unverified_token: result.unverified_token });
       }
       if (result && result.ok) showToast("Native SDK 已安装，可以重新点击“原生验证”", "success");
       else if (result && result.error && !result.cancelled) showToast("安装 Native SDK 失败：" + result.error, "error");

@@ -24,7 +24,13 @@ from application.project_diagnostics import diagnose_project, diagnose_project_i
 from application.project_starters import starter_choices
 from codegen.api import lvgl_code
 from codegen.names import CNameRegistry
-from domain.data_contract import bindable_properties, contract_projection, migrate_project_to_v2
+from domain.data_contract import (
+    COMMAND_RESULT_TYPES,
+    RUNTIME_CAPACITY_LIMITS,
+    bindable_properties,
+    contract_projection,
+    migrate_project_to_v2,
+)
 from domain.lvgl_targets import TARGETS, project_target
 from domain.lvgl_themes import active_theme_id, composite_templates_catalog, resolve_project_theme, theme_presets_catalog, theme_tokens_dict
 from domain.project import external_control_properties, widget_parent_id
@@ -186,7 +192,6 @@ class UiProjectionMixin:
                 "stage": "diagnose",
                 "code": "diagnose.failed",
                 "message": str(exc),
-                "revision": key,
             }]
             diagnosed = []
         code = ""
@@ -721,6 +726,75 @@ class UiProjectionMixin:
         self._set_status(f"已保存数据点：{point_id}")
         self.render_preview(spec)
         return {"ok": True, "point": point_id}
+
+    def _set_data_runtime(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Set or clear (None/"") the generated data runtime's capacities in data_contract.runtime."""
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        requested = payload.get("runtime")
+        if not isinstance(requested, dict):
+            raise ValueError("运行时容量需要一个对象")
+        spec = self.read_spec()
+        if not isinstance(spec.get("data_contract"), dict):
+            return {"ok": False, "error": "请先添加数据点或命令，再设置运行时容量"}
+        contract = copy.deepcopy(spec["data_contract"])
+        runtime = dict(contract.get("runtime") or {}) if isinstance(contract.get("runtime"), dict) else {}
+        labels = {"string_capacity": "文本上限", "event_queue_capacity": "事件队列", "command_queue_capacity": "命令队列"}
+        for key, minimum, maximum in RUNTIME_CAPACITY_LIMITS:
+            if key not in requested:
+                continue
+            value = requested[key]
+            contract.pop(key, None)  # the compact top-level form moves into runtime
+            if value is None or value == "":
+                runtime.pop(key, None)
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or (isinstance(value, float) and not value.is_integer()) or not minimum <= value <= maximum:
+                raise ValueError(f"{labels[key]}必须是 {minimum}–{maximum} 的整数")
+            runtime[key] = int(value)
+        if runtime:
+            contract["runtime"] = runtime
+        else:
+            contract.pop("runtime", None)
+        spec["data_contract"] = contract
+        validate_spec(spec)
+        resolve_generation_target(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec, change_set={
+            "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
+        })
+        self._set_status("已保存运行时容量")
+        self.render_preview(spec)
+        return {"ok": True, "runtime": runtime}
+
+    def _set_data_command_result(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Declare what a command's acknowledgement may carry back (data_contract.commands[].result_type)."""
+        if self.run_mode:
+            return {"ok": False, "error": "运行模式为只读，请切换到设计模式"}
+        command_id = str(payload.get("id") or "").strip()
+        result_type = str(payload.get("result_type") or "text")
+        if result_type not in COMMAND_RESULT_TYPES:
+            raise ValueError("命令结果类型只能是 text、none、number 或 boolean")
+        spec = self.read_spec()
+        contract = copy.deepcopy(spec.get("data_contract")) if isinstance(spec.get("data_contract"), dict) else {}
+        commands = contract.get("commands") if isinstance(contract.get("commands"), list) else []
+        command = next((item for item in commands if isinstance(item, dict)
+                        and str(item.get("id", item.get("command")) or "") == command_id), None)
+        if command is None:
+            return {"ok": False, "error": f"未找到命令：{command_id or '(空)'}"}
+        if result_type == "text":
+            command.pop("result_type", None)  # the default
+        else:
+            command["result_type"] = result_type
+        spec["data_contract"] = contract
+        validate_spec(spec)
+        self._push_history()
+        self._write_spec_to_editor(spec, change_set={
+            "kinds": ["data"], "pages": [], "widget_ids": [], "hot": False, "structural": False,
+        })
+        self._set_status(f"已保存命令结果类型：{command_id}")
+        self.render_preview(spec)
+        return {"ok": True, "id": command_id, "result_type": result_type}
 
     def _delete_data_point(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.run_mode:

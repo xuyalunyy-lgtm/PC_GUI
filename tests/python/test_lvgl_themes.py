@@ -74,13 +74,14 @@ class LvglThemeAndTemplateTests(unittest.TestCase):
                     apply_theme_to_spec(spec, theme, scope="project")
                 self.assertEqual(diagnose_project(spec, image_dir=ROOT / "images"), [])
 
-        # A color alias still needs a matching part on the widget.
+        # A color alias still needs a matching part on the widget; export rejects it, so it is an error.
         label = spec["pages"][0]["widgets"][0]
         self.assertEqual(label["type"], "label")
         label["style"]["knob_color"] = "#123456"
         issues = diagnose_project(spec, image_dir=ROOT / "images")
         self.assertEqual([(i.level, i.code, i.widget_id, i.property) for i in issues],
-                         [("warning", "property.unknown", label["id"], "knob_color")])
+                         [("error", "style.part.unsupported", label["id"], "style")])
+        self.assertTrue(issues[0].dsl_path.endswith("/style/knob_color"))
 
     def test_all_four_themes_apply_to_page_and_project_with_codegen_and_wasm_parity(self):
         self.assertEqual(len(LVGL_THEME_PRESETS), 4)

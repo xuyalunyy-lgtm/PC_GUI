@@ -1,2 +1,4 @@
 # Runtime image import/conversion and screenshot consistency verification.
 Pillow==12.3.0
+# Test gate: undefined-name check in the fast suite (scripts/run_tests.py undefined_names).
+pyflakes==3.4.0

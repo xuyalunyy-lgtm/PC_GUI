@@ -450,7 +450,9 @@ class DataContractTests(unittest.TestCase):
             self.assertIn("#define UI_DATA_COMMAND_QUEUE_CAPACITY 4u", header)
             self.assertIn("#define UI_DATA_COMMAND_NAME_CAPACITY 13u", header)  # "device.start" + NUL
             self.assertIn("#define UI_DATA_COMMAND_PAYLOAD_CAPACITY 1u", header)  # boolean payload
-            self.assertIn("#define UI_DATA_COMMAND_RESULT_CAPACITY 512u", header)
+            # Text capacities follow the configured (and board-overridable) string capacity of 512.
+            self.assertIn("#define UI_DATA_STRING_CAPACITY 512u", header)
+            self.assertIn("#define UI_DATA_COMMAND_RESULT_CAPACITY UI_DATA_STRING_CAPACITY", header)
 
     def test_invalid_runtime_capacity_is_reported_before_generation(self) -> None:
         spec = _project()

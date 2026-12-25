@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -97,7 +98,7 @@ def main() -> int:
         if args.command in ("pack", "unpack"):
             from application.project_archive import pack_project, unpack_project
             if args.command == "pack":
-                source = args.source.absolute()
+                source = Path(os.path.abspath(args.source))  # '..' folded like generate/tune
                 print(pack_project(json.loads(source.read_bytes()), ProjectAssets(source.parent / "images"), args.output))
             else:
                 print(unpack_project(args.source, args.output))

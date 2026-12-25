@@ -13,9 +13,11 @@ from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
-from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan, emit_widget_styles
+from codegen.v3.emitters.bindings import emit_options_update
+from codegen.framed import follow_state_registration, frame_objects
+from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan, emit_widget_styles, frame_follows_state
 from codegen.c_support import BEGIN, END, c_utf8_string
-from codegen.v3.emitters.widgets import configure_widget
+from codegen.v3.emitters.widgets import configure_widget, emit_frame_state_callback
 from codegen.widget_content import content_parent, emit_content
 from codegen.v3.emitters.layout import emit_layout
 from domain.identifiers import image_symbol
@@ -146,10 +148,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
             return
         cap = DEFAULT_REGISTRY.get(widget.kind)
         if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
-            if widget.kind == WidgetKind.ROLLER:
-                source.line(f"if ({obj}) lv_roller_set_options({obj}, value, LV_ROLLER_MODE_NORMAL);")
-            elif widget.kind == WidgetKind.DROPDOWN:
-                source.line(f"if ({obj}) lv_dropdown_set_options({obj}, value);")
+            if widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
+                emit_options_update(source, widget.kind, obj)
             return
         if cap.text_setter:
             source.line(f"if ({obj}) {cap.text_setter}({obj}, value);")
@@ -173,8 +173,9 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         source.line(f"if ({obj}) {{ if (value) lv_obj_add_state({obj}, LV_STATE_CHECKED); else lv_obj_remove_state({obj}, LV_STATE_CHECKED); }}")
 
     def visible_body(widget: WidgetIR, _binding: Any) -> None:
-        obj = _comp_widget_access(widget)
-        source.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
+        frame = _comp_internal_access(widget.visual_ident) if widget.visual_ident else None
+        for obj in frame_objects(_comp_widget_access(widget), frame):
+            source.line(f"if ({obj}) {{ if (value) lv_obj_remove_flag({obj}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN); }}")
 
     def enabled_body(widget: WidgetIR, _binding: Any) -> None:
         obj = _comp_widget_access(widget)
@@ -186,7 +187,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
             source.line(f"if ({obj}) lv_image_set_src({obj}, value);")
 
     def bg_color_body(widget: WidgetIR, _binding: Any) -> None:
-        obj = _comp_widget_access(widget)
+        # A framed container draws its background on the frame.
+        obj = _comp_internal_access(widget.visual_ident) if widget.visual_ident else _comp_widget_access(widget)
         source.line(f"if ({obj}) lv_obj_set_style_bg_color({obj}, lv_color_hex(value), LV_PART_MAIN | LV_STATE_DEFAULT);")
 
     def text_color_body(widget: WidgetIR, _binding: Any) -> None:
@@ -305,6 +307,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         source.line(f"LV_IMAGE_DECLARE({symbol});")
     source.blank()
     source.line(BEGIN)
+    emit_frame_state_callback(source, component.widgets, pool_plan, project.lvgl_version)
     if project.generator_api_version >= 4:
         emit_component_event_callbacks(source, component, project)
 
@@ -338,21 +341,28 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         parent_is_flex = widget.parent_id in flex_parents
         skip_pos = parent_is_flex or widget.grid is not None
         obj = _comp_widget_access(widget)
+        failure = f"{{ ui_component_{name}_deinit(comp); return false; }}"
         if widget.visual_ident:
+            # Frame and content object of a framed container (codegen.framed).
             vis = _comp_internal_access(widget.visual_ident)
             source.line(f"{vis} = lv_obj_create({parent_c});")
+            source.line(f"if (!{vis}) {failure}")
             if not skip_pos:
                 source.line(f"lv_obj_set_pos({vis}, {size_expr(widget.x)}, {size_expr(widget.y)});")
             source.line(f"lv_obj_set_size({vis}, {size_expr(widget.width)}, {size_expr(widget.height)});")
+            source.line(f"lv_obj_remove_flag({vis}, LV_OBJ_FLAG_SCROLLABLE);")
             source.line(f"{obj} = lv_obj_create({parent_c});")
+            source.line(f"if (!{obj}) {failure}")
             source.line(f"lv_obj_remove_style_all({obj});")
         else:
             source.line(f"{obj} = {_creator(widget)}({parent_c});")
-        source.line(f"if (!{obj}) {{ ui_component_{name}_deinit(comp); return false; }}")
+            source.line(f"if (!{obj}) {failure}")
         if not skip_pos:
             source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({obj}, {size_expr(widget.width)}, {size_expr(widget.height)});")
         parents[widget.object_id] = content_parent(obj, widget.content)
+        if widget.visual_ident:
+            source.line(f"lv_obj_{'add' if widget.scrollable else 'remove'}_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
         emit_content(source, obj, widget.content, version=project.lvgl_version, value=widget.value, embed_font=embed_font,
                      failure=f"ui_component_{name}_deinit(comp); return false;")
         prop_label = bool(widget.text and widget.text.startswith("{{") and widget.text.endswith("}}")
@@ -376,6 +386,8 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
             obj=visual,
             control=obj,
         )
+        if frame_follows_state(pool_plan, widget):
+            source.line(follow_state_registration(obj, visual, project.lvgl_version))
 
     source.line(
         f"if (!ui_component_{name}_apply_props(comp, props)) {{ "

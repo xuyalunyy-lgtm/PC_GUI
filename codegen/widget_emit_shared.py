@@ -28,7 +28,11 @@ def emit_range_widget(
     arc_label_text: str | None = None,
     arc_label_fail: str | None = None,
 ) -> None:
-    """Emit slider/bar/arc range, initial value, bar clickability, and optional arc center label."""
+    """Emit slider/bar/arc range, initial value, bar clickability, and optional arc center label.
+
+    An arc without its own text shows its value in the centre label, which then
+    follows the user's drags (LV_EVENT_VALUE_CHANGED; see ui_arc_show_value).
+    """
     source.line(f"lv_{widget_type}_set_range({obj}, {min_value}, {max_value});")
     if widget_type == "arc":
         source.line(f"lv_arc_set_value({obj}, {value});")
@@ -47,6 +51,8 @@ def emit_range_widget(
                 source.line(f"{arc_label_expr} = lv_label_create({obj});")
                 source.line(f"lv_label_set_text_static({arc_label_expr}, {c_utf8_string(label_text)});")
                 center_in_parent(source, arc_label_expr)
+            if arc_label_text is None:
+                source.line(f"lv_obj_add_event_cb({obj}, ui_arc_value_event, LV_EVENT_VALUE_CHANGED, NULL);")
     else:
         source.line(f"lv_{widget_type}_set_value({obj}, {value}, LV_ANIM_OFF);")
     if widget_type == "bar":
@@ -154,6 +160,44 @@ static void ui_dropdown_list_font(lv_event_t *e)
 """
 
 
+_ARC_VALUE_HELPER = """\
+/* An arc without its own text shows its value in its centre label, its first child. */
+static void ui_arc_show_value(lv_obj_t *arc)
+{
+    lv_obj_t *label = arc ? lv_obj_get_child(arc, 0) : NULL;
+    if (!label || !lv_obj_check_type(label, &lv_label_class)) return;
+    char text[16];
+    lv_snprintf(text, sizeof(text), "%d", (int)lv_arc_get_value(arc));
+    lv_label_set_text(label, text);
+}
+"""
+
+_ARC_VALUE_EVENT_HELPER = """\
+static void ui_arc_value_event(lv_event_t *e)
+{
+    ui_arc_show_value((lv_obj_t *)lv_event_get_current_target(e));
+}
+"""
+
+_ARC_TRACK_HELPER = """\
+static void ui_track_arc_value(void *obj, int32_t n)
+{
+    lv_arc_set_value((lv_obj_t *)obj, n);
+    ui_arc_show_value((lv_obj_t *)obj);
+}
+"""
+
+_TIMELINE_SHOW_DATA_HELPER = """\
+/* When a timeline that animated a data-bound value ends, the value shows its data point again: */
+/* the data stays the source of truth and the timeline writes nothing. */
+static void ui_timeline_show_data(lv_anim_t *a)
+{
+    ui_data_bindings_t *bindings = ui_router_data_bindings((ui_router_t *)a->var);
+    if (bindings) (void)ui_data_bindings_show_cached(bindings, (const char *)lv_anim_get_user_data(a));
+}
+"""
+
+
 def emit_parent_font_follow(source: CWriter, obj: str) -> None:
     """LVGL 9: keep a theme-styled widget's font equal to its parent's."""
     source.line(f"ui_font_follow_parent({obj});")
@@ -165,9 +209,16 @@ def emit_dropdown_list_font(source: CWriter, obj: str) -> None:
 
 
 def include_font_helpers(source: CWriter, at: int) -> None:
-    """Define, at ``at``, the font helpers the code written since then calls."""
-    helpers = [text for name, text in (("ui_font_follow_parent(", _FONT_FOLLOW_HELPERS),
-                                       ("ui_dropdown_list_font,", _DROPDOWN_LIST_FONT_HELPER))
-               if source.mentions(name, since=at)]
+    """Define, at ``at``, the font and widget helpers the code written since then calls."""
+    arc_event = source.mentions("ui_arc_value_event,", since=at)
+    arc_track = source.mentions("ui_track_arc_value", since=at)
+    arc_value = arc_event or arc_track or source.mentions("ui_arc_show_value(", since=at)
+    helpers = [text for used, text in ((source.mentions("ui_font_follow_parent(", since=at), _FONT_FOLLOW_HELPERS),
+                                       (source.mentions("ui_dropdown_list_font,", since=at), _DROPDOWN_LIST_FONT_HELPER),
+                                       (arc_value, _ARC_VALUE_HELPER),
+                                       (arc_event, _ARC_VALUE_EVENT_HELPER),
+                                       (arc_track, _ARC_TRACK_HELPER),
+                                       (source.mentions("ui_timeline_show_data)", since=at), _TIMELINE_SHOW_DATA_HELPER))
+               if used]
     for text in reversed(helpers):
         source.insert_line(at, text)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from codegen.c_support import c_utf8_string
+from codegen.pipeline import TEXT_ALIGN_CODES
 from codegen.v3.enums import WidgetKind
 from codegen.v3.lower import lower_project
 from codegen.v3.preview_program import (
@@ -268,8 +269,12 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
                 f"{xk}, {xv}f, {yk}, {yv}f, {wk}, {wv}f, {hk}, {hv}f);"
             )
             fail_check()
+        elif name == "set_default_font":
+            family = 1 if str(op.get("family") or "cjk") == "cjk" else 0
+            lines.append(f"    rc = preview_host_set_default_font(host, {gen}, {int(op.get('size') or 14)}, {family});")
+            fail_check()
         elif name == "set_text":
-            role = 1 if op.get("role") == "button_label" else (2 if op.get("role") == "arc_label" else 0)
+            role = {"button_label": 1, "arc_label": 2, "arc_value": 3}.get(op.get("role"), 0)
             text = str(op.get("text") or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
             lines.append(
                 f'    rc = preview_host_set_text(host, {gen}, {int(op["handle"])}, "{text}", {role});'
@@ -356,7 +361,7 @@ def emit_native_capture_c(program: dict[str, Any]) -> str:
             elif isinstance(value, (int, float)):
                 ivalue = int(value)
             elif op.get("name") == "text_align":
-                ivalue = {"left": 0, "center": 1, "right": 2, "auto": 3}.get(str(value), 0)
+                ivalue = int(op["value_code"]) if "value_code" in op else TEXT_ALIGN_CODES.get(str(value), 0)
             elif op.get("name") == "bg_grad_dir":
                 ivalue = {"none": 0, "ver": 1, "hor": 2}[value]
             elif op.get("name") == "font_family":

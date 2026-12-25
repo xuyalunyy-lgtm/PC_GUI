@@ -28,7 +28,9 @@ typedef struct {
     uint32_t handle;
     int kind;
     int font_family;
-    int font_size;
+    int font_size;      /* 0: the page font size (set_default_font), resolved when a font op applies. */
+    bool explicit_font; /* A default-state main font op arrived; otherwise the object inherits. */
+    bool value_label;   /* The arc helper label shows the arc's value, as on the device. */
     bool alive;
     lv_obj_t *obj;
     lv_obj_t *visual;
@@ -101,6 +103,8 @@ struct preview_host_t {
     ui_overlay_t *overlays, *overlay_top;
     unsigned overlay_count;
     int overlay_font_size;
+    int default_font_size;   /* The page font children inherit (screen.font_size). */
+    int default_font_family;
     preview_palette_t *palette;
     int32_t pointer_x;
     int32_t pointer_y;
@@ -184,7 +188,6 @@ static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, 
     item->handle = handle;
     item->kind = kind;
     item->font_family = 1; /* 默认 CJK，与模拟器 / 编辑器一致 */
-    item->font_size = 14;
     item->alive = true;
     return item;
 }
@@ -389,11 +392,93 @@ static void release_object_resource(preview_object_t *item)
     memset(&item->image_dsc, 0, sizeof(item->image_dsc));
 }
 
-static lv_obj_t *style_target(preview_object_t *item, int part)
+/* Main-part styles of a framed container (codegen.framed): text and per-side
+ * padding reach the children through the content object, opacity and
+ * transforms act on both, everything else draws the frame. */
+enum { FRAME_STYLE_FRAME, FRAME_STYLE_CONTENT, FRAME_STYLE_BOTH };
+
+static int frame_style_role(int style_id)
+{
+    switch(style_id) {
+        case PREVIEW_STYLE_TEXT_COLOR:
+        case PREVIEW_STYLE_TEXT_ALIGN:
+        case PREVIEW_STYLE_TEXT_LETTER_SPACE:
+        case PREVIEW_STYLE_TEXT_LINE_SPACE:
+        case PREVIEW_STYLE_FONT_SIZE:
+        case PREVIEW_STYLE_FONT_FAMILY:
+        case PREVIEW_STYLE_PAD_TOP:
+        case PREVIEW_STYLE_PAD_BOTTOM:
+        case PREVIEW_STYLE_PAD_LEFT:
+        case PREVIEW_STYLE_PAD_RIGHT:
+            return FRAME_STYLE_CONTENT;
+        case PREVIEW_STYLE_OPA:
+        case PREVIEW_STYLE_TRANSFORM_ROTATION:
+        case PREVIEW_STYLE_TRANSFORM_SCALE:
+        case PREVIEW_STYLE_TRANSFORM_SCALE_X:
+        case PREVIEW_STYLE_TRANSFORM_SCALE_Y:
+            return FRAME_STYLE_BOTH;
+        default:
+            return FRAME_STYLE_FRAME;
+    }
+}
+
+/* A design-token colour on a framed container: text colour reaches the children, the rest draws the frame. */
+static lv_obj_t *token_target(preview_object_t *item, int part, lv_style_prop_t prop)
 {
     if(!item) return NULL;
-    if(item->visual && part == 0) return item->visual;
+    if(item->visual && part == 0 && prop != LV_STYLE_TEXT_COLOR) return item->visual;
     return item->obj;
+}
+
+/* The content object takes input and state changes; its frame draws the state styles. */
+static void frame_follow_state_cb(lv_event_t *e)
+{
+    lv_obj_t *content = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_obj_t *frame = (lv_obj_t *)lv_event_get_user_data(e);
+    const lv_state_t mask = LV_STATE_CHECKED | LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY | LV_STATE_EDITED
+                            | LV_STATE_PRESSED | LV_STATE_DISABLED;
+    lv_state_t state = lv_obj_get_state(content) & mask;
+    lv_obj_add_state(frame, state);
+    lv_obj_remove_state(frame, (lv_state_t)(mask & ~state));
+}
+
+static void set_font_if_changed(lv_obj_t *obj, const lv_font_t *font, lv_style_selector_t selector);
+
+/* Tabviews, tileviews and keyboards get LV_FONT_DEFAULT from the LVGL 9 theme;
+ * like ui_font_follow_parent on the device they keep their parent's font. */
+static void follow_parent_font(preview_object_t *item)
+{
+    if(!item || !item->obj || item->explicit_font) return;
+    lv_obj_t *parent = lv_obj_get_parent(item->obj);
+    if(parent) set_font_if_changed(item->obj, lv_obj_get_style_text_font(parent, LV_PART_MAIN), LV_PART_MAIN);
+}
+
+static void follow_parent_font_cb(lv_event_t *e)
+{
+    follow_parent_font((preview_object_t *)lv_event_get_user_data(e));
+}
+
+/* LVGL opens a dropdown's list on the screen: give it the dropdown's font, as the device does. */
+static void dropdown_list_font_cb(lv_event_t *e)
+{
+    lv_obj_t *dropdown = (lv_obj_t *)lv_event_get_current_target(e);
+    lv_obj_t *list = lv_dropdown_get_list(dropdown);
+    if(list) lv_obj_set_style_text_font(list, lv_obj_get_style_text_font(dropdown, LV_PART_MAIN), LV_PART_MAIN);
+}
+
+static void set_label_text_if_changed(lv_obj_t *label, const char *text);
+
+static void refresh_arc_value_label(preview_object_t *item)
+{
+    if(!item || !item->value_label || !item->helper || item->kind != PREVIEW_WIDGET_ARC) return;
+    char text[16];
+    lv_snprintf(text, sizeof(text), "%d", (int)lv_arc_get_value(item->obj));
+    set_label_text_if_changed(item->helper, text);
+}
+
+static void arc_value_label_cb(lv_event_t *e)
+{
+    refresh_arc_value_label((preview_object_t *)lv_event_get_user_data(e));
 }
 
 static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
@@ -469,6 +554,8 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     if(!host) return NULL;
     host->width = width;
     host->height = height;
+    host->default_font_size = 14;
+    host->default_font_family = 1;
     host->stride = width * 4u;
     host->buffer_bytes = (size_t)host->stride * height;
     size_t draw_bytes = (size_t)lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_XRGB8888) * height;
@@ -537,6 +624,8 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     host->encoder_diff = 0;
     if(host->input_group) lv_group_remove_all_objs(host->input_group);
     memset(host->rgba, 0, host->buffer_bytes);
+    host->default_font_size = 14;
+    host->default_font_family = 1;
     if(host->screen) {
         lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
     }
@@ -574,6 +663,13 @@ int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32
         item->alive = false;
         return -4;
     }
+    if(kind == PREVIEW_WIDGET_CONTAINER) lv_obj_add_event_cb(item->obj, frame_follow_state_cb, LV_EVENT_STATE_CHANGED, item->visual);
+    if(kind == PREVIEW_WIDGET_TABVIEW || kind == PREVIEW_WIDGET_TILEVIEW || kind == PREVIEW_WIDGET_KEYBOARD) {
+        lv_obj_add_event_cb(item->obj, follow_parent_font_cb, LV_EVENT_STYLE_CHANGED, item);
+    }
+    if(kind == PREVIEW_WIDGET_DROPDOWN) lv_obj_add_event_cb(item->obj, dropdown_list_font_cb, LV_EVENT_READY, NULL);
+    if(kind == PREVIEW_WIDGET_ARC) lv_obj_add_event_cb(item->obj, arc_value_label_cb, LV_EVENT_VALUE_CHANGED, item);
+    if(kind == PREVIEW_WIDGET_COMPONENT) lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_SCROLLABLE);
     if(kind == PREVIEW_WIDGET_BAR) lv_obj_remove_flag(item->obj, LV_OBJ_FLAG_CLICKABLE);
     if(kind == PREVIEW_WIDGET_LED) lv_led_off(item->obj);
     if(kind == PREVIEW_WIDGET_KEYBOARD) {
@@ -606,6 +702,9 @@ int preview_host_attach(preview_host_t *host, uint32_t generation, uint32_t hand
     }
     lv_obj_set_parent(item->obj, parent_obj);
     if(item->visual) lv_obj_set_parent(item->visual, parent_obj);
+    if(item->kind == PREVIEW_WIDGET_TABVIEW || item->kind == PREVIEW_WIDGET_TILEVIEW || item->kind == PREVIEW_WIDGET_KEYBOARD) {
+        follow_parent_font(item);
+    }
     return 0;
 }
 
@@ -658,7 +757,6 @@ static void set_label_text_if_changed(lv_obj_t *label, const char *text)
 
 int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t handle, const char *text, int role)
 {
-    (void)role;
     if(!current_generation(host, generation)) return -2;
     preview_object_t *item = find_object(host, handle);
     if(!item || !text) return -5;
@@ -671,8 +769,11 @@ int preview_host_set_text(preview_host_t *host, uint32_t generation, uint32_t ha
                 if(!item->helper) return -4;
                 lv_obj_center(item->helper);
             }
-            set_font_if_changed(item->helper, font_for_size(host, item->font_size, item->font_family), LV_PART_MAIN);
+            /* The label inherits the widget's font, as on the device. Role 3:
+             * an arc without text shows its value and follows it. */
+            item->value_label = item->kind == PREVIEW_WIDGET_ARC && role == 3;
             set_label_text_if_changed(item->helper, text);
+            refresh_arc_value_label(item);
             break;
         case PREVIEW_WIDGET_CHECKBOX: lv_checkbox_set_text(item->obj, text); break;
         case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_options(item->obj, text); break;
@@ -721,6 +822,7 @@ int preview_host_set_value(preview_host_t *host, uint32_t generation, uint32_t h
         case PREVIEW_WIDGET_ARC:
             lv_arc_set_range(item->obj, minimum, maximum);
             lv_arc_set_value(item->obj, value);
+            refresh_arc_value_label(item);
             break;
         case PREVIEW_WIDGET_DROPDOWN:
             if(lv_dropdown_get_option_count(item->obj)) lv_dropdown_set_selected(item->obj, LV_MAX(value, 0));
@@ -910,6 +1012,11 @@ int preview_host_set_checked(preview_host_t *host, uint32_t generation, uint32_t
     return 0;
 }
 
+/* PreviewProgram text_align values are lv_text_align_t codes, taken from
+ * codegen.pipeline.TEXT_ALIGN_CODES; the build fails if LVGL reorders them. */
+_Static_assert(LV_TEXT_ALIGN_AUTO == 0 && LV_TEXT_ALIGN_LEFT == 1 && LV_TEXT_ALIGN_CENTER == 2 && LV_TEXT_ALIGN_RIGHT == 3,
+               "text_align codes must match codegen.pipeline.TEXT_ALIGN_CODES");
+
 static lv_style_selector_t selector_from_ids(int part, int state)
 {
     static const lv_style_selector_t parts[] = {
@@ -982,6 +1089,17 @@ static const lv_font_t *font_for_size(preview_host_t *host, int size, int family
     return builtin_font_for_size(size, family >= 1 ? 1 : 0);
 }
 
+int preview_host_set_default_font(preview_host_t *host, uint32_t generation, int size, int family)
+{
+    if(!current_generation(host, generation)) return -2;
+    if(size < 8 || size > 128) return -5;
+    host->default_font_size = size;
+    host->default_font_family = family;
+    /* Widgets without a font of their own inherit this one, as from the device's page root. */
+    if(host->screen) set_font_if_changed(host->screen, font_for_size(host, size, family), LV_PART_MAIN);
+    return 0;
+}
+
 int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, int family,
                            const uint8_t *bytes, uint32_t byte_count)
 {
@@ -1020,8 +1138,8 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
     slot->family = family;
     slot->alive = true;
     slot->font = font;
-    if(host->screen && size == 14 && family == 1) {
-        lv_obj_set_style_text_font(host->screen, font, LV_PART_MAIN);
+    if(host->screen && family == host->default_font_family) {
+        set_font_if_changed(host->screen, font_for_size(host, host->default_font_size, family), LV_PART_MAIN);
     }
     return 0;
 #else
@@ -1030,14 +1148,9 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
 #endif
 }
 
-int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t handle,
-                           int style_id, int value, uint32_t rgb, int part, int state)
+static int apply_style_selector(preview_host_t *host, preview_object_t *item, lv_obj_t *obj,
+                       int style_id, int value, uint32_t rgb, lv_style_selector_t selector)
 {
-    if(!current_generation(host, generation)) return -2;
-    preview_object_t *item = find_object(host, handle);
-    lv_obj_t *obj = style_target(item, part);
-    if(!obj) return -5;
-    lv_style_selector_t selector = selector_from_ids(part, state);
     switch(style_id) {
         case PREVIEW_STYLE_BG_GRAD_COLOR: lv_obj_set_style_bg_grad_color(obj, lv_color_hex(rgb), selector); break;
         case PREVIEW_STYLE_BG_GRAD_DIR: lv_obj_set_style_bg_grad_dir(obj, (lv_grad_dir_t)value, selector); break;
@@ -1071,9 +1184,12 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
         case PREVIEW_STYLE_FONT_FAMILY: {
             if(style_id == PREVIEW_STYLE_FONT_SIZE) item->font_size = value;
             else item->font_family = value;
-            const lv_font_t *font = font_for_size(host, item->font_size, item->font_family);
-            set_font_if_changed(obj, font, selector);
-            if(item->helper) set_font_if_changed(item->helper, font, LV_PART_MAIN);
+            if(selector == (LV_PART_MAIN | LV_STATE_DEFAULT)) item->explicit_font = true;
+            /* Children and helper labels inherit it, as on the device. A family
+             * without a size follows the current page font, also when a retained
+             * host replays this op after set_default_font changed. */
+            int size = item->font_size ? item->font_size : host->default_font_size;
+            set_font_if_changed(obj, font_for_size(host, size, item->font_family), selector);
             break;
         }
         case PREVIEW_STYLE_INDICATOR_COLOR: lv_obj_set_style_bg_color(item->obj, lv_color_hex(rgb), LV_PART_INDICATOR | (selector & LV_STATE_ANY)); break;
@@ -1081,6 +1197,31 @@ int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t h
         default: return -7;
     }
     return 0;
+}
+
+static int apply_style(preview_host_t *host, preview_object_t *item, lv_obj_t *obj,
+                       int style_id, int value, uint32_t rgb, lv_style_selector_t selector)
+{
+    return apply_style_selector(host, item, obj, style_id, value, rgb, selector);
+}
+
+int preview_host_set_style(preview_host_t *host, uint32_t generation, uint32_t handle,
+                           int style_id, int value, uint32_t rgb, int part, int state)
+{
+    if(!current_generation(host, generation)) return -2;
+    preview_object_t *item = find_object(host, handle);
+    if(!item || !item->obj) return -5;
+    lv_style_selector_t selector = selector_from_ids(part, state);
+    if(item->visual && part == 0) {
+        int role = frame_style_role(style_id);
+        if(role != FRAME_STYLE_CONTENT) {
+            /* pad_all reaches only the frame, as on the device; the program leaves
+             * out the per-side padding a later pad_all replaces (codegen.framed). */
+            int rc = apply_style(host, item, item->visual, style_id, value, rgb, selector);
+            if(rc || role == FRAME_STYLE_FRAME) return rc;
+        }
+    }
+    return apply_style(host, item, item->obj, style_id, value, rgb, selector);
 }
 
 static lv_flex_flow_t flex_flow(int value)
@@ -1626,6 +1767,7 @@ EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t
     return apply_image_scale(h, id, preview_host_set_image_png(h, g, id, p, n, a), scale);
 }
 EXPORT int js_preview_host_load_font(preview_host_t *h, uint32_t g, int size, int family, const uint8_t *p, uint32_t n) { return preview_host_load_font(h, g, size, family, p, n); }
+EXPORT int js_preview_host_set_default_font(preview_host_t *h, uint32_t g, int size, int family) { return preview_host_set_default_font(h, g, size, family); }
 EXPORT int js_preview_host_set_checked(preview_host_t *h, uint32_t g, uint32_t id, int v) { return preview_host_set_checked(h, g, id, v); }
 EXPORT int js_preview_host_set_style(preview_host_t *h, uint32_t g, uint32_t id, int s, int v, uint32_t rgb, int p, int st) { return preview_host_set_style(h, g, id, s, v, rgb, p, st); }
 EXPORT int js_preview_host_configure_flex(preview_host_t *h, uint32_t g, uint32_t id, int f, int m, int c, int t, int rg, int cg) { return preview_host_configure_flex(h, g, id, f, m, c, t, rg, cg); }

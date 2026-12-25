@@ -133,7 +133,7 @@ UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, c
         return false;
     }
     project->initialized = true;
-    project->data_timer = lv_timer_create(ui_project_data_timer_cb, 10u, project);
+    project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);
     return true;
 }
 

@@ -1,6 +1,14 @@
 /* Project-wide panels read data on demand. Dialog drafts are bound to the revision they display. */
 "use strict";
-window.createProjectTools = function ({ $, commandAsync, getState, capturePropertyTarget, preparePreviewEdits, askConfirm, selectionContextKey }) {
+/* project_font as the font controls describe it; compression is stored only when on. */
+function projectFontSettings(current, { bpp, characters, compress }) {
+  const font = { ...current, bpp, characters };
+  if (compress) font.compress = true;
+  else delete font.compress;
+  return font;
+}
+if (typeof module !== "undefined") module.exports = { projectFontSettings };
+if (typeof window !== "undefined") window.createProjectTools = function ({ $, commandAsync, getState, capturePropertyTarget, preparePreviewEdits, askConfirm, selectionContextKey }) {
   const bridge = window.CanvasBridgeClient;
   const parts = { main: "主体", indicator: "指示器", knob: "旋钮", items: "条目", selected: "选中项", cursor: "光标", scrollbar: "滚动条" };
   const properties = { bg_color: "背景色", text_color: "文字颜色", transform_scale: "等比缩放（256 = 原大）",
@@ -183,8 +191,8 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
   }
   $("format-choice").onchange = () => updateAssetSettings({asset: $("format-asset").value, image_format: $("format-choice").value});
   function updateFont(importFont) {
-    return updateAssetSettings({import_font: importFont, font: {...budget.project_font,
-      bpp: Number($("font-bpp").value), characters: $("font-chars").value}});
+    return updateAssetSettings({import_font: importFont, font: projectFontSettings(budget.project_font,
+      {bpp: Number($("font-bpp").value), characters: $("font-chars").value, compress: $("font-compress").checked})});
   }
   $("font-save").onclick = () => updateFont(false);
   $("font-import").onclick = () => updateFont(true);
@@ -226,6 +234,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
     $("budget-font").textContent = report.project_font.source || "内置思源黑体";
     $("font-bpp").value = String(report.project_font.bpp || 4);
     $("font-chars").value = report.project_font.characters || "";
+    $("font-compress").checked = report.project_font.compress === true;
     const nfList = $("named-fonts-list");
     if (nfList) {
       const items = Array.isArray(report.project_fonts) ? report.project_fonts : [];
@@ -248,7 +257,7 @@ window.createProjectTools = function ({ $, commandAsync, getState, captureProper
         }));
       }
     }
-    for (const id of ["format-choice", "font-save", "font-reset", "font-bpp", "font-chars"]) $(id).disabled = readOnly;
+    for (const id of ["format-choice", "font-save", "font-reset", "font-bpp", "font-chars", "font-compress"]) $(id).disabled = readOnly;
     $("font-import").disabled = readOnly || !getState().desktop_file_io;
     if (report.styles) {
       const s = report.styles;

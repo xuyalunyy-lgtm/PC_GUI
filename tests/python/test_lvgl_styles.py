@@ -19,7 +19,7 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("panel = lv_obj_create(page);", source)
         self.assertIn("lv_obj_remove_style_all(panel);", source)
         self.assertIn("child = lv_button_create(panel);", source)
-        self.assertIn('ui_live_register("panel__visual", panel__visual);', source)
+        self.assertIn("ui_sim_widget_created(panel__visual);", source)
     def test_generates_lvgl9_style_slider_and_image_apis(self):
         spec = {
             "page": "main", "framework": "lvgl", "lvgl_version": "9",
@@ -38,7 +38,7 @@ class LvglStyleTests(unittest.TestCase):
         self.assertIn("lv_obj_set_style_bg_color(volume, lv_color_hex(0x3478C9), LV_PART_INDICATOR);", source)
         self.assertIn("lv_obj_add_style(volume, &ui_style_0, LV_PART_MAIN);", source)
         self.assertIn("static lv_style_t ui_style_0;", source)
-        self.assertNotIn("ui_live_register", source)
+        self.assertNotIn("ui_sim_widget_created", source)
         self.assertNotIn("ui_apply_project_font", source)
 
     def test_shared_styles_are_pooled_and_live_preview_is_opt_in(self):
@@ -54,9 +54,9 @@ class LvglStyleTests(unittest.TestCase):
         _, source = lvgl_code(spec)
         self.assertEqual(source.count("static lv_style_t ui_style_0;"), 1)
         self.assertNotIn("ui_style_1", source)
-        self.assertNotIn("ui_live_register", source)
+        self.assertNotIn("ui_sim_widget_created", source)
         _, live = lvgl_code(spec, live_preview=True)
-        self.assertIn('ui_live_register("one", one);', live)
+        self.assertIn("ui_sim_widget_created(one);", live)
         _, with_font = lvgl_code(spec, font_header="ui_project_font.h")
         self.assertIn("lv_obj_set_style_text_font(page, &ui_project_font, LV_PART_MAIN);", with_font)
         self.assertNotIn("ui_apply_project_font", with_font)
@@ -166,7 +166,7 @@ class LvglStyleTests(unittest.TestCase):
         self.assertNotIn("lv_obj_t *switch;", header)
         self.assertIn("static lv_obj_t *switch_widget;", source)
         self.assertIn("switch_widget = lv_switch_create(page);", source)
-        self.assertIn('ui_live_register("switch", switch_widget);', source)
+        self.assertIn("ui_sim_widget_created(switch_widget);", source)
         self.assertIn("lv_keyboard_set_textarea(keyboard, input);", source)
         self.assertIn("lv_obj_remove_flag(keyboard, LV_OBJ_FLAG_HIDDEN);", source)
 

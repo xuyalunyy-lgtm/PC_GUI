@@ -8,6 +8,49 @@ def selected_image_format(project, name):
     return project.get("image_formats", {}).get(name, project.get("image_format", "ARGB8888"))
 
 
+# Glyph bitmap bytes with lv_font_conv's RLE compression relative to plain
+# bitmaps, measured on Source Han Sans (ASCII and CJK text, lv_font_conv 1.5.3).
+# lv_font_conv never compresses 1 bpp fonts.
+_COMPRESSED_BITMAP_RATIO = {
+    2: ((12, .92), (14, .88), (16, .83), (20, .79), (24, .72), (32, .65), (40, .59), (48, .53)),
+    4: ((12, .85), (14, .82), (16, .78), (20, .72), (24, .65), (32, .58), (40, .52), (48, .46)),
+}
+
+
+def project_font_compression(project):
+    """Whether device fonts (.c) use RLE-compressed glyph bitmaps (``project_font.compress``).
+
+    Off by default: compressed glyphs take less flash but draw about twice as slowly
+    and need LV_USE_FONT_COMPRESSED.  The WASM preview's .bin fonts stay uncompressed.
+    """
+    font = project.get("project_font")
+    return isinstance(font, dict) and font.get("compress") is True
+
+
+def uses_compressed_fonts(project):
+    """Whether a converted device font holds compressed glyphs (compression on and a font above 1 bpp)."""
+    if not project_font_compression(project):
+        return False
+    from domain.project import project_named_font_pairs, project_named_fonts
+    if project.get("project_font", {}).get("bpp", 4) > 1:
+        return True
+    named = project_named_fonts(project)
+    return any(int(named[fid].get("bpp", 4)) > 1 for fid in project_named_font_pairs(project))
+
+
+def compressed_bitmap_ratio(size, bpp):
+    """Estimated compressed / plain glyph bitmap size at ``size`` px and ``bpp``."""
+    points = _COMPRESSED_BITMAP_RATIO.get(int(bpp))
+    if not points:
+        return 1.0
+    if size <= points[0][0]:
+        return points[0][1]
+    for (low, low_ratio), (high, high_ratio) in zip(points, points[1:]):
+        if size <= high:
+            return low_ratio + (high_ratio - low_ratio) * (size - low) / (high - low)
+    return points[-1][1]
+
+
 def subset_characters(expression):
     """Literal symbols, ASCII ranges (0-9), and Unicode ranges (U+E000-U+E00F)."""
     if not isinstance(expression, str):
@@ -41,11 +84,13 @@ def validate_asset_settings(project):
         if normalize_asset_name(name) != name or fmt not in IMAGE_FORMATS:
             raise ValueError(f"image_formats：无效的格式或资源名 {name!r}")
     font = project.get("project_font", {})
-    if not isinstance(font, dict) or set(font) - {"source", "bpp", "characters"}:
-        raise ValueError("project_font 仅支持 source、bpp、characters")
+    if not isinstance(font, dict) or set(font) - {"source", "bpp", "characters", "compress"}:
+        raise ValueError("project_font 仅支持 source、bpp、characters、compress")
     bpp = font.get("bpp", 4)
     if type(bpp) is not int or bpp not in (1, 2, 4):
         raise ValueError("project_font.bpp 必须是 1、2 或 4")
+    if type(font.get("compress", False)) is not bool:
+        raise ValueError("project_font.compress 必须是 true 或 false")
     if "source" in font:
         name = normalize_asset_name(font["source"])
         if name != font["source"] or not name.startswith("fonts/") or not name.lower().endswith((".otf", ".ttf")):

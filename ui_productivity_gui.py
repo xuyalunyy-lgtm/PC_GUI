@@ -21,8 +21,7 @@ from application.editor_core import (
     rename_image_asset,
 )
 from application.editor_service import EditorService
-from application.editor_service import Image, ImageDraw, ImageTk
-from infrastructure.lvgl_simulator import LIVE_GEOMETRY_FIELDS, live_hot_fields_for, lvgl_structure_key
+from application.editor_service import Image, ImageDraw
 from ui_editor import main as _editor_main
 from desktop.webview2_embed import WebView2Host, repair_webview2
 
@@ -48,9 +47,6 @@ __all__ = [
     "ProjectDocument",
     "UiProductivityApp",
     "WIDGET_TYPE_LABELS",
-    "LIVE_GEOMETRY_FIELDS",
-    "live_hot_fields_for",
-    "lvgl_structure_key",
     "add_image_widget",
     "aligned_widget_xy",
     "analyze_project_issues",
@@ -60,7 +56,6 @@ __all__ = [
     "repair_webview2",
     "Image",
     "ImageDraw",
-    "ImageTk",
 ]
 
 

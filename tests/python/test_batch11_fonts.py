@@ -233,8 +233,7 @@ class DeviceFontConversionTests(unittest.TestCase):
         self.assertEqual(self._glyphs(self.root, 24), set("标题 "))
         self.assertEqual(self._glyphs(self.root, 14), set(project_text(_project(_label("body", "正文"), _label("title", "标题", 24)))))
 
-    def test_simulator_builds_keep_every_character(self) -> None:
-        # The simulator applies live edits, so any project text may land at any size.
+    def test_per_size_fonts_off_keeps_every_character(self) -> None:
         self._generate(self.root, per_size_fonts=False)
         self.assertEqual(self._glyphs(self.root, 24), set(" 正文标题"))
 
@@ -248,7 +247,8 @@ class DeviceFontConversionTests(unittest.TestCase):
 
 
 class SimulatorFontModeTests(unittest.TestCase):
-    def test_the_simulator_asks_generate_for_every_character(self) -> None:
+    def test_the_simulator_asks_generate_for_per_size_fonts_like_the_device(self) -> None:
+        # Live UDP edits, which could move text between sizes, no longer exist.
         import infrastructure.lvgl_simulator as simulator
 
         class Stop(Exception):
@@ -264,7 +264,7 @@ class SimulatorFontModeTests(unittest.TestCase):
                 mock.patch.object(simulator, "generate", side_effect=record):
             with self.assertRaises(Stop):
                 simulator.create_project(_project(_label("title", "标题", 24)), Path(tmp), {})
-        self.assertIs(calls[0].get("per_size_fonts"), False)
+        self.assertIs(calls[0].get("per_size_fonts"), True)
 
 
 if __name__ == "__main__":

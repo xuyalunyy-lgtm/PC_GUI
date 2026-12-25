@@ -26,11 +26,14 @@ from infrastructure import publication as p
 registry, document, output = map(Path, sys.argv[1:4])
 p._registry_path = lambda: registry
 operation = sys.argv[4]
-if operation in ('crash', 'committed'):
+if operation in ('crash', 'committed', 'crash-before', 'crash-after'):
     original = p._apply
+    at = int(sys.argv[5]) if operation.startswith('crash-') else 2
     def apply(journal, entry, index, registry):
+        if operation == 'crash-before' and index == at:
+            os._exit(37)  # progress for this entry is durable, the entry is not applied
         original(journal, entry, index, registry)
-        if operation == 'crash' and index == 2:
+        if operation in ('crash', 'crash-after') and index == at:
             os._exit(37)
     p._apply = apply
     if operation == 'committed':
@@ -130,8 +133,8 @@ class PublicationTests(unittest.TestCase):
             process.kill()
         process.communicate(timeout=10)
 
-    def _crash(self, operation='crash'):
-        process = self._child(operation)
+    def _crash(self, operation='crash', *args):
+        process = self._child(operation, *args)
         self.addCleanup(self._reap, process)
         _, errors = process.communicate(timeout=15)
         self.assertEqual(process.returncode, 37, errors.decode(errors='replace'))
@@ -313,6 +316,76 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(self.deleted.read_bytes(), b'obsolete')
                 self.assertFalse(self.created.exists())
                 self._clean()
+
+    def _assert_rolled_back(self):
+        self.assertEqual(self.document.read_bytes(), b'old DSL')
+        self.assertEqual(self.replaced.read_bytes(), b'old generated')
+        self.assertEqual(self.deleted.read_bytes(), b'obsolete')
+        self.assertFalse(self.created.exists())
+
+    def test_crash_before_or_after_any_entry_rolls_back_every_applied_entry(self):
+        # Entries commit in order a-replace, b-delete, c-create, then the document.
+        for index in range(4):
+            for phase in ('before', 'after'):
+                with self.subTest(index=index, phase=phase):
+                    self._crash('crash-' + phase, index)
+                    progress, = self.registry.glob('*.progress')
+                    self.assertEqual(progress.read_bytes(), b''.join(b'%08d\n' % i for i in range(1, index + 1)))
+                    pub.recover_publication(output=self.output)
+                    self._assert_rolled_back()
+                    self._clean()
+
+    def test_progress_log_tolerates_only_a_torn_final_record(self):
+        self._crash('crash-after', 2)
+        progress, = self.registry.glob('*.progress')
+        progress.write_bytes(progress.read_bytes() + b'0000')  # the next append was cut short
+        self.assertEqual(pub._load_journal(progress.with_suffix('.json'), self.registry).attempt, 2)
+        pub.recover_publication(document=self.document)
+        self._assert_rolled_back()
+        self._clean()
+
+        for damaged in (b'00000001\n00000003\n', b'00000001\nxxxxxxxx\n00000002\n',
+                        b'00000001\n00000002\n00000003\n00000004\n'):
+            with self.subTest(damaged=damaged):
+                self._crash('crash-after', 2)
+                progress, = self.registry.glob('*.progress')
+                progress.write_bytes(damaged)
+                with self.assertRaises(pub.RecoveryRequired):
+                    pub.recover_publication(output=self.output)
+                progress.write_bytes(b'00000001\n00000002\n')
+                pub.recover_publication(output=self.output)
+                self._assert_rolled_back()
+                self._clean()
+
+    def test_journal_from_before_the_progress_log_still_recovers(self):
+        self._crash('crash-after', 2)
+        progress, = self.registry.glob('*.progress')
+        journal = progress.with_suffix('.json')
+        data = json.loads(journal.read_bytes())
+        data['attempt'] = 2  # the former format persisted every attempt in the journal itself
+        journal.write_bytes(json.dumps(data).encode())
+        progress.unlink()
+        pub.recover_publication(output=self.output)
+        self._assert_rolled_back()
+        self._clean()
+
+    def test_journal_is_rewritten_a_constant_number_of_times(self):
+        persisted = []
+        original = pub._Journal.persist
+
+        def persist(journal, registry):
+            persisted.append(journal.name)
+            original(journal, registry)
+
+        with patch.object(pub._Journal, 'persist', persist):
+            for count in (3, 40):
+                files = {self.output / f'many{count}' / f'{i:02d}.c': (None, b'%d' % i) for i in range(count)}
+                pub.publish_files(files, output=self.output)
+                self._clean()
+        # prepare, workspaces, active and clean: per publication, never per file.
+        first, second = persisted[0], persisted[-1]
+        self.assertEqual(persisted.count(first), persisted.count(second))
+        self.assertLessEqual(persisted.count(second), 4)
 
     def test_cleanup_after_durable_commit_never_reverts_delivery(self):
         self._crash('committed')

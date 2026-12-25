@@ -50,7 +50,10 @@ typedef struct ui_data_command_request_t {
 } ui_data_command_request_t;
 typedef void (*ui_data_command_ack_cb_t)(void *callback_context, const ui_data_command_request_t *request, bool accepted, const ui_data_value_t *result);
 
-/* Call subscribe callbacks on the LVGL/UI thread and emit the current push snapshot after registration. For string values, keep as.string valid until a newer value for that point is supplied or the port is detached. */
+/* Threading: call every callback the UI hands to this port (changes, samples, write and command */
+/* acknowledgements) on the LVGL/UI thread, as LVGL itself requires; the generated runtime takes no */
+/* locks. Post data from interrupts, network or worker threads to the UI task first. */
+/* Subscribe callbacks emit the current push snapshot after registration. For string values, keep as.string valid until a newer value for that point is supplied or the port is detached. */
 typedef void (*ui_data_change_cb_t)(void *callback_context, const char *point, const ui_data_value_t *value);
 typedef enum {
     UI_DATA_QUALITY_UNKNOWN = 0,

@@ -414,7 +414,7 @@
     drawer.hidden = false;
     const tab = drawer.querySelector('.side-tabs[data-group="bottom"] [data-panel="' + name + '"]');
     if (tab) tab.click();
-    if (name === "issues") renderIssues(latestIssues);
+    if (name === "issues") refreshIssues(latestIssues);
     if (name === "data") {
       // Lean deltas intentionally omit the complete point list.  Fetch the
       // bounded diagnostic snapshot only when the user explicitly opens the
@@ -474,6 +474,7 @@
   const askConfirm = fileDialogs.askConfirm;
   const handleExternalConflict = fileDialogs.handleExternalConflict;
   const saveProject = fileDialogs.saveProject;
+  const handleCloseRequest = fileDialogs.handleCloseRequest;
 
   const issuesPanel = window.EditorIssuesPanel.createIssuesPanel({
     $,
@@ -490,6 +491,7 @@
   const renderLegacyAssets = issuesPanel.renderLegacyAssets;
   const migrateLegacyAssets = issuesPanel.migrateLegacyAssets;
   const renderIssues = issuesPanel.renderIssues;
+  const refreshIssues = issuesPanel.refreshIssues;
 
   const exportDialog = window.EditorExportDialog.createExportDialog({
     $,
@@ -827,35 +829,6 @@
       list.appendChild(li);
     });
     modal.hidden = false;
-  }
-
-  async function handleCloseRequest(requestId) {
-    if (!requestId) return;
-    let allowed = false;
-    try {
-      const flushed = await flushPendingEdits();
-      if (!flushed.ok) return;
-      const close = { close_request_id: requestId };
-      let result = await commandAsync("request_close", Object.assign({}, flushed.payload, close));
-      if (result.needs_confirm === "dirty") {
-        const choice = await askConfirm("退出前有未保存修改", "保存失败或取消将保持窗口打开。", [
-          { label: "取消", value: "cancel" },
-          { label: "放弃并退出", value: "discard" },
-          { label: "保存并退出", value: "save", primary: true },
-        ]);
-        const action = choice || "cancel";
-        const edits = action === "save" ? await flushPendingEdits() : { ok: true, payload: {} };
-        if (!edits.ok) return;
-        result = await commandAsync("confirm_close", Object.assign({}, edits.payload, close, { action }));
-      }
-      // Only the Python acknowledgement can authorize the native window to exit.
-      allowed = result.allow === true && result.close_request_id === requestId;
-      if (!allowed && result.error && $("status")) $("status").textContent = result.error;
-    } finally {
-      if (!allowed && window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage({ type: "host_control", name: "close_cancelled", request_id: requestId });
-      }
-    }
   }
 
   function flushPropertyPreview() {
@@ -1534,8 +1507,9 @@
       }
       const widgets = $("widget-tree");
       if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) safeRender("控件树", () => renderWidgetTree(next));
+      // A new revision alone does not rebuild rows that already show exactly this list.
       if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues", "revision", "document_open_revision"))
-        safeRender("问题列表", () => renderIssues(compileFindings.length ? [...next.issues, ...compileFindings] : next.issues));
+        safeRender("问题列表", () => refreshIssues(next.issues, compileFindings));
       if (fieldsChanged(previous, next, "data_contract", "runtime_data", "runtime_state", "runtime_commands", "lvgl_release", "run_mode")) safeRender("数据中心", () => renderDataCenter(next));
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       const bar = $("type-bar");
@@ -2521,6 +2495,8 @@
     const tab = ev.target.closest("[data-panel]");
     if (!tab) return;
     projectTools.refreshPanel(tab.dataset.panel);
+    // Rows are not drawn while the drawer is hidden; catch up when the tab is shown.
+    if (tab.dataset.panel === "issues") refreshIssues(latestIssues);
     if (window.__workspaceLayout) {
       window.__workspaceLayout.drawer_panel = tab.dataset.panel || "issues";
       if (typeof window.__persistWorkspaceLayout === "function") window.__persistWorkspaceLayout();

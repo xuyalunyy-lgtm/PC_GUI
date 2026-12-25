@@ -23,7 +23,8 @@ from codegen.v3.emitters._util import (
     widget_access,
 )
 from codegen.v3.emitters.layout import emit_grid_cell, emit_layout
-from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles, sets_main_font
+from codegen.framed import emit_follow_state_callback, follow_state_registration
+from codegen.v3.emitters.styles import StylePoolPlan, emit_widget_styles, frame_follows_state, sets_main_font
 from codegen.c_support import c_utf8_string
 from codegen.pipeline import center_in_parent, emit_gif_source
 
@@ -62,16 +63,20 @@ def emit_widget_create(
     skip_pos = parent_is_flex or widget.grid is not None or widget.kind == WidgetKind.KEYBOARD
     obj = widget_access(widget)
 
+    failure = f"{{ ui_page_{page.name}_deinit(page); return false; }}"
     if widget.visual_ident:
+        # The frame draws the card; the style-less content object holds the children
+        # at the container's outer origin (codegen.framed).
         vis = internal_access(widget.visual_ident)
         source.line(f"{vis} = lv_obj_create({parent_c});")
+        source.line(f"if (!{vis}) {failure}")
         if not skip_pos:
             source.line(f"lv_obj_set_pos({vis}, {size_expr(widget.x)}, {size_expr(widget.y)});")
         source.line(f"lv_obj_set_size({vis}, {size_expr(widget.width)}, {size_expr(widget.height)});")
         source.line(f"lv_obj_remove_flag({vis}, LV_OBJ_FLAG_SCROLLABLE);")
         source.line(f"{obj} = lv_obj_create({parent_c});")
+        source.line(f"if (!{obj}) {failure}")
         source.line(f"lv_obj_remove_style_all({obj});")
-        source.line(f"lv_obj_set_style_pad_all({obj}, 0, LV_PART_MAIN);")
     elif widget.kind == WidgetKind.COMPONENT:
         if not widget.component_name:
             raise ValueError(f"component widget missing component name at {widget.dsl_path}")
@@ -99,7 +104,8 @@ def emit_widget_create(
     else:
         source.line(f"{obj} = {_creator(widget, project)}({parent_c});")
 
-    source.line(f"if (!{obj}) {{ ui_page_{page.name}_deinit(page); return false; }}")
+    if not widget.visual_ident:
+        source.line(f"if (!{obj}) {failure}")
     if widget.kind != WidgetKind.KEYBOARD and widget.kind != WidgetKind.COMPONENT:
         if not skip_pos:
             source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
@@ -108,7 +114,7 @@ def emit_widget_create(
         source.line(f"lv_obj_set_pos({obj}, {size_expr(widget.x)}, {size_expr(widget.y)});")
     parents[widget.object_id] = content_parent(obj, widget.content)
 
-    if widget.kind in {WidgetKind.CONTAINER, WidgetKind.CUSTOM_CONTAINER} and not widget.visual_ident:
+    if widget.kind in {WidgetKind.CONTAINER, WidgetKind.CUSTOM_CONTAINER}:
         if widget.scrollable:
             source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_SCROLLABLE);")
         else:
@@ -125,15 +131,17 @@ def emit_widget_create(
         pool_plan,
         embed_font=embed_font,
     )
+    if frame_follows_state(pool_plan, widget):
+        source.line(follow_state_registration(obj, internal_access(widget.visual_ident), project.lvgl_version))
     if embed_font and widget.kind == WidgetKind.COMPONENT and sets_main_font(pool_plan, widget):
         # The component root sets the project font as a local style (for instances
         # the firmware creates itself), and a local style outranks the instance's.
         source.line(f"lv_obj_remove_local_style_prop({obj}, LV_STYLE_TEXT_FONT, LV_PART_MAIN);")
 
     if live_preview:
-        source.line(f'ui_live_register("{widget.object_id}", {obj});')
+        source.line(f"ui_sim_widget_created({obj});")
         if widget.visual_ident:
-            source.line(f'ui_live_register("{widget.object_id}__visual", {internal_access(widget.visual_ident)});')
+            source.line(f"ui_sim_widget_created({internal_access(widget.visual_ident)});")
 
 
 def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
@@ -205,3 +213,9 @@ def emit_all_widgets(
             source, page, project, widget, parents, flex_parents, pool_plan,
             embed_font=embed_font, live_preview=live_preview,
         )
+
+
+def emit_frame_state_callback(source: CWriter, widgets, pool_plan: StylePoolPlan, lvgl_version: str) -> None:
+    """Define the frame state callback once per source file that registers it."""
+    if any(frame_follows_state(pool_plan, widget) for widget in widgets):
+        emit_follow_state_callback(source, lvgl_version)

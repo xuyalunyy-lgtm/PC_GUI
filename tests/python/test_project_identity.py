@@ -136,6 +136,29 @@ class ProjectIdentityTests(unittest.TestCase):
         self.assertEqual(self._current_id(), on_disk)
         self.assertFalse(self.svc._dirty)
 
+    def test_project_with_utf8_bom_opens_and_saves_without_it(self) -> None:
+        path = self.root / "bom.json"
+        text = json.dumps({**_legacy_spec("温度"), "project_id": "bom-project-0001"}, ensure_ascii=False, indent=2) + "\n"
+        path.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))  # PowerShell 5 Set-Content -Encoding UTF8
+        opened = self.svc.handle_command({"name": "open_file", "payload": {"path": str(path), "discard": True}})
+        self.assertTrue(opened.get("result", opened)["ok"], opened.get("result", opened))
+        self.assertEqual(self._title_text(), "温度")
+        self.assertEqual(self._current_id(), "bom-project-0001")
+        self.assertFalse(self.svc._dirty)
+
+        # Browser file readers drop the BOM: the same file opened as text is not a conflicting copy.
+        reopened = self.svc.handle_command({"name": "open_text", "payload": {"text": text, "path": str(path), "discard": True}})
+        self.assertTrue(reopened.get("result", reopened)["ok"], reopened.get("result", reopened))
+
+        edited = json.loads(json.dumps(self.svc._document.spec))
+        edited["pages"][0]["widgets"][0]["text"] = "湿度"
+        self.assertTrue(self._apply_dsl(edited)["ok"])
+        saved = self.svc._command_save({}, save_as=False)
+        self.assertTrue(saved["ok"], saved)
+        raw = path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(json.loads(raw)["pages"][0]["widgets"][0]["text"], "湿度")
+
 
 if __name__ == "__main__":
     unittest.main()
