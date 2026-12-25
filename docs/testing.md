@@ -61,6 +61,25 @@ python -m scripts.automation.webview2_automation --out artifacts/webview2 --roun
 
 `--baseline <webview2_report.json>` 只用于同一台机器、相同运行环境、同一启动方式和相同工作量的完整报告；输入必须通过验收，输出用不同目录。普通 CI 不读取或更新性能基线。
 
+## 画布与独立固件对照
+
+在安装两套 SDK 和字体工具的 Windows 环境中执行以下命令。
+
+```powershell
+python scripts/check_dist.py
+python scripts/verify_generated_preview.py
+python -m preview_wasm.verify_fixture_pack
+python -m unittest tests.python.test_phase3_stability tests.python.test_dual_preview
+```
+
+`verify_generated_preview.py` 将独立导出的 v2 工程按交付清单复制到临时固件目录，使用各自的 LVGL 源码编译并运行。8.4 和 9.5 各测 16 位及 32 位，9.5 额外覆盖新工程的 `auto` 图片配置。结果保存在 `artifacts/rgb565-firmware/`。加 `--auto-only` 可单独重测新工程配置。
+
+- **16 位外观**　检查首页、按下、切页和返回，核对圆角、中文、深浅底色的半透明条带和不透明色块。检查 31 像素宽的局部刷新，区分有效行宽与行跨度。对照整图相似度和局部采样，防止大面积背景掩盖小图标偏色。
+- **32 位兼容性**　编译并运行同一份导出代码，核对回调和局部采样。32 位结果单独记录。不能用 16 位预览推断 32 位设备逐像素相同。
+- **补充回归**　`verify_fixture_pack` 检查两版原生预览内核与 WASM，包含焦点框、状态和 GIF 时间点。两者使用相同的预览实现，仍需运行上面的独立 C 对照。两套验证均未覆盖实际显示驱动和面板。
+
+日常工程、连续编辑、大型工程相对比较和带绑定工程绝对门槛各有独立报告。见[双版本性能与稳定性验证](../scripts/automation/SCALE_MATRIX.md)。只通过日常组时，分发说明应标注试用范围和未通过的压力指标。
+
 ## Windows R0：归档与同机对照
 
 基线目录必须独立于当前工程和每次测试输出。`scripts/capture_windows_baseline.py preserve --archive <目录>` 读取其中的旧版 `source/`、`LVGLGui-windows-x64.zip` 及同名 `.zip.sha256`；先核对 ZIP，再用**归档源码**生成 Qt/v1、LVGL v2（中文/GIF/hooks）、数据契约 v3/v4 的样本和文件哈希。已发布版本可用对应提交的 `git archive` 解出 `source/`；若测工作区版本，先复制实际参与发布的源码，不用 HEAD 代替未提交修改。

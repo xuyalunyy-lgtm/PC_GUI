@@ -175,6 +175,7 @@ class PreviewProgramEmitter:
         fonts: list[dict[str, Any]] | None = None,
     ) -> None:
         self.project = project
+        self._image_formats = dict(project.image_formats)
         self.generation = int(generation)
         self.page_name = page_name
         self.registry = registry or DEFAULT_REGISTRY
@@ -574,10 +575,14 @@ class PreviewProgramEmitter:
             })
 
         if widget.asset and kind == WidgetKind.IMAGE:
+            fmt = self._image_formats.get(widget.asset, self.project.image_format)
+            use_565 = (self.project.lvgl_version == "9" and fmt in {"auto", "RGB565", "RGB565A8"}
+                       and not widget.asset.lower().endswith(".gif"))
             self.ops.append({
                 "op": PreviewOpcode.LOAD_IMAGE.value,
                 "handle": handle,
                 "asset": widget.asset,
+                **({"pixel_format": fmt} if use_565 else {}),
                 "align": widget.image_align or "contain",
                 **({"image_scale": widget.image_scale} if widget.image_scale != 256 else {}),
                 "dsl_path": widget.dsl_path,

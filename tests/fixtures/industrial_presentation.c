@@ -36,8 +36,10 @@ static bool save_frame(const char *path, const uint8_t *pixels)
 {
     FILE *fp = fopen(path, "wb");
     if (!fp) return false;
-    for (unsigned i = 0; i < 320 * 240 * 4; i += 4) {
-        uint8_t rgba[4] = {pixels[i + 2], pixels[i + 1], pixels[i], 255};
+    for (unsigned i = 0; i < 320 * 240 * 2; i += 2) {
+        unsigned p = pixels[i] | (pixels[i + 1] << 8);
+        unsigned r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+        uint8_t rgba[4] = {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255};
         if (fwrite(rgba, sizeof(rgba), 1, fp) != 1) { fclose(fp); return false; }
     }
     return fclose(fp) == 0;
@@ -62,9 +64,9 @@ int main(int argc, char **argv)
     ui_router_t *router = ui_router_create(lv_scr_act(), NULL, NULL);
     CHECK(router);
 #else
-    static uint8_t pixels[320 * 240 * 4];
+    static uint8_t pixels[320 * 240 * 2];
     lv_display_t *display = lv_display_create(320, 240);
-    lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(display, flush);
     lv_indev_t *device = lv_indev_create();

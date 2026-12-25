@@ -200,6 +200,7 @@ class InspectorOps:
         patch: dict[str, Any],
         *,
         interaction_id: str = "",
+        expected_open_revision: int | None = None,
         expected_page: str = "",
         expected_scope: str | None = None,
         expected_ids: list[str] | None = None,
@@ -212,6 +213,8 @@ class InspectorOps:
                 sequence = int(property_sequence)
         except (TypeError, ValueError):
             sequence = None
+        if expected_open_revision is not None and expected_open_revision != self._document_open_revision:
+            return {"ok": False, "error": "属性提交已过期：工程已切换", "property_stale": True, "property_sequence": sequence}
         if expected_page and str(self.current_page or "") != str(expected_page):
             return {"ok": False, "error": "属性提交已过期：当前页面已切换", "property_stale": True, "property_sequence": sequence}
         active_scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
@@ -267,6 +270,7 @@ class InspectorOps:
         # 多选时禁止改 ID，避免歧义。
         if len(targets) > 1:
             patch = {key: value for key, value in patch.items() if key != "id"}
+        renamed = None
         for index, target_id in enumerate(targets):
             widget = by_id.get(target_id)
             if widget is None:
@@ -284,14 +288,21 @@ class InspectorOps:
                     raise ValueError(f"控件 ID 已存在: {new}")
                 self._rewrite_widget_ids(spec, widgets, old, new)
                 widget = next(item for item in widgets if item.get("id") == new)
-                self.selected_widget = new
-                self.selected_ids = [new if item == old else item for item in self.selected_ids]
+                renamed = old, new
                 by_id = widgets_by_id(widgets)
             self._apply_patch_to_widget(widget, widgets, local_patch, multi=len(targets) > 1)
         validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
-        if spec != self._document.spec and record_history:
+        if spec == self._document.spec:
+            return {"ok": True, "skipped": True, "property_sequence": sequence}
+        if record_history:
             self._push_history()
+        if renamed:
+            old, new = renamed
+            self.selected_widget = new
+            self.selected_ids = [new if item == old else item for item in self.selected_ids]
+            if self.selected_image_widget == old:
+                self.selected_image_widget = new
         self._property_interaction_id = interaction_id
         self._property_interaction_stamp = now
         self._write_spec_to_editor(spec)

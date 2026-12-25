@@ -46,7 +46,9 @@ const runtime = new globalThis.LvglPreviewRuntime({
   readFontBytes: fontDir ? assetReader(fontDir) : undefined,
   readAssetBytes: assetDir ? assetReader(assetDir) : undefined });
 if (!await runtime.load()) throw new Error("Failed to load LVGL " + release);
-const result = await runtime.applyProgram(program);
+const pointerDown = program._fixture?.pointer_down;
+const enter = pointerDown ? { interactive: true, runEpoch: 1, entering: true, resetInput: true } : {};
+const result = await runtime.applyProgram(program, enter);
 if (result.mode !== "wasm") {
   console.error(`program was not rendered by WASM (mode ${result.mode})`);
   runtime.destroy();
@@ -76,5 +78,26 @@ for (const at of checkpoints || [tickMs]) {
   runtime.module._js_preview_host_commit(runtime.host, program.generation || 1);
   const target = checkpoints ? output.replace(/(\.rgba)?$/, `_t${at}.rgba`) : output;
   fs.writeFileSync(target, Buffer.from(runtime.copyFrame()));
+}
+// Keep the host alive while pressing, switching pages and coming back. Reloading
+// separate instances would hide stale page pixels or cached images on return.
+if (pointerDown) {
+  const settle = (suffix) => {
+    for (let i = 0; i < 20; i++) runtime.module._js_preview_host_tick(runtime.host, 16);
+    runtime.module._js_preview_host_commit(runtime.host, runtime.generation);
+    if (suffix) fs.writeFileSync(output.replace(/(\.rgba)?$/, `_${suffix}.rgba`), Buffer.from(runtime.copyFrame()));
+  };
+  runtime.setPointer(pointerDown.x, pointerDown.y, true);
+  settle("pressed");
+  runtime.setPointer(pointerDown.x, pointerDown.y, false);
+  settle();
+  if (program._fixture.navigate_to) {
+    for (const [name, page] of [["settings", program._fixture.navigate_to], ["returned", program]]) {
+      const applied = await runtime.applyProgram({ ...page, generation: runtime.generation + 1 }, enter);
+      if (applied.mode !== "wasm" || applied.warnings.length || runtime.getAssetDiagnostics().errors.length)
+        throw new Error(`failed to enter ${name}: ${JSON.stringify(applied)}`);
+      settle(name);
+    }
+  }
 }
 runtime.destroy();

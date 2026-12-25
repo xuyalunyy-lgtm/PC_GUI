@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function harness() {
+function harness(canvasContext) {
   const writes = [];
   const elements = new Map();
   class Element {
@@ -76,6 +76,8 @@ function harness() {
       this.parentElement = null;
     }
     addEventListener() {}
+    setAttribute(key, value) { this[key] = value; }
+    getContext() { return canvasContext; }
   }
   for (const id of ["stage-wrap", "stage-slot", "stage", "screen", "assist", "selection", "lvgl-canvas"]) {
     elements.set(id, new Element("div"));
@@ -128,6 +130,34 @@ function load(h, initial) {
 function updateScene(h, next, options) {
   h.send({ type: "scene", revision: 1, options, scene: next });
 }
+
+test("dense outlines refresh only for geometry and release their canvas on small pages", () => {
+  let paints = 0;
+  const h = harness({
+    setTransform() {}, scale() {}, clearRect() { paints++; }, roundRect() {}, setLineDash() {},
+    beginPath() {}, stroke() {}, drawImage() {},
+  });
+  const nodes = Array.from({ length: 200 }, (_, index) => widget(String(index)));
+  load(h, scene(nodes, ["0"]));
+  const layer = h.assist.__boundsLayer;
+  assert.equal(layer.rectangles.size, nodes.length);
+  assert.equal(h.assist.__bounds.size, 0);
+  const before = paints;
+  const change = (revision, props) => h.send({
+    type: "patch", revision, base_revision: revision - 1, operations: [],
+    scene_delta: { kind: "incremental", leaf_only: true, upsert_nodes: [widget("0", props)], selected_ids: ["0"] },
+  });
+  change(2, { text: "changed" });
+  assert.equal(paints, before);
+  change(3, { x: 72 });
+  assert.equal(paints, before + 1);
+  assert.equal(layer.rectangles.get("0").x, 72);
+  assert.equal(h.selection.firstChild.style.left, "72px");
+  assert.equal(h.interact.hitTest(75, 4).id, "0");
+  h.send({ type: "scene", revision: 3, scene: scene([widget("solo")]) });
+  assert.equal(layer.canvas.parentElement, null);
+  assert.equal(h.assist.__bounds.size, 1);
+});
 
 test("leaf patches reuse scene order, move spatial hits and repaint only the edited element", () => {
   const h = harness();

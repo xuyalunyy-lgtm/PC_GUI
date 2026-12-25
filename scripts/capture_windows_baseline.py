@@ -108,12 +108,19 @@ def scenario_info(value: dict) -> dict:
     if not isinstance(project, dict):
         raise ValueError("Scenario has no project")
     counts = [len(page["widgets"]) for page in project.get("pages", [])]
-    if counts != [500] * 4:
-        raise ValueError(f"Expected a 4 × 500 widget fixture, found {counts}")
+    if value.get("soak_minutes"):
+        raise ValueError("Soak runs cannot be used as command traces")
+    layout = value.get("layout", "release")
+    expected = {"release": [500] * 4, "4x500": [500] * 4, "1x2000": [2000], "daily": [50] * 4}
+    if layout not in expected or (layout != "release" and value.get("kind") != "scale-matrix"):
+        raise ValueError(f"Unsupported fixture layout: {layout}")
+    if counts != expected[layout]:
+        raise ValueError(f"Expected a {len(expected[layout])} × {expected[layout][0]} widget fixture, found {counts}")
     if not value.get("run_id"):
         raise ValueError("Scenario has no run_id")
     return {
         "run_id": value["run_id"], "project_sha256": project_digest(project), "page_widget_counts": counts,
+        "layout": layout, "release": project.get("lvgl_release", "9.5.0"),
         "requested_viewport": value.get("viewport"), "rounds": value["rounds"], "stress_cycles": value["stress_cycles"],
     }
 
@@ -305,6 +312,13 @@ def run_trace(args: argparse.Namespace) -> bool:
     if system["webview2_environment_overrides"]:
         raise ValueError("Unset WEBVIEW2_* overrides before claiming an isolated comparable trace")
     out.mkdir(parents=True, exist_ok=False)
+    if fixture["layout"] == "daily":
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from scripts.automation.daily_fixture import stage_daily_project
+
+        # A trace never touches the original performance run's document.
+        scenario["document"] = str(stage_daily_project(out / ("fixture-" + scenario["run_id"]), scenario["project"]))
     shutil.copytree(source / "canvas_web", out / "canvas_web")
     shutil.copyfile(overlay, out / "canvas_web" / "automation.js")
     write_json(out / "scenario.json", scenario)
@@ -356,13 +370,21 @@ def run_trace(args: argparse.Namespace) -> bool:
         if browser.get("ok") is True:
             metadata["timings"] = browser.get("timings", {})
             metadata["host"] = report.get("host", {})
-            for name in ("property_feedback", "property_commit", "page_wasm"):
+            metadata["frame_phases"] = browser.get("frame_phases")
+            for name in trace_metrics(fixture):
                 if (browser.get("timings", {}).get(name) or {}).get("count") != args.rounds:
                     metadata["errors"].append(f"Missing {name} samples for requested rounds")
             if browser.get("stress_cycles") != args.stress_cycles:
                 metadata["errors"].append("Host did not execute the requested number of mixed operations")
-            if not browser.get("revision_continuous") or not browser.get("stale_guard_ok") or not browser.get("data_arbitration_ok") or browser.get("browser_errors"):
+            if not browser.get("revision_continuous") or not browser.get("stale_guard_ok") or browser.get("browser_errors"):
                 metadata["errors"].append("WebView2 acceptance checks failed; inspect host-result.json")
+            if fixture["layout"] == "release":
+                if not browser.get("data_arbitration_ok"):
+                    metadata["errors"].append("Missing data arbitration evidence")
+            elif (browser.get("release") != fixture["release"] or not browser.get("reorder_undo_ok")
+                  or browser.get("rollback_checks") != args.stress_cycles // 5
+                  or (browser.get("frontend") or {}).get("painted_lvgl_release") != fixture["release"]):
+                metadata["errors"].append("Missing expected SDK, order or rollback evidence")
     if exit_code != 0:
         metadata["errors"].append(f"Editor process exit code {exit_code}")
     metadata["ok"] = not metadata["errors"]
@@ -639,6 +661,11 @@ def compare(args: argparse.Namespace) -> bool:
     return matches
 
 
+def trace_metrics(fixture: dict) -> tuple[str, ...]:
+    common = ("property_commit", "property_feedback")
+    return common if fixture["layout"] == "1x2000" else common + ("page_wasm",)
+
+
 def record(args: argparse.Namespace) -> bool:
     scenario, report = load_json(args.scenario), load_json(args.report)
     fixture = scenario_info(scenario)
@@ -652,7 +679,7 @@ def record(args: argparse.Namespace) -> bool:
     successful = browser.get("ok") is True and not (report.get("host") or {}).get("error")
     complete = successful and browser.get("run_id") == fixture["run_id"] and browser.get("stress_cycles") == fixture["stress_cycles"] and all(
         (browser.get("timings", {}).get(name) or {}).get("count") == fixture["rounds"]
-        for name in ("property_commit", "property_feedback", "page_wasm")
+        for name in trace_metrics(fixture)
     )
     args.out.mkdir(parents=True, exist_ok=False)
     for name, path in (("scenario.json", args.scenario), ("host-result.json", args.report)):
@@ -683,6 +710,9 @@ def compare_trace(args: argparse.Namespace) -> bool:
             raise ValueError("Only completed instrumented-source runs can be compared")
     for key in ("project_sha256", "rounds", "stress_cycles", "requested_viewport"):
         if old_run["fixture"][key] != new_run["fixture"][key]:
+            raise ValueError(f"Trace run fixture differs: {key}")
+    for key, default in (("layout", "release"), ("release", "9.5.0")):
+        if old_run["fixture"].get(key, default) != new_run["fixture"].get(key, default):
             raise ValueError(f"Trace run fixture differs: {key}")
     for key in ("prebuilt_host_sha256", "automation_overlay_sha256", "cache"):
         if old_run[key] != new_run[key]:

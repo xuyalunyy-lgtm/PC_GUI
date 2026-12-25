@@ -262,6 +262,27 @@
   }
 
   async function propertyEdit(id, value, sequence) {
+    const originalRecord = bridge._recordMessage;
+    let dispatched, acknowledged, requestId;
+    bridge._recordMessage = function (direction, message, bytes) {
+      const payload = message.payload || message.result;
+      if (direction === "out" && message.name === "apply_properties" && payload?.request_id) {
+        requestId = payload.request_id;
+        dispatched = now();
+      } else if (direction === "in" && message.type === "command_result" && requestId
+                 && payload?.request_id === requestId && payload.ok) acknowledged = now();
+      return originalRecord.call(this, direction, message, bytes);
+    };
+    try {
+      const result = await editInspectorText(id, value, sequence);
+      return {...result, input_dispatch: dispatched - result.input_at_ms,
+        dispatch_ack: acknowledged - dispatched, input_ack: acknowledged - result.input_at_ms};
+    } finally {
+      bridge._recordMessage = originalRecord;
+    }
+  }
+
+  async function editInspectorText(id, value, sequence) {
     const input = document.querySelector('#props [name="text"]');
     if (!input) throw new Error("Inspector text input is unavailable");
     input.focus();
@@ -276,6 +297,7 @@
       const node = sceneNode(id);
       return node && node.text === value;
     }, "local property preview", 1000);
+    const local = now() - feedbackStarted;
     // The local overlay must get a paint opportunity before measuring feedback.
     await frame();
     await frame();
@@ -296,7 +318,7 @@
         request_ids: requests.map(function (row) { return row.request_id; }),
       });
     }
-    return { feedback_ms: feedback, sequence: sequence };
+    return { feedback_ms: feedback, sequence: sequence, input_local: local, input_at_ms: feedbackStarted };
   }
 
   async function canvasNavigation() {
@@ -1291,7 +1313,7 @@
         const state = global.CanvasApp.getPerformanceSnapshot();
         return hasCurrentPreviewFrame(state)
           && programs.some(p => p.document_revision === editRevision && p.generation === state.painted_generation)
-          && sample().slice(0, 3).join() === "204,34,68";
+          && sample().join() === "206,32,66,255"; // #CC2244 after RGB565 bit replication
       }, "redone LVGL framebuffer", 10000);
       const settled = global.CanvasApp.getPerformanceSnapshot();
       checks.preview_edit_history = { ok: settled.scene_document_revision === editRevision && settled.painted_document_revision === editRevision, before: base,
@@ -1821,6 +1843,87 @@
     }
   }
 
+  // Run independently of scored iterations. Only the per-run disposable document
+  // created by the Python harness is eligible for a real disk save.
+  async function soakDaily(scenario, currentFrame) {
+    const minutes = Number(scenario.soak_minutes);
+    const path = scenario.document;
+    requireWorkflow(Number.isFinite(minutes) && minutes > 0 && scenario.layout === "daily" &&
+      path && path.replaceAll("\\", "/").endsWith("/fixture-" + scenario.run_id + "/project.json") &&
+      bridge.uiProjection.document_path === path, "Unsafe soak fixture path");
+    const pending = new Set();
+    const previous = bridge._recordMessage;
+    const counts = {};
+    const checkpoints = [];
+    let sent = 0, answered = 0, unmatched = 0, blocks = 0, saves = 0;
+    bridge._recordMessage = function (direction, message, bytes) {
+      if (direction === "out" && message.type === "command") {
+        const key = message.payload?.request_id;
+        if (!key || pending.has(key)) unmatched++;
+        pending.add(key);
+        counts[message.name] = (counts[message.name] || 0) + 1;
+        sent++;
+      } else if (direction === "in" && message.type === "command_result") {
+        if (!pending.delete((message.result || message).request_id)) unmatched++;
+        answered++;
+      }
+      return previous.call(this, direction, message, bytes);
+    };
+    const started = now();
+    let nextSave = started + 60000;
+    try {
+      do {
+        const p = blocks % 4;
+        const page = "page_" + p;
+        const id = "p" + p + "_btn_" + (1 + blocks % 43);
+        const read = () => bridge.snapshot.pages[p].widgets.find(w => w.id === id).text;
+        await command("set_page", {page});
+        await selectWidgets([id]);
+        requireWorkflow(currentPage() === page, "Soak page/selection drift");
+        const old = read();
+        const text = "持续编辑 " + blocks;
+        const revision = bridge.revision;
+        await command("apply_properties", {target_page: page, target_widget_id: id, target_ids: [id],
+          property_sequence: blocks + 1, interaction_id: "soak-" + blocks, patch: {text}});
+        await waitFor(() => read() === text, "soak edit");
+        await command("undo", {});
+        await waitFor(() => read() === old, "soak undo");
+        await command("redo", {});
+        await waitFor(() => read() === text && bridge.revision === revision + 3, "soak redo");
+        blocks++;
+        const finish = now() - started >= minutes * 60000;
+        if (finish || now() >= nextSave) {
+          requireWorkflow(bridge.uiProjection.document_path === path, "Soak project changed unexpectedly");
+          const result = await command("save", {});
+          requireWorkflow(result.path === path && result.dirty === false, "Soak save failed");
+          await currentFrame("soak checkpoint");
+          requireWorkflow(!browserErrors.length && !unmatched && !pending.size && sent === answered,
+            "Soak command, browser or response error");
+          saves++;
+          const row = {elapsed_ms: Math.round(now() - started), blocks, revision: bridge.revision, sent, answered,
+            painted_generation: global.CanvasApp.getPerformanceSnapshot().painted_generation};
+          checkpoints.push(row);
+          postAutomationProgress("soak_checkpoint", JSON.stringify(row));
+          nextSave += 60000;
+        }
+        if (finish) break;
+      } while (true);
+      const exported = await command("export_download", {});
+      await currentFrame("soak final saved revision");
+      const state = global.CanvasApp.getPerformanceSnapshot();
+      const telemetry = bridge.getTelemetry();
+      return {
+        ok: true, kind: "daily-soak", run_id: scenario.run_id, browser_errors: browserErrors.slice(),
+        active_page: currentPage(), revision: bridge.revision, revision_continuous: telemetry.revision_discontinuities === 0,
+        frontend: state, bridge: telemetry, fixture_page_widget_counts: bridge.snapshot.pages.map(p => p.widgets.length),
+        soak: {elapsed_ms: now() - started, blocks, operations: blocks * 5, sent, answered, pending: pending.size,
+          unmatched, counts, saves, checkpoints, exported_text: exported.text},
+      };
+    } finally {
+      bridge._recordMessage = previous;
+    }
+  }
+
   async function run(scenario) {
     scenario = scenario || {};
     if (scenario.kind === "project-resources") return runProjectResources(scenario);
@@ -1829,14 +1932,20 @@
     }
     if (scenario.kind === "editor-workflow") return runEditorWorkflow(scenario);
     const scaleMatrix = scenario.kind === "scale-matrix";
+    const daily = scenario.layout === "daily";
     if (scenario.capture_trace === true) trace = startTrace();
     const started = now();
     const frameDurations = [];
+    const framePhases = { startup: [], interaction: [], stress: [] };
+    let phase = "startup";
     let monitorFrames = true;
     let previousFrame = 0;
     function monitorFrame(timestamp) {
       if (!monitorFrames) return;
-      if (previousFrame) frameDurations.push(timestamp - previousFrame);
+      if (previousFrame) {
+        frameDurations.push(timestamp - previousFrame);
+        framePhases[phase].push(timestamp - previousFrame);
+      }
       previousFrame = timestamp;
       global.requestAnimationFrame(monitorFrame);
     }
@@ -1848,6 +1957,8 @@
       timings.property_wasm = [];
       timings.resize_wasm = [];
     }
+    const inputMetrics = ["input_local", "input_dispatch", "dispatch_ack", "input_ack"];
+    for (const key of inputMetrics) timings[key] = [];
     performanceEvidence = { rounds: 0, stress_cycles: 0, timings };
     // DOM startup initially sends ready before the WebView2 transport has
     // selected itself.  Repeat the handshake once automation is explicitly
@@ -1864,7 +1975,8 @@
     }, "initial bridge state", 30000);
     postAutomationProgress("initial_sync_received", "revision=" + bridge.revision);
     const initialRevision = bridge.revision;
-    await command("open_text", { text: JSON.stringify(scenario.project), discard: true });
+    if (daily) await command("open_file", {path: scenario.document, discard: true});
+    else await command("open_text", { text: JSON.stringify(scenario.project), discard: true });
     await waitFor(function () { return bridge.revision > initialRevision && currentPage(); }, "fixture load", 30000);
     postAutomationProgress("fixture_loaded", "revision=" + bridge.revision);
     const coldStart = now() - started;
@@ -1888,13 +2000,36 @@
         return hasCurrentPreviewFrame(state) && state.painted_lvgl_release === release;
       }, label, 30000);
     }
+    if (scenario.soak_minutes) {
+      monitorFrames = false;
+      await global.CanvasApp.startWasmPreview();
+      await scaleFrame("initial soak frame");
+      return soakDaily(scenario, scaleFrame);
+    }
     await setSelectedPage(firstPage, firstId);
     // The dedicated cross-SDK workload uses identical unbound widgets: LVGL 8
     // cannot express a V3 data contract. The release gate still runs all checks.
     const dataArbitrationOk = scaleMatrix ? null : await runDataArbitration();
+    let dailyEvidence;
     if (scaleMatrix) {
       await global.CanvasApp.startWasmPreview();
       await scaleFrame("first " + release + " frame");
+      if (daily) {
+        const ctx = document.getElementById("lvgl-canvas").getContext("2d");
+        const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(",");
+        const labels = (bridge.previewBase?.program?.ops || []).filter(op => op.op === "set_text").map(op => op.text);
+        requireWorkflow(labels.includes("运行正常") && labels.includes("已连接"), "Nested or overridden daily labels missing");
+        requireWorkflow(pixel(394, 304) === "255,0,255,255" && pixel(406, 304) === pixel(420, 304)
+          && pixel(406, 304) !== pixel(394, 304), "Daily transparent PNG did not paint");
+        const before = pixel(206, 270);
+        await command("set_preview_state", {state: "pressed"});
+        await waitFor(() => hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot()) && pixel(206, 270) !== before,
+          "daily button pressed state");
+        await command("set_preview_state", {state: "default"});
+        await waitFor(() => hasCurrentPreviewFrame(global.CanvasApp.getPerformanceSnapshot()) && pixel(206, 270) === before,
+          "daily button restored state");
+        dailyEvidence = {nested_override: true, png_alpha: true, pressed_restored: true};
+      }
       const order = () => bridge.snapshot.pages[firstIndex].widgets.map(w => w.id);
       const original = order();
       const expected = original.filter(id => id !== firstId).concat(firstId);
@@ -1910,6 +2045,7 @@
     await setSelectedPage(firstPage, firstId);
 
     const rounds = Math.max(1, Number(scenario.rounds || 1));
+    phase = "interaction";
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
       if (scaleMatrix) await selectWidgets(["p0_btn_43"]);
@@ -1942,6 +2078,9 @@
       const propertyResult = await propertyEdit(firstId, "自动化文本 " + round, round + 1);
       timings.property_feedback.push(propertyResult.feedback_ms);
       timings.property_commit.push(now() - began);
+      for (const name of inputMetrics) {
+        if (Number.isFinite(propertyResult[name])) timings[name].push(propertyResult[name]);
+      }
       if (scaleMatrix) {
         await scaleFrame("property WASM");
         timings.property_wasm.push(now() - began);
@@ -2026,6 +2165,7 @@
     const staleGuardOk = currentPage() === firstPage && (bridge.options.selected_ids || [])[0] === firstId;
 
     const stressCycles = Math.max(0, Number(scenario.stress_cycles || 0));
+    phase = "stress";
     let rollbackChecks = 0;
     let originalText;
     for (let index = 0; index < stressCycles; index += 1) {
@@ -2033,7 +2173,7 @@
       const step = Math.floor(index / 5);
       const pageIndex = step % pageCount;
       const page = String(scenario.project.pages[pageIndex].name);
-      const id = "p" + pageIndex + "_btn_" + (1 + step % 99);
+      const id = "p" + pageIndex + "_btn_" + (1 + step % (daily ? 43 : 99));
       if (index % 5 === 0 && pageCount === 1) await command("select", {ids: [firstId]});
       else if (index % 5 === 0) await command("set_page", { page: page });
       else if (index % 5 === 1) await command("select", { ids: [id] });
@@ -2089,6 +2229,12 @@
       stress_cycles: performanceEvidence.stress_cycles,
       fixture_page_widget_counts: fixturePageWidgetCounts,
       frame_count: frameDurations.length,
+      daily: dailyEvidence,
+      frame_phases: Object.fromEntries(Object.entries(framePhases).map(([name, samples]) => {
+        const long = samples.filter(duration => duration > 33);
+        return [name, {...summarize(samples), long_count: long.length, long_ratio: long.length / (samples.length || 1),
+          excess_ms: Number(long.reduce((sum, duration) => sum + duration - 33, 0).toFixed(2))}];
+      })),
       frame_p95_ms: Number(percentile(frameDurations, 0.95).toFixed(3)),
       long_frame_ratio: frameDurations.length ? Number((longFrames / frameDurations.length).toFixed(5)) : 1,
     };

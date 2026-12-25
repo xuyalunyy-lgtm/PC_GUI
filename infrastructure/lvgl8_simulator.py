@@ -4,7 +4,8 @@
 def config(width: int, height: int, memory_bytes: int) -> str:
     return f"""#ifndef LV_CONF_H
 #define LV_CONF_H
-#define LV_COLOR_DEPTH 32
+#define LV_COLOR_DEPTH 16
+#define LV_COLOR_16_SWAP 0
 #define LV_USE_GIF 1
 #define LV_USE_SNAPSHOT 1
 #define LV_MEM_SIZE ({memory_bytes}U)
@@ -19,6 +20,9 @@ def config(width: int, height: int, memory_bytes: int) -> str:
 MAIN = '''#include <SDL2/SDL.h>
 #include "ui_generated.h"
 #include "ui_user_hooks.h"
+#if LV_COLOR_DEPTH != 16 || LV_COLOR_16_SWAP
+#error SDL preview requires native RGB565 pixels
+#endif
 #ifdef UI_PREVIEW_MP4
 #include "video_target.h"
 #endif
@@ -57,7 +61,7 @@ int main(void) {
     if (!window) return 1;
     renderer = SDL_CreateRenderer(window, -1, 0);
     if (!renderer) return 1;
-    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING,
                                 UI_WIDTH, UI_HEIGHT);
     if (!texture) return 1;
     lv_init();

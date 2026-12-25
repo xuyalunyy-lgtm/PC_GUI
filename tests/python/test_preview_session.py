@@ -42,7 +42,10 @@ class PreviewSessionTests(unittest.TestCase):
         self.assertIn("ui_live_snapshot_target", source)
         self.assertIn("ui_live_fix_overlay_fonts", source)
         self.assertIn("lv_dropdown_get_list", source)
-        self.assertIn("lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888)", source)
+        self.assertIn("lv_snapshot_take(screen, LV_COLOR_FORMAT_RGB565)", source)
+        self.assertIn("lv_display_get_color_format(display) != LV_COLOR_FORMAT_RGB565", source)
+        self.assertIn("dst[0] = (b << 3) | (b >> 2)", source)
+        self.assertIn("dst[2] = (r << 3) | (r >> 2)", source)
         self.assertIn("ui_on_dropdown_font", source)
         self.assertIn("LV_EVENT_CLICKED", source)
         self.assertIn("lv_tick_elaps(frame_tick)", source)
@@ -50,6 +53,17 @@ class PreviewSessionTests(unittest.TestCase):
         self.assertIn("#define LV_USE_SDL 1", _lv_conf_text(320, 240))
         self.assertNotIn("#define LV_USE_WINDOWS 1", _lv_conf_text(320, 240, PREVIEW_BACKEND_SDL))
         self.assertIn("#define LV_USE_WINDOWS 1", _lv_conf_text(320, 240, PREVIEW_BACKEND_WINDOWS))
+
+    def test_native_simulators_use_rgb565(self):
+        from infrastructure import lvgl8_simulator
+
+        for backend in (PREVIEW_BACKEND_WINDOWS, PREVIEW_BACKEND_SDL):
+            self.assertIn("#define LV_COLOR_DEPTH 16", _lv_conf_text(321, 240, backend))
+        config = lvgl8_simulator.config(321, 240, 8 * 1024 * 1024)
+        self.assertIn("#define LV_COLOR_DEPTH 16", config)
+        self.assertIn("#define LV_COLOR_16_SWAP 0", config)
+        self.assertIn("SDL_PIXELFORMAT_RGB565", lvgl8_simulator.MAIN)
+        self.assertIn("rect.w * sizeof(*colors)", lvgl8_simulator.MAIN)
 
     def test_waiting_accepts_only_current_revision(self):
         session = PreviewSession()
@@ -297,27 +311,42 @@ class PreviewSessionTests(unittest.TestCase):
 class NativeVideoTests(unittest.TestCase):
     TEST_SUITE = "e2e"
 
+    def test_lvgl8_plays_odd_width_rgb565_video_and_releases_the_mp4(self):
+        self._check_video_eof("8.4.0")
+
     def test_eof_releases_the_mp4_and_keeps_the_last_frame_on_a_single_page(self):
+        self._check_video_eof("9.5.0")
+
+    def _check_video_eof(self, release):
         import _winapi
         import mmap
+        import os
         import shutil
         import struct
         import subprocess
         import time
         from infrastructure.lvgl_simulator import configure_and_build, find_embedded_runtime, find_executable
 
-        profile = find_embedded_runtime("9.5.0")
+        profile = find_embedded_runtime(release)
         if not profile:
-            self.skipTest("LVGL 9.5.0 native toolchain not installed")
+            self.skipTest(f"LVGL {release} native toolchain not installed")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             # Six progressively lighter solid gray frames, encoded locally with Media Foundation.
             media = root / "video.mp4"
             shutil.copyfile(Path(__file__).resolve().parents[1] / "fixtures/video-eof.mp4", media)
-            spec = {"page": "main", "framework": "lvgl", "lvgl_version": "9", "screen": {"width": 64, "height": 64},
-                    "widgets": [{"id": "clip", "type": "container", "width": 48, "height": 48,
+            spec = {"page": "main", "framework": "lvgl", "lvgl_version": release[0], "lvgl_release": release,
+                    "screen": {"width": 64, "height": 64},
+                    "widgets": [{"id": "clip", "type": "container", "width": 47, "height": 47,
                                  "native_mp4": media.name, "style": {"pad_all": 0, "border_width": 0}}]}
+            if release == "8.4.0":
+                spec["generator_api_version"] = 2
+            else:
+                spec["widgets"].append({"id": "swatch", "type": "container", "x": 48, "y": 48,
+                                        "width": 16, "height": 16,
+                                        "style": {"bg_color": "#2266AA", "radius": 0, "border_width": 0}})
             project = create_project(spec, root, profile, document_dir=root)
+            self.assertIn("#define LV_COLOR_DEPTH 16", (project.root / "lv_conf.h").read_text(encoding="utf-8"))
             code, output = configure_and_build(project, profile)
             self.assertEqual(code, 0, output[-3000:])
             name = "lvgl-eof-" + root.name
@@ -325,6 +354,7 @@ class NativeVideoTests(unittest.TestCase):
             header = struct.Struct("<6I")
             with mmap.mmap(-1, header.size + 64 * 64 * 4, tagname=name) as frame, log.open("wb") as stream:
                 proc = subprocess.Popen([str(find_executable(project)), "--frame-map", name], cwd=root,
+                                        env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software"),
                                         stdout=stream, stderr=stream, creationflags=subprocess.CREATE_NO_WINDOW)
                 try:
                     deadline = time.monotonic() + 12
@@ -333,6 +363,9 @@ class NativeVideoTests(unittest.TestCase):
                     self.assertIn(b"MP4 end: frames=6 ", log.read_bytes())
                     handle = _winapi.CreateFile(str(media), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
                     _winapi.CloseHandle(handle)
+                    self.assertIsNone(proc.poll())
+                    if release == "8.4.0":
+                        return  # Only the LVGL 9 simulator publishes a shared frame.
                     sequence = header.unpack_from(frame)[4]
                     deadline = time.monotonic() + 3
                     while header.unpack_from(frame)[4] == sequence and time.monotonic() < deadline:
@@ -342,6 +375,10 @@ class NativeVideoTests(unittest.TestCase):
                     self.assertGreater(refreshed, sequence)
                     pixel = header.size + 24 * stride + 24 * 4
                     self.assertTrue(all(170 <= value <= 220 for value in frame[pixel:pixel+3]))
+                    b, g, r, a = frame[pixel:pixel+4]
+                    self.assertEqual((b & 7, g & 3, r & 7, a), (b >> 5, g >> 6, r >> 5, 255))
+                    swatch = header.size + 56 * stride + 56 * 4
+                    self.assertEqual(tuple(frame[swatch:swatch+4]), (173, 101, 33, 255))
                     self.assertIsNone(proc.poll())
                 finally:
                     proc.terminate()

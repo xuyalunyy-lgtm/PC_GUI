@@ -6,7 +6,7 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import project_target
@@ -61,6 +61,28 @@ def _pixel_edits(spec, page_name, operations):
     return edits or None
 
 
+class _PreviewRequest(NamedTuple):
+    snapshot: dict
+    revision: int
+    page: str | None
+    runtime_revision: int
+    input_sequence: int
+    resources: ProjectAssets
+    release: str
+    font_design: dict | None
+    context: tuple | None
+    edits: dict | None
+    base_revision: int
+
+
+def _merge_pixel_edits(earlier, later):
+    """Compose absolute property replacements without changing an in-flight frame."""
+    merged = dict(earlier)
+    for widget_id, changes in later.items():
+        merged[widget_id] = {**merged.get(widget_id, {}), **changes}
+    return merged
+
+
 class PreviewCompiler:
     def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
                                resources: ProjectAssets, *, font_design: dict | None = None) -> dict[str, Any]:
@@ -94,6 +116,8 @@ class PreviewCompiler:
             preview_payload = {
                 "lvgl_release": target.release,
                 "lvgl8_gif_mode": preview_spec.get("lvgl8_gif_mode", "animate"),
+                "image_format": preview_spec.get("image_format", "ARGB8888"),
+                "image_formats": preview_spec.get("image_formats") or {},
                 "assets_scope": resources.token,
                 "screen": preview_spec.get("screen"),
                 "style": preview_spec.get("style"),
@@ -231,6 +255,8 @@ class PreviewCompiler:
 
     def _schedule_preview_compile(self, spec: dict[str, Any], revision: int, *, operations=None) -> None:
         """合并高频文档更新；后台只编译最新页面，旧结果绝不覆盖当前画面。"""
+        if self._closing:
+            return
         requested_page = self.current_page
         requested_run_mode = bool(self.run_mode)
         requested_runtime_revision = int(self._runtime_state_revision)
@@ -243,7 +269,13 @@ class PreviewCompiler:
         font_design = (project_for_display(spec) if requested_run_mode else spec) if spec.get("project_font") else None
         prepared = self._preview_source(spec, requested_page, requested_run_mode)
         with self._preview_compile_state_lock:
-            self._preview_compile_pending = (
+            base_revision = int(revision) - 1
+            pending = self._preview_compile_pending
+            if (edits and pending and pending.revision == base_revision and pending.resources is self._resources
+                    and pending.context == context and pending.edits):
+                edits = _merge_pixel_edits(pending.edits, edits)
+                base_revision = pending.base_revision
+            self._preview_compile_pending = _PreviewRequest(
                 prepared,
                 int(revision),
                 requested_page,
@@ -254,6 +286,7 @@ class PreviewCompiler:
                 font_design,
                 context,
                 edits,
+                base_revision,
             )
         previous = self._preview_compile_timer
         if previous is not None:
@@ -265,15 +298,17 @@ class PreviewCompiler:
                     with self._preview_compile_state_lock:
                         pending = self._preview_compile_pending
                         self._preview_compile_pending = None
-                        if pending is None:
+                        if pending is None or self._closing:
                             self._preview_compile_thread = None
                             return
                     (snapshot, requested_revision, requested_page, requested_runtime_revision,
-                     requested_input_sequence, resources, requested_release, font_design, context, edits) = pending
+                     requested_input_sequence, resources, requested_release, font_design, context, edits,
+                     base_revision) = pending
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
-                            compiled = self._reuse_pixel_preview(context, requested_revision, edits, snapshot, resources)
+                            compiled = self._reuse_pixel_preview(context, requested_revision, edits, snapshot, resources,
+                                                                 base_revision=base_revision)
                             if compiled is None:
                                 compiled = self._build_preview_program(snapshot, requested_page, resources,
                                     **({"font_design": font_design} if font_design is not None else {}))
@@ -312,14 +347,23 @@ class PreviewCompiler:
                         "error": compiled.get("preview_error") or compiled.get("preview_font_error") or "",
                         "metrics": {"preview_compile_ms": round(elapsed_ms, 3)},
                     }
-                    if compiled.get("op_edits") and self._canvas_bridge.supports_preview_edits:
+                    # The compiler can advance while a newer request suppresses publication.
+                    # Never ask the browser to reconstruct a frame it was not sent.
+                    base_generation = (compiled.get("preview_delta") or {}).get("base_generation")
+                    if (compiled.get("op_edits") and self._canvas_bridge.supports_preview_edits
+                            and self._published_preview_base == (context, base_revision, base_generation)):
                         # Preserve full programs for older hosts and every resync.
                         payload.pop("program")
-                        payload.update(op_edits=compiled["op_edits"], resource_scope=resources.token)
+                        payload.update(op_edits=compiled["op_edits"], resource_scope=resources.token,
+                                       preview_base_revision=base_revision)
                     if self._canvas_host is not None:
                         self._canvas_host.post_json(payload)
+                        self._published_preview_base = (context, requested_revision, payload["preview_generation"])
 
             with self._preview_compile_state_lock:
+                if self._closing or self._preview_compile_timer is not timer:
+                    return
+                self._preview_compile_timer = None
                 running = self._preview_compile_thread
                 if running is not None and running.is_alive():
                     return
@@ -334,15 +378,21 @@ class PreviewCompiler:
         geometry_only = edits and all("text" not in changes for changes in edits.values())
         timer = threading.Timer(0 if geometry_only else 0.04, start_worker)
         timer.daemon = True
-        self._preview_compile_timer = timer
-        timer.start()
+        with self._preview_compile_state_lock:
+            if self._closing:
+                self._preview_compile_pending = None
+                return
+            self._preview_compile_timer = timer
+            timer.start()
 
-    def _reuse_pixel_preview(self, context, revision, edits, spec, resources):
+    def _reuse_pixel_preview(self, context, revision, edits, spec, resources, *, base_revision=None):
         if not edits:
             return None
         from codegen.v3.preview_delta import index_edit_ops, update_indexed_ops
         previous = self._previous_design_frame
-        if not previous or previous[:2] != (context, revision - 1) or not previous[2]:
+        if base_revision is None:
+            base_revision = revision - 1
+        if not previous or previous[:2] != (context, base_revision) or not previous[2]:
             return None
         if any("text" in changes for changes in edits.values()):
             # A new character may require a different font subset. Never reuse

@@ -631,6 +631,8 @@ def lower_project(
     data_points = canonical_data_points(binding_project)
     string_capacity, event_queue_capacity, command_queue_capacity = _runtime_limits(project, len(data_points))
     return ProjectIR(
+        image_format=project.get("image_format", "ARGB8888"),
+        image_formats=frozen_map(project.get("image_formats") or {}),
         default_font_size=project_default_font_size(project),
         named_font_ids=tuple(sorted(project_named_fonts(project))),
         palettes=palettes(project), theme_slots=tuple(theme_slots(project)) if project.get("design_tokens") else (),

@@ -24,7 +24,7 @@ def build_probe(root, profile, major):
     alloc = "lv_mem_alloc" if eight else "lv_malloc_core"
     realloc = "lv_mem_realloc" if eight else "lv_realloc_core"
     config = root / "lv_conf.h"
-    config.write_text("#define LV_MEM_SIZE (2*1024*1024)\n#define LV_USE_SNAPSHOT 1\n#define LV_FONT_MONTSERRAT_28 1\n"
+    config.write_text("#define LV_COLOR_DEPTH 16\n#define LV_MEM_SIZE (2*1024*1024)\n#define LV_USE_SNAPSHOT 1\n#define LV_FONT_MONTSERRAT_28 1\n"
                       + ("" if eight else "#define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1\n"
                            "#define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk\n"))
     (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)

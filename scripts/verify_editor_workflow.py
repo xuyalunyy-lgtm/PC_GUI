@@ -179,11 +179,14 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
         runs = kernels.get("runs")
         if (not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs)
                 or [run.get("release") for run in runs] != ["8.4.0", "9.5.0", "8.4.0"]
-                or any(run.get("clicks") != 1 or run.get("resting") != [36, 104, 174, 255]
-                       or run.get("pressed") != [25, 204, 90, 255] for run in runs)
+                or any(run.get("clicks") != 1 or run.get("resting") != [33, 105, 173, 255]
+                       or run.get("pressed") != [24, 207, 90, 255] for run in runs)
                 or any(type(run.get("dragged_value")) is not int or not 60 < run["dragged_value"] <= 100
                        for run in runs[:2])):
             failures.append("Missing or stale dual-SDK framebuffer and input evidence")
+    history = checks.get("preview_edit_history")
+    if not isinstance(history, dict) or history.get("final_rgba") != [206, 32, 66, 255]:
+        failures.append("The redone #CC2244 fill did not produce its opaque RGB565 framebuffer color")
     frontend = browser.get("frontend") if isinstance(browser.get("frontend"), dict) else {}
     requested = frontend.get("requested_generation")
     painted = frontend.get("painted_generation")

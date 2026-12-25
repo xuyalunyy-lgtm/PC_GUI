@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from queue import Queue
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -65,6 +66,96 @@ class DualPreviewTests(unittest.TestCase):
                 def without_generation(ops):
                     return [{k: v for k, v in op.items() if k != "generation"} for op in ops]
                 self.assertEqual(without_generation(patched), without_generation(cold["ops"]))
+
+    def test_coalesced_pixel_edits_keep_original_base_and_do_not_cross_full_edits(self):
+        editor = self.editor
+        spec = project("9.5.0")
+        editor.current_page = "main"
+        with patch("application.preview_compiler.threading.Timer"):
+            def edit(revision, field, value):
+                nonlocal spec
+                ops = [{"op": "replace", "path": "/pages/0/widgets/0/" + field, "value": value}]
+                spec = apply_ops(spec, ops)
+                editor._schedule_preview_compile(spec, revision, operations=ops)
+                return editor._preview_compile_pending
+
+            first = edit(2, "width", 80)
+            edit(3, "x", 20)
+            last = edit(4, "width", 90)
+            self.assertEqual(first.edits, {"save": {"w": 80}})
+            self.assertEqual(last.base_revision, 1)
+            self.assertEqual(last.edits, {"save": {"x": 20, "w": 90}})
+            self.assertIsNone(edit(5, "style/bg_color", "#FFFFFF").edits)
+            after_style = edit(6, "height", 60)
+            self.assertEqual(after_style.base_revision, 5)
+            self.assertEqual(after_style.edits, {"save": {"h": 60}})
+            self.assertEqual(edit(9, "y", 50).base_revision, 8)
+
+    def test_suppressed_compile_is_never_a_browser_delta_base(self):
+        editor = self.editor
+        editor.current_page = "main"
+        doc = SimpleNamespace(spec=project("9.5.0"), revision=1)
+        host = Mock()
+        messages = Queue()
+        host.post_json.side_effect = messages.put
+        build = editor._build_preview_program
+
+        def update(width):
+            ops = [{"op": "replace", "path": "/pages/0/widgets/0/width", "value": width}]
+            doc.spec = apply_ops(doc.spec, ops)
+            doc.revision += 1
+            editor._schedule_preview_compile(doc.spec, doc.revision, operations=ops)
+
+        def interrupted(*args, **kwargs):
+            scene = build(*args, **kwargs)
+            if doc.revision == 1:
+                update(90)
+            return scene
+
+        with (patch.object(editor, "_document", doc), patch.object(editor, "_canvas_host", host),
+              patch.object(editor._canvas_bridge, "supports_preview_edits", True),
+              patch.object(editor, "_build_preview_program", side_effect=interrupted)):
+            editor._schedule_preview_compile(doc.spec, doc.revision)
+            first = messages.get(timeout=5)
+            self.assertEqual(first["document_revision"], 2)
+            self.assertNotIn("op_edits", first)
+            self.assertIn("ops", first["program"])
+            update(75)
+            second = messages.get(timeout=5)
+            self.assertNotIn("program", second)
+            self.assertEqual(second["preview_base_revision"], 2)
+            self.assertEqual(second["preview_delta"]["base_generation"], first["preview_generation"])
+            self.assertTrue(any(op.get("w") == {"kind": "px", "value": 75} for _, op in second["op_edits"]))
+
+    def test_diagnostics_wait_for_edits_but_not_selection_or_indefinite_typing(self):
+        editor = self.editor
+        doc = SimpleNamespace(spec=project("9.5.0"), revision=10)
+        clock = Mock()
+        clock.monotonic.return_value = 0.0
+        with (patch.object(editor, "_document", doc), patch.object(editor, "_on_ui", Mock()),
+              patch.object(editor, "_compute_ui_analysis", return_value={"key": 12}) as analyze,
+              patch.object(editor, "_emit_ui"), patch("application.ui_projection.time", clock),
+              patch("application.ui_projection.threading.Timer") as timer):
+            editor._schedule_ui_analysis()
+            callback = timer.call_args.args[1]
+            clock.monotonic.return_value = 0.15
+            doc.revision = 11
+            editor._schedule_ui_analysis()
+            clock.monotonic.return_value = 0.19
+            editor._schedule_ui_analysis()  # Only selection changed.
+            timer.assert_called_once()
+            clock.monotonic.return_value = 0.20
+            callback()
+            analyze.assert_not_called()
+            self.assertAlmostEqual(timer.call_args.args[0], 0.15)
+            clock.monotonic.return_value = 0.96
+            doc.revision = 12
+            editor._schedule_ui_analysis()
+            clock.monotonic.return_value = 1.0
+            callback()
+            analyze.assert_called_once()
+            self.assertEqual(analyze.call_args.args[1], 12)
+            self.assertIsNone(editor._ui_analysis_timer)
 
     def test_text_fast_path_falls_back_for_new_glyphs_or_custom_fonts(self):
         editor = self.editor
@@ -130,6 +221,27 @@ class DualPreviewTests(unittest.TestCase):
         self.assertEqual(len(paths), 3)
         self.assertNotEqual(paths[0], paths[1])
         self.assertEqual(paths[0], paths[2])
+
+    def test_image_format_overrides_invalidate_the_preview_cache_but_only_apply_to_v9_stills(self):
+        editor = self.editor
+        for release in ("9.5.0", "8.4.0"):
+            spec = project(release)
+            spec["pages"][0]["widgets"] = [
+                {"id": name, "type": "image", "width": 24, "height": 24, "asset": name + ext}
+                for name, ext in (("icon", ".png"), ("photo", ".jpg"), ("animation", ".gif"))
+            ]
+
+            def formats():
+                program = editor._build_preview_program(spec, "main", editor._resources)["preview_program"]
+                return [op.get("pixel_format") for op in program["ops"] if op["op"] == "load_image"]
+
+            self.assertEqual(formats(), [None] * 3)
+            spec["image_format"] = "auto"
+            self.assertEqual(formats(), ["auto", "auto", None] if release == "9.5.0" else [None] * 3)
+            spec["image_formats"] = {"icon.png": "RGB565A8", "photo.jpg": "RGB565"}
+            self.assertEqual(formats(), ["RGB565A8", "RGB565", None] if release == "9.5.0" else [None] * 3)
+            spec["image_formats"]["icon.png"] = "ARGB8888"
+            self.assertEqual(formats()[0], None)
 
     def test_meter_first_frame_and_unsupported_v8_settings(self):
         spec = project("8.4.0")

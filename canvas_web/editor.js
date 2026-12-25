@@ -890,6 +890,7 @@
     const scope = options.edit_scope || {};
     return {
       interaction_id: propertyInteraction,
+      document_open_revision: lastUiState?.document_open_revision,
       target_page: String(options.page || currentPageName() || ""),
       target_scope: scope && scope.kind === "component" ? String(scope.name || "") : "",
       target_widget_id: String(widgetId || ""),
@@ -1057,6 +1058,9 @@
         interaction_id: propertyInteraction,
         property_sequence: sequence,
       }, target)).then((result) => {
+        // A reply from an abandoned project must never requeue its values
+        // into the next inspector, even when page and widget IDs match.
+        if (target.document_open_revision !== lastUiState?.document_open_revision) return result;
         if (!result || result.ok === false || result.error) {
           propertyFailure = result || { error: "属性提交失败" };
           pendingPropertyPatch = Object.assign({}, patch, pendingPropertyPatch || {});
@@ -1349,7 +1353,16 @@
     const previous = lastUiState;
     lastUiState = next;
     if (fieldsChanged(previous, next, "revision", "document_open_revision")) compileFindings = [];
-    if (previous?.document_open_revision !== next.document_open_revision) recentProjectColors = [];
+    if (previous?.document_open_revision !== next.document_open_revision) {
+      recentProjectColors = [];
+      if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
+      if (propertyPreviewRaf) window.cancelAnimationFrame(propertyPreviewRaf);
+      propertyCommitTimer = propertyPreviewRaf = 0;
+      pendingPropertyPatch = pendingPropertyTarget = pendingPreviewPatch = propertyFailure = null;
+      pendingPreviewId = propertyInteraction = "";
+      composingProperty = false;
+      propertyInflight = [];
+    }
     if (previous && previous.document_open_revision !== next.document_open_revision && $("generate-target")?.open) {
       $("generate-target").close("cancel");
     }
@@ -1741,10 +1754,13 @@
     showPreviewFeedback("success", "视频已就绪 · 点「原生验证」播放");
   }
 
+  let imageTarget = null;
   function pickImage(replace) {
     const input = $("file-image");
     if (!input) return;
     input.dataset.replace = replace ? "1" : "0";
+    imageTarget = { ...capturePropertyTarget(lastUiState?.selected_widget?.id),
+      asset_context_token: lastUiState?.asset_context_token };
     input.click();
   }
 
@@ -2635,9 +2651,9 @@
     : { refresh() {} };
 
   $("btn-replace-video").addEventListener("click", () => { void pickVideo(lastUiState.selected_widget.id); });
-  $("btn-pick-image").addEventListener("click", (ev) => {
+  $("btn-pick-image").addEventListener("click", async (ev) => {
     ev.preventDefault();
-    pickImage(true);
+    if ((await flushPendingEdits()).ok) pickImage(true);
   });
   function setAllExternalControlProperties(checked) {
     const form = $("props");
@@ -2788,11 +2804,14 @@
   $("file-image").addEventListener("change", async (ev) => {
     const file = ev.target.files && ev.target.files[0];
     const replace = ev.target.dataset.replace === "1";
+    const target = imageTarget;
+    imageTarget = null;
     ev.target.value = "";
     if (!file) return;
     try {
       const data = await fileToBase64(file);
-      command("import_image", { filename: file.name, data: data, replace: replace });
+      const result = await commandAsync("import_image", { ...target, filename: file.name, data, replace });
+      if (!result.ok) showPreviewFeedback("error", result.error || "图片导入失败");
     } catch (err) {
       $("status").textContent = "读取图片失败: " + (err && err.message ? err.message : err);
     }

@@ -10,6 +10,25 @@ require(path.join(root, "preview_wasm/js/lvgl_preview_runtime.js"));
 const Runtime = globalThis.LvglPreviewRuntime;
 const RunInput = require(path.join(root, "canvas_web/run_input.js"));
 
+test("loading rejects stale kernels without the requested 16-bit display even with the correct release", async t => {
+  for (const [lvglRelease, version, factory] of [["8.4.0", 80400, "createLvglPreview8"], ["9.5.0", 90500, "createLvglPreview"]]) {
+    const original = globalThis[factory];
+    t.after(() => { if (original) globalThis[factory] = original; else delete globalThis[factory]; });
+    for (const depth of [undefined, 32, 16]) {
+      const failures = [];
+      globalThis[factory] = async () => ({
+        _js_preview_lvgl_version: () => version,
+        _js_preview_color_depth: depth === undefined ? undefined : () => depth,
+      });
+      const runtime = new Runtime({ lvglRelease, onError: error => failures.push(error) });
+      assert.equal(await runtime.load(), depth === 16);
+      assert.equal(Boolean(runtime.module), depth === 16);
+      if (depth !== 16) assert.match(failures[0].message, /RGB565/);
+      else assert.equal(failures.length, 0);
+    }
+  }
+});
+
 function eventDispatchHarness(runtime, runMode) {
   const sent = [];
   const bridge = { options: { run_mode: runMode }, intent: (intent) => sent.push(intent) };
@@ -283,7 +302,7 @@ for (const sdk of ["8.4.0", "9.5.0"]) {
     const pixel = x => [...runtime.copyFrame().slice((100 * 20 + x) * 4, (100 * 20 + x) * 4 + 3)];
     try {
       await runtime.applyProgram(program);
-      assert.deepEqual(pixel(20), [36, 104, 174]);
+      assert.deepEqual(pixel(20), [33, 105, 173]); // #2468ae on RGB565
       const next = { ...program, generation: 2, ops: ops.slice() };
       next.ops[slot] = { ...ops[slot], x: 56 };
       const index = runtime._handleToId;
@@ -293,7 +312,7 @@ for (const sdk of ["8.4.0", "9.5.0"]) {
       assert.equal(applied.delta, true);
       assert.equal(runtime._handleToId, index);
       assert.equal(runtime._geometryById.control2000.x, 56);
-      assert.deepEqual(pixel(72), [36, 104, 174]);
+      assert.deepEqual(pixel(72), [33, 105, 173]);
       assert.notDeepEqual(pixel(20), pixel(72));
     } finally { runtime.destroy(); }
   });
@@ -648,6 +667,7 @@ for (const release of ["8.4.0", "9.5.0"]) {
     const tick = () => runtime.module._js_preview_host_tick(runtime.host, 40);
     try {
       assert.equal(runtime.module._js_preview_lvgl_version(), release === "8.4.0" ? 80400 : 90500);
+      assert.equal(runtime.module._js_preview_color_depth(), 16);
       await runtime.applyProgram(program);
       runtime.setFocusChain(program);
       runtime.pollEvents();

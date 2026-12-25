@@ -5,7 +5,7 @@ import copy
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from application.component_locations import ComponentLocations
 from application.document_lifecycle import canonical_dsl_text
@@ -49,6 +49,15 @@ from domain.project import (
 )
 from domain.widget_content import DEFAULT_SAMPLES
 from infrastructure.project_assets import normalize_asset_name
+
+
+class _EditSnapshot(NamedTuple):
+    spec: dict
+    page: str
+    scope: dict | None
+    ids: tuple[str, ...]
+    primary: str | None
+    image: str | None
 
 
 class DocumentEditingMixin:
@@ -515,26 +524,38 @@ class DocumentEditingMixin:
         else:
             self._capture_save_baseline(path=self._document_path)
 
-    def _snapshot(self) -> tuple:
+    def _snapshot(self) -> _EditSnapshot:
         # ProjectDocument revisions are immutable after publication: edit
         # paths operate on a copy before replacing the root.  Keep the root
         # reference in history so a one-field edit does not clone a 2,000
         # widget project.
-        w, h = self._screen_size(self._document.spec)
-        return (self._document.spec, str(w), str(h), self.current_page)
+        # Widget IDs are only unique within a page or a component definition.
+        # Keep their owner and the primary selection together across history.
+        return _EditSnapshot(self._document.spec, self.current_page,
+                             dict(self._edit_scope) if self._edit_scope else None,
+                             tuple(self.selected_ids), self.selected_widget, self.selected_image_widget)
 
-    def _restore_snapshot(self, snapshot: tuple) -> None:
+    def _restore_snapshot(self, snapshot: _EditSnapshot) -> None:
         self._history_suspended = True
         try:
-            spec, _width, _height, page = snapshot
+            spec, page, scope, ids, primary, image = snapshot
             # project_id is the document's identity, not undoable content: an
             # undo after Save As must not hand the copy its original's ID back.
             current_id = str(self._document.spec.get("project_id") or "").strip()
             if current_id and isinstance(spec, dict) and spec.get("project_id") != current_id:
                 spec = {**spec, "project_id": current_id}
+            if self.current_page != page or self._edit_scope != scope:
+                self._run_epoch += 1
+                self._bump_runtime_state_revision()
             self.current_page = page
+            self._edit_scope = scope
+            self._definition_location_cache = None
+            self.selected_ids = list(ids)
+            self.selected_widget = primary
+            self.selected_image_widget = image
             self._sync_screen_state(spec)
             self._write_spec_to_editor(spec, sync_editor=True)
+            self._runtime_data.set_active_page(self._document.spec, str(page or ""))
             self.render_preview(spec)
         finally:
             self._history_suspended = False
@@ -545,10 +566,10 @@ class DocumentEditingMixin:
         self._property_interaction_id = ""
         self._ai_draft = None
 
-    def _push_history(self) -> None:
+    def _push_history(self, snapshot: _EditSnapshot | None = None) -> None:
         if not self._history_suspended:
             self._end_edit_group()
-            self._history.append(self._snapshot())
+            self._history.append(snapshot if snapshot is not None else self._snapshot())
             self._history = self._history[-50:]
             self._redo_history.clear()
 
@@ -606,9 +627,28 @@ class DocumentEditingMixin:
         # Page management is a design-time document change.  It must start
         # from an owned copy, never the copy-on-write view used by Run mode.
         project = normalize_project(self.read_spec())
-        self._push_history()
-        action(project)
-        validate_spec(project)
+        snapshot = self._snapshot()
+        # Page actions also change navigation. A rejected rename/delete must
+        # leave the existing redo branch and selection intact.
+        old_history, old_state = self._runtime_history, self._runtime_component_state
+        try:
+            action(project)
+            validate_spec(project)
+        except Exception:
+            self.current_page = snapshot.page
+            self.selected_ids = list(snapshot.ids)
+            self.selected_widget = snapshot.primary
+            self._runtime_history, self._runtime_component_state = old_history, old_state
+            raise
+        if project == self._document.spec:
+            return
+        self._push_history(snapshot)
+        if self.current_page != snapshot.page:
+            self._edit_scope = None
+            self._definition_location_cache = None
+            self.selected_ids = []
+            self.selected_widget = None
+            self.selected_image_widget = None
         self._write_spec_to_editor(project)
         self.render_preview(project)
 
@@ -914,9 +954,10 @@ class DocumentEditingMixin:
             if self.current_page == old:
                 self.current_page = str(project.get("initial_page") or remaining[0])
             self._runtime_history = [item for item in self._runtime_history if item != old]
-            for target in list(self._runtime_component_state):
-                if target.startswith(old + "/"):
-                    self._runtime_component_state.pop(target, None)
+            self._runtime_component_state = {
+                target: fields for target, fields in self._runtime_component_state.items()
+                if not target.startswith(old + "/")
+            }
             self.selected_widget = None
             self.selected_ids = []
 
@@ -937,11 +978,11 @@ class DocumentEditingMixin:
             raise ValueError(f"找不到控件: {old}")
         if any(item.get("id") == new for item in widgets):
             raise ValueError(f"控件 ID 已存在: {new}")
-        self._push_history()
         self._rewrite_widget_ids(spec, widgets, old, new)
+        validate_spec(spec)
+        self._push_history()
         self.selected_widget = new
         self.selected_ids = [new]
-        validate_spec(spec)
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
         self._set_status(f"控件已重命名为 {new}")

@@ -41,6 +41,8 @@ def _validate_release(dist: Path, runtime_source: Path, release: str, factory: s
         artifacts = info["artifacts"]
         if info.get("lvgl_version") != release or info.get("factory") != factory:
             errors.append(f"Expected LVGL {release} ({factory}) in build-info.json")
+        if info.get("color_depth") != 16 or info.get("display_format") != "RGB565":
+            errors.append(f"Expected RGB565 display for LVGL {release} in build-info.json")
         if not isinstance(artifacts, dict):
             raise ValueError("artifacts must be an object")
     except (OSError, ValueError, TypeError, KeyError) as exc:

@@ -19,19 +19,21 @@
     "9.5.0"
   ],
   "emcc": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.0 (a7c5deabd7c88ba1c38ebe988112256775f944c6)",
+  "color_depth": 16,
+  "display_format": "RGB565",
   "factory": "createLvglPreview8",
   "artifacts": {
     "lvgl_preview.js": {
-      "bytes": 17968,
-      "sha256": "69927df3dcb9e9bc7dcb6317404d9e113f855b5f6aeed1e7cde6244fe8374699"
+      "bytes": 18068,
+      "sha256": "b6a13903939545feb121744a61c9437414e0d0d2f8549cbe00996f9645f7be8f"
     },
     "lvgl_preview.wasm": {
-      "bytes": 1362726,
-      "sha256": "a8ad16a47a6828c1bf89b65507737196887a23ec8f0cd1175a5e997c3d9083cf"
+      "bytes": 1361489,
+      "sha256": "099c8c278d7a5dbaf26729a7426764783e38e0b61394b96a1b1176a6e762aab8"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 92613,
-      "sha256": "8976cbce7bf62cd6d051d6f794176945d6cfe62140eb18315db5f18d585f46a7"
+      "bytes": 93016,
+      "sha256": "cfdfb4bd7ad11a7e048d4c8b63f601788a1b6ba29dd1c0d1db72fa8b0677f375"
     }
   }
 }

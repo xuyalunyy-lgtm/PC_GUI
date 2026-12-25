@@ -32,7 +32,8 @@ class DistValidationTests(unittest.TestCase):
             if directory != self.dist:
                 for name in ARTIFACTS:
                     (directory / name).write_bytes((self.dist / name).read_bytes())
-            info = {"artifacts": metadata, "lvgl_version": release, "factory": factory}
+            info = {"artifacts": metadata, "lvgl_version": release, "factory": factory,
+                    "color_depth": 16, "display_format": "RGB565"}
             (directory / "build-info.json").write_text(json.dumps(info), encoding="utf-8")
             (directory / "THIRD_PARTY_LICENSES.txt").write_text("licenses", encoding="utf-8")
 
@@ -45,6 +46,17 @@ class DistValidationTests(unittest.TestCase):
 
     def test_complete_matching_publishables_pass(self) -> None:
         self.assertEqual(validate_dist(self.dist, self.source), [])
+
+    def test_matching_hashes_do_not_hide_an_old_display_configuration(self) -> None:
+        for directory in (self.dist, self.dist / "lvgl8"):
+            path = directory / "build-info.json"
+            original = json.loads(path.read_text(encoding="utf-8"))
+            for change in ({"color_depth": 32}, {"display_format": "ARGB8888"}):
+                with self.subTest(directory=directory, change=change):
+                    path.write_text(json.dumps({**original, **change}), encoding="utf-8")
+                    errors = validate_dist(self.dist, self.source)
+                    self.assertTrue(any("RGB565" in message for message in errors))
+            path.write_text(json.dumps(original), encoding="utf-8")
 
     def test_missing_directory_or_each_publishable_fails(self) -> None:
         self.assertTrue(validate_dist(self.root / "missing", self.source))

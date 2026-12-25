@@ -109,6 +109,20 @@ class WindowsBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "4 × 500"):
             baseline.scenario_info(scenario)
 
+    def test_daily_and_single_page_traces_require_matching_layout_and_exclude_soak(self):
+        from scripts.automation.webview2_automation import build_scenario
+
+        for layout in ("daily", "4x500", "1x2000"):
+            scenario = build_scenario(layout=layout, release="8.4.0")
+            info = baseline.scenario_info(scenario)
+            self.assertEqual(info["release"], "8.4.0")
+            self.assertEqual("page_wasm" in baseline.trace_metrics(info), layout != "1x2000")
+            scenario["layout"] = "daily" if layout != "daily" else "1x2000"
+            with self.assertRaises(ValueError):
+                baseline.scenario_info(scenario)
+        with self.assertRaisesRegex(ValueError, "Soak"):
+            baseline.scenario_info(build_scenario(layout="daily", soak_minutes=30))
+
     def test_record_keeps_failed_stock_report_separate_and_does_not_invent_observations(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

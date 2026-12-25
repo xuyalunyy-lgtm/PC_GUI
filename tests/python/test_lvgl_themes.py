@@ -387,8 +387,8 @@ const program = {json.dumps(program)};
 """
         out = subprocess.check_output(["node", "-e", script], cwd=ROOT, text=True).strip()
         rgba = json.loads(out.splitlines()[-1])
-        # #0B1220 -> [11, 18, 32, 255]
-        self.assertEqual(rgba, [11, 18, 32, 255])
+        # #0B1220 becomes (1, 4, 4) on RGB565, then expands for browser display.
+        self.assertEqual(rgba, [8, 16, 33, 255])
 
 
 if __name__ == "__main__":

@@ -145,3 +145,5 @@ class ProjectIR:
     # Inputs of domain.project.resolve_named_font, shared with font conversion.
     default_font_size: int = 14
     named_font_ids: tuple[str, ...] = ()
+    image_format: str = "ARGB8888"
+    image_formats: tuple[tuple[str, str], ...] = ()

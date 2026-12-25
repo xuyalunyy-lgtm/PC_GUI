@@ -52,6 +52,8 @@ Get-ChildItem -LiteralPath $output -Filter '*.zip' -File | ForEach-Object {
 
 ## 包含内容
 
+两个版本各有独立的 WASM、加载器、运行时脚本和 `build-info.json`。发布检查要求元数据包含 `color_depth=16` 和 `display_format=RGB565`，并验证实际文件散列。启动时还会向所加载内核读取版本和色深。升级时请完整解压到单独目录，避免混用旧内核和新脚本。
+
 只读网页、示例、字体、WASM 发布物与运行时 JS、C# 宿主源码及项目许可证放在 `_internal/`。打包与编辑器使用同一内置图片清单：`examples/*.json` 中的工程图片引用，加上 `demo.gif` 和 `placeholder.png`。缺少内置素材阻止构建，不携带无关的本地导入图片。
 
 启动编辑器不再把内置图片复制到旧共享目录；工程图片不放在程序安装位置。冻结包的自检分别验证随包原图、工程图片和字体转换。跨工程切换与共享图片确认迁入可用 `python scripts/verify_project_resources.py --exe build/windows/dist/LVGLGui/LVGLGui.exe` 实测。

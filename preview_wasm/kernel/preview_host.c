@@ -558,6 +558,21 @@ static void arc_value_label_cb(lv_event_t *e)
     refresh_arc_value_label((preview_object_t *)lv_event_get_user_data(e));
 }
 
+#if LV_COLOR_DEPTH != 16
+#error "The preview display requires an RGB565 LVGL build"
+#endif
+
+/* Rendering and blending happen in LVGL, in the target display format.
+ * Expand the final pixels only at the browser's ImageData boundary. */
+static inline void rgb565_to_rgba(uint8_t *dst, uint16_t pixel)
+{
+    const uint32_t r = pixel >> 11, g = (pixel >> 5) & 63u, b = pixel & 31u;
+    dst[0] = (uint8_t)((r << 3) | (r >> 2));
+    dst[1] = (uint8_t)((g << 2) | (g >> 4));
+    dst[2] = (uint8_t)((b << 3) | (b >> 2));
+    dst[3] = 255;
+}
+
 #if LVGL_VERSION_MAJOR == 8
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels)
 {
@@ -567,10 +582,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixe
         for(int x = area->x1; x <= area->x2; ++x, ++pixels) {
             if((unsigned)x >= host->width || (unsigned)y >= host->height) continue;
             uint8_t *dst = host->rgba + y * host->stride + x * 4;
-            dst[0] = pixels->ch.red;
-            dst[1] = pixels->ch.green;
-            dst[2] = pixels->ch.blue;
-            dst[3] = 255;
+            rgb565_to_rgba(dst, pixels->full);
         }
     }
     mark_dirty(host, area->x1, area->y1, area->x2, area->y2);
@@ -593,13 +605,11 @@ static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixe
     for(int32_t y = y1; y <= y2; y++) {
         for(int32_t x = x1; x <= x2; x++) {
             /* Direct mode flushes a dirty area but passes the whole draw buffer. */
-            size_t source_index = (size_t)y * source_stride + (size_t)x * 4u;
+            size_t source_index = (size_t)y * source_stride + (size_t)x * 2u;
             size_t target_index = (size_t)y * host->stride + (size_t)x * 4u;
-            /* XRGB8888 在 wasm little-endian 内存中的字节顺序为 B,G,R,X。 */
-            host->rgba[target_index + 0] = pixels[source_index + 2];
-            host->rgba[target_index + 1] = pixels[source_index + 1];
-            host->rgba[target_index + 2] = pixels[source_index + 0];
-            host->rgba[target_index + 3] = 255;
+            uint16_t pixel;
+            memcpy(&pixel, pixels + source_index, sizeof(pixel));
+            rgb565_to_rgba(host->rgba + target_index, pixel);
         }
     }
     mark_dirty(host, x1, y1, x2, y2);
@@ -679,9 +689,9 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     host->stride = width * 4u;
     host->buffer_bytes = (size_t)host->stride * height;
 #if LVGL_VERSION_MAJOR == 8
-    size_t draw_bytes = host->buffer_bytes;
+    size_t draw_bytes = (size_t)width * height * sizeof(lv_color_t);
 #else
-    size_t draw_bytes = (size_t)lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_XRGB8888) * height;
+    size_t draw_bytes = (size_t)lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_RGB565) * height;
 #endif
     host->draw_buffer = (uint8_t *)malloc(draw_bytes);
     host->rgba = (uint8_t *)calloc(1, host->buffer_bytes);
@@ -712,7 +722,7 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     }
     lv_display_set_default(host->display);
     lv_display_set_user_data(host->display, host);
-    lv_display_set_color_format(host->display, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_color_format(host->display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)draw_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(host->display, flush_cb);
 #endif
@@ -1077,24 +1087,32 @@ static void set_image_align(lv_obj_t *obj, int align)
 }
 
 #endif
-static int adopt_argb_image(preview_object_t *item, uint32_t width, uint32_t height,
-                            uint8_t *data, int align)
+typedef enum {
+    IMAGE_ARGB8888 = 0, IMAGE_AUTO = 1, IMAGE_RGB565 = 2, IMAGE_RGB565A8 = 3
+} preview_image_format_t;
+
+static int adopt_native_image(preview_object_t *item, uint32_t width, uint32_t height,
+                             uint8_t *data, int align, preview_image_format_t format)
 {
     release_object_resource(item);
     item->image_data = data;
 #if LVGL_VERSION_MAJOR == 8
+    (void)format;
     if(width > 2047 || height > 2047) { release_object_resource(item); return -5; }
     item->image_dsc.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
     item->image_dsc.header.w = width;
     item->image_dsc.header.h = height;
+    item->image_dsc.data_size = width * height * 3u;
 #else
     item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    item->image_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    item->image_dsc.header.cf = format == IMAGE_RGB565A8 ? LV_COLOR_FORMAT_RGB565A8 :
+                                format == IMAGE_RGB565 ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888;
     item->image_dsc.header.w = width;
     item->image_dsc.header.h = height;
-    item->image_dsc.header.stride = width * 4u;
+    item->image_dsc.header.stride = width * (format == IMAGE_ARGB8888 ? 4u : 2u);
+    item->image_dsc.data_size = height * (item->image_dsc.header.stride +
+                                         (format == IMAGE_RGB565A8 ? width : 0u));
 #endif
-    item->image_dsc.data_size = width * height * 4u;
     item->image_dsc.data = data;
 #if LVGL_VERSION_MAJOR == 8
     item->helper = lv_img_create(item->obj);
@@ -1108,15 +1126,49 @@ static int adopt_argb_image(preview_object_t *item, uint32_t width, uint32_t hei
     return 0;
 }
 
-int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint32_t handle,
-                                uint32_t width, uint32_t height, const uint8_t *rgba,
-                                uint32_t rgba_bytes, int align)
+static int set_image_rgba_format(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                 uint32_t width, uint32_t height, const uint8_t *rgba,
+                                 uint32_t rgba_bytes, int align, preview_image_format_t format)
 {
     if(!current_generation(host, generation)) return -2;
     preview_object_t *item = find_object(host, handle);
     if(!item || item->kind != PREVIEW_WIDGET_IMAGE || !rgba || !width || !height
        || width > rgba_bytes / 4u / height) return -5;
-    size_t required = (size_t)width * height * 4u;
+#if LVGL_VERSION_MAJOR == 8
+    /* v8 true-color alpha is a packed color followed by alpha, per pixel. */
+    if(width > 2047 || height > 2047) return -5;
+    const size_t required = (size_t)width * height * 3u;
+    uint8_t *data = malloc(required);
+    if(!data) return -8;
+    for(size_t i = 0, src = 0; i < required; i += 3u, src += 4u) {
+        lv_color_t color = lv_color_make(rgba[src], rgba[src + 1], rgba[src + 2]);
+        memcpy(data + i, &color.full, sizeof(color.full));
+        data[i + 2] = rgba[src + 3];
+    }
+#else
+    const size_t count = (size_t)width * height;
+    if(format == IMAGE_AUTO) {
+        format = IMAGE_RGB565;
+        for(size_t i = 0; i < count; ++i) {
+            if(rgba[4u * i + 3u] != 255) { format = IMAGE_RGB565A8; break; }
+        }
+    }
+    if(format > IMAGE_RGB565A8 || width > UINT16_MAX / (format == IMAGE_ARGB8888 ? 4u : 2u)
+       || height > UINT16_MAX) return -5;
+    if(format == IMAGE_RGB565 || format == IMAGE_RGB565A8) {
+        /* Same layout as infrastructure/image_pixels.py. The alpha plane starts
+         * after all color rows, including when the image has an odd width. */
+        uint8_t *pixels = malloc(count * (format == IMAGE_RGB565A8 ? 3u : 2u));
+        if(!pixels) return -8;
+        for(size_t i = 0; i < count; ++i) {
+            const uint8_t *p = rgba + 4u * i;
+            pixels[2u * i] = (uint8_t)(((p[1] & 28u) << 3) | (p[2] >> 3));
+            pixels[2u * i + 1u] = (uint8_t)((p[0] & 248u) | (p[1] >> 5));
+            if(format == IMAGE_RGB565A8) pixels[2u * count + i] = p[3];
+        }
+        return adopt_native_image(item, width, height, pixels, align, format);
+    }
+    size_t required = count * 4u;
     uint8_t *data = malloc(required);
     if(!data) return -8;
     for(size_t i = 0; i < required; i += 4u) {
@@ -1125,15 +1177,25 @@ int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint3
         data[i + 2] = rgba[i];
         data[i + 3] = rgba[i + 3];
     }
-    return adopt_argb_image(item, width, height, data, align);
+#endif
+    return adopt_native_image(item, width, height, data, align, format);
 }
 
-int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32_t handle,
-                               const uint8_t *bytes, uint32_t byte_count, int align)
+int preview_host_set_image_rgba(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                uint32_t width, uint32_t height, const uint8_t *rgba,
+                                uint32_t rgba_bytes, int align)
+{
+    return set_image_rgba_format(host, generation, handle, width, height, rgba, rgba_bytes, align, IMAGE_ARGB8888);
+}
+
+static int set_image_png_format(preview_host_t *host, uint32_t generation, uint32_t handle,
+                                const uint8_t *bytes, uint32_t byte_count, int align,
+                                preview_image_format_t format)
 {
     if(!current_generation(host, generation)) return -2;
     if(!bytes || byte_count == 0) return -5;
 #if LVGL_VERSION_MAJOR == 8
+    (void)format;
     unsigned char *decoded = NULL;
     unsigned width = 0, height = 0;
     unsigned err = lodepng_decode32(&decoded, &width, &height, bytes, byte_count);
@@ -1158,6 +1220,11 @@ int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32
         return -9;
     }
     uint8_t *pixels = buf->data;
+    if(format != IMAGE_ARGB8888) {
+        int rc = set_image_rgba_format(host, generation, handle, width, height, pixels, buf->data_size, align, format);
+        lv_draw_buf_destroy(buf);
+        return rc;
+    }
     const size_t size = (size_t)width * height * 4u;
     for(size_t i = 0; i < size; i += 4u) {
         uint8_t red = pixels[i];
@@ -1172,8 +1239,15 @@ int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32
 #else
     (void)handle;
     (void)align;
+    (void)format;
     return -7;
 #endif
+}
+
+int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32_t handle,
+                               const uint8_t *bytes, uint32_t byte_count, int align)
+{
+    return set_image_png_format(host, generation, handle, bytes, byte_count, align, IMAGE_ARGB8888);
 }
 
 int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32_t handle,
@@ -1826,6 +1900,7 @@ EXPORT int js_preview_lvgl_version(void)
 {
     return LVGL_VERSION_MAJOR * 10000 + LVGL_VERSION_MINOR * 100 + LVGL_VERSION_PATCH;
 }
+EXPORT int js_preview_color_depth(void) { return LV_COLOR_DEPTH; }
 EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
 EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
 EXPORT void js_preview_host_begin_rebuild(preview_host_t *host)
@@ -2013,8 +2088,8 @@ static int apply_image_scale(preview_host_t *host, uint32_t id, int rc, int scal
     }
     return rc;
 }
-EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a, int scale) {
-    return apply_image_scale(h, id, preview_host_set_image_rgba(h, g, id, w, he, p, n, a), scale);
+EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a, int scale, int format) {
+    return apply_image_scale(h, id, set_image_rgba_format(h, g, id, w, he, p, n, a, format), scale);
 }
 EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale, int first_frame) {
     int rc = preview_host_set_image_gif(h, g, id, p, n, a);
@@ -2028,8 +2103,8 @@ EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t
 #endif
     return apply_image_scale(h, id, rc, scale);
 }
-EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale) {
-    return apply_image_scale(h, id, preview_host_set_image_png(h, g, id, p, n, a), scale);
+EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale, int format) {
+    return apply_image_scale(h, id, set_image_png_format(h, g, id, p, n, a, format), scale);
 }
 EXPORT int js_preview_host_load_font(preview_host_t *h, uint32_t g, int size, int family, const uint8_t *p, uint32_t n) { return preview_host_load_font(h, g, size, family, p, n); }
 EXPORT int js_preview_host_set_default_font(preview_host_t *h, uint32_t g, int size, int family) { return preview_host_set_default_font(h, g, size, family); }

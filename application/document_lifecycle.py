@@ -365,6 +365,13 @@ class RecoveryStore:
 
     def clear_if_matches(self, fingerprint: str) -> None:
         """正式保存成功后清理与该指纹一致的草稿。"""
+        self._clear_draft(fingerprint)
+
+    def discard_current_draft(self) -> None:
+        """A confirmed save, discard or undo to clean supersedes even an older on-disk draft."""
+        self._clear_draft(None)
+
+    def _clear_draft(self, fingerprint: str | None) -> None:
         # Serialize cleanup with the writer.  Otherwise a save can delete the
         # current draft while an older recovery write is still in flight, and
         # that writer can recreate the stale draft immediately afterwards.
@@ -377,15 +384,13 @@ class RecoveryStore:
                 self._pending = None
             folder = self.session_dir
             current = folder / "draft.json"
-            if not current.is_file():
-                return
             try:
-                data = json.loads(current.read_text(encoding="utf-8"))
-                if str(data.get("content_fingerprint") or "") == fingerprint:
-                    current.unlink(missing_ok=True)
-                    prev = folder / "draft.prev.json"
-                    if prev.is_file():
-                        prev.unlink(missing_ok=True)
+                if fingerprint is not None:
+                    data = json.loads(current.read_text(encoding="utf-8"))
+                    if str(data.get("content_fingerprint") or "") != fingerprint:
+                        return
+                (folder / "draft.prev.json").unlink(missing_ok=True)
+                current.unlink(missing_ok=True)
             except (OSError, json.JSONDecodeError):
                 pass
 

@@ -223,8 +223,22 @@ class UiProjectionMixin:
     def _schedule_ui_analysis(self) -> None:
         # Only one diagnostic pass may compete with the command and preview
         # threads. Read the newest immutable revision when the timer fires.
-        if self._closing or self._on_ui is None or self._ui_analysis_running or self._ui_analysis_timer is not None:
+        if self._closing or self._on_ui is None or self._ui_analysis_running:
             return
+        now = time.monotonic()
+        # Selection updates do not postpone diagnostics. Give bursts of actual
+        # edits a quiet period, bounded so continuous typing still gets checks.
+        if self._ui_analysis_timer is None or self._ui_analysis_revision != self._document.revision:
+            self._ui_analysis_revision = self._document.revision
+            self._ui_analysis_changed_at = now
+        if self._ui_analysis_timer is not None:
+            return
+
+        def schedule(delay: float) -> None:
+            timer = threading.Timer(delay, finish)
+            timer.daemon = True
+            self._ui_analysis_timer = timer
+            timer.start()
 
         def finish() -> None:
             with self._command_lock:
@@ -234,6 +248,10 @@ class UiProjectionMixin:
                 resources = self._resources
                 cached = getattr(self, "_ui_analysis_cache", None)
                 if self._closing or (cached is not None and cached.get("key") == revision):
+                    return
+                delay = min(self._ui_analysis_changed_at + 0.20, now + 1.0) - time.monotonic()
+                if delay > 0.001:
+                    schedule(delay)
                     return
                 change_set = self._last_change_set
                 self._ui_analysis_running = True
@@ -252,10 +270,7 @@ class UiProjectionMixin:
                             self._ui_analysis_spec = snapshot
                             self._emit_ui(include_scene=False, include_analysis=True)
 
-        timer = threading.Timer(0.15, finish)
-        timer.daemon = True
-        self._ui_analysis_timer = timer
-        timer.start()
+        schedule(0.20)
 
     def ui_state(
         self,

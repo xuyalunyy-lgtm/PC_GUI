@@ -192,6 +192,12 @@ def _check_masks(fixture: SsimFixture, program: dict) -> None:
             )
 
 
+def _display_rgb(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Reference colours after RGB565 quantization and the RGBA readback."""
+    r, g, b = rgb
+    return (r & 0xf8) | (r >> 5), (g & 0xfc) | (g >> 6), (b & 0xf8) | (b >> 5)
+
+
 def gif_timeline(path: Path) -> tuple[list[int], list[set[tuple[int, int, int]]]]:
     """Frame delays of an endlessly looping GIF and, per frame, the colours no other frame contains."""
     with Image.open(path) as image:
@@ -202,7 +208,7 @@ def gif_timeline(path: Path) -> tuple[list[int], list[set[tuple[int, int, int]]]
         for index in range(image.n_frames):
             image.seek(index)
             durations.append(int(image.info.get("duration") or 0))
-            colours.append({colour for _, colour in image.convert("RGB").getcolors(image.width * image.height)})
+            colours.append({_display_rgb(colour) for _, colour in image.convert("RGB").getcolors(image.width * image.height)})
     # LVGL 9.5 keeps the previous frame's delay while the last frame shows.
     if len(durations) < 2 or min(durations) <= 0 or durations[-1] != durations[-2]:
         raise ValueError(f"{path.name}: needs 2+ frames with positive delays and equal last two delays: {durations}")
@@ -313,7 +319,7 @@ def verify_fixture(fixture: SsimFixture, *, with_native: bool = True, release: s
         for capture in (*native_frames.values(), *wasm_frames.values()):
             image = Image.frombytes("RGBA", (width, height), capture.read_bytes())
             colors = image.convert("RGB").getcolors(width * height)
-            if not any(count >= 32 and color == (255, 0, 204) for count, color in colors):
+            if not any(count >= 32 and color == _display_rgb((255, 0, 204)) for count, color in colors):
                 raise AssertionError(f"{capture}: missing focused outline pixels")
     results = []
     for at in sorted(wasm_frames):

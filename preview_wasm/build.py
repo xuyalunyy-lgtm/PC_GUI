@@ -131,6 +131,8 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False, release: str = "9
         **lock,
         "emcc": version,
         "lvgl_version": release,
+        "color_depth": 16,
+        "display_format": "RGB565",
         "factory": factory,
         "flags": [flag.replace("createLvglPreview", factory) for flag in lock["flags"]],
         "artifacts": {

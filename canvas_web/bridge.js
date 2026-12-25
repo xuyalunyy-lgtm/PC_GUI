@@ -224,7 +224,9 @@
         if (message.op_edits) {
           const base = this.previewBase;
           if (message.page !== this.options.page || message.resource_scope !== this.options.asset_context_token) return;
-          if (!base || base.release !== release || base.revision !== revision - 1 || base.program.generation !== message.preview_delta?.base_generation
+          const baseRevision = message.preview_base_revision ?? revision - 1;
+          if (!base || base.release !== release || base.revision !== baseRevision || baseRevision >= revision
+              || base.program.generation !== message.preview_delta?.base_generation
               || base.program.initial_page !== message.page || base.program.resource_scope !== message.resource_scope) {
             this.requestFullSync();
             return;

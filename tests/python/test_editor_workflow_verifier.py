@@ -25,10 +25,11 @@ def passing_report(run_id="this-run"):
     report["browser"]["checks"]["getting_started"].update(
         widget="save", before_x=16, after_x=40, actions=["open_example"])
     report["browser"]["checks"]["preview_kernels"]["runs"] = [
-        {"release": release, "clicks": 1, "resting": [36, 104, 174, 255],
-         "pressed": [25, 204, 90, 255], "dragged_value": 80}
+        {"release": release, "clicks": 1, "resting": [33, 105, 173, 255],
+         "pressed": [24, 207, 90, 255], "dragged_value": 80}
         for release in ("8.4.0", "9.5.0", "8.4.0")
     ]
+    report["browser"]["checks"]["preview_edit_history"]["final_rgba"] = [206, 32, 66, 255]
     return report
 
 
@@ -67,11 +68,18 @@ LV_STYLE_CONST_INIT(ui_style_first, (void *)ui_style_first_props);
 
     def test_dual_sdk_requires_real_pixels_single_click_and_held_slider(self):
         for field, stale in (("release", "9.5.0"), ("resting", None), ("pressed", [36, 104, 174, 255]),
+                             ("resting", [36, 104, 174, 255]), ("pressed", [24, 207, 90, 254]),
                              ("clicks", 2), ("dragged_value", 25)):
             with self.subTest(field=field):
                 report = passing_report()
                 report["browser"]["checks"]["preview_kernels"]["runs"][0][field] = stale
                 self.assertTrue(verifier.validate_workflow(report, "this-run"))
+
+    def test_redone_fill_requires_exact_opaque_rgb565(self):
+        for stale in (None, [204, 34, 68, 255], [206, 32, 66, 0]):
+            report = passing_report()
+            report["browser"]["checks"]["preview_edit_history"]["final_rgba"] = stale
+            self.assertTrue(verifier.validate_workflow(report, "this-run"))
 
     def test_guide_and_nested_location_reject_incomplete_evidence(self):
         for check, key, value in (("component_impact", "instances", 2), ("component_impact", "path", ["inner"]),

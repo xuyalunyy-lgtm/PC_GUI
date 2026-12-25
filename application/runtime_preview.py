@@ -1407,11 +1407,15 @@ class RuntimePreview(PreviewCompiler):
             self._runtime_timeout_timer = None
             if previous is not None and previous is not threading.current_thread():
                 previous.cancel()
-            if delay is None:
+            if delay is None or self._closing:
                 return
 
             def expire() -> None:
                 with self._command_lock:
+                    # cancel() cannot stop a callback already waiting on the
+                    # command lock during shutdown or a project replacement.
+                    if self._closing or self._runtime_timeout_timer is not timer:
+                        return
                     expired = self._runtime_data.tick()
                     expired_commands = self._runtime_commands.tick()
                     if expired or expired_commands:

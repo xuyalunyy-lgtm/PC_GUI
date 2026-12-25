@@ -1,7 +1,11 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
-#define LV_COLOR_DEPTH 32
+#define LV_COLOR_DEPTH 16
+#ifdef PREVIEW_LVGL8
+/* The software display consumes native RGB565, before any board bus swap. */
+#define LV_COLOR_16_SWAP 0
+#endif
 #define LV_USE_SNAPSHOT 1
 /* LVGL allocates with the C library's malloc, so WebAssembly memory grows as a
    preview needs it (-sALLOW_MEMORY_GROWTH=1). The built-in pool reserved a fixed

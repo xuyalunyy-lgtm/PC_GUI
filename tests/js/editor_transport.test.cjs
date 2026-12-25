@@ -493,6 +493,11 @@ test("compact preview edits preserve the base and recover when a revision was mi
   bridge.handleInbound({ ...programEdit, document_revision: 8, preview_delta: { base_generation: 4 } });
   assert.equal(sent.at(-1).type, "request_full_sync");
   assert.equal(program.generation, 3);
+  bridge.handleInbound({ ...programEdit, document_revision: 8, preview_base_revision: 6,
+    preview_generation: 5, preview_delta: { base_generation: 3 }, op_edits: [[0, { op: "reset", generation: 5 }]] });
+  assert.equal(program.generation, 5);
+  assert.equal(program.ops[0].generation, 5);
+  assert.equal(base.ops[0].generation, 2);
 });
 
 test("compact edits cannot reuse a previous SDK's base, even with the same resource scope and generation", () => {

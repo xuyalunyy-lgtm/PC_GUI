@@ -43,7 +43,6 @@ from domain.project import (
     ensure_page_keyboard_links,
     validate_spec,
     widget_parent_id,
-    widgets_by_id,
 )
 from infrastructure.project_assets import AssetConflict, ProjectAssets, import_project_mp4, iter_asset_refs, normalize_asset_name
 from infrastructure.publication import PublicationConflict, file_digest, publish_files, recover_publication
@@ -440,18 +439,36 @@ class ProjectIO:
         if self.run_mode:
             self._set_status("运行模式为只读，请切换到设计模式")
             return
+        # FileReader returns asynchronously. Verify the original destination
+        # before writing a file, even when both documents use the same IDs.
+        scope = (self._edit_scope or {}).get("name", "")
+        if (payload.get("document_open_revision", self._document_open_revision) != self._document_open_revision
+                or payload.get("asset_context_token", self._resources.token) != self._resources.token
+                or payload.get("target_page", self.current_page) != self.current_page
+                or payload.get("target_scope", scope) != scope
+                or payload.get("target_ids", self.selected_ids) != self.selected_ids):
+            raise ValueError("图片导入已过期：工程、页面或选区已切换，请重新选择图片")
         filename = str(payload.get("filename") or payload.get("name") or "image.png")
         raw = payload.get("data") or payload.get("bytes") or ""
         if isinstance(raw, str):
             raw = base64.b64decode(raw)
         else:
             raw = bytes(raw or b"")
-        asset = self._resources.import_image(filename, raw)
-        replace = bool(payload.get("replace"))
         spec = self.read_spec()
         selected = self._selected_widget_dict(spec)
-        if replace and selected and selected.get("type") == "image":
-            self.apply_widget_patch({"asset": asset})
+        replacing = bool(payload.get("replace"))
+        if replacing and (not selected or selected.get("type") != "image"
+                          or (payload.get("target_widget_id") and payload["target_widget_id"] != selected["id"])):
+            raise ValueError("要替换的图片已变更，请重新选择图片控件")
+        asset = self._resources.import_image(filename, raw)
+        if replacing:
+            # A missing file may have been restored with the same name or
+            # replaced externally. Its DSL reference is still identical.
+            if selected.get("asset") == asset:
+                self._set_project_assets(replace(self._resources, token=uuid.uuid4().hex))
+                self.render_preview()
+            else:
+                self.apply_widget_patch({"asset": asset})
             self._set_status(f"已导入图片 {asset}")
             return
         widgets = self._active_widgets(spec)
@@ -459,10 +476,11 @@ class ProjectIO:
         _prefix, _text, width, height = self._widget_place_defaults("image", spec, asset)
         parent = self._nest_parent_id(spec)
         if parent:
+            from domain.layout_engine import resolve_page_layout
             siblings = [item for item in widgets if widget_parent_id(item) == parent]
-            host = widgets_by_id(widgets).get(parent) or {}
-            x = min(8 + ((len(siblings) % 3) * 12), max(0, int(host.get("width") or width) - width))
-            y = min(8 + ((len(siblings) // 3) * 28), max(0, int(host.get("height") or height) - height))
+            host = resolve_page_layout(spec, {"widgets": widgets}, copy_data=False).widgets[parent]
+            x = min(8 + ((len(siblings) % 3) * 12), max(0, host.w - width))
+            y = min(8 + ((len(siblings) // 3) * 28), max(0, host.h - height))
         else:
             x = min(8 + ((len(widgets) % 3) * 12), max(0, int(screen["width"]) - width))
             y = min(8 + ((len(widgets) // 3) * 42), max(0, int(screen["height"]) - height))
@@ -494,15 +512,21 @@ class ProjectIO:
         # Undo/redo shares immutable branches with the saved document. A
         # different value proves an edit without formatting the whole DSL.
         # Equal values still require the byte check (key order, 1 vs 1.0).
+        was_dirty = self._dirty
         saved = self._saved_spec
         if canonical_text is None and saved is not None and saved != self._document.spec:
             self._dirty = True
         else:
             current = self._current_fingerprint(canonical_text=canonical_text)
             self._dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
-        self._schedule_recovery_draft()
+        if was_dirty and not self._dirty:
+            self._recovery.discard_current_draft()
+        else:
+            self._schedule_recovery_draft()
 
     def _capture_save_baseline(self, *, path: Path | None, disk_digest: str | None = None) -> None:
+        if self._dirty or self._dsl_draft:
+            self._recovery.discard_current_draft()
         self._document_path = Path(path).absolute() if path else None
         self._saved_spec = self._document.spec
         self._saved_fingerprint = self._current_fingerprint()
@@ -620,8 +644,9 @@ class ProjectIO:
         else:
             if self._preflight_request is not None:
                 self._preflight_request.cancelled.set()
-            if self._run_controller.current is not None:
+            if self._run_controller.current is not None or self._simulator_process is not None:
                 self._reset_lvgl_validation()
+            self._end_edit_group()
             self._history.clear()
             self._redo_history.clear()
             # Opening a file changes its identity without breaking revision
@@ -643,6 +668,7 @@ class ProjectIO:
         self.selected_widget = None
         self.selected_image_widget = None
         self._edit_scope = None
+        self._definition_location_cache = None
         self.framework_var.set("lvgl")
         self.target_version_var.set(f"LVGL {project_target(project).release}")
         screen = project.get("screen", {"width": 320, "height": 240})
@@ -874,7 +900,8 @@ class ProjectIO:
         current = self._current_fingerprint()
         self._dirty = current != self._saved_fingerprint
         if not self._dirty:
-            self._recovery.clear_if_matches(fingerprint_before_write)
+            self._end_edit_group()
+            self._recovery.discard_current_draft()
         else:
             self._schedule_recovery_draft()
         self._set_status(f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
@@ -956,8 +983,9 @@ class ProjectIO:
             return {"ok": False, "error": f"草稿无法恢复: {exc}"}
         self._set_project_assets(resources)
         self._apply_validated_project(project, keep_history=False)
-        if draft.current_page:
-            self.current_page = draft.current_page
+        if draft.current_page and draft.current_page != self.current_page and any(
+                page.get("name") == draft.current_page for page in project.get("pages", [])):
+            self._select_page(draft.current_page)
         self._document_path = path
         self._saved_spec = None  # A recovery draft carries the saved digest, not the saved root.
         self._saved_fingerprint = str(draft.saved_fingerprint or "")
@@ -1002,11 +1030,16 @@ class ProjectIO:
             self._closing = True
             if self._preflight_request is not None:
                 self._preflight_request.cancelled.set()
-            if self._run_controller.current is not None:
+            if self._run_controller.current is not None or self._simulator_process is not None:
                 self._reset_lvgl_validation()
             if self._ui_analysis_timer is not None:
                 self._ui_analysis_timer.cancel()
                 self._ui_analysis_timer = None
+            with self._preview_compile_state_lock:
+                if self._preview_compile_timer is not None:
+                    self._preview_compile_timer.cancel()
+                    self._preview_compile_timer = None
+                self._preview_compile_pending = None
         with self._runtime_timeout_lock:
             timer = self._runtime_timeout_timer
             self._runtime_timeout_timer = None

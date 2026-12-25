@@ -12,6 +12,7 @@ from scripts.automation.webview2_automation import (
 
 
 CASES = tuple((layout, release) for layout in ("4x500", "1x2000") for release in ("8.4.0", "9.5.0"))
+DAILY_CASES = (("daily", "8.4.0"), ("daily", "9.5.0"))
 
 
 def folder(prefix: Path, layout: str, release: str) -> Path:
@@ -21,16 +22,21 @@ def folder(prefix: Path, layout: str, release: str) -> Path:
 def summary_row(layout: str, release: str, report: dict) -> str:
     browser = _browser_report(report)
     columns = [layout, release, "通过" if report.get("passed") else "未通过"]
-    for name in ("property_feedback", "property_commit", "property_wasm", "select", "resize",
+    for name in ("cold_start_to_editable_ms", "frontend.overlay_ms.p95",
+                 "property_feedback", "property_commit", "property_wasm", "select", "search", "resize",
                  "resize_wasm", "page_overlay", "page_wasm"):
-        value = _number_at(browser, f"timings.{name}.p95_ms")
+        key = name if name.startswith(("cold_start", "frontend.")) else f"timings.{name}.p95_ms"
+        value = _number_at(browser, key)
         if layout == "1x2000" and name.startswith("page_"):
             columns.append("不适用")
         else:
             columns.append("缺失" if value is None else f"{value:.2f}")
     peak = _number_at(report, "harness.process.tree_peak_working_set_bytes")
+    ratio = _number_at(browser, "long_frame_ratio")
+    frame = _number_at(browser, "frame_p95_ms")
     final = _number_at(browser, "final_frame_ms")
-    columns.extend(["缺失" if final is None else f"{final:.2f}", "缺失" if peak is None else f"{peak / 1048576:.1f}",
+    columns.extend(["缺失" if final is None else f"{final:.2f}", "缺失" if ratio is None else f"{ratio:.3%}",
+                    "缺失" if frame is None else f"{frame:.2f}", "缺失" if peak is None else f"{peak / 1048576:.1f}",
                     str(browser.get("rollback_checks", "缺失"))])
     return "| " + " | ".join(columns) + " |"
 
@@ -62,22 +68,24 @@ def main(argv: list[str] | None = None) -> int:
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--source", type=Path)
     target.add_argument("--exe", type=Path)
-    target.add_argument("--summary-only", action="store_true", help="汇总已有的四份报告，不启动编辑器")
+    target.add_argument("--summary-only", action="store_true", help="汇总已有报告，不启动编辑器")
+    parser.add_argument("--daily", action="store_true", help="仅测两版日常样本，默认测试四组大型样本")
+    parser.add_argument("--absolute", action="store_true", help="执行绝对性能门槛")
     parser.add_argument("--baseline-prefix", type=Path, help="同机基线目录前缀")
     parser.add_argument("--rounds", type=int, default=PERFORMANCE_ROUNDS)
     parser.add_argument("--stress-cycles", type=int, default=PERFORMANCE_STRESS_CYCLES)
     parser.add_argument("--timeout", type=float, default=1800, help="每组超时秒数")
     args = parser.parse_args(argv)
-    if args.summary_only and args.baseline_prefix:
+    if args.summary_only and (args.baseline_prefix or args.absolute):
         parser.error("汇总时请使用报告内已有的对比结果")
     lines = [
         "# 双版本 WebView2 性能对照",
         "",
-        f"每组执行 {args.rounds} 轮和 {args.stress_cycles} 次压力操作。各项延迟为 P95，单位为毫秒。",
+        f"每组执行 {args.rounds} 轮和 {args.stress_cycles} 次压力操作。启动与末帧列为单次测量，其余延迟为 P95，单位为毫秒。",
         "末帧列记录最后一条命令后等到当前帧的单次耗时。峰值为进程树工作集的采样最大值，单位为 MiB。",
         "",
-        "| 布局 | LVGL | 验收 | 属性反馈 | 属性提交 | 属性 WASM | 选中 | 八方向缩放 | 末次缩放 WASM | 切页覆盖层 | 切页 WASM | 末帧 | 峰值 | 撤销重做组数 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| 布局 | LVGL | 验收 | 启动 | 覆盖层 | 属性反馈 | 属性提交 | 属性 WASM | 选中 | 搜索 | 八方向缩放 | 末次缩放 WASM | 切页覆盖层 | 切页 WASM | 末帧 | 长帧比 | 帧间隔 | 峰值 | 撤销重做组数 |",
+        "|---|---|---|" + "---:|" * 16,
     ]
     comparison = [
         "", "## 相对同机基线的变化", "",
@@ -86,24 +94,25 @@ def main(argv: list[str] | None = None) -> int:
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ] if args.baseline_prefix else []
     failed = False
-    for layout, release in CASES:
+    for layout, release in DAILY_CASES if args.daily else CASES:
         out = folder(args.prefix, layout, release)
         print(f"{layout} LVGL {release} → {out}", flush=True)
         if args.summary_only:
             report = _read_report(out / "webview2_report.json")
             harness = report["harness"]
-            if (harness.get("layout"), harness.get("release")) != (layout, release):
+            if (harness.get("layout"), harness.get("release")) != (layout, release) or harness.get("soak_minutes"):
                 raise ValueError(f"报告目录与实际 SDK 或布局不符 {out}")
             scenario = build_scenario(layout=layout, release=release, rounds=args.rounds, stress_cycles=args.stress_cycles)
             scenario["run_id"] = harness["run_id"]
-            failures = validate_report(report, scenario=scenario)
+            scenario["collect_segments"] = harness.get("collect_segments", False)
+            failures = validate_report(report, scenario=scenario, absolute=harness.get("absolute", False))
             if failures:
                 report["passed"] = False
         else:
             baseline = folder(args.baseline_prefix, layout, release) / "webview2_report.json" if args.baseline_prefix else None
             report, failures = run_automation(
                 out_dir=out, source=args.source, exe=args.exe, layout=layout, release=release,
-                rounds=args.rounds, stress_cycles=args.stress_cycles, timeout_sec=args.timeout, baseline=baseline,
+                rounds=args.rounds, stress_cycles=args.stress_cycles, timeout_sec=args.timeout, baseline=baseline, absolute=args.absolute,
             )
             if baseline:
                 comparison.append(comparison_row(layout, release, report, _read_report(baseline)))

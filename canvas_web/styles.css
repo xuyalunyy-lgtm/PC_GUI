@@ -197,6 +197,13 @@ body.is-previewing #assist { display: none; }
 .sel-handle.handle-s { left: 50%; top: 100%; cursor: ns-resize; }
 .sel-handle.handle-sw { left: 0; top: 100%; cursor: nesw-resize; }
 .sel-handle.handle-w { left: 0; top: 50%; cursor: ew-resize; }
+.assist-outlines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
 .assist-bounds {
   position: absolute;
   border: 1px dashed rgb(var(--guide-rgb) / 16%);

@@ -226,6 +226,7 @@ class EditorService(
         # Run mode changes controls without changing the DSL revision.
         self._preview_compile_pending = None
         self._previous_design_frame = None
+        self._published_preview_base = None
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
@@ -646,6 +647,7 @@ class EditorService(
             "apply_properties": lambda: self.apply_widget_patch(
                 payload.get("patch") or {},
                 interaction_id=str(payload.get("interaction_id") or ""),
+                expected_open_revision=payload.get("document_open_revision"),
                 expected_page=str(payload.get("target_page") or ""),
                 expected_scope=payload.get("target_scope"),
                 expected_ids=payload.get("target_ids"),
@@ -818,6 +820,7 @@ class EditorService(
             return
         self._end_edit_group()
         self._edit_scope = None
+        self._definition_location_cache = None
         self.current_page = name
         if previous_page != name:
             self._run_epoch += 1

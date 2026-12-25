@@ -12,6 +12,8 @@ from unittest import mock
 from application.editor_service import EditorService
 import desktop.webview2_embed as wv
 from scripts.automation import scale_matrix
+from scripts.automation.daily_fixture import ASSET_NAME, stage_daily_project
+from scripts.automation.webview2_automation import _check_soak_process
 from scripts.automation.webview2_automation import _baseline_failures, build_scenario, main, validate_report
 
 
@@ -76,6 +78,97 @@ def _scale_report(scenario):
 
 
 class ScaleMatrixTests(unittest.TestCase):
+    def test_isolated_daily_document_has_nested_overrides_and_png_alpha(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for layout, release in scale_matrix.DAILY_CASES:
+                project = build_scenario(layout=layout, release=release)["project"]
+                self.assertEqual(project["lvgl_release"], release)
+                self.assertEqual([len(page["widgets"]) for page in project["pages"]], [50] * 4)
+                self.assertEqual(project["components"][1]["widgets"][0]["props"]["caption"], "运行正常")
+                for p, page in enumerate(project["pages"]):
+                    self.assertEqual(page["widgets"][42]["styles"][0]["state"], "pressed")
+                    self.assertEqual([w["id"] for w in page["widgets"][:44]], [f"p{p}_btn_{i}" for i in range(44)])
+                root = Path(tmp) / release
+                document = stage_daily_project(root, project)
+                self.assertEqual(json.loads(document.read_bytes()), project)
+                with Image.open(root / "images" / ASSET_NAME) as img:
+                    self.assertEqual(img.getpixel((6, 12)), (255, 0, 255, 255))
+                    self.assertEqual(img.getpixel((18, 12))[-1], 0)
+                with self.assertRaises(FileExistsError):
+                    stage_daily_project(root, project)
+
+    def test_daily_checks_input_segments_frame_counts_and_existing_absolute_budgets(self):
+        scenario = build_scenario(layout="daily")
+        report = _scale_report(scenario)
+        b = report["browser"]
+        b["daily"] = dict(nested_override=True, png_alpha=True, pressed_restored=True)
+        b["frame_phases"] = {
+            name: dict(count=count, long_count=count // 100, p95_ms=17, long_ratio=0.01, excess_ms=8)
+            for name, count in (("startup", 100), ("interaction", 200), ("stress", 200))
+        }
+        for key in ("input_local", "input_dispatch", "dispatch_ack", "input_ack"):
+            b["timings"][key] = {"count": 30, "p95_ms": 45}
+        self.assertEqual(validate_report(report, scenario=scenario, absolute=True), [])
+        for key in b["daily"]:
+            b["daily"][key] = False
+            self.assertTrue(validate_report(report, scenario=scenario))
+            b["daily"][key] = True
+        for name, limit in (("property_feedback", 80), ("select", 150), ("search", 150),
+                            ("page_overlay", 250), ("page_wasm", 1000)):
+            b["timings"][name]["p95_ms"] = limit + 0.01
+            self.assertTrue(validate_report(report, scenario=scenario, absolute=True), name)
+            b["timings"][name]["p95_ms"] = limit
+        b["timings"]["input_ack"]["count"] -= 1
+        self.assertTrue(validate_report(report, scenario=scenario))
+        b["timings"]["input_ack"]["count"] += 1
+        b["frame_phases"]["stress"]["long_count"] += 1
+        self.assertTrue(validate_report(report, scenario=scenario))
+
+    def test_soak_rejects_short_runs_dropped_replies_missing_saves_and_wrong_frames(self):
+        scenario = build_scenario(layout="daily", soak_minutes=2)
+        report = _scale_report(scenario)
+        b = report["browser"]
+        b.update(kind="daily-soak", soak={
+            "blocks": 20, "saves": 2, "operations": 100, "sent": 103, "answered": 103,
+            "pending": 0, "unmatched": 0, "elapsed_ms": 120010,
+            "counts": dict(set_page=20, select=20, apply_properties=20, undo=20, redo=20, save=2, export_download=1),
+            "checkpoints": [dict(elapsed_ms=i * 60000, blocks=i * 10, sent=i * 51, answered=i * 51,
+                                 revision=i * 21, painted_generation=10 + i) for i in (1, 2)],
+        })
+        self.assertFalse(validate_report(report, scenario=scenario))
+        for name, wrong in (("saves", 1), ("elapsed_ms", 119999), ("operations", 99), ("sent", 102), ("answered", 102),
+                            ("pending", 1), ("unmatched", 1), ("checkpoints", [{}]), ("counts", {})):
+            bad = copy.deepcopy(report)
+            bad["browser"]["soak"][name] = wrong
+            self.assertTrue(validate_report(bad, scenario=scenario), name)
+        b["frontend"]["painted_lvgl_release"] = "8.4.0"
+        self.assertTrue(validate_report(report, scenario=scenario))
+
+    def test_soak_requires_saved_bytes_and_shutdown_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = Path(tmp) / "project.json"
+            saved.write_bytes(b"{}")
+            scenario = {"document": str(saved)}
+            report = {"browser": {"soak": {"exported_text": "{}"}}}
+            process = dict(surviving_children=[], memory_first_median=123, memory_last_median=456)
+            self.assertFalse(_check_soak_process(report, scenario, process))
+            self.assertIn("saved_document_sha256", report)
+            self.assertTrue(_check_soak_process(report, scenario, dict(process, surviving_children=[10])))
+            saved.write_bytes(b'{"changed":true}')
+            self.assertTrue(_check_soak_process(report, scenario, process))
+
+    def test_soak_is_not_a_performance_gate(self):
+        with self.assertRaises(ValueError):
+            build_scenario(layout="4x500", soak_minutes=30)
+        with self.assertRaises(ValueError):
+            build_scenario(layout="daily", soak_minutes=float("nan"))
+        with mock.patch("scripts.automation.webview2_automation.platform.system", return_value="Windows"), \
+             mock.patch("scripts.automation.webview2_automation._run_process") as process:
+            self.assertEqual(main(["--layout", "daily", "--absolute", "--soak-minutes", "30"]), 1)
+            process.assert_not_called()
+
     def test_four_cases_have_distinct_layouts_and_release_matched_frames(self):
         for layout, release in scale_matrix.CASES:
             scenario = build_scenario(layout=layout, release=release)

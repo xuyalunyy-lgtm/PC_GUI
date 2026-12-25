@@ -13,6 +13,7 @@ import json
 import math
 import os
 import platform
+import statistics
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.benchmarks.bench_editor_scale import build_multi_page_spec
+from scripts.automation.daily_fixture import daily_project, stage_daily_project
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,15 +50,17 @@ ABSOLUTE_LIMITS: dict[str, float] = {
 
 
 def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
-                   layout: str = "release", release: str = "9.5.0") -> dict[str, Any]:
-    """Build the 9.5 release workload or a matched 2,000-widget scale workload."""
+                   layout: str = "release", release: str = "9.5.0", soak_minutes: float = 0) -> dict[str, Any]:
+    """Build the 9.5 release workload, mixed daily project, or matched scale workload."""
     if rounds < 1 or stress_cycles < 0:
         raise ValueError("Use at least one round and a nonnegative stress operation count")
-    if layout not in ("release", "4x500", "1x2000") or release not in ("8.4.0", "9.5.0"):
+    if not math.isfinite(soak_minutes) or soak_minutes < 0 or (soak_minutes and layout != "daily"):
+        raise ValueError("Soak tests require daily layout and a positive, finite duration")
+    if layout not in ("release", "daily", "4x500", "1x2000") or release not in ("8.4.0", "9.5.0"):
         raise ValueError("Unknown workload or SDK release")
     if layout == "release" and release != "9.5.0":
         raise ValueError("The release workload uses LVGL 9 data contracts. Select a scale layout for LVGL 8.")
-    project = build_multi_page_spec(2000, 1 if layout == "1x2000" else 4)
+    project = daily_project() if layout == "daily" else build_multi_page_spec(2000, 1 if layout == "1x2000" else 4)
     scenario = {
         "schema": "agent-gui-webview2-automation-v1",
         "run_id": uuid.uuid4().hex,
@@ -65,6 +69,8 @@ def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PER
     }
     if layout != "release":
         project.update(lvgl_version=release[0], lvgl_release=release)
+        if soak_minutes:
+            scenario["soak_minutes"] = soak_minutes
         return {**scenario, "kind": "scale-matrix", "layout": layout}
     # Keep the fixture size stable while reserving one real two-way textarea
     # for the WebView2 data-arbitration scenario.
@@ -84,7 +90,7 @@ def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PER
 
 
 def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout: float, log_prefix: Path,
-                 sample_memory: bool = False) -> dict:
+                 sample_memory: bool = False, monitor_soak: bool = False) -> dict:
     startupinfo = None
     if os.name == "nt":
         startupinfo = subprocess.STARTUPINFO()
@@ -93,15 +99,20 @@ def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout:
     started = time.monotonic()
     timed_out = False
     sampler = None
+    history = []
     with log_prefix.with_suffix(".stdout.log").open("wb") as stdout, log_prefix.with_suffix(".stderr.log").open("wb") as stderr:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, startupinfo=startupinfo)
         try:
             if sample_memory:
                 from scripts.automation.windows_memory import WorkingSetSampler
-                sampler = WorkingSetSampler(process.pid)
+                sampler = WorkingSetSampler(process.pid, monitor_cleanup=monitor_soak)
                 deadline = started + timeout
                 while process.poll() is None and time.monotonic() < deadline:
                     sampler.sample()
+                    if monitor_soak and sampler.current:
+                        elapsed = time.monotonic() - started
+                        if not history or elapsed - history[-1][0] >= 1:
+                            history.append((round(elapsed, 2), sampler.current))
                     try:
                         process.wait(timeout=0.25)
                     except subprocess.TimeoutExpired:
@@ -125,7 +136,19 @@ def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout:
             if process.poll() is None:
                 process.kill()
             exit_code = process.wait(timeout=10)
+    soak_data = {}
+    if monitor_soak and sampler:
+        timeline = log_prefix.with_suffix(".memory.csv")
+        timeline.write_text("seconds,tree_working_set_bytes\n" + "".join(f"{s},{v}\n" for s, v in history), encoding="utf-8")
+        window = max(1, min(60, len(history) // 4))
+        soak_data = {
+            "surviving_children": sampler.surviving_children(), "memory_csv": str(timeline),
+            "memory_window_samples": window, "memory_samples": len(history),
+            "memory_first_median": statistics.median([v for _, v in history[:window]]) if history else None,
+            "memory_last_median": statistics.median([v for _, v in history[-window:]]) if history else None,
+        }
     return {
+        **soak_data,
         "command": command,
         "exit_code": exit_code,
         "timed_out": timed_out,
@@ -194,6 +217,75 @@ def host_startup_failure(report: dict[str, Any]) -> str | None:
     return str(hint).replace("\n", " ").strip() if hint else str(host["error"]).partition("\n")[0]
 
 
+def _validate_soak(browser: dict, scenario: dict) -> list[str]:
+    failures = []
+    soak = browser.get("soak")
+    if browser.get("kind") != "daily-soak" or not isinstance(soak, dict):
+        return ["missing soak evidence"]
+    blocks, saves = soak.get("blocks"), soak.get("saves")
+    if type(blocks) is not int or type(saves) is not int or blocks < 1 or saves < math.ceil(scenario["soak_minutes"]):
+        return ["incomplete soak operations or save checkpoints"]
+    expected = dict.fromkeys(("set_page", "select", "apply_properties", "undo", "redo"), blocks)
+    expected.update(save=saves, export_download=1)
+    if (soak.get("counts") != expected or soak.get("operations") != blocks * 5 or
+            not soak.get("sent") == soak.get("answered") == sum(expected.values()) or
+            soak.get("pending") != 0 or soak.get("unmatched") != 0):
+        failures.append("lost, pending, duplicate or unexpected soak command")
+    elapsed = _number_at(soak, "elapsed_ms") or 0
+    checkpoints = soak.get("checkpoints")
+    if (elapsed < scenario["soak_minutes"] * 60000 or not isinstance(checkpoints, list) or len(checkpoints) != saves
+            or not all(isinstance(row, dict) and type(row.get("blocks")) is int
+                       and row.get("sent") == row.get("answered") == row["blocks"] * 5 + i
+                       and (_number_at(row, "painted_generation") or 0) > 0
+                       and (_number_at(row, "elapsed_ms") or 0) >= min(i, scenario["soak_minutes"]) * 60000 - 1
+                       for i, row in enumerate(checkpoints, 1))
+            or checkpoints[-1].get("blocks") != blocks or checkpoints[-1].get("revision") != browser.get("revision")):
+        failures.append("missing soak duration or save/preview checkpoint")
+    release = scenario["project"]["lvgl_release"]
+    if (browser.get("fixture_page_widget_counts") != [50] * 4 or _at(browser, "frontend.scene_lvgl_release") != release
+            or _at(browser, "frontend.painted_lvgl_release") != release):
+        failures.append("wrong daily soak fixture or kernel")
+    return failures
+
+
+def _validate_segments(browser: dict, rounds: int) -> list[str]:
+    failures = []
+    for name in ("input_local", "input_dispatch", "dispatch_ack", "input_ack"):
+        metric = _at(browser, f"timings.{name}")
+        if (not isinstance(metric, dict) or metric.get("count") != rounds or _number_at(metric, "p95_ms") is None):
+            failures.append(f"incomplete inspector input segment: {name}")
+    total = long_count = 0
+    for name in ("startup", "interaction", "stress"):
+        part = _at(browser, f"frame_phases.{name}")
+        if (not isinstance(part, dict) or type(part.get("count")) is not int or type(part.get("long_count")) is not int
+                or not 0 <= part["long_count"] <= part["count"] or _number_at(part, "p95_ms") is None
+                or _number_at(part, "excess_ms") is None
+                or _number_at(part, "long_ratio") != part["long_count"] / max(1, part["count"])):
+            failures.append(f"incomplete frame segment: {name}")
+            continue
+        total += part["count"]
+        long_count += part["long_count"]
+    ratio = _number_at(browser, "long_frame_ratio")
+    if total != browser.get("frame_count") or not total or ratio is None or abs(ratio - long_count / total) > 0.0000051:
+        failures.append("frame segments disagree with the full-run frame count or ratio")
+    return failures
+
+
+def _check_soak_process(report: dict, scenario: dict, process: dict) -> list[str]:
+    failures = []
+    if process.get("surviving_children") != []:
+        failures.append("editor descendants survived shutdown or cleanup evidence is missing")
+    if not process.get("memory_first_median") or not process.get("memory_last_median"):
+        failures.append("missing soak working-set samples")
+    saved = Path(scenario["document"]).read_bytes()
+    exported = _at(_browser_report(report), "soak.exported_text")
+    if not isinstance(exported, str) or saved != exported.encode("utf-8"):
+        failures.append("saved project differs from the final authoritative export")
+    else:
+        report["saved_document_sha256"] = hashlib.sha256(saved).hexdigest()
+    return failures
+
+
 def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolute: bool = False) -> list[str]:
     """Check observed behavior and samples against the scenario sent to the SDK host."""
     startup = host_startup_failure(report)
@@ -219,7 +311,7 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
         ("data_arbitration_ok", "runtime data arbitration did not preserve the UI/data ownership result"),
         ("revision_continuous", "document revision was not continuous"),
     ):
-        if key == "data_arbitration_ok" and matrix:
+        if (key == "data_arbitration_ok" and matrix) or (key == "stale_guard_ok" and scenario.get("soak_minutes")):
             continue
         if browser.get(key) is not True:
             failures.append(message)
@@ -253,7 +345,14 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
     ):
         failures.append("final WASM frame does not match the current document, page, generation, runtime revision and resource scope")
 
+    if scenario.get("soak_minutes"):
+        return failures + _validate_soak(browser, scenario)
     rounds = scenario["rounds"]
+    if scenario.get("layout") == "daily":
+        if any(_at(browser, f"daily.{key}") is not True for key in ("nested_override", "png_alpha", "pressed_restored")):
+            failures.append("daily fixture lacks verified component override, transparent image or pressed-state evidence")
+    if scenario.get("layout") == "daily" or scenario.get("collect_segments") or "frame_phases" in browser:
+        failures.extend(_validate_segments(browser, rounds))
     metrics = list(ROUND_METRICS)
     if matrix:
         metrics.remove("binding_preflight")
@@ -319,7 +418,8 @@ def _baseline_failures(report: dict, baseline: dict, scenario: dict) -> list[str
         return ["relative baseline must use the same fixture, SDK, layout, workload, machine, platform and launch mode"]
     if prior.get("run_id") == harness.get("run_id"):
         return ["relative baseline cannot refer to the current run"]
-    if not prior.get("run_id") or validate_report(baseline, scenario={**scenario, "run_id": prior["run_id"]}):
+    prior_scenario = {**scenario, "run_id": prior.get("run_id"), "collect_segments": prior.get("collect_segments", False)}
+    if not prior.get("run_id") or validate_report(baseline, scenario=prior_scenario):
         return ["relative baseline lacks complete evidence for the requested workload"]
     failures = []
     browser, old = _browser_report(report), _browser_report(baseline)
@@ -348,6 +448,32 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
     harness = report["harness"]
     layout = harness.get("layout", "release")
     matrix = layout != "release"
+    if harness.get("soak_minutes"):
+        process = harness.get("process", {})
+        soak = browser.get("soak", {})
+        lines = [
+            f"# LVGL {harness['release']} 持续编辑{'失败' if failures else '通过'}",
+            "",
+            f"- 计划 {harness['soak_minutes']} 分钟，实测 {soak.get('elapsed_ms', 0) / 60000:.3f} 分钟",
+            f"- 执行 {soak.get('operations', 0)} 次操作，保存 {soak.get('saves', 0)} 次",
+            f"- 发送 {soak.get('sent')}，收到回复 {soak.get('answered')}，未回复 {soak.get('pending')}，异常回复 {soak.get('unmatched')}",
+            f"- 退出后观测到的剩余子进程 {process.get('surviving_children')}",
+            f"- 浏览器错误 {browser.get('browser_errors')}",
+            f"- 末次保存与最终导出内容一致的文件 SHA-256 为 `{report.get('saved_document_sha256', '未核实')}`",
+            "",
+            "进程树工作集按同一时刻各进程之和计算。首尾两段各取最多 60 个约一秒间隔的样本。",
+            "",
+        ]
+        for label, key in (("首段中位数", "memory_first_median"), ("尾段中位数", "memory_last_median"),
+                           ("全程峰值", "tree_peak_working_set_bytes")):
+            value = _number_at(process, key)
+            lines.append(f"- {label} {value / 1048576:.1f} MiB" if value else f"- {label}未记录")
+        lines.extend(["", "| 分钟 | 已完成操作 | 已保存版本 | 已回复指令 | 绘制代次 |", "|---:|---:|---:|---:|---:|"])
+        for row in soak.get("checkpoints", []):
+            lines.append(f"| {row['elapsed_ms'] / 60000:.2f} | {row['blocks'] * 5} | {row['revision']} | {row['answered']} | {row['painted_generation']} |")
+        if failures:
+            lines.extend(["", "## 失败原因", ""] + [f"- {item}" for item in failures])
+        return "\n".join(lines) + "\n"
     lines = [
         "# WebView2 自动化验收报告",
         "",
@@ -370,7 +496,11 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
     for label, path in (
         ("启动到可编辑", "cold_start_to_editable_ms"),
         ("Overlay", "frontend.overlay_ms.p95"),
+        ("输入至本地场景更新", "timings.input_local.p95_ms"),
         ("属性本地反馈", "timings.property_feedback.p95_ms"),
+        ("输入至指令发出", "timings.input_dispatch.p95_ms"),
+        ("指令发出至收到回复", "timings.dispatch_ack.p95_ms"),
+        ("输入至收到回复", "timings.input_ack.p95_ms"),
         ("属性提交确认", "timings.property_commit.p95_ms"),
         ("属性对应的 WASM 帧", "timings.property_wasm.p95_ms"),
         ("选择", "timings.select.p95_ms"),
@@ -383,6 +513,7 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         ("每轮最后一次缩放对应的 WASM 帧", "timings.resize_wasm.p95_ms"),
         ("最后一条命令后等待当前帧", "final_frame_ms"),
         ("长帧比例", "long_frame_ratio"),
+        ("帧间隔", "frame_p95_ms"),
     ):
         if not matrix and path in {"timings.property_wasm.p95_ms", "timings.resize_wasm.p95_ms", "final_frame_ms"}:
             continue
@@ -392,6 +523,15 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
             continue
         value = _number_at(browser, path)
         lines.append(f"| {label} | {value:.3f} |" if value is not None else f"| {label} | 未记录 |")
+    if browser.get("frame_phases"):
+        lines.extend(["", "长帧指相邻动画帧回调间隔超过 33 ms，超出时间为每个长帧超出 33 ms 的部分之和。",
+                      "", "| 阶段 | 间隔数 | 长帧数 | 长帧比例 | 帧间隔 P95 (ms) | 超出时间 (ms) |",
+                      "|---|---:|---:|---:|---:|---:|"])
+        for key, label in (("startup", "启动与预热"), ("interaction", "分轮交互"), ("stress", "压力操作与末帧")):
+            part = _at(browser, f"frame_phases.{key}")
+            if isinstance(part, dict) and _number_at(part, "long_ratio") is not None:
+                lines.append(f"| {label} | {part.get('count')} | {part.get('long_count')} | {part['long_ratio']:.2%} "
+                             f"| {part.get('p95_ms')} | {part.get('excess_ms')} |")
     if failures:
         lines.extend(["", "## 失败原因", ""] + [f"- {item}" for item in failures])
     return "\n".join(lines) + "\n"
@@ -400,12 +540,14 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
 def run_automation(
     *, out_dir: Path = DEFAULT_OUT, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
     timeout_sec: float = 240.0, absolute: bool = False, baseline: Path | None = None, exe: Path | None = None,
-    layout: str = "release", release: str = "9.5.0", source: Path | None = None,
+    layout: str = "release", release: str = "9.5.0", source: Path | None = None, soak_minutes: float = 0,
 ) -> tuple[dict[str, Any], list[str]]:
     if platform.system() != "Windows":
         raise RuntimeError("真实 WebView2 自动化只能在 Windows 上运行")
     if not math.isfinite(timeout_sec) or timeout_sec <= 0:
         raise ValueError("Timeout must be a positive finite number")
+    if soak_minutes and (absolute or baseline):
+        raise ValueError("Soak monitoring is separate from performance gates")
     if (absolute or baseline is not None) and (rounds < PERFORMANCE_ROUNDS or stress_cycles < PERFORMANCE_STRESS_CYCLES):
         raise ValueError(f"Performance gates require at least {PERFORMANCE_ROUNDS} rounds and {PERFORMANCE_STRESS_CYCLES} stress operations")
     out_dir = Path(out_dir).resolve()
@@ -419,12 +561,18 @@ def run_automation(
     if source and exe:
         raise ValueError("Specify either an executable or a source tree")
     source = (source or ROOT).resolve()
-    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles, layout=layout, release=release)
+    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles, layout=layout, release=release, soak_minutes=soak_minutes)
+    if soak_minutes:
+        timeout_sec = max(timeout_sec, soak_minutes * 60 + 180)
     run_id = scenario["run_id"]
     shots = out_dir / "screenshots" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     scenario_path = out_dir / f"scenario-{run_id}.json"
     host_result = out_dir / f"host-result-{run_id}.json"
+    if layout == "daily":
+        scenario["document"] = str(stage_daily_project(out_dir / f"fixture-{run_id}", scenario["project"]))
+    if layout != "release" and not soak_minutes:
+        scenario["collect_segments"] = True
     scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
     launch = [str(exe)] if exe is not None else [sys.executable, str(source / "ui_editor.py")]
     command = launch + [
@@ -435,6 +583,12 @@ def run_automation(
     ]
     data_dir = out_dir / "user-data" / run_id
     env = dict(os.environ, AGENT_GUI_DATA_DIR=str(data_dir), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    if soak_minutes:
+        # Stability runs may have another editor on top. Never change the scored frame environment.
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "") +
+            " --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
+        )
     harness = {
         "layout": layout, "release": release, "viewport": scenario["viewport"],
         "matrix_version": 1 if layout != "release" else None,
@@ -445,6 +599,8 @@ def run_automation(
         "exe": str(exe) if exe is not None else None,
         "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest() if exe is not None else None,
         "absolute": absolute,
+        "soak_minutes": soak_minutes,
+        "collect_segments": scenario.get("collect_segments", False),
         "baseline": str(baseline.resolve()) if baseline is not None else None,
         "rounds": rounds,
         "stress_cycles": stress_cycles,
@@ -458,7 +614,7 @@ def run_automation(
     report: dict[str, Any] = {}
     failures: list[str] = []
     try:
-        process = _run_process(command, cwd=exe.parent if exe is not None else source, env=env,
+        process = _run_process(command, cwd=exe.parent if exe is not None else source, env=env, monitor_soak=bool(soak_minutes),
                                sample_memory=layout != "release", timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
         if layout != "release" and (not process.get("tree_peak_working_set_bytes") or process.get("tree_max_processes", 0) < 2):
             failures.append("missing editor process-tree working-set samples")
@@ -470,6 +626,8 @@ def run_automation(
             failures.append(f"editor process exited with {process['exit_code']}")
         report = _read_report(host_result)
         failures.extend(validate_report(report, scenario=scenario, absolute=absolute))
+        if soak_minutes:
+            failures.extend(_check_soak_process(report, scenario, process))
         screenshot = shots / "webview2-final.png"
         if not failures and (not screenshot.is_file() or screenshot.stat().st_size == 0):
             failures.append("Final WebView2 screenshot is missing")
@@ -489,10 +647,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--rounds", type=int, default=PERFORMANCE_ROUNDS)
     parser.add_argument("--stress-cycles", type=int, default=PERFORMANCE_STRESS_CYCLES)
+    parser.add_argument("--soak-minutes", type=float, default=0, help="仅 daily，持续编辑、保存和监控，单独运行")
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--exe", type=Path, help="验证指定便携版 EXE，而不是通过 Python 启动源码")
     parser.add_argument("--source", type=Path, help="隔离源码目录，需准备同版自动化脚本与宿主")
-    parser.add_argument("--layout", choices=("release", "4x500", "1x2000"), default="release")
+    parser.add_argument("--layout", choices=("release", "daily", "4x500", "1x2000"), default="release")
     parser.add_argument("--release", choices=("8.4.0", "9.5.0"), default="9.5.0")
     parser.add_argument("--absolute", action="store_true", help="启用专用性能 Runner 的绝对门槛")
     parser.add_argument("--baseline", type=Path, help="使用同机、同规模且通过验收的完整报告比较相对退化")
@@ -501,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         _report, failures = run_automation(
             out_dir=args.out, rounds=args.rounds, stress_cycles=args.stress_cycles,
             timeout_sec=args.timeout, absolute=args.absolute, baseline=args.baseline, exe=args.exe,
-            layout=args.layout, release=args.release, source=args.source,
+            layout=args.layout, release=args.release, source=args.source, soak_minutes=args.soak_minutes,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print("WebView2 automation failed:", exc, file=sys.stderr)

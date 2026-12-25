@@ -22,6 +22,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -63,6 +64,9 @@ class Interlude {
     UINT32 stored_w = 0, stored_h = 0;
     LONG left = 0, top = 0, stride = 0;
     Surface source{nullptr, SDL_FreeSurface}, scaled{nullptr, SDL_FreeSurface};
+#if LVGL_VERSION_MAJOR == 8 && LV_COLOR_DEPTH == 16
+    std::vector<uint16_t> packed;
+#endif
     lv_obj_t *box, *image = nullptr;
     lv_img_dsc_t descriptor{};
     LONGLONG pts = 0, origin = 0, end_pts = 0, default_duration = 333333;
@@ -129,7 +133,8 @@ class Interlude {
         if (out_w != w || out_h != h) scaled = surface(out_w, out_h);
         SDL_Surface *output = scaled ? scaled.get() : source.get();
 #if LVGL_VERSION_MAJOR == 8
-        static_assert(LV_COLOR_DEPTH == 32, "LVGL 8 true-color images use the configured color depth");
+        static_assert(LV_COLOR_DEPTH == 32 || (LV_COLOR_DEPTH == 16 && !LV_COLOR_16_SWAP),
+                      "LVGL 8 video requires native RGB565 or RGB32");
         descriptor.header.cf = LV_IMG_CF_TRUE_COLOR;
 #else
         descriptor.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -138,8 +143,15 @@ class Interlude {
 #endif
         descriptor.header.w = out_w;
         descriptor.header.h = out_h;
+#if LVGL_VERSION_MAJOR == 8 && LV_COLOR_DEPTH == 16
+        // v8 true-color descriptors have no stride. Keep odd-width rows tightly packed.
+        packed.resize(size_t(output->w) * output->h);
+        descriptor.data = reinterpret_cast<const uint8_t *>(packed.data());
+        descriptor.data_size = static_cast<uint32_t>(packed.size() * sizeof(uint16_t));
+#else
         descriptor.data = static_cast<const uint8_t *>(output->pixels);
         descriptor.data_size = static_cast<uint32_t>(output->pitch) * out_h;
+#endif
         if (!image) {
             image = lv_img_create(box);
             if (!image) throw std::runtime_error("Cannot create the video image.");
@@ -174,6 +186,12 @@ class Interlude {
         check(copied, "Copy visible video frame");
         if (scaled && SDL_SoftStretchLinear(source.get(), nullptr, scaled.get(), nullptr) != 0)
             throw std::runtime_error(SDL_GetError());
+#if LVGL_VERSION_MAJOR == 8 && LV_COLOR_DEPTH == 16
+        SDL_Surface *output = scaled ? scaled.get() : source.get();
+        if (SDL_ConvertPixels(output->w, output->h, SDL_PIXELFORMAT_RGB888, output->pixels, output->pitch,
+                              SDL_PIXELFORMAT_RGB565, packed.data(), output->w * 2) != 0)
+            throw std::runtime_error(SDL_GetError());
+#endif
         lv_obj_invalidate(image);
         lv_refr_now(nullptr); // Do not quantize a 60 Hz clip to LVGL's default refresh period.
         ++frames;

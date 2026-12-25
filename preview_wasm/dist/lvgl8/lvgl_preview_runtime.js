@@ -74,7 +74,7 @@
   }
 
   function imageIdentity(op) {
-    return JSON.stringify(["image", op.handle, op.asset, op.digest || op.sha256 || "", !!op.first_frame]);
+    return JSON.stringify(["image", op.handle, op.asset, op.digest || op.sha256 || "", !!op.first_frame, op.pixel_format || ""]);
   }
 
   function sizeKindOf(value) {
@@ -515,9 +515,11 @@
       const version = instance._js_preview_lvgl_version();
       const actual = [Math.floor(version / 10000), Math.floor(version / 100) % 100, version % 100].join(".");
       if (actual !== expected) throw new Error("LVGL 版本不匹配，工程 " + expected + "，内核 " + actual);
+      const depth = instance._js_preview_color_depth?.();
+      if (depth !== 16) throw new Error("LVGL 内核色深不匹配，需要 RGB565，请更新预览内核并重新加载");
       this.module = instance;
       this.lvglRelease = actual;
-      this.setStatus(STATUS.READY, { lvglRelease: actual });
+      this.setStatus(STATUS.READY, { lvglRelease: actual, colorDepth: depth });
       return true;
     } catch (err) {
       if (serial !== this._loadSerial) return false;
@@ -850,6 +852,8 @@
         } finally { this.module._free(ptr); }
         return;
       }
+      // Match preview_image_format_t. The decoded asset cache stays lossless.
+      const format = ({ auto: 1, RGB565: 2, RGB565A8: 3 })[op.pixel_format] || 0;
       if (kind === "png" && typeof this.module._js_preview_host_set_image_png === "function") {
         const ptr = this.module._malloc(entry.bytes.length);
         if (!ptr) {
@@ -859,7 +863,7 @@
         try {
           this.module.HEAPU8.set(entry.bytes, ptr);
           const rc = this.module._js_preview_host_set_image_png(
-            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256
+            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256, format
           );
           if (rc < 0) warnAsset(this, list, "PNG 注册失败: " + path + " (" + rc + ")", op);
         } finally { this.module._free(ptr); }
@@ -879,7 +883,7 @@
         this.module.HEAPU8.set(decoded.rgba, ptr);
         const rc = this.module._js_preview_host_set_image_rgba(
           this.host, this.generation, op.handle, decoded.width, decoded.height,
-          ptr, decoded.rgba.length, align, op.image_scale || 256
+          ptr, decoded.rgba.length, align, op.image_scale || 256, format
         );
         if (rc < 0) warnAsset(this, list, "图片注册失败: " + path + " (" + rc + ")", op);
       } finally {

@@ -119,9 +119,11 @@ def _lv_conf_text(width: int, height: int, backend: str = DEFAULT_PREVIEW_BACKEN
 #define LV_USE_SDL 0'''
     return f'''#ifndef LV_CONF_H
 #define LV_CONF_H
+#define LV_COLOR_DEPTH 16
 {driver}
 /* Generated from the configured {width} x {height} screen.
- * The heap covers display buffers, snapshot/GIF frames, and UI headroom. */
+ * Keep a 4-byte frame budget for shared BGRX frames and GIF layers.
+ * The LVGL display and snapshots render at 2 bytes per pixel. */
 #define UI_SIMULATOR_FRAME_BYTES ({frame_bytes}U)
 #define UI_SIMULATOR_DOUBLE_BUFFER_BYTES ({frame_bytes * 2}U)
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
@@ -309,8 +311,20 @@ static bool ui_frame_commit(const uint8_t *src, uint32_t src_stride, uint32_t w,
     if (w > {width}U) w = {width}U;
     if (h > {height}U) h = {height}U;
     const uint32_t dst_stride = {width}U * 4U;
-    for (uint32_t row = 0; row < h; row++)
-        memcpy(ui_frame_mapping->pixels + row * dst_stride, src + row * src_stride, w * 4U);
+    /* Keep the shared BGRX frame ABI while capturing at the display depth. */
+    if (src_stride < w * 2U) return false;
+    for (uint32_t row = 0; row < h; row++) {{
+        const uint8_t *p = src + row * src_stride;
+        uint8_t *dst = ui_frame_mapping->pixels + row * dst_stride;
+        for (uint32_t x = 0; x < w; x++, p += 2, dst += 4) {{
+            const uint16_t pixel = p[0] | ((uint16_t)p[1] << 8);
+            const uint8_t r = pixel >> 11, g = (pixel >> 5) & 63, b = pixel & 31;
+            dst[0] = (b << 3) | (b >> 2);
+            dst[1] = (g << 2) | (g >> 4);
+            dst[2] = (r << 3) | (r >> 2);
+            dst[3] = 255;
+        }}
+    }}
     ui_frame_mapping->width = w;
     ui_frame_mapping->height = h;
     ui_frame_mapping->stride = dst_stride;
@@ -333,8 +347,7 @@ static bool ui_frame_publish(void) {{
     if (!ui_frame_mapping) return false;
     lv_refr_now(NULL);
     lv_obj_t *screen = ui_live_snapshot_target();
-    lv_draw_buf_t *snapshot = screen ? lv_snapshot_take(screen, LV_COLOR_FORMAT_XRGB8888) : NULL;
-    if (!snapshot && screen) snapshot = lv_snapshot_take(screen, LV_COLOR_FORMAT_ARGB8888);
+    lv_draw_buf_t *snapshot = screen ? lv_snapshot_take(screen, LV_COLOR_FORMAT_RGB565) : NULL;
     if (snapshot && snapshot->data && snapshot->header.w && snapshot->header.h) {{
         bool ok = ui_frame_commit(snapshot->data, snapshot->header.stride, snapshot->header.w, snapshot->header.h);
         lv_draw_buf_destroy(snapshot);
@@ -423,7 +436,7 @@ int main(int argc, char **argv) {{
     lv_indev_t *keypad = lv_windows_acquire_keypad_indev(display);
     lv_indev_t *encoder = lv_windows_acquire_encoder_indev(display);
 #endif
-    if (!pointer || !keypad || !encoder) {{
+    if (lv_display_get_color_format(display) != LV_COLOR_FORMAT_RGB565 || !pointer || !keypad || !encoder) {{
         lv_unlock();
         return 3;
     }}

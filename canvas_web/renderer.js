@@ -570,6 +570,61 @@
     }
   }
 
+  // The outlines are decorative. On a dense page a separate dashed DOM
+  // border per item makes the browser repaint the entire stack on zoom.
+  // Keep the selection, handles, layout labels and hit testing independent.
+  function paintDenseBounds(scene, assist) {
+    const { width, height } = scene.screen;
+    let layer = assist.__boundsLayer;
+    if (!layer) {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext?.("2d");
+      if (!ctx || !ctx.roundRect) return false;
+      canvas.className = "assist-outlines";
+      canvas.setAttribute("aria-hidden", "true");
+      layer = assist.__boundsLayer = { canvas, ctx, rectangles: new Map() };
+      assist.appendChild(canvas);
+    }
+    const { canvas, ctx, rectangles } = layer;
+    const scale = width * height <= 524288 ? 2 : 1;
+    if (canvas.width !== width * scale || canvas.height !== height * scale) {
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+    }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    rectangles.clear();
+    // Per-paint cache only, bounded even for many distinct widget sizes.
+    const stamps = new Map();
+    function outline(target, x, y, w, h) {
+      target.strokeStyle = "rgba(78,96,132,0.16)";
+      target.setLineDash([3, 3]);
+      target.beginPath();
+      target.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, 2.5);
+      target.stroke();
+    }
+    for (const { id, x, y, w, h } of scene.nodes) {
+      rectangles.set(id, { x, y, w, h });
+      if (w <= 1 || h <= 1 || x >= width || y >= height || x + w <= 0 || y + h <= 0) continue;
+      const key = w + "x" + h;
+      let stamp = stamps.get(key);
+      if (!stamp && stamps.size < 16 && w * h <= 16384 && Number.isInteger(w) && Number.isInteger(h)) {
+        stamp = document.createElement("canvas");
+        stamp.width = w * scale;
+        stamp.height = h * scale;
+        const brush = stamp.getContext("2d");
+        if (brush) {
+          brush.scale(scale, scale);
+          outline(brush, 0, 0, w, h);
+          stamps.set(key, stamp);
+        } else stamp = null;
+      }
+      if (stamp) ctx.drawImage(stamp, x, y, w, h);
+      else outline(ctx, x, y, w, h);
+    }
+    return true;
+  }
+
   function updateAssist(scene, assist) {
     const hidden = !scene.layout_assist;
     if (assist.hidden !== hidden) assist.hidden = hidden;
@@ -588,6 +643,11 @@
     } else if (grid) {
       grid.remove();
       assist.__grid = null;
+    }
+    const dense = !hidden && scene.nodes?.length >= 160 && scene.screen.width * scene.screen.height <= 2097152;
+    if (!dense && assist.__boundsLayer) {
+      assist.__boundsLayer.canvas.remove();
+      assist.__boundsLayer = null;
     }
     if (hidden) {
       for (const box of bounds.values()) box.remove();
@@ -621,6 +681,11 @@
         box.remove();
         guides.delete(id);
       }
+    }
+    if (dense && paintDenseBounds(scene, assist)) {
+      for (const box of bounds.values()) box.remove();
+      bounds.clear();
+      return;
     }
     for (const [id, box] of bounds) {
       if (!nodes.has(id)) {
@@ -709,17 +774,25 @@
   }
 
   function paintChangedNodes(scene, roots, changed, options) {
+    const layer = roots.assist.__boundsLayer;
+    let boundsChanged = false;
     for (const changedNode of changed) {
       const widgets = roots.screen.__widgetElements;
       const widget = widgets && widgets.get(changedNode.id);
       if (widget) widgets.set(changedNode.id, syncWidget(changedNode, widget));
       if (!options || options.assist !== false) {
+        if (layer) {
+          const old = layer.rectangles.get(changedNode.id);
+          if (!old || old.x !== changedNode.x || old.y !== changedNode.y ||
+              old.w !== changedNode.w || old.h !== changedNode.h) boundsChanged = true;
+        }
         const bounds = roots.assist.__bounds?.get(changedNode.id);
         const guide = roots.assist.__guides?.get(changedNode.id);
         if (bounds) updateRect(bounds, changedNode);
         if (guide) updateRect(guide, changedNode);
       }
     }
+    if (boundsChanged) paintDenseBounds(scene, roots.assist);
     updateSelection(scene, roots.selection);
   }
 
@@ -920,7 +993,8 @@
     stage.style.height = sh + "px";
     stage.style.transformOrigin = "top left";
     stage.style.transform = "scale(" + scale + ")";
-    stage.style.setProperty("--handle-unscale", String(1 / scale));
+    const handles = document.getElementById("selection") || stage;
+    handles.style.setProperty("--handle-unscale", String(1 / scale));
     const physScale = scale * dpr;
     stage.dataset.scale = String(scale);
     stage.dataset.dpr = String(dpr);
