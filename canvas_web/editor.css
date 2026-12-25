@@ -586,7 +586,6 @@ html, body.editor-shell {
 
 .prop-grid .is-mixed input,
 .prop-grid label.is-mixed select {
-  border-style: dashed;
   color: var(--ui-muted);
 }
 
@@ -912,7 +911,9 @@ html, body.editor-shell {
 #props .prop-grid :is(input[type="number"], .dimension input),
 #page-settings-pane input[type="number"],
 #canvas-toolbar input[type="number"] { font-variant-numeric: tabular-nums; }
-#props .prop-grid .is-mixed :is(input, select) { border-style: dashed; }
+/* Rounded dashed borders stall the first multi-selection raster in WebView2.
+   Keep the regular field shape and distinguish mixed values from focus by color. */
+#props .prop-grid .is-mixed :is(input, select):where(:not(:focus)) { border-color: var(--ui-accent); }
 #props .prop-grid + #btn-binding-wizard { margin-top: 8px; }
 #props .prop-grid input:is(.is-invalid, [aria-invalid="true"]) { border-color: var(--ui-error); box-shadow: inset 0 0 0 1px var(--ui-error); }
 

@@ -417,7 +417,13 @@ internal static class Program
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(
                     string.IsNullOrWhiteSpace(browserFolder) ? null : browserFolder,
                     string.IsNullOrWhiteSpace(userData) ? null : userData,
-                    new CoreWebView2EnvironmentOptions());
+                    new CoreWebView2EnvironmentOptions
+                    {
+                        // Keep GPU compositing, but rasterize UI tiles on CPU. On a cold
+                        // profile, compiling the first selection's shaders can block
+                        // the compositor for hundreds of milliseconds after UI updates.
+                        AdditionalBrowserArguments = "--disable-gpu-rasterization"
+                    });
                 await web.EnsureCoreWebView2Async(env);
                 core = web.CoreWebView2;
                 if (core == null) throw new InvalidOperationException("WebView2 core initialization returned null");

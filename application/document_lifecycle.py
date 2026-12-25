@@ -2,7 +2,6 @@
 """正式文件写盘、指纹与崩溃恢复草稿。"""
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import os
@@ -274,7 +273,8 @@ class RecoveryStore:
     ) -> None:
         if not dirty and not dsl_draft:
             return
-        # 仅保存引用；真正写盘时再 deepcopy，避免每次按键都复制整份文档。
+        # ProjectDocument publishes copy-on-write roots. Retain this revision
+        # until the writer serializes it, just as the undo history does.
         payload = {
             "document": document,
             "dsl_draft": dsl_draft,
@@ -336,7 +336,7 @@ class RecoveryStore:
         return True
 
     def _write_payload(self, payload: dict[str, Any]) -> None:
-        document = copy.deepcopy(payload["document"])
+        document = payload["document"]
         text = canonical_dsl_text(document)
         draft = RecoveryDraft(
             format_version=RECOVERY_FORMAT_VERSION,
@@ -352,6 +352,13 @@ class RecoveryStore:
             disk_fingerprint=payload.get("disk_fingerprint"),
             asset_workspace=payload.get("asset_workspace"),
         )
+        # Embed the exact snapshot used for the fingerprint. Walking large
+        # projects twice here competes with selection requests for the GIL.
+        fields = []
+        for key, value in draft.to_dict().items():
+            encoded = text.removesuffix("\n") if key == "document" else json.dumps(value, ensure_ascii=False, indent=2)
+            fields.append(f"  {json.dumps(key)}: " + encoded.replace("\n", "\n  "))
+        draft_text = "{\n" + ",\n".join(fields) + "\n}\n"
         folder = self.session_dir
         folder.mkdir(parents=True, exist_ok=True)
         current = folder / "draft.json"
@@ -361,7 +368,7 @@ class RecoveryStore:
                 os.replace(current, previous)
             except OSError:
                 pass
-        atomic_write_text(current, json.dumps(draft.to_dict(), ensure_ascii=False, indent=2) + "\n")
+        atomic_write_text(current, draft_text)
 
     def clear_if_matches(self, fingerprint: str) -> None:
         """正式保存成功后清理与该指纹一致的草稿。"""

@@ -217,7 +217,7 @@ function inspectorHarness() {
       };
       this.validity = { valid: true };
       this.options = [];
-      this.rebuilds = this.writes = 0;
+      this.rebuilds = this.writes = this.textWrites = this.labelLookups = 0;
       this.children = new Map();
       this.listeners = new Map();
     }
@@ -225,13 +225,15 @@ function inspectorHarness() {
     focus() { this.listeners.get("focus")?.(); }
     set value(value) { this.writes++; this.current = String(value); }
     get value() { return this.current || ""; }
+    set textContent(text) { this.textWrites++; this.text = text; }
+    get textContent() { return this.text || ""; }
     replaceChildren(...items) { this.rebuilds++; this.options = items; this.current = items[0]?.value || ""; }
     querySelector(selector) {
       if (!this.children.has(selector)) this.children.set(selector, new Element());
       return this.children.get(selector);
     }
     querySelectorAll() { return []; }
-    closest() { return this.querySelector("label"); }
+    closest() { this.labelLookups++; return this.querySelector("label"); }
     contains() { return false; }
     hasAttribute() { return false; }
   }
@@ -291,6 +293,36 @@ test("switching widgets preserves shared options, updates values, and replaces s
   assert.equal(fields.event_trigger.value, "released");
   assert.equal(fields.font_id.value, "g");
   assert.equal(fields.parent.disabled, true);
+});
+
+test("alternating large-page selections avoids rebuilding unchanged labels and trigger values", () => {
+  const { $, fields, state, render } = inspectorHarness();
+  state.lvgl_release = "8.4.0";
+  state.widgets = Array.from({ length: 2000 }, (_, i) => ({ id: "btn_" + i }));
+  const select = i => {
+    state.selected_ids = ["btn_" + i];
+    render({ text: "Title " + i, width: 2 * i });
+    assert.equal(fields.id.value, "btn_" + i);
+    assert.equal(fields.text.value, "Title " + i);
+    assert.equal(fields.width.value, String(2 * i));
+    assert.equal(fields.event_trigger.value, "clicked");
+  };
+  select(42);
+  const counts = () => [fields.event_trigger.writes, fields.text.labelLookups, fields.width.labelLookups,
+    $("page-settings-hint").textWrites, $("opacity-percent").textWrites];
+  const initial = counts();
+  select(43);
+  select(42);
+  assert.deepEqual(counts(), initial);
+  state.event_capability = {supported: true, events: ["clicked", "value_changed", "pressed"]};
+  render({ type: "switch" });
+  assert.equal(fields.event_trigger.value, "value_changed");
+  render({ type: "switch", event_trigger: "pressed" });
+  assert.equal(fields.event_trigger.value, "pressed");
+  select(43);
+  state.edit_scope = {name: "badge"};
+  render({});
+  assert.match($("page-settings-hint").textContent, /组件/);
 });
 
 test("unfinished edits survive same-context updates and mixed multi-selection clears on return", () => {

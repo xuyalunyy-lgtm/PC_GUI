@@ -18,7 +18,7 @@ from application.document_lifecycle import (
     content_fingerprint,
 )
 from application.project_export import prepare_export
-from application.editor_core import empty_project
+from application.editor_core import ProjectDocument, empty_project
 from application.editor_service import EditorService
 
 
@@ -345,6 +345,36 @@ class EditorLifecycleTests(unittest.TestCase):
 
 
 class RecoveryStoreTimingTests(unittest.TestCase):
+    def test_draft_encodes_each_scheduled_revision_once_and_preserves_format(self) -> None:
+        class CountedWidget(dict):
+            reads = 0
+
+            def items(self):
+                CountedWidget.reads += 1
+                return super().items()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp), session_id="snapshot")
+            document = ProjectDocument(empty_project())
+            document.spec["pages"][0]["widgets"].append(CountedWidget(text='中"\n\\{}'))
+            draft = '{"document":\r\n"未完成'
+            options = dict(dsl_draft=draft, document_path="中文.json", current_page="main",
+                           dirty=True, saved_fingerprint=None, idle_sec=60)
+            store.schedule(document=document.spec, **options)
+            document.transact([{"op": "replace", "path": "/pages/0/widgets/0/text", "value": "新"}])
+            CountedWidget.reads = 0  # Only count the writer, excluding copy-on-write during the edit.
+            self.assertTrue(store.flush_now())
+            self.assertEqual(CountedWidget.reads, 1)
+            store.schedule(document=document.spec, **options)
+            self.assertTrue(store.flush_now())
+            for filename, expected in (("draft.prev.json", '中"\n\\{}'), ("draft.json", "新")):
+                text = (store.session_dir / filename).read_text(encoding="utf-8")
+                data = json.loads(text)
+                self.assertEqual(text, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+                self.assertEqual(data["document"]["pages"][0]["widgets"][0]["text"], expected)
+                self.assertEqual(data["dsl_draft"], draft)
+                self.assertEqual(data["content_fingerprint"], content_fingerprint(canonical_dsl_text(data["document"])))
+
     def test_continuous_edits_flush_during_input(self) -> None:
         """截止定时器不可被后续输入推迟：持续编辑期间必须落盘。"""
         with tempfile.TemporaryDirectory() as tmp:

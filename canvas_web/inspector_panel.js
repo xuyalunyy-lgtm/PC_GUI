@@ -9,6 +9,32 @@ window.createInspectorPanel = function ({
   const emptyOptions = [];
   const defaultParents = [{ id: "", label: "（页面）" }];
   const optionSources = new WeakMap();
+  // The built-in form fields stay mounted across selections. Dynamic component
+  // inputs are managed separately by renderComponentProps.
+  const form = $("props");
+  const fields = new Map();
+  for (const name of [
+    "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
+    "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
+    "font_family", "font_id", "target", "asset", "image_align", "event_trigger", "event_action",
+    "event_target", "event_property", "event_value", "event_callback", "event_transition", "event_duration", "checked", "visible", "locked",
+  ]) {
+    const input = form.elements[name];
+    if (!input) continue;
+    const label = input.closest(".color-field, label");
+    fields.set(name, { input, label, color: label?.classList.contains("color-field") });
+  }
+  const dimensions = Array.from(form.querySelectorAll(".dimension"), label => ({
+    label, input: label.control, prefix: label.querySelector(".scrub-prefix"),
+  }));
+
+  function syncText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function syncAttribute(node, name, value) {
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
 
   // Unchanged arrays retain their identity in a UI delta. Keep the option
   // elements, but always reconcile the selected value with the actual input.
@@ -165,7 +191,7 @@ window.createInspectorPanel = function ({
     listedWidgets = rows;
   }
 
-  const eventTarget = $("props").elements.event_target;
+  const eventTarget = form.elements.event_target;
   eventTarget?.addEventListener("focus", () => {
     if (!eventTarget.disabled) syncEventTargets(true);
   });
@@ -223,22 +249,23 @@ window.createInspectorPanel = function ({
       propertyHost.dataset.fields = fields;
       if (focused) (propertyHost.querySelector(`[data-external-control-property="${focused}"]`) || propertyHost.querySelector("input"))?.focus();
     }
-    propertyHost.querySelectorAll("input").forEach((input) => { input.checked = selected.has(input.dataset.externalControlProperty); });
+    propertyHost.querySelectorAll("input").forEach((input) => {
+      const checked = selected.has(input.dataset.externalControlProperty);
+      if (input.checked !== checked) input.checked = checked;
+    });
     if (apiPreview) {
       const apis = entries.filter(([name, api]) => api && selected.has(name)).map(([, api]) => api + "(...)");
-      if (next.generator === "v1") {
-        apiPreview.textContent = "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。";
-      } else {
-        apiPreview.textContent = apis.join("\n");
-      }
+      syncText(apiPreview, next.generator === "v1"
+        ? "旧稿使用生成 API v1；导出时选择具体的设备 SDK，以 v2 或更高版本生成属性接口。"
+        : apis.join("\n"));
       apiPreview.hidden = !apiPreview.textContent;
     }
     const count = entries.filter(([name]) => selected.has(name)).length;
     $("btn-external-control-all").hidden = count === entries.length;
     $("btn-external-control-none").hidden = count === 0;
     const apiHint = $("external-control-hint");
-    apiHint.textContent = count ? `已选择 ${count} / ${entries.length} 项。` : "勾选需要从固件更新的属性。";
-    if (entries.length < Object.keys(widget.external_control_apis).length) apiHint.textContent += " 已接线的属性沿用数据绑定。";
+    const hint = count ? `已选择 ${count} / ${entries.length} 项。` : "勾选需要从固件更新的属性。";
+    syncText(apiHint, hint + (entries.length < Object.keys(widget.external_control_apis).length ? " 已接线的属性沿用数据绑定。" : ""));
   }
 
   function externalControlEntries(widget, next) {
@@ -248,14 +275,15 @@ window.createInspectorPanel = function ({
 
   function updateOpacityPercent(input) {
     const value = input.valueAsNumber;
-    $("opacity-percent").textContent = Number.isFinite(value) && input.validity.valid ? Math.round(value * 100 / 255) + "%" : "";
+    syncText($("opacity-percent"), Number.isFinite(value) && input.validity.valid ? Math.round(value * 100 / 255) + "%" : "");
   }
 
   function setFieldEnabled(form, name, enabled) {
-    const input = form.elements[name];
+    const field = fields.get(name);
+    const input = field ? field.input : form.elements[name];
     if (!input) return;
     if (input.disabled !== !enabled) input.disabled = !enabled;
-    const label = input.closest(".color-field, label");
+    const label = field ? field.label : input.closest(".color-field, label");
     if (label && label.hidden !== !enabled) label.hidden = !enabled;
     if (!enabled && input.hasAttribute("aria-invalid")) {
       input.removeAttribute("aria-invalid");
@@ -290,17 +318,18 @@ window.createInspectorPanel = function ({
       }
     }
     summary.classList.toggle("is-multi", multi);
-    summary.dataset.category = multi ? "layout" : widgetCategory(widget);
+    const category = multi ? "layout" : widgetCategory(widget);
+    if (summary.dataset.category !== category) summary.dataset.category = category;
     const icon = multi ? "pages" : WIDGET_ICONS[widget?.native_mp4 ? "video" : widget?.type] || "widget";
-    $("component-summary-icon").setAttribute("href", "#icon-" + icon);
-    if (type) type.textContent = multi ? "多选" : (widgetTypeLabel(widget) || "控件");
+    syncAttribute($("component-summary-icon"), "href", "#icon-" + icon);
+    if (type) syncText(type, multi ? "多选" : (widgetTypeLabel(widget) || "控件"));
     if (context) {
       const scope = next && next.edit_scope;
-      context.textContent = scope ? ("组件 / " + (scope.label || scope.name || "定义")) : ("页面 / " + ((next && next.current_page) || ""));
+      syncText(context, scope ? ("组件 / " + (scope.label || scope.name || "定义")) : ("页面 / " + ((next && next.current_page) || "")));
     }
     if (count) {
       count.hidden = !multi;
-      count.textContent = multi ? (ids.length + " 个") : "";
+      syncText(count, multi ? (ids.length + " 个") : "");
     }
     if (name) {
       name.hidden = multi;
@@ -320,23 +349,22 @@ window.createInspectorPanel = function ({
     if (visible) {
       visible.hidden = multi && visibleMixed;
       visible.disabled = readOnly || multi && visibleMixed || !widget;
-      visible.querySelector("use").setAttribute("href", widget?.visible === false ? "#icon-eye-off" : "#icon-eye");
-      visible.title = visibleMixed ? "多选控件的可见性不一致" : (widget && widget.visible === false ? "显示所选控件" : "隐藏所选控件");
-      visible.setAttribute("aria-label", visible.title);
+      syncAttribute(visible.querySelector("use"), "href", widget?.visible === false ? "#icon-eye-off" : "#icon-eye");
+      syncAttribute(visible, "title", visibleMixed ? "多选控件的可见性不一致" : (widget && widget.visible === false ? "显示所选控件" : "隐藏所选控件"));
+      syncAttribute(visible, "aria-label", visible.title);
     }
     if (lock) {
       lock.hidden = multi && lockedMixed;
       lock.disabled = readOnly || multi && lockedMixed || !widget;
-      lock.querySelector("use").setAttribute("href", widget?.locked ? "#icon-lock" : "#icon-unlock");
-      lock.title = lockedMixed ? "多选控件的锁定状态不一致" : (widget && widget.locked ? "解锁所选控件" : "锁定所选控件");
-      lock.setAttribute("aria-label", lock.title);
+      syncAttribute(lock.querySelector("use"), "href", widget?.locked ? "#icon-lock" : "#icon-unlock");
+      syncAttribute(lock, "title", lockedMixed ? "多选控件的锁定状态不一致" : (widget && widget.locked ? "解锁所选控件" : "锁定所选控件"));
+      syncAttribute(lock, "aria-label", lock.title);
     }
     if (copy) copy.disabled = readOnly || !ids.length;
     if (remove) remove.disabled = readOnly || !ids.length;
   }
 
   function renderProps(widget, next) {
-    const form = $("props");
     const propsPane = $("props-pane");
     const pagePane = $("page-settings-pane");
     const heading = document.querySelector(".inspector-heading h2");
@@ -351,8 +379,8 @@ window.createInspectorPanel = function ({
     $("inspector-preview").hidden = !next.run_mode;
     pagePane.querySelector(".prop-grid").hidden = !!next.edit_scope;
     if ($("page-theme-section")) $("page-theme-section").hidden = !!next.edit_scope;
-    pagePane.querySelector("h2").textContent = next.edit_scope ? "组件定义" : "页面设置";
-    $("page-settings-hint").textContent = next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。";
+    syncText(pagePane.querySelector("h2"), next.edit_scope ? "组件定义" : "页面设置");
+    syncText($("page-settings-hint"), next.edit_scope ? "点选组件内的控件即可编辑；修改会应用到所有实例。" : "点选画布或左侧树中的控件，即可编辑它的属性。");
     renderComponentSummary(widget, next, mixed, hasSelection);
     const selectionKey = JSON.stringify(next.selected_ids || []);
     if (colorPalette.open && colorPalette.dataset.selection !== selectionContextKey(next)) colorPalette.close();
@@ -361,10 +389,10 @@ window.createInspectorPanel = function ({
       syncEventTargets(false);
       form.dataset.selectionKey = selectionKey;
       delete form.dataset.contextKey;
-      heading.textContent = "交互预览";
+      syncText(heading, "交互预览");
       return;
     }
-    heading.textContent = multi ? "共同属性" : "控件属性";
+    syncText(heading, multi ? "共同属性" : "控件属性");
     const type = widget?.type;
     const editable = new Set(next.editable_properties);
     const canBind = !bindingUnavailable();
@@ -389,7 +417,7 @@ window.createInspectorPanel = function ({
     if (form.dataset.contextKey !== contextKey) form.dataset.contextKey = contextKey;
     const hasVideo = !!widget?.native_mp4 && !multi;
     $("video-properties").hidden = !hasVideo;
-    $("video-filename").value = hasVideo ? widget.native_mp4 : "";
+    syncValue($("video-filename"), hasVideo ? widget.native_mp4 : "");
     $("btn-replace-video").hidden = !hasVideo || !desktopFileIo;
     const fontSelect = form.elements.font_id;
     if (fontSelect) {
@@ -399,20 +427,11 @@ window.createInspectorPanel = function ({
         ...entries.map(entry => new Option(`${entry.label || entry.id} (${entry.id})`, entry.id)),
       ]);
     }
-    const fields = [
-      "id", "x", "y", "width", "height", "text", "samples", "min_value", "max_value", "value",
-      "bg_color", "pressed_bg_color", "text_color", "border_color", "border_width", "radius", "opa", "font_size",
-      "font_family", "font_id", "target", "asset", "image_align", "event_trigger", "event_action",
-      "event_target", "event_property", "event_value", "event_callback", "event_transition", "event_duration", "checked", "visible", "locked",
-    ];
     const textLabel = { tabview: "页签名称（每行一个）", table: "单元格（换行分行，| 或制表符分列）",
       dropdown: "选项（每行一个）", roller: "选项（每行一个）" }[type];
     if ($("widget-text-label").textContent !== (textLabel || "文字")) $("widget-text-label").textContent = textLabel || "文字";
     if (form.elements.text.rows !== (textLabel ? 3 : 1)) form.elements.text.rows = textLabel ? 3 : 1;
-    fields.forEach((name) => {
-      const input = form.elements[name];
-      if (!input) return;
-      const label = input.closest(".color-field, label");
+    fields.forEach(({ input, label, color }, name) => {
       if (mixed.has(name)) {
         syncValue(input, "");
         if (input.placeholder !== "混合值") input.placeholder = "混合值";
@@ -420,13 +439,13 @@ window.createInspectorPanel = function ({
         if (input.placeholder === "混合值") input.placeholder = input.dataset.placeholder || "";
         if (["checked", "visible", "locked"].includes(name)) {
           syncValue(input, widget && widget[name] != null ? !!widget[name] : name === "visible");
-        } else {
+        } else if (name !== "event_trigger") {
           syncValue(input, widget?.[name]);
         }
       }
       if (label) {
         label.classList.toggle("is-mixed", mixed.has(name));
-        if (label.classList.contains("color-field")) syncColorSwatch(input);
+        if (color) syncColorSwatch(input);
         const binding = !multi && widget?.binding?.[name];
         const source = sources[name] || (name === "pressed_bg_color" && widget?.pressed_bg_color ? "按下态 style" : "默认");
         if (label.dataset.valueSource !== source) label.dataset.valueSource = source;
@@ -440,11 +459,11 @@ window.createInspectorPanel = function ({
       }
     });
     updateOpacityPercent(form.elements.opa);
-    form.querySelectorAll(".dimension").forEach((label) => {
-      const input = label.control;
+    dimensions.forEach(({ label, input, prefix }) => {
       const allowed = editable.has(input.name) && !mixed.has(input.name) && scrubValue(input) !== null;
       label.classList.toggle("can-scrub", allowed);
-      label.querySelector(".scrub-prefix").title = allowed ? "左右拖动微调，Esc 取消" : "请直接输入尺寸或位置";
+      const title = allowed ? "左右拖动微调，Esc 取消" : "请直接输入尺寸或位置";
+      if (prefix.title !== title) prefix.title = title;
     });
     const parentSelect = form.elements.parent;
     if (parentSelect) {
@@ -462,20 +481,17 @@ window.createInspectorPanel = function ({
       ]);
       syncValue(pageSelect, widget?.event_page);
     }
-    if (form.elements.event_trigger) {
-      const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
-      if (!(widget && widget.event_trigger)) form.elements.event_trigger.value = fallback;
-    }
     const eventCapability = (next && next.event_capability) || null;
     const supportedEvents = eventCapability && Array.isArray(eventCapability.events)
       ? eventCapability.events
       : Array.from((form.elements.event_trigger && form.elements.event_trigger.options) || []).map((option) => option.value);
     const triggerSelect = form.elements.event_trigger;
-    if (triggerSelect && eventCapability) {
-      const requested = (widget && widget.event_trigger) || triggerSelect.value;
-      syncOptions(triggerSelect, supportedEvents, events =>
+    if (triggerSelect) {
+      const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";
+      const requested = widget?.event_trigger || fallback;
+      if (eventCapability) syncOptions(triggerSelect, supportedEvents, events =>
         events.map(eventName => new Option(EVENT_LABELS[eventName] || eventName, eventName)));
-      syncValue(triggerSelect, supportedEvents.includes(requested) ? requested : (supportedEvents[0] || ""));
+      syncValue(triggerSelect, !eventCapability || supportedEvents.includes(requested) ? requested : (supportedEvents[0] || ""));
     }
     for (const name of ["id", ...LIVE_PROPERTY_FIELDS, "asset", "image_align"]) {
       setFieldEnabled(form, name, editable.has(name));
