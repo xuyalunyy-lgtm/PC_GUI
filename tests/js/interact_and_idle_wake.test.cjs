@@ -116,6 +116,50 @@ test("resize paints a repeated release point once, and a newer release wins over
   }
 });
 
+test("a scene refresh between the last frame and pointerup preserves the drag on the current nodes", () => {
+  for (const mode of ["resize", "move"]) {
+    const h = createInteractHarness();
+    const scene = () => ({
+      page: "home", screen: { width: 320, height: 240 }, selected_ids: ["b1"],
+      nodes: [{ id: "b1", type: "button", x: 20, y: 30, w: 60, h: 30 }],
+    });
+    h.interact.setScene(scene());
+    const handle = { dataset: { id: "b1", direction: "nw" } };
+    const target = mode === "resize" ? { closest: s => s === ".sel-handle" ? handle : null } : {};
+    h.down({ clientX: 120, clientY: 80, target });
+    h.move({ clientX: 104, clientY: 64 });
+    h.flushRaf();
+    const fresh = scene();
+    h.interact.setScene(fresh);
+    h.up({ clientX: 104, clientY: 64 });
+    const committed = h.intents.filter(event => event.type === mode);
+    assert.equal(committed.length, 1);
+    // The left edge at x=4 snaps to the screen boundary.
+    assert.deepEqual([committed[0].x, committed[0].y], [0, 14]);
+    if (mode === "resize") assert.deepEqual([committed[0].width, committed[0].height], [80, 46]);
+    assert.equal(h.interact.hitTest(5, 15), fresh.nodes[0]);
+  }
+});
+
+test("a page switch, lock or removal cancels a pending drag without restoring obsolete geometry", () => {
+  for (const change of ["page", "lock", "remove"]) {
+    const h = createInteractHarness();
+    const box = { id: "b1", type: "button", x: 20, y: 30, w: 60, h: 30 };
+    const original = { page: "home", screen: { width: 320, height: 240 }, nodes: [box], selected_ids: ["b1"] };
+    h.interact.setScene(original);
+    h.down({ clientX: 130, clientY: 90 });
+    h.move({ clientX: 146, clientY: 90 });
+    const next = { ...box, x: 190, locked: change === "lock" };
+    h.interact.setScene({ ...original, page: change === "page" ? "settings" : "home", nodes: change === "remove" ? [] : [next] });
+    h.flushRaf();
+    h.up({ clientX: 146, clientY: 90 });
+    assert.equal(next.x, 190);
+    assert.equal(h.interact.drag, null);
+    assert.equal(h.intents.filter(intent => intent.type === "move").length, 0);
+    assert.deepEqual(h.transientCalls, [["begin", "b1"], ["rollback", "b1"]]);
+  }
+});
+
 test("drag below 4px threshold emits no move, >= 4px commits move", () => {
   const h = createInteractHarness();
   const box = { id: "b1", type: "button", x: 20, y: 30, w: 60, h: 30 };

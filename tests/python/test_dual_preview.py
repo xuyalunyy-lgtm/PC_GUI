@@ -148,6 +148,15 @@ class DualPreviewTests(unittest.TestCase):
             callback()
             analyze.assert_not_called()
             self.assertAlmostEqual(timer.call_args.args[0], 0.15)
+            clock.monotonic.return_value = 0.30
+            editor.current_page = "settings"
+            editor._schedule_ui_analysis()
+            clock.monotonic.return_value = 0.34
+            editor._schedule_ui_analysis()  # Selection on the new page.
+            clock.monotonic.return_value = 0.35
+            callback()
+            analyze.assert_not_called()
+            self.assertAlmostEqual(timer.call_args.args[0], 0.15)
             clock.monotonic.return_value = 0.96
             doc.revision = 12
             editor._schedule_ui_analysis()

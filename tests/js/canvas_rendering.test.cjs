@@ -49,6 +49,12 @@ function harness(canvasContext) {
       return siblings?.[siblings.indexOf(this) + 1] || null;
     }
     appendChild(child) { return this.insertBefore(child, null); }
+    replaceChildren(fragment) {
+      writes.push([this, "replaceChildren"]);
+      for (const child of this.children) child.parentElement = null;
+      this.children.length = 0;
+      this.appendChild(fragment);
+    }
     prepend(child) { return this.insertBefore(child, this.firstChild); }
     insertBefore(child, cursor) {
       writes.push([this, "insert"]);
@@ -157,6 +163,76 @@ test("dense outlines refresh only for geometry and release their canvas on small
   h.send({ type: "scene", revision: 3, scene: scene([widget("solo")]) });
   assert.equal(layer.canvas.parentElement, null);
   assert.equal(h.assist.__bounds.size, 1);
+});
+
+test("full text and lock updates reuse the spatial grid and dense outlines while replacing live nodes", () => {
+  let paints = 0;
+  const h = harness({
+    setTransform() {}, scale() {}, clearRect() { paints++; }, roundRect() {}, setLineDash() {},
+    beginPath() {}, stroke() {}, drawImage() {},
+  });
+  const makeScene = () => scene(Array.from({ length: 2000 }, (_, i) => widget("w" + i)), ["w1999"]);
+  load(h, makeScene());
+  const buckets = h.interact.spatialBuckets;
+  const order = h.interact.zOrderById;
+  const mounted = h.screen.__widgetOrder;
+  const count = paints;
+  const changed = makeScene();
+  changed.nodes[1999].text = "保存";
+  changed.nodes[1999].locked = true;
+  changed.nodes[1998].style = { bg_color: "#222222", bg_grad_color: "#FFFFFF", bg_grad_dir: "ver" };
+  updateScene(h, changed);
+  assert.equal(h.interact.spatialBuckets, buckets);
+  assert.equal(h.interact.zOrderById, order);
+  assert.equal(h.screen.__widgetOrder, mounted);
+  assert.equal(paints, count);
+  assert.equal(h.screen.children[1999].textContent, "保存");
+  assert.equal(h.interact.hitTest(3, 4), changed.nodes[1998]);
+  assert.equal(h.interact.getNode("w1999"), changed.nodes[1999]);
+  const other = makeScene();
+  other.page = "settings";
+  other.nodes[1998].style = { ...changed.nodes[1998].style, bg_grad_dir: "hor" };
+  other.screen.width = 120;
+  updateScene(h, other, { page: other.page });
+  assert.equal(h.interact.hitTest(3, 4), other.nodes[1999]);
+  assert.match(h.screen.children[1998].style.backgroundImage, /to right/);
+  assert.equal(h.assist.__boundsLayer.canvas.width, 240);
+  assert.equal(paints, count + 1);
+  h.app.previewPropertyPatch("w1999", { x: 75 });
+  assert.equal(h.interact.hitTest(76, 3).id, "w1999");
+  const restored = makeScene();
+  restored.nodes[1998].hidden = true;
+  updateScene(h, restored, { page: restored.page });
+  assert.equal(h.interact.hitTest(76, 3), null);
+  assert.equal(h.interact.hitTestAll(3, 4).length, 1999);
+  assert.equal(h.interact.hitTest(3, 4), restored.nodes[1999]);
+  assert.equal(h.assist.__boundsLayer.rectangles.get("w1999").x, 1);
+});
+
+test("reordered, deferred and unrelated pages keep DOM order and hit testing aligned", () => {
+  const h = harness();
+  load(h, scene([widget("front"), widget("back")]));
+  const old = h.interact.getNode("front");
+  old.x = 72; // A mutable scene cannot serve as a snapshot of indexed coordinates.
+  updateScene(h, scene([widget("front", { x: 72 }), widget("back")]));
+  assert.equal(h.interact.hitTest(74, 4).id, "front");
+  const next = scene([widget("back"), widget("front")]);
+  h.interact.setScene(next);
+  h.renderer.paintScene(next, h.roots, true);
+  assert.deepEqual(ids(h.screen), ["front", "back"]);
+  assert.equal(h.interact.hitTest(3, 4).id, "front");
+  h.renderer.paintScene(next, h.roots);
+  assert.deepEqual(ids(h.screen), ["back", "front"]);
+  h.writes.length = 0;
+  updateScene(h, scene([widget("other"), widget("new")]));
+  assert.deepEqual(ids(h.screen), ["other", "new"]);
+  assert.equal(h.interact.hitTest(3, 4).id, "new");
+  assert.equal(h.interact.getNode("front"), null);
+  assert.equal(h.writes.filter(([el, action]) => el === h.screen && action === "replaceChildren").length, 1);
+  assert.equal(h.writes.filter(([el, action]) => el === h.screen && action === "remove").length, 0);
+  updateScene(h, scene([]));
+  assert.deepEqual(ids(h.screen), []);
+  assert.equal(h.interact.hitTest(3, 4), null);
 });
 
 test("leaf patches reuse scene order, move spatial hits and repaint only the edited element", () => {

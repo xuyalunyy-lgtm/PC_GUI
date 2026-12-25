@@ -226,10 +226,12 @@ class UiProjectionMixin:
         if self._closing or self._on_ui is None or self._ui_analysis_running:
             return
         now = time.monotonic()
-        # Selection updates do not postpone diagnostics. Give bursts of actual
-        # edits a quiet period, bounded so continuous typing still gets checks.
-        if self._ui_analysis_timer is None or self._ui_analysis_revision != self._document.revision:
-            self._ui_analysis_revision = self._document.revision
+        # Let a page switch and its first inspector update finish before
+        # competing with preview compilation. Same-page selection never
+        # extends the quiet period, and the original one-second cap still applies.
+        context = (self._document.revision, self.current_page)
+        if self._ui_analysis_timer is None or self._ui_analysis_context != context:
+            self._ui_analysis_context = context
             self._ui_analysis_changed_at = now
         if self._ui_analysis_timer is not None:
             return

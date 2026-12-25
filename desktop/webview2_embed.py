@@ -611,11 +611,17 @@ class WebView2Host:
         """
         inbound = inbound if inbound is not None else self._inbound_queue()
         stdout = proc.stdout
+        reader = stdout
         try:
             if stdout is None:
                 return
+            # Raw FileIO.readline() releases the GIL for every byte, repeatedly
+            # yielding to preview compilation. Buffer only in this thread so
+            # destroy() can close the original pipe without taking a read lock.
+            if isinstance(stdout, io.RawIOBase):
+                reader = io.BufferedReader(stdout)
             while not self._stdio_stop.is_set():
-                raw = stdout.readline()
+                raw = reader.readline()
                 if not raw:
                     break
                 text = raw.decode("utf-8", errors="replace").strip()
@@ -632,6 +638,8 @@ class WebView2Host:
             pass
         finally:
             inbound.put(None)  # host input ended: let the dispatcher finish
+            if reader is not stdout:
+                reader.close()
 
     def _inbound_queue(self) -> queue.Queue:
         inbound = getattr(self, "_stdio_inbound", None)

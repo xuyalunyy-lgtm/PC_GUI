@@ -13,6 +13,7 @@
     zOrderById: new Map(),
     sceneNodesRef: null,
     spatialBuckets: new Map(),
+    indexedRects: [],
     spatialBucketSize: 64,
     // Pointer dragging is armed only after moving past MOVE_THRESHOLD px so
     // plain clicks never cause accidental position shifts.
@@ -103,17 +104,64 @@
     setScene(scene) {
       const nodes = scene && scene.nodes || [];
       const structureChanged = this.scene !== scene || this.sceneNodesRef !== nodes;
+      const previousPage = this.scene?.page;
       this.scene = scene;
       if (structureChanged) {
-        this.nodeById = new Map(nodes.map((node) => [String(node.id), node]));
-        this.zOrderById = new Map(nodes.map((node, index) => [String(node.id), index]));
+        // Undo and redo can send a new scene for just a text change. Always
+        // take its nodes (including new text/lock state), but retain hit-test
+        // structures when their ordered IDs and indexed geometry still match.
+        const byId = new Map();
+        let reusable = nodes.length === this.indexedRects.length;
+        let stringIds = true;
+        for (let i = 0; i < nodes.length; ++i) {
+          const node = nodes[i];
+          const id = String(node.id);
+          byId.set(id, node);
+          if (id !== node.id) stringIds = false;
+          if (!reusable) continue;
+          const old = this.indexedRects[i];
+          reusable = old.id === node.id && old.x === node.x && old.y === node.y
+            && old.w === node.w && old.h === node.h && old.hidden === node.hidden;
+        }
+        this.nodeById = byId;
+        if (scene && stringIds) scene.__nodeById = byId;
         this.sceneNodesRef = nodes;
-        this.rebuildSpatialIndex();
+        if (!reusable) {
+          this.zOrderById = new Map();
+          for (let i = 0; i < nodes.length; ++i) this.zOrderById.set(String(nodes[i].id), i);
+          this.rebuildSpatialIndex();
+        }
+        if (this.drag?.mode === "move" || this.drag?.mode === "resize") {
+          this.refreshGeometryDrag(previousPage);
+        }
       }
       if (this.hoveredId && !this.getNode(this.hoveredId)) this.clearHover();
       if (global.CanvasRenderer && global.CanvasRenderer.updateEditScope) {
         global.CanvasRenderer.updateEditScope(this.roots, scene && scene.edit_scope);
       }
+    },
+
+    refreshGeometryDrag(previousPage) {
+      const drag = this.drag;
+      const ids = drag.ids || [drag.id];
+      const moving = ids.map(id => this.getNode(id));
+      const preview = drag.previewNodes?.map(item => this.getNode(item.id)) || moving;
+      if (this.scene?.page !== previousPage || preview.some(item => !item)
+          || moving.some(item => item.hidden || item.locked || this.hasAncestor(item, parent => parent.locked)
+            || item.parent_layout === "flex" || item.parent_layout === "grid")) {
+        // The replacement scene already owns the geometry, even if a new
+        // page contains a widget with the same ID as the previous target.
+        this.cancelDrag({ restoreGeometry: false });
+        return;
+      }
+      // A delayed scene update can replace the objects painted in the last
+      // animation frame. Pointerup must apply its position to the live nodes.
+      drag.appliedPoint = null;
+      if (drag.mode === "move") {
+        drag.moving = moving;
+        drag.previewNodes = preview;
+      }
+      drag.snapTargets = this.collectSnapTargets(new Set(preview.map(item => item.id)));
     },
 
     // A leaf-only edit cannot reorder the display list. Validate the entire
@@ -191,11 +239,16 @@
 
     rebuildSpatialIndex() {
       this.spatialBuckets = new Map();
-      (this.scene && this.scene.nodes || []).forEach((node) => this._indexNode(node));
+      this.indexedRects = [];
+      (this.scene && this.scene.nodes || []).forEach((node, i) => this._indexNode(node, i));
     },
 
-    _indexNode(node) {
-      if (!node || node.hidden) return;
+    _indexNode(node, index) {
+      // The live scene can be mutated by drag and inspector previews. Compare
+      // future scenes with what was actually indexed, never mutable references.
+      const { id, x, y, w, h, hidden } = node;
+      this.indexedRects[index] = { id, x, y, w, h, hidden };
+      if (hidden) return;
       const size = this.spatialBucketSize;
       const left = Math.floor(node.x / size);
       const right = Math.floor((node.x + node.w) / size);
@@ -226,7 +279,7 @@
           if (!bucket.size) this.spatialBuckets.delete(bx + ":" + by);
         }
       }
-      this._indexNode(node);
+      this._indexNode(node, this.zOrderById.get(String(node.id)));
     },
 
     spatialCandidates(x, y) {
@@ -862,7 +915,7 @@
       }
     },
 
-    cancelDrag() {
+    cancelDrag({ restoreGeometry = true } = {}) {
       if (!this.drag) return;
       this._releasePointer(this.drag);
       if (this.drag.mode === "wasm_pointer") global.CanvasApp?.cancelRunPointer();
@@ -876,7 +929,7 @@
           && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
         (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
       }
-      if (this.drag && this.drag.id && this.scene) {
+      if (restoreGeometry && this.drag && this.drag.id && this.scene) {
         (this.drag.previewNodes?.map(item => item.id) || this.drag.ids || [this.drag.id]).forEach((id) => {
           const node = this.getNode(id);
           const orig = this.drag.originals && this.drag.originals[id] || this.drag.orig;

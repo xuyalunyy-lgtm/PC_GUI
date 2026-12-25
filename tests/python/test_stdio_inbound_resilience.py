@@ -34,6 +34,45 @@ class StdioInboundResilienceTests(unittest.TestCase):
         host._stdio_inbound_loop(proc, inbound)
         host._inbound_dispatch_loop(inbound)
 
+    def test_raw_pipe_reads_chunks_across_utf8_and_message_boundaries(self) -> None:
+        class RawPipe(io.RawIOBase):
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+                self.reads = 0
+
+            def readable(self):
+                return True
+
+            def readinto(self, buffer):
+                self.reads += 1
+                if not self.chunks:
+                    return 0
+                chunk = self.chunks[0]
+                size = min(len(buffer), len(chunk))
+                buffer[:size] = chunk[:size]
+                if size == len(chunk):
+                    self.chunks.pop(0)
+                else:
+                    self.chunks[0] = chunk[size:]
+                return size
+
+        first = json.dumps({"name": "选中", "type": "command"}, ensure_ascii=False).encode() + b"\n"
+        second = _line("select", "x" * (io.DEFAULT_BUFFER_SIZE * 2)).encode() + b"\n"
+        third = _line("undo", "r3").encode() + b"\n"
+        split = first.index("选".encode()) + 1
+        pipe = RawPipe([first[:split], first[split:] + second[:5], second[5:] + third])
+        self.addCleanup(pipe.close)
+        proc = types.SimpleNamespace(stdout=pipe)
+        host, _ = self._host(lambda _: None)
+        host._stdio_inbound_loop(proc)
+        self.assertIs(proc.stdout, pipe)
+        for line in (first, second, third):
+            message, size = host._stdio_inbound.get_nowait()
+            self.assertEqual(message, json.loads(line))
+            self.assertEqual(size, len(line))
+        self.assertIsNone(host._stdio_inbound.get_nowait())
+        self.assertLessEqual(pipe.reads, 7)
+
     def test_dispatcher_survives_a_failing_handler_and_answers_the_failed_command(self) -> None:
         handled: list[str] = []
 

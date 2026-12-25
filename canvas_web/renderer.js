@@ -494,8 +494,6 @@
 
   // Only these values affect renderNode(); selection, lock and layout metadata
   // are consumed by the interaction layer, not the widget's presentation.
-  const STYLE_KEYS = ["opa", "radius", "font_size", "font_family", "text_color", "bg_color",
-    "border_width", "border_color", "pad_all", "indicator_color", "knob_color"];
   const SIZE_DEPENDENT_TYPES = new Set(["slider", "bar", "switch", "arc", "chart"]);
 
   function sameWidgetAppearance(previous, node) {
@@ -506,12 +504,19 @@
         || previous.asset !== node.asset || previous.asset_url !== node.asset_url || previous.image_scale !== node.image_scale) return false;
     if ((previous.w !== node.w || previous.h !== node.h) && SIZE_DEPENDENT_TYPES.has(node.type)) return false;
     if (node.type === "chart" && String(previous.samples) !== String(node.samples)) return false;
-    const before = previous.style;
-    const after = node.style;
-    for (const key of STYLE_KEYS) {
-      if (before?.[key] !== after?.[key]) return false;
-    }
-    return true;
+    if (node.type === "spinbox" && (previous.digits !== node.digits || previous.separator !== node.separator)) return false;
+    if (node.type === "spangroup" && previous.spans !== node.spans) return false;
+    if (node.type === "line" && (previous.points !== node.points || previous.style?.line_color !== node.style?.line_color
+        || previous.style?.line_width !== node.style?.line_width)) return false;
+    const a = previous.style;
+    const b = node.style;
+    if (!a || !b) return a === b;
+    // Use direct property reads in the full-page comparison loop.
+    return a.opa === b.opa && a.radius === b.radius && a.font_size === b.font_size
+      && a.font_family === b.font_family && a.text_color === b.text_color && a.bg_color === b.bg_color
+      && a.bg_grad_color === b.bg_grad_color && a.bg_grad_dir === b.bg_grad_dir
+      && a.border_width === b.border_width && a.border_color === b.border_color
+      && a.pad_all === b.pad_all && a.indicator_color === b.indicator_color && a.knob_color === b.knob_color;
   }
 
   function syncWidget(node, el) {
@@ -539,6 +544,36 @@
 
   function reconcileWidgets(scene, screen) {
     const existing = screen.__widgetElements || (screen.__widgetElements = new Map());
+    const ordered = scene.nodes || [];
+    const order = screen.__widgetOrder;
+    // Keep the mounted order separate from the live scene. During a deferred
+    // paint, hit testing can already point to another page.
+    if (order && order.length === ordered.length && existing.size === ordered.length
+        && ordered.every((node, i) => node.id === order[i])) {
+      for (const node of ordered) {
+        const current = existing.get(node.id);
+        const el = syncWidget(node, current);
+        if (el !== current) existing.set(node.id, el);
+      }
+      return;
+    }
+    const nextOrder = ordered.map(node => node.id);
+    if (ordered.length && (!existing.size || (screen.replaceChildren && !nextOrder.some(id => existing.has(id))))) {
+      // New page without shared widgets. Mount once instead of detaching
+      // hundreds of siblings individually before installing the new stack.
+      const fragment = document.createDocumentFragment();
+      const next = new Map();
+      for (const node of ordered) {
+        const el = renderNode(node);
+        next.set(node.id, el);
+        fragment.appendChild(el);
+      }
+      if (existing.size) screen.replaceChildren(fragment);
+      else screen.appendChild(fragment);
+      screen.__widgetElements = next;
+      screen.__widgetOrder = nextOrder;
+      return;
+    }
     const nodes = sceneNodesById(scene);
     for (const [id, el] of existing) {
       if (!nodes.has(id)) {
@@ -546,18 +581,8 @@
         existing.delete(id);
       }
     }
-    if (!existing.size && scene.nodes?.length) {
-      const fragment = document.createDocumentFragment();
-      for (const node of scene.nodes) {
-        const el = renderNode(node);
-        existing.set(node.id, el);
-        fragment.appendChild(el);
-      }
-      screen.appendChild(fragment);
-      return;
-    }
     let cursor = screen.firstChild;
-    for (const node of scene.nodes || []) {
+    for (const node of ordered) {
       const current = existing.get(node.id);
       const el = syncWidget(node, current);
       if (el !== current) {
@@ -568,6 +593,7 @@
       if (el !== cursor) screen.insertBefore(el, cursor);
       cursor = el.nextSibling;
     }
+    screen.__widgetOrder = nextOrder;
   }
 
   // The outlines are decorative. On a dense page a separate dashed DOM
@@ -587,6 +613,13 @@
     }
     const { canvas, ctx, rectangles } = layer;
     const scale = width * height <= 524288 ? 2 : 1;
+    if (layer.width === width && layer.height === height && rectangles.size === scene.nodes.length
+        && scene.nodes.every(node => {
+          const old = rectangles.get(node.id);
+          return old && old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
+        })) return true;
+    layer.width = width;
+    layer.height = height;
     if (canvas.width !== width * scale || canvas.height !== height * scale) {
       canvas.width = width * scale;
       canvas.height = height * scale;
