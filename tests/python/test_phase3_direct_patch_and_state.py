@@ -124,6 +124,11 @@ class Phase3DirectPatchAndStateTests(unittest.TestCase):
                 svc.handle_command({"name": "select", "payload": {"ids": ["a"]}})
                 svc.render_preview()
                 self.assertIsNotNone(svc._last_bridge_scene)
+                # A component and the active page can both have a local object "a".
+                self.assertIsNone(svc._try_incremental_hot_scene(
+                    svc._last_bridge_scene, svc._document.spec,
+                    {"widget_ids": ["a"], "pages": ["component:other"]}, svc._document.revision + 1,
+                ))
 
                 # Hot edit on a child inside a container (leaf widget)
                 res = svc.handle_command({

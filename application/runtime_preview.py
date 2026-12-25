@@ -218,6 +218,7 @@ class RuntimePreview(PreviewCompiler):
                     built_scene, delta = fast_scene
                     message["scene_delta"] = delta
                 else:
+                    self._bridge_node_indices = None
                     built_scene = self.build_preview_scene(snapshot, include_program=False)
                     built_scene["document_revision"] = message["revision"]
                     # Hot edits still need an authoritative correction. If the
@@ -264,6 +265,8 @@ class RuntimePreview(PreviewCompiler):
         )
         if previous.get("page") != expected_page:
             return None
+        if change_set.get("pages") and set(change_set["pages"]) != {expected_page}:
+            return None  # A different scope may reuse the same local object ID.
         if previous.get("edit_scope") != (self._edit_scope if isinstance(self._edit_scope, dict) else None):
             return None
         if int(previous.get("runtime_revision", -1)) != int(self._runtime_state_revision):
@@ -278,16 +281,20 @@ class RuntimePreview(PreviewCompiler):
         if bool(self._layout_assist or self._preview_display_mode == "compare") != bool(previous.get("layout_assist")):
             return None
 
-        widgets = self._active_widgets(snapshot)
-        by_id = {str(w.get("id") or ""): w for w in widgets if isinstance(w, dict) and w.get("id")}
+        if snapshot is not self._document.spec:
+            return None
+        self._active_widgets(snapshot)
+        if not self._active_parent_ids.isdisjoint(affected_ids):
+            return None  # Moving a parent can also invalidate its descendants.
+        by_id = self._active_widget_by_id
         prev_nodes = previous.get("nodes") or []
-        node_index_by_id = {str(node.get("id") or ""): idx for idx, node in enumerate(prev_nodes) if node.get("id")}
-        affected_set = set(affected_ids)
-
-        # Reject if any widget has a touched widget as its parent (children would need shifting).
-        for w in widgets:
-            if isinstance(w, dict) and widget_parent_id(w) in affected_set:
-                return None
+        # Expanded components make node positions different from widget positions.
+        # Only leaf replacement preserves this ordering. A full scene resets it.
+        node_index_by_id = getattr(self, "_bridge_node_indices", None)
+        if node_index_by_id is None or previous is not self._last_bridge_scene:
+            node_index_by_id = {node["id"]: i for i, node in enumerate(prev_nodes) if node.get("id")}
+            if previous is self._last_bridge_scene:
+                self._bridge_node_indices = node_index_by_id
 
         palette = next(iter(palettes(snapshot).values()), {}) if snapshot.get("design_tokens") else {}
         selected_set = set(self.selected_ids)
@@ -355,6 +362,7 @@ class RuntimePreview(PreviewCompiler):
         }
         delta = {
             "kind": "incremental",
+            "leaf_only": True,
             "upsert_nodes": upsert_nodes,
             "remove_ids": [],
             "selected_ids": list(built_scene.get("selected_ids") or []),
@@ -458,6 +466,7 @@ class RuntimePreview(PreviewCompiler):
             revision = self._document.revision
             scene = self.build_preview_scene(spec, include_program=False)
             scene["document_revision"] = revision
+            self._bridge_node_indices = None
             self._last_bridge_scene = scene
             # One authoritative view update: do not repaint a guessed page
             # between receiving its options and its scene.
@@ -805,23 +814,44 @@ class RuntimePreview(PreviewCompiler):
         check_cancelled()
         return profile, status
 
-    def start_lvgl_validation(self) -> None:
+    def _command_simulator(self, payload: dict, *, stop: bool) -> dict | None:
+        # Edit flushing can outlive the project or the simulator it targeted.
+        # A retry may only replace that specific build or running process.
+        replace = payload.get("revalidate") is True
+        if ((replace and "simulator_sequence" not in payload)
+                or payload.get("document_open_revision", self._document_open_revision) != self._document_open_revision
+                or payload.get("simulator_sequence", self._run_controller.sequence) != self._run_controller.sequence):
+            return {"ok": False, "cancelled": True, "error": "工程或原生验证已切换，请重新操作"}
+        if stop:
+            self.stop_lvgl_validation()
+        else:
+            self.start_lvgl_validation(replace=replace)
+
+    def start_lvgl_validation(self, *, replace: bool = False) -> None:
         import subprocess
         import threading
 
         from infrastructure.lvgl_simulator import OperationCancelled, configure_and_build, create_project, find_executable
 
         with self._command_lock:
-            if self._simulator_running():
+            if not replace and self._simulator_running():
                 self.stop_lvgl_validation()
                 return
-            if self._run_controller.busy:
+            if not replace and self._run_controller.busy:
                 return
             spec = self.read_spec()
+            release = project_target(spec).release
+            if replace and self._run_controller.current is not None:
+                self._reset_lvgl_validation()
             resources = self._resources
             document_dir = resources.project_dir
             self._validation_armed = True
-            request = self._run_controller.request(spec, run_after_build=True, reason="validate")
+            self._native_sdk_missing = False
+            request = self._run_controller.request(
+                spec, run_after_build=True, reason="validate",
+                revision=getattr(getattr(self, "_document", None), "revision", 0),
+                document_open_revision=getattr(self, "_document_open_revision", 0), lvgl_release=release,
+            )
             # Capture this request's token before a later stop/retry replaces it.
             cancel_event = self._run_controller.cancel_event_for(request)
             self._preview_session.begin_rebuild("验证 LVGL")
@@ -834,6 +864,17 @@ class RuntimePreview(PreviewCompiler):
                     return
                 self._set_status(message)
                 self._log(message)
+                self._emit_ui()
+
+        def failed(exc: Exception) -> None:
+            with self._command_lock:
+                if not self._run_controller.fail(request):
+                    return
+                self._validation_armed = False
+                self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
+                self._native_sdk_missing = isinstance(exc, NativeSdkMissing)
+                self._preview_session.fail_current(str(exc))
+                self._set_status(f"验证 LVGL 失败: {exc}")
                 self._emit_ui()
 
         def worker() -> None:
@@ -872,6 +913,7 @@ class RuntimePreview(PreviewCompiler):
                         if code != 0:
                             self._preview_session.fail_current("构建失败")
                             self._run_controller.fail(request)
+                            self._validation_armed = False
                             self._set_status("LVGL 模拟器构建失败，见运行日志")
                             self._emit_ui()
                             return
@@ -879,6 +921,7 @@ class RuntimePreview(PreviewCompiler):
                         if exe is None or not exe.is_file():
                             self._preview_session.fail_current("未找到模拟器可执行文件")
                             self._run_controller.fail(request)
+                            self._validation_armed = False
                             self._set_status("未找到 ui_lvgl_simulator.exe")
                             self._emit_ui()
                             return
@@ -889,40 +932,46 @@ class RuntimePreview(PreviewCompiler):
                         )
                         self._run_controller.complete(request, running=True)
                         self._preview_session.state = "live"
-                        self._set_status(f"LVGL 模拟器已启动: {exe.name}")
-                        self._log(f"已启动模拟器: {exe}")
+                        version = f"LVGL {request.lvgl_release} · 验证稿 r{request.revision}"
+                        self._set_status(f"模拟器已启动 · {version}")
+                        self._log(f"已启动模拟器 · {version} · {exe}")
                         self._watch_simulator_process(self._simulator_process)
                         if self._canvas_host is not None:
                             self._canvas_host.post_json({"type": "host_control", "name": "show_simulator",
                                                          "pid": self._simulator_process.pid})
                         self._emit_ui()
             except OperationCancelled:
-                # Stop already invalidated this request and published its state.
-                return
-            except Exception as exc:  # noqa: BLE001
+                # Stop/retry normally invalidates the token first. A tool can
+                # also abort independently, in which case it still owns the UI.
                 with self._command_lock:
-                    if not self._run_controller.fail(request):
-                        return
-                    self._log(f"验证 LVGL 失败: {exc}", logging.ERROR)
-                    self._native_sdk_missing = isinstance(exc, NativeSdkMissing)
-                    self._preview_session.fail_current(str(exc))
-                    self._set_status(f"验证 LVGL 失败: {exc}")
-                    self._emit_ui()
+                    if self._run_controller.is_current(request):
+                        self.stop_lvgl_validation()
+            except Exception as exc:  # noqa: BLE001
+                failed(exc)
 
-        threading.Thread(target=worker, daemon=True, name="lvgl-simulator").start()
+        try:
+            threading.Thread(target=worker, daemon=True, name="lvgl-simulator").start()
+        except RuntimeError as exc:
+            failed(exc)
+            raise
+
+    def _reset_lvgl_validation(self) -> None:
+        """Invalidate late callbacks under the command lock, without publishing an interim UI."""
+        proc = self._simulator_process
+        self._simulator_process = None
+        self._run_controller.cancel()
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._validation_armed = False
+        self._native_sdk_missing = False
+        self._preview_session.reset("stopped")
 
     def stop_lvgl_validation(self) -> None:
         with self._command_lock:
-            proc = self._simulator_process
-            self._simulator_process = None
-            self._run_controller.cancel()
-            if proc is not None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-            self._validation_armed = False
-            self._preview_session.reset("stopped")
+            self._reset_lvgl_validation()
             self._set_status("已停止 LVGL 模拟器")
             self._emit_ui()
 
@@ -953,7 +1002,7 @@ class RuntimePreview(PreviewCompiler):
         self._simulator_process = None
         self._validation_armed = False
         if self._run_controller.stage in {RunStage.RUNNING, RunStage.STARTING, RunStage.STOPPING}:
-            self._run_controller.stage = RunStage.IDLE
+            self._run_controller.cancel()
         self._preview_session.reset("stopped")
         if code in (0, None):
             self._set_status("LVGL 模拟器窗口已关闭")

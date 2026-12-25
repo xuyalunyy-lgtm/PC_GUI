@@ -131,7 +131,7 @@ class CanvasGeometryOpsMixin:
 
     def _selected_widgets(self, spec: dict) -> list:
         widgets = self._active_widgets(spec)
-        by_id = widgets_by_id(widgets)
+        by_id = self._active_widget_by_id if widgets is getattr(self, "_active_widget_cache", None) else widgets_by_id(widgets)
         if self.selected_ids:
             found = [by_id[item] for item in self.selected_ids if item in by_id]
             if found:
@@ -195,12 +195,12 @@ class CanvasGeometryOpsMixin:
                 or payload.get("target_scope") != (self._edit_scope or {}).get("name", "")):
             raise ValueError("选区已改变，请重新选择对齐对象")
         spec = self._document.spec
-        widgets = self._active_widgets(spec)
+        self._active_widgets(spec)
         collection_path = self._active_collection_path(spec)
         if collection_path is None:
             raise ValueError("当前页面不存在")
-        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
-        by_id = widgets_by_id(widgets)
+        index_by_id = self._active_widget_indices
+        by_id = self._active_widget_by_id
         roots = self._arrange_roots(by_id)
         design_tokens = spec.get("design_tokens", {})
         if "edits" in payload:
@@ -342,15 +342,15 @@ class CanvasGeometryOpsMixin:
             step *= 10
         dx, dy = delta[0] * step, delta[1] * step
         spec = self._document.spec
-        widgets = self._active_widgets(spec)
+        self._active_widgets(spec)
         collection_path = self._active_collection_path(spec)
         if collection_path is None:
             return None
         movers = self._selected_widgets(spec)
         if not movers:
             return None
-        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
-        by_id = widgets_by_id(widgets)
+        index_by_id = self._active_widget_indices
+        by_id = self._active_widget_by_id
         selection = tuple(str(widget["id"]) for widget in movers)
         roots, skipped = absolute_move_targets(selection, by_id)
         if skipped:
@@ -391,7 +391,7 @@ class CanvasGeometryOpsMixin:
         spec = self._document.spec
         widgets = self._active_widgets(spec)
         collection_path = self._active_collection_path(spec)
-        by_id = widgets_by_id(widgets)
+        by_id = self._active_widget_by_id
         widget = by_id.get(widget_id)
         if widget is None or collection_path is None:
             return
@@ -419,7 +419,8 @@ class CanvasGeometryOpsMixin:
             if layout_managed:
                 self._set_status("Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
                 return
-            old_x, old_y = widget_abs_xy(widget, widgets)
+            old_x, old_y = (widget_abs_xy(widget, widgets) if parent else
+                            (int(widget.get("x", 0)), int(widget.get("y", 0))))
             abs_x = int(intent.get("x", old_x))
             abs_y = int(intent.get("y", old_y))
             if (abs_x, abs_y) == (old_x, old_y):
@@ -432,8 +433,10 @@ class CanvasGeometryOpsMixin:
                 width_px, height_px = self._layout_widget_size(widget, widgets)
             cx = abs_x + max(1.0, width_px) / 2
             cy = abs_y + max(1.0, height_px) / 2
-            exclude = descendant_ids(widget_id, widgets)
-            host = self._deepest_container_at(widgets, cx, cy, exclude=exclude)
+            host = None
+            if self._active_container_ids:
+                exclude = descendant_ids(widget_id, widgets) if widget_id in self._active_parent_ids else {widget_id}
+                host = self._deepest_container_at(widgets, cx, cy, exclude=exclude)
             new_parent = str(host.get("id")) if host else None
             old_parent = widget.get("parent") or None
             candidate = dict(widget)
@@ -448,7 +451,7 @@ class CanvasGeometryOpsMixin:
             changes = diff_docs(widget, candidate)
             if not changes:
                 return
-            idx = next((i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id") == widget_id), None)
+            idx = self._active_widget_indices.get(widget_id)
             if idx is not None:
                 prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
                 for ch in changes:
@@ -489,12 +492,12 @@ class CanvasGeometryOpsMixin:
         if not items or self.run_mode:
             return
         spec = self._document.spec
-        widgets = self._active_widgets(spec)
+        self._active_widgets(spec)
         collection_path = self._active_collection_path(spec)
         if collection_path is None:
             return
-        index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
-        by_id = widgets_by_id(widgets)
+        index_by_id = self._active_widget_indices
+        by_id = self._active_widget_by_id
         ops: list[dict[str, Any]] = []
         affected_ids: list[str] = []
         affected_indices: list[int] = []

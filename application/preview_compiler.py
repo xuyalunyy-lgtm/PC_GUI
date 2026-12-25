@@ -32,19 +32,29 @@ def _named_font_signature(spec: dict[str, Any], resources: ProjectAssets) -> lis
 
 
 def _pixel_edits(spec, page_name, operations):
-    """Only direct, committed pixel edits preserve every other instruction and font input."""
+    """Direct design edits only. Text also needs a separate glyph coverage check."""
     axes = {"x": "x", "y": "y", "width": "w", "height": "h"}
     edits = {}
     for op in operations or ():
         path = op["path"].split("/")
-        if (len(path) != 6 or path[1] != "pages" or path[3] != "widgets" or path[5] not in axes
+        if (len(path) != 6 or path[1] != "pages" or path[3] != "widgets"
                 or not path[2].isdecimal() or not path[4].isdecimal()
-                or op["op"] not in ("add", "replace") or type(op.get("value")) is not int):
+                or op["op"] not in ("add", "replace")):
             return None
         page = spec["pages"][int(path[2])]
         if page["name"] != page_name:
             return None
         widget = page["widgets"][int(path[4])]
+        if path[5] == "text":
+            if (op["op"] != "replace" or widget.get("type") not in {"button", "label"}
+                    or not isinstance(op.get("value"), str) or widget.get("text") != op["value"]
+                    or spec.get("project_font") or spec.get("project_fonts")
+                    or spec.get("translations") or spec.get("i18n")):
+                return None
+            edits.setdefault(widget["id"], {})["text"] = op["value"]
+            continue
+        if path[5] not in axes or type(op.get("value")) is not int:
+            return None
         if path[5] == "width" and widget["type"] == "table":
             return None  # set_table also encodes a width per column
         edits.setdefault(widget["id"], {})[axes[path[5]]] = op["value"]
@@ -210,6 +220,8 @@ class PreviewCompiler:
                     self._preview_program_key = preview_key
                     self._preview_font_source_digest = preview_payload.get("font_digest")
                     self._preview_named_font_signature = named_fonts
+                    self._preview_font_text = None if scene.get("preview_font_error") else font_material["text"]
+                    self._preview_edit_slots = None
                     self._last_preview_program = scene["preview_program"]
                     self._last_preview_delta = scene.get("preview_delta")
                     self._last_preview_fonts = preview_fonts
@@ -319,7 +331,8 @@ class PreviewCompiler:
                 self._preview_compile_thread.start()
 
         # A confirmed geometry transaction is already batched; it needs no typing debounce.
-        timer = threading.Timer(0 if edits else 0.04, start_worker)
+        geometry_only = edits and all("text" not in changes for changes in edits.values())
+        timer = threading.Timer(0 if geometry_only else 0.04, start_worker)
         timer.daemon = True
         self._preview_compile_timer = timer
         timer.start()
@@ -327,10 +340,16 @@ class PreviewCompiler:
     def _reuse_pixel_preview(self, context, revision, edits, spec, resources):
         if not edits:
             return None
-        from codegen.v3.preview_delta import update_pixel_geometry
+        from codegen.v3.preview_delta import index_edit_ops, update_indexed_ops
         previous = self._previous_design_frame
         if not previous or previous[:2] != (context, revision - 1) or not previous[2]:
             return None
+        if any("text" in changes for changes in edits.values()):
+            # A new character may require a different font subset. Never reuse
+            # bins on that path, even when the object's geometry is unchanged.
+            from infrastructure.lvgl_simulator import project_text
+            if project_text(spec) != getattr(self, "_preview_font_text", None):
+                return None
         with self._preview_cache_lock:
             if previous[2] is not self._last_preview_program:
                 return None
@@ -342,14 +361,15 @@ class PreviewCompiler:
                 if file_digest(resources.font_path(source)) != self._preview_font_source_digest:
                     return None
             generation = self._wasm_preview_generation + 1
-            result = update_pixel_geometry(previous[2], edits, generation)
+            if self._preview_edit_slots is None:
+                self._preview_edit_slots = index_edit_ops(previous[2])
+            result = update_indexed_ops(previous[2], edits, generation, self._preview_edit_slots)
             if result is None:
                 return None
-            program, delta = result
+            program, delta, op_edits = result
             self._wasm_preview_generation = generation
             self._preview_program_key = None
             self._last_preview_program, self._last_preview_delta = program, delta
-            op_edits = [(i, op) for i, op in enumerate(program["ops"]) if op is not previous[2]["ops"][i]]
             return {"preview_program": program, "preview_delta": delta, "preview_fonts": self._last_preview_fonts,
                     "op_edits": op_edits}
 

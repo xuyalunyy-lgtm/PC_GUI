@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import tempfile
 import threading
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,13 @@ from infrastructure.project_assets import ProjectAssets
 
 
 class UiProjectionMixin:
+    @cached_property
+    def _editor_edition(self) -> str:
+        if not getattr(sys, "frozen", False):
+            return "source"
+        from infrastructure.native_sdk import is_frozen_base_edition
+        return "base" if is_frozen_base_edition() else "full"
+
     def _record_runtime_metric(self, name: str, elapsed_ms: float) -> None:
         """Keep a bounded runtime sample window for release evidence."""
         value = max(0.0, float(elapsed_ms))
@@ -443,6 +452,7 @@ class UiProjectionMixin:
             "event_capability": event_capability,
             "editable_properties": editable_props,
             "edit_scope": copy.deepcopy(self._edit_scope) if self._edit_scope else None,
+            "component_impact": dict(self._definition_locations().summary) if self._edit_scope else None,
             "can_paste": bool(self._clipboard_widgets),
             "run_mode": self.run_mode,
             "data_presets": list(spec.get("data_presets", {})),
@@ -458,6 +468,13 @@ class UiProjectionMixin:
             "language": self.language_var.get(),
             "canvas_locale": self._canvas_locale if self._canvas_locale in (spec.get("translations") or {}) else "",
             "canvas_locales": list(spec.get("translations") or {}),
+            # Property edits use lean projections too. The snapshot warning
+            # must follow every committed revision without waiting for analysis.
+            "simulator_running": self._simulator_running(),
+            "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
+            "simulator_sequence": self._run_controller.sequence,
+            "simulator_snapshot": self._run_controller.snapshot(self._document.revision, self._document_open_revision),
+            "native_sdk_missing": bool(getattr(self, "_native_sdk_missing", False)),
             "status": self._status_text(),
             "badge": self._state.preview_badge_text if getattr(self, "_state", None) is not None else self.preview_state_label.cget("text"),
             "place_tool": self._place_tool,
@@ -496,6 +513,7 @@ class UiProjectionMixin:
         state.update({
             "asset_context_token": self._resources.token,
             "project_starters": starter_choices(),
+            "editor_edition": self._editor_edition,
             "project_fonts": list(spec.get("project_fonts") or []),
             "legacy_assets": cached.get("legacy_assets", []) if self._desktop_file_io and cached.get("key") == analysis_key else [],
             **({"scene": scene} if include_scene else {}),
@@ -530,9 +548,6 @@ class UiProjectionMixin:
                 }
                 for title, types in WIDGET_TYPE_GROUPS
             ],
-            "simulator_running": self._simulator_running(),
-            "simulator_stage": getattr(self._run_controller.stage, "value", str(self._run_controller.stage)),
-            "native_sdk_missing": bool(getattr(self, "_native_sdk_missing", False)),
             "workspace_layout": dict(self._workspace_layout),
             "recovery_sessions": list(self._recovery_prompt or []),
         })

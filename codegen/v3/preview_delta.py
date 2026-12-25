@@ -94,28 +94,59 @@ def _op_identity(op: dict[str, Any]) -> tuple:
     return name, handle, op.get("role")
 
 
-def update_pixel_geometry(program: dict, edits: dict, generation: int) -> tuple[dict, dict] | None:
-    """Reuse a complete design program for absolute pixel edits; keep the base immutable."""
+def index_edit_ops(program: dict) -> dict:
+    """Index the marker and editable op slots of a single emitted program layout."""
+    slots = {}
+    for index, op in enumerate(program["ops"]):
+        name = op["op"]
+        if name in ("reset", "begin_page", "set_geometry", "set_text"):
+            key = (name, op.get("handle"))
+            # A multi-page or compound role must go through normal lowering.
+            slots[key] = index if key not in slots else None
+    return slots
+
+
+def update_indexed_ops(program: dict, edits: dict, generation: int, slots: dict) -> tuple[dict, dict, list] | None:
+    """Patch immutable design ops and return their exact wire offsets for the bridge."""
     handles = program["handles"]
-    if not edits.keys() <= handles.keys():
+    if not edits or not edits.keys() <= handles.keys():
         return None
-    by_handle = {handles[wid]: values for wid, values in edits.items()}
     ops = list(program["ops"])
-    changed = []
-    for index, op in enumerate(ops):
-        if op["op"] in ("reset", "begin_page"):
-            ops[index] = {**op, "generation": generation}
-        elif op["op"] == "set_geometry" and op["handle"] in by_handle:
+    replaced = {}
+    for marker in ("reset", "begin_page"):
+        index = slots.get((marker, None))
+        if index is None:
+            return None
+        replaced[index] = {**ops[index], "generation": generation}
+    for wid, values in edits.items():
+        handle = handles[wid]
+        if "text" in values:
+            index = slots.get(("set_text", handle))
+            if index is None or not isinstance(values["text"], str):
+                return None
+            replaced[index] = {**ops[index], "text": values["text"]}
+        axes = {axis: n for axis, n in values.items() if axis != "text"}
+        if axes:
+            index = slots.get(("set_geometry", handle))
+            if index is None or not axes.keys() <= {"x", "y", "w", "h"}:
+                return None
+            op = ops[index]
             if any(op[axis]["kind"] != "px" for axis in ("x", "y", "w", "h")):
                 return None
-            values = by_handle.pop(op["handle"])
-            ops[index] = {**op, **{axis: {"kind": "px", "value": n} for axis, n in values.items()}}
-            changed.append(ops[index])
-    if by_handle:
-        return None
+            replaced[index] = {**op, **{axis: {"kind": "px", "value": n} for axis, n in axes.items()}}
+    wire = sorted(replaced.items())
+    for index, op in wire:
+        ops[index] = op
+    changed = [op for _, op in wire if op["op"] not in MARKER_OPS]
     return ({**program, "ops": ops, "generation": generation},
             {"kind": "hot", "generation": generation, "base_generation": program["generation"],
-             "screen": program["screen"], "ops": changed, "reasons": ["set_geometry"]})
+             "screen": program["screen"], "ops": changed, "reasons": sorted({op["op"] for op in changed})}, wire)
+
+
+def update_pixel_geometry(program: dict, edits: dict, generation: int) -> tuple[dict, dict] | None:
+    """Reuse a complete design program for absolute pixel edits; keep the base immutable."""
+    result = update_indexed_ops(program, edits, generation, index_edit_ops(program))
+    return result[:2] if result else None
 
 
 def build_preview_delta(previous: dict[str, Any] | None, program: dict[str, Any]) -> dict[str, Any]:

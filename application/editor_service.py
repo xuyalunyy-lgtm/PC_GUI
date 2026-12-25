@@ -125,7 +125,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review", "get_route_history",
-                         "discard_offline_draft",
+                         "discard_offline_draft", "component_locations",
                          "get_translations", "export_translations", "resource_report", "preview_ai_patch", "preview_offline_draft", "get_focus_group"}
 
 
@@ -172,7 +172,8 @@ class EditorService(
         self._active_widget_cache_key: tuple | None = None
         self._active_widget_cache: list[dict] = []
         self._active_widget_by_id: dict[str, dict] = {}
-        self._active_widget_children: dict[str, list[dict]] = {}
+        self._active_widget_indices: dict[str, int] = {}
+        self._active_parent_ids: set[str] = set()
         self._clipboard_widgets: list[dict] = []
         self._editor_state: dict[str, dict] = {}
         self._place_tool: dict | None = None
@@ -199,6 +200,7 @@ class EditorService(
         # many atomic writes.  Keep it off the WebView message thread so a
         # click never makes the canvas stop painting while the export runs.
         self._generate_thread: threading.Thread | None = None
+        self._preflight_request = None
         self._code_request_seq = 0
         self._closing = False
         self._last_ui_projection: dict[str, Any] | None = None
@@ -463,7 +465,7 @@ class EditorService(
                     host.post_json({"type": "command_result", "result": response["result"]})
                 threading.Thread(target=generate_draft, name="local-design-proposal", daemon=True).start()
                 return
-            if message.get("name") == "request_code":
+            if message.get("name") in {"request_code", "preflight_export", "cancel_preflight_export"}:
                 result = self.handle_command(message, for_host=True)
                 if not result.get("_defer_command_result"):
                     host.post_json({"type": "command_result", "result": result.get("result") or {}})
@@ -559,6 +561,8 @@ class EditorService(
             raw_payload = command.get("payload") if isinstance(command.get("payload"), dict) else command
             if name == "request_code":
                 return self._handle_request_code_command(raw_payload, for_host=for_host)
+            if name in {"preflight_export", "cancel_preflight_export"}:
+                return self._handle_preflight_command(raw_payload, cancel=name == "cancel_preflight_export")
             with self._timed_command_lock(name):
                 return self._handle_command_locked(command, for_host=for_host)
         finally:
@@ -593,7 +597,6 @@ class EditorService(
             "validate": self.validate,
             "generate": lambda: self._start_generate_async(payload),
             "regenerate_last": lambda: self._command_regenerate_last(payload),
-            "preflight_export": lambda: self._preflight_export(payload),
             "request_code": self._request_code,
             "undo": self._undo_edit,
             "redo": self._redo_edit,
@@ -709,11 +712,12 @@ class EditorService(
             "set_workspace_layout": lambda: self._set_workspace_layout(payload),
             "nudge": lambda: self.nudge(str(payload.get("keysym") or "Right"), int(payload.get("state") or 0)),
             "enter_component": lambda: self.enter_component_scope(str(payload.get("id") or "") or None),
+            "component_locations": lambda: self._component_locations(payload),
             "exit_scope": lambda: self.exit_edit_scope(),
             "intent": lambda: self._on_canvas_intent(payload.get("intent") or payload),
             "repair_webview2": lambda: None,
-            "start_simulator": self.start_lvgl_validation,
-            "stop_simulator": self.stop_lvgl_validation,
+            "start_simulator": lambda: self._command_simulator(payload, stop=False),
+            "stop_simulator": lambda: self._command_simulator(payload, stop=True),
             "dsl_replace": lambda: self._import_json_from_text(str(payload.get("text") or "")),
             "get_capability_catalog": lambda: {
                 "ok": True,

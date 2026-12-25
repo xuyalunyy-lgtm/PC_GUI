@@ -72,6 +72,9 @@ body.is-previewing #assist { display: none; }
 #screen[data-preview-fallback="overlay"] {
   background: transparent;
   box-shadow: none;
+  /* LVGL owns the pixels. Hit-testing uses the scene index and the editor's
+     guides are sibling layers, so hidden fallback children need no layout. */
+  content-visibility: hidden;
 }
 #screen[data-preview-fallback="overlay"] .widget {
   visibility: hidden;

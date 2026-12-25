@@ -20,6 +20,10 @@ def passing_report(run_id="this-run"):
         "frontend": {"requested_generation": 7, "painted_generation": 7, "scene_document_revision": 12, "painted_document_revision": 12},
     }}
     report["browser"]["checks"]["preview_render"]["program"] = {"document_revision": 12, "generation": 7}
+    report["browser"]["checks"]["component_impact"].update(
+        pages=2, instances=3, page="settings", path=["outer", "inner"])
+    report["browser"]["checks"]["getting_started"].update(
+        widget="save", before_x=16, after_x=40, actions=["open_example"])
     report["browser"]["checks"]["preview_kernels"]["runs"] = [
         {"release": release, "clicks": 1, "resting": [36, 104, 174, 255],
          "pressed": [25, 204, 90, 255], "dragged_value": 80}
@@ -67,6 +71,15 @@ LV_STYLE_CONST_INIT(ui_style_first, (void *)ui_style_first_props);
             with self.subTest(field=field):
                 report = passing_report()
                 report["browser"]["checks"]["preview_kernels"]["runs"][0][field] = stale
+                self.assertTrue(verifier.validate_workflow(report, "this-run"))
+
+    def test_guide_and_nested_location_reject_incomplete_evidence(self):
+        for check, key, value in (("component_impact", "instances", 2), ("component_impact", "path", ["inner"]),
+                                  ("getting_started", "after_x", 16),
+                                  ("getting_started", "actions", ["open_example", "install_native_sdk"])):
+            with self.subTest(check=check, key=key):
+                report = passing_report()
+                report["browser"]["checks"][check][key] = value
                 self.assertTrue(verifier.validate_workflow(report, "this-run"))
 
     def test_success_requires_every_behavior_and_current_preview(self):

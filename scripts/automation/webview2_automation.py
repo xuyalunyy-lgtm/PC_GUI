@@ -47,11 +47,25 @@ ABSOLUTE_LIMITS: dict[str, float] = {
 }
 
 
-def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES) -> dict[str, Any]:
-    """Return the fixed 4 × 500 project and repeatable interaction contract."""
+def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
+                   layout: str = "release", release: str = "9.5.0") -> dict[str, Any]:
+    """Build the 9.5 release workload or a matched 2,000-widget scale workload."""
     if rounds < 1 or stress_cycles < 0:
         raise ValueError("Use at least one round and a nonnegative stress operation count")
-    project = build_multi_page_spec(2000, 4)
+    if layout not in ("release", "4x500", "1x2000") or release not in ("8.4.0", "9.5.0"):
+        raise ValueError("Unknown workload or SDK release")
+    if layout == "release" and release != "9.5.0":
+        raise ValueError("The release workload uses LVGL 9 data contracts. Select a scale layout for LVGL 8.")
+    project = build_multi_page_spec(2000, 1 if layout == "1x2000" else 4)
+    scenario = {
+        "schema": "agent-gui-webview2-automation-v1",
+        "run_id": uuid.uuid4().hex,
+        "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
+        "rounds": rounds, "stress_cycles": stress_cycles, "project": project,
+    }
+    if layout != "release":
+        project.update(lvgl_version=release[0], lvgl_release=release)
+        return {**scenario, "kind": "scale-matrix", "layout": layout}
     # Keep the fixture size stable while reserving one real two-way textarea
     # for the WebView2 data-arbitration scenario.
     runtime_input = project["pages"][0]["widgets"][0]
@@ -66,17 +80,11 @@ def build_scenario(*, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PER
             "ownership": "ui", "update": "push", "default": "device initial",
         }],
     }
-    return {
-        "schema": "agent-gui-webview2-automation-v1",
-        "run_id": uuid.uuid4().hex,
-        "viewport": {"width": 1440, "height": 900, "dpi_percent": 125},
-        "rounds": rounds,
-        "stress_cycles": stress_cycles,
-        "project": project,
-    }
+    return scenario
 
 
-def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout: float, log_prefix: Path) -> dict:
+def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout: float, log_prefix: Path,
+                 sample_memory: bool = False) -> dict:
     startupinfo = None
     if os.name == "nt":
         startupinfo = subprocess.STARTUPINFO()
@@ -84,10 +92,23 @@ def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout:
         startupinfo.wShowWindow = subprocess.SW_HIDE
     started = time.monotonic()
     timed_out = False
+    sampler = None
     with log_prefix.with_suffix(".stdout.log").open("wb") as stdout, log_prefix.with_suffix(".stderr.log").open("wb") as stderr:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, startupinfo=startupinfo)
         try:
-            exit_code = process.wait(timeout=timeout)
+            if sample_memory:
+                from scripts.automation.windows_memory import WorkingSetSampler
+                sampler = WorkingSetSampler(process.pid)
+                deadline = started + timeout
+                while process.poll() is None and time.monotonic() < deadline:
+                    sampler.sample()
+                    try:
+                        process.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                exit_code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            else:
+                exit_code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             # Only terminate the process tree started by this verifier. Killing
@@ -111,6 +132,8 @@ def _run_process(command: list[str], *, cwd: Path, env: dict[str, str], timeout:
         "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
         "stdout": str(log_prefix.with_suffix(".stdout.log")),
         "stderr": str(log_prefix.with_suffix(".stderr.log")),
+        **({"tree_peak_working_set_bytes": sampler.peak, "tree_samples": sampler.samples,
+            "tree_max_processes": sampler.processes} if sampler else {}),
     }
 
 
@@ -190,11 +213,14 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
     if browser.get("ok") is not True:
         failures.append("browser automation did not finish successfully: " + str(browser.get("error") or "no error detail"))
         return failures
+    matrix = scenario.get("kind") == "scale-matrix"
     for key, message in (
         ("stale_guard_ok", "stale page/preview guard did not hold"),
         ("data_arbitration_ok", "runtime data arbitration did not preserve the UI/data ownership result"),
         ("revision_continuous", "document revision was not continuous"),
     ):
+        if key == "data_arbitration_ok" and matrix:
+            continue
         if browser.get(key) is not True:
             failures.append(message)
     errors = browser.get("browser_errors")
@@ -228,9 +254,30 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
         failures.append("final WASM frame does not match the current document, page, generation, runtime revision and resource scope")
 
     rounds = scenario["rounds"]
+    metrics = list(ROUND_METRICS)
+    if matrix:
+        metrics.remove("binding_preflight")
+        metrics.remove("source_explain")
+        if len(scenario["project"]["pages"]) == 1:
+            metrics.remove("page_overlay")
+            metrics.remove("page_wasm")
+        metrics.extend(("property_wasm", "resize_wasm"))
+        release = scenario["project"]["lvgl_release"]
+        if (browser.get("scale_matrix_version") != 1 or browser.get("release") != release
+                or _at(browser, "frontend.scene_lvgl_release") != release
+                or _at(browser, "frontend.painted_lvgl_release") != release):
+            failures.append("wrong SDK or missing scale-matrix instrumentation")
+        if (browser.get("reorder_undo_ok") is not True or type(browser.get("rollback_checks")) is not int
+                or browser["rollback_checks"] != scenario["stress_cycles"] // 5):
+            failures.append("missing reorder or stress undo/redo evidence")
+        if any(_at(browser, f"timings.{key}") is not None for key in set(ROUND_METRICS) - set(metrics)):
+            failures.append("unexpected metrics from a different workload")
+        for key in ("final_frame_ms", "timings.property_wasm.p95_ms", "timings.resize_wasm.p95_ms"):
+            if _number_at(browser, key) is None:
+                failures.append(f"missing WASM timing: {key}")
     for path, expected in (
         ("rounds", rounds), ("stress_cycles", scenario["stress_cycles"]),
-        *((f"timings.{name}.count", rounds) for name in ROUND_METRICS),
+        *((f"timings.{name}.count", rounds) for name in metrics),
         ("timings.resize.count", rounds * RESIZES_PER_ROUND),
     ):
         actual = _at(browser, path)
@@ -245,6 +292,8 @@ def validate_report(report: dict[str, Any], *, scenario: dict[str, Any], absolut
             failures.append(f"insufficient samples for {path}: {actual!r}")
 
     for name, limit in ABSOLUTE_LIMITS.items():
+        if name in ROUND_METRICS and name not in metrics:
+            continue
         path = f"timings.{name}.p95_ms" if name in ROUND_METRICS else name
         value = _number_at(browser, path)
         if value is None or (name == "long_frame_ratio" and value > 1):
@@ -265,13 +314,20 @@ def _baseline_failures(report: dict, baseline: dict, scenario: dict) -> list[str
     if (prior.get("fixture_sha256") != harness["fixture_sha256"]
             or prior.get("platform") != harness["platform"]
             or prior.get("machine") != harness["machine"]
+            or any(prior.get(k) != harness.get(k) for k in ("layout", "release", "rounds", "stress_cycles", "viewport", "matrix_version"))
             or prior.get("target") != harness["target"]):
-        return ["relative baseline must use the same fixture, machine, platform and launch mode"]
+        return ["relative baseline must use the same fixture, SDK, layout, workload, machine, platform and launch mode"]
+    if prior.get("run_id") == harness.get("run_id"):
+        return ["relative baseline cannot refer to the current run"]
     if not prior.get("run_id") or validate_report(baseline, scenario={**scenario, "run_id": prior["run_id"]}):
         return ["relative baseline lacks complete evidence for the requested workload"]
     failures = []
     browser, old = _browser_report(report), _browser_report(baseline)
-    for path in ("frontend.overlay_ms.p95", "timings.property_feedback.p95_ms", "timings.select.p95_ms", "timings.search.p95_ms"):
+    if scenario.get("kind") == "scale-matrix":
+        if not _number_at(prior, "process.tree_peak_working_set_bytes") or (_number_at(prior, "process.tree_max_processes") or 0) < 2:
+            failures.append("relative baseline lacks editor process-tree memory evidence")
+    for path in ("frontend.overlay_ms.p95", "timings.property_feedback.p95_ms", "timings.property_commit.p95_ms",
+                 "timings.resize.p95_ms", "timings.select.p95_ms", "timings.search.p95_ms"):
         current, previous = _number_at(browser, path), _number_at(old, path)
         if current is None or previous is None or previous <= 0:
             failures.append(f"relative baseline or measurement is invalid for {path}")
@@ -290,11 +346,17 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
                        "revision": diagnostics.get("revision"), "frontend": diagnostics.get("frontend")}
     host = report.get("host") if isinstance(report.get("host"), dict) else {}
     harness = report["harness"]
+    layout = harness.get("layout", "release")
+    matrix = layout != "release"
     lines = [
         "# WebView2 自动化验收报告",
         "",
         "- 结果：" + ("通过" if not failures else "失败"),
         f"- 目标：`{harness.get('exe') or 'ui_editor.py'}`",
+        f"- LVGL {harness.get('release', '9.5.0')} · {layout}",
+        *([f"- 编辑器进程树采样峰值工作集：{_at(harness, 'process.tree_peak_working_set_bytes') or '未记录'} bytes",
+           f"- 重排与撤销：{'通过' if browser.get('reorder_undo_ok') else '未通过'}",
+           f"- 压力操作中验证的撤销和重做次数：{browser.get('rollback_checks', 0)}"] if matrix else []),
         f"- 性能门槛：{'绝对' if harness['absolute'] else '不比较绝对值'}{' + 同机相对对照' if harness['baseline'] else ''}",
         f"- 完成轮数：{browser.get('rounds', 0)} / {harness['rounds']}",
         f"- 宿主耗时：{host.get('elapsed_ms', 0)} ms",
@@ -309,7 +371,8 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         ("启动到可编辑", "cold_start_to_editable_ms"),
         ("Overlay", "frontend.overlay_ms.p95"),
         ("属性本地反馈", "timings.property_feedback.p95_ms"),
-        ("属性内核确认", "timings.property_commit.p95_ms"),
+        ("属性提交确认", "timings.property_commit.p95_ms"),
+        ("属性对应的 WASM 帧", "timings.property_wasm.p95_ms"),
         ("选择", "timings.select.p95_ms"),
         ("树搜索", "timings.search.p95_ms"),
         ("绑定预检查", "timings.binding_preflight.p95_ms"),
@@ -317,8 +380,16 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
         ("切页 Overlay", "timings.page_overlay.p95_ms"),
         ("切页 WASM", "timings.page_wasm.p95_ms"),
         ("八方向缩放", "timings.resize.p95_ms"),
+        ("每轮最后一次缩放对应的 WASM 帧", "timings.resize_wasm.p95_ms"),
+        ("最后一条命令后等待当前帧", "final_frame_ms"),
         ("长帧比例", "long_frame_ratio"),
     ):
+        if not matrix and path in {"timings.property_wasm.p95_ms", "timings.resize_wasm.p95_ms", "final_frame_ms"}:
+            continue
+        if matrix and (path.startswith(("timings.binding_", "timings.source_"))
+                       or layout == "1x2000" and path.startswith("timings.page_")):
+            lines.append(f"| {label} | 不适用 |")
+            continue
         value = _number_at(browser, path)
         lines.append(f"| {label} | {value:.3f} |" if value is not None else f"| {label} | 未记录 |")
     if failures:
@@ -329,6 +400,7 @@ def markdown_summary(report: dict[str, Any], failures: list[str]) -> str:
 def run_automation(
     *, out_dir: Path = DEFAULT_OUT, rounds: int = PERFORMANCE_ROUNDS, stress_cycles: int = PERFORMANCE_STRESS_CYCLES,
     timeout_sec: float = 240.0, absolute: bool = False, baseline: Path | None = None, exe: Path | None = None,
+    layout: str = "release", release: str = "9.5.0", source: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     if platform.system() != "Windows":
         raise RuntimeError("真实 WebView2 自动化只能在 Windows 上运行")
@@ -344,14 +416,17 @@ def run_automation(
     if exe is not None and not exe.is_file():
         raise FileNotFoundError(f"Packaged executable is missing: {exe}")
 
-    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles)
+    if source and exe:
+        raise ValueError("Specify either an executable or a source tree")
+    source = (source or ROOT).resolve()
+    scenario = build_scenario(rounds=rounds, stress_cycles=stress_cycles, layout=layout, release=release)
     run_id = scenario["run_id"]
     shots = out_dir / "screenshots" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
     scenario_path = out_dir / f"scenario-{run_id}.json"
     host_result = out_dir / f"host-result-{run_id}.json"
     scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2), encoding="utf-8")
-    launch = [str(exe)] if exe is not None else [sys.executable, str(ROOT / "ui_editor.py")]
+    launch = [str(exe)] if exe is not None else [sys.executable, str(source / "ui_editor.py")]
     command = launch + [
         "--automation-scenario", str(scenario_path),
         "--automation-result", str(host_result),
@@ -361,6 +436,9 @@ def run_automation(
     data_dir = out_dir / "user-data" / run_id
     env = dict(os.environ, AGENT_GUI_DATA_DIR=str(data_dir), PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     harness = {
+        "layout": layout, "release": release, "viewport": scenario["viewport"],
+        "matrix_version": 1 if layout != "release" else None,
+        "source": str(source) if exe is None else None,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "run_id": run_id,
         "target": "frozen" if exe is not None else "source",
@@ -380,8 +458,10 @@ def run_automation(
     report: dict[str, Any] = {}
     failures: list[str] = []
     try:
-        process = _run_process(command, cwd=exe.parent if exe is not None else ROOT, env=env,
-                               timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
+        process = _run_process(command, cwd=exe.parent if exe is not None else source, env=env,
+                               sample_memory=layout != "release", timeout=timeout_sec + 45, log_prefix=out_dir / f"process-{run_id}")
+        if layout != "release" and (not process.get("tree_peak_working_set_bytes") or process.get("tree_max_processes", 0) < 2):
+            failures.append("missing editor process-tree working-set samples")
         harness["process"] = process
         harness["command_exit_code"] = process["exit_code"]
         if process["timed_out"]:
@@ -411,6 +491,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stress-cycles", type=int, default=PERFORMANCE_STRESS_CYCLES)
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--exe", type=Path, help="验证指定便携版 EXE，而不是通过 Python 启动源码")
+    parser.add_argument("--source", type=Path, help="隔离源码目录，需准备同版自动化脚本与宿主")
+    parser.add_argument("--layout", choices=("release", "4x500", "1x2000"), default="release")
+    parser.add_argument("--release", choices=("8.4.0", "9.5.0"), default="9.5.0")
     parser.add_argument("--absolute", action="store_true", help="启用专用性能 Runner 的绝对门槛")
     parser.add_argument("--baseline", type=Path, help="使用同机、同规模且通过验收的完整报告比较相对退化")
     args = parser.parse_args(argv)
@@ -418,6 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         _report, failures = run_automation(
             out_dir=args.out, rounds=args.rounds, stress_cycles=args.stress_cycles,
             timeout_sec=args.timeout, absolute=args.absolute, baseline=args.baseline, exe=args.exe,
+            layout=args.layout, release=args.release, source=args.source,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         print("WebView2 automation failed:", exc, file=sys.stderr)

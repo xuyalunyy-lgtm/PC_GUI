@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import re
 import json
@@ -61,6 +62,17 @@ class _ExportRequest:
     compile_check: bool = False
     explicit_lvgl_release: str | None = None
     takeover_output: bool = False
+
+
+@dataclass(frozen=True)
+class _PreflightRequest:
+    payload: dict[str, Any]
+    spec: dict[str, Any]
+    revision: int
+    open_revision: int
+    resources: ProjectAssets
+    has_draft: bool
+    cancelled: threading.Event
 
 
 class ProjectIO:
@@ -479,9 +491,15 @@ class ProjectIO:
         return digest
 
     def _refresh_dirty_from_baseline(self, *, canonical_text: str | None = None) -> None:
-        current = self._current_fingerprint(canonical_text=canonical_text)
-        dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
-        self._dirty = dirty
+        # Undo/redo shares immutable branches with the saved document. A
+        # different value proves an edit without formatting the whole DSL.
+        # Equal values still require the byte check (key order, 1 vs 1.0).
+        saved = self._saved_spec
+        if canonical_text is None and saved is not None and saved != self._document.spec:
+            self._dirty = True
+        else:
+            current = self._current_fingerprint(canonical_text=canonical_text)
+            self._dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
         self._schedule_recovery_draft()
 
     def _capture_save_baseline(self, *, path: Path | None, disk_digest: str | None = None) -> None:
@@ -600,6 +618,10 @@ class ProjectIO:
             self._push_history()
             self._last_transaction = apply_change(self._document, proposal)
         else:
+            if self._preflight_request is not None:
+                self._preflight_request.cancelled.set()
+            if self._run_controller.current is not None:
+                self._reset_lvgl_validation()
             self._history.clear()
             self._redo_history.clear()
             # Opening a file changes its identity without breaking revision
@@ -680,6 +702,15 @@ class ProjectIO:
             return blocked
         path = CONTROL_GALLERY_EXAMPLE if CONTROL_GALLERY_EXAMPLE.is_file() else EXAMPLE
         self._load_text(path.read_text(encoding="utf-8"), path=None, mark_saved=True)
+        if payload.get("guide") and path == CONTROL_GALLERY_EXAMPLE:
+            target = next((w for w in self._active_widgets(self._document.spec) if w["id"] == "save"), None)
+            if target and not target.get("parent") and not target.get("locked"):
+                self._select_ids([target["id"]])
+                self._set_status("示例已打开，拖动「保存参数」或用方向键微调。")
+                return {"ok": True, "guide": {
+                    "page": self.current_page, "id": target["id"], "x": target["x"], "y": target["y"],
+                    "document_open_revision": self._document_open_revision,
+                }}
         self._set_status("已加载示例")
         return {"ok": True}
 
@@ -837,7 +868,7 @@ class ProjectIO:
             self._set_project_assets(target)
             self.render_preview()
         self._disk_fingerprint = fingerprint_before_write
-        self._saved_spec = self._document.spec
+        self._saved_spec = spec_to_save
         self._saved_fingerprint = fingerprint_before_write
         self._dsl_draft = None
         current = self._current_fingerprint()
@@ -928,6 +959,7 @@ class ProjectIO:
         if draft.current_page:
             self.current_page = draft.current_page
         self._document_path = path
+        self._saved_spec = None  # A recovery draft carries the saved digest, not the saved root.
         self._saved_fingerprint = str(draft.saved_fingerprint or "")
         # Restoring unsaved work must not bless an external edit made since
         # the crash. Older drafts have no raw digest: require confirmation
@@ -968,6 +1000,10 @@ class ProjectIO:
     def shutdown_lifecycle(self) -> None:
         with self._command_lock:
             self._closing = True
+            if self._preflight_request is not None:
+                self._preflight_request.cancelled.set()
+            if self._run_controller.current is not None:
+                self._reset_lvgl_validation()
             if self._ui_analysis_timer is not None:
                 self._ui_analysis_timer.cancel()
                 self._ui_analysis_timer = None
@@ -1063,18 +1099,74 @@ class ProjectIO:
         return updated
 
     def _preflight_export(self, payload: dict) -> dict:
-        """Check the same candidate as generation without applying a DSL edit."""
-        spec = self._document.spec
+        """Synchronous adapter for clients without a host message loop."""
+        return self._handle_preflight_command(payload, synchronous=True)["result"]
+
+    def _handle_preflight_command(self, payload: dict, *, cancel: bool = False, synchronous: bool = False) -> dict:
+        with self._timed_command_lock("preflight_export.capture"):
+            previous = self._preflight_request
+            if cancel:
+                key = payload.get("preflight_id")
+                if previous is not None and key and key == previous.payload.get("preflight_id"):
+                    previous.cancelled.set()
+                return {"ok": True, "result": {"ok": True, "command": "cancel_preflight_export",
+                                               "request_id": payload.get("request_id")}}
+            if payload.get("document_open_revision", self._document_open_revision) != self._document_open_revision:
+                return {"ok": False, "result": {"ok": False, "cancelled": True, "error": "工程已切换，请重新检查",
+                                                "command": "preflight_export", "request_id": payload.get("request_id")}}
+            if previous is not None:
+                previous.cancelled.set()
+            # Published document roots are replaced on edit. Copy the captured
+            # root and perform all validation, generation and clang work off-lock.
+            request = _PreflightRequest(dict(payload), self._document.spec, self._document.revision,
+                                        self._document_open_revision, self._resources,
+                                        self._dsl_draft is not None, threading.Event())
+            self._preflight_request = request
+            if self._on_ui is not None and not synchronous:
+                try:
+                    threading.Thread(target=self._run_preflight, args=(request, True),
+                                     name="editor-preflight", daemon=True).start()
+                except RuntimeError as exc:
+                    self._preflight_request = None
+                    return {"ok": False, "result": {"ok": False, "error": str(exc), "command": "preflight_export",
+                                                    "request_id": payload.get("request_id")}}
+                return {"ok": True, "result": None, "_defer_command_result": True}
+        return self._run_preflight(request, False)
+
+    def _run_preflight(self, request: _PreflightRequest, notify: bool) -> dict:
+        try:
+            result = self._check_preflight_snapshot(request)
+        except Exception as exc:  # Always settle the client's request, including file and SDK failures.
+            result = {"ok": False, "error": str(exc)}
+        with self._timed_command_lock("preflight_export.publish"):
+            if (request.cancelled.is_set() or self._preflight_request is not request
+                    or self._document_open_revision != request.open_revision
+                    or self._document.revision != request.revision or self._resources is not request.resources):
+                result = {"ok": False, "cancelled": True, "error": "检查已取消或工程已修改，请重新检查"}
+            if self._preflight_request is request:
+                self._preflight_request = None
+            result.update(command="preflight_export", request_id=request.payload.get("request_id"),
+                          revision=request.revision, document_open_revision=request.open_revision)
+            # A preflight belongs to its dialog only. Never publish issues or
+            # status through ui_state, even on failure or after a project switch.
+            if notify and not self._closing and self._on_ui is not None:
+                self._on_ui({"type": "command_result", "result": result})
+        return {"ok": result["ok"], "result": result}
+
+    def _check_preflight_snapshot(self, request: _PreflightRequest) -> dict:
+        payload = request.payload
         try:
             if payload.get("dsl_user_edited"):
-                if payload.get("dsl_base_revision") != self._document.revision:
+                if payload.get("dsl_base_revision") != request.revision:
                     return {"ok": False, "error": "DSL 草稿基于过期版本，请先比较当前工程"}
                 spec = self._parse_and_validate_project(payload["dsl_text"])
-            elif self._dsl_draft is not None:
+            elif request.has_draft:
                 return {"ok": False, "error": "尚有未解决的 DSL 草稿，请先修正或放弃"}
+            else:
+                spec = copy.deepcopy(request.spec)
             spec = self._export_target_spec(spec, payload)
             release = project_target(spec).release
-            issues = [item.to_dict() for item in diagnose_project(spec, resources=self._resources)
+            issues = [item.to_dict() for item in diagnose_project(spec, resources=request.resources)
                       if item.level in {"error", "warning"}]
             if release == "8.4.0":
                 for scope, widget, asset in iter_asset_refs(project_for_display(spec)):
@@ -1084,14 +1176,15 @@ class ProjectIO:
                         issues.append({"level": "warning", "page_id": scope,
                                        "widget_id": widget, "message": f"{asset}：{detail}"})
             result = {"ok": True, "issues": issues, "lvgl_release": release}
-            if payload.get("compile_check") and not any(i["level"] == "error" for i in issues):
+            if (payload.get("compile_check") and not request.cancelled.is_set()
+                    and not any(i["level"] == "error" for i in issues)):
                 spec = {**spec, "lvgl_release": release}
                 with TemporaryDirectory(prefix="ui-compile-") as folder:
                     root = Path(folder)
-                    generate(spec, root, preserve=False, resources=self._resources)
+                    generate(spec, root, preserve=False, resources=request.resources)
                     result["compile_scope"] = compile_scope(release, None)
                     try:
-                        check_generated_c(root, normalize_project(spec, copy_data=False))
+                        check_generated_c(root, normalize_project(spec, copy_data=False), cancel_event=request.cancelled)
                     except CompileCheckError as exc:
                         issues.extend(exc.issues)
                         result["compile_check"] = "failed"

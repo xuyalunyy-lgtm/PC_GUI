@@ -27,6 +27,29 @@ python -m venv build/package-venv
 PyInstaller、中间文件和待发布的包在输出目录内的临时目录构建。构建和文件校验成功后才一起替换应用、ZIP 和校验和；遇到未认领的输出会停止，替换失败则恢复原包。发布前请关闭正在运行的便携程序。若发布进程异常退出，`.publish-previous` 中可能保有上次发布，检查并恢复后再重试。
 日常打包无需 `--output`。只有需要隔离验收时才指定当前工作树下的 `--output build/windows/<候选目录>`。
 
+### 隔离构建两份候选包
+
+在工作树根目录使用已准备的打包环境。第一次运行选择未使用过的子目录，复跑时只复用同一脚本已认领的输出。先确认两版 WASM 和前端已完成更新，再在同一工作树执行以下命令。
+
+```powershell
+$python = '.\build\package-venv\Scripts\python.exe'
+$output = 'build/windows/editor-phase2'
+& $python scripts/check_dist.py
+if ($LASTEXITCODE) { throw '请检查两套 WASM 发布物' }
+& $python scripts/package_windows.py --bundle split --output $output --plan
+if ($LASTEXITCODE) { throw '请检查打包输入' }
+& $python scripts/package_windows.py --bundle split --output $output
+if ($LASTEXITCODE) { throw '构建未完成，请保留现场检查' }
+Get-ChildItem -LiteralPath $output -Filter '*.zip' -File | ForEach-Object {
+    $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expected = (Get-Content -LiteralPath ($_.FullName + '.sha256') -Raw).Split(' ')[0]
+    if ($hash -ne $expected) { throw "校验和不符 $($_.Name)" }
+    [PSCustomObject]@{ Name = $_.Name; Bytes = $_.Length; SHA256 = $hash }
+}
+```
+
+`--plan` 不写入候选目录。构建环境需要读取 `runtime/` 里的 SDK、SDL2 和字体工具，能写入指定候选目录，并在开发用宿主被锁定时能调用 .NET Framework 编译器。可直接用 `$output/dist/LVGLGui/LVGLGui.exe` 执行下文的包内验证。
+
 ## 包含内容
 
 只读网页、示例、字体、WASM 发布物与运行时 JS、C# 宿主源码及项目许可证放在 `_internal/`。打包与编辑器使用同一内置图片清单：`examples/*.json` 中的工程图片引用，加上 `demo.gif` 和 `placeholder.png`。缺少内置素材阻止构建，不携带无关的本地导入图片。
@@ -86,7 +109,7 @@ LVGLGui.exe sdk-status
 
 - 安装器自动校验同目录 `.sha256`、`sdk_compat_id` 兼容标识与文件完整性；版本不匹配或缺文件直接拒绝并保持已有状态不变，绝不混用旧缓存拼出工具链。
 - 命令行安装要求有压缩包校验值：把同名 `.sha256` 放在压缩包旁边，或用 `--sha256 <值>` 传入；确实没有时加 `--allow-unverified`（包内文件仍按清单逐一校验）。
-- 也可以在编辑器里安装：基础版点「原生验证」时会提示选择离线包，功能搜索中的「安装 Native SDK 离线包」随时可用。
+- 可在欢迎页、「更多」或 Ctrl+K 功能搜索打开「安装 Native SDK 离线包」。基础版点「原生验证」缺少工具链时也会打开同一安装流程。按欢迎页的新手引导移动示例按钮、保存工程并导出 C 时无需 Native SDK。
 - 同一目录同一时间只允许一个安装进程；安装被中途结束时，下一次安装会先恢复原有 SDK 并清理残留的临时目录。
 - 仍支持 `--bundle base` / `--bundle sdk` / `--bundle full`（旧版单包兼容）。
 
@@ -107,5 +130,5 @@ python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGu
 
 ### 轻量开发引导与镜像/续传环境变量
 
-- 仅做 UI 编辑开发无需下载 1.3 GB 原生工具链时，可执行：`.ootstrap_runtime.ps1 -EditorOnly`（或 `python -m scripts.runtime.prepare_runtime --profile editor`）。
+- 仅从源码开发编辑器时，执行 `.\bootstrap_runtime.ps1 -EditorOnly` 和 `python ui_editor.py`。此模式准备 Python 依赖与字体工具，校验仓库内两版 WASM，跳过原生工具链和 emsdk。已有 Python 依赖且只需补充字体工具时，可运行 `python -m scripts.runtime.prepare_runtime --profile editor`。
 - 工具链下载支持断点续传（HTTP `Range` + `.part`）、SHA-256 校验及镜像环境变量：`AGENT_GUI_GITHUB_MIRROR`、`AGENT_GUI_NODE_MIRROR`、`AGENT_GUI_NPM_REGISTRY`。

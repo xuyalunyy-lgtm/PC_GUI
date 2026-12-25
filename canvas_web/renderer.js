@@ -708,10 +708,8 @@
     existing.forEach((box, id) => { if (!selected.has(id) || !nodes.has(id)) { box.remove(); existing.delete(id); } });
   }
 
-  /** Selection updates leave both the widget stack and the layout assist alone. */
-  function updateInteraction(scene, roots, changedNode, options) {
-    if (!scene || !roots) return;
-    if (changedNode) {
+  function paintChangedNodes(scene, roots, changed, options) {
+    for (const changedNode of changed) {
       const widgets = roots.screen.__widgetElements;
       const widget = widgets && widgets.get(changedNode.id);
       if (widget) widgets.set(changedNode.id, syncWidget(changedNode, widget));
@@ -723,6 +721,12 @@
       }
     }
     updateSelection(scene, roots.selection);
+  }
+
+  /** Selection updates leave both the widget stack and the layout assist alone. */
+  function updateInteraction(scene, roots, changedNode, options) {
+    if (!scene || !roots) return;
+    paintChangedNodes(scene, roots, changedNode ? [changedNode] : [], options);
   }
 
   function updateTransientNode(node, roots, base) {
@@ -941,6 +945,7 @@
   global.CanvasRenderer = {
     buildSceneFromSnapshot,
     paintScene,
+    paintChangedNodes,
     reconcileWidgets,
     updateScreenBackground,
     updateInteraction,

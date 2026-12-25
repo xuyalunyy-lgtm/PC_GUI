@@ -95,6 +95,28 @@ class EditorLifecycleTests(unittest.TestCase):
         self.service._refresh_dirty_from_baseline()
         self.assertFalse(self.service._dirty)
 
+    def test_undo_after_edit_during_save_compares_to_the_root_written_to_disk(self) -> None:
+        from application.project_assets import AssetIntents
+        path = self.root / "during_save.json"
+        service = self.service
+        publish = AssetIntents.publish
+
+        def edit_during_publish(intents, **kwargs):
+            service._push_history()
+            service._write_spec_to_editor({**service._document.spec, "project": "newer"})
+            return publish(intents, **kwargs)
+
+        with mock.patch.object(AssetIntents, "publish", edit_during_publish):
+            result = service._command_save({"_picked_save_path": str(path)}, save_as=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["dirty"])
+        self.assertEqual(service._document.spec["project"], "newer")
+        service._undo_edit()
+        self.assertEqual(service._document.spec, json.loads(path.read_text(encoding="utf-8")))
+        self.assertFalse(service._dirty)
+        service._redo_edit()
+        self.assertTrue(service._dirty)
+
     def test_open_bad_json_keeps_current_document(self) -> None:
         before = json.loads(canonical_dsl_text(self.service._document.spec))
         before_ids = [w.get("id") for w in (before.get("pages") or [{}])[0].get("widgets") or []]

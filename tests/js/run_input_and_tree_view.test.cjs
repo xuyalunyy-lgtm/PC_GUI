@@ -120,6 +120,60 @@ test("tree structure key changes with what a row shows, not with geometry", () =
   assert.notEqual(key(widget), key(widget, "", { a: false }));
 });
 
+test("filter and clear reuse the current page and restore the pre-search viewport", () => {
+  const search = TreeView.createTreeSearch();
+  const widgets = Array.from({ length: 500 }, (_, i) => ({ id: "p0_btn_" + i, type: "button" }));
+  const original = search.project(widgets, "", false, {}, 1200);
+  const filtered = search.project(widgets, "p0_btn_42", true, {}, 1200);
+  assert.equal(filtered.forest, original.forest);
+  assert.equal(filtered.rows.length, 11);
+  assert.equal(filtered.scrollTop, 0);
+  assert.equal(TreeView.treeScrollTop(filtered.rows, 0, 300, ["p0_btn_42"]), 0);
+  assert.deepEqual(search.project(widgets, "missing", true, {}, 16).rows, []);
+  const cleared = search.project(widgets, "", true, {}, 0);
+  assert.equal(cleared.rows, original.rows);
+  assert.equal(cleared.scrollTop, 1200);
+  assert.equal(TreeView.treeScrollTop(cleared.rows, cleared.scrollTop, 300, ["p0_btn_42"]), 1200);
+  const changed = widgets.slice();
+  changed[0] = { ...changed[0], text: "新名称" };
+  const updated = search.project(changed, "新名称", true, {}, 1200);
+  assert.notEqual(updated.forest, original.forest);
+  assert.deepEqual(updated.rows.map(r => r.widget.id), ["p0_btn_0"]);
+  search.reset();
+  const otherPage = search.project(widgets, "", true, {}, 0);
+  assert.equal(otherPage.scrollTop, 0);
+  assert.notEqual(otherPage.forest, original.forest);
+});
+
+test("clearing nested search restores collapsed branches and the old list offset", () => {
+  const search = TreeView.createTreeSearch();
+  const widgets = [{ id: "panel" }, { id: "child", parent: "panel", text: "选项" }];
+  const filtered = search.project(widgets, "选项", true, { panel: false }, 90);
+  assert.equal(filtered.forest.flat, false);
+  TreeView.collectVisibleTreeIds(filtered.forest, "选项", filtered.expanded);
+  assert.equal(filtered.expanded.panel, true);
+  const reset = search.project(widgets, "", true, filtered.expanded, 0);
+  assert.deepEqual(reset.expanded, { panel: false });
+  assert.equal(reset.scrollTop, 90);
+});
+
+test("tree scroll offsets keep selected rows in view without scrolling ancestor panels", () => {
+  const rows = Array.from({ length: 500 }, (_, i) => ({ widget: { id: String(i) } }));
+  const short = rows.slice(0, 25);
+  assert.equal(TreeView.treeScrollTop(short, 300, 90, ["1"]), 30);
+  assert.equal(TreeView.treeScrollTop(short, 0, 90, ["6"]), 120);
+  assert.equal(TreeView.treeScrollTop(short, 135, 90, ["5"]), 135);
+  assert.equal(TreeView.treeScrollTop(short, 300, 90, ["missing"]), 300);
+  assert.equal(TreeView.treeScrollTop(rows, 0, 300, ["42"]), 1200);
+  assert.equal(TreeView.treeScrollTop(rows, 0, 300, ["missing", "42"]), 1200);
+  assert.equal(TreeView.treeScrollTop(rows, 0, 60, ["42"]), 1230);
+  assert.equal(TreeView.treeScrollTop(rows, 0, 300, ["499"]), 14700);
+  assert.equal(TreeView.treeScrollTop([], 1200, 300, ["missing"]), 0);
+  assert.equal(TreeView.needsTreeReveal([], ["42"], new Set(["42"])), false, "typing can leave an empty result");
+  assert.equal(TreeView.needsTreeReveal(short, ["42"], new Set(["1"])), true, "show newly selected hidden items");
+  assert.equal(TreeView.needsTreeReveal(rows, ["42"], new Set(["1"])), false, "a virtual offscreen item is in the list");
+});
+
 test("long trees mount only the rows near the viewport", () => {
   const listeners = {};
   const element = () => ({ style: {}, setAttribute() {} });
@@ -146,6 +200,25 @@ test("long trees mount only the rows near the viewport", () => {
     TreeView.mountWidgetRows(small, rows.slice(0, 200), renderRow, 12);
     assert.equal(small.mounted.length, 200, "short trees are mounted whole");
     assert.equal(small.scrollTop, 12);
+    let writes = 0;
+    const short = { clientHeight: 360, set scrollTop(value) { writes++; },
+      replaceChildren(...nodes) { this.mounted = nodes; } };
+    TreeView.mountWidgetRows(short, rows.slice(0, 11), renderRow, 0, ["w0"]);
+    assert.equal(writes, 0, "fitting results do not force layout to restore a stale scrollTop");
+    const events = [];
+    const restored = {
+      get clientHeight() { events.push("measure"); return 300; },
+      set scrollTop(value) { events.push("scroll " + value); },
+      replaceChildren(...nodes) { this.mounted = nodes; events.push("mount"); },
+      addEventListener() {},
+    };
+    TreeView.mountWidgetRows(restored, rows, renderRow, 1200, ["w42"]);
+    assert.deepEqual(events, ["measure", "mount", "scroll 1200"]);
+    assert.equal(restored.mounted[1].rows[12], "w42");
+    events.length = 0;
+    const reduced = { replaceChildren: restored.replaceChildren, set scrollTop(value) { events.push("scroll " + value); } };
+    TreeView.mountWidgetRows(reduced, rows.slice(0, 11), renderRow, 0, ["w0"], { height: 300, top: 1200 });
+    assert.deepEqual(events, ["scroll 0", "mount"]);
   } finally {
     globalThis.document = saved.document;
     globalThis.window = saved.window;

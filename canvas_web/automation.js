@@ -1082,6 +1082,70 @@
     return {ok: true, declared_override: "caption", sdk: "8.4.0"};
   }
 
+  async function verifyComponentImpact() {
+    const byId = id => document.getElementById(id);
+    const card = (id, x, component = "card") => ({ id, x, type: "component", component, width: 80, height: 32 });
+    const fixture = {project: "shared_impact", framework: "lvgl", lvgl_release: "9.5.0", lvgl_version: "9",
+      screen: {width: 320, height: 240}, initial_page: "home", components: [
+        {name: "card", width: 80, height: 32, widgets: [{id: "caption", type: "label", text: "Ready"}]},
+        {name: "wrapper", width: 80, height: 32, widgets: [card("inner", 0)]},
+      ], pages: [{name: "home", widgets: [card("a", 0), card("b", 110)]},
+        {name: "settings", widgets: [card("outer", 0, "wrapper")]}]};
+    await command("open_text", {text: JSON.stringify(fixture), discard: true});
+    await waitFor(() => bridge.snapshot?.project === fixture.project && sceneNode("a"), "shared component fixture");
+    await selectWidgets(["a"]);
+    await command("nudge", {keysym: "Right"});
+    requireWorkflow(byId("component-impact").hidden, "Instance movement displayed global impact");
+    await command("enter_component", {id: "a"});
+    const impact = byId("component-impact");
+    await waitFor(() => !impact.hidden && impact.getClientRects().length, "definition impact");
+    requireWorkflow(impact.textContent.includes("2 个页面") && impact.textContent.includes("3 个实例"),
+      "Wrong shared definition counts");
+    impact.click();
+    const rows = () => [...byId("component-location-list").querySelectorAll("button")];
+    await waitFor(() => rows().length === 3, "concrete instance locations");
+    const target = rows().find(button => button.dataset.page === "settings");
+    requireWorkflow(target?.textContent.includes("outer › inner"), "Missing nested path");
+    target.click();
+    await waitFor(() => currentPage() === "settings" && bridge.uiProjection.selected_ids?.[0] === "outer"
+      && impact.hidden && !bridge.options.edit_scope, "nested instance location");
+    return {ok: true, pages: 2, instances: 3, page: currentPage(), path: ["outer", "inner"]};
+  }
+
+  async function verifyGettingStarted(scenario, commands) {
+    const byId = id => document.getElementById(id);
+    await command("new_project", {discard: true});
+    const start = commands.length;
+    await chrome.commands.execute("welcome");
+    byId("welcome-guide").click();
+    const guide = byId("starter-guide");
+    const next = byId("starter-next");
+    await waitFor(() => bridge.snapshot?.project === "lvgl_control_gallery" && currentPage() === "basic"
+      && bridge.uiProjection.selected_ids?.[0] === "save" && !guide.hidden && sceneNode("save"), "guided example");
+    await frame();
+    const stage = byId("stage");
+    const bounds = stage.getBoundingClientRect();
+    const scale = Number(stage.dataset.scale) || 1;
+    const widget = sceneNode("save");
+    const x = bounds.left + (widget.x + widget.w / 2) * scale;
+    const y = bounds.top + (widget.y + widget.h / 2) * scale;
+    pointer(stage, "pointerdown", x, y);
+    pointer(global, "pointermove", x + 24 * scale, y);
+    await frame();
+    pointer(global, "pointerup", x + 24 * scale, y);
+    const after = () => bridge.snapshot.pages[0].widgets.find(w => w.id === "save").x;
+    await waitFor(() => after() !== widget.x && next.dataset.action === "save", "guided drag and save prompt");
+    // The service test exercises the native file picker's returned destination.
+    // The host workflow exports this actual dragged example to its own test directory.
+    if (scenario.guide_folder) await command("generate", {folder: scenario.guide_folder});
+    byId("starter-close").click();
+    const actions = commands.slice(start).map(item => item.name);
+    requireWorkflow(guide.hidden && !actions.some(name => ["start_simulator", "install_native_sdk"].includes(name)),
+      "The guide required a native toolchain");
+    return {ok: true, widget: "save", before_x: widget.x, after_x: after(), actions,
+      gestures_to_save_prompt: 2, exported: !!scenario.guide_folder};
+  }
+
   async function verifyStarterCanvas() {
     const byId = id => document.getElementById(id);
     await command("new_project", { discard: true });
@@ -1177,6 +1241,7 @@
       postAutomationProgress("workflow_feature_discovery");
       checks.feature_discovery = await verifyFeatureDiscovery();
       checks.component_inspector = await verifyComponentInspector();
+      checks.component_impact = await verifyComponentImpact();
       checks.project_colors = await verifyProjectColors();
       checks.workbench_colors = await verifyWorkbenchColors();
       checks.selection_tools = await global.verifySelectionTools({
@@ -1184,6 +1249,7 @@
       });
       checks.design_review = await verifyDesignReview();
       checks.starter_canvas = await verifyStarterCanvas();
+      checks.getting_started = await verifyGettingStarted(scenario, commands);
       const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
       const firstId = String(scenario.project.pages[0].widgets[0].id);
       if (scenario.publication) {
@@ -1762,6 +1828,7 @@
       throw new Error("Automation scenario must contain a project with pages");
     }
     if (scenario.kind === "editor-workflow") return runEditorWorkflow(scenario);
+    const scaleMatrix = scenario.kind === "scale-matrix";
     if (scenario.capture_trace === true) trace = startTrace();
     const started = now();
     const frameDurations = [];
@@ -1775,6 +1842,12 @@
     }
     global.requestAnimationFrame(monitorFrame);
     const timings = { property_feedback: [], property_commit: [], select: [], search: [], binding_preflight: [], source_explain: [], resize: [], page_overlay: [], page_wasm: [], navigation: [] };
+    if (scaleMatrix) {
+      delete timings.binding_preflight;
+      delete timings.source_explain;
+      timings.property_wasm = [];
+      timings.resize_wasm = [];
+    }
     performanceEvidence = { rounds: 0, stress_cycles: 0, timings };
     // DOM startup initially sends ready before the WebView2 transport has
     // selected itself.  Repeat the handshake once automation is explicitly
@@ -1800,50 +1873,85 @@
     const pageCount = scenario.project.pages.length;
     const firstPage = String(scenario.project.initial_page || scenario.project.pages[0].name);
     const firstIndex = scenario.project.pages.findIndex(function (entry) { return entry.name === firstPage; });
-    if (pageCount < 2 || firstIndex < 0) throw new Error("Page paint benchmark requires at least two pages and a valid initial page");
+    if ((!scaleMatrix && pageCount < 2) || firstIndex < 0) throw new Error("Invalid page count or initial page");
+    if (pageCount === 1) {
+      delete timings.page_overlay;
+      delete timings.page_wasm;
+    }
     const firstId = "p0_btn_42";
+    const release = scenario.project.lvgl_release;
+    async function scaleFrame(label) {
+      await waitFor(() => {
+        const mode = document.getElementById("preview-mode");
+        if (mode.dataset.severity === "error") throw new Error(mode.title || mode.textContent);
+        const state = global.CanvasApp.getPerformanceSnapshot();
+        return hasCurrentPreviewFrame(state) && state.painted_lvgl_release === release;
+      }, label, 30000);
+    }
     await setSelectedPage(firstPage, firstId);
-    const dataArbitrationOk = await runDataArbitration();
-    await startWasmAcceptance();
-    postAutomationProgress("data_arbitration_complete");
+    // The dedicated cross-SDK workload uses identical unbound widgets: LVGL 8
+    // cannot express a V3 data contract. The release gate still runs all checks.
+    const dataArbitrationOk = scaleMatrix ? null : await runDataArbitration();
+    if (scaleMatrix) {
+      await global.CanvasApp.startWasmPreview();
+      await scaleFrame("first " + release + " frame");
+      const order = () => bridge.snapshot.pages[firstIndex].widgets.map(w => w.id);
+      const original = order();
+      const expected = original.filter(id => id !== firstId).concat(firstId);
+      for (const [name, wanted] of [["reorder_widget", expected], ["undo", original], ["redo", expected], ["undo", original]]) {
+        await command(name, name === "reorder_widget" ? {id: firstId, direction: "front"} : {});
+        await waitFor(() => JSON.stringify(order()) === JSON.stringify(wanted), name + " widget order");
+        await scaleFrame(name + " WASM");
+      }
+    } else {
+      await startWasmAcceptance();
+      postAutomationProgress("data_arbitration_complete");
+    }
     await setSelectedPage(firstPage, firstId);
 
     const rounds = Math.max(1, Number(scenario.rounds || 1));
     for (let round = 0; round < rounds; round += 1) {
       postAutomationProgress("round_begin", String(round));
+      if (scaleMatrix) await selectWidgets(["p0_btn_43"]);
       let began = now();
       await selectWidgets([firstId]);
       await frame();
       timings.select.push(now() - began);
 
-      began = now();
-      await command("preflight_data_binding", {
-        base_revision: bridge.revision, operation: "bind", target_page: firstPage,
-        target_ids: [firstId], property: "text", point: "automation.text", mode: "read",
-      });
-      timings.binding_preflight.push(now() - began);
-      await selectWidgets(["p0_btn_0"]);
-      let sourceButton;
-      await waitFor(function () {
-        const host = document.getElementById("selected-value-sources");
-        sourceButton = document.querySelector("#selected-value-sources button");
-        return host && host.dataset.selectionKey === JSON.stringify(["p0_btn_0"]) && sourceButton;
-      }, "selected value-source explanation");
-      began = now(); sourceButton.click(); await frame(); timings.source_explain.push(now() - began);
-      const sourcePanel = document.getElementById("value-source-popover"); if (sourcePanel) sourcePanel.hidden = true;
-      await selectWidgets([firstId]);
-      await frame();
+      if (!scaleMatrix) {
+        began = now();
+        await command("preflight_data_binding", {
+          base_revision: bridge.revision, operation: "bind", target_page: firstPage,
+          target_ids: [firstId], property: "text", point: "automation.text", mode: "read",
+        });
+        timings.binding_preflight.push(now() - began);
+        await selectWidgets(["p0_btn_0"]);
+        let sourceButton;
+        await waitFor(function () {
+          const host = document.getElementById("selected-value-sources");
+          sourceButton = document.querySelector("#selected-value-sources button");
+          return host && host.dataset.selectionKey === JSON.stringify(["p0_btn_0"]) && sourceButton;
+        }, "selected value-source explanation");
+        began = now(); sourceButton.click(); await frame(); timings.source_explain.push(now() - began);
+        const sourcePanel = document.getElementById("value-source-popover"); if (sourcePanel) sourcePanel.hidden = true;
+        await selectWidgets([firstId]);
+        await frame();
+      }
 
       began = now();
       const propertyResult = await propertyEdit(firstId, "自动化文本 " + round, round + 1);
       timings.property_feedback.push(propertyResult.feedback_ms);
       timings.property_commit.push(now() - began);
+      if (scaleMatrix) {
+        await scaleFrame("property WASM");
+        timings.property_wasm.push(now() - began);
+      }
       await command("apply_properties", {
         target_page: firstPage, target_ids: [firstId], target_widget_id: firstId,
         property_sequence: 100 + round, interaction_id: "automation-colour-" + round,
         patch: { bg_color: round % 2 ? "#2276d2" : "#2f8fe8", width: 48 + (round % 4) },
       });
-      if (round === 0) {
+      if (round === 0 && !scaleMatrix) {
         // Export exercises the same serialisation and clean-state path as an
         // immediate save without opening a native file-picker in unattended CI.
         await command("export_download", {});
@@ -1855,6 +1963,10 @@
         began = now();
         await resizeSelected(direction, round);
         timings.resize.push(now() - began);
+        if (scaleMatrix && direction === "nw") {
+          await scaleFrame("resize WASM");
+          timings.resize_wasm.push(now() - began);
+        }
       }
 
       began = now();
@@ -1880,42 +1992,50 @@
       await frame();
       await setSelectedPage(firstPage, firstId);
 
-      // The canvas is already back on firstPage. A no-op set_page correctly
-      // keeps its current WASM generation, so it is not a page-paint sample.
-      const nextIndex = (firstIndex + 1 + round % (pageCount - 1)) % pageCount;
-      const page = String(scenario.project.pages[nextIndex].name);
-      began = now();
-      const wasmStarted = began;
-      const priorPaint = Number((global.CanvasApp.getPerformanceSnapshot() || {}).painted_generation);
-      await setSelectedPage(page, "p" + nextIndex + "_btn_42");
-      timings.page_overlay.push(now() - began);
-      await waitFor(function () {
-        const state = global.CanvasApp.getPerformanceSnapshot();
-        return hasCurrentPreviewFrame(state) && state.painted_generation !== priorPaint;
-      }, "preview sync", 10000);
-      timings.page_wasm.push(now() - wasmStarted);
-      await setSelectedPage(firstPage, firstId);
+      if (pageCount > 1) {
+        // The canvas is already back on firstPage. A no-op set_page correctly
+        // keeps its current WASM generation, so it is not a page-paint sample.
+        const nextIndex = (firstIndex + 1 + round % (pageCount - 1)) % pageCount;
+        const page = String(scenario.project.pages[nextIndex].name);
+        began = now();
+        const wasmStarted = began;
+        const priorPaint = Number((global.CanvasApp.getPerformanceSnapshot() || {}).painted_generation);
+        await setSelectedPage(page, "p" + nextIndex + "_btn_42");
+        timings.page_overlay.push(now() - began);
+        await waitFor(function () {
+          const state = global.CanvasApp.getPerformanceSnapshot();
+          return hasCurrentPreviewFrame(state) && state.painted_generation !== priorPaint;
+        }, "preview sync", 10000);
+        timings.page_wasm.push(now() - wasmStarted);
+        await setSelectedPage(firstPage, firstId);
+      }
       performanceEvidence.rounds += 1;
       postAutomationProgress("round_complete", String(round));
     }
 
     // A rapidly superseded page request must not redirect the following edit
     // or allow an old async preview/diagnostic result to reclaim focus.
-    const staleTarget = Math.min(1, pageCount - 1);
-    await command("set_page", { page: String(scenario.project.pages[staleTarget].name) });
-    await command("set_page", { page: firstPage });
+    if (pageCount > 1) {
+      await command("set_page", { page: String(scenario.project.pages[1].name) });
+      await command("set_page", { page: firstPage });
+    } else {
+      await selectWidgets(["p0_btn_43"]);
+    }
     await setSelectedPage(firstPage, firstId);
     await propertyEdit(firstId, "最终状态", rounds + 100);
     const staleGuardOk = currentPage() === firstPage && (bridge.options.selected_ids || [])[0] === firstId;
 
     const stressCycles = Math.max(0, Number(scenario.stress_cycles || 0));
+    let rollbackChecks = 0;
+    let originalText;
     for (let index = 0; index < stressCycles; index += 1) {
       // One five-operation block edits the page the block actually selected.
       const step = Math.floor(index / 5);
       const pageIndex = step % pageCount;
       const page = String(scenario.project.pages[pageIndex].name);
       const id = "p" + pageIndex + "_btn_" + (1 + step % 99);
-      if (index % 5 === 0) await command("set_page", { page: page });
+      if (index % 5 === 0 && pageCount === 1) await command("select", {ids: [firstId]});
+      else if (index % 5 === 0) await command("set_page", { page: page });
       else if (index % 5 === 1) await command("select", { ids: [id] });
       else if (index % 5 === 2) await command("apply_properties", {
         target_page: page, target_ids: [id], target_widget_id: id,
@@ -1924,8 +2044,18 @@
       });
       else if (index % 5 === 3) await command("undo", {});
       else await command("redo", {});
+      if (scaleMatrix) {
+        const read = () => bridge.snapshot.pages[pageIndex].widgets.find(w => w.id === id)?.text;
+        if (index % 5 === 1) originalText = read();
+        if (index % 5 >= 2) {
+          const expected = index % 5 === 3 ? originalText : "压力 " + (step * 5 + 2);
+          await waitFor(() => read() === expected, "stress edit, undo and redo " + index);
+          if (index % 5 === 4) rollbackChecks++;
+        }
+      }
       performanceEvidence.stress_cycles += 1;
     }
+    const finalStarted = now();
     await frame();
     let snapshot;
     await waitFor(function () {
@@ -1952,6 +2082,8 @@
       revision_continuous: Number(bridgeTelemetry.revision_discontinuities || 0) === 0,
       stale_guard_ok: staleGuardOk,
       data_arbitration_ok: dataArbitrationOk,
+      ...(scaleMatrix ? { reorder_undo_ok: true, rollback_checks: rollbackChecks,
+        final_frame_ms: now() - finalStarted, release, scale_matrix_version: 1 } : {}),
       browser_errors: browserErrors.slice(),
       rounds: performanceEvidence.rounds,
       stress_cycles: performanceEvidence.stress_cycles,

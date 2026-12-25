@@ -30,6 +30,9 @@ class RunRequest:
     output_dir: Path
     run_after_build: bool
     reason: str = "manual"
+    revision: int = 0
+    document_open_revision: int = 0
+    lvgl_release: str = ""
 
 
 class RunController:
@@ -55,12 +58,26 @@ class RunController:
             RunStage.STOPPING,
         }
 
-    def request(self, spec: dict[str, Any], *, run_after_build: bool, reason: str = "manual") -> RunRequest:
+    @property
+    def sequence(self) -> int:
+        return self._sequence
+
+    def snapshot(self, revision: int, document_open_revision: int) -> dict[str, Any] | None:
+        request = self.current
+        if (request is None or not self.is_current(request) or self.stage == RunStage.IDLE
+                or request.document_open_revision != document_open_revision):
+            return None
+        return {"request_id": request.request_id, "revision": request.revision,
+                "document_open_revision": request.document_open_revision, "lvgl_release": request.lvgl_release,
+                "stale": request.revision != revision}
+
+    def request(self, spec: dict[str, Any], *, run_after_build: bool, reason: str = "manual",
+                revision: int = 0, document_open_revision: int = 0, lvgl_release: str = "") -> RunRequest:
         self.cancel_active()
         self._sequence += 1
         request = RunRequest(
             self._sequence, spec, self.fingerprint(spec), self.output_dir,
-            run_after_build, reason,
+            run_after_build, reason, revision, document_open_revision, lvgl_release,
         )
         self.current = request
         self._cancel_event = threading.Event()

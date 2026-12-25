@@ -92,6 +92,7 @@ def run_self_test(
                 "canvas_web/symbol_picker.js",
                 "canvas_web/theme_editor.js",
                 "canvas_web/state_preview_timeline.js",
+                "canvas_web/workspace_guidance.js",
                 "canvas_web/app.js", "canvas_web/run_input.js",
                 "canvas_web/color_palette.js", "canvas_web/edit_session.js",
                 "canvas_web/inspector_panel.js", "canvas_web/data_center_panel.js",

@@ -1,29 +1,48 @@
 # LVGL 可视化开发工具
 
-Windows 优先的 LVGL UI 编辑器：布局预览、JSON DSL 编辑、原生 C 代码生成。需要 **Python 3.10+**。
+面向 Windows 的 LVGL 界面编辑器，支持 8.4.0 和 9.5.0 的离线预览、JSON 工程编辑与 C 源码生成。使用 Windows 基础版无需安装 Python 或 Node.js。
 
 产品范围与优先级见[项目大纲与实施路线](Agent_GUI.txt)；Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
 
 ## 新设备上手
 
-拉代码后**不能直接双击就用**，`runtime/` 不进仓库，需做一次环境准备：
+### 选择启动方式
+
+| 使用场景 | 操作 | 包含的能力 |
+|---|---|---|
+| 设计界面、保存工程、生成 C | 完整解压 `LVGLGui-windows-x64.zip`，双击 `LVGLGui.exe` | 基础版已含两版 WASM、中文字体和代码生成器 |
+| 在 Windows 编译并运行原生模拟器 | 在基础版「更多 → 安装 Native SDK 离线包」中选择配套的 `LVGLGui-native-sdk-windows-x64.zip`，将同名 `.sha256` 文件与 ZIP 放在一起 | 可选的本机编译工具链，不含目标板的交叉编译器 |
+| 从源码开发编辑器 | 在项目根目录执行 `.\bootstrap_runtime.ps1 -EditorOnly` 后运行 `python ui_editor.py` | 使用随仓库提供的两版 WASM，跳过原生工具链和 emsdk |
+
+Windows 便携版需要 Windows x64、.NET Framework 4.6.2+ 和 WebView2 Runtime。解压后保留 `_internal/` 和 `runtime/`。欢迎页的「安装 Native SDK」和原生验证缺少工具链时的提示都使用同一个安装流程。工程中的「设备 SDK」指目标 LVGL 版本，切换版本和导出代码无需安装 Native SDK。
+
+### 第一次从示例生成 C
+
+1. 在欢迎页点击「打开示例，开始引导」。已关闭欢迎页时，可在「更多 → 欢迎页与新手引导」重新打开，也可按 Ctrl+K 搜索「新手引导」。
+2. 在 `basic` 页拖动选中的「保存参数」按钮，或按方向键移动。它是自由布局控件。若未移动，确认已退出交互预览、按钮未锁定，拖动距离超过一格网格。
+3. 点引导中的「保存工程」，选一个可写目录保存 JSON。内置示例保留原样。
+4. 点「导出 C」，选择输出目录并确认生成。打开 `pages/ui_page_basic.c` 和 `ui_manifest.json` 查看结果。结束引导会保留当前修改。
+
+### 从源码启动
+
+首次准备环境需要 Python 3.10+、Git 和网络。Windows 桌面宿主还需要 WebView2 Runtime 及 .NET Framework。
 
 ```powershell
 git clone https://gitee.com/yydmm/lvgl-development-tool.git
 cd lvgl-development-tool
-.\bootstrap_runtime.ps1
+.\bootstrap_runtime.ps1 -EditorOnly
 python ui_editor.py
 ```
 
 | 步骤 | 说明 |
 |------|------|
-| 前置 | Python 3.10+、Git、WebView2 / Edge（Windows） |
+| `-EditorOnly` | 安装 Python 依赖和字体工具，检查随仓库提供的两版 WASM |
 | `bootstrap_runtime.ps1` | 准备 `runtime/`（LVGL、CMake、Ninja、LLVM-MinGW、字体工具、SDL2）、按锁文件安装 emsdk，并构建/校验 `preview_wasm/dist/` |
 | `-SkipBuild` | 准备工具链、不编译 WASM；默认仍安装 emsdk |
 | `-SkipEmsdk` | 必须与 `-SkipBuild` 联用；校验仓库内的 `preview_wasm/dist/` 后跳过 emsdk 安装 |
 | `-ForceEmsdk` | 强制重装 emsdk |
 
-只运行编辑器且不重建 WASM 时，运行 `.\bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 跳过约 1.3GB 的 emsdk。
+源码版需要原生模拟器但沿用已有 WASM 时，运行 `.\bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk`。仅开发编辑器可继续使用 `-EditorOnly`。
 
 启动后若提示内核不可用，用工具栏「修复 WebView2」。
 
@@ -74,7 +93,7 @@ tests/js/                前端行为测试；tests/golden/ 保存黄金基线
 - 选中 / 悬停 / 辅助线：只更新 Overlay，不重建 PreviewProgram。
 - 热属性（颜色、文字、圆角等）：本地乐观更新到 LVGL，安静期后再写文档。
 - 设计态点击控件主体只选中，不拖动位置。自由布局控件通过检查器或键盘微调位置；Flex / Grid 子项的位置由父容器计算，检查器隐藏 X/Y。
-- 组件：双击实例进入定义编辑；Esc 退出作用域。
+- 双击组件实例进入定义编辑。画布工具栏显示修改会影响的页面数和实例数，点击可查看每个引用位置。嵌套实例显示完整路径，选择某一行可回到对应页面并选中外层实例。按 Esc 退出定义。只移动页面上的实例不会修改公共定义。
 - 通信：WebView2 原生 WebMessage；浏览器调试可用 HTTP 长轮询。
 
 ## 日常使用

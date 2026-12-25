@@ -1163,7 +1163,19 @@
       self._frameSuspended = true;
       const warnings = [];
       const program = { ops: delta.ops || [], generation: nextGeneration, screen: delta.screen || {} };
-      if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
+      // An indexed bridge update shares the immutable handle table with
+      // its base. Only existing text/geometry slots were replaced; no new
+      // resources, widget roles or continuous animations can appear here.
+      const indexed = kind === "hot" && delta.indexed && fullProgram?.handles
+        && fullProgram.handles === self._handlesSource && self._retainedState
+        && program.ops.every(op => (op.op === "set_geometry" || op.op === "set_text")
+          && self._handleToId[op.handle] && self._retainedState.has(`${op.op}:${op.handle}:${op.role || ""}`));
+      if (indexed) {
+        for (const op of program.ops) {
+          if (op.op === "set_geometry") self._geometryById[self._handleToId[op.handle]] = op;
+        }
+        self._transientEdits = Object.create(null);
+      } else if (fullProgram && fullProgram.ops) self.rememberHandles(fullProgram);
       const reloadFonts = kind === "resource";
       const mutate = await self._applyMutateOps(program, isCurrent, warnings, { ...options, reloadFonts, delta: true });
       if (mutate.stale || !isCurrent()) {
@@ -1173,7 +1185,7 @@
       self._presentationInputs(fullProgram, options.interactive);
       if (options.interactive) self.pollEvents();
       const painted = self._paint();
-      self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
+      if (!indexed) self._retainedState = fullProgram ? retainedStateKeys(fullProgram) : null;
       self._frameSuspended = false;
       if (painted && options.onPaint) options.onPaint();
       self._recordApply("delta", mutate.applied, delta.reasons || [kind]);
@@ -1184,7 +1196,7 @@
         delta: true,
         diagnostics: self.getDiagnostics(),
       });
-      self._keepAlive = self._programNeedsContinuousLoop(fullProgram || delta);
+      if (!indexed) self._keepAlive = self._programNeedsContinuousLoop(fullProgram || delta);
       self._startLoop();
       return {
         applied: mutate.applied,
@@ -1561,6 +1573,7 @@
         if (objectId) geometry[objectId] = op;
       }
     }
+    this._handlesSource = handles;
     this._handleToId = map;
     this._idToHandle = reverse;
     this._geometryById = geometry;
@@ -2048,6 +2061,7 @@
     this._resourceScope = "";
     this._fontDigest = "";
     this._retainedState = null;
+    this._handlesSource = null;
     this._handleToId = Object.create(null);
     this._idToHandle = Object.create(null);
     this._geometryById = Object.create(null);

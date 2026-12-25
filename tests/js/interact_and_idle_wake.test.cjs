@@ -65,6 +65,7 @@ function createInteractHarness() {
     },
     CanvasApp: {
       beginTransientEdit: (id) => transientCalls.push(["begin", id]),
+      updateTransientGeometry: (id, patch) => transientCalls.push(["resize", id, patch.width]),
       updateTransientGeometryBatch: () => {},
       commitTransientEdit: (id) => transientCalls.push(["commit", id]),
       rollbackTransientEdit: (id) => transientCalls.push(["rollback", id]),
@@ -98,6 +99,22 @@ function createInteractHarness() {
     scrollWrap: () => emit(wrapListeners, "scroll", {}),
   };
 }
+
+test("resize paints a repeated release point once, and a newer release wins over a queued frame", () => {
+  for (const [painted, release, expected] of [[true, 200, 80], [false, 210, 90]]) {
+    const h = createInteractHarness();
+    const box = { id: "b1", type: "button", x: 20, y: 30, w: 60, h: 30 };
+    h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [box], selected_ids: ["b1"] });
+    const handle = { dataset: { id: "b1", direction: "e" } };
+    h.down({ clientX: 180, clientY: 95, target: {closest: selector => selector === ".sel-handle" ? handle : null} });
+    h.move({ clientX: 200, clientY: 95 });
+    if (painted) h.flushRaf();
+    h.up({ clientX: release, clientY: 95 });
+    h.flushRaf();
+    assert.deepEqual(h.transientCalls.filter(row => row[0] === "resize"), [["resize", "b1", expected]]);
+    assert.deepEqual(h.intents.filter(row => row.type === "resize").map(row => row.width), [expected]);
+  }
+});
 
 test("drag below 4px threshold emits no move, >= 4px commits move", () => {
   const h = createInteractHarness();

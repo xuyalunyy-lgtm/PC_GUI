@@ -116,6 +116,27 @@
       }
     },
 
+    // A leaf-only edit cannot reorder the display list. Validate the entire
+    // batch before touching any hit-test or render state.
+    replaceSceneLeaves(scene, nodes) {
+      if (this.scene !== scene || this.sceneNodesRef !== scene.nodes || this.drag) return false;
+      for (const node of nodes) {
+        const index = this.zOrderById.get(node.id);
+        if (index == null || scene.nodes[index]?.id !== node.id) return false;
+      }
+      for (const node of nodes) {
+        const index = this.zOrderById.get(node.id);
+        const old = scene.nodes[index];
+        if (old.x !== node.x || old.y !== node.y || old.w !== node.w || old.h !== node.h || old.hidden !== node.hidden) {
+          this.updateSpatialNode(node, old);
+        }
+        scene.nodes[index] = node;
+        this.nodeById.set(node.id, node);
+        scene.__nodeById?.set(node.id, node);
+      }
+      return true;
+    },
+
     clearHover() {
       this.pendingHoverPoint = null;
       if (this.hoverRaf) {
@@ -661,6 +682,11 @@
         this.applyValue(node, pt);
         return;
       }
+      // A pointerup can repeat the last animation frame. Reapplying that
+      // position would run the entire LVGL layout and paint a second time.
+      const previousPoint = this.drag.appliedPoint;
+      if (previousPoint && previousPoint.x === pt.x && previousPoint.y === pt.y) return;
+      this.drag.appliedPoint = pt;
       const dx = pt.x - this.drag.startX;
       const dy = pt.y - this.drag.startY;
       const gridSize = this.scene.grid && this.scene.grid.enabled ? Math.max(1, Number(this.scene.grid.size) || 1) : 1;
@@ -760,7 +786,9 @@
         this.pendingPoint = null;
         return;
       }
-      const point = this.pendingPoint || this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
+      const point = (mode === "move" || mode === "resize") && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)
+        ? this.localPoint(ev, this.drag.stageRect, this.drag.stageScale)
+        : this.pendingPoint || this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
       this.pendingPoint = null;
       if ((mode === "move" || mode === "layout_move") && point.x === this.drag.startX && point.y === this.drag.startY) {
         this.cancelDrag();

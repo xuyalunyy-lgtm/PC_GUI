@@ -15,6 +15,10 @@
     - Install/activate pinned emsdk under runtime\emsdk (preview_wasm\toolchain.lock.json)
     - python preview_wasm\build.py  (writes preview_wasm\dist\)
 
+.PARAMETER EditorOnly
+  Prepare Python dependencies and font tools and validate the shipped WASM
+  kernels. Skip native compilation tools, emsdk and the WASM build.
+
 .PARAMETER SkipBuild
   Prepare runtime + emsdk only; do not compile WASM.
 .PARAMETER SkipEmsdk

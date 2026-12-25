@@ -433,9 +433,14 @@ window.createInspectorPanel = function ({
     }
     const targetList = $("event-target-options");
     if (targetList && targetList.__widgets !== next.widgets) {
+      const previous = targetList.__widgets;
       targetList.__widgets = next.widgets;
-      targetList.replaceChildren(...(next.widgets || []).filter((item) => item && item.id)
-        .map((item) => new Option(String(item.id), String(item.id))));
+      // Text and style edits change widget rows, but leave the target IDs intact.
+      if (!previous || previous.length !== next.widgets?.length
+          || previous.some((item, i) => item.id !== next.widgets[i].id)) {
+        targetList.replaceChildren(...(next.widgets || []).filter((item) => item && item.id)
+          .map((item) => new Option(String(item.id), String(item.id))));
+      }
     }
     if (form.elements.event_trigger) {
       const fallback = ["switch", "checkbox", "slider"].includes(type) ? "value_changed" : "clicked";

@@ -231,7 +231,8 @@
           }
           const ops = base.program.ops.slice();
           for (const [index, op] of message.op_edits) ops[index] = op;
-          message = { ...message, program: { ...base.program, generation: message.preview_generation, ops } };
+          message = { ...message, program: { ...base.program, generation: message.preview_generation, ops },
+            preview_delta: { ...message.preview_delta, indexed: true } };
         }
         if (message.program) this.previewBase = { revision, release, program: message.program };
         if (this.onPreviewProgram) this.onPreviewProgram(message);

@@ -91,7 +91,11 @@ class InspectorOps:
             self._push_history()
         self._last_transaction = apply_change(self._document, proposal, change_set=change_set)
         self._last_change_set = change_set
-        self._active_widget_cache_key = None
+        if structural:
+            self._active_widget_cache_key = None
+            self._definition_location_cache = None
+        else:
+            self._advance_widget_index(before, affected_indices)
         new_spec = self._document.spec
         if not structural and not data_changed and old_contract_cache is not None and old_contract_cache[0] is before:
             self._ui_contract_cache = (new_spec, old_contract_cache[1])
@@ -145,7 +149,7 @@ class InspectorOps:
             return None
         spec = self._document.spec
         widgets = self._active_widgets(spec)
-        by_id = {str(item.get("id")): (index, item) for index, item in enumerate(widgets) if item.get("id")}
+        by_id = self._active_widget_by_id
         if not by_id:
             return {"ok": True, "skipped": True}
 
@@ -158,13 +162,13 @@ class InspectorOps:
         affected_indices: list[int] = []
         design_tokens = spec.get("design_tokens", {})
         for target_id in targets:
-            entry = by_id.get(str(target_id))
-            if entry is None:
+            widget = by_id.get(str(target_id))
+            if widget is None:
                 continue
-            index, widget = entry
+            index = self._active_widget_indices[str(target_id)]
             parent_id = str(widget_parent_id(widget) or "")
             parent = by_id.get(parent_id)
-            parent_layout = parent[1].get("layout") if parent and isinstance(parent[1].get("layout"), dict) else {}
+            parent_layout = parent.get("layout") if parent and isinstance(parent.get("layout"), dict) else {}
             local_patch = dict(patch)
             if str(parent_layout.get("type") or "") in {"flex", "grid"}:
                 local_patch.pop("x", None)
@@ -664,8 +668,15 @@ class InspectorOps:
     def _parent_options(self, spec: dict) -> list[dict[str, str]]:
         options = [{"id": "", "label": PAGE_PARENT_LABEL}]
         selected = str(self.selected_widget or "")
-        blocked = descendant_ids(selected, self._active_widgets(spec)) if selected else set()
-        for widget in self._active_widgets(spec):
+        widgets = self._active_widgets(spec)
+        active = widgets is getattr(self, "_active_widget_cache", None)
+        if active and not self._active_container_ids:
+            return options
+        candidates = (self._active_widget_by_id[wid] for wid in self._active_container_ids) if active else widgets
+        blocked = {selected}
+        if selected and (not active or selected in self._active_parent_ids):
+            blocked = descendant_ids(selected, widgets)
+        for widget in candidates:
             if widget.get("type") not in CONTAINER_TYPES:
                 continue
             wid = str(widget.get("id") or "")

@@ -5,7 +5,8 @@ import json
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 
 from codegen.device_requirements import required_lvgl_config
@@ -33,7 +34,13 @@ def compile_scope(release: str, config: Path | None) -> dict:
             "summary": f"LVGL {release} · clang C99 语法检查 · {source} · 未编译链接 · 未在设备运行"}
 
 
-def check_generated_c(root: Path, spec: dict, *, config: Path | None = None) -> None:
+def check_generated_c(root: Path, spec: dict, *, config: Path | None = None,
+                      cancel_event: threading.Event | None = None) -> None:
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError("已取消编译预检")
+
+    check_cancelled()
     manifest = json.loads((root / "ui_manifest.json").read_bytes())
     if not manifest.get("build"):
         raise ValueError("编译预检需要 LVGL 设备生成器 v2、v3 或 v4")
@@ -61,6 +68,9 @@ def check_generated_c(root: Path, spec: dict, *, config: Path | None = None) -> 
     sources.extend(p.relative_to(root).as_posix() for p in sorted(root.glob("board/*/ui_board_glue.c")))
 
     def compile_one(source):
+        # A superseded dialog check must not launch any more clang jobs.
+        # Already running jobs retain the same 30 s per-file timeout.
+        check_cancelled()
         try:
             result = subprocess.run([profile["compiler"], *flags, source], cwd=root, capture_output=True,
                                     encoding="utf-8", errors="replace", timeout=30,
@@ -81,6 +91,7 @@ def check_generated_c(root: Path, spec: dict, *, config: Path | None = None) -> 
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
         errors = dict.fromkeys(item for batch in pool.map(compile_one, sources) for item in batch)
+    check_cancelled()
     if not errors:
         return
     issues = []

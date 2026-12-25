@@ -47,6 +47,9 @@
     let nativePreviewActionPending = false;
     let nativeValidationPending = false;
     let simulatorStage = "idle";
+    let simulatorSequence = null;
+    let simulatorProject = null;
+    let simulatorSnapshot = null;
 
     function reportEditFailure(result) {
       const message = result.error || "属性提交失败";
@@ -69,11 +72,12 @@
       }
     }
 
-    function showPreviewFeedback(state, message) {
+    function showPreviewFeedback(state, message, native = false) {
       const label = $("preview-operation-status");
       if (label) {
         label.hidden = false;
         label.dataset.state = state;
+        label.dataset.origin = native ? "native" : "canvas";
         label.textContent = message;
         label.title = message;
       }
@@ -81,25 +85,50 @@
 
     function updatePreviewOperation(next) {
       if (!("simulator_stage" in next)) return;
+      if (next.simulator_sequence != null && simulatorSequence != null && next.simulator_sequence < simulatorSequence) return;
+      const snapshot = next.simulator_snapshot;
+      if (snapshot && snapshot.document_open_revision !== next.document_open_revision) return;
+      const switched = simulatorProject != null && simulatorProject !== next.document_open_revision;
+      const ended = simulatorStage !== "idle" && next.simulator_stage === "idle";
+      simulatorSequence = next.simulator_sequence ?? null;
+      simulatorProject = next.document_open_revision;
+      simulatorSnapshot = snapshot || null;
       simulatorStage = next.simulator_stage || "idle";
       const active = !["idle", "failed"].includes(simulatorStage);
-      if ($("btn-sim")) {
-        $("btn-sim").textContent = simulatorStage === "running" ? "停止原生验证" : active ? "取消原生验证" : "原生验证";
+      const button = $("btn-sim");
+      if (button) {
+        button.classList?.toggle("on", !!next.simulator_running);
+        if (button.dataset) button.dataset.running = next.simulator_running ? "1" : "0";
+        button.textContent = simulatorStage === "running" ? "停止原生验证" : active ? "取消原生验证" : "原生验证";
+      }
+      const version = $("native-validation-version");
+      if (version) {
+        version.hidden = !snapshot;
+        version.dataset.stale = snapshot?.stale ? "1" : "0";
+        const checked = snapshot ? `验证稿 r${snapshot.revision} · LVGL ${snapshot.lvgl_release}` : "";
+        const message = snapshot?.stale ? `工程已修改，需重新验证 · ${checked} · 当前 r${next.revision}` : checked;
+        if (version.textContent !== message) version.textContent = version.title = message;
+      }
+      if ($("btn-revalidate")) $("btn-revalidate").hidden = !snapshot?.stale;
+      if (switched || ended) {
+        nativeValidationPending = false;
+        const label = $("preview-operation-status");
+        if (label?.dataset.origin === "native") label.hidden = true;
       }
       if (!nativeValidationPending) return;
       if (simulatorStage === "failed") {
         nativeValidationPending = false;
         if (next.native_sdk_missing) {
-          showPreviewFeedback("error", "原生验证需要先安装 Native SDK");
+          showPreviewFeedback("error", "原生验证需要先安装 Native SDK", true);
           void offerNativeSdkInstall();
         } else {
-          showPreviewFeedback("error", "原生验证失败，请查看日志");
+          showPreviewFeedback("error", "原生验证失败，请查看日志", true);
         }
       } else if (simulatorStage === "running") {
         nativeValidationPending = false;
-        showPreviewFeedback("success", "原生验证窗口已启动");
+        showPreviewFeedback("success", snapshot?.stale ? "旧稿验证窗口已启动" : "原生验证窗口已启动", true);
       } else if (active) {
-        showPreviewFeedback("pending", simulatorStage === "building" ? "正在编译原生验证…" : "正在准备原生验证…");
+        showPreviewFeedback("pending", simulatorStage === "building" ? "正在编译原生验证…" : "正在准备原生验证…", true);
       }
     }
 
@@ -147,36 +176,48 @@
       }
     }
 
-    async function performNativePreviewAction() {
+    async function performNativePreviewAction(revalidate = false) {
       if (previewModeAction || nativePreviewActionPending) return { ok: false, blocked: true };
+      if (revalidate && !simulatorSnapshot?.stale) return { ok: false, cancelled: true };
+      const project = simulatorProject;
+      const sequence = simulatorSequence;
       nativePreviewActionPending = true;
       onRefresh();
-      const stopping = !["idle", "failed"].includes(simulatorStage);
-      showPreviewFeedback("pending", stopping ? "正在停止原生验证…" : "正在应用编辑…");
+      const stopping = !revalidate && !["idle", "failed"].includes(simulatorStage);
+      showPreviewFeedback("pending", stopping ? "正在停止原生验证…" : "正在应用编辑…", true);
       try {
         // Stopping a build must remain possible even with an invalid edit.
         const prepared = stopping ? { ok: true } : await preparePreviewEdits();
+        if (project !== simulatorProject || sequence !== simulatorSequence) return { ok: false, cancelled: true };
         if (!prepared.ok) {
           reportEditFailure(prepared);
-          showPreviewFeedback("error", prepared.error || "请先修正输入");
+          showPreviewFeedback("error", prepared.error || "请先修正输入", true);
           return prepared;
         }
         if (!stopping) nativeValidationPending = true;
-        const result = await commandAsync(stopping ? "stop_simulator" : "start_simulator", {});
+        const payload = {};
+        if (project != null) payload.document_open_revision = project;
+        if (sequence != null) payload.simulator_sequence = sequence;
+        if (revalidate) payload.revalidate = true;
+        const result = await commandAsync(stopping ? "stop_simulator" : "start_simulator", payload);
+        if (project !== simulatorProject || result.cancelled) {
+          nativeValidationPending = false;
+          return { ok: false, cancelled: true };
+        }
         if (!result.ok) {
           nativeValidationPending = false;
           reportEditFailure(result);
-          showPreviewFeedback("error", result.error || "操作失败，请重试");
+          showPreviewFeedback("error", result.error || "操作失败，请重试", true);
           showToast(result.error || "原生验证启动失败", "error");
         } else if (stopping) {
           nativeValidationPending = false;
-          showPreviewFeedback("success", "原生验证已停止");
+          showPreviewFeedback("success", "原生验证已停止", true);
         }
         return result;
       } catch (error) {
         nativeValidationPending = false;
         const result = { ok: false, error: String(error && error.message || error) };
-        showPreviewFeedback("error", result.error);
+        showPreviewFeedback("error", result.error, true);
         return result;
       } finally {
         nativePreviewActionPending = false;
@@ -209,6 +250,7 @@
       preparePreviewEdits,
       performPreviewAction,
       performNativePreviewAction,
+      canRevalidate: () => !!simulatorSnapshot?.stale && !nativePreviewActionPending && !previewModeAction,
       installNativeSdk,
       offerNativeSdkInstall,
       canSwitchMode,

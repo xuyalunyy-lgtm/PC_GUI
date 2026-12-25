@@ -129,6 +129,31 @@ function updateScene(h, next, options) {
   h.send({ type: "scene", revision: 1, options, scene: next });
 }
 
+test("leaf patches reuse scene order, move spatial hits and repaint only the edited element", () => {
+  const h = harness();
+  const first = widget("a");
+  load(h, scene([first, widget("b", { x: 35 })], ["a"]));
+  const order = h.interact.zOrderById;
+  const untouched = h.screen.children[1];
+  const positions = h.interact.spatialBuckets;
+  const patch = (revision, changed) => h.send({
+    type: "patch", revision, base_revision: revision - 1, operations: [],
+    scene_delta: { kind: "incremental", leaf_only: true, upsert_nodes: changed, selected_ids: ["a"] },
+  });
+  patch(2, [widget("a", { x: 72, text: "changed" })]);
+  assert.equal(h.interact.zOrderById, order);
+  assert.equal(h.interact.spatialBuckets, positions);
+  assert.equal(h.interact.hitTest(3, 4), null);
+  assert.equal(h.interact.hitTest(75, 4).text, "changed");
+  assert.equal(h.screen.children[1], untouched);
+  assert.equal(h.selection.firstChild.style.left, "72px");
+  patch(3, [widget("a", { x: 72, hidden: true })]);
+  assert.equal(h.interact.hitTest(75, 4), null);
+  patch(4, [widget("c", { x: 35 })]);
+  assert.notEqual(h.interact.zOrderById, order, "unknown IDs require a rebuilt index");
+  assert.equal(h.interact.hitTest(38, 4).id, "c");
+});
+
 test("LED drawing honors an explicit off flag before the legacy numeric value", () => {
   const h = harness();
   const widgets = [{ id: "off", type: "led", checked: false, value: 1 }, { id: "on", type: "led", value: 1 }];

@@ -20,6 +20,7 @@
     const renderIssues = deps.renderIssues || (() => {});
     const getCompileFindings = deps.getCompileFindings || (() => []);
     const setCompileFindings = deps.setCompileFindings || (() => {});
+    let preflightId = 0;
 
     function sdkOptions() {
       const lastUiState = getLastUiState();
@@ -82,22 +83,44 @@
       const proceed = $("generate-continue");
       const summary = $("generate-check");
       const findings = $("generate-findings");
+      const changedProject = () => getLastUiState()?.document_open_revision !== lastUiState.document_open_revision;
       let sequence = 0;
       let checkedChoice = null;
+      let checkedRevision;
+      let compiling = null;
+      function cancelCompilation() {
+        if (compiling == null) return;
+        // Never hold up dialog close, editing or a new check on clang.
+        void commandAsync("cancel_preflight_export", { preflight_id: compiling });
+        compiling = null;
+      }
       async function checkTarget(compile = false) {
+        cancelCompilation();
         const request = ++sequence;
         const choice = select.value;
         checkedChoice = null;
         proceed.disabled = true;
-        summary.textContent = compile === true ? "正在用随包 clang 检查设备源码…" : "正在检查当前设计…";
+        summary.textContent = compile === true ? "正在用随包 clang 检查设备源码，可关闭此窗口继续编辑…" : "正在检查当前设计…";
         findings.replaceChildren();
         const flushed = await flushPendingEdits();
-        if (request !== sequence || !dialog.open) return;
+        if (request !== sequence || !dialog.open || changedProject()) return;
+        const revision = getLastUiState()?.revision;
         const target = choice ? { lvgl_release: choice } : {};
+        target.document_open_revision = lastUiState.document_open_revision;
         if (boardSelect?.value) target.board_target = boardSelect.value;
-        if (compile === true) target.compile_check = true;
+        if (compile === true && flushed.ok) {
+          target.compile_check = true;
+          target.preflight_id = compiling = ++preflightId;
+        }
         const result = flushed.ok ? await commandAsync("preflight_export", { ...flushed.payload, ...target }) : flushed;
         if (request !== sequence || !dialog.open) return;
+        compiling = null;
+        if (changedProject()) return;
+        const checked = result.revision ?? revision;
+        if (result.cancelled || getLastUiState()?.revision > checked) {
+          summary.textContent = "工程已修改或本次检查已取消，请重新检查";
+          return;
+        }
         if (!result.ok) {
           summary.textContent = "暂不能生成：" + result.error;
           return;
@@ -136,6 +159,7 @@
         }
         if (!errors.length) {
           checkedChoice = choice;
+          checkedRevision = checked;
           proceed.disabled = false;
         }
       }
@@ -146,6 +170,8 @@
       checkTarget();
       await closed;
       sequence++;
+      cancelCompilation();
+      $("compile-preflight").onclick = null;
       select.removeEventListener("change", checkTarget);
       boardSelect?.removeEventListener("change", checkTarget);
       if (boardSelect) boardSelect.removeEventListener("change", syncBoardHint);
@@ -155,8 +181,7 @@
         ...(select.value ? { lvgl_release: select.value } : {}),
         ...(boardSelect?.value ? { board_target: boardSelect.value } : {}),
       };
-      const changedProject = () => getLastUiState()?.document_open_revision !== lastUiState.document_open_revision;
-      if (changedProject()) return { ok: false, cancelled: true };
+      if (changedProject() || getLastUiState()?.revision > checkedRevision) return { ok: false, cancelled: true };
       const initialFolder = remembered.folder || lastUiState.last_generated_dir || "";
       const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
       if (!picked || picked.cancelled) {

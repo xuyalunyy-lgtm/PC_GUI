@@ -10,7 +10,8 @@ extern "C" {
 #endif
 
 #ifndef PREVIEW_MAX_OBJECTS
-#define PREVIEW_MAX_OBJECTS 1024
+/* A 2,000-widget page plus its screen and reserved handles. */
+#define PREVIEW_MAX_OBJECTS 2048
 #endif
 
 typedef struct preview_host_t preview_host_t;

@@ -48,10 +48,10 @@
   let compileFindings = [];
   let knownPages = [];
   let treeExpanded = {};
-  let treeExpandedBackup = null;
   let treeFilter = "";
   let treeSearchRaf = 0;
   let treeScopeKey = "page:main";
+  let treeDocumentRevision = null;
   let pageFilter = "";
   let recentWidgetTypes = [];
   try { recentWidgetTypes = JSON.parse(window.localStorage.getItem("agent_gui_recent_widgets") || "[]"); } catch (_err) { recentWidgetTypes = []; }
@@ -155,53 +155,76 @@
     return "page:" + ((next && next.current_page) || "main");
   }
 
-  const { setHighlightedText, buildWidgetForest, collectVisibleTreeIds,
-    treeStructureKey, updateTreeSelectionOnly, mountWidgetRows } = window.EditorWidgetTreeView;
+  const { setHighlightedText, createTreeSearch, collectVisibleTreeIds,
+    treeStructureKey, needsTreeReveal, updateTreeSelectionOnly, mountWidgetRows } = window.EditorWidgetTreeView;
+  const treeSearch = createTreeSearch();
 
   function renderWidgetTree(next) {
     const host = $("widget-tree");
     if (!host) return;
-    const scrollTop = host.scrollTop;
     const scope = currentTreeScopeKey(next);
-    if (scope !== treeScopeKey) {
+    const scopeChanged = scope !== treeScopeKey || (next.document_open_revision != null &&
+      next.document_open_revision !== treeDocumentRevision);
+    if (scopeChanged) {
+      if (treeSearchRaf) window.cancelAnimationFrame(treeSearchRaf);
+      treeSearchRaf = 0;
+      treeDocumentRevision = next.document_open_revision ?? treeDocumentRevision;
       treeScopeKey = scope;
+      treeSearch.reset();
       treeExpanded = {};
-      treeExpandedBackup = null;
       treeFilter = "";
       lastTreeStructureKey = "";
       if ($("widget-search")) $("widget-search").value = "";
     }
     const nextWidgets = next.widgets || [];
-    if (nextWidgets === lastTreeWidgets
-        && treeFilter === lastTreeFilter
+    const ids = next.selected_ids || [];
+    // Typing should not clear an unmatched query just because a widget was
+    // already selected. A new canvas selection outside the results should.
+    const reveal = treeFilter === lastTreeFilter && host.__treeRows?.length < nextWidgets.length &&
+      needsTreeReveal(host.__treeRows, ids, treeSelection);
+    if (treeFilter && reveal) {
+      treeFilter = "";
+      $("widget-search").value = "";
+    }
+    const filterChanged = treeFilter !== lastTreeFilter;
+    if (!filterChanged && !reveal
         && treeExpandedVersion === lastTreeExpandedVersion
         && lastTreeStructureKey
-        && host.querySelector(".widget-tree-row")) {
+        && host.__treeRows
+        && (nextWidgets === lastTreeWidgets || (!treeFilter && host.__virtualTree?.refreshFlatRows(nextWidgets)))) {
+      if (nextWidgets !== lastTreeWidgets) {
+        // Invalidate the old serialized contents before a later structural rebuild.
+        lastTreeStructureKey = "updated";
+        lastTreeWidgets = nextWidgets;
+        treeSearch.reset();
+      }
       treeSelectedIds = Array.isArray(next.selected_ids) ? next.selected_ids.slice() : [];
       treeSelection = new Set(treeSelectedIds);
       updateTreeSelectionOnly(host, treeSelectedIds);
       return;
     }
+    // Read the viewport before touching the DOM. Search results have their
+    // own scroll position; leaving search restores the original list.
+    const viewport = { height: host.clientHeight, top: host.scrollTop };
+    const filter = String(treeFilter || "").trim().toLowerCase();
+    const view = treeSearch.project(nextWidgets, filter, filterChanged, treeExpanded, scopeChanged ? 0 : viewport.top);
+    const { forest, scrollTop } = view;
+    treeExpanded = view.expanded;
     lastTreeWidgets = nextWidgets;
     lastTreeFilter = treeFilter;
     lastTreeExpandedVersion = treeExpandedVersion;
-    const forest = buildWidgetForest(lastTreeWidgets);
-    $("tree-count").textContent = String(lastTreeWidgets.length);
-    const hasBranches = lastTreeWidgets.some((item) => item.parent);
-    host.classList.toggle("has-branches", hasBranches);
-    $("widget-tree-expand").hidden = !hasBranches;
-    $("widget-tree-collapse").hidden = !hasBranches;
-    const filter = String(treeFilter || "").trim().toLowerCase();
-    if (filter && treeExpandedBackup == null) treeExpandedBackup = Object.assign({}, treeExpanded);
-    if (!filter && treeExpandedBackup) {
-      treeExpanded = treeExpandedBackup;
-      treeExpandedBackup = null;
+    if (view.rebuilt) {
+      const count = String(lastTreeWidgets.length);
+      if ($("tree-count").textContent !== count) $("tree-count").textContent = count;
+      host.classList.toggle("has-branches", !forest.flat);
+      $("widget-tree-expand").hidden = forest.flat;
+      $("widget-tree-collapse").hidden = forest.flat;
     }
     const expanded = Object.assign({}, treeExpanded);
-    const visibility = filter ? collectVisibleTreeIds(forest, filter, expanded) : null;
-    treeSelectedIds = next.selected_ids || [];
+    const visibility = filter && !forest.flat ? collectVisibleTreeIds(forest, filter, expanded) : null;
+    treeSelectedIds = ids;
     const selected = treeSelection = new Set(treeSelectedIds);
-    // 画布选中时展开祖先并滚动；若筛选遮挡则清除筛选。
+    // Expand ancestors of the selected item on a full rebuild.
     selected.forEach((id) => {
       let cur = forest.byId[id];
       while (cur && cur.parent && forest.byId[cur.parent]) {
@@ -210,19 +233,10 @@
         cur = forest.byId[cur.parent];
       }
     });
-    if (filter) {
-      let hiddenSelected = false;
-      selected.forEach((id) => {
-        if (id && !visibility.matched.has(id) && !visibility.keepAncestors.has(id)) hiddenSelected = true;
-      });
-      if (hiddenSelected) {
-        treeFilter = "";
-        if ($("widget-search")) $("widget-search").value = "";
-        return renderWidgetTree(next);
-      }
-    }
-    const structKey = treeStructureKey(lastTreeWidgets, filter, expanded);
-    if (structKey === lastTreeStructureKey && host.querySelector(".widget-tree-row")) {
+    // A changed query always changes the projection. No need to serialize
+    // every row just to compare two keys known to differ.
+    const structKey = filterChanged ? "updated" : treeStructureKey(lastTreeWidgets, filter, expanded);
+    if (!filterChanged && structKey === lastTreeStructureKey && host.querySelector(".widget-tree-row")) {
       updateTreeSelectionOnly(host, next.selected_ids || []);
       return;
     }
@@ -347,7 +361,7 @@
       }
       return row;
     }
-    const rows = [];
+    const rows = view.rows || [];
     function appendRow(widget, depth) {
       if (visibility && !visibility.matched.has(widget.id) && !visibility.keepAncestors.has(widget.id)) return;
       rows.push({ widget, depth });
@@ -356,14 +370,14 @@
         kids.forEach((child) => appendRow(child, depth + 1));
       }
     }
-    forest.roots.forEach((root) => appendRow(root, 0));
+    if (!forest.flat) forest.roots.forEach((root) => appendRow(root, 0));
     if (window.EditorWidgetTreeOps && typeof window.EditorWidgetTreeOps.attachTreeRootDrop === "function") {
       window.EditorWidgetTreeOps.attachTreeRootDrop(host, {
         isEditEnabled: () => !editUnavailable(),
         onReparent: (payload) => { void commandAsync("reparent_widget", payload); },
       });
     }
-    mountWidgetRows(host, rows, renderRow, scrollTop);
+    mountWidgetRows(host, rows, renderRow, scrollTop, treeSelectedIds, viewport);
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "widget-tree-empty";
@@ -383,7 +397,6 @@
       }
       host.appendChild(empty);
     }
-    updateTreeSelectionOnly(host, treeSelectedIds);
   }
 
   function normalizeIssueLevel(item) {
@@ -551,6 +564,10 @@
     }
   }
 
+  const guidance = window.WorkspaceGuidance.create({
+    $, state: () => lastUiState, snapshot: () => window.CanvasBridgeClient.snapshot,
+    send: commandAsync, execute: id => editorCommands.execute(id), flush: flushPendingEdits, notify: showToast,
+  });
   let welcomeDismissed = false;
   function shouldShowWelcomeOnStart(state) {
     if (welcomeDismissed) return false;
@@ -573,8 +590,10 @@
     if (!el) return;
     renderWelcomeContent(state || lastUiState);
     el.hidden = false;
+    ($("welcome-guide").disabled ? $("welcome-open") : $("welcome-guide")).focus();
   }
   function renderWelcomeContent(state) {
+    guidance.welcome(state || {});
     const startersHost = $("welcome-starters");
     if (startersHost && state && Array.isArray(state.project_starters)) {
       startersHost.replaceChildren(...state.project_starters.map((starter) => {
@@ -629,6 +648,8 @@
   if ($("welcome-dismiss")) $("welcome-dismiss").addEventListener("click", closeWelcome);
   if ($("welcome-open")) $("welcome-open").addEventListener("click", async () => { closeWelcome(); await openProject(); });
   if ($("welcome-example")) $("welcome-example").addEventListener("click", async () => { closeWelcome(); await loadExample(); });
+  $("welcome-guide").addEventListener("click", () => { closeWelcome(); void editorCommands.execute("getting-started"); });
+  $("welcome-sdk").addEventListener("click", () => { closeWelcome(); void editorCommands.execute("install-native-sdk"); });
   if ($("welcome-show-on-start")) {
     $("welcome-show-on-start").addEventListener("change", (ev) => {
       workspaceLayout.show_welcome = !!ev.target.checked;
@@ -785,6 +806,18 @@
   async function loadExample() {
     if (!(await ensureSavedOrDiscard("加载示例前请处理未保存修改。"))) return;
     await commandAsync("open_example", { discard: true });
+  }
+
+  async function startGuide() {
+    if (!(await ensureSavedOrDiscard("打开引导示例前，请先处理未保存的修改。"))) return;
+    const result = await commandAsync("open_example", { discard: true, guide: true });
+    if (result?.guide) {
+      guidance.start(result.guide);
+      await editorCommands.execute("focus");
+    } else if (result?.ok) {
+      showToast("此示例没有可用的引导按钮，可以直接编辑。", "info");
+    }
+    return result;
   }
 
   function showRecoverySessions(sessions) {
@@ -1317,6 +1350,9 @@
     lastUiState = next;
     if (fieldsChanged(previous, next, "revision", "document_open_revision")) compileFindings = [];
     if (previous?.document_open_revision !== next.document_open_revision) recentProjectColors = [];
+    if (previous && previous.document_open_revision !== next.document_open_revision && $("generate-target")?.open) {
+      $("generate-target").close("cancel");
+    }
     try {
       if (typeof next.revision === "number") latestRevision = next.revision;
       if (next.command_result) {
@@ -1331,6 +1367,7 @@
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
       safeRender("设计校对", () => window.DesignReview.sync(next, previous));
       safeRender("标题栏", () => updateFileTitle(next));
+      safeRender("编辑引导", () => guidance.sync(next, previous));
       if (fieldsChanged(previous, next, "recent_projects")) {
         safeRender("最近工程", () => renderRecentProjects(next.recent_projects));
         if (!welcomeDismissed && !next.document_path && shouldShowWelcomeOnStart(next) && $("welcome-overlay")) {
@@ -1388,11 +1425,6 @@
         $("display-library-open").hidden = !!next.run_mode;
         if ($("theme-presets-open")) $("theme-presets-open").hidden = !!next.run_mode || !!next.edit_scope;
         if (next.run_mode) closeAddWidget();
-      }
-      if ("simulator_running" in next) {
-        $("btn-sim").classList.toggle("on", !!next.simulator_running);
-        $("btn-sim").dataset.running = next.simulator_running ? "1" : "0";
-        $("btn-sim").textContent = next.simulator_running ? "停止原生验证" : "原生验证";
       }
       updatePreviewOperation(next);
       if (!$("command-palette").hidden) updateCommandContext();
@@ -1506,7 +1538,7 @@
         if (pageSelect) pageSelect.value = next.current_page;
       }
       const widgets = $("widget-tree");
-      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope")) safeRender("控件树", () => renderWidgetTree(next));
+      if (widgets && fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope", "document_open_revision")) safeRender("控件树", () => renderWidgetTree(next));
       // A new revision alone does not rebuild rows that already show exactly this list.
       if (Array.isArray(next.issues) && fieldsChanged(previous, next, "issues", "revision", "document_open_revision"))
         safeRender("问题列表", () => refreshIssues(next.issues, compileFindings));
@@ -2306,7 +2338,9 @@
       { id: "save", label: "保存工程", shortcuts: ["Ctrl+S"], allowInInput: true, run: () => saveProject(false) },
       { id: "save-as", label: "另存为", shortcuts: ["Ctrl+Shift+S"], allowInInput: true, unavailable: desktopOnly, run: () => saveProject(true) },
       { id: "open", label: "打开工程", shortcuts: ["Ctrl+O"], allowInInput: true, run: openProject },
-      { id: "welcome", label: "显示欢迎页", keywords: ["欢迎", "最近工程", "起始页", "welcome"], run: () => openWelcome(lastUiState) },
+      { id: "welcome", label: "欢迎页与新手引导", keywords: ["欢迎", "最近工程", "起始页", "welcome"], run: () => openWelcome(lastUiState) },
+      { id: "getting-started", label: "新手引导：打开示例", keywords: "首次使用 新手入门 导出 C 自由布局 拖动按钮",
+        description: "移动示例中的按钮，保存工程并导出 C。无需 Native SDK。", unavailable: desktopOnly, run: startGuide },
       { id: "pack-project", label: "导出离线工程包", keywords: "lvglproj.zip 图片 字体 翻译", unavailable: desktopOnly, run: async () => {
         const flushed = await flushPendingEdits();
         return flushed.ok ? commandAsync("pack_project", flushed.payload) : flushed;
@@ -2326,6 +2360,8 @@
       { id: "native", label: () => ["idle", "failed"].includes(previewModeController.getSimulatorStage()) ? "原生验证" : "停止原生验证",
         keywords: "模拟器 运行原片 播放视频 simulator", description: "用当前 SDK 在 Windows 编译运行；MP4 原片在这里播放。",
         unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeController.isPreviewModePending(), run: () => performPreviewAction("native") },
+      { id: "revalidate", label: "重新验证", palette: false, description: "用当前稿件重新构建并运行原生模拟器",
+        unavailable: desktopOnly, enabled: previewModeController.canRevalidate, run: () => performNativePreviewAction(true) },
       { id: "generate", label: "生成 LVGL 源文件", keywords: "导出 C代码 固件 移植 CMake", description: "选择目标 SDK，检查兼容性后导出可编译的 C 工程。",
         shortcuts: ["Ctrl+Shift+G"], allowInInput: true, unavailable: desktopOnly, run: generateProject },
       { id: "regenerate-last", label: "按上次设置重新生成", keywords: "快速重新生成 导出 上次目录 目标板", description: "复用上次的导出目录、LVGL 版本和目标板，一键重新生成。",
@@ -2619,6 +2655,7 @@
   });
   const actionButtons = {
     "btn-design": "design", "inspector-edit": "design", "btn-run": "run", "btn-sim": "native", "btn-repair": "repair",
+    "btn-revalidate": "revalidate",
     "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
     "btn-fit-canvas": "fit", "btn-focus-selection": "focus", "btn-binding-wizard": "bind-data",
   };
@@ -2804,6 +2841,7 @@
   }
   if ($("widget-tree-expand")) {
     $("widget-tree-expand").addEventListener("click", () => {
+      treeExpandedVersion += 1;
       lastTreeWidgets.forEach((widget) => { treeExpanded[widget.id] = true; });
       renderWidgetTree({
         widgets: lastTreeWidgets,
@@ -2815,6 +2853,7 @@
   }
   if ($("widget-tree-collapse")) {
     $("widget-tree-collapse").addEventListener("click", () => {
+      treeExpandedVersion += 1;
       treeExpanded = {};
       lastTreeWidgets.forEach((widget) => { treeExpanded[widget.id] = false; });
       renderWidgetTree({
@@ -3300,6 +3339,19 @@
     }
     if (ev.isComposing || ev.keyCode === 229) {
       if (ev.key === "F5") ev.preventDefault();
+      return;
+    }
+    const welcome = $("welcome-overlay");
+    if (welcome && !welcome.hidden && $("recovery-modal").hidden) {
+      if (ev.key === "Escape") { ev.preventDefault(); closeWelcome(); }
+      if (ev.key === "Tab") {
+        const items = [...welcome.querySelectorAll("button:not(:disabled), input:not(:disabled)")].filter(el => el.getClientRects().length);
+        const first = items[0], last = items.at(-1);
+        if (!welcome.contains(document.activeElement) || document.activeElement === (ev.shiftKey ? first : last)) {
+          ev.preventDefault();
+          (ev.shiftKey ? last : first)?.focus();
+        }
+      }
       return;
     }
     const modal = $("app-modal");

@@ -39,7 +39,7 @@ EXIT_ENVIRONMENT = 2
 REQUIRED_CHECKS = (
     "workbench_chrome", "workbench_colors", "selection_tools", "design_review",
     "preview_kernels", "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
-    "ime_navigation", "starter_canvas",
+    "ime_navigation", "starter_canvas", "component_impact", "getting_started",
     "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
 
@@ -163,6 +163,17 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
         check = checks.get(name)
         if not isinstance(check, dict) or check.get("ok") is not True:
             failures.append("Missing or failed workflow check: " + name)
+    usage = checks.get("component_impact", {})
+    if not isinstance(usage, dict) or (usage.get("pages"), usage.get("instances"), usage.get("page"),
+                                      usage.get("path")) != (2, 3, "settings", ["outer", "inner"]):
+        failures.append("Missing shared definition impact or nested instance location")
+    guide = checks.get("getting_started", {})
+    if (not isinstance(guide, dict) or guide.get("widget") != "save"
+            or not all(isinstance(guide.get(key), (float, int)) for key in ("before_x", "after_x"))
+            or guide.get("before_x") == guide.get("after_x") or not isinstance(guide.get("actions"), list)
+            or "open_example" not in guide["actions"]
+            or any(name in guide["actions"] for name in ("install_native_sdk", "start_simulator"))):
+        failures.append("Missing the no-SDK example drag or unexpected native operation")
     kernels = checks.get("preview_kernels")
     if isinstance(kernels, dict) and kernels.get("ok") is True:
         runs = kernels.get("runs")
@@ -208,6 +219,11 @@ def _published_palette_color(delivery: Path, generated: str, widget: str) -> boo
 
 def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str]:
     browser = _browser_report(report)
+    if scenario.get("guide_folder"):
+        example = Path(scenario["guide_folder"])
+        if (not browser.get("checks", {}).get("getting_started", {}).get("exported")
+                or not (example / "pages/ui_page_basic.c").is_file() or not (example / "ui_manifest.json").is_file()):
+            return ["Guided example did not produce its C page and manifest"]
     proof = (browser.get("checks") or {}).get("publication") or {}
     revision = browser.get("revision")
     if not (proof.get("ok") and isinstance(revision, int) and revision > 0
@@ -272,6 +288,7 @@ def verify_workflow(*, output: Path, exe: Path | None = None, timeout: float = 1
             hook.write_bytes(original)
             (run_dir / "original-hook.c").write_bytes(original)
             scenario["publication"] = {"document": str(project), "output": str(delivery)}
+            scenario["guide_folder"] = str(run_dir / "guided-example")
         scenario["native_timeout_ms"] = max(1000, (timeout - 10) * 1000)
         scenario_path = run_dir / "scenario.json"
         scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

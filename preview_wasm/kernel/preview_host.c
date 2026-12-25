@@ -130,6 +130,7 @@ struct preview_host_t {
     uint32_t event_tail;
     preview_object_t objects[PREVIEW_MAX_OBJECTS];
     uint32_t object_count;
+    uint32_t highest_handle;
     preview_font_slot_t fonts[PREVIEW_MAX_FONTS];
     uint32_t font_count;
     preview_transient_t transient[PREVIEW_MAX_TRANSIENT];
@@ -195,7 +196,11 @@ static void release_loaded_fonts(preview_host_t *host)
 
 static preview_object_t *allocate_object(preview_host_t *host, uint32_t handle, int kind)
 {
-    if(!host || handle == 0 || find_object(host, handle) || host->object_count >= PREVIEW_MAX_OBJECTS) return NULL;
+    if(!host || handle == 0 || host->object_count >= PREVIEW_MAX_OBJECTS) return NULL;
+    /* A new high handle cannot collide. Normal programs create handles in
+     * order; sparse programs still get the complete duplicate check. */
+    if(handle <= host->highest_handle && find_object(host, handle)) return NULL;
+    if(handle > host->highest_handle) host->highest_handle = handle;
     preview_object_t *item = &host->objects[host->object_count++];
     memset(item, 0, sizeof(*item));
     item->handle = handle;
@@ -756,6 +761,7 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     if(host->screen) lv_obj_clean(host->screen);
     memset(host->objects, 0, sizeof(host->objects));
     host->object_count = 0;
+    host->highest_handle = 0;
     memset(host->transient, 0, sizeof(host->transient));
     host->event_head = 0;
     host->event_tail = 0;

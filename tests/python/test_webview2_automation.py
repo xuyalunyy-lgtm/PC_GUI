@@ -2,6 +2,7 @@
 """Release-mode and WebView2 automation contract tests (no GUI required)."""
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ from unittest import mock
 
 from application.editor_service import EditorService
 import desktop.webview2_embed as wv
-from scripts.automation.webview2_automation import build_scenario, main, validate_report
+from scripts.automation import scale_matrix
+from scripts.automation.webview2_automation import _baseline_failures, build_scenario, main, validate_report
 
 
 def _passing_report(scenario: dict) -> dict:
@@ -48,6 +50,100 @@ def _passing_report(scenario: dict) -> dict:
             },
         },
     }
+
+
+def _scale_report(scenario):
+    report = _passing_report(scenario)
+    browser = report["browser"]
+    timings = browser["timings"]
+    for key in ("binding_preflight", "source_explain"):
+        del timings[key]
+    if scenario["layout"] == "1x2000":
+        del timings["page_overlay"], timings["page_wasm"]
+    for key in ("property_wasm", "resize_wasm"):
+        timings[key] = {"count": scenario["rounds"], "p95_ms": 30}
+    release = scenario["project"]["lvgl_release"]
+    browser.update(data_arbitration_ok=None, reorder_undo_ok=True, rollback_checks=scenario["stress_cycles"] // 5,
+                   final_frame_ms=25, scale_matrix_version=1, release=release)
+    browser["frontend"].update(painted_lvgl_release=release, scene_lvgl_release=release)
+    report.update(passed=True, harness={
+        "target": "source", "fixture_sha256": "fixture", "platform": "Windows", "machine": "local",
+        "layout": scenario["layout"], "rounds": scenario["rounds"], "stress_cycles": scenario["stress_cycles"],
+        "release": release, "viewport": scenario["viewport"], "matrix_version": 1, "run_id": scenario["run_id"],
+        "process": {"tree_peak_working_set_bytes": 3145728, "tree_max_processes": 4, "tree_samples": 20},
+    })
+    return report
+
+
+class ScaleMatrixTests(unittest.TestCase):
+    def test_four_cases_have_distinct_layouts_and_release_matched_frames(self):
+        for layout, release in scale_matrix.CASES:
+            scenario = build_scenario(layout=layout, release=release)
+            self.assertNotIn("data_contract", scenario["project"])
+            self.assertEqual(scenario["project"]["lvgl_version"], release[0])
+            self.assertEqual([len(p["widgets"]) for p in scenario["project"]["pages"]],
+                             [500] * 4 if layout == "4x500" else [2000])
+            report = _scale_report(scenario)
+            self.assertEqual(validate_report(report, scenario=scenario, absolute=True), [])
+            row = scale_matrix.summary_row(layout, release, report)
+            self.assertEqual(row.count("不适用"), 2 if layout == "1x2000" else 0)
+            report["browser"]["frontend"]["painted_lvgl_release"] = "stale"
+            self.assertTrue(validate_report(report, scenario=scenario))
+        with self.assertRaises(ValueError):
+            build_scenario(release="8.4.0")
+
+    def test_scale_requires_stress_rollback_reorder_and_actual_frame_per_round(self):
+        scenario = build_scenario(layout="1x2000", release="8.4.0")
+        for key, value in (("rollback_checks", 199), ("reorder_undo_ok", False), ("final_frame_ms", None)):
+            report = _scale_report(scenario)
+            report["browser"][key] = value
+            self.assertTrue(validate_report(report, scenario=scenario))
+        for key in ("property_wasm", "resize_wasm", "resize"):
+            report = _scale_report(scenario)
+            report["browser"]["timings"][key]["count"] -= 1
+            self.assertTrue(validate_report(report, scenario=scenario))
+
+    def test_relative_gate_checks_commit_resize_and_workload_identity(self):
+        scenario = build_scenario(layout="4x500", release="9.5.0")
+        prior = _scale_report(scenario)
+        current = copy.deepcopy(prior)
+        current["harness"]["run_id"] = current["browser"]["run_id"] = "next"
+        self.assertEqual(_baseline_failures(current, prior, scenario), [])
+        for key in ("property_commit", "resize", "property_feedback", "select", "search"):
+            slow = copy.deepcopy(current)
+            slow["browser"]["timings"][key]["p95_ms"] = 23.1
+            self.assertIn(key, " ".join(_baseline_failures(slow, prior, scenario)))
+        for key in ("machine", "platform", "target", "fixture_sha256", "layout", "release", "rounds",
+                    "stress_cycles", "viewport", "matrix_version", "process"):
+            bad = copy.deepcopy(prior)
+            bad["harness"][key] = "different"
+            self.assertTrue(_baseline_failures(current, bad, scenario), key)
+
+    def test_summary_only_revalidates_the_four_saved_runs_without_launching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "baseline"
+            for layout, release in scale_matrix.CASES:
+                output = scale_matrix.folder(prefix, layout, release)
+                output.mkdir()
+                report = _scale_report(build_scenario(layout=layout, release=release))
+                (output / "webview2_report.json").write_text(json.dumps(report), encoding="utf-8")
+            with mock.patch.object(scale_matrix, "run_automation") as run:
+                self.assertEqual(scale_matrix.main(["--summary-only", "--prefix", str(prefix)]), 0)
+                run.assert_not_called()
+            self.assertEqual(prefix.with_suffix(".md").read_text("utf-8").count("通过"), 4)
+
+    def test_matrix_reports_signed_changes_but_does_not_compare_mismatched_runs(self):
+        scenario = build_scenario(layout="1x2000", release="8.4.0")
+        old, new = _scale_report(scenario), _scale_report(scenario)
+        new["browser"]["timings"]["property_commit"]["p95_ms"] = 10
+        new["browser"]["timings"]["resize"]["p95_ms"] = 30
+        new.update(passed=False, failures=["relative regression for timings.resize.p95_ms"])
+        row = scale_matrix.comparison_row("1x2000", "8.4.0", new, old)
+        self.assertIn("-50.0%", row)
+        self.assertIn("+50.0%", row)
+        self.assertIn("不适用", row)
+        new["failures"] = ["wrong SDK"]
+        self.assertIn("不可比较", scale_matrix.comparison_row("1x2000", "8.4.0", new, old))
 
 
 class WebView2AutomationContractTests(unittest.TestCase):

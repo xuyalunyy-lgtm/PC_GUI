@@ -1507,6 +1507,28 @@ body.is-placing #workspace #stage-wrap {
 #canvas-toolbar .scope-breadcrumb:disabled { display: none; }
 #canvas-toolbar .scope-breadcrumb.is-component { color: var(--ui-primary); background: var(--ui-selected); }
 #canvas-toolbar .scope-breadcrumb.is-component::before { content: "‹ "; }
+#canvas-toolbar #component-impact, #canvas-toolbar #starter-next {
+  color: var(--ui-primary); background: var(--ui-primary-soft); font-weight: 600;
+}
+#canvas-toolbar #component-impact:not(:disabled)::after { content: " ›"; }
+#canvas-toolbar #component-impact:disabled { color: var(--ui-muted); }
+#component-locations { width: min(460px, 92vw); }
+#component-location-list {
+  list-style: none; padding: 0; margin: 12px 0; max-height: min(52vh, 420px); overflow: auto;
+}
+#component-location-list button {
+  display: flex; width: 100%; gap: 10px; align-items: baseline; padding: 10px;
+  background: transparent; border-color: transparent; text-align: left; overflow-wrap: anywhere;
+}
+#component-location-list button strong { color: var(--ui-primary); min-width: 22%; }
+#component-location-list button:hover { background: var(--ui-hover); }
+#component-location-list button:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: -2px; }
+#starter-guide:not([hidden]) {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 4px 8px; width: 100%; color: var(--ui-text); padding-bottom: 4px;
+  border-bottom: 1px solid var(--ui-divider);
+}
+#canvas-toolbar #starter-close { padding: 1px 6px; font-size: 17px; }
 #stage-wrap.is-panning, #stage-wrap.is-panning * { cursor: grabbing !important; }
 /* Keep the DOM screen's own paint layer for Windows text rasterization.
    When WASM draws behind a transparent screen, frame the slot instead. */
@@ -1538,6 +1560,10 @@ body.is-placing #workspace #stage-wrap {
 #props-pane[hidden], #page-settings-pane[hidden] { display: none !important; }
 #status-bar { display: flex; align-items: center; gap: 8px; height: 32px; min-height: 32px; padding: 3px 12px; overflow: hidden; font-size: 12px; background: var(--ui-panel); border-top: 1px solid var(--ui-divider); flex-shrink: 0; }
 #status-bar #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; }
+#native-validation-version { color: var(--ui-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#native-validation-version[data-stale="1"] { color: var(--ui-warning); flex-shrink: 0; max-width: 46vw; }
+#btn-revalidate { flex-shrink: 0; color: var(--ui-warning); background: var(--ui-warning-bg); border: 1px solid currentColor; border-radius: var(--ui-radius); padding: 2px 8px; cursor: pointer; }
+#btn-revalidate:disabled { opacity: .6; cursor: wait; }
 #status-target { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--ui-surface); color: var(--ui-muted); border: 1px solid var(--ui-divider); font-size: 11px; font-variant-numeric: tabular-nums; }
 #preview-operation-status { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 #status-bar.has-duplicate-status #status { display: none; }
@@ -1915,6 +1941,14 @@ dialog::backdrop { background: var(--ui-backdrop); }
 .welcome-head { padding-bottom: 12px; border-bottom: 1px solid var(--ui-divider); align-items: flex-start; }
 .welcome-head h2 { margin: 0 0 4px; font-size: 19px; }
 .welcome-subtitle { margin: 0; font-size: 12px; color: var(--ui-muted); }
+.welcome-guide, .welcome-sdk { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.welcome-guide { background: var(--ui-primary-soft); border-radius: var(--ui-radius-panel); padding: 14px 16px; }
+.welcome-guide h3 { margin: 0 0 6px; font-size: 15px; }
+.welcome-guide p, .welcome-sdk p { margin: 0; font-size: 13px; line-height: 1.65; }
+.welcome-sdk p, #welcome-guide-note { font-size: 12px; color: var(--ui-muted); }
+.welcome-sdk p { flex: 1 1 250px; }
+.welcome-guide button, .welcome-sdk button { white-space: nowrap; }
+@media (max-width: 650px) { .welcome-card .welcome-grid { grid-template-columns: 1fr; } }
 .welcome-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
 .welcome-col h3 { margin: 0 0 10px; font-size: 14px; }
 .welcome-col h4 { margin: 14px 0 8px; font-size: 12px; color: var(--ui-muted); font-weight: 600; }

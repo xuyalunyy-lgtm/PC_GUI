@@ -382,7 +382,7 @@
     syncPreviewChrome();
   }
 
-  function paintSceneKeepingWasm(nextScene) {
+  function paintSceneKeepingWasm(nextScene, leafEdits) {
     const started = performance.now();
     scene = nextScene;
     scene.document_revision = previewTarget.documentRevision;
@@ -390,7 +390,11 @@
     window.CanvasInteract.setScene(scene);
     domLayersDeferred = !!(window.CanvasBridgeClient.options.run_mode && roots.canvas
       && !roots.canvas.hidden && hasPaintedWasmFrame());
-    window.CanvasRenderer.paintScene(scene, roots, domLayersDeferred);
+    if (leafEdits && !domLayersDeferred) {
+      window.CanvasRenderer.paintChangedNodes(scene, roots, leafEdits);
+    } else {
+      window.CanvasRenderer.paintScene(scene, roots, domLayersDeferred);
+    }
     recordPerformance("overlay_ms", performance.now() - started);
   }
 
@@ -404,7 +408,7 @@
       refreshFromSnapshot();
       return;
     }
-    paintSceneKeepingWasm(nextScene);
+    paintSceneKeepingWasm(nextScene, opts.leafEdits);
     if (!opts.skipWasm && nextScene.preview_program) {
       requestWasmProgram(nextScene.preview_program, nextScene.preview_delta, nextScene.runtime_revision ?? -1,
         bridge.options.run_input_sequence ?? 0);
@@ -774,7 +778,9 @@
     }
     const remove = sceneDelta.remove_ids || [];
     const upsert = sceneDelta.upsert_nodes || [];
-    if (remove.length || upsert.length) {
+    const leavesOnly = sceneDelta.leaf_only && !domLayersDeferred && !options.run_mode && !remove.length
+      && window.CanvasInteract.replaceSceneLeaves?.(scene, upsert);
+    if (!leavesOnly && (remove.length || upsert.length)) {
       const nodes = scene.__nodeById || new Map((scene.nodes || []).map((node) => [node.id, node]));
       for (const id of remove) nodes.delete(id);
       for (const node of upsert) nodes.set(node.id, node);
@@ -784,7 +790,7 @@
     if (sceneDelta.screen) scene.screen = sceneDelta.screen;
     if (Number.isFinite(sceneDelta.runtime_revision)) scene.runtime_revision = sceneDelta.runtime_revision;
     if (sceneDelta.selected_ids) scene.selected_ids = sceneDelta.selected_ids.slice();
-    ingestScene(scene, { documentRevision: revision, skipWasm: true });
+    ingestScene(scene, { documentRevision: revision, skipWasm: true, leafEdits: leavesOnly ? upsert : null });
   };
   window.CanvasBridgeClient.onPreviewProgram = function (message) {
     if (!message || Number(message.document_revision) !== previewTarget.documentRevision

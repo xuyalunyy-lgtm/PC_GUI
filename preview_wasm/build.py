@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,15 +149,26 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False, release: str = "9
     )
     # Copy across volumes first. Each final file replacement is local and
     # atomic; the metadata is published last so readers can check the set.
-    with tempfile.TemporaryDirectory(dir=out_dir.parent, prefix=".lvgl-preview-") as temp:
-        names = [*metadata["artifacts"], "THIRD_PARTY_LICENSES.txt", "build-info.json"]
-        for name in names:
-            shutil.copy2(stage / name, Path(temp) / name)
-        for name in names:
-            (Path(temp) / name).replace(out_dir / name)
+    _publish_files(stage, out_dir, [*metadata["artifacts"], "THIRD_PARTY_LICENSES.txt", "build-info.json"])
     for name, info in metadata["artifacts"].items():
         print(f"已生成 {out_dir / name} ({info['bytes']} bytes)")
     return out_dir / js_out.name
+
+
+def _publish_files(stage: Path, out_dir: Path, names: list[str]) -> None:
+    # On Windows a private TemporaryDirectory passes its owner-only ACL to
+    # moved files. Public build outputs should inherit the destination ACL.
+    temp = out_dir / f".lvgl-preview-{uuid.uuid4().hex}"
+    temp.mkdir()
+    try:
+        for name in names:
+            shutil.copy2(stage / name, temp / name)
+        for name in names:
+            (temp / name).replace(out_dir / name)
+    finally:
+        for name in names:
+            (temp / name).unlink(missing_ok=True)
+        temp.rmdir()
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -206,6 +206,124 @@ function harness(adapter = {}) {
   return { bridge, client, session, sent, timers, webview: sandbox.chrome.webview, editorModeCommands };
 }
 
+test("a pending clang check neither queues edits nor overwrites a reopened dialog", async () => {
+  const h = harness();
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const dialog = new EventTarget();
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event("close")); };
+  const sdk = Object.assign(new EventTarget(), { replaceChildren() {} });
+  const summary = {}, proceed = {};
+  const elements = { "generate-target": dialog, "generate-lvgl": sdk, "generate-check": summary,
+    "generate-continue": proceed, "generate-findings": { replaceChildren() {} }, "compile-preflight": {} };
+  const state = { revision: 10, document_open_revision: 7, lvgl_release: "8.4.0", lvgl_targets: ["8.4.0", "9.5.0"] };
+  const shown = [];
+  const ctx = require(path.join(web, "export_dialog.js")).createExportDialog({
+    $: id => elements[id], getLastUiState: () => state, commandAsync: h.client.commandAsync,
+    flushPendingEdits: h.session.flushPendingEdits, renderIssues: issues => shown.push(issues),
+    openIssuesPanel: () => assert.fail("old compile diagnostics reopened the issues panel"),
+  });
+  const reply = (message, result = {}) => h.bridge.handleInbound({ type: "command_result",
+    result: { request_id: message.payload.request_id, ok: true, ...result } });
+  const first = ctx.generateProject();
+  await turn();
+  reply(h.sent[0], { lvgl_release: "8.4.0", issues: [] });
+  await turn();
+  const slow = elements["compile-preflight"].onclick();
+  await turn();
+  const old = h.sent.at(-1);
+  assert.equal(old.payload.compile_check, true);
+  assert.equal(proceed.disabled, true);
+  dialog.close();
+  assert.equal((await first).cancelled, true);
+  const cancel = h.sent.at(-1);
+  assert.equal(cancel.name, "cancel_preflight_export");
+  assert.equal(cancel.payload.preflight_id, old.payload.preflight_id);
+  const editing = h.client.commandAsync("apply_properties", { patch: { text: "Changed" } });
+  assert.equal(h.sent.at(-1).name, "apply_properties");
+  reply(h.sent.at(-1));
+  assert.equal((await editing).ok, true);
+  reply(cancel);
+  Object.assign(state, { revision: 12, document_open_revision: 12, lvgl_release: "9.5.0" });
+  const second = ctx.generateProject();
+  await turn();
+  reply(h.sent.at(-1), { lvgl_release: "9.5.0", issues: [] });
+  await turn();
+  const retry = elements["compile-preflight"].onclick();
+  await turn();
+  assert.equal(h.sent.at(-1).payload.document_open_revision, 12);
+  reply(h.sent.at(-1), { revision: 12, lvgl_release: "9.5.0", issues: [],
+    compile_check: "passed", compile_scope: { summary: "默认宏" } });
+  await retry;
+  reply(old, { revision: 10, lvgl_release: "8.4.0", issues: [{ level: "error", stage: "compile", message: "OLD" }] });
+  await slow;
+  assert.deepEqual(shown, [[]]);
+  assert.match(summary.textContent, /9\.5\.0.*预检通过/);
+  assert.equal(proceed.disabled, false);
+  dialog.close();
+  await second;
+  assert.equal(h.timers.size, 0);
+});
+
+test("native revision notice survives build and launch, with one guarded retry and no late updates", async () => {
+  const elements = { "btn-sim": { dataset: {} }, "preview-operation-status": { dataset: {} },
+    "native-validation-version": { dataset: {} }, "btn-revalidate": {} };
+  const version = elements["native-validation-version"], retry = elements["btn-revalidate"];
+  const calls = [], flush = deferred();
+  const ctrl = require(path.join(web, "preview_mode_commands.js")).createPreviewModeController({
+    $: id => elements[id], flushPendingEdits: () => flush.promise,
+    commandAsync: async (name, payload) => { calls.push({ name, payload }); return { ok: true }; },
+  });
+  const original = { revision: 8, document_open_revision: 2, simulator_sequence: 4, simulator_stage: "building",
+    simulator_snapshot: { revision: 8, document_open_revision: 2, lvgl_release: "8.4.0", request_id: 4, stale: false } };
+  ctrl.updatePreviewOperation(original);
+  assert.match(version.textContent, /验证稿 r8.*8\.4\.0/);
+  assert.equal(retry.hidden, true);
+  const edited = { ...original, revision: 10, simulator_snapshot: { ...original.simulator_snapshot, stale: true } };
+  for (const stage of ["building", "running"]) {
+    ctrl.updatePreviewOperation({ ...edited, simulator_stage: stage });
+    assert.match(version.textContent, /工程已修改，需重新验证.*r8.*8\.4\.0.*当前 r10/);
+    assert.equal(retry.hidden, false);
+    assert.equal(ctrl.canRevalidate(), true);
+  }
+  const revalidating = ctrl.performNativePreviewAction(true);
+  assert.equal(ctrl.canRevalidate(), false);
+  assert.deepEqual(calls, [], "the running window stays open until edits are accepted");
+  flush.resolve({ ok: true, payload: {} });
+  await revalidating;
+  assert.deepEqual(calls, [{ name: "start_simulator",
+    payload: { document_open_revision: 2, simulator_sequence: 4, revalidate: true } }]);
+  ctrl.updatePreviewOperation({ ...edited, simulator_sequence: 6,
+    simulator_snapshot: { ...original.simulator_snapshot, revision: 10, request_id: 6, lvgl_release: "9.5.0" } });
+  ctrl.updatePreviewOperation({ ...edited, simulator_stage: "failed", native_sdk_missing: true });
+  assert.match(version.textContent, /验证稿 r10.*9\.5\.0/);
+  assert.equal(ctrl.getSimulatorStage(), "building");
+  assert.equal(retry.hidden, true);
+  ctrl.updatePreviewOperation({ simulator_sequence: 7, document_open_revision: 11, simulator_stage: "idle", simulator_snapshot: null });
+  ctrl.updatePreviewOperation({ ...edited, simulator_stage: "running" });
+  assert.equal(ctrl.getSimulatorStage(), "idle");
+  assert.equal(version.hidden, true);
+  assert.equal(retry.hidden, true);
+  assert.equal(elements["preview-operation-status"].hidden, true);
+});
+
+test("a failed edit or project switch during retry leaves the current simulator untouched", async () => {
+  for (const switchProject of [true, false]) {
+    const flush = deferred();
+    const ctrl = require(path.join(web, "preview_mode_commands.js")).createPreviewModeController({
+      $: () => null, flushPendingEdits: () => flush.promise,
+      commandAsync: async () => assert.fail("no stop or start is expected"),
+    });
+    ctrl.updatePreviewOperation({ simulator_sequence: 2, simulator_stage: "running", document_open_revision: 7,
+      simulator_snapshot: { revision: 7, document_open_revision: 7, stale: true } });
+    const retry = ctrl.performNativePreviewAction(true);
+    if (switchProject) ctrl.updatePreviewOperation({ simulator_sequence: 3, simulator_stage: "idle", document_open_revision: 10 });
+    flush.resolve(switchProject ? { ok: true, payload: {} } : { ok: false, error: "invalid property" });
+    assert.equal((await retry).ok, false);
+    assert.equal(ctrl.getSimulatorStage(), switchProject ? "idle" : "running");
+  }
+});
+
 function pendingEdit() {
   const completion = deferred();
   let pending = true;

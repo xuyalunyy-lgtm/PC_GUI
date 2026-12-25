@@ -7,7 +7,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from application.document_lifecycle import RecoveryStore
+from application.dsl_patch import apply_ops
 from application.editor_service import EditorService
+from application.preview_compiler import _pixel_edits
 
 
 def project(release):
@@ -33,6 +35,85 @@ class DualPreviewTests(unittest.TestCase):
         self.fonts = self.enterContext(patch("infrastructure.lvgl_simulator.generate_preview_font_bins", return_value=[]))
         self.editor = EditorService()
         self.addCleanup(self.editor.destroy)
+
+    def test_indexed_text_and_geometry_match_a_freshly_lowered_frame_in_both_sdks(self):
+        editor = self.editor
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release):
+                spec = project(release)
+                base = editor._build_preview_program(spec, "main", editor._resources)["preview_program"]
+                original = json.dumps(base)
+                editor._previous_design_frame = (release, 1, base)
+                ops = [{"op": "replace", "path": "/pages/0/widgets/0/text", "value": "参数保存"},
+                       {"op": "replace", "path": "/pages/0/widgets/1/x", "value": 35}]
+                spec = apply_ops(spec, ops)
+                edits = _pixel_edits(spec, "main", ops)
+                self.assertIsNone(editor._reuse_pixel_preview(release, 3, edits, spec, editor._resources))
+                result = editor._reuse_pixel_preview(release, 2, edits, spec, editor._resources)
+                self.assertIsNotNone(result)
+                self.assertEqual(json.dumps(base), original)
+                self.assertEqual(result["preview_delta"]["base_generation"], base["generation"])
+                patched = list(base["ops"])
+                for i, op in result["op_edits"]:
+                    patched[i] = op
+                self.assertEqual(len(result["op_edits"]), 4)  # two markers and two widget edits
+                self.assertEqual(patched, result["preview_program"]["ops"])
+                cold = editor._build_preview_program(spec, "main", editor._resources)["preview_program"]
+                for op in patched:
+                    if "generation" in op:
+                        self.assertEqual(op["generation"], result["preview_program"]["generation"])
+                def without_generation(ops):
+                    return [{k: v for k, v in op.items() if k != "generation"} for op in ops]
+                self.assertEqual(without_generation(patched), without_generation(cold["ops"]))
+
+    def test_text_fast_path_falls_back_for_new_glyphs_or_custom_fonts(self):
+        editor = self.editor
+        spec = project("9.5.0")
+        base = editor._build_preview_program(spec, "main", editor._resources)["preview_program"]
+        editor._previous_design_frame = ("main", 1, base)
+        ops = [{"op": "replace", "path": "/pages/0/widgets/0/text", "value": "新增字符"}]
+        spec = apply_ops(spec, ops)
+        edits = _pixel_edits(spec, "main", ops)
+        self.assertTrue(edits)
+        self.assertIsNone(editor._reuse_pixel_preview("main", 2, edits, spec, editor._resources))
+        self.assertIsNone(_pixel_edits({**spec, "project_font": {"source": "my.ttf"}}, "main", ops))
+        self.assertIsNone(_pixel_edits(spec, "another", ops))
+
+    def test_2000_widget_index_survives_resize_and_invalidates_on_reorder_and_history(self):
+        from scripts.benchmarks.bench_editor_scale import build_multi_page_spec
+        editor = self.editor
+        editor._load_text(json.dumps(build_multi_page_spec(2000, 1)), mark_saved=True)
+        editor.grid_enabled.set(False)
+        wid = "p0_btn_1999"
+        editor._select_ids([wid])
+        original = editor._document.spec
+        editor._active_widgets(original)
+        initial_index = editor._active_widget_indices
+        self.assertEqual(initial_index[wid], 1999)
+        for width in (70, 82):
+            editor._apply_canvas_geometry_intent({"type": "resize", "id": wid, "width": width, "height": 32})
+            editor._active_widgets(editor._document.spec)
+            self.assertIs(initial_index, editor._active_widget_indices)
+            self.assertEqual(editor._active_widget_by_id[wid]["width"], width)
+        self.assertEqual(original["pages"][0]["widgets"][-1]["width"], 48)
+        changed = editor.read_spec()
+        items = changed["pages"][0]["widgets"]
+        items.insert(0, items.pop())
+        editor._push_history()
+        editor._write_spec_to_editor(changed)
+        editor.render_preview()
+        self.assertTrue(editor._last_change_set["structural"])
+        self.assertEqual(editor._active_widgets(editor._document.spec)[0]["id"], wid)
+        self.assertEqual(editor._active_widget_indices[wid], 0)
+        for width in (82, 70, 48):
+            editor._undo_edit()
+            editor._active_widgets(editor._document.spec)
+            self.assertEqual(editor._active_widget_indices[wid], 1999)
+            self.assertEqual(editor._active_widget_by_id[wid]["width"], width)
+            self.assertEqual(editor._dirty, width != 48)
+        editor._redo_edit()
+        self.assertTrue(editor._dirty)
+        self.assertEqual(editor._active_widgets(editor._document.spec)[-1]["width"], 70)
 
     def test_switch_recompiles_the_same_page_and_font_bins_without_a_cross_sdk_delta(self):
         generations = []

@@ -263,6 +263,42 @@ test("dirty redraw keeps other pixels and restores removed styles", async () => 
   } finally { runtime.destroy(); }
 });
 
+for (const sdk of ["8.4.0", "9.5.0"]) {
+  test(sdk + " paints and edits the last widget on a 2,000-control page", async () => {
+    const dist = path.join(root, "preview_wasm/dist", sdk === "8.4.0" ? "lvgl8" : "");
+    const runtime = new Runtime();
+    runtime.module = await require(path.join(dist, "lvgl_preview.js"))({ locateFile: name => path.join(dist, name) });
+    const handles = {};
+    const ops = [{ op: "reset" }];
+    for (let handle = 1; handle <= 2000; handle++) {
+      const object_id = "control" + handle;
+      handles[object_id] = handle;
+      ops.push({ op: "create", kind: "button", object_id, handle }, { op: "attach", handle, parent: 0 },
+        { op: "set_geometry", handle, x: handle === 2000 ? 4 : 120, y: 4, w: 36, h: 32 });
+    }
+    const slot = ops.length - 1;
+    ops.push({ op: "apply_style", handle: 2000, name: "bg_color", value: { kind: "color", rgb: 0x2468ae } },
+      { op: "commit" });
+    const program = { version: 2, generation: 1, screen: { width: 100, height: 48 }, initial_page: "main", ops, handles };
+    const pixel = x => [...runtime.copyFrame().slice((100 * 20 + x) * 4, (100 * 20 + x) * 4 + 3)];
+    try {
+      await runtime.applyProgram(program);
+      assert.deepEqual(pixel(20), [36, 104, 174]);
+      const next = { ...program, generation: 2, ops: ops.slice() };
+      next.ops[slot] = { ...ops[slot], x: 56 };
+      const index = runtime._handleToId;
+      const applied = await runtime.applyDelta({
+        kind: "hot", indexed: true, generation: 2, base_generation: 1, ops: [next.ops[slot]],
+      }, next);
+      assert.equal(applied.delta, true);
+      assert.equal(runtime._handleToId, index);
+      assert.equal(runtime._geometryById.control2000.x, 56);
+      assert.deepEqual(pixel(72), [36, 104, 174]);
+      assert.notDeepEqual(pixel(20), pixel(72));
+    } finally { runtime.destroy(); }
+  });
+}
+
 test("resizing and recoloring one of 500 controls stays within its dirty region", async (t) => {
   const h = previewHarness();
   const screen = { width: 800, height: 480 };

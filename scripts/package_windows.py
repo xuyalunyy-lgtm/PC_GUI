@@ -290,6 +290,7 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: dict[str
         "_internal/canvas_web/symbol_picker.js",
         "_internal/canvas_web/theme_editor.js",
         "_internal/canvas_web/state_preview_timeline.js",
+        "_internal/canvas_web/workspace_guidance.js",
         "_internal/canvas_web/app.js",
         "_internal/canvas_web/run_input.js",
         "_internal/fonts/SourceHanSansSC-Regular.otf",
@@ -351,6 +352,7 @@ def _write_user_documentation(package_root: Path, *, edition: str = "base", comp
 
 PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，兼容标识 {compat_id}）：
 - 本基础包启动时不会自动下载工具链。
+- 在欢迎页或「更多」中点击「安装 Native SDK」，选择配套的 ZIP 离线包，保留旁边的 .sha256 校验文件。
 - 获取配套离线 SDK 包后，可在命令行安装到可写用户目录（不修改只读应用目录）：
   LVGLGui.exe install-sdk {SDK_ZIP_NAME}
 - 或查看当前 SDK 状态：
@@ -369,6 +371,10 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
 3. 需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
    WebView2 SDK DLL 已包含；浏览器运行时使用系统 Evergreen。
    若系统未安装，请使用微软官方入口：https://developer.microsoft.com/microsoft-edge/webview2/
+
+首次使用
+在欢迎页点击「打开示例，开始引导」，拖动「保存参数」按钮，保存 JSON 工程，再选择目录导出 C。
+编辑、保存和生成 C 无需安装 Native SDK。按 Ctrl+K 搜索「新手引导」可再次打开。
 
 数据位置
 图片、生成代码、缓存、设置、日志、恢复草稿和可选 Native SDK 默认位于：

@@ -1,12 +1,12 @@
 """Three-way review of visual edits. Widget identity is scoped to a page or component."""
 from __future__ import annotations
 
-from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 import math
 import re
 
+from application.component_locations import instance_counts
 from domain.lvgl_targets import project_target, unsupported_widget_setting
 from domain.project import STYLE_PROPERTIES, widget_parent_id, widgets_by_id
 
@@ -174,8 +174,3 @@ def review_appearance(project: dict, source: dict, scope: tuple, target_ids: lis
         current = _appearance(target)
         review._compare(scope, target, current, current, {**current, **source_values})
     return review
-
-
-def instance_counts(project: dict) -> dict:
-    return dict(Counter(widget["component"] for page in project["pages"]
-                        for widget in page.get("widgets", []) if widget.get("type") == "component"))

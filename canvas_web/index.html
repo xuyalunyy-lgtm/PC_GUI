@@ -239,6 +239,8 @@
             <button type="button" data-cmd="unpack-project">导入离线工程包…</button>
             <button type="button" data-cmd="regenerate-last">按上次设置重新生成</button>
             <button type="button" data-cmd="example">加载示例</button>
+            <button type="button" data-cmd="welcome">欢迎页与新手引导</button>
+            <button type="button" data-cmd="install-native-sdk">安装 Native SDK 离线包…</button>
             <button type="button" data-cmd="validate">校验</button>
             <div id="recent-projects-menu" class="recent-projects-menu" hidden></div>
             <button type="button" data-cmd="ai-design">草图与快捷改稿…</button>
@@ -684,6 +686,12 @@
         <main id="stage-wrap">
         <div id="canvas-toolbar" aria-label="画布工具">
           <button type="button" id="scope-breadcrumb" class="scope-breadcrumb" disabled>页面 / main</button>
+          <button type="button" id="component-impact" aria-haspopup="dialog" aria-controls="component-locations" hidden></button>
+          <div id="starter-guide" role="group" aria-label="新手引导" hidden>
+            <span id="starter-hint" role="status"></span>
+            <button type="button" id="starter-next"></button>
+            <button type="button" id="starter-close" title="结束引导，保留当前工程" aria-label="结束引导，保留当前工程">×</button>
+          </div>
           <button type="button" id="btn-fit-canvas" title="适应页面"><svg class="ui-icon" aria-hidden="true"><use href="#icon-frame"/></svg>适应页面</button>
           <button type="button" id="btn-focus-selection" title="定位选中">定位选中</button>
           <label><input id="layout-assist" type="checkbox" checked /> 辅助</label>
@@ -704,6 +712,15 @@
           </div>
         </div>
       </main>
+      <dialog id="component-locations" aria-labelledby="component-location-title">
+        <header class="popover-head">
+          <h2 id="component-location-title">组件引用位置</h2>
+          <form method="dialog"><button type="submit">关闭</button></form>
+        </header>
+        <p id="component-location-info" class="panel-hint" role="status"></p>
+        <ol id="component-location-list"></ol>
+        <button id="component-location-more" type="button" hidden>显示更多位置</button>
+      </dialog>
       <dialog id="route-map" aria-labelledby="route-map-title">
         <header class="popover-head"><h2 id="route-map-title">页面导航图</h2><form method="dialog"><button>关闭</button></form></header>
         <p id="route-map-history"></p><div id="route-map-drawing"></div><ul id="route-map-edges"></ul>
@@ -1141,6 +1158,8 @@
     </div>
     <footer id="status-bar">
       <span id="status" role="status">就绪</span>
+      <span id="native-validation-version" role="status" aria-live="polite" hidden></span>
+      <button type="button" id="btn-revalidate" hidden>重新验证</button>
       <span id="preview-operation-status" role="status" aria-live="polite" hidden></span><span id="mode-notice" hidden></span>
       <span id="status-target" title="工程 SDK · 设计尺寸"></span>
       <span id="preview-mode" class="preview-mode" title="预览后端">DOM 近似预览</span>
@@ -1225,14 +1244,22 @@
       <header class="popover-head welcome-head">
         <div>
           <h2 id="welcome-title">欢迎使用 LVGLGui</h2>
-          <p class="welcome-subtitle">纯离线嵌入式 LVGL 界面设计器（LVGL 8.4 / 9.5 · WASM 实时预览 · 目标板导出）</p>
+          <p class="welcome-subtitle" id="welcome-edition">LVGL 8.4 / 9.5 · 设计、交互预览和导出 C 均可离线完成</p>
         </div>
       </header>
+      <section class="welcome-guide" aria-labelledby="welcome-guide-title">
+        <div>
+          <h3 id="welcome-guide-title">第一次做界面</h3>
+          <p>打开示例 → 移动按钮 → 保存工程 → 导出 C 源文件</p>
+          <p id="welcome-guide-note">无需安装 Native SDK。引导中可随时退出，保留已做的修改。</p>
+        </div>
+        <button type="button" id="welcome-guide" class="primary" aria-describedby="welcome-guide-note">打开示例，开始引导</button>
+      </section>
       <div class="welcome-grid">
         <section class="welcome-col">
           <h3>快速开始</h3>
           <div class="welcome-actions">
-            <button type="button" id="welcome-open" class="primary">打开已有工程…</button>
+            <button type="button" id="welcome-open">打开已有工程…</button>
             <button type="button" id="welcome-example">浏览全控件示例画廊</button>
           </div>
           <h4>新建工程模板</h4>
@@ -1242,6 +1269,10 @@
           <h3>最近工程</h3>
           <div id="welcome-recent-list" class="welcome-recent-list"></div>
         </section>
+      </div>
+      <div class="welcome-sdk">
+        <p id="welcome-sdk-description">只在本机编译运行模拟器时需要 Native SDK。请选择与基础版配套的 ZIP 离线包。</p>
+        <button type="button" id="welcome-sdk" aria-describedby="welcome-sdk-description">安装 Native SDK…</button>
       </div>
       <footer class="welcome-foot">
         <label class="welcome-toggle"><input type="checkbox" id="welcome-show-on-start" checked /> 启动时显示欢迎页</label>
@@ -1357,6 +1388,7 @@
   <script src="symbol_picker.js"></script>
   <script src="theme_editor.js"></script>
   <script src="state_preview_timeline.js"></script>
+  <script src="workspace_guidance.js"></script>
   <script src="editor.js"></script>
   <script src="presentation_panel.js"></script>
 </body>

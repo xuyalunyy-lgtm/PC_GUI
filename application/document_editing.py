@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Any
 
+from application.component_locations import ComponentLocations
 from application.document_lifecycle import canonical_dsl_text
 from application.dsl_patch import diff_docs
 from application.dummy_ui import DummyStatus
@@ -87,10 +88,33 @@ class DocumentEditingMixin:
     def log(self, message: str, level: int = logging.INFO) -> None:
         self._log(message, level)
 
+    def _definition_locations(self) -> ComponentLocations:
+        cached = getattr(self, "_definition_location_cache", None)
+        if cached is None or cached[0] is not self._edit_scope:
+            index = ComponentLocations(self._document.spec, self._edit_scope["name"])
+            self._definition_location_cache = self._edit_scope, index
+            return index
+        return cached[1]
+
+    def _component_locations(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if (not self._edit_scope or self.run_mode
+                or payload.get("definition") != self._edit_scope.get("name")
+                or payload.get("revision") != self._document.revision
+                or payload.get("document_open_revision") != self._document_open_revision):
+            return {"ok": False, "error": "工程或组件已变化，请重新展开引用位置。"}
+        return self._definition_locations().batch(int(payload.get("offset", 0)))
+
     def _command_focus_issue(self, payload: dict[str, Any]) -> dict[str, Any]:
         page_id = str(payload.get("page_id") or "")
         widget_id = str(payload.get("widget_id") or "")
         prop = str(payload.get("property") or "")
+        if "definition" in payload:
+            result = self._component_locations(payload)
+            if not result["ok"]:
+                return result
+            rows = result["rows"]
+            if not rows or rows[0] != {"page": page_id, "widget": widget_id, "path": payload.get("path")}:
+                return {"ok": False, "error": "实例位置已变化，请重新展开引用位置。"}
         if page_id.startswith("component:"):
             name = page_id.split(":", 1)[1]
             self._enter_component_definition(name)
@@ -100,6 +124,8 @@ class DocumentEditingMixin:
             self._select_page(page_id)
         if widget_id:
             self._select_ids([widget_id])
+        if "definition" in payload:
+            self._set_status("已定位 " + " › ".join([page_id, *payload["path"]]))
         focus_property = prop
         if prop in {"events", "event"} or prop.startswith("events."):
             focus_property = "event_action"
@@ -148,8 +174,13 @@ class DocumentEditingMixin:
         }
         self.selected_ids = []
         self.selected_widget = None
-        self._set_status(f"已进入组件定义：{name}")
+        self._show_definition_impact()
         self.render_preview()
+
+    def _show_definition_impact(self) -> None:
+        usage = self._definition_locations().summary
+        self._set_status(f"正在编辑组件定义 {usage['definition']}，修改将影响 "
+                         f"{usage['page_count']} 个页面的 {usage['instance_count']} 个实例")
 
     def _schedule_auto_preview(self) -> None:
         # 编辑路径会调用此方法；未保存标记以内容基线为准，但调度本身表示有待提交编辑。
@@ -200,7 +231,7 @@ class DocumentEditingMixin:
         if spec is self._document.spec:
             scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
             scope_key = str(scope.get("name") or "") if scope and scope.get("kind") == "component" else ""
-            key = (int(self._document.revision), str(self.current_page), scope_key)
+            key = (int(self._document.revision), str(self.current_page), scope_key, id(spec))
             if getattr(self, "_active_widget_cache_key", None) == key:
                 return getattr(self, "_active_widget_cache", [])
             if scope_key:
@@ -217,13 +248,11 @@ class DocumentEditingMixin:
                 widgets = list((page or {}).get("widgets") or [])
             self._active_widget_cache_key = key
             self._active_widget_cache = widgets
-            self._active_widget_by_id = {str(item.get("id")): item for item in widgets if item.get("id")}
-            children: dict[str, list[dict]] = {wid: [] for wid in self._active_widget_by_id}
-            for item in widgets:
-                parent = str(widget_parent_id(item) or "")
-                if parent in children:
-                    children[parent].append(item)
-            self._active_widget_children = children
+            self._active_widget_indices = {str(w["id"]): i for i, w in enumerate(widgets) if w.get("id")}
+            self._active_widget_by_id = {wid: widgets[i] for wid, i in self._active_widget_indices.items()}
+            self._active_parent_ids = {str(parent) for w in widgets if (parent := widget_parent_id(w))}
+            self._active_container_ids = tuple(wid for wid, w in self._active_widget_by_id.items()
+                                               if w.get("type") in CONTAINER_TYPES)
             return widgets
         scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
         if scope and scope.get("kind") == "component":
@@ -233,6 +262,33 @@ class DocumentEditingMixin:
                     return list(component.get("widgets") or [])
             return []
         return self._project_page(spec).get("widgets", [])
+
+    def _advance_widget_index(self, previous: dict, indices: list[int]) -> None:
+        """Carry the active collection's topology across a non-structural COW commit."""
+        key = self._active_widget_cache_key
+        self._active_widget_cache_key = None
+        if not indices or not key or key[3] != id(previous) or key[0] + 1 != self._document.revision:
+            return
+        current = self._document.spec
+        path = self._active_collection_path(current)
+        if path is None:
+            return
+        bucket, slot, _ = path
+        widgets = current[bucket][slot]["widgets"]
+        old = self._active_widget_cache
+        if len(widgets) != len(old):
+            return
+        changed = {}
+        for i in indices:
+            if not 0 <= i < len(old) or old[i].get("id") != widgets[i].get("id"):
+                return
+            if old[i].get("type") != widgets[i].get("type") or widget_parent_id(old[i]) != widget_parent_id(widgets[i]):
+                return
+            changed[str(widgets[i]["id"])] = widgets[i]
+        # Keep the old list immutable: the UI row cache uses list identity.
+        self._active_widget_cache = list(widgets)
+        self._active_widget_by_id = self._active_widget_by_id | changed
+        self._active_widget_cache_key = (self._document.revision, *key[1:3], id(current))
 
     def _write_project_page_widgets(self, spec: dict, widgets: list) -> None:
         scope = self._edit_scope if isinstance(self._edit_scope, dict) else None
@@ -263,16 +319,18 @@ class DocumentEditingMixin:
             raise ValueError("组件实例缺少 component 名称")
         if not any(str(item.get("name") or "") == name for item in (spec.get("components") or []) if isinstance(item, dict)):
             raise ValueError(f"未找到组件定义: {name}")
+        # Nested definitions still return to the actual instance on the page.
+        root_instance = (self._edit_scope or {}).get("instance_id", widget_id)
         self._end_edit_group()
         self._edit_scope = {
             "kind": "component",
             "name": name,
-            "instance_id": widget_id,
+            "instance_id": root_instance,
             "label": f"组件 {name}（实例 {widget_id}）",
         }
         self.selected_ids = []
         self.selected_widget = None
-        self._set_status(f"已进入组件定义：{name}（修改影响全部实例）")
+        self._show_definition_impact()
         self.render_preview()
 
     def exit_edit_scope(self) -> bool:
@@ -281,6 +339,7 @@ class DocumentEditingMixin:
         instance_id = str(self._edit_scope.get("instance_id") or "")
         self._end_edit_group()
         self._edit_scope = None
+        self._definition_location_cache = None
         self.selected_ids = [instance_id] if instance_id else []
         self.selected_widget = instance_id or None
         self._set_status("已退出组件定义编辑")
@@ -350,6 +409,11 @@ class DocumentEditingMixin:
                 new_widgets = (new_scope or {}).get("widgets") or []
                 old_by_id = {str(w.get("id")): w for w in old_widgets if isinstance(w, dict) and w.get("id")}
                 new_by_id = {str(w.get("id")): w for w in new_widgets if isinstance(w, dict) and w.get("id")}
+                if (list(old_by_id) != list(new_by_id)
+                        or {k: v for k, v in (old_scope or {}).items() if k != "widgets"}
+                        != {k: v for k, v in (new_scope or {}).items() if k != "widgets"}):
+                    structural = True
+                    kinds.add("structure")
                 for wid in set(old_by_id) | set(new_by_id):
                     left, right = old_by_id.get(wid), new_by_id.get(wid)
                     if left == right:
@@ -412,6 +476,8 @@ class DocumentEditingMixin:
         self._last_change_set = dict(change_set or self._derive_change_set(before, spec))
         proposal = plan_prevalidated_change(self._document, diff_docs(before, spec))
         self._last_transaction = apply_change(self._document, proposal, change_set=self._last_change_set)
+        if self._edit_scope and self._last_change_set.get("structural", True):
+            self._definition_location_cache = None
         spec = self._document.spec
         self.target_version_var.set(f"LVGL {project_target(spec).release}")
         # Reconcile contract edits while retaining valid live data.  Removed
@@ -428,6 +494,8 @@ class DocumentEditingMixin:
             self._runtime_commands.configure(spec, preserve=True)
             self._runtime_data.set_active_page(spec, str(self.current_page or ""))
             self._prune_runtime_page_state_for_bindings(spec)
+        elif self._ui_contract_cache is not None and self._ui_contract_cache[0] is before:
+            self._ui_contract_cache = spec, self._ui_contract_cache[1]
         self._invalidate_runtime_page_state(before, spec)
         self._sync_screen_state(spec)
         if hasattr(self.editor, "invalidate"):
