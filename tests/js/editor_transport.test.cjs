@@ -95,6 +95,48 @@ test("Generate waits for the SDK choice before picking a folder and exporting", 
   assert.equal(calls.at(-1).payload.compile_check, true);
 });
 
+test("Export preferences reset across A, B, wizard C and A, including cancelled edits", async () => {
+  const dialog = new EventTarget();
+  dialog.showModal = () => { dialog.open = true; };
+  const select = () => Object.assign(new EventTarget(), { replaceChildren() {} });
+  const board = select(), sdk = select(), check = {}, summary = {}, folders = [];
+  const elements = { "generate-target": dialog, "generate-lvgl": sdk, "generate-board": board,
+    "generate-findings": select(), "generate-check": summary, "generate-continue": {},
+    "generate-compile": check, "compile-preflight": {}, status: {} };
+  const remembered = Object.freeze({ board_target: "esp_idf", lvgl_release: "8.4.0", compile_check: true, folder: "A/out" });
+  const states = [{ last_export_settings: remembered }, { last_generated_dir: "B/generated" }, { board_target: "stm32cubeide" }];
+  let current;
+  const ctx = require(path.join(web, "export_dialog.js")).createExportDialog({
+    $: id => elements[id], getLastUiState: () => current,
+    commandAsync: async (name, payload) => {
+      if (name === "preflight_export") return { ok: true, issues: [], lvgl_release: "9.5.0",
+        ...(payload.compile_check && { compile_check: "unavailable", compile_message: "缺少 SDK",
+          compile_scope: { summary: "默认宏 · 未编译链接" } }) };
+      assert.equal(name, "pick_output_folder");
+      folders.push(payload.initial_folder);
+      return { cancelled: true };
+    },
+  });
+  for (const index of [0, 1, 2, 0]) {
+    current = { ...states[index], document_open_revision: folders.length, lvgl_release: "9.5.0",
+      lvgl_targets: ["8.4.0", "9.5.0"], board_targets: ["generic_cmake", "esp_idf", "stm32cubeide"].map(id => ({ id })) };
+    const pending = ctx.generateProject();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(board.value, ["esp_idf", "generic_cmake", "stm32cubeide"][index]);
+    assert.equal(sdk.value, index ? "" : "8.4.0");
+    assert.equal(check.checked, index === 0);
+    await elements["compile-preflight"].onclick();
+    assert.match(summary.textContent, /默认宏.*未编译链接.*缺少 SDK/);
+    assert.equal(elements["generate-continue"].disabled, false);
+    check.checked = !check.checked;
+    dialog.returnValue = "continue";
+    dialog.open = false;
+    dialog.dispatchEvent(new Event("close"));
+    assert.equal((await pending).cancelled, true);
+  }
+  assert.deepEqual(folders, ["A/out", "B/generated", "", "A/out"]);
+});
+
 test("focus warnings in the Problems drawer navigate to their originating controls", async () => {
   const host = { children: [], appendChild(n) { this.children.push(n); } }, sent = [];
   const element = () => ({ appendChild(n) { (this.children ||= []).push(n); },
@@ -333,6 +375,22 @@ test("compact preview edits preserve the base and recover when a revision was mi
   bridge.handleInbound({ ...programEdit, document_revision: 8, preview_delta: { base_generation: 4 } });
   assert.equal(sent.at(-1).type, "request_full_sync");
   assert.equal(program.generation, 3);
+});
+
+test("compact edits cannot reuse a previous SDK's base, even with the same resource scope and generation", () => {
+  const { bridge, sent } = harness();
+  const options = { page: "main", asset_context_token: "project", lvgl_release: "9.5.0" };
+  const base = { initial_page: "main", generation: 2, resource_scope: "project", lvgl_release: "9.5.0", ops: [] };
+  bridge.handleInbound({ type: "load", revision: 5, options, snapshot: {} });
+  bridge.handleInbound({ type: "preview_program", document_revision: 5, page: "main", program: base });
+  bridge.handleInbound({ type: "patch", revision: 6, base_revision: 5, options: { lvgl_release: "8.4.0" }, operations: [] });
+  const edit = { type: "preview_program", document_revision: 6, page: "main", resource_scope: "project",
+    preview_generation: 3, preview_delta: { base_generation: 2 }, op_edits: [[0, { op: "reset", generation: 3 }]] };
+  bridge.onPreviewProgram = () => assert.fail("a cross-SDK program reached the canvas");
+  bridge.handleInbound({ ...edit, lvgl_release: "9.5.0" });
+  assert.equal(sent.at(-1).type, "ack");
+  bridge.handleInbound({ ...edit, lvgl_release: "8.4.0" });
+  assert.equal(sent.at(-1).type, "request_full_sync");
 });
 
 test("HTTP fallback delivers preview inputs and mode commands in order without retrying failed writes", async () => {

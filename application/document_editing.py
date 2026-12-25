@@ -139,6 +139,7 @@ class DocumentEditingMixin:
                     break
             if instance_id:
                 break
+        self._end_edit_group()
         self._edit_scope = {
             "kind": "component",
             "name": name,
@@ -262,6 +263,7 @@ class DocumentEditingMixin:
             raise ValueError("组件实例缺少 component 名称")
         if not any(str(item.get("name") or "") == name for item in (spec.get("components") or []) if isinstance(item, dict)):
             raise ValueError(f"未找到组件定义: {name}")
+        self._end_edit_group()
         self._edit_scope = {
             "kind": "component",
             "name": name,
@@ -277,6 +279,7 @@ class DocumentEditingMixin:
         if not self._edit_scope:
             return False
         instance_id = str(self._edit_scope.get("instance_id") or "")
+        self._end_edit_group()
         self._edit_scope = None
         self.selected_ids = [instance_id] if instance_id else []
         self.selected_widget = instance_id or None
@@ -468,8 +471,15 @@ class DocumentEditingMixin:
         finally:
             self._history_suspended = False
 
+    def _end_edit_group(self) -> None:
+        """A target change ends the gesture even when the user switches back."""
+        self._nudge_group = None
+        self._property_interaction_id = ""
+        self._ai_draft = None
+
     def _push_history(self) -> None:
         if not self._history_suspended:
+            self._end_edit_group()
             self._history.append(self._snapshot())
             self._history = self._history[-50:]
             self._redo_history.clear()
@@ -479,6 +489,7 @@ class DocumentEditingMixin:
             return "break"
         if not self._history:
             return {"ok": True, "skipped": True}
+        self._end_edit_group()
         self._redo_history.append(self._snapshot())
         self._restore_snapshot(self._history.pop())
         self._set_status("已撤销操作")
@@ -490,6 +501,7 @@ class DocumentEditingMixin:
     def _redo_edit(self) -> str | dict[str, Any] | None:
         if not self._redo_history:
             return {"ok": True, "skipped": True}
+        self._end_edit_group()
         self._history.append(self._snapshot())
         self._restore_snapshot(self._redo_history.pop())
         self._set_status("已重做操作")

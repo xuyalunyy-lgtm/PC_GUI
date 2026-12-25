@@ -17,22 +17,24 @@ from infrastructure.lvgl_simulator import find_embedded_runtime
 from preview_wasm.ssim import compare_screenshots
 
 
-def verify() -> dict:
-    profile = find_embedded_runtime() or {}
+def verify(release: str = "9.5.0") -> dict:
+    profile = find_embedded_runtime(release)
+    if not profile:
+        raise RuntimeError(f"LVGL {release} SDK missing")
     cmake = str(profile["cmake"])
     ninja = str(profile["ninja"])
     compiler = str(profile["compiler"])
     lvgl = str(profile["lvgl_root"])
-    build = HERE / "native-build"
+    build = HERE / "native-build" / release
     subprocess.check_call([
         cmake, "-S", str(HERE / "tests"), "-B", str(build), "-G", "Ninja",
         f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
         f"-DCMAKE_C_COMPILER={Path(compiler).as_posix()}",
-        f"-DLVGL_DIR={Path(lvgl).as_posix()}", "-DCMAKE_BUILD_TYPE=Release",
+        f"-DPREVIEW_RELEASE={release}", f"-DLVGL_DIR={Path(lvgl).as_posix()}", "-DCMAKE_BUILD_TYPE=Release",
     ])
-    subprocess.check_call([cmake, "--build", str(build), "--parallel"])
+    subprocess.check_call([cmake, "--build", str(build), "--target", "preview_native_capture", "--parallel", "4"])
     executable = next(build.rglob("preview_native_capture.exe"))
-    artifacts = ROOT / "artifacts" / "preview_consistency" / "smoke"
+    artifacts = ROOT / "artifacts" / "preview_consistency" / "smoke" / release
     artifacts.mkdir(parents=True, exist_ok=True)
     native_raw = artifacts / "native.rgba"
     wasm_raw = artifacts / "wasm.rgba"
@@ -40,7 +42,7 @@ def verify() -> dict:
     node = ROOT / "runtime" / "emsdk" / "node" / "22.16.0_64bit" / "bin" / "node.exe"
     if not node.is_file():
         node = Path(profile["font_node"])
-    subprocess.check_call([str(node), str(HERE / "tests" / "capture.mjs"), str(wasm_raw)])
+    subprocess.check_call([str(node), str(HERE / "tests" / "capture.mjs"), str(wasm_raw), release])
     expected = 160 * 80 * 4
     if native_raw.stat().st_size != expected or wasm_raw.stat().st_size != expected:
         raise RuntimeError("Native/WASM framebuffer 尺寸不正确")
@@ -51,9 +53,10 @@ def verify() -> dict:
     result = compare_screenshots(native_png, wasm_png, artifacts / "report", threshold=0.98)
     if not result["passed"]:
         raise RuntimeError(f"Native/WASM SSIM {result['ssim']:.6f} < 0.98")
-    print(f"Native/WASM SSIM: {result['ssim']:.6f}")
+    print(f"LVGL {release} Native/WASM SSIM: {result['ssim']:.6f}")
     return result
 
 
 if __name__ == "__main__":
-    verify()
+    for version in ("8.4.0", "9.5.0"):
+        verify(version)

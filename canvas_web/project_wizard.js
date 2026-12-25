@@ -117,7 +117,7 @@
       sdkSelect.replaceChildren(...lvglReleases.map((rel) => {
         const opt = document.createElement("option");
         opt.value = rel;
-        opt.textContent = `LVGL ${rel}` + (rel === "9.5.0" ? "（推荐）" : "（兼容旧设备）");
+        opt.textContent = `LVGL ${rel}`;
         return opt;
       }));
       sdkSelect.value = lvglReleases.includes(defaultRelease) ? defaultRelease : lvglReleases[0];

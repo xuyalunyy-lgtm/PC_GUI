@@ -454,6 +454,7 @@ class UiProjectionMixin:
             "page_background": page_background(page, spec),
             "lvgl_targets": list(TARGETS),
             "lvgl_release": project_target(spec).release,
+            "board_target": spec.get("board_target") or "generic_cmake",
             "language": self.language_var.get(),
             "canvas_locale": self._canvas_locale if self._canvas_locale in (spec.get("translations") or {}) else "",
             "canvas_locales": list(spec.get("translations") or {}),

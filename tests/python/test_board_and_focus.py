@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from application.offline_design import propose
-from application.compile_check import CompileCheckError, check_generated_c
+from application.compile_check import CompileCheckError, check_generated_c, compile_scope
 from application.editor_service import EditorService
 from application.project_diagnostics import diagnose_project
 from application.project_export import prepare_export
@@ -84,6 +84,10 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 self.assertIn('"ui_i18n.c"', idf_cmake)
                 self.assertIn('"ui_styles.c"', idf_cmake)
                 self.assertEqual(manifest.get("board_target"), "esp_idf")
+                if api_ver == 2:
+                    esp_guide = (out / "board/esp_idf/README_ESP_IDF.md").read_text("utf-8")
+                    self.assertIn("ui_user_hooks_configure(hooks)", esp_guide)
+                    self.assertIn("ui_router_create(screen, hooks, NULL)", esp_guide)
 
                 # 3. Switch to PlatformIO cleanly removes previous ESP-IDF scaffold files
                 pio_spec = {**base_spec, "board_target": "platformio"}
@@ -114,7 +118,9 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 self.assertIn("`ui_i18n.c`", stm_guide)
                 self.assertIn("`ui_styles.c`", stm_guide)
                 if api_ver == 2:
-                    self.assertIn("ui_router_create(", glue_c)
+                    self.assertIn("ui_project_hooks_t hooks;", glue_h)
+                    self.assertLess(glue_c.index("ui_user_hooks_configure(&app->hooks)"),
+                                    glue_c.index("ui_router_create("))
                 else:
                     self.assertIn("ui_project_init(", glue_c)
 
@@ -230,10 +236,12 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                     return generate(spec, stage, preserve=True)
                 def check(stage):
                     check_generated_c(stage, spec)
+                    return compile_scope(spec["lvgl_release"], None)
                 with prepare_export(out, spec, emit=emit, compile_check=check) as ready:
                     publish_files(ready.files, output=out)
                 original = (out / "ui_manifest.json").read_bytes()
                 self.assertEqual(json.loads(original)["compile_check"], "passed")
+                self.assertEqual(json.loads(original)["compile_scope"]["config"], "required_lvgl_config")
                 for filename, needle, target in (
                     ("board/stm32cubeide/ui_board_glue.c", "memset(app", ""),
                     (("ui_styles.c" if api >= 3 else "pages/ui_page_main.c"),
@@ -257,7 +265,8 @@ class PureOfflineAndBoardFocusTests(unittest.TestCase):
                 conf.write_text("#define LV_USE_SLIDER 0\n")
                 with self.assertRaises(CompileCheckError) as failure:
                     check_generated_c(out, spec, config=conf)
-                self.assertTrue(any(i["file"] == "lv_conf_ui_requirements.h" and i["widget_id"] == "sld_top_left"
+                self.assertTrue(any(i["file"] == "lv_conf_ui_requirements.h" and i["line"] > 0
+                                    and "LV_USE_SLIDER" in i["message"] and i["widget_id"] == "sld_top_left"
                                     for i in failure.exception.issues))
                 del spec["translations"]
                 with prepare_export(out, spec, emit=emit) as ready:

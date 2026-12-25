@@ -8,6 +8,7 @@ from typing import Any
 
 from codegen.framed import sides_before_pad_all
 from codegen.pipeline import TEXT_ALIGN_CODES
+from domain.lvgl_targets import unsupported_widget_setting
 from domain.project import resolve_named_font
 from domain.widget_content import ChartSeries, TableCells, TabPages, Polyline, Spinbox, RichText, led_is_on
 from codegen.v3.capability import DEFAULT_REGISTRY, WidgetCapabilityRegistry
@@ -363,6 +364,14 @@ class PreviewProgramEmitter:
         component_values: dict[str, str],
     ) -> None:
         kind = widget.kind
+        # LVGL 8 keeps its native meter opcode. Do not silently draw a 9.x scale
+        # or stretch an image the selected device cannot reproduce.
+        unsupported = unsupported_widget_setting(self.project.lvgl_version, {
+            "type": kind.value, "image_align": widget.image_align,
+        })
+        if unsupported:
+            field, reason = unsupported
+            raise ValueError(f"{widget.dsl_path}/{field}: {reason}")
         scoped_id = f"{scope}{widget.object_id}"
         if kind == WidgetKind.COMPONENT:
             self._require_opcode(WidgetKind.CONTAINER, PreviewOpcode.CREATE, widget.dsl_path)

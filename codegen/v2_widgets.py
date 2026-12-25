@@ -167,11 +167,14 @@ def frame_follows_state(widget) -> bool:
 
 
 def _style_selectors(groups, version):
+    """LVGL 8's keyboard theme outranks FOCUSED unless the combined state is explicit."""
     for part, state, *values in groups:
         selector = f"LV_PART_{part.upper()}"
         if state != "default":
             selector += f" | LV_STATE_{state.upper()}"
         yield part, selector, *values
+        if version == "8" and state == "focused":
+            yield part, selector + " | LV_STATE_FOCUS_KEY", *values
 
 
 def _emit_widget_style_rules(source, widget, obj, embed_font, *, pooled=False, style_pool=None, version="9",

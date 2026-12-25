@@ -146,6 +146,8 @@ class CliPublicationTests(unittest.TestCase):
         original = self.document.read_bytes()
         generated = self._run_cli("generate", "--strict")
         self._assert_success(generated)
+        delivery_record = self.root / "out-delivery/.agent-gui/firmware-delivery.json"
+        prior_delivery = delivery_record.read_bytes()
         source_rel = Path("pages", "ui_page_basic.c")
         self.assertIn(str(Path("out") / source_rel), generated.stdout.splitlines())
         self.assertEqual(self.document.read_bytes(), original)
@@ -172,18 +174,45 @@ class CliPublicationTests(unittest.TestCase):
         self.assertEqual(self._output_snapshot(), baseline)
 
         self._assert_success(self._run_cli("tune", "--strict", "--set", "basic.save.width=140"))
+        self.assertEqual(delivery_record.read_bytes(), prior_delivery)
         after = json.loads(self.document.read_bytes())
         save = next(widget for widget in after["pages"][0]["widgets"] if widget["id"] == "save")
         self.assertEqual(save["width"], 140)
         self._assert_success(self._run_cli("generate", "--strict"))
+        self.assertNotEqual(delivery_record.read_bytes(), prior_delivery)
         source = (self.output / source_rel).read_text(encoding="utf-8")
         self.assertIn("lv_obj_set_size(page->save, 140, 36);", source)
         self.assertEqual(hook.read_bytes(), hand_written)
         self.assertEqual((self.output / "board.cfg").read_bytes(), b"preserve this unrelated file\n")
 
+    def test_checked_cli_export_reports_scope_and_preserves_both_outputs_on_error(self) -> None:
+        from infrastructure.lvgl_simulator import find_embedded_runtime
+        if not find_embedded_runtime("8.4.0"):
+            self.skipTest("LVGL 8.4 SDK required")
+        spec = {"project": "panel", "framework": "lvgl", "lvgl_release": "8.4.0",
+                "generator_api_version": 2, "initial_page": "home", "screen": {"width": 160, "height": 80},
+                "pages": [{"name": "home", "widgets": [{"id": "volume", "type": "slider"}]}]}
+        self.document.write_text(json.dumps(spec), encoding="utf-8")
+        accepted = self._run_cli("generate", "--compile-check", "--board-target", "esp_idf")
+        self._assert_success(accepted)
+        self.assertIn("LVGL 8.4.0", accepted.stderr)
+        self.assertIn("LV_CONF_SKIP", accepted.stderr)
+        self.assertIn("未编译链接", accepted.stderr)
+        receipt = self.root / "out-delivery/.agent-gui/firmware-delivery.json"
+        delivery = receipt.read_bytes()
+        (self.output / "lv_conf.h").write_text("#define LV_USE_SLIDER 0\n")
+        baseline = self._output_snapshot()
+        rejected = self._run_cli("generate", "--compile-check")
+        self.assertNotEqual(rejected.returncode, 0)
+        for text in ("lv_conf.h", "LV_USE_SLIDER", "lv_conf_ui_requirements.h:", "volume"):
+            self.assertIn(text, rejected.stderr)
+        self.assertEqual(self._output_snapshot(), baseline)
+        self.assertEqual(receipt.read_bytes(), delivery)
+
     def test_qt_tune_preserves_custom_code_and_warns_for_missing_images(self) -> None:
         self._fixture("dashboard.json", "gif.gif")
         self._assert_success(self._run_cli("generate", "--strict"))
+        self.assertFalse((self.root / "out-delivery").exists())
         source = self.output / "dashboard.cpp"
         body = b"\n    /* custom Qt workspace integration */"
         marker = CUSTOM_BEGIN.encode("ascii")

@@ -94,6 +94,7 @@
       bridge.intent({
         type: "event", source: "wasm", events: batch, sequence: inputSequence,
         page: target.page, document_revision: target.documentRevision,
+        lvgl_release: target.release,
         resource_scope: target.resourceScope, run_epoch: target.runEpoch,
       });
     }

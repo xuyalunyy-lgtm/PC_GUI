@@ -16,7 +16,12 @@ set(LV_CONF_BUILD_DISABLE_EXAMPLES ON CACHE BOOL "" FORCE)
 set(LV_CONF_BUILD_DISABLE_DEMOS ON CACHE BOOL "" FORCE)
 set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE STRING "" FORCE)
 
-add_subdirectory("${LVGL_DIR}" "${CMAKE_BINARY_DIR}/lvgl")
+if(PREVIEW_RELEASE STREQUAL "8.4.0")
+  set(LV_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+  add_compile_definitions(PREVIEW_LVGL8=1)
+endif()
+add_subdirectory("${LVGL_DIR}" "${CMAKE_BINARY_DIR}/lvgl" EXCLUDE_FROM_ALL)
 
 add_executable(lvgl_preview kernel/preview_host.c)
 target_link_libraries(lvgl_preview PRIVATE lvgl)
@@ -35,7 +40,7 @@ set_target_properties(lvgl_preview PROPERTIES
 target_link_options(lvgl_preview PRIVATE
   -O3
   "SHELL:-s MODULARIZE=1"
-  "SHELL:-s EXPORT_NAME=createLvglPreview"
+  "SHELL:-s EXPORT_NAME=${PREVIEW_FACTORY}"
   "SHELL:-s ENVIRONMENT=web,node"
   "SHELL:-s ALLOW_MEMORY_GROWTH=1"
   "SHELL:-s FILESYSTEM=0"

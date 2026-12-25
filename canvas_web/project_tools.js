@@ -7,7 +7,16 @@ function projectFontSettings(current, { bpp, characters, compress }) {
   else delete font.compress;
   return font;
 }
-if (typeof module !== "undefined") module.exports = { projectFontSettings };
+function offlineChangeRows(changes) {
+  const labels = { x: "X 坐标", y: "Y 坐标", width: "宽度", height: "高度", bg_color: "背景色",
+    text_color: "文字颜色", theme: "主题", page: "新增页面", widget: "新增控件" };
+  return changes.map(row => [
+    row.page ?? "所有页面", row.widget ?? (row.page == null ? "工程画布" : "页面"),
+    labels[row.property] ?? row.property, String(row.before ?? "未设置"),
+    row.property === "page" ? String(row.after) + " 个控件" : String(row.after),
+  ]);
+}
+if (typeof module !== "undefined") module.exports = { projectFontSettings, offlineChangeRows };
 if (typeof window !== "undefined") window.createProjectTools = function ({ $, commandAsync, getState, capturePropertyTarget, preparePreviewEdits, askConfirm, selectionContextKey }) {
   const bridge = window.CanvasBridgeClient;
   const parts = { main: "主体", indicator: "指示器", knob: "旋钮", items: "条目", selected: "选中项", cursor: "光标", scrollbar: "滚动条" };
@@ -388,10 +397,16 @@ if (typeof window !== "undefined") window.createProjectTools = function ({ $, co
   }
 
   const dialog = $("ai-draft");
+  function discardDraft(id) {
+    if (id) void commandAsync("discard_offline_draft", { draft_id: id });
+  }
   function resetDraft(message = "") {
+    discardDraft(aiDraft);
     ++aiRequest; aiDraft = null;
     $("ai-apply").disabled = true; $("ai-preview").disabled = false;
     $("ai-layout").hidden = true;
+    $("ai-review-changes").hidden = true;
+    $("ai-change-rows").replaceChildren();
     window.CanvasRenderer.reconcileWidgets({ nodes: [] }, $("ai-board"));
     $("ai-changes").textContent = ""; status(message, "ai-status");
   }
@@ -431,7 +446,7 @@ if (typeof window !== "undefined") window.createProjectTools = function ({ $, co
       }
       if (request !== aiRequest) return;
       const result = await commandAsync("preview_offline_draft", { ...target, prompt: $("ai-prompt").value, image });
-      if (request !== aiRequest || !dialog.open) return;
+      if (request !== aiRequest || !dialog.open) { discardDraft(result.draft_id); return; }
       if (!result.ok) throw new Error(result.error);
       const { screen } = result.scene, board = $("ai-board");
       $("ai-layout").querySelector("svg").setAttribute("viewBox", `0 0 ${screen.width} ${screen.height}`);
@@ -439,8 +454,16 @@ if (typeof window !== "undefined") window.createProjectTools = function ({ $, co
       window.CanvasRenderer.reconcileWidgets(result.scene, board);
       $("ai-layout").hidden = false;
       aiDraft = result.draft_id;
+      const changes = result.changes || [];
+      $("ai-change-rows").replaceChildren(...offlineChangeRows(changes).map(cells => {
+        const row = document.createElement("tr");
+        cells.forEach(text => { row.insertCell().textContent = text; });
+        return row;
+      }));
+      $("ai-screen-warning").hidden = !changes.some(row => row.page == null);
+      $("ai-review-changes").hidden = !changes.length;
       $("ai-changes").textContent = JSON.stringify(result.patch, null, 2);
-      status(`${result.page} · ${result.patch.length} 项操作 · DSL 校验通过`, "ai-status");
+      status(result.patch.length ? `${result.page} · ${changes.length} 项改动 · DSL 校验通过` : "没有需要应用的改动", "ai-status");
       $("ai-apply").disabled = !result.patch.length;
     } catch (error) { if (request === aiRequest) status(error.message, "ai-status"); }
     finally { if (request === aiRequest) $("ai-preview").disabled = false; }
@@ -448,7 +471,7 @@ if (typeof window !== "undefined") window.createProjectTools = function ({ $, co
   $("ai-apply").onclick = async () => {
     $("ai-apply").disabled = true;
     const result = await send("apply_offline_draft", { draft_id: aiDraft }, "ai-status");
-    if (result.ok) { dialog.close(); status(`已应用 ${result.applied} 项改动，可一次撤销`); }
+    if (result.ok) { aiDraft = null; dialog.close(); status(`已应用 ${result.applied} 项改动，可一次撤销`); }
   };
 
   function sync(next, previous) {

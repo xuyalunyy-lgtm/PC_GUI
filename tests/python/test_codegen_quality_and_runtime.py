@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from application.compile_check import check_generated_c
+from application.compile_check import check_generated_c, compile_scope
 from application.project_diagnostics import diagnose_project
 from codegen.device_requirements import required_lvgl_config
 from domain.project import normalize_project
@@ -123,6 +123,10 @@ class CodegenQualityAndRuntimeTests(unittest.TestCase):
                     generate(spec, out, preserve=True)
                     # C99 -Wall -Wextra -Werror check for BOTH 9.5.0 and 8.4.0
                     check_generated_c(out, normalize_project(spec, copy_data=False))
+                    scope = compile_scope(release, None)
+                    self.assertEqual(scope["lvgl_release"], release)
+                    self.assertEqual((scope["kind"], scope["link"], scope["device"]),
+                                     ("clang_c99_syntax", "not_run", "not_run"))
 
                     # C++17 header compilation check via clang++
                     clangxx = Path(profile["compiler"]).with_name("clang++.exe")

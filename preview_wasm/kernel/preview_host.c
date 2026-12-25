@@ -1,5 +1,5 @@
 /**
- * 通用 LVGL 9.5 WASM 预览内核。
+ * 通用 LVGL 8.4 / 9.5 WASM 预览内核。
  *
  * JavaScript 负责解析 PreviewProgram；本文件只接受类型化参数并调用真实
  * LVGL API。这样既避免脆弱的手写 JSON 解析，也让 Native/WASM 共用同一
@@ -12,12 +12,17 @@
 #define UI_TIMELINE_IMPLEMENTATION
 #include "../../codegen/ui_timeline.h"
 #include "../../codegen/ui_overlay.h"
+#include <stdlib.h>
+#include <string.h>
+#if LVGL_VERSION_MAJOR == 8
+#include "lvgl8_compat.h"
+#else
+typedef lv_indev_t preview_input_t;
 #include "misc/cache/instance/lv_image_cache.h"
 #if LV_USE_LODEPNG
 #include "libs/lodepng/lodepng.h"
 #endif
-#include <stdlib.h>
-#include <string.h>
+#endif
 
 #define PREVIEW_MAX_GRID_TRACKS 32
 #define PREVIEW_MAX_FONTS 48
@@ -38,7 +43,9 @@ typedef struct {
     unsigned chart_color_slot; /* One-based; zero denotes a literal series color. */
     lv_point_precise_t *points;
     uint8_t *image_data;
+#if LVGL_VERSION_MAJOR >= 9
     lv_draw_buf_t *png_buf;
+#endif
     lv_image_dsc_t image_dsc;
     int32_t columns[PREVIEW_MAX_GRID_TRACKS + 1];
     int32_t rows[PREVIEW_MAX_GRID_TRACKS + 1];
@@ -93,6 +100,12 @@ struct preview_host_t {
     int32_t dirty_y1;
     int32_t dirty_x2;
     int32_t dirty_y2;
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_drv_t display_driver;
+    lv_disp_draw_buf_t buffer;
+    lv_indev_drv_t input_drivers[3];
+    bool explicit_focus_chain;
+#endif
     lv_display_t *display;
     lv_obj_t *screen;
     lv_indev_t *pointer_indev;
@@ -214,7 +227,16 @@ static void push_event(preview_host_t *host, uint32_t handle, int32_t code, int3
     preview_event_t *slot = &host->events[host->event_tail];
     slot->generation = host->generation;
     slot->handle = handle;
-    slot->code = code;
+    /* The bridge uses stable protocol values, independent of native enum ordering. */
+    switch(code) {
+        case LV_EVENT_PRESSED: slot->code = 1; break;
+        case LV_EVENT_CLICKED: slot->code = 10; break;
+        case LV_EVENT_RELEASED: slot->code = 11; break;
+        case LV_EVENT_FOCUSED: slot->code = 19; break;
+        case LV_EVENT_DEFOCUSED: slot->code = 20; break;
+        case LV_EVENT_VALUE_CHANGED: slot->code = 35; break;
+        default: slot->code = code; break;
+    }
     slot->value = value;
     host->event_tail = next;
 }
@@ -271,7 +293,7 @@ static void object_event_cb(lv_event_t *e)
     push_event(host, handle, (int32_t)code, value);
 }
 
-static void pointer_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+static void pointer_read_cb(preview_input_t *indev, lv_indev_data_t *data)
 {
     preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
     if(!host || !data) return;
@@ -280,7 +302,7 @@ static void pointer_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->state = host->pointer_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
-static void keypad_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+static void keypad_read_cb(preview_input_t *indev, lv_indev_data_t *data)
 {
     preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
     if(!host || !data) return;
@@ -289,7 +311,7 @@ static void keypad_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if(!host->keypad_pressed) host->keypad_key = 0;
 }
 
-static void encoder_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+static void encoder_read_cb(preview_input_t *indev, lv_indev_data_t *data)
 {
     preview_host_t *host = (preview_host_t *)lv_indev_get_user_data(indev);
     if(!host || !data) return;
@@ -302,6 +324,21 @@ static void setup_input_devices(preview_host_t *host)
 {
     if(!host || !host->display) return;
     host->input_group = lv_group_create();
+#if LVGL_VERSION_MAJOR == 8
+    lv_indev_type_t types[] = {LV_INDEV_TYPE_POINTER, LV_INDEV_TYPE_KEYPAD, LV_INDEV_TYPE_ENCODER};
+    void (*readers[])(preview_input_t *, lv_indev_data_t *) = {pointer_read_cb, keypad_read_cb, encoder_read_cb};
+    lv_indev_t **targets[] = {&host->pointer_indev, &host->keypad_indev, &host->encoder_indev};
+    for(int i = 0; i < 3; ++i) {
+        lv_indev_drv_t *drv = &host->input_drivers[i];
+        lv_indev_drv_init(drv);
+        drv->type = types[i];
+        drv->read_cb = readers[i];
+        drv->user_data = host;
+        drv->disp = host->display;
+        *targets[i] = lv_indev_drv_register(drv);
+        if(i && *targets[i]) lv_indev_set_group(*targets[i], host->input_group);
+    }
+#else
     host->pointer_indev = lv_indev_create();
     if(host->pointer_indev) {
         lv_indev_set_type(host->pointer_indev, LV_INDEV_TYPE_POINTER);
@@ -325,16 +362,15 @@ static void setup_input_devices(preview_host_t *host)
         lv_indev_set_user_data(host->encoder_indev, host);
         if(host->input_group) lv_indev_set_group(host->encoder_indev, host->input_group);
     }
+#endif
 }
 
-static void bind_object_input(preview_host_t *host, preview_object_t *item)
+static void add_default_focus_target(preview_host_t *host, preview_object_t *item)
 {
-    if(!host || !item || !item->obj) return;
-    lv_obj_add_event_cb(item->obj, object_event_cb, LV_EVENT_ALL, host);
-    if(item->visual) lv_obj_add_event_cb(item->visual, object_event_cb, LV_EVENT_ALL, host);
     if(host->input_group
        && item->kind != PREVIEW_WIDGET_CONTAINER
        && item->kind != PREVIEW_WIDGET_CUSTOM_CONTAINER
+       && item->kind != PREVIEW_WIDGET_COMPONENT
        && item->kind != PREVIEW_WIDGET_IMAGE
        && item->kind != PREVIEW_WIDGET_BAR
        && item->kind != PREVIEW_WIDGET_LABEL) {
@@ -342,9 +378,38 @@ static void bind_object_input(preview_host_t *host, preview_object_t *item)
     }
 }
 
+static void bind_object_input(preview_host_t *host, preview_object_t *item)
+{
+    if(!host || !item || !item->obj) return;
+    lv_obj_add_event_cb(item->obj, object_event_cb, LV_EVENT_ALL, host);
+    if(item->visual) lv_obj_add_event_cb(item->visual, object_event_cb, LV_EVENT_ALL, host);
+#if LVGL_VERSION_MAJOR >= 9
+    add_default_focus_target(host, item);
+#endif
+}
+
+#if LVGL_VERSION_MAJOR == 8
+/* Registering the first control focuses it immediately in 8.4. A design
+ * frame should match a board with no input group until input actually starts.
+ * An explicit encoder chain, including its order, takes precedence. */
+static void ensure_default_focus_group(preview_host_t *host)
+{
+    if(host->explicit_focus_chain || !host->input_group || lv_group_get_obj_count(host->input_group)) return;
+    host->configuring_group = true;
+    for(uint32_t i = 0; i < host->object_count; ++i) {
+        preview_object_t *item = &host->objects[i];
+        if(item->alive && item->obj) add_default_focus_target(host, item);
+    }
+    host->configuring_group = false;
+}
+#endif
+
 void preview_host_focus_chain(preview_host_t *host, const uint32_t *handles, uint32_t count, uint32_t preferred)
 {
     if(!host || !host->input_group) return;
+#if LVGL_VERSION_MAJOR == 8
+    host->explicit_focus_chain = true;
+#endif
     host->configuring_group = true;
     lv_group_remove_all_objs(host->input_group);
     lv_group_set_wrap(host->input_group, true);
@@ -376,6 +441,7 @@ static void release_object_resource(preview_object_t *item)
         if(lv_obj_is_valid(item->helper)) lv_obj_delete(item->helper);
         item->helper = NULL;
     }
+#if LVGL_VERSION_MAJOR >= 9
     if((item->png_buf || item->image_data) && item->obj && lv_obj_is_valid(item->obj)) {
         lv_image_set_src(item->obj, NULL);
     }
@@ -386,6 +452,7 @@ static void release_object_resource(preview_object_t *item)
         lv_draw_buf_destroy(item->png_buf);
         item->png_buf = NULL;
     }
+#endif
     if(item->image_data) lv_image_cache_drop(&item->image_dsc);
     free(item->image_data);
     item->image_data = NULL;
@@ -433,6 +500,11 @@ static lv_obj_t *token_target(preview_object_t *item, int part, lv_style_prop_t 
 /* The content object takes input and state changes; its frame draws the state styles. */
 static void frame_follow_state_cb(lv_event_t *e)
 {
+#if LVGL_VERSION_MAJOR == 8
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code != LV_EVENT_PRESSED && code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST
+       && code != LV_EVENT_FOCUSED && code != LV_EVENT_DEFOCUSED) return;
+#endif
     lv_obj_t *content = (lv_obj_t *)lv_event_get_current_target(e);
     lv_obj_t *frame = (lv_obj_t *)lv_event_get_user_data(e);
     const lv_state_t mask = LV_STATE_CHECKED | LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY | LV_STATE_EDITED
@@ -481,6 +553,26 @@ static void arc_value_label_cb(lv_event_t *e)
     refresh_arc_value_label((preview_object_t *)lv_event_get_user_data(e));
 }
 
+#if LVGL_VERSION_MAJOR == 8
+static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels)
+{
+    preview_host_t *host = drv->user_data;
+    /* 8.4 supplies a tightly packed dirty rectangle, with no screen offset. */
+    for(int y = area->y1; y <= area->y2; ++y) {
+        for(int x = area->x1; x <= area->x2; ++x, ++pixels) {
+            if((unsigned)x >= host->width || (unsigned)y >= host->height) continue;
+            uint8_t *dst = host->rgba + y * host->stride + x * 4;
+            dst[0] = pixels->ch.red;
+            dst[1] = pixels->ch.green;
+            dst[2] = pixels->ch.blue;
+            dst[3] = 255;
+        }
+    }
+    mark_dirty(host, area->x1, area->y1, area->x2, area->y2);
+    lv_disp_flush_ready(drv);
+}
+
+#else
 static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     preview_host_t *host = (preview_host_t *)lv_display_get_user_data(display);
@@ -509,6 +601,7 @@ static void flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t *pixe
     lv_display_flush_ready(display);
 }
 
+#endif
 static lv_obj_t *create_widget(int kind, lv_obj_t *parent)
 {
     switch(kind) {
@@ -518,7 +611,16 @@ static lv_obj_t *create_widget(int kind, lv_obj_t *parent)
         case PREVIEW_WIDGET_LINE: return lv_line_create(parent);
         case PREVIEW_WIDGET_SPANGROUP: return lv_spangroup_create(parent);
         case PREVIEW_WIDGET_SLIDER: return lv_slider_create(parent);
+#if LVGL_VERSION_MAJOR == 8
+        case PREVIEW_WIDGET_IMAGE: {
+            lv_obj_t *box = lv_obj_create(parent);
+            lv_obj_remove_style_all(box);
+            lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            return box;
+        }
+#else
         case PREVIEW_WIDGET_IMAGE: return lv_image_create(parent);
+#endif
         case PREVIEW_WIDGET_CONTAINER:
         case PREVIEW_WIDGET_CUSTOM_CONTAINER:
         case PREVIEW_WIDGET_COMPONENT: return lv_obj_create(parent);
@@ -532,12 +634,25 @@ static lv_obj_t *create_widget(int kind, lv_obj_t *parent)
         case PREVIEW_WIDGET_KEYBOARD: return lv_keyboard_create(parent);
         case PREVIEW_WIDGET_LIST: return lv_list_create(parent);
         case PREVIEW_WIDGET_TABLE: return lv_table_create(parent);
+#if LVGL_VERSION_MAJOR == 8
+        case PREVIEW_WIDGET_TABVIEW: return lv_tabview_create(parent, LV_DIR_TOP, 40);
+#else
         case PREVIEW_WIDGET_TABVIEW: return lv_tabview_create(parent);
+#endif
         case PREVIEW_WIDGET_TILEVIEW: return lv_tileview_create(parent);
         case PREVIEW_WIDGET_CHART: return lv_chart_create(parent);
+#if LVGL_VERSION_MAJOR == 8
+        case PREVIEW_WIDGET_METER: {
+            lv_obj_t *meter = lv_meter_create(parent);
+            if(meter) lv_meter_add_scale(meter);
+            return meter;
+        }
+        case PREVIEW_WIDGET_SPINNER: return lv_spinner_create(parent, 1000, 60);
+#else
         case PREVIEW_WIDGET_SCALE:
         case PREVIEW_WIDGET_METER: return lv_scale_create(parent);
         case PREVIEW_WIDGET_SPINNER: return lv_spinner_create(parent);
+#endif
         case PREVIEW_WIDGET_LED: return lv_led_create(parent);
         default: return NULL;
     }
@@ -558,13 +673,33 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     host->default_font_family = 1;
     host->stride = width * 4u;
     host->buffer_bytes = (size_t)host->stride * height;
+#if LVGL_VERSION_MAJOR == 8
+    size_t draw_bytes = host->buffer_bytes;
+#else
     size_t draw_bytes = (size_t)lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_XRGB8888) * height;
+#endif
     host->draw_buffer = (uint8_t *)malloc(draw_bytes);
     host->rgba = (uint8_t *)calloc(1, host->buffer_bytes);
     if(!host->draw_buffer || !host->rgba) {
         preview_host_destroy(host);
         return NULL;
     }
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_draw_buf_init(&host->buffer, host->draw_buffer, NULL, width * height);
+    lv_disp_drv_t *drv = &host->display_driver;
+    lv_disp_drv_init(drv);
+    drv->hor_res = width;
+    drv->ver_res = height;
+    drv->draw_buf = &host->buffer;
+    drv->flush_cb = flush_cb;
+    drv->user_data = host;
+    host->display = lv_disp_drv_register(drv);
+    if(!host->display) {
+        preview_host_destroy(host);
+        return NULL;
+    }
+    lv_disp_set_default(host->display);
+#else
     host->display = lv_display_create((int32_t)width, (int32_t)height);
     if(!host->display) {
         preview_host_destroy(host);
@@ -575,6 +710,7 @@ preview_host_t *preview_host_create(uint32_t width, uint32_t height)
     lv_display_set_color_format(host->display, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(host->display, host->draw_buffer, NULL, (uint32_t)draw_bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(host->display, flush_cb);
+#endif
     host->screen = lv_display_get_screen_active(host->display);
     if(host->screen) {
         lv_obj_set_style_text_font(host->screen, &lv_font_source_han_sans_sc_14_cjk, LV_PART_MAIN);
@@ -595,6 +731,11 @@ void preview_host_destroy(preview_host_t *host)
     if(host->encoder_indev) lv_indev_delete(host->encoder_indev);
     if(host->input_group) lv_group_delete(host->input_group);
     if(host->display) lv_display_delete(host->display);
+#if LVGL_VERSION_MAJOR == 8
+    /* lv_disp_drv_register allocates this separately. In 8.4 removing the
+     * display does not release the driver's software drawing context. */
+    if(host->display_driver.draw_ctx) lv_mem_free(host->display_driver.draw_ctx);
+#endif
     if(host->palette && --host->palette->refs == 0) {
         free(host->palette->colors);
         free(host->palette->slots);
@@ -618,6 +759,9 @@ int preview_host_reset(preview_host_t *host, uint32_t generation)
     memset(host->transient, 0, sizeof(host->transient));
     host->event_head = 0;
     host->event_tail = 0;
+#if LVGL_VERSION_MAJOR == 8
+    host->explicit_focus_chain = false;
+#endif
     host->pointer_pressed = false;
     host->keypad_pressed = false;
     host->keypad_key = 0;
@@ -663,7 +807,11 @@ int preview_host_create_object(preview_host_t *host, uint32_t generation, uint32
         item->alive = false;
         return -4;
     }
+#if LVGL_VERSION_MAJOR == 8
+    if(kind == PREVIEW_WIDGET_CONTAINER) lv_obj_add_event_cb(item->obj, frame_follow_state_cb, LV_EVENT_ALL, item->visual);
+#else
     if(kind == PREVIEW_WIDGET_CONTAINER) lv_obj_add_event_cb(item->obj, frame_follow_state_cb, LV_EVENT_STATE_CHANGED, item->visual);
+#endif
     if(kind == PREVIEW_WIDGET_TABVIEW || kind == PREVIEW_WIDGET_TILEVIEW || kind == PREVIEW_WIDGET_KEYBOARD) {
         lv_obj_add_event_cb(item->obj, follow_parent_font_cb, LV_EVENT_STYLE_CHANGED, item);
     }
@@ -700,8 +848,11 @@ int preview_host_attach(preview_host_t *host, uint32_t generation, uint32_t hand
         if(!owner->helper) return -4;
         parent_obj = owner->helper;
     }
-    lv_obj_set_parent(item->obj, parent_obj);
+    /* Reparent in the same stacking order as the exported C. LVGL 8 moves
+     * even a same-parent attachment to the top, obscuring children if the
+     * opaque frame is attached after its transparent content. */
     if(item->visual) lv_obj_set_parent(item->visual, parent_obj);
+    lv_obj_set_parent(item->obj, parent_obj);
     if(item->kind == PREVIEW_WIDGET_TABVIEW || item->kind == PREVIEW_WIDGET_TILEVIEW || item->kind == PREVIEW_WIDGET_KEYBOARD) {
         follow_parent_font(item);
     }
@@ -882,6 +1033,34 @@ int preview_host_set_scrollable(preview_host_t *host, uint32_t generation, uint3
     return 0;
 }
 
+#if LVGL_VERSION_MAJOR == 8
+static void resize_image(lv_event_t *e)
+{
+    lv_obj_t *box = lv_event_get_target(e);
+    lv_obj_t *image = lv_obj_get_child(box, 0);
+    if(!image) return;
+    const lv_img_dsc_t *src = lv_img_get_src(image);
+    if(!src || !src->header.w || !src->header.h) return;
+    int32_t zx = lv_obj_get_content_width(box) * 256 / src->header.w;
+    int32_t zy = lv_obj_get_content_height(box) * 256 / src->header.h;
+    if(zx <= 0 || zy <= 0) return;
+    int32_t zoom = lv_event_get_user_data(e) ? LV_MAX(zx, zy) : LV_MIN(zx, zy);
+    lv_img_set_zoom(image, LV_CLAMP(1, zoom, UINT16_MAX));
+}
+
+static void set_image_align(lv_obj_t *obj, int align)
+{
+    lv_obj_t *box = lv_obj_get_parent(obj);
+    lv_obj_center(obj);
+    while(lv_obj_remove_event_cb(box, resize_image)) {}
+    if(align == 0 || align == 2) {
+        lv_obj_add_event_cb(box, resize_image, LV_EVENT_SIZE_CHANGED, (void *)(uintptr_t)(align == 2));
+        lv_obj_add_event_cb(box, resize_image, LV_EVENT_REFRESH, (void *)(uintptr_t)(align == 2));
+        lv_event_send(box, LV_EVENT_REFRESH, NULL);
+    }
+}
+
+#else
 static void set_image_align(lv_obj_t *obj, int align)
 {
     static const lv_image_align_t aligns[] = {
@@ -891,20 +1070,35 @@ static void set_image_align(lv_obj_t *obj, int align)
     if(align == 3) lv_image_set_scale(obj, LV_SCALE_NONE);
 }
 
+#endif
 static int adopt_argb_image(preview_object_t *item, uint32_t width, uint32_t height,
                             uint8_t *data, int align)
 {
     release_object_resource(item);
     item->image_data = data;
+#if LVGL_VERSION_MAJOR == 8
+    if(width > 2047 || height > 2047) { release_object_resource(item); return -5; }
+    item->image_dsc.header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
+    item->image_dsc.header.w = width;
+    item->image_dsc.header.h = height;
+#else
     item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     item->image_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
     item->image_dsc.header.w = width;
     item->image_dsc.header.h = height;
     item->image_dsc.header.stride = width * 4u;
+#endif
     item->image_dsc.data_size = width * height * 4u;
     item->image_dsc.data = data;
+#if LVGL_VERSION_MAJOR == 8
+    item->helper = lv_img_create(item->obj);
+    if(!item->helper) { release_object_resource(item); return -8; }
+    lv_img_set_src(item->helper, &item->image_dsc);
+    set_image_align(item->helper, align);
+#else
     lv_image_set_src(item->obj, &item->image_dsc);
     set_image_align(item->obj, align);
+#endif
     return 0;
 }
 
@@ -933,7 +1127,18 @@ int preview_host_set_image_png(preview_host_t *host, uint32_t generation, uint32
 {
     if(!current_generation(host, generation)) return -2;
     if(!bytes || byte_count == 0) return -5;
-#if LV_USE_LODEPNG
+#if LVGL_VERSION_MAJOR == 8
+    unsigned char *decoded = NULL;
+    unsigned width = 0, height = 0;
+    unsigned err = lodepng_decode32(&decoded, &width, &height, bytes, byte_count);
+    int result = -9;
+    if(!err && decoded && width && height && width <= 2047 && height <= 2047) {
+        result = preview_host_set_image_rgba(host, generation, handle, width, height,
+                                             decoded, width * height * 4u, align);
+    }
+    if(decoded) lv_mem_free(decoded);
+    return result;
+#elif LV_USE_LODEPNG
     preview_object_t *item = find_object(host, handle);
     if(!item || item->kind != PREVIEW_WIDGET_IMAGE) return -5;
     /* LVGL 9.5's bundled lodepng returns an lv_draw_buf_t, NOT a byte
@@ -976,8 +1181,12 @@ int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32
     memcpy(data, bytes, byte_count);
     release_object_resource(item);
     item->image_data = data;
+#if LVGL_VERSION_MAJOR == 8
+    item->image_dsc.header.cf = LV_IMG_CF_RAW;
+#else
     item->image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     item->image_dsc.header.cf = LV_COLOR_FORMAT_RAW;
+#endif
     item->image_dsc.data_size = byte_count;
     item->image_dsc.data = data;
     item->helper = lv_gif_create(item->obj);
@@ -990,8 +1199,10 @@ int preview_host_set_image_gif(preview_host_t *host, uint32_t generation, uint32
         release_object_resource(item);
         return -9;
     }
+#if LVGL_VERSION_MAJOR >= 9
     lv_obj_set_size(item->helper, lv_pct(100), lv_pct(100));
     lv_obj_center(item->helper);
+#endif
     set_image_align(item->helper, align);
     return 0;
 }
@@ -1105,7 +1316,7 @@ int preview_host_load_font(preview_host_t *host, uint32_t generation, int size, 
 {
     if(!current_generation(host, generation)) return -2;
     if(!bytes || byte_count == 0 || size < 8 || size > 128) return -5;
-#if LV_USE_FS_MEMFS
+#if LVGL_VERSION_MAJOR == 8 || LV_USE_FS_MEMFS
     /* 替换同 size/family 的旧槽位，避免重复加载。 */
     for(uint32_t i = 0; i < host->font_count; i++) {
         preview_font_slot_t *slot = &host->fonts[i];
@@ -1178,8 +1389,13 @@ static int apply_style_selector(preview_host_t *host, preview_object_t *item, lv
         case PREVIEW_STYLE_OUTLINE_WIDTH: lv_obj_set_style_outline_width(obj, value, selector); break;
         case PREVIEW_STYLE_OUTLINE_OPA: lv_obj_set_style_outline_opa(obj, value, selector); break;
         case PREVIEW_STYLE_TRANSFORM_ROTATION: lv_obj_set_style_transform_rotation(obj, value, selector); break;
+#if LVGL_VERSION_MAJOR == 8
+        case PREVIEW_STYLE_TRANSFORM_SCALE_X:
+        case PREVIEW_STYLE_TRANSFORM_SCALE_Y: lv_obj_set_style_transform_zoom(obj, value, selector); break;
+#else
         case PREVIEW_STYLE_TRANSFORM_SCALE_X: lv_obj_set_style_transform_scale_x(obj, value, selector); break;
         case PREVIEW_STYLE_TRANSFORM_SCALE_Y: lv_obj_set_style_transform_scale_y(obj, value, selector); break;
+#endif
         case PREVIEW_STYLE_FONT_SIZE:
         case PREVIEW_STYLE_FONT_FAMILY: {
             if(style_id == PREVIEW_STYLE_FONT_SIZE) item->font_size = value;
@@ -1202,6 +1418,13 @@ static int apply_style_selector(preview_host_t *host, preview_object_t *item, lv
 static int apply_style(preview_host_t *host, preview_object_t *item, lv_obj_t *obj,
                        int style_id, int value, uint32_t rgb, lv_style_selector_t selector)
 {
+#if LVGL_VERSION_MAJOR == 8
+    /* The 8.4 theme's FOCUS_KEY state outranks FOCUSED for keyboard and encoder input. */
+    if(selector & LV_STATE_FOCUSED) {
+        int rc = apply_style_selector(host, item, obj, style_id, value, rgb, selector | LV_STATE_FOCUS_KEY);
+        if(rc) return rc;
+    }
+#endif
     return apply_style_selector(host, item, obj, style_id, value, rgb, selector);
 }
 
@@ -1407,6 +1630,9 @@ void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pr
     if(y < 0) y = 0;
     if(host->width && (uint32_t)x >= host->width) x = (int32_t)host->width - 1;
     if(host->height && (uint32_t)y >= host->height) y = (int32_t)host->height - 1;
+#if LVGL_VERSION_MAJOR == 8
+    if(pressed > 0) ensure_default_focus_group(host);
+#endif
     host->pointer_x = x;
     host->pointer_y = y;
     /* A cancelled browser gesture must produce PRESS_LOST, not a click. */
@@ -1417,6 +1643,9 @@ void preview_host_set_pointer(preview_host_t *host, int32_t x, int32_t y, int pr
 void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed)
 {
     if(!host) return;
+#if LVGL_VERSION_MAJOR == 8
+    if(pressed > 0) ensure_default_focus_group(host);
+#endif
     host->keypad_key = key;
     if(pressed < 0 && host->keypad_indev && host->keypad_pressed) {
         lv_obj_t *focused = lv_group_get_focused(lv_indev_get_group(host->keypad_indev));
@@ -1429,6 +1658,9 @@ void preview_host_set_key(preview_host_t *host, uint32_t key, int pressed)
 void preview_host_add_wheel(preview_host_t *host, int32_t diff)
 {
     if(!host || diff == 0) return;
+#if LVGL_VERSION_MAJOR == 8
+    ensure_default_focus_group(host);
+#endif
     host->encoder_diff += diff;
 }
 
@@ -1574,7 +1806,9 @@ int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generati
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#if LVGL_VERSION_MAJOR >= 9
 #include "core/lv_refr_private.h"
+#endif
 
 #define EXPORT EMSCRIPTEN_KEEPALIVE
 #else
@@ -1582,6 +1816,10 @@ int preview_host_rollback_transient_edit(preview_host_t *host, uint32_t generati
 #endif
 #include "presentation_exports.h"
 #ifdef __EMSCRIPTEN__
+EXPORT int js_preview_lvgl_version(void)
+{
+    return LVGL_VERSION_MAJOR * 10000 + LVGL_VERSION_MINOR * 100 + LVGL_VERSION_PATCH;
+}
 EXPORT preview_host_t *js_preview_host_create(uint32_t w, uint32_t h) { return preview_host_create(w, h); }
 EXPORT void js_preview_host_destroy(preview_host_t *h) { preview_host_destroy(h); }
 EXPORT void js_preview_host_begin_rebuild(preview_host_t *host)
@@ -1601,6 +1839,9 @@ EXPORT int js_preview_host_render_band(preview_host_t *host, uint32_t generation
 {
     if(!current_generation(host, generation)) return -2;
     if(!host->batch_invalidation || y >= host->height || rows == 0 || rows > host->height - y) return -6;
+#if LVGL_VERSION_MAJOR == 8
+    if(y + rows == host->height) return preview_host_commit(host, generation);
+#else
     if(y == 0) {
         update_preview_layout(host);
         lv_anim_refr_now();
@@ -1619,6 +1860,7 @@ EXPORT int js_preview_host_render_band(preview_host_t *host, uint32_t generation
         host->batch_invalidation = false;
         lv_display_enable_invalidation(display, true);
     }
+#endif
     return 0;
 }
 EXPORT int js_preview_host_reset(preview_host_t *h, uint32_t g) { return preview_host_reset(h, g); }
@@ -1639,9 +1881,13 @@ EXPORT int js_preview_host_transition(preview_host_t *h, preview_host_t *previou
      * is the last composited frame, including the outgoing screen. */
     /* The framebuffer includes the global bars. A page-only snapshot keeps
      * their pixels from moving a second time in the outgoing transition. */
+#if LVGL_VERSION_MAJOR == 8
+    lv_obj_t *layer = ui_motion_image_layer(lv_snapshot_take(previous->screen, LV_IMG_CF_TRUE_COLOR_ALPHA));
+#else
     lv_obj_t *layer = ui_motion_image_layer(h->overlay_count ?
         lv_snapshot_take(previous->screen, LV_COLOR_FORMAT_ARGB8888) :
         lv_draw_buf_dup(lv_display_get_buf_active(previous->display)));
+#endif
     ui_motion_present(layer, h->screen, kind, ms);
     return 0;
 }
@@ -1696,7 +1942,11 @@ int preview_host_set_chart_series(preview_host_t *host, uint32_t generation, uin
     if(series) lv_chart_set_series_color(item->obj, series, lv_color_hex(rgb));
     else series = lv_chart_add_series(item->obj, lv_color_hex(rgb), LV_CHART_AXIS_PRIMARY_Y);
     if(!series) return -4;
+#if LVGL_VERSION_MAJOR == 8
+    for(uint32_t i = 0; i < count; ++i) lv_chart_set_value_by_id(item->obj, series, i, samples[i]);
+#else
     lv_chart_set_series_values(item->obj, series, samples, count);
+#endif
     return 0;
 }
 
@@ -1760,8 +2010,17 @@ static int apply_image_scale(preview_host_t *host, uint32_t id, int rc, int scal
 EXPORT int js_preview_host_set_image_rgba(preview_host_t *h, uint32_t g, uint32_t id, uint32_t w, uint32_t he, const uint8_t *p, uint32_t n, int a, int scale) {
     return apply_image_scale(h, id, preview_host_set_image_rgba(h, g, id, w, he, p, n, a), scale);
 }
-EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale) {
-    return apply_image_scale(h, id, preview_host_set_image_gif(h, g, id, p, n, a), scale);
+EXPORT int js_preview_host_set_image_gif(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale, int first_frame) {
+    int rc = preview_host_set_image_gif(h, g, id, p, n, a);
+#if LVGL_VERSION_MAJOR == 8
+    if(!rc && first_frame) {
+        lv_gif_t *gif = (lv_gif_t *)find_object(h, id)->helper;
+        lv_timer_pause(gif->timer);
+    }
+#else
+    (void)first_frame;
+#endif
+    return apply_image_scale(h, id, rc, scale);
 }
 EXPORT int js_preview_host_set_image_png(preview_host_t *h, uint32_t g, uint32_t id, const uint8_t *p, uint32_t n, int a, int scale) {
     return apply_image_scale(h, id, preview_host_set_image_png(h, g, id, p, n, a), scale);
@@ -1819,7 +2078,7 @@ EXPORT void js_preview_host_encoder_edit(preview_host_t *h, int editing, int res
     if(restore) {
         switch(item->kind) {
             case PREVIEW_WIDGET_SLIDER: lv_slider_set_value(item->obj, value, LV_ANIM_OFF); break;
-            case PREVIEW_WIDGET_ARC: lv_arc_set_value(item->obj, value); break;
+            case PREVIEW_WIDGET_ARC: lv_arc_set_value(item->obj, value); refresh_arc_value_label(item); break;
             case PREVIEW_WIDGET_SPINBOX: lv_spinbox_set_value(item->obj, value); break;
             case PREVIEW_WIDGET_DROPDOWN: lv_dropdown_set_selected(item->obj, value); break;
             case PREVIEW_WIDGET_ROLLER: lv_roller_set_selected(item->obj, value, LV_ANIM_OFF); break;

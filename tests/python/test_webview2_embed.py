@@ -2,6 +2,7 @@
 """WebView2 host discovery tests."""
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +43,13 @@ class WebView2DiscoveryTests(unittest.TestCase):
             host, _status = wv.ensure_webview2_host()
             self.assertEqual(host, wv.host_executable_path())
         download.assert_not_called()
+
+    def test_staged_host_requires_local_dlls_without_download(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(wv.urllib.request, "urlopen") as download:
+            host, status = wv.ensure_webview2_host(sdk_directory=Path(tmp))
+            self.assertIsNone(host)
+            self.assertIn("WebView2 SDK DLL", str(status))
+            download.assert_not_called()
 
     def test_incomplete_frozen_host_reports_missing_file_without_repair(self) -> None:
         with (

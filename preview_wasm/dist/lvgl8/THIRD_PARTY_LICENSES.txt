@@ -1,0 +1,2 @@
+LVGL 8.4.0 — MIT License — https://github.com/lvgl/lvgl
+Emscripten runtime — MIT License — https://github.com/emscripten-core/emscripten

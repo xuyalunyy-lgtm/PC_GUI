@@ -229,12 +229,14 @@ class InspectorOps:
         now = time.monotonic()
         previous_interaction = getattr(self, "_property_interaction_id", "")
         previous_stamp = float(getattr(self, "_property_interaction_stamp", 0.0) or 0.0)
-        record_history = not interaction_id or interaction_id != previous_interaction or now - previous_stamp > 1.0
+        record_history = (not interaction_id or interaction_id != previous_interaction or now - previous_stamp > 1.0
+                          or getattr(self, "_property_interaction_revision", None) != self._document.revision)
         fast_result = self._apply_hot_widget_patch_cow(patch, targets, record_history=record_history)
         if fast_result is not None:
             if not fast_result.get("skipped"):
                 self._property_interaction_id = interaction_id
                 self._property_interaction_stamp = now
+                self._property_interaction_revision = self._document.revision
             if sequence is not None:
                 fast_result["property_sequence"] = sequence
             return fast_result
@@ -289,6 +291,7 @@ class InspectorOps:
         self._property_interaction_id = interaction_id
         self._property_interaction_stamp = now
         self._write_spec_to_editor(spec)
+        self._property_interaction_revision = self._document.revision
         if len(targets) > 1:
             self._set_status(f"已应用 {len(targets)} 个控件属性")
         else:

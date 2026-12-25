@@ -14,20 +14,24 @@
     "-sASSERTIONS=0",
     "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,HEAP32"
   ],
+  "lvgl_versions": [
+    "8.4.0",
+    "9.5.0"
+  ],
   "emcc": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.0 (a7c5deabd7c88ba1c38ebe988112256775f944c6)",
-  "out_dir": "D:\\xuyl\\Agent_GUI\\preview_wasm\\dist",
+  "factory": "createLvglPreview",
   "artifacts": {
     "lvgl_preview.js": {
-      "bytes": 17731,
-      "sha256": "5442371e6412aed1c97b8a81ba16c1266a8f444ea5aaaf09996459c992c6f2cb"
+      "bytes": 17964,
+      "sha256": "ce46ef13b5bbbe5bf1cd1ac5c2cc697bff970cae0a8c637d9917fa5d08b4ec1a"
     },
     "lvgl_preview.wasm": {
-      "bytes": 1694476,
-      "sha256": "4c05b6ca0a729b3561504872f381b2adf0a8a71c995914de66d16a9f055194e8"
+      "bytes": 1695659,
+      "sha256": "4cbaaeadc6e55d7a7e565011f1d34a0e3462c72eb986ad747906bcae6bfdb227"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 89710,
-      "sha256": "c33938321ce62c742a22b5afb51feca51dbb1849e22df19aced249323296298d"
+      "bytes": 91717,
+      "sha256": "50b58f78e68df99411ac2c3518d3db94a35879d6f0c7957563b7412155837e8f"
     }
   }
 }

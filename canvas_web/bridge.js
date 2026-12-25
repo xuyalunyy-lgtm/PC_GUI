@@ -215,10 +215,16 @@
       if (type === "preview_program") {
         const revision = Number(message.document_revision);
         if (Number.isFinite(revision) && revision !== this.revision) return;
+        // Older hosts send untagged programs only for the original 9.5 SDK.
+        const release = this.options.lvgl_release || "9.5.0";
+        if ((message.lvgl_release || message.program?.lvgl_release || "9.5.0") !== release
+            || (message.program && (message.program.lvgl_release || "9.5.0") !== release)) return;
+        if ((message.page && this.options.page && message.page !== this.options.page)
+            || (message.program && (message.program.resource_scope || "") !== (this.options.asset_context_token || ""))) return;
         if (message.op_edits) {
           const base = this.previewBase;
           if (message.page !== this.options.page || message.resource_scope !== this.options.asset_context_token) return;
-          if (!base || base.revision !== revision - 1 || base.program.generation !== message.preview_delta.base_generation
+          if (!base || base.release !== release || base.revision !== revision - 1 || base.program.generation !== message.preview_delta?.base_generation
               || base.program.initial_page !== message.page || base.program.resource_scope !== message.resource_scope) {
             this.requestFullSync();
             return;
@@ -227,7 +233,7 @@
           for (const [index, op] of message.op_edits) ops[index] = op;
           message = { ...message, program: { ...base.program, generation: message.preview_generation, ops } };
         }
-        if (message.program) this.previewBase = { revision, program: message.program };
+        if (message.program) this.previewBase = { revision, release, program: message.program };
         if (this.onPreviewProgram) this.onPreviewProgram(message);
         return;
       }

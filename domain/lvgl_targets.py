@@ -15,7 +15,7 @@ class LvglTarget:
 
 TARGETS = {
     target.release: target for target in (
-        LvglTarget("8.4.0", wasm_preview=False, max_generator_api=2),
+        LvglTarget("8.4.0", wasm_preview=True, max_generator_api=2),
         LvglTarget("9.5.0", wasm_preview=True, max_generator_api=4),
     )
 }

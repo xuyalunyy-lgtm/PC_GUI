@@ -122,7 +122,10 @@ def _emit_esp_idf(
         f'  lvgl/lvgl: "{lvgl_constraint}"\n'
     )
     src_lines = "\n".join(f'    "{item}"' for item in sources)
-    inc_lines = "\n".join(f'    "{item}"' for item in include_dirs)
+    # ESP-IDF rejects include directories that do not exist. Optional folders
+    # (e.g. components) may be absent after copying just the production files.
+    inc_lines = "\n".join(f'    "{item}"' for item in include_dirs
+                          if item == "." or any((out / item).glob("*.h")))
     idf_cmake = (
         f"# ESP-IDF component registration for {project_name} (LVGL {lvgl_major}, API v{api_version})\n"
         f"# Copy this file to replace the root CMakeLists.txt when dropping the exported folder\n"
@@ -134,10 +137,18 @@ def _emit_esp_idf(
         f")\n"
     )
     init_snippet = (
-        f"ui_router_t *router = ui_router_create(lv_scr_act(), NULL, NULL);\n"
-        f"if (router && encoder_group) {{\n"
-        f"    ui_page_{initial_page}_register_group(ui_router_page_{initial_page}(router), encoder_group);\n"
-        f"}}"
+        "/* Use one caller-owned hooks table per router, alive until ui_router_destroy(). */\n"
+        "ui_router_t *ui_esp_start(lv_obj_t *screen, ui_project_hooks_t *hooks, lv_group_t *encoder_group)\n"
+        "{\n"
+        "    if (!screen || !hooks) return NULL;\n"
+        "    *hooks = (ui_project_hooks_t){0};\n"
+        "    ui_user_hooks_configure(hooks);\n"
+        "    ui_router_t *router = ui_router_create(screen, hooks, NULL);\n"
+        "    if (router && encoder_group) {\n"
+        f"        ui_page_{initial_page}_register_group(ui_router_page_{initial_page}(router), encoder_group);\n"
+        "    }\n"
+        "    return router;\n"
+        "}"
         if api_version == 2 else
         f"static ui_project_t ui;\n"
         f"static ui_project_hooks_t hooks;  /* ui_project_init keeps this pointer */\n"
@@ -146,12 +157,20 @@ def _emit_esp_idf(
         f"    ui_page_{initial_page}_register_group(ui_router_page_{initial_page}(&ui.router), encoder_group);\n"
         f"}}"
     )
+    setup = ""
+    if api_version == 2:
+        screen = "lv_scr_act()" if lvgl_major == "8" else "lv_screen_active()"
+        setup = (
+            "\n在 `user/ui_user_hooks.c` 中配置业务回调。每个实例各持有一份回调表，直到销毁路由才可释放。"
+            "例如在初始化函数中调用以下代码（无旋钮时传 `NULL`）。\n\n"
+            f"```c\nstatic ui_project_hooks_t hooks;\nui_router_t *router = ui_esp_start({screen}, &hooks, NULL);\n```\n"
+        )
     readme = (
         f"# ESP-IDF 集成指南（{project_name} / LVGL {lvgl_major}）\n\n"
         f"1. 将整个导出目录复制到 ESP-IDF 工程的 `components/{project_name}/`。\n"
         f"2. 用 `board/esp_idf/CMakeLists.txt` 覆盖组件根目录的 `CMakeLists.txt`（保留 `idf_component.yml`），再执行 `idf.py build`。\n"
         f"3. 按 `lv_conf_ui_requirements.h` 在板端 `lv_conf.h` 中启用所需功能；在持有 LVGL 锁（如 `lvgl_port_lock(0)`）后启动界面并可选挂载 Encoder 焦点组：\n\n"
-        f"```c\n#include \"ui_router.h\"\n#include \"ui_page_{initial_page}.h\"\n\n{init_snippet}\n```\n"
+        f"```c\n#include \"ui_router.h\"\n#include \"ui_page_{initial_page}.h\"\n\n{init_snippet}\n```\n{setup}"
     )
     return [
         _write_text(out / "idf_component.yml", idf_yml),
@@ -214,7 +233,7 @@ def _emit_stm32cubeide(
 ) -> list[Path]:
     page_includes = "\n".join(f'#include "ui_page_{name}.h"' for name in pages)
     if api_version == 2:
-        app_fields = "    ui_router_t *router;\n    lv_group_t *input_group;"
+        app_fields = "    ui_router_t *router;\n    ui_project_hooks_t hooks;\n    lv_group_t *input_group;"
         register_cases = "\n".join(
             f"        case UI_PAGE_ID_{name.upper()}:\n"
             f"            ui_page_{name}_register_group(ui_router_page_{name}(app->router), app->input_group);\n"
@@ -226,7 +245,8 @@ def _emit_stm32cubeide(
     if (!app || !screen) return false;
     memset(app, 0, sizeof(*app));
     app->input_group = input_group;
-    app->router = ui_router_create(screen, NULL, NULL);
+    ui_user_hooks_configure(&app->hooks);
+    app->router = ui_router_create(screen, &app->hooks, NULL);
     if (!app->router) return false;
     ui_board_sync_focus_group(app);
     return true;
@@ -325,6 +345,7 @@ void ui_board_deinit(ui_board_app_t *app)
         f"{inc_bullets}\n"
         f"- `board/stm32cubeide`\n\n"
         f"3. 在 `lv_init()` 与显示/输入驱动初始化完成后调用 `ui_board_start(&g_ui, screen, encoder_group)`；若使用旋钮/按键，切页后调用 `ui_board_sync_focus_group(&g_ui)` 即可按编辑器配置的焦点顺序挂载 `lv_group_t`。\n"
+        "每个实例使用独立的 `ui_board_app_t`，直到调用 `ui_board_deinit` 前保持地址不变。在 `user/ui_user_hooks.c` 配置回调。\n"
         f"4. 按 `lv_conf_ui_requirements.h` 配置 `lv_conf.h`，主循环按周期调用 `lv_timer_handler()`。\n\n"
         "设备源码（另加本目录的 `ui_board_glue.c`）：\n" + "\n".join(f"- `{source}`" for source in sources) + "\n"
     )

@@ -36,15 +36,20 @@ def _cell(index: int) -> tuple[int, int]:
     return ORIGIN_X + col * (CELL_W + GAP_X), ORIGIN_Y + row * (CELL_H + GAP_Y)
 
 
-def build_all_widgets_dsl() -> dict[str, Any]:
+def build_all_widgets_dsl(release: str = "9.5.0") -> dict[str, Any]:
     """一份可 lower / generate 的 DSL：每类控件各一个，同屏排布。"""
     if set(ALL_WIDGET_KINDS) != set(WIDGET_TYPES):
         missing = set(WIDGET_TYPES) - set(ALL_WIDGET_KINDS)
         extra = set(ALL_WIDGET_KINDS) - set(WIDGET_TYPES)
         raise RuntimeError(f"widget kind drift: missing={missing} extra={extra}")
 
+    from domain.lvgl_targets import TARGETS, unsupported_widget_setting
+
+    major = TARGETS[release].major
     widgets: list[dict[str, Any]] = []
     for index, kind in enumerate(ALL_WIDGET_KINDS):
+        if unsupported_widget_setting(major, {"type": kind}):
+            continue
         x, y = _cell(index)
         wid = f"w_{kind}"
         item: dict[str, Any] = {
@@ -96,7 +101,7 @@ def build_all_widgets_dsl() -> dict[str, Any]:
     return {
         "project": "all_widgets_coverage",
         "framework": "lvgl",
-        "lvgl_version": "9",
+        "lvgl_version": major,
         "screen": {"width": SCREEN_W, "height": SCREEN_H},
         "initial_page": "main",
         "components": [{
@@ -112,25 +117,20 @@ def build_all_widgets_dsl() -> dict[str, Any]:
     }
 
 
-def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
-    ir = lower_project(build_all_widgets_dsl())
+def build_all_widgets_program(*, generation: int = 1, release: str = "9.5.0") -> dict[str, Any]:
+    spec = build_all_widgets_dsl(release)
+    kinds = [w["type"] for w in spec["pages"][0]["widgets"]]
+    ir = lower_project(spec)
     program = emit_preview_program(ir, generation=generation)
     payload = program.to_dict()
+    payload["lvgl_release"] = release
     # 覆盖性断言：每个 DSL 类型至少有一条 create（component 可能展开为 container+内部）。
     created = {op["kind"] for op in payload["ops"] if op["op"] == "create"}
     # component 实例在页面里会 create container 占位，组件内部 label 也会 create。
-    expected_page_kinds = set(ALL_WIDGET_KINDS) - {"component"} | {"container"}
+    expected_page_kinds = set(kinds) - {"component"} | {"container"}
     # 页面上的 component 控件在 emitter 中可能记为 container；保留 object_id 校验。
     object_ids = {op.get("object_id") for op in payload["ops"] if op["op"] == "create"}
-    for kind in ALL_WIDGET_KINDS:
-        self_id = f"w_{kind}"
-        if self_id not in object_ids and not any(
-            op.get("object_id") == self_id or op.get("component") == "status_card"
-            for op in payload["ops"] if op["op"] == "create"
-        ):
-            # component page widget keeps object_id w_component
-            pass
-    missing_ids = [f"w_{kind}" for kind in ALL_WIDGET_KINDS if f"w_{kind}" not in object_ids]
+    missing_ids = [f"w_{kind}" for kind in kinds if f"w_{kind}" not in object_ids]
     if missing_ids:
         raise RuntimeError(f"PreviewProgram missing page widgets: {missing_ids}")
     if payload["version"] != PREVIEW_PROGRAM_VERSION:
@@ -142,7 +142,7 @@ def build_all_widgets_program(*, generation: int = 1) -> dict[str, Any]:
         if op["op"] == "create" and "kind_code" not in op:
             op["kind_code"] = PREVIEW_WIDGET_CODES[op["kind"]]
     payload["_meta"] = {
-        "widget_kinds": list(ALL_WIDGET_KINDS),
+        "widget_kinds": kinds,
         "created_kinds": sorted(created),
         "expected_page_kinds_hint": sorted(expected_page_kinds),
         "screen": {"width": SCREEN_W, "height": SCREEN_H},

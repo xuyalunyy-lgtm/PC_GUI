@@ -71,18 +71,23 @@ class WasmLoadFontE2E(unittest.TestCase):
             self.assertEqual(len(frames), 6, "font changes must reach actual rendered glyphs")
 
     def test_chinese_subset_loads_in_wasm(self) -> None:
-        profile = find_embedded_runtime() or {}
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release):
+                self._chinese_subset(release)
+
+    def _chinese_subset(self, release: str) -> None:
+        profile = find_embedded_runtime(release) or {}
         node = ROOT / "runtime" / "emsdk" / "node" / "22.16.0_64bit" / "bin" / "node.exe"
         if not node.is_file():
             node = Path(str(profile.get("font_node") or ""))
-        wasm = ROOT / "preview_wasm" / "dist" / "lvgl_preview.wasm"
+        wasm = ROOT / "preview_wasm" / "dist" / ("lvgl8" if release == "8.4.0" else "") / "lvgl_preview.wasm"
         if not node.is_file() or not wasm.is_file():
             self.skipTest("node/wasm runtime missing")
 
         spec = {
             "project": "font_probe",
             "framework": "lvgl",
-            "lvgl_version": "9",
+            "lvgl_version": release[0],
             "screen": {"width": 320, "height": 80},
             "pages": [{
                 "name": "main",
@@ -102,7 +107,7 @@ class WasmLoadFontE2E(unittest.TestCase):
                 fonts=[{"size": f["size"], "asset": f["asset"], "family": "cjk"} for f in fonts],
             )
             program_path = cache / "program.json"
-            program_path.write_text(json.dumps(program.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            program_path.write_text(json.dumps({**program.to_dict(), "lvgl_release": release}, ensure_ascii=False, indent=2), encoding="utf-8")
             rgba_path = cache / "wasm.rgba"
             font_dir = (cache / "dependencies" / "fonts").resolve()
             js = ROOT / "preview_wasm" / "tests" / "capture_program_fonts.mjs"

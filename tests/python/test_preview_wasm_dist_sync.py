@@ -25,6 +25,11 @@ def _sha256(path: Path) -> str:
 
 
 class PreviewWasmDistSyncTests(unittest.TestCase):
+    def test_both_kernel_releases_are_complete(self) -> None:
+        from scripts.check_dist import validate_dist
+
+        self.assertEqual(validate_dist(RUNTIME_DIST.parent, RUNTIME_SRC), [])
+
     def test_runtime_js_source_matches_dist(self) -> None:
         self.assertTrue(RUNTIME_SRC.is_file(), msg="Missing source runtime js")
         self.assertTrue(RUNTIME_DIST.is_file(), msg="Missing dist runtime js")

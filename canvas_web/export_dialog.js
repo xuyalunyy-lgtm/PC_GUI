@@ -26,6 +26,25 @@
       return (lastUiState?.lvgl_targets || []).map((release) => new OptionCtor(`LVGL ${release}`, release));
     }
 
+    function checkSummary(result) {
+      const scope = result.compile_scope?.summary;
+      if (!scope) return "";
+      const state = { passed: "预检通过", failed: "预检失败", unavailable: "预检不可用" }[result.compile_check] || "预检范围";
+      return " · " + state + " · " + scope;
+    }
+
+    function reportSuccess(result, folder, quick = false) {
+      const override = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
+        ? `（工程为 ${result.project_lvgl_release}）` : "";
+      let message = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}${override}`;
+      if (result.delivery_path) message += " · 复制目录 " + result.delivery_path;
+      if (result.delivery_error) message += " · 复制目录未更新：" + result.delivery_error;
+      message += checkSummary(result);
+      if ($("status")) $("status").title = $("status").textContent = message;
+      if (result.delivery_error) showToast(message, "error");
+      else if (quick || result.delivery_path || result.compile_scope) showToast(message, "success");
+    }
+
     async function generateProject() {
       const lastUiState = getLastUiState();
       const dialog = $("generate-target");
@@ -42,17 +61,14 @@
       const current = dslUserEdited ? "沿用 DSL 草稿的版本" : `沿用工程版本（LVGL ${lastUiState.lvgl_release}）`;
       const remembered = (lastUiState && lastUiState.last_export_settings) || {};
       select.replaceChildren(new OptionCtor(current, ""), ...sdkOptions());
-      if (remembered.lvgl_release && (lastUiState.lvgl_targets || []).includes(remembered.lvgl_release)) {
-        select.value = remembered.lvgl_release;
-      }
-      if ($("generate-compile") && typeof remembered.compile_check === "boolean") {
-        $("generate-compile").checked = remembered.compile_check;
-      }
+      select.value = lastUiState.lvgl_targets.includes(remembered.lvgl_release) ? remembered.lvgl_release : "";
+      if ($("generate-compile")) $("generate-compile").checked = remembered.compile_check === true;
       const boardTargets = (lastUiState && lastUiState.board_targets) || [];
-      if (boardSelect && boardTargets.length) {
-        const prevBoard = remembered.board_target || boardSelect.value || "generic_cmake";
+      if (boardSelect) {
+        const prevBoard = [remembered.board_target, lastUiState.board_target, "generic_cmake"]
+          .find(id => boardTargets.some(item => item.id === id));
         boardSelect.replaceChildren(...boardTargets.map((item) => new OptionCtor(item.label, item.id)));
-        if (boardTargets.some((item) => item.id === prevBoard)) boardSelect.value = prevBoard;
+        boardSelect.value = prevBoard || "";
       }
       const syncBoardHint = () => {
         if (!boardHint || !boardSelect) return;
@@ -89,7 +105,8 @@
         const errors = result.issues.filter((item) => item.level === "error");
         const warnings = result.issues.filter((item) => item.level === "warning");
         summary.textContent = `LVGL ${result.lvgl_release}：${errors.length ? "不能生成" : "可以生成"}（${errors.length} 个错误，${warnings.length} 个提醒）`;
-        if (result.compile_check === "passed") summary.textContent += " · 编译预检通过";
+        summary.textContent += checkSummary(result);
+        if (result.compile_message) summary.textContent += " · " + result.compile_message;
         if (compile === true) {
           const cf = errors.filter((item) => item.stage === "compile");
           setCompileFindings(cf);
@@ -138,8 +155,9 @@
         ...(select.value ? { lvgl_release: select.value } : {}),
         ...(boardSelect?.value ? { board_target: boardSelect.value } : {}),
       };
-      const curState = getLastUiState();
-      const initialFolder = (curState && curState.last_generated_dir) || "";
+      const changedProject = () => getLastUiState()?.document_open_revision !== lastUiState.document_open_revision;
+      if (changedProject()) return { ok: false, cancelled: true };
+      const initialFolder = remembered.folder || lastUiState.last_generated_dir || "";
       const picked = await commandAsync("pick_output_folder", { initial_folder: initialFolder });
       if (!picked || picked.cancelled) {
         if ($("status")) $("status").textContent = "已取消生成";
@@ -151,6 +169,7 @@
       }
       const flushed = await flushPendingEdits();
       if (!flushed.ok) return flushed;
+      if (changedProject()) return { ok: false, cancelled: true };
       const exportRevision = getLastUiState()?.document_open_revision;
       if ($("status")) $("status").textContent = "正在生成到 " + picked.folder + "…";
       let result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder });
@@ -165,6 +184,7 @@
             { label: "接管并生成", value: "takeover", primary: true },
           ],
         );
+        if (changedProject()) return { ok: false, cancelled: true };
         if (choice === "takeover") {
           if ($("status")) $("status").textContent = "正在接管并生成到 " + picked.folder + "…";
           result = await commandAsync("generate", { ...flushed.payload, ...target, folder: picked.folder, takeover_output: true });
@@ -183,12 +203,11 @@
         if (flushed.payload.dsl_text != null && $("dsl") && $("dsl").value === flushed.payload.dsl_text) {
           onDslSaved();
         }
-        const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
-          ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
-        if ($("status")) $("status").textContent = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || picked.folder}${overrideNote}`;
+        reportSuccess(result, picked.folder);
       } else if (result && result.error) {
-        if ($("status")) $("status").textContent = "生成失败：" + result.error;
-        showToast("生成失败：" + result.error, "error");
+        const failure = "生成失败：" + result.error + checkSummary(result);
+        if ($("status")) $("status").title = $("status").textContent = failure;
+        showToast(failure, "error");
       }
       if (result && result.open_issues && getLastUiState()?.document_open_revision === exportRevision) {
         openIssuesPanel();
@@ -203,11 +222,12 @@
     async function regenerateLast() {
       const lastUiState = getLastUiState();
       const remembered = (lastUiState && lastUiState.last_export_settings) || {};
-      const folder = remembered.folder || (lastUiState && lastUiState.last_generated_dir) || "";
+      const folder = remembered.folder || "";
       if (!folder) return generateProject();
       const flushed = await flushPendingEdits();
       if (!flushed.ok) return flushed;
       const exportRevision = getLastUiState()?.document_open_revision;
+      if (exportRevision !== lastUiState.document_open_revision) return { ok: false, cancelled: true };
       if ($("status")) $("status").textContent = "正在按上次设置生成到 " + folder + "…";
       let result = await commandAsync("regenerate_last", { ...flushed.payload });
       if (result && result.project_mismatch && typeof askConfirm === "function") {
@@ -221,6 +241,7 @@
             { label: "接管并生成", value: "takeover", primary: true },
           ],
         );
+        if (exportRevision !== getLastUiState()?.document_open_revision) return { ok: false, cancelled: true };
         if (choice === "takeover") {
           if ($("status")) $("status").textContent = "正在接管并生成到 " + folder + "…";
           result = await commandAsync("regenerate_last", { ...flushed.payload, takeover_output: true });
@@ -239,14 +260,11 @@
           setCompileFindings([]);
           renderIssues(getLastUiState()?.issues);
         }
-        const overrideNote = result.project_lvgl_release && result.project_lvgl_release !== result.lvgl_release
-          ? `（按覆盖版本 ${result.lvgl_release}，工程为 ${result.project_lvgl_release}）` : "";
-        const msg = `已生成 LVGL ${result.lvgl_release} 源文件到 ${result.path || folder}${overrideNote}`;
-        if ($("status")) $("status").textContent = msg;
-        showToast(msg, "success");
+        reportSuccess(result, folder, true);
       } else if (result && result.error) {
-        if ($("status")) $("status").textContent = "生成失败：" + result.error;
-        showToast("生成失败：" + result.error, "error");
+        const failure = "生成失败：" + result.error + checkSummary(result);
+        if ($("status")) $("status").title = $("status").textContent = failure;
+        showToast(failure, "error");
       }
       if (result && result.open_issues && getLastUiState()?.document_open_revision === exportRevision) {
         openIssuesPanel();

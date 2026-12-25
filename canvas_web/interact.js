@@ -232,6 +232,13 @@
       };
     },
 
+    hasAncestor(node, test) {
+      for (let item = node.parent && this.getNode(node.parent); item; item = item.parent && this.getNode(item.parent)) {
+        if (test(item)) return true;
+      }
+      return false;
+    },
+
     hitTest(x, y) {
       const hits = this.hitTestAll(x, y);
       return hits[0] || null;
@@ -301,6 +308,11 @@
       this.clearHover();
       const runMode = !!(global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.run_mode);
       if (runMode && (ev.button !== 0 || ev.isPrimary === false)) return;
+      // An unavailable or loading kernel must not turn a native click into a DOM simulation.
+      if (runMode && global.CanvasBridgeClient.options.wasm_preview && !global.CanvasApp?.useWasmInput?.()) {
+        ev.preventDefault();
+        return;
+      }
       const placeTool = global.CanvasBridgeClient.options && global.CanvasBridgeClient.options.place_tool;
       const handle = ev.target.closest && ev.target.closest(".sel-handle");
       const metrics = this._stageMetrics();
@@ -323,6 +335,10 @@
         const id = handle.dataset.id;
         const node = this.getNode(id);
         if (!node) return;
+        if (node.locked || this.hasAncestor(node, item => item.locked)) {
+          global.EditorChrome?.setStatus?.("控件或父容器已锁定，请先解锁");
+          return;
+        }
         if (node.parent_layout === "flex" || node.parent_layout === "grid") {
           if (global.EditorChrome && global.EditorChrome.setStatus) {
             global.EditorChrome.setStatus("Flex/Grid 子控件尺寸由布局管理，请改父容器或内容");
@@ -403,20 +419,38 @@
         ev.preventDefault();
         return;
       }
-      const layoutManaged = node.parent_layout === "flex" || node.parent_layout === "grid";
-      const moving = ids.map((id) => this.getNode(id)).filter((item) => item && !item.locked && !item.hidden);
+      const managed = item => item.parent_layout === "flex" || item.parent_layout === "grid";
+      const layoutManaged = ids.length === 1 && managed(node);
+      const skipped = [];
+      const candidates = ids.map(id => this.getNode(id)).filter(item => {
+        if (!item || item.hidden) return false;
+        if (item.locked || this.hasAncestor(item, p => p.locked) || (!layoutManaged && managed(item))) {
+          skipped.push(item.id);
+          return false;
+        }
+        return true;
+      });
+      if (skipped.length) global.EditorChrome?.setStatus?.("未移动已锁定或由 Flex/Grid 排列的控件：" + skipped.join("、"));
+      const selected = new Set(candidates.map(item => item.id));
+      const moving = candidates.filter(item => !this.hasAncestor(item, p => selected.has(p.id)));
       if (!moving.length) {
         ev.preventDefault();
         return;
       }
       const movingList = moving.map((item) => item.id);
       const movingIds = new Set(movingList);
+      // DOM and selection overlays use screen coordinates. The LVGL tree and
+      // saved document inherit the parent's translation, so only send roots.
+      const followers = layoutManaged ? [] : this.scene.nodes.filter(item =>
+        !item.hidden && !movingIds.has(item.id) && this.hasAncestor(item, p => movingIds.has(p.id)));
+      const previewNodes = moving.concat(followers);
       this.drag = {
         mode: layoutManaged ? "layout_move" : "move",
         pointerId: ev.pointerId,
         armed: false,
-        id: node.id,
+        id: movingList[0],
         ids: movingList,
+        groupMove: moving.length < candidates.length,
         clientStartX: ev.clientX,
         clientStartY: ev.clientY,
         startX: pt.x,
@@ -424,13 +458,13 @@
         stageRect: metrics.rect,
         stageScale: metrics.scale,
         orig: { x: node.x, y: node.y, w: node.w, h: node.h },
-        moving,
-        originals: Object.fromEntries(moving.map((item) => [item.id, {
+        moving, previewNodes,
+        originals: Object.fromEntries(previewNodes.map((item) => [item.id, {
           x: item.x, y: item.y, w: item.w, h: item.h,
         }])),
         // Neighbours are stationary throughout this gesture. Cache their
         // snap edges once instead of rebuilding an O(page widgets) list per frame.
-        snapTargets: layoutManaged ? null : this.collectSnapTargets(movingIds),
+        snapTargets: layoutManaged ? null : this.collectSnapTargets(new Set(previewNodes.map(item => item.id))),
         layoutSiblings: layoutManaged ? (this.scene.nodes || []).filter((item) =>
           item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden
         ) : null,
@@ -637,7 +671,8 @@
         const primaryOrig = this.drag.originals && this.drag.originals[primary.id] || this.drag.orig;
         let guides = { x: [], y: [] };
         const transientUpdates = [];
-        const previousGeometry = new Map(moving.map((item) => [item.id, {
+        const previewNodes = this.drag.previewNodes || moving;
+        const previousGeometry = new Map(previewNodes.map((item) => [item.id, {
           x: item.x, y: item.y, w: item.w, h: item.h,
         }]));
         primary.x = primaryOrig.x + dx;
@@ -645,14 +680,14 @@
         guides = this.applySmartSnap(primary, this.drag.snapTargets || { xs: [], ys: [] });
         const snappedDx = primary.x - primaryOrig.x;
         const snappedDy = primary.y - primaryOrig.y;
-        moving.forEach((item) => {
+        previewNodes.forEach((item, index) => {
           const orig = this.drag.originals && this.drag.originals[item.id] || this.drag.orig;
           const previous = previousGeometry.get(item.id);
           item.x = orig.x + snappedDx;
           item.y = orig.y + snappedDy;
           global.CanvasRenderer.updateTransientNode(item, this.roots, orig);
           this.updateSpatialNode(item, previous);
-          transientUpdates.push({ id: item.id, patch: { dx: item.x - orig.x, dy: item.y - orig.y } });
+          if (index < moving.length) transientUpdates.push({ id: item.id, patch: { dx: item.x - orig.x, dy: item.y - orig.y } });
         });
         if (global.CanvasApp && global.CanvasApp.updateTransientGeometryBatch) {
           global.CanvasApp.updateTransientGeometryBatch(transientUpdates);
@@ -727,6 +762,10 @@
       }
       const point = this.pendingPoint || this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
       this.pendingPoint = null;
+      if ((mode === "move" || mode === "layout_move") && point.x === this.drag.startX && point.y === this.drag.startY) {
+        this.cancelDrag();
+        return;
+      }
       this.applyMove(point);
       this.updateHud(null, null);
       if (mode === "marquee") {
@@ -772,7 +811,7 @@
       }
       if (mode === "move") {
         const movingIds = completedDrag.ids || [node.id];
-        if (movingIds.length > 1) {
+        if (movingIds.length > 1 || completedDrag.groupMove) {
           global.CanvasBridgeClient.intent({
             type: "move_many",
             items: movingIds.map((id) => {
@@ -810,12 +849,13 @@
         (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
       }
       if (this.drag && this.drag.id && this.scene) {
-        (this.drag.ids || [this.drag.id]).forEach((id) => {
+        (this.drag.previewNodes?.map(item => item.id) || this.drag.ids || [this.drag.id]).forEach((id) => {
           const node = this.getNode(id);
           const orig = this.drag.originals && this.drag.originals[id] || this.drag.orig;
           if (node && orig) {
             const previous = { x: node.x, y: node.y, w: node.w, h: node.h };
             Object.assign(node, orig);
+            global.CanvasRenderer.updateTransientNode(node, this.roots, orig);
             this.updateSpatialNode(node, previous);
           }
           if (node) global.CanvasRenderer.updateInteraction(this.scene, this.roots, node);

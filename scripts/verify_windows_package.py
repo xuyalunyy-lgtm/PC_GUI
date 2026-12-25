@@ -24,6 +24,30 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.automation.webview2_automation import _read_report, _run_process, build_scenario, validate_report
+from domain.lvgl_targets import TARGETS
+
+
+def _release_errors(report: dict, *, native: bool) -> list[str]:
+    """An older, single-kernel package cannot satisfy the current release gate."""
+    checks = report.get("checks", {})
+    errors = []
+    generators = checks.get("generators", {}).get("detail", {})
+    for release, target in TARGETS.items():
+        result = checks.get("preview_" + release, {})
+        preview = result.get("detail", {})
+        if (result.get("ok") is not True or preview.get("release") != release or preview.get("mode") != "wasm"
+                or preview.get("clicks") != 1 or preview.get("retry") is not True or not preview.get("frame_sha256")):
+            errors.append(f"Missing or incorrect LVGL {release} preview, retry or first click")
+        if not isinstance(generators, dict) or generators.get(release) != list(range(2, target.max_generator_api + 1)):
+            errors.append(f"Missing C generation evidence for LVGL {release}")
+        if native:
+            compiled = report.get("native_compiles", {}).get(release, {})
+            if (compiled.get("release") != release or not compiled.get("sha256")
+                    or int(compiled.get("size_bytes", 0)) <= 0):
+                errors.append(f"Missing native executable for LVGL {release}")
+    if native and report.get("native_compile_verified") is not True:
+        errors.append("Native compilation was not verified for all supported releases")
+    return errors
 
 
 def _build_scenario(*, large_project: bool = False) -> dict:
@@ -91,6 +115,7 @@ def verify_package(
             summary["errors"].append("Packaged self-test failed: " + json.dumps(self_test.get("errors", []), ensure_ascii=False))
         if self_test.get("frozen") is not True:
             summary["errors"].append("Self-test did not run from a frozen executable")
+        summary["errors"].extend(_release_errors(self_test, native=verify_native_compile and native_sdk is None))
         if summary["errors"]:
             return summary
 
@@ -129,8 +154,9 @@ def verify_package(
                 summary["errors"].append("Post-SDK self-test failed: " + json.dumps(sdk_report.get("errors", []), ensure_ascii=False))
             if sdk_report.get("native_sdk_state") != "installed":
                 summary["errors"].append(f"Expected native_sdk_state='installed' after SDK overlay, got {sdk_report.get('native_sdk_state')!r}")
-            if verify_native_compile and sdk_report.get("native_compile_verified") is not True:
-                summary["errors"].append("Post-SDK native simulator compilation was not verified")
+            if sdk_report.get("frozen") is not True:
+                summary["errors"].append("Post-SDK test did not run from a frozen executable")
+            summary["errors"].extend(_release_errors(sdk_report, native=verify_native_compile))
             if summary["errors"]:
                 return summary
 
@@ -185,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--large-project", action="store_true", help="Run the package smoke test with 2,000 widgets instead of 200")
     parser.add_argument("--native-sdk", type=Path, default=None, help="Companion Native SDK ZIP to install into isolated user data and verify")
     parser.add_argument("--require-native-sdk", action="store_true", help="Fail self-test if Native SDK is not installed")
-    parser.add_argument("--verify-native-compile", action="store_true", help="Compile a real LVGL 9.5.0 native simulator binary during self-test")
+    parser.add_argument("--verify-native-compile", action="store_true", help="Build both LVGL 8.4.0 and 9.5.0 native simulator binaries during self-test")
     args = parser.parse_args(argv)
     try:
         result = verify_package(

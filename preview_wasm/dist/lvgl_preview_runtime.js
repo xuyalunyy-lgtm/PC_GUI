@@ -43,8 +43,13 @@
   const FLEX_FLOW = Object.freeze({ row: 0, row_wrap: 1, row_reverse: 2, row_wrap_reverse: 3, column: 4, column_wrap: 5, column_reverse: 6, column_wrap_reverse: 7 });
   const FLEX_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, space_evenly: 3, space_around: 4, space_between: 5 });
   const GRID_ALIGN = Object.freeze({ start: 0, end: 1, center: 2, stretch: 3, space_evenly: 4, space_around: 5, space_between: 6 });
-  const TEXT_ALIGN = Object.freeze({ left: 0, center: 1, right: 2, auto: 3 });
+  /* lv_text_align_t (lv_text.h): AUTO, LEFT, CENTER, RIGHT. Programs carry the
+   * code as value_code (codegen.pipeline.TEXT_ALIGN_CODES); this table only
+   * serves programs without it. */
+  const TEXT_ALIGN = Object.freeze({ auto: 0, left: 1, center: 2, right: 3 });
   /* 增量路径跳过：对象树 / 布局配置已由 structureKey 锁定，勿重复 create。 */
+  /* set_text roles; arc_value: an arc without text shows (and follows) its value, as on the device. */
+  const TEXT_ROLE = Object.freeze({ button_label: 1, arc_label: 2, arc_value: 3 });
   const TREE_OPS = Object.freeze({
     reset: 1, create: 1, attach: 1, delete: 1,
     configure_flex: 1, configure_grid: 1, set_grid_cell: 1,
@@ -56,7 +61,8 @@
     for (const op of program.ops) {
       if (op.op === "load_font") keys.add(`font:${op.size}:${op.family || "cjk"}`);
       else if (op.op === "apply_style") keys.add(`style:${op.handle}:${op.name}:${op.part}:${op.state}`);
-      else if (op.op === "load_image" || op.op.startsWith("set_")) keys.add(`${op.op}:${op.handle}:${op.role || ""}`);
+      else if (op.op === "load_image") keys.add(imageIdentity(op));
+      else if (op.op.startsWith("set_")) keys.add(`${op.op}:${op.handle}:${op.role || ""}`);
     }
     return keys;
   }
@@ -65,6 +71,10 @@
     if (!previous) return false;
     for (const key of previous) if (!next.has(key)) return false;
     return true;
+  }
+
+  function imageIdentity(op) {
+    return JSON.stringify(["image", op.handle, op.asset, op.digest || op.sha256 || "", !!op.first_frame]);
   }
 
   function sizeKindOf(value) {
@@ -395,6 +405,8 @@
 
   function LvglPreviewRuntime(options) {
     this.options = options || {};
+    this.lvglRelease = null;
+    this._loadSerial = 0;
     this.canvas = this.options.canvas || null;
     this.status = STATUS.MISSING;
     this.module = null;
@@ -452,7 +464,7 @@
   LvglPreviewRuntime.STYLE = STYLE;
   LvglPreviewRuntime.classifyProgramUpdate = classifyProgramUpdate;
   LvglPreviewRuntime.AssetCache = AssetCache;
-  /* LVGL 9.5 lv_event_code_t 数值（与 runtime/lvgl 头文件一致）。 */
+  /* Both hosts map their native event codes onto this stable protocol. */
   LvglPreviewRuntime.LV_EVENT = Object.freeze({
     PRESSED: 1,
     CLICKED: 10,
@@ -482,21 +494,33 @@
   };
 
   LvglPreviewRuntime.prototype.load = async function (scriptUrl) {
+    const serial = ++this._loadSerial;
     this.setStatus(STATUS.LOADING);
-    const url = scriptUrl || this.options.scriptUrl || "/preview_wasm/dist/lvgl_preview.js";
+    const expected = this.options.lvglRelease || "9.5.0";
+    const legacy = expected === "8.4.0";
+    const factory = legacy ? "createLvglPreview8" : "createLvglPreview";
+    const url = scriptUrl || this.options.scriptUrl || "/preview_wasm/dist/" + (legacy ? "lvgl8/" : "") + "lvgl_preview.js";
     try {
-      if (typeof global.createLvglPreview !== "function") await loadScript(url);
-      if (typeof global.createLvglPreview !== "function") {
+      if (typeof global[factory] !== "function") await loadScript(url);
+      if (serial !== this._loadSerial) return false;
+      if (typeof global[factory] !== "function") {
         this.setStatus(STATUS.MISSING, { url: url });
         return false;
       }
-      this.module = await global.createLvglPreview({
+      const instance = await global[factory]({
         locateFile: (path) => path.endsWith(".wasm")
           ? (this.options.wasmUrl || url.replace(/\.js$/i, ".wasm")) : path,
       });
-      this.setStatus(STATUS.READY);
+      if (serial !== this._loadSerial) return false;
+      const version = instance._js_preview_lvgl_version();
+      const actual = [Math.floor(version / 10000), Math.floor(version / 100) % 100, version % 100].join(".");
+      if (actual !== expected) throw new Error("LVGL 版本不匹配，工程 " + expected + "，内核 " + actual);
+      this.module = instance;
+      this.lvglRelease = actual;
+      this.setStatus(STATUS.READY, { lvglRelease: actual });
       return true;
     } catch (err) {
+      if (serial !== this._loadSerial) return false;
       this.setStatus(STATUS.FAILED, { message: String(err && err.message || err) });
       this.onError(err);
       return false;
@@ -575,7 +599,7 @@
         break;
       }
       case "set_text":
-        rc = this._withString(op.text, (ptr) => m._js_preview_host_set_text(h, g, op.handle, ptr, op.role === "arc_label" ? 2 : op.role === "button_label" ? 1 : 0));
+        rc = this._withString(op.text, (ptr) => m._js_preview_host_set_text(h, g, op.handle, ptr, TEXT_ROLE[op.role] || 0));
         break;
       case "set_options":
         rc = this._withString(op.text, (ptr) => m._js_preview_host_set_options(h, g, op.handle, ptr));
@@ -619,6 +643,10 @@
       case "load_font":
         /* 由 _applyProgramNow 预加载，避免控件样式先于工程字到位。 */
         break;
+      case "set_default_font":
+        /* 设备在页面根对象上设置工程字体，未单独设字体的控件继承它。 */
+        rc = m._js_preview_host_set_default_font(h, g, op.size || 14, fontFamilyCode(this, op.family));
+        break;
       case "apply_style": {
         if (!(op.name in STYLE)) throw new Error("未知预览样式: " + op.name);
         if (op.token_slot != null) {
@@ -628,7 +656,9 @@
         let value = op.value, rgb = 0;
         if (value && typeof value === "object" && value.kind === "color") { rgb = Number(value.rgb) >>> 0; value = 0; }
         if (op.name === "bg_grad_dir") value = ["none", "ver", "hor"].indexOf(value);
-        else if (op.name === "text_align") value = TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
+        else if (op.name === "text_align") {
+          value = op.value_code != null ? op.value_code : TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
+        }
         else if (op.name === "font_family") value = fontFamilyCode(this, value);
         rc = m._js_preview_host_set_style(h, g, op.handle,
           op.style_code == null ? STYLE[op.name] : op.style_code, Number(value) || 0, rgb,
@@ -814,7 +844,7 @@
         try {
           this.module.HEAPU8.set(entry.bytes, ptr);
           const rc = this.module._js_preview_host_set_image_gif(
-            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256
+            this.host, this.generation, op.handle, ptr, entry.bytes.length, align, op.image_scale || 256, op.first_frame ? 1 : 0
           );
           if (rc < 0) warnAsset(this, list, "GIF 注册失败: " + path + " (" + rc + ")", op);
         } finally { this.module._free(ptr); }
@@ -990,6 +1020,7 @@
       ? (this.module._js_preview_host_buffer_bytes(this.host) | 0)
       : 0;
     return {
+      lvglRelease: this.lvglRelease,
       full_rebuild_count: this._metrics.full_rebuild_count,
       incremental_apply_count: this._metrics.incremental_apply_count,
       delta_apply_count: this._metrics.delta_apply_count,
@@ -1092,6 +1123,9 @@
       if (options.canStart && !options.canStart()) return { mode: "deferred" };
       if (!self.host || self._frameSuspended || !delta || delta.base_generation !== self.generation
           || (fullProgram && (fullProgram.resource_scope || "") !== self._resourceScope)
+          // A failed replacement must never leave the old image under the new asset name.
+          || (fullProgram && (delta.ops || []).some(op =>
+            op.op === "load_image" && !self._retainedState?.has(imageIdentity(op))))
           || (kind !== "hot" && kind !== "resource")) {
         return self._applyProgramNow(fullProgram || {
           version: LvglPreviewRuntime.PROTOCOL_VERSION,
@@ -1965,7 +1999,7 @@
       const op = program.ops[i];
       if (!op) continue;
       if (op.op === "create" && op.kind === "spinner") return true;
-      if (op.op === "load_image" && typeof op.asset === "string" && op.asset.toLowerCase().endsWith(".gif")) return true;
+      if (op.op === "load_image" && !op.first_frame && typeof op.asset === "string" && op.asset.toLowerCase().endsWith(".gif")) return true;
     }
     return false;
   };
@@ -2001,6 +2035,8 @@
   };
 
   LvglPreviewRuntime.prototype.destroy = function () {
+    ++this._loadSerial;
+    this.lvglRelease = null;
     this.cancelPendingApply();
     this.cancelEntryReplay();
     if (this._raf && typeof global.cancelAnimationFrame === "function") global.cancelAnimationFrame(this._raf);

@@ -21,14 +21,32 @@ class CompileCheckError(ValueError):
 _ERROR = re.compile(r"^(.+?):(\d+):(\d+): (?:fatal )?error: (.*)$")
 
 
+class CompileSdkUnavailable(ValueError):
+    """Optional local dependencies are absent or unreadable."""
+
+
+def compile_scope(release: str, config: Path | None) -> dict:
+    source = "输出目录的 lv_conf.h" if config else "默认宏（LV_CONF_SKIP + 工程必需宏）"
+    return {"lvgl_release": release, "kind": "clang_c99_syntax",
+            "config": "lv_conf.h" if config else "required_lvgl_config",
+            "link": "not_run", "device": "not_run",
+            "summary": f"LVGL {release} · clang C99 语法检查 · {source} · 未编译链接 · 未在设备运行"}
+
+
 def check_generated_c(root: Path, spec: dict, *, config: Path | None = None) -> None:
     manifest = json.loads((root / "ui_manifest.json").read_bytes())
     if not manifest.get("build"):
         raise ValueError("编译预检需要 LVGL 设备生成器 v2、v3 或 v4")
     release = manifest["lvgl_release"]
-    profile = find_embedded_runtime(release)
+    try:
+        profile = find_embedded_runtime(release)
+    except OSError as exc:
+        raise CompileSdkUnavailable(f"无法读取 LVGL {release} SDK，请检查 runtime 目录的访问权限。{exc}") from exc
     if not profile or not profile.get("compiler"):
-        raise ValueError(f"未找到随包 LVGL {release} SDK / clang")
+        raise CompileSdkUnavailable(
+            f"未找到随包 LVGL {release} SDK / clang。请安装完整运行环境，源码版可运行 "
+            "python -m scripts.runtime.prepare_runtime --profile full。也可取消勾选预检后导出。"
+        )
     build = manifest["build"]
     flags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-fno-color-diagnostics",
              "-isystem", profile["lvgl_root"]]

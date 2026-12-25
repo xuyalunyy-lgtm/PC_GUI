@@ -10,13 +10,14 @@ import { fileURLToPath } from "node:url";
 import { assetReader, disableFetch } from "./asset_dir.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dist = path.resolve(here, "..", "dist");
+
 const positional = [];
-let assetDir = "", checkpoints = null, step = 0, badArgument = false;
+let assetDir = "", fontDir = "", checkpoints = null, step = 0, badArgument = false;
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--asset-dir") assetDir = args[++i];
+  else if (arg === "--font-dir") fontDir = args[++i];
   else if (arg === "--ticks") checkpoints = String(args[++i]).split(",").map(Number);
   else if (arg === "--step") step = Number(args[++i]);
   else if (arg.startsWith("--")) badArgument = true;
@@ -28,18 +29,23 @@ const increasing = (list) => list.every((value, index) =>
   Number.isInteger(value) && (index ? value > list[index - 1] : value >= 0));
 if (!programPath || badArgument || assetDir === undefined || (checkpoints && !increasing(checkpoints))
     || !Number.isInteger(step) || step < 0) {
-  console.error("usage: node capture_program.mjs <program.json> [out.rgba] [tick_ms] [--asset-dir DIR]"
+  console.error("usage: node capture_program.mjs <program.json> [out.rgba] [tick_ms] [--asset-dir DIR] [--font-dir DIR]"
     + " [--ticks MS,MS,...] [--step MS]");
   process.exit(2);
 }
 disableFetch("pass --asset-dir");
 const require = createRequire(import.meta.url);
-const createLvglPreview = require(path.join(dist, "lvgl_preview.js"));
-globalThis.createLvglPreview = createLvglPreview;
-require(path.join(dist, "lvgl_preview_runtime.js"));
 const program = JSON.parse(fs.readFileSync(programPath, "utf8"));
-const runtime = new globalThis.LvglPreviewRuntime({ readAssetBytes: assetDir ? assetReader(assetDir) : undefined });
-runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
+const release = program.lvgl_release || (String(program.lvgl_version) === "8" ? "8.4.0" : "9.5.0");
+const legacy = release === "8.4.0";
+const dist = path.resolve(here, "..", "dist", legacy ? "lvgl8" : ".");
+globalThis[legacy ? "createLvglPreview8" : "createLvglPreview"] = require(path.join(dist, "lvgl_preview.js"));
+require(path.join(dist, "lvgl_preview_runtime.js"));
+const runtime = new globalThis.LvglPreviewRuntime({
+  lvglRelease: release, wasmUrl: path.join(dist, "lvgl_preview.wasm"),
+  readFontBytes: fontDir ? assetReader(fontDir) : undefined,
+  readAssetBytes: assetDir ? assetReader(assetDir) : undefined });
+if (!await runtime.load()) throw new Error("Failed to load LVGL " + release);
 const result = await runtime.applyProgram(program);
 if (result.mode !== "wasm") {
   console.error(`program was not rendered by WASM (mode ${result.mode})`);

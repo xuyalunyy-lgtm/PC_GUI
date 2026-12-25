@@ -163,11 +163,12 @@ def _find_edge_browser_exe() -> Path | None:
 def ensure_webview2_host(
     *,
     progress_callback: Callable[[str], None] | None = None,
+    sdk_directory: Path | None = None,
 ) -> tuple[Path | None, list[str]]:
-    """Ensure CanvasWebViewHost.exe + WebView2Loader are available."""
+    """Prepare the host in the normal runtime or in a package staging directory."""
     status: list[str] = []
-    sdk = webview2_sdk_directory()
-    host = host_executable_path()
+    sdk = webview2_sdk_directory() if sdk_directory is None else sdk_directory
+    host = host_executable_path() if sdk_directory is None else sdk / "CanvasWebViewHost.exe"
     loader = sdk / "WebView2Loader.dll"
     core = sdk / "Microsoft.Web.WebView2.Core.dll"
     forms = sdk / "Microsoft.Web.WebView2.WinForms.dll"
@@ -195,6 +196,8 @@ def ensure_webview2_host(
         return host, status
 
     if not (loader.is_file() and core.is_file() and forms.is_file()):
+        if sdk_directory is not None:
+            return None, ["打包暂存目录缺少 WebView2 SDK DLL，请先准备本地依赖。"]
         if progress_callback:
             progress_callback("正在准备 WebView2 宿主组件…")
         try:

@@ -125,6 +125,7 @@ except ImportError:
 
 Outbound = Callable[[dict[str, Any]], None]
 _RESULT_ONLY_COMMANDS = {"request_code", "preflight_export", "preview_design_review", "discard_design_review", "get_route_history",
+                         "discard_offline_draft",
                          "get_translations", "export_translations", "resource_report", "preview_ai_patch", "preview_offline_draft", "get_focus_group"}
 
 
@@ -226,7 +227,7 @@ class EditorService(
         self._preview_compile_timer: threading.Timer | None = None
         self._preview_compile_thread: threading.Thread | None = None
         self._auto_rebuild_job = None
-        self._nudge_stamp = None
+        self._nudge_group: tuple[tuple, int, float] | None = None
         self._runtime_history: list[str] = []
         self._run_focus_id: str | None = None
         # Run-mode values deliberately live outside the editable DSL.  A
@@ -629,6 +630,7 @@ class EditorService(
             "resource_report": self._resource_report,
             "apply_ai_patch": lambda: self._apply_ai_patch(payload),
             "apply_offline_draft": lambda: self._apply_ai_patch(payload),
+            "discard_offline_draft": lambda: self._discard_offline_draft(payload),
             "set_resource_budget": lambda: self._set_resource_budget(payload),
             "set_asset_settings": lambda: self._asset_settings(payload),
             "add_project_font": lambda: self._add_project_font(payload),
@@ -795,7 +797,10 @@ class EditorService(
         self._place_widget_at(float(payload.get("x", 8)), float(payload.get("y", 8)))
 
     def _select_ids(self, ids: list[str]) -> None:
-        self.selected_ids = [str(i) for i in ids if i]
+        selection = [str(i) for i in ids if i]
+        if selection != self.selected_ids:
+            self._end_edit_group()
+        self.selected_ids = selection
         self.selected_widget = self.selected_ids[0] if self.selected_ids else None
         self._update_property_panel()
         self._post_canvas_options()
@@ -807,6 +812,7 @@ class EditorService(
         if name == previous_page and not self._edit_scope and not self.run_mode:
             self._select_ids([])
             return
+        self._end_edit_group()
         self._edit_scope = None
         self.current_page = name
         if previous_page != name:

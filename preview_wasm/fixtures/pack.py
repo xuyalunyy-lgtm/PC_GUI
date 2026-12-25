@@ -434,10 +434,11 @@ def all_fixtures() -> tuple[SsimFixture, ...]:
     )
 
 
-def build_program(fixture: SsimFixture, *, generation: int = 1) -> dict[str, Any]:
-    ir = lower_project(fixture.dsl, generator_api_version=3)
+def build_program(fixture: SsimFixture, *, generation: int = 1, release: str = "9.5.0") -> dict[str, Any]:
+    ir = lower_project({**fixture.dsl, "lvgl_version": release.split(".")[0]}, generator_api_version=3)
     program = emit_preview_program(ir, generation=generation, page_name="main")
     payload = program.to_dict()
+    payload["lvgl_release"] = release
     payload["_fixture"] = {
         "id": fixture.id,
         "category": fixture.category,

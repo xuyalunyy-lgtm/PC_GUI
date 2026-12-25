@@ -484,6 +484,8 @@ function previewHarness() {
   const paints = [];
   const intents = [];
   const stageEvents = new Map();
+  const mode = { dataset: {} };
+  const retry = { addEventListener(name, callback) { this[name] = callback; } };
   const windowEvents = new Map();
   const stage = {
     dataset: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }),
@@ -521,7 +523,7 @@ function previewHarness() {
     URLSearchParams, performance, Blob, TextEncoder, AbortController, setTimeout, clearTimeout, fetch() {
       throw new Error("Use the controlled asset reader");
     },
-    document: { getElementById: (id) => id === "lvgl-canvas" ? canvas : id === "stage" ? stage : null },
+    document: { getElementById: id => ({"lvgl-canvas": canvas, stage, "preview-mode": mode, "retry-preview": retry})[id] || null },
     ImageData: class { constructor(data, w, h) { Object.assign(this, { data, width: w, height: h }); } },
     location: { hash: "", search: "?automation=1&defer_wasm=1" },
     addEventListener(name, handle) { windowEvents.set(name, [...(windowEvents.get(name) || []), handle]); },
@@ -536,6 +538,9 @@ function previewHarness() {
       buildSceneFromSnapshot(_snapshot, options) { return overlay(0, options.page); },
     },
     createLvglPreview: () => load.promise.then(() => createModule({ locateFile: (name) => path.join(dist, name) })),
+    createLvglPreview8: () => load.promise.then(() => require(path.join(dist, "lvgl8", "lvgl_preview.js"))({
+      locateFile: name => path.join(dist, "lvgl8", name),
+    })),
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
@@ -562,7 +567,7 @@ function previewHarness() {
   run("canvas_web/app.js");
   return {
     send: (message) => bridge.handleInbound(message), pixel: () => rgba, paints, canvas, load, domScenes, blits,
-    intents,
+    intents, mode, retry, sandbox,
     pointer(phase, clientX = 25) {
       const event = { pointerId: 1, button: 0, clientX, clientY: 20, target: stage, preventDefault() {} };
       if (phase === "down") stageEvents.get("pointerdown")(event);
@@ -590,6 +595,61 @@ function previewHarness() {
 
 const bluePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgYPiPAw0pCQCpcD/BFMrqcwAAAABJRU5ErkJggg==", "base64");
 const greenPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNg+M+AHQ0tCQDpMD/B9YBzjgAAAABJRU5ErkJggg==", "base64");
+
+for (const release of ["8.4.0", "9.5.0"]) {
+  const bundle = path.join(root, "preview_wasm/dist", release === "8.4.0" ? "lvgl8" : ".");
+  const load = require(path.join(bundle, "lvgl_preview.js"));
+
+  test(release + " empty encoder chain stays empty, pointer dispatches exactly one click", async () => {
+    const runtime = new Runtime();
+    runtime.module = await load();
+    const program = {
+      version: 2, generation: 1, screen: { width: 90, height: 64 },
+      ops: [{ op: "reset" }, { op: "create", handle: 1, object_id: "save", kind: "button", focusable: false },
+        { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 6, y: 8, w: 70, h: 36 },
+        { op: "commit" }],
+    };
+    const tick = () => runtime.module._js_preview_host_tick(runtime.host, 40);
+    try {
+      assert.equal(runtime.module._js_preview_lvgl_version(), release === "8.4.0" ? 80400 : 90500);
+      await runtime.applyProgram(program);
+      runtime.setFocusChain(program);
+      runtime.pollEvents();
+      runtime.setKey(Runtime.LV_KEY.ENTER, true); tick();
+      runtime.setKey(Runtime.LV_KEY.ENTER, false); tick();
+      assert.equal(runtime.focusedId(), "");
+      assert.ok(!runtime.pollEvents().some(e => e.code === Runtime.LV_EVENT.CLICKED));
+      runtime.setPointer(24, 22, true); tick();
+      runtime.setPointer(24, 22, false); tick();
+      const clicks = runtime.pollEvents().filter(e => e.code === Runtime.LV_EVENT.CLICKED);
+      assert.deepEqual(clicks.map(e => e.id), ["save"]);
+      assert.equal(runtime._programNeedsContinuousLoop({ ops: [
+        { op: "load_image", asset: "icon.gif", first_frame: true },
+      ] }), false);
+    } finally { runtime.destroy(); }
+  });
+
+  test(release + " a broken replacement cannot keep showing the previous PNG", async () => {
+    const runtime = new Runtime({ readAssetBytes: asset => asset === "green.png" ? greenPng : Uint8Array.of(1, 2) });
+    runtime.module = await load();
+    const frame = (generation, asset) => ({
+      version: 2, generation, screen: { width: 64, height: 48 }, resource_scope: "project",
+      ops: [{ op: "reset" }, { op: "create", kind: "image", object_id: "photo", handle: 1 },
+        { op: "attach", handle: 1, parent: 0 }, { op: "set_geometry", handle: 1, x: 4, y: 4, w: 8, h: 8 },
+        { op: "load_image", handle: 1, asset, align: "center" }, { op: "commit" }],
+    });
+    const pixel = () => Array.from(runtime.copyFrame().slice(2080, 2083));
+    try {
+      await runtime.applyProgram(frame(1, "green.png"));
+      assert.deepEqual(pixel(), [0, 255, 0]);
+      const next = frame(2, "unreadable.png");
+      const result = await runtime.applyDelta({ kind: "resource", base_generation: 1, generation: 2,
+        ops: next.ops.filter(op => op.op === "load_image") }, next);
+      assert.ok(result.warnings.some(w => w.asset === "unreadable.png"));
+      assert.notDeepEqual(pixel(), [0, 255, 0]);
+    } finally { runtime.destroy(); }
+  });
+}
 const bluePixel = [0, 0, 255, 255];
 const greenPixel = [0, 255, 0, 255];
 
@@ -894,6 +954,85 @@ function switchProgram(generation, runtimeRevision, checked, inputSequence = 0) 
     },
   };
 }
+
+function switchSdk(h, release, checked = false, generation = 1) {
+  // Deliberately collide on revision, run epoch, widget IDs and resource token.
+  const message = loadPreview("project", 12, 1);
+  Object.assign(message.options, { lvgl_release: release, wasm_preview: true, run_mode: true, run_epoch: 1, run_input_sequence: 0 });
+  h.send(message);
+  const program = switchProgram(generation, 1, checked);
+  program.lvgl_release = program.program.lvgl_release = release;
+  h.send(program);
+  return program;
+}
+
+test("only the latest SDK can paint and dispatch after 8→9→8 with unresolved loads and held input", { timeout: 10000 }, async () => {
+  const h = previewHarness();
+  try {
+    switchSdk(h, "8.4.0");
+    const obsolete8 = h.start();
+    const stale9 = switchSdk(h, "9.5.0", true, 99);
+    const obsolete9 = h.start();
+    switchSdk(h, "8.4.0");
+    h.load.resolve();
+    await Promise.all([obsolete8, obsolete9, h.start()]);
+    await h.waitForApply();
+    assert.ok(h.accepted());
+    assert.equal(h.runtime().lvglRelease, "8.4.0");
+    assert.equal(h.mode.textContent, "LVGL 8.4.0 · WASM");
+    assert.equal(h.value(), 0);
+    h.send(stale9);
+    assert.equal(h.snapshot().requested_generation, 1);
+    h.pointer("down");
+    assert.equal(h.intents.at(-1).lvgl_release, "8.4.0");
+    const count = h.intents.length;
+    switchSdk(h, "9.5.0", true);
+    assert.equal(h.canvas.hidden, true);
+    assert.equal(h.accepted(), false);
+    await h.start();
+    await h.waitForApply();
+    assert.equal(h.snapshot().painted_lvgl_release, "9.5.0");
+    assert.equal(h.value(), 1);
+    h.pointer("up");
+    assert.equal(h.intents.length, count, "a release must not reach the new kernel");
+    switchSdk(h, "8.4.0");
+    await h.start();
+    await h.waitForApply();
+    assert.equal(h.value(), 0);
+    assert.equal(h.snapshot().painted_lvgl_release, "8.4.0");
+    assert.equal(h.retry.hidden, true);
+  } finally { h.destroy(); }
+});
+
+test("a mismatched kernel blocks interaction and offers retry without showing old pixels", { timeout: 10000 }, async () => {
+  const h = previewHarness();
+  try {
+    h.load.resolve();
+    switchSdk(h, "9.5.0");
+    await h.start();
+    await h.waitForApply();
+    assert.ok(h.accepted());
+    const factory8 = h.sandbox.createLvglPreview8;
+    h.sandbox.createLvglPreview8 = h.sandbox.createLvglPreview;
+    const message = switchSdk(h, "8.4.0");
+    await h.start();
+    assert.ok(h.canvas.hidden);
+    assert.equal(h.accepted(), false);
+    assert.match(h.mode.textContent, /8\.4\.0.*近似布局/);
+    assert.equal(h.retry.hidden, false);
+    h.pointer("down");
+    h.pointer("up");
+    assert.deepEqual(h.intents, []);
+    h.sandbox.createLvglPreview8 = factory8;
+    h.retry.click();
+    h.send(message);
+    await h.start();
+    await h.waitForApply();
+    assert.ok(h.accepted());
+    assert.equal(h.snapshot().painted_lvgl_release, "8.4.0");
+    assert.equal(h.retry.hidden, true);
+  } finally { h.destroy(); }
+});
 
 test("transient switch value patches update checked state in real WASM", { timeout: 5000 }, async () => {
   const h = previewHarness();

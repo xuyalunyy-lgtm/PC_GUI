@@ -11,6 +11,7 @@
     banner: document.getElementById("banner"),
     canvas: document.getElementById("lvgl-canvas"),
     previewMode: document.getElementById("preview-mode"),
+    retryPreview: document.getElementById("retry-preview"),
     artboardRenderer: document.getElementById("artboard-renderer"),
     perfTelemetry: document.getElementById("perf-telemetry"),
     assetTelemetry: document.getElementById("asset-telemetry"),
@@ -74,10 +75,12 @@
       painted_runtime_revision: paintedFrame ? paintedFrame.target.runtimeRevision : -1,
       painted_page: paintedFrame ? paintedFrame.target.page : null,
       painted_resource_scope: paintedFrame ? paintedFrame.target.resourceScope : null,
+      painted_lvgl_release: paintedFrame ? previewRuntime?.lvglRelease : null,
       scene_document_revision: previewTarget.documentRevision,
       scene_runtime_revision: previewTarget.runtimeRevision,
       scene_page: previewTarget.page,
       scene_resource_scope: previewTarget.resourceScope,
+      scene_lvgl_release: previewTarget.release,
       frame_current: hasCurrentWasmFrame(),
     };
   }
@@ -92,6 +95,7 @@
       && state.scene_document_revision === revision
       && state.painted_runtime_revision === state.scene_runtime_revision
       && state.painted_page === state.scene_page
+      && state.painted_lvgl_release === state.scene_lvgl_release
       && state.painted_resource_scope === state.scene_resource_scope;
   }
 
@@ -169,6 +173,13 @@
   let previewBackend = "dom";
   let wasmStartPromise = null;
   let wasmReady = false;
+  // Delay initial loading until the document declares its SDK. Automation starts
+  // loading explicitly, after installing the fixture and measuring the overlay.
+  let wasmEnabled = new URLSearchParams(window.location.search).get("defer_wasm") !== "1";
+  const kernelScripts = new Map([
+    ["8.4.0", "/preview_wasm/dist/lvgl8/lvgl_preview.js"],
+    ["9.5.0", "/preview_wasm/dist/lvgl_preview.js"],
+  ]);
   let previewTarget = { documentRevision: NaN, runtimeRevision: -1, page: "", scenePage: "", resourceScope: "", runMode: false, runEpoch: 0 };
   let requestedFrame = null;
   let paintedFrame = null;
@@ -195,6 +206,7 @@
     const bridge = window.CanvasBridgeClient;
     const options = bridge.options || {};
     return options.wasm_preview !== false && target.documentRevision === bridge.revision
+      && target.release === (options.lvgl_release || "9.5.0")
       && target.document === bridge.snapshot
       && (!options.page || target.page === String(options.page))
       && target.scenePage === canvasPage(options, target.page)
@@ -218,6 +230,8 @@
     // Replacements sent as patches change both revision and scope; a
     // same-document migration changes only scope until its frame arrives.
     return !!(paintedFrame && bridge.snapshot === paintedFrame.target.document
+      && paintedFrame.target.release === previewTarget.release
+      && previewRuntime?.lvglRelease === previewTarget.release
       && canvasPage(bridge.options, previewTarget.page) === previewTarget.page
       && paintedFrame.target.scenePage === paintedFrame.target.page
        && (paintedFrame.target.page === String(bridge.options.page || previewTarget.page)
@@ -233,7 +247,8 @@
   }
 
   function canUseWasmInput() {
-    return !!(previewTarget.runMode && paintedFrame && !roots.canvas.hidden
+    return !!(wasmReady && previewTarget.runMode && paintedFrame && !roots.canvas.hidden
+      && previewRuntime?.lvglRelease === previewTarget.release
       && targetMatchesBridge(paintedFrame.target) && previewRuntime?.canReceiveInput()
       && previewRuntime.generation === paintedFrame.generation);
   }
@@ -260,7 +275,9 @@
     const runMode = !!options.run_mode;
     const runEpoch = options.run_epoch ?? 0;
     const wasmPreview = options.wasm_preview !== false;
-    const sameContext = previewTarget.wasmPreview === wasmPreview && previewTarget.documentRevision === documentRevision
+    const release = options.lvgl_release || "9.5.0";
+    const changeKernel = previewTarget.release !== release;
+    const sameContext = !changeKernel && previewTarget.wasmPreview === wasmPreview && previewTarget.documentRevision === documentRevision
       && previewTarget.document === bridge.snapshot
       && previewTarget.page === page && previewTarget.scenePage === scenePage && previewTarget.resourceScope === resourceScope;
     const sameInputContext = sameContext && previewTarget.runMode === runMode && previewTarget.runEpoch === runEpoch;
@@ -269,11 +286,16 @@
     if (Number.isFinite(revision) && revision < previousRuntime) return false;
     const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
     if (sameInputContext && runtimeRevision === previousRuntime) return true;
+    requestedFrame = null;
     if (!sameInputContext) {
       runInput.resetContext(options.run_input_sequence ?? 0);
     }
-    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope, runMode, runEpoch, wasmPreview };
-    requestedFrame = null;
+    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope, runMode, runEpoch, wasmPreview, release };
+    if (changeKernel) {
+      if (window.CanvasInteract.drag?.mode === "wasm_pointer") window.CanvasInteract.cancelDrag();
+      retireKernel();
+      if (wasmPreview && wasmEnabled) tryStartWasmPreview();
+    }
     if (fontRetryTimer) {
       clearTimeout(fontRetryTimer);
       fontRetryTimer = 0;
@@ -350,6 +372,7 @@
       severity = "";
     }
     previewBackend = kind || "dom";
+    if (roots.retryPreview) roots.retryPreview.hidden = !(severity && (kind === "dom" || severity === "error"));
     if (roots.previewMode) {
       roots.previewMode.textContent = label;
       roots.previewMode.dataset.kind = previewBackend;
@@ -395,38 +418,57 @@
     paintSceneKeepingWasm(
       window.CanvasRenderer.buildSceneFromSnapshot(bridge.snapshot, bridge.options)
     );
-    if (previewTarget.scenePage === previewTarget.page && previewBackend !== "wasm" && previewBackend !== "syncing") {
+    if (!wasmEnabled && previewTarget.scenePage === previewTarget.page && previewBackend !== "wasm" && previewBackend !== "syncing") {
       setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
     }
   }
 
+  function retireKernel() {
+    const previous = previewRuntime;
+    previewRuntime = null;
+    paintedFrame = null;
+    wasmReady = false;
+    wasmStartPromise = null;
+    previous?.destroy();
+    updateAssetTelemetry(null);
+  }
+
   function tryStartWasmPreview() {
+    wasmEnabled = true;
     if (wasmStartPromise) return wasmStartPromise;
-    if (!window.LvglPreviewRuntime || !roots.canvas) {
-      setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
+    const release = previewTarget.release;
+    if (!release) return Promise.resolve();
+    const scriptUrl = kernelScripts.get(release);
+    const unavailable = () => setPreviewMode("LVGL " + release + " 内核不可用 · 近似布局", "dom", "warning");
+    if (!window.LvglPreviewRuntime || !roots.canvas || !scriptUrl) {
+      unavailable();
       return Promise.resolve();
     }
-    previewRuntime = new window.LvglPreviewRuntime({
+    setPreviewMode("正在加载 LVGL " + release + "…", "loading");
+    const runtime = new window.LvglPreviewRuntime({
       canvas: roots.canvas,
-      scriptUrl: "/preview_wasm/dist/lvgl_preview.js",
+      scriptUrl, lvglRelease: release,
       onEvents: function (events) {
-        if (canUseWasmInput()) runInput.dispatchEvents(events, paintedFrame);
+        if (previewRuntime === runtime && canUseWasmInput()) runInput.dispatchEvents(events, paintedFrame);
       },
-      onAssets: updateAssetTelemetry,
-      onStatus: function (status) {
-        if (status === window.LvglPreviewRuntime.STATUS.LOADING) {
-          setPreviewMode("正在加载预览内核…", "loading");
-        }
+      onAssets: function (diag) {
+        if (previewRuntime === runtime) updateAssetTelemetry(diag);
       },
     });
-    wasmStartPromise = previewRuntime.load().then(function (ok) {
-      if (!ok) {
-        wasmStartPromise = null;
-        setPreviewMode("DOM 近似预览（WASM 未构建）", "dom", "warning");
+    previewRuntime = runtime;
+    wasmStartPromise = runtime.load().catch(() => false).then(function (ok) {
+      // Even an 8→9→8 round trip may complete its first load last.
+      if (runtime !== previewRuntime) {
+        runtime.destroy();
+        return;
+      }
+      if (!ok || runtime.lvglRelease !== release) {
+        retireKernel();
+        unavailable();
       } else {
         wasmReady = true;
         if (requestedFrame && isCurrentRequest(requestedFrame)) resumeWasmProgram();
-        else if (previewTarget.scenePage === previewTarget.page) setPreviewMode("LVGL WASM 就绪 · 等待预览帧", "loading");
+        else if (previewTarget.scenePage === previewTarget.page) setPreviewMode("LVGL " + release + " · 等待预览帧", "loading");
       }
     });
     return wasmStartPromise;
@@ -434,6 +476,7 @@
 
   function requestWasmProgram(program, delta, runtimeRevision, inputSequence) {
     if (window.CanvasBridgeClient.options.wasm_preview === false || !program || previewTarget.scenePage !== previewTarget.page
+        || (program.lvgl_release || "9.5.0") !== previewTarget.release
         || String(program.resource_scope || "") !== previewTarget.resourceScope
         || (program.initial_page && String(program.initial_page) !== previewTarget.page)
         || !targetMatchesBridge(previewTarget)) return;
@@ -464,12 +507,12 @@
     let deferred = false;
     const quietHotSync = frame.target.runMode && !resetInput && !fontRetry && delta?.kind === "hot"
       && hasPaintedWasmFrame() && !roots.canvas.hidden;
-    if (!quietHotSync) setPreviewMode("正在同步预览…", "syncing");
+    if (!quietHotSync) setPreviewMode("正在同步 LVGL " + frame.target.release + "…", "syncing");
     try {
       const options = {
         isCurrent: () => isCurrentRequest(frame),
         canStart: () => canApplyWasmFrame(frame),
-        onPaint: () => { paintedFrame = frame; },
+        onPaint: () => { if (isCurrentRequest(frame)) paintedFrame = frame; },
         retryFonts: fontRetry,
         yieldToUi: !frame.target.runMode,
         interactive: frame.target.runMode,
@@ -486,6 +529,7 @@
       if (!resetInput && !fontRetry && delta && delta.generation === frame.generation
           && (delta.kind === "hot" || delta.kind === "resource")
           && paintedFrame && paintedFrame.target.page === frame.target.page
+          && paintedFrame.target.release === frame.target.release
           && paintedFrame.target.resourceScope === frame.target.resourceScope
           && paintedFrame.target.document === frame.target.document
           && delta.base_generation === paintedFrame.generation && previewRuntime.generation === delta.base_generation) {
@@ -513,7 +557,7 @@
       if (!fontRetry && hasFontWarnings(warnings)) scheduleFontRetry(frame);
       else frame.settled = true;
       if (warnings.length) {
-        setPreviewMode("LVGL WASM 预览 · 部分资源缺失", "wasm", "warning");
+        setPreviewMode("LVGL " + frame.target.release + " · WASM · 部分资源缺失", "wasm", "warning");
         if (roots.previewMode) {
           const last = warnings[warnings.length - 1] || {};
           roots.previewMode.title = (last.asset ? (last.asset + " · ") : "")
@@ -523,7 +567,7 @@
           updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
         }
       } else {
-        setPreviewMode("LVGL WASM 实时预览", "wasm");
+        setPreviewMode("LVGL " + frame.target.release + " · WASM", "wasm");
         if (previewRuntime && previewRuntime.getAssetDiagnostics) {
           updateAssetTelemetry(previewRuntime.getAssetDiagnostics());
         }
@@ -535,7 +579,7 @@
       if (hasPaintedWasmFrame()) {
         setPreviewMode("LVGL 同步失败 · 保留上一帧", "wasm", "error");
       } else {
-        setPreviewMode("LVGL 同步失败 · DOM 降级", "dom", "error");
+        setPreviewMode("LVGL " + frame.target.release + " 同步失败 · 近似布局", "dom", "error");
       }
       if (roots.previewMode) roots.previewMode.title = String(err && err.message || err);
       if (window.console) console.error("LVGL preview", err);
@@ -744,12 +788,18 @@
   };
   window.CanvasBridgeClient.onPreviewProgram = function (message) {
     if (!message || Number(message.document_revision) !== previewTarget.documentRevision
+        || (message.lvgl_release && message.lvgl_release !== previewTarget.release)
         || String(message.page || "") !== previewTarget.page || !targetMatchesBridge(previewTarget)) return;
     const runtimeRevision = message.runtime_revision == null ? -1 : Number(message.runtime_revision);
     if (runtimeRevision < previewTarget.runtimeRevision
         || (message.program && String(message.program.resource_scope || "") !== previewTarget.resourceScope)) return;
     if (message.metrics && Number.isFinite(Number(message.metrics.preview_compile_ms))) {
       recordPerformance("compile_ms", Number(message.metrics.preview_compile_ms));
+    }
+    if (message.error && !message.program) {
+      requestedFrame = null;
+      previewRuntime?.cancelPendingApply();
+      setPreviewMode("LVGL " + previewTarget.release + " 编译失败 · 近似布局", "dom", "error");
     }
     if (message.error && roots.previewMode) roots.previewMode.title = String(message.error);
     requestWasmProgram(message.program, message.preview_delta, runtimeRevision, message.run_input_sequence ?? 0);
@@ -792,13 +842,13 @@
   window.addEventListener("resize", scheduleStageFit);
 
   setPreviewMode("DOM 近似预览（非真实 LVGL）", "dom");
-  // Real WebView2 automation first installs its fixed fixture and exercises
-  // the non-blocking overlay. It invokes CanvasApp.startWasmPreview() at the
-  // explicit WASM acceptance step, so an obsolete default-project program
-  // cannot delay the test handshake.
-  if (new URLSearchParams(window.location.search).get("defer_wasm") !== "1") {
+  roots.retryPreview?.addEventListener("click", function () {
+    requestedFrame = null;
+    runInput.resetContext(window.CanvasBridgeClient.options.run_input_sequence ?? 0);
+    retireKernel();
     tryStartWasmPreview();
-  }
+    window.CanvasBridgeClient.requestFullSync();
+  });
 
   window.CanvasBridgeClient.pullLoop();
   window.CanvasBridgeClient.ready();

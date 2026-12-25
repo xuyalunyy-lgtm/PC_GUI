@@ -114,6 +114,8 @@ class ProjectWorkbenchTests(unittest.TestCase):
             return response
         draft = preview()
         self.assertIs(service._document.spec, before)
+        self.assertEqual({row["property"] for row in draft["changes"] if row["page"] is None},
+                         {"width", "height"})
         service._select_ids(["edit"])
         with self.assertRaises(ValueError):
             service._apply_ai_patch(draft)
@@ -130,6 +132,83 @@ class ProjectWorkbenchTests(unittest.TestCase):
         service._undo_edit()
         self.assertEqual(service._document.spec, before)
         self.assertEqual(service.current_page, "main")
+
+    def test_button_size_and_move_are_local_reviewable_and_atomic(self):
+        service = EditorService()
+        self.addCleanup(service.destroy)
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release):
+                spec = project()
+                spec.update(lvgl_release=release, lvgl_version=release[0])
+                spec["pages"][0]["widgets"][1].update(width=110, height=38, x=4)
+                service._load_text(json.dumps(spec))
+                service._select_ids(["go"])
+                before = deepcopy(service._document.spec)
+                payload = {"revision": service._document.revision, "asset_context_token": service._resources.token,
+                           "prompt": "按钮改为 140×48，右移 8，背景改为 #123456"}
+                draft = service.handle_command({"name": "preview_offline_draft", "payload": payload})["result"]
+                self.assertTrue(draft["ok"], draft)
+                self.assertEqual(before, service._document.spec)
+                self.assertEqual({(r["page"], r["widget"]) for r in draft["changes"]}, {("main", "go")})
+                self.assertEqual({r["property"]: (r["before"], r["after"]) for r in draft["changes"]},
+                                 {"width": (110, 140), "height": (38, 48), "x": (4, 12), "bg_color": (None, "#123456")})
+                self.assertTrue(all(op["path"].startswith("/pages/0/widgets/1/") for op in draft["patch"]))
+                self.assertTrue(service.handle_command({"name": "apply_offline_draft", "payload": draft})["ok"])
+                self.assertEqual(service._document.spec["screen"], before["screen"])
+                self.assertEqual(service._document.spec["pages"][0]["widgets"][1]["x"], 12)
+                self.assertEqual(len(service._history), 1)
+                self.assertFalse(service.handle_command({"name": "apply_offline_draft", "payload": draft})["ok"])
+                service._undo_edit()
+                self.assertEqual(before, service._document.spec)
+
+    def test_offline_target_conflicts_and_unparsed_clauses_do_not_apply_partially(self):
+        spec = project()
+        spec["pages"][0]["widgets"].append({"id": "go_2", "type": "button"})
+        for prompt in ("改为 140×48，右移 8 并删除其他控件", "按钮改为 140×48，位置自动居中",
+                       "画布改为 320×240", "go 右移 8，edit 右移 3", "按钮改为 0×48，右移 8"):
+            with self.subTest(prompt=prompt), self.assertRaises(ValueError):
+                propose(spec, "main", ["go"], {"prompt": prompt})
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            propose(spec, "main", ["go"], {"prompt": "go_2 右移8"})
+        with self.assertRaisesRegex(ValueError, "目标按钮"):
+            propose(spec, "main", [], {"prompt": "按钮改为 140×48，右移 8"})
+        ops, _ = propose(spec, "main", [], {"prompt": "go_2 右移8"})
+        self.assertEqual(ops, [{"op": "add", "path": "/pages/0/widgets/4/x", "value": 8}])
+        spec["pages"][0]["widgets"][4]["locked"] = True
+        with self.assertRaisesRegex(ValueError, "锁定"):
+            propose(spec, "main", ["go", "go_2"], {"prompt": "右移8"})
+
+    def test_hvac_widget_id_does_not_trigger_global_template(self):
+        spec = project()
+        spec["pages"][0]["widgets"].append({"id": "hvac", "type": "button"})
+        ops, _ = propose(spec, "main", [], {"prompt": "hvac 140×48"})
+        self.assertEqual({op["path"] for op in ops}, {"/pages/0/widgets/4/width", "/pages/0/widgets/4/height"})
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            propose(spec, "main", ["go"], {"prompt": "hvac 140×48"})
+
+    def test_offline_cancel_and_switch_back_expire_draft_without_changing_document(self):
+        service = EditorService()
+        self.addCleanup(service.destroy)
+        service._load_text(json.dumps(project()))
+        service._select_ids(["go"])
+        before = service._document.spec
+        payload = {"revision": service._document.revision, "asset_context_token": service._resources.token,
+                   "prompt": "右移 8"}
+        def preview():
+            return service.handle_command({"name": "preview_offline_draft", "payload": payload})["result"]
+        draft = preview()
+        self.assertTrue(service.handle_command({"name": "discard_offline_draft", "payload": draft})["ok"])
+        with self.assertRaisesRegex(ValueError, "过期"):
+            service._apply_ai_patch(draft)
+        fresh = preview()
+        service._discard_offline_draft(draft)
+        self.assertEqual(service._ai_draft[0], fresh["draft_id"])
+        service._select_ids(["edit"])
+        service._select_ids(["go"])
+        with self.assertRaisesRegex(ValueError, "过期"):
+            service._apply_ai_patch(fresh)
+        self.assertIs(before, service._document.spec)
+        self.assertFalse(service._history)
 
     def test_sketch_geometry_and_model_patch_validation(self):
         image = Image.new("RGB", (96, 64), "white")

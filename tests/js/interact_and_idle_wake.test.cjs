@@ -182,6 +182,59 @@ test("multi-select drag ignores locked and hidden nodes and refreshes stage rect
   assert.equal(hidden.x, 140);
 });
 
+test("dragging either selected parent or child translates both once, with one LVGL root", () => {
+  for (const x of [115, 128]) {
+    const h = createInteractHarness();
+    const parent = { id: "box", type: "container", x: 10, y: 10, w: 130, h: 90 };
+    const child = { id: "label", parent: "box", x: 24, y: 20, w: 50, h: 24 };
+    h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [parent, child], selected_ids: ["label", "box"] });
+    h.down({ clientX: x, clientY: 75 });
+    h.move({ clientX: x + 20, clientY: 75 });
+    h.flushRaf();
+    assert.deepEqual([parent.x, child.x], [30, 44]);
+    h.up({ clientX: x + 20, clientY: 75 });
+    assert.deepEqual(h.transientCalls, [["begin", "box"], ["commit", "box"]]);
+    const move = h.intents.find(i => i.type === "move_many");
+    assert.equal(move.items.length, 1);
+    assert.equal(move.items[0].id, "box");
+    assert.equal(move.items[0].x, 30);
+  }
+});
+
+test("group drag excludes pinned descendants and layout items from the live preview", () => {
+  const h = createInteractHarness();
+  const nodes = [
+    { id: "box", type: "container", locked: true, x: 100, y: 10, w: 120, h: 80 },
+    { id: "child", parent: "box", x: 110, y: 20, w: 60, h: 20 },
+    { id: "managed", parent_layout: "grid", x: 230, y: 20, w: 50, h: 30 },
+    { id: "free", type: "button", x: 10, y: 10, w: 40, h: 20 },
+  ];
+  h.interact.setScene({ screen: { width: 320, height: 240 }, nodes, selected_ids: ["child", "managed", "free"] });
+  h.down({ clientX: 120, clientY: 65 });
+  h.move({ clientX: 140, clientY: 65 });
+  h.flushRaf();
+  assert.deepEqual(nodes.map(n => n.x), [100, 110, 230, 30]);
+  h.up({ clientX: 140, clientY: 65 });
+  assert.deepEqual(h.transientCalls, [["begin", "free"], ["commit", "free"]]);
+});
+
+test("cancel and zero displacement restore descendants without submitting a move", () => {
+  for (const cancel of [true, false]) {
+    const h = createInteractHarness();
+    const parent = { id: "box", type: "container", x: 10, y: 10, w: 130, h: 90 };
+    const child = { id: "label", parent: "box", x: 24, y: 20, w: 50, h: 24 };
+    h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [parent, child], selected_ids: ["box"] });
+    h.down({ clientX: 115, clientY: 75 });
+    h.move({ clientX: 135, clientY: 75 });
+    h.flushRaf();
+    if (cancel) h.keydown("Escape");
+    else h.up({ clientX: 115, clientY: 75 });
+    assert.deepEqual([parent.x, child.x], [10, 24]);
+    assert.equal(h.intents.some(i => i.type.startsWith("move")), false);
+    assert.deepEqual(h.transientCalls, [["begin", "box"], ["rollback", "box"]]);
+  }
+});
+
 test("WASM runtime idles after 45 clean frames, wakes on hot edits/encoder, and keeps delayed timelines alive", async () => {
   let rafCb = null;
   let rafCalls = 0;

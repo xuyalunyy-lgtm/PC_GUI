@@ -84,7 +84,8 @@ class InstantCanvasGuiTests(unittest.TestCase):
                 completed.set()
 
         self.app.bind_ui(on_ui)
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = str(Path(temporary) / "generated")
             self.app.last_generated_dir = Path(folder)
             accepted = self.app.handle_command({
                 "name": "generate",

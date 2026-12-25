@@ -111,18 +111,25 @@ def _capture_native(
     ninja = str(profile["ninja"])
     compiler = str(profile["compiler"])
     lvgl = str(profile["lvgl_root"])
-    build = HERE / "native-build-fixtures" / fixture.id
+    # All scenes share one LVGL build per release. Only the small capture program varies.
+    release = program.get("lvgl_release", "9.5.0")
+    build = HERE / "native-build-fixtures" / release
     build.mkdir(parents=True, exist_ok=True)
     gen_c = build / "capture.gen.c"
     gen_c.write_text(emit_native_capture_c(program), encoding="utf-8", newline="\n")
     cmake_lists = build / "CMakeLists.txt"
     cmake_lists.write_text(
         f'''cmake_minimum_required(VERSION 3.20)
-project(lvgl_preview_fixture_{fixture.id} C)
+project(lvgl_preview_fixture C)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LV_BUILD_CONF_PATH "{(HERE / "lv_conf.h").as_posix()}" CACHE STRING "" FORCE)
-add_subdirectory("{Path(lvgl).as_posix()}" "${{CMAKE_BINARY_DIR}}/lvgl")
+if("{release}" STREQUAL "8.4.0")
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+  set(LV_CONF_PATH "{(HERE / "lv_conf.h").as_posix()}" CACHE FILEPATH "" FORCE)
+  add_compile_definitions(PREVIEW_LVGL8=1)
+endif()
+add_subdirectory("{Path(lvgl).as_posix()}" "${{CMAKE_BINARY_DIR}}/lvgl" EXCLUDE_FROM_ALL)
 add_executable(preview_fixture_capture "{gen_c.as_posix()}" "{(HERE / "kernel" / "preview_host.c").as_posix()}")
 target_link_libraries(preview_fixture_capture PRIVATE lvgl)
 target_include_directories(preview_fixture_capture PRIVATE "{(HERE / "kernel").as_posix()}" "{Path(lvgl).as_posix()}" "{(Path(lvgl) / "src").as_posix()}")
@@ -137,7 +144,7 @@ target_include_directories(preview_fixture_capture PRIVATE "{(HERE / "kernel").a
         f"-DCMAKE_C_COMPILER={Path(compiler).as_posix()}",
         "-DCMAKE_BUILD_TYPE=Release",
     ])
-    subprocess.check_call([cmake, "--build", str(out_dir), "--parallel"])
+    subprocess.check_call([cmake, "--build", str(out_dir), "--parallel", "6"])
     executable = next(out_dir.rglob("preview_fixture_capture.exe"))
     frames = _clear_frames(fixture, out_rgba)
     subprocess.check_call([str(executable), str(out_rgba)], env={**os.environ, "PREVIEW_ASSET_DIR": str(asset_dir)})
@@ -240,11 +247,11 @@ def check_gif_frames(fixture: SsimFixture, program: dict, frames: dict[int, Path
             raise AssertionError(f"{label} {fixture.id}: frames at {before} and {after} ms are identical")
 
 
-def _run_failure_fixture(fixture: SsimFixture, node: Path) -> dict:
+def _run_failure_fixture(fixture: SsimFixture, node: Path, release: str) -> dict:
     """缺资源软失败 + 旧 generation 丢弃。"""
-    program = build_program(fixture, generation=2)
+    program = build_program(fixture, generation=2, release=release)
     script = HERE / "tests" / "failure_fixture_smoke.mjs"
-    program_path = ARTIFACTS / fixture.id / "program.json"
+    program_path = ARTIFACTS / release / fixture.id / "program.json"
     program_path.parent.mkdir(parents=True, exist_ok=True)
     program_path.write_text(json.dumps(program, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     asset_dir = fixture_asset_dir(program, require_all=False)
@@ -262,21 +269,21 @@ def _run_failure_fixture(fixture: SsimFixture, node: Path) -> dict:
     return {"passed": True, "wasm_only": True, **payload}
 
 
-def verify_fixture(fixture: SsimFixture, *, with_native: bool = True) -> dict:
+def verify_fixture(fixture: SsimFixture, *, with_native: bool = True, release: str = "9.5.0") -> dict:
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    profile = find_embedded_runtime() or {}
+    profile = find_embedded_runtime(release) or {}
     node = _node(profile)
-    wasm_dist = HERE / "dist" / "lvgl_preview.wasm"
+    wasm_dist = HERE / "dist" / ("lvgl8" if release == "8.4.0" else "") / "lvgl_preview.wasm"
     if not wasm_dist.is_file():
         raise FileNotFoundError("缺少 preview_wasm/dist；请先 python preview_wasm/build.py")
 
     if fixture.wasm_only:
-        return _run_failure_fixture(fixture, node)
+        return _run_failure_fixture(fixture, node, release)
 
-    program = build_program(fixture, generation=1)
+    program = build_program(fixture, generation=1, release=release)
     _check_masks(fixture, program)
     asset_dir = fixture_asset_dir(program)
-    out_dir = ARTIFACTS / fixture.id
+    out_dir = ARTIFACTS / release / fixture.id
     out_dir.mkdir(parents=True, exist_ok=True)
     wasm_frames = _capture_wasm(fixture, program, out_dir / "wasm.rgba", node, asset_dir)
     width, height = fixture.screen
@@ -330,12 +337,13 @@ def verify_fixture(fixture: SsimFixture, *, with_native: bool = True) -> dict:
     return {**worst, "fixture": fixture.id, "category": fixture.category, "checkpoints": results}
 
 
-def verify_pack(*, ids: list[str] | None = None, with_native: bool = True) -> list[dict]:
+def verify_pack(*, ids: list[str] | None = None, with_native: bool = True, release: str = "9.5.0") -> list[dict]:
     selected = [item for item in all_fixtures() if ids is None or item.id in ids]
     results = []
     for fixture in selected:
-        results.append(verify_fixture(fixture, with_native=with_native))
-    summary = ARTIFACTS / "summary.json"
+        results.append(verify_fixture(fixture, with_native=with_native, release=release))
+    summary = ARTIFACTS / release / "summary.json"
+    summary.parent.mkdir(parents=True, exist_ok=True)
     summary.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return results
 
@@ -344,9 +352,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--id", action="append", dest="ids", help="只跑指定 fixture id，可重复")
     parser.add_argument("--wasm-only", action="store_true", help="只捕获 WASM，不做 Native SSIM")
+    parser.add_argument("--release", choices=("8.4.0", "9.5.0"))
     args = parser.parse_args(argv)
     with_native = not args.wasm_only and os.environ.get("SSIM_WASM_ONLY", "").strip() not in {"1", "true", "yes"}
-    verify_pack(ids=args.ids, with_native=with_native)
+    for release in ([args.release] if args.release else ("8.4.0", "9.5.0")):
+        print(f"LVGL {release}")
+        if with_native and not find_embedded_runtime(release):
+            raise RuntimeError(f"LVGL {release} SDK missing")
+        verify_pack(ids=args.ids, with_native=with_native, release=release)
     return 0
 
 

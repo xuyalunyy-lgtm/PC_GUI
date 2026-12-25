@@ -9,6 +9,9 @@
     "preview_wasm/dist",
     "preview_wasm/js",
     "desktop/canvas_webview_host.cs",
+    "desktop/check_preview.cjs",
+    "docs/editor_movement_and_drafts.md",
+    "docs/firmware_delivery.md",
     "infrastructure/simulator_mp4.cpp",
     "LICENSE"
   ],

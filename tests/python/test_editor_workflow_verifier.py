@@ -20,6 +20,11 @@ def passing_report(run_id="this-run"):
         "frontend": {"requested_generation": 7, "painted_generation": 7, "scene_document_revision": 12, "painted_document_revision": 12},
     }}
     report["browser"]["checks"]["preview_render"]["program"] = {"document_revision": 12, "generation": 7}
+    report["browser"]["checks"]["preview_kernels"]["runs"] = [
+        {"release": release, "clicks": 1, "resting": [36, 104, 174, 255],
+         "pressed": [25, 204, 90, 255], "dragged_value": 80}
+        for release in ("8.4.0", "9.5.0", "8.4.0")
+    ]
     return report
 
 
@@ -37,6 +42,33 @@ def complete_mock_workflow(command, **kwargs):
 
 
 class EditorWorkflowVerifierTests(unittest.TestCase):
+    def test_publication_color_must_belong_to_the_edited_widget(self):
+        with tempfile.TemporaryDirectory() as folder:
+            delivery = Path(folder)
+            page = "lv_obj_add_style(page->save, &ui_style_first, LV_PART_MAIN);"
+            shared = """static const lv_style_const_prop_t ui_style_first_props[] = {
+    { UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), { .color = LV_COLOR_MAKE(0xCC, 0x22, 0x44) } },
+};
+LV_STYLE_CONST_INIT(ui_style_first, (void *)ui_style_first_props);
+"""
+            pool = delivery / "ui_styles.c"
+            pool.write_text(shared, encoding="utf-8")
+            self.assertTrue(verifier._published_palette_color(delivery, page, "save"))
+            self.assertFalse(verifier._published_palette_color(delivery, page, "other"))
+            self.assertFalse(verifier._published_palette_color(delivery, page.replace("first", "other"), "save"))
+            pool.write_text(shared.replace("BG_COLOR", "TEXT_COLOR") + shared.replace("first", "other"), encoding="utf-8")
+            self.assertFalse(verifier._published_palette_color(delivery, page, "save"))
+            inline = "lv_obj_set_style_bg_color(page->save, LV_COLOR_MAKE(0xCC, 0x22, 0x44), LV_PART_MAIN);"
+            self.assertTrue(verifier._published_palette_color(delivery, inline, "save"))
+
+    def test_dual_sdk_requires_real_pixels_single_click_and_held_slider(self):
+        for field, stale in (("release", "9.5.0"), ("resting", None), ("pressed", [36, 104, 174, 255]),
+                             ("clicks", 2), ("dragged_value", 25)):
+            with self.subTest(field=field):
+                report = passing_report()
+                report["browser"]["checks"]["preview_kernels"]["runs"][0][field] = stale
+                self.assertTrue(verifier.validate_workflow(report, "this-run"))
+
     def test_success_requires_every_behavior_and_current_preview(self):
         self.assertEqual(verifier.validate_workflow(passing_report(), "this-run"), [])
         for missing in verifier.REQUIRED_CHECKS:

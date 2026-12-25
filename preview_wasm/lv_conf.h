@@ -20,12 +20,23 @@
 #define LV_USE_FLEX 1
 #define LV_USE_GRID 1
 #define LV_USE_GIF 1
+#ifdef PREVIEW_LVGL8
+#define LV_USE_PNG 1
+#define LV_USE_FONT_COMPRESSED 1
+#define LV_MEM_CUSTOM 1
+#define LV_USE_LARGE_COORD 1
+#define LV_DISP_DEF_REFR_PERIOD 16
+#define LV_INDEV_DEF_READ_PERIOD 16
+#define LV_FONT_SIMSUN_16_CJK 1
+#define LV_FONT_DEFAULT &lv_font_montserrat_14
+#else
 #define LV_USE_LODEPNG 1
 #define LV_USE_FS_MEMFS 1
 #define LV_FS_MEMFS_LETTER 'M'
 #define LV_USE_BINFONT 1
 #define LV_USE_TINY_TTF 1
 #define LV_TINY_TTF_FILE_SUPPORT 0
+#endif
 #define LV_USE_VECTOR_GRAPHIC 0
 #define LV_USE_THORVG_INTERNAL 0
 #define LV_USE_THORVG_EXTERNAL 0
@@ -62,10 +73,12 @@
 #define LV_FONT_MONTSERRAT_44 1
 #define LV_FONT_MONTSERRAT_46 1
 #define LV_FONT_MONTSERRAT_48 1
+#ifndef PREVIEW_LVGL8
 #define LV_FONT_SOURCE_HAN_SANS_SC_14_CJK 1
 #define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 1
 /* 与 SDL 模拟器一致：工程默认中文，Montserrat 作字体会显示缺字方块。 */
 #define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_14_cjk
+#endif
 
 #define LV_BUILD_EXAMPLES 0
 #define LV_BUILD_DEMOS 0

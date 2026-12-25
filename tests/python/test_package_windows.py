@@ -2,15 +2,59 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import package_windows as package
 
 
 class PortablePackagePlanTests(unittest.TestCase):
+    def test_unreadable_webview_host_rebuilds_in_stage_after_references(self):
+        relative = Path("runtime/webview2/sdk/CanvasWebViewHost.exe")
+        self.assertEqual(package.base_runtime_copies()[-1].destination, relative)
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / relative
+            destination.parent.mkdir(parents=True)
+
+            def compile_host(*, sdk_directory):
+                self.assertEqual(sdk_directory, destination.parent)
+                destination.write_bytes(b"recompiled")
+                return destination, []
+
+            module = SimpleNamespace(ensure_webview2_host=compile_host)
+            with patch.dict(sys.modules, {"desktop.webview2_embed": module}), \
+                    patch.object(package.shutil, "copy2", side_effect=PermissionError):
+                package._copy_runtime_file(relative, destination, relative)
+                self.assertEqual(destination.read_bytes(), b"recompiled")
+                with self.assertRaises(PermissionError):
+                    package._copy_runtime_file(relative, destination, relative)
+                with self.assertRaises(PermissionError):
+                    package._copy_runtime_file(relative, Path(tmp) / "loader.dll", Path("loader.dll"))
+
+    def test_package_requires_both_kernel_hashes_and_the_offline_check(self):
+        from desktop.package_diagnostics import kernel_hashes
+        config = json.loads(package.CONFIG_FILE.read_text(encoding="utf-8"))
+        self.assertIn("desktop/check_preview.cjs", config["readonly_data"])
+        self.assertIn("preview_wasm/dist", config["readonly_data"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lvgl8").mkdir()
+            (root / "lvgl_preview.wasm").write_bytes(b"nine")
+            with self.assertRaises(FileNotFoundError):
+                kernel_hashes(root)
+            legacy = root / "lvgl8/lvgl_preview.wasm"
+            legacy.write_bytes(b"eight")
+            original = kernel_hashes(root)
+            self.assertEqual(set(original), {"8.4.0", "9.5.0"})
+            legacy.write_bytes(b"wrong")
+            changed = kernel_hashes(root)
+            self.assertNotEqual(original["8.4.0"], changed["8.4.0"])
+            self.assertEqual(original["9.5.0"], changed["9.5.0"])
+
     def test_images_include_example_references_without_unrelated_imports(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

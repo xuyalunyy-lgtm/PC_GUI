@@ -14,14 +14,14 @@ python -m venv build/package-venv
 .\build\package-venv\Scripts\python.exe scripts/package_windows.py
 ```
 
-按 `bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 准备本机运行时即可打包；不必安装 emsdk，但 `preview_wasm/dist/` 必须通过校验。上面的宿主准备命令按当前 C# 源码编译 `CanvasWebViewHost.exe`；若旧宿主正被窗口使用，请先保存、关闭该窗口再重试，不要强制结束进程。`--plan` 只检查本地输入，不安装依赖、不重编宿主；打包脚本不会下载工具链。
+按 `bootstrap_runtime.ps1 -SkipBuild -SkipEmsdk` 准备本机运行时即可打包。无需安装 emsdk，已有的 `preview_wasm/dist/` 必须通过校验。宿主准备命令会按当前 C# 源码编译 `CanvasWebViewHost.exe`。打包时若现有宿主拒绝读取，脚本会使用本机 .NET 编译器和三个已复制的 SDK DLL 在暂存目录重新编译，保留原宿主。`--plan` 只检查本地输入。打包脚本不下载工具链或 WebView2 依赖。
 
 默认输出在 Git 主工作树的 `build/windows/`，即使从关联工作树打包也使用同一个出口。源码、网页、SDK 和 `source_commit` 均来自执行打包的工作树。脚本打印最终的绝对路径：
 
 - `build/windows/dist/LVGLGui/`：可直接运行的完整目录。
 - `build/windows/LVGLGui-windows-x64.zip`：便携分发包。
 - `build/windows/LVGLGui-windows-x64.zip.sha256`：压缩包 SHA-256。
-- `build/windows/dist/LVGLGui/package-manifest.json`：包括 `source_commit`、`source_dirty`、`preview_wasm_sha256`、图片和运行环境文件清单。`source_dirty: true` 表示打的是该提交之上的工作区，不是该提交的原样产物；保留工作区改动以便复现。
+- `build/windows/dist/LVGLGui/package-manifest.json` 包括 `source_commit`、`source_dirty`、图片和运行环境文件清单。`preview_wasm_sha256_by_release` 分别记录 8.4.0 和 9.5.0 的内核哈希，`preview_wasm_sha256` 仍记录 9.5.0 的值。`source_dirty: true` 表示包含工作区改动，复现时请保留这些改动。
 - `build/windows/dist/LVGLGui/README.txt`：Windows 用户使用说明；`licenses/INDEX.txt` 索引随附许可证。
 
 PyInstaller、中间文件和待发布的包在输出目录内的临时目录构建。构建和文件校验成功后才一起替换应用、ZIP 和校验和；遇到未认领的输出会停止，替换失败则恢复原包。发布前请关闭正在运行的便携程序。若发布进程异常退出，`.publish-previous` 中可能保有上次发布，检查并恢复后再重试。
@@ -33,7 +33,7 @@ PyInstaller、中间文件和待发布的包在输出目录内的临时目录构
 
 启动编辑器不再把内置图片复制到旧共享目录；工程图片不放在程序安装位置。冻结包的自检分别验证随包原图、工程图片和字体转换。跨工程切换与共享图片确认迁入可用 `python scripts/verify_project_resources.py --exe build/windows/dist/LVGLGui/LVGLGui.exe` 实测。
 
-`runtime/` 保持在 EXE 旁，包含 LVGL Native 源码、CMake、Ninja、LLVM-MinGW、SDL2 x64、字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。LLVM-MinGW 随包保留 Windows x64 模拟器所需的编译器、库和 sysroot；不提供其他目标架构的交叉编译环境，不影响导出源码供板卡工具链使用。
+基础包 EXE 旁的 `runtime/` 包含字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL。配套 Native SDK 提供 LVGL 源码、CMake、Ninja、LLVM-MinGW 和 SDL2 x64。LLVM-MinGW 随包保留 Windows x64 模拟器所需的编译器、库和 sysroot。其他目标架构需使用板卡自己的交叉编译环境。
 
 两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；不打包演示用的截图 GIF。9.5.0 不打包 examples 和 demos。两个版本均排除重复的 CMSIS 包及内置字体制作素材，保留编译用的字体源和随附许可证。
 
@@ -47,7 +47,7 @@ LVGL 9.5.0 和 8.4.0 工程都可直接点「添加控件 → 基础 → 视频�
 
 目标机器仍需 .NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。包内的 SDK DLL 不是浏览器运行时；当前包使用系统 Evergreen，不复制开发机的已安装浏览器目录。
 
-构建脚本检查 Native 工具路径、主要资源存在性及打包后的 WASM 哈希/源 JS 一致性。它不自动启动 GUI，也不重新编译 LVGL/WASM；交付前应从产物目录验证启动、示例、中文预览、生成 C 代码和一次 Native 编译，并至少在未安装 Python 的 Windows 环境验证启动。
+构建脚本核对原生工具路径、主要资源和两套 WASM 的完整性。9.5.0 使用 `_internal/preview_wasm/dist/`，8.4.0 使用其中的 `lvgl8/` 子目录。打包前应先完成两套内核的构建。交付前还需用冻结版程序测试启动、示例、中文预览和 C 代码生成，并在未安装 Python 的 Windows 环境验证启动。
 
 对解压后的同一份 EXE 先跑自检和 200／2,000 控件功能烟测（各 1 轮、1 次混合操作），再跑保存/导出、资源迁移和 Native 启停工作流。最后在固定机器上单独跑完整性能门槛：
 
@@ -92,9 +92,14 @@ LVGLGui.exe sdk-status
 
 ### R5 分层自检与离线叠加验收
 
+基础版的 `--skip-ui` 自检使用包内 Node 和两套真实内核。每版均会核对资源地址与内容，生成中文字库，模拟首次加载失败后重试，读取内核自报版本并检查首帧像素和一次点击。报告中查看 `checks.preview_8.4.0`、`checks.preview_9.5.0` 及 `checks.generators`。安装配套 SDK 后，`--verify-native-compile` 会逐版编译并链接 Windows 模拟器，结果在 `native_compiles`。这项验证不涉及硬件。
+
+要验证实际 WebView2 窗口中的跨工程切换，运行下方的基础版工作流，查看 `preview_kernels` 中 8.4.0 → 9.5.0 → 8.4.0 的记录。
+
 ```powershell
 # 1. 仅验证基础包（不装 SDK 时 native_sdk_state=not_installed，基础功能与中文字体全量实测）
 python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --skip-ui --output artifacts/package_verify_base
+python scripts/verify_editor_workflow.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --output artifacts/package_preview --timeout 180
 
 # 2. 在隔离数据目录离线叠加 Native SDK 并实测原生编译
 python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-sdk build/windows/LVGLGui-native-sdk-windows-x64.zip --verify-native-compile --skip-ui --output artifacts/package_verify_sdk

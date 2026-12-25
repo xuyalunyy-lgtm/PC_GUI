@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,15 +38,14 @@ def find_emsdk() -> Path | None:
     return None
 
 
-def find_lvgl() -> Path:
-    profile = _profile()
-    value = profile.get("lvgl_root")
-    if value and (Path(value) / "lvgl.h").is_file():
-        return Path(value).resolve()
-    candidates = sorted((ROOT / "runtime").glob("lvgl-9.*"), reverse=True)
-    if candidates:
-        return candidates[0].resolve()
-    raise SystemExit("未找到随附的 LVGL 9.x 源码")
+def find_lvgl(release: str = "9.5.0") -> Path:
+    from infrastructure.lvgl_simulator import find_embedded_runtime
+
+    profile = find_embedded_runtime(release) or {}
+    path = Path(profile.get("lvgl_root") or ROOT / "runtime" / f"lvgl-{release}")
+    if not (path / "lvgl.h").is_file():
+        raise SystemExit(f"未找到 LVGL {release} 源码")
+    return path.resolve()
 
 
 def _tool(name: str) -> str:
@@ -72,7 +72,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False) -> Path:
+def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False, release: str = "9.5.0") -> Path:
     emsdk = find_emsdk()
     if emsdk is None:
         raise SystemExit("未找到 emsdk 5.0.0，请先安装到 runtime\\emsdk 或设置 EMSDK")
@@ -85,70 +85,93 @@ def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False) -> Path:
     if "5.0.0" not in version:
         raise SystemExit(f"emsdk 版本不匹配，期望 5.0.0，实际: {version}")
 
-    lvgl = find_lvgl()
+    lock = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
+    if release not in lock["lvgl_versions"]:
+        raise ValueError(f"不支持的 LVGL 版本 {release}")
+    lvgl = find_lvgl(release)
+    factory = "createLvglPreview8" if release == "8.4.0" else "createLvglPreview"
     cmake = _tool("cmake")
     ninja = _tool("ninja")
-    build_dir = BUILD_DEFAULT
+    build_dir = BUILD_DEFAULT / release
     if clean and build_dir.is_dir():
         shutil.rmtree(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # emcc writes an intermediate module, then optimises it in place. Never
+    # expose that intermediate to a running editor or a verification job.
+    stage = build_dir / "publish"
 
     emcmake = emsdk / "upstream" / "emscripten" / "emcmake.bat"
     configure = [
         cmake, "-S", str(HERE), "-B", str(build_dir), "-G", "Ninja",
         f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
+        f"-DPREVIEW_RELEASE={release}", f"-DPREVIEW_FACTORY={factory}",
         f"-DLVGL_DIR={lvgl.as_posix()}",
-        f"-DPREVIEW_WASM_OUT_DIR={out_dir.as_posix()}",
+        f"-DPREVIEW_WASM_OUT_DIR={stage.as_posix()}",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
     ]
     print("配置 LVGL WASM…")
     _run_batch(emcmake, configure, cwd=ROOT)
     print("编译 LVGL WASM…")
-    subprocess.check_call([cmake, "--build", str(build_dir), "--config", "Release", "--parallel"], cwd=ROOT)
+    jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or "6"
+    subprocess.check_call([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs], cwd=ROOT)
 
-    js_out = out_dir / "lvgl_preview.js"
-    wasm_out = out_dir / "lvgl_preview.wasm"
+    js_out = stage / "lvgl_preview.js"
+    wasm_out = stage / "lvgl_preview.wasm"
     if not js_out.is_file() or not wasm_out.is_file():
         raise SystemExit(
-            f"构建完成但未在输出目录生成 lvgl_preview.js/.wasm: {out_dir}"
+            f"构建完成但未在输出目录生成 lvgl_preview.js/.wasm: {stage}"
         )
 
     runtime_src = HERE / "js" / "lvgl_preview_runtime.js"
-    runtime_out = out_dir / "lvgl_preview_runtime.js"
+    runtime_out = stage / "lvgl_preview_runtime.js"
     shutil.copy2(runtime_src, runtime_out)
-    lock = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
     metadata = {
         **lock,
         "emcc": version,
-        "out_dir": str(out_dir),
+        "lvgl_version": release,
+        "factory": factory,
+        "flags": [flag.replace("createLvglPreview", factory) for flag in lock["flags"]],
         "artifacts": {
             js_out.name: {"bytes": js_out.stat().st_size, "sha256": _sha256(js_out)},
             wasm_out.name: {"bytes": wasm_out.stat().st_size, "sha256": _sha256(wasm_out)},
             runtime_out.name: {"bytes": runtime_out.stat().st_size, "sha256": _sha256(runtime_out)},
         },
     }
-    (out_dir / "build-info.json").write_text(
+    (stage / "build-info.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
-    (out_dir / "THIRD_PARTY_LICENSES.txt").write_text(
-        "LVGL 9.5.0 — MIT License — https://github.com/lvgl/lvgl\n"
+    (stage / "THIRD_PARTY_LICENSES.txt").write_text(
+        f"LVGL {release} — MIT License — https://github.com/lvgl/lvgl\n"
         "Emscripten runtime — MIT License — https://github.com/emscripten-core/emscripten\n",
         encoding="utf-8", newline="\n",
     )
-    print(f"已生成 {js_out} ({js_out.stat().st_size} bytes)")
-    print(f"已生成 {wasm_out} ({wasm_out.stat().st_size} bytes)")
-    print(f"已生成 {runtime_out} ({runtime_out.stat().st_size} bytes)")
-    return js_out
+    # Copy across volumes first. Each final file replacement is local and
+    # atomic; the metadata is published last so readers can check the set.
+    with tempfile.TemporaryDirectory(dir=out_dir.parent, prefix=".lvgl-preview-") as temp:
+        names = [*metadata["artifacts"], "THIRD_PARTY_LICENSES.txt", "build-info.json"]
+        for name in names:
+            shutil.copy2(stage / name, Path(temp) / name)
+        for name in names:
+            (Path(temp) / name).replace(out_dir / name)
+    for name, info in metadata["artifacts"].items():
+        print(f"已生成 {out_dir / name} ({info['bytes']} bytes)")
+    return out_dir / js_out.name
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=OUT_DEFAULT)
     parser.add_argument("--clean", action="store_true")
+    releases = json.loads(LOCK_FILE.read_text(encoding="utf-8"))["lvgl_versions"]
+    parser.add_argument("--release", choices=releases, help="仅构建指定版本，默认构建两版")
     args = parser.parse_args(argv)
-    build(args.out.resolve(), clean=args.clean)
+    for release in ([args.release] if args.release else releases):
+        directory = args.out.resolve()
+        if release == "8.4.0":
+            directory /= "lvgl8"
+        build(directory, clean=args.clean, release=release)
     return 0
 
 

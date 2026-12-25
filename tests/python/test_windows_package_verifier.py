@@ -14,6 +14,19 @@ from tests.python.test_webview2_automation import _passing_report
 from scripts.automation import webview2_automation
 
 
+def _passing_self_test(*, native=False):
+    releases = {"8.4.0": [2], "9.5.0": [2, 3, 4]}
+    checks = {"generators": {"ok": True, "detail": releases}}
+    compiled = {}
+    for release in releases:
+        checks["preview_" + release] = {"ok": True, "detail": {
+            "release": release, "mode": "wasm", "clicks": 1, "retry": True, "frame_sha256": "0" * 64}}
+        if native:
+            compiled[release] = {"release": release, "sha256": "1" * 64, "size_bytes": 1024}
+    return {"ok": True, "frozen": True, "errors": [], "checks": checks,
+            "native_compile_verified": native, "native_compiles": compiled}
+
+
 class WindowsPackageVerifierTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -27,7 +40,7 @@ class WindowsPackageVerifierTests(unittest.TestCase):
         def run(command, **kwargs):
             if "--self-test-json" in command:
                 report_path = Path(command[command.index("--self-test-json") + 1])
-                data = {"ok": True, "frozen": True, "errors": []} if self_test is None else self_test
+                data = _passing_self_test() if self_test is None else self_test
             else:
                 report_path = Path(command[command.index("--automation-result") + 1])
                 scenario_path = Path(command[command.index("--automation-scenario") + 1])
@@ -55,6 +68,23 @@ class WindowsPackageVerifierTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(run.call_count, 1)
         self.assertIn("missing WebView2", result["errors"][0])
+
+    def test_single_kernel_wrong_version_and_missing_first_click_are_rejected(self):
+        for change in ({"release": "9.5.0"}, {"mode": "dom"}, {"clicks": 0}, {"clicks": 2}, {"retry": False}):
+            report = _passing_self_test()
+            report["checks"]["preview_8.4.0"]["detail"].update(change)
+            with self.subTest(change=change), patch.object(verifier, "_run_process", side_effect=self.runner(report)):
+                result = verifier.verify_package(self.exe, output=self.output, skip_ui=True)
+                self.assertFalse(result["ok"])
+                self.assertIn("8.4.0", result["errors"][0])
+
+    def test_global_success_cannot_mask_one_missing_native_build(self):
+        report = _passing_self_test(native=True)
+        del report["native_compiles"]["8.4.0"]
+        with patch.object(verifier, "_run_process", side_effect=self.runner(report)):
+            result = verifier.verify_package(self.exe, output=self.output, skip_ui=True, verify_native_compile=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("8.4.0", result["errors"][0])
 
     def test_unfrozen_self_test_is_not_accepted_as_package_evidence(self):
         with patch.object(verifier, "_run_process", side_effect=self.runner({"ok": True, "frozen": False})) as run:

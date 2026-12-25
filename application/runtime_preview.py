@@ -129,11 +129,22 @@ class RuntimePreview(PreviewCompiler):
         mode = str(state_name or "default").strip().lower()
         if mode not in valid:
             raise ValueError(f"不支持的状态预览模式：{mode}")
+        if self.preview_state_mode != mode:
+            self._bump_runtime_state_revision()
         self.preview_state_mode = mode
         self.render_preview()
         label_map = {"default": "默认（关闭状态预览）", "pressed": "按下态", "focused": "聚焦态", "checked": "选中态", "disabled": "禁用态", "edited": "编辑态"}
         self._set_status(f"画布状态预览：{label_map[mode]}")
         return {"ok": True, "preview_state_mode": mode}
+
+    def _preview_source(self, spec: dict, page: str | None, run_mode: bool) -> dict:
+        """Share the same ephemeral view between the overlay and asynchronous LVGL renderer."""
+        spec = self._localized_view(spec)
+        if not run_mode:
+            return self._state_preview_view(spec, str(page or ""))
+        view = self._runtime_project_view(spec, mutable_page=str(page or ""))
+        self._apply_runtime_data_to_project(view)
+        return project_for_display(view)
 
     def build_preview_scene(
         self,
@@ -152,14 +163,7 @@ class RuntimePreview(PreviewCompiler):
         # The document remains the source of truth for design/save/generate.
         # Only a run-mode render sees the small per-page runtime overlay.
         font_design = spec
-        spec = self._localized_view(spec)
-        if selected_run_mode:
-            preview_source = self._runtime_project_view(spec, mutable_page=str(selected_page or ""))
-        else:
-            preview_source = self._state_preview_view(spec, str(selected_page or ""))
-        if selected_run_mode:
-            self._apply_runtime_data_to_project(preview_source)
-            preview_source = project_for_display(preview_source)
+        preview_source = self._preview_source(spec, selected_page, selected_run_mode)
 
         scene = build_scene(
             preview_source,
@@ -248,7 +252,7 @@ class RuntimePreview(PreviewCompiler):
         revision: int,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """Update only touched leaf widget nodes in O(k) instead of rebuilding the whole page."""
-        if self.run_mode or self._canvas_locale:
+        if self.run_mode or self._canvas_locale or self.preview_state_mode != "default":
             return None
         affected_ids = [str(wid) for wid in (change_set.get("widget_ids") or []) if wid]
         if not affected_ids or len(affected_ids) > 32:
@@ -401,6 +405,7 @@ class RuntimePreview(PreviewCompiler):
         }
 
     def _canvas_options_payload(self) -> dict[str, Any]:
+        target = project_target(self._document.spec)
         selected = list(self.selected_ids or [])
         if not selected and self.selected_widget:
             selected = [self.selected_widget]
@@ -408,7 +413,8 @@ class RuntimePreview(PreviewCompiler):
             "page": self.current_page,
             "asset_context_token": self._resources.token,
             "selected_ids": selected,
-            "wasm_preview": project_target(self._document.spec).wasm_preview,
+            "wasm_preview": target.wasm_preview,
+            "lvgl_release": target.release,
             "layout_assist": bool(self._layout_assist) or self._preview_display_mode == "compare",
             "grid_enabled": bool(self.grid_enabled.get()),
             "grid_size": self._grid_size(),
@@ -426,6 +432,11 @@ class RuntimePreview(PreviewCompiler):
             return
         options = options if options is not None else self._canvas_options_payload()
         if options != self._published_canvas_options:
+            if (not self.run_mode and self.preview_state_mode != "default" and self._published_canvas_options
+                    and options["selected_ids"] != self._published_canvas_options.get("selected_ids")):
+                self._bump_runtime_state_revision()
+                self._push_instant_canvas()
+                return
             self._published_canvas_options = options
             self._canvas_host.post_json({"type": "options", "options": options})
 
@@ -486,6 +497,7 @@ class RuntimePreview(PreviewCompiler):
             and intent.get("page") == self.current_page
             and intent.get("document_revision") == self._document.revision
             and intent.get("resource_scope") == self._resources.token
+            and intent.get("lvgl_release", "9.5.0") == project_target(self._document.spec).release
         )
 
     def _apply_wasm_events(self, intent: dict[str, Any]) -> None:
@@ -1566,10 +1578,16 @@ class RuntimePreview(PreviewCompiler):
         self._runtime_state_revision = int(self._runtime_state_revision) + 1
 
     def _clear_runtime_page_state(self) -> None:
-        if self._runtime_page_state or self._runtime_component_state:
-            self._runtime_page_state.clear()
-            self._runtime_component_state.clear()
-            self._bump_runtime_state_revision()
+        """Opening another document or switching kernels starts a fresh interaction session."""
+        self._runtime_page_state.clear()
+        self._runtime_component_state.clear()
+        self._runtime_history.clear()
+        self._run_focus_id = None
+        self._run_input_sequence = 0
+        self._run_epoch += 1
+        self._presentation_session = self._run_epoch
+        self.preview_state_mode = "default"
+        self._bump_runtime_state_revision()
 
     def _prune_runtime_page_state_for_bindings(self, spec: dict[str, Any]) -> None:
         """Invalidate only runtime fields that a design edit made data-owned.
@@ -1640,6 +1658,10 @@ class RuntimePreview(PreviewCompiler):
 
     def _invalidate_runtime_page_state(self, before: dict[str, Any], after: dict[str, Any]) -> None:
         """Drop only runtime fields whose design source actually changed."""
+        if project_target(before).release != project_target(after).release:
+            self._runtime_data.reset_overrides()
+            self._clear_runtime_page_state()
+            return
         if not self._runtime_page_state and not self._runtime_component_state:
             return
         old_pages = {

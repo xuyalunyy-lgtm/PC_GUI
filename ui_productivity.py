@@ -69,7 +69,8 @@ def main() -> int:
     gen.add_argument("--strict", action="store_true", help="将缺失图片等资源问题升级为错误并阻断生成")
     from codegen.board_scaffolds import BOARD_TARGET_IDS
     gen.add_argument("--board-target", choices=sorted(BOARD_TARGET_IDS))
-    gen.add_argument("--compile-check", action="store_true", help="使用随包 clang 严格编译预检，失败不发布")
+    gen.add_argument("--compile-check", action="store_true",
+                     help="随包 clang C99 语法检查，优先用输出目录的 lv_conf.h，否则用默认宏。失败不发布，未编译链接或上板")
     for action in ("pack", "unpack"):
         archive = sub.add_parser(action, help="打包或展开 .lvglproj.zip")
         archive.add_argument("source", type=Path)

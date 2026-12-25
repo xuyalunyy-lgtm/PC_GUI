@@ -36,6 +36,29 @@ def design():
 class DisplayProfileTests(unittest.TestCase):
     TEST_SUITES = {"test_resource_import_save_as_reopen_and_target_export": "integration"}
 
+    def test_manual_preflight_missing_sdk_keeps_unchecked_export_available(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("application.editor_service.SETTINGS_PATH", Path(tmp) / "settings.json"):
+            editor = EditorService()
+            try:
+                spec = design()
+                spec.pop("image_variants")
+                spec["pages"][0]["widgets"] = [{"id": "title", "type": "label", "text": "Ready"}]
+                spec.update(lvgl_release="9.5.0", generator_api_version=2)
+                editor._load_text(json.dumps(spec))
+                out = Path(tmp) / "ui"
+                with patch("application.compile_check.find_embedded_runtime", return_value=None):
+                    check = editor._preflight_export({"compile_check": True})
+                    self.assertEqual(check["compile_check"], "unavailable")
+                    self.assertEqual(check["compile_scope"]["config"], "required_lvgl_config")
+                    self.assertIn("prepare_runtime", check["compile_message"])
+                    self.assertFalse(out.exists())
+                    failed = editor._publish_export(editor._capture_export(str(out), {"compile_check": True}))
+                    self.assertFalse(failed["ok"])
+                    self.assertFalse(out.exists())
+                    self.assertTrue(editor.generate_files(str(out))["ok"])
+            finally:
+                editor.shutdown_lifecycle()
+
     def test_export_preflight_checks_gallery_and_draft_without_applying_either(self):
         editor = EditorService()
         self.addCleanup(editor.shutdown_lifecycle)
@@ -112,7 +135,8 @@ class DisplayProfileTests(unittest.TestCase):
             editor._undo_edit()
             self.assertEqual(editor.read_spec()["lvgl_version"], "9")
             editor._redo_edit()
-            self.assertFalse(editor._canvas_options_payload()["wasm_preview"])
+            self.assertTrue(editor._canvas_options_payload()["wasm_preview"])
+            self.assertEqual(editor._canvas_options_payload()["lvgl_release"], "8.4.0")
             saved = root / "copy" / "test.json"
             result = editor._command_save({"_picked_save_path": str(saved)}, save_as=True)
             self.assertTrue(result["ok"], result)
@@ -120,7 +144,11 @@ class DisplayProfileTests(unittest.TestCase):
                              {"power.png", "power2.png", "power4.png"})
             self.assertTrue(editor._command_open_file({"path": str(saved)})["ok"])
             self.assertEqual(editor.read_spec()["lvgl_release"], "8.4.0")
-            self.assertNotIn("preview_program", editor.build_preview_scene(run_mode=True))
+            program = editor.build_preview_scene(run_mode=True)["preview_program"]
+            self.assertEqual(program["lvgl_release"], "8.4.0")
+            self.assertEqual(program["screen"], {"width": 800, "height": 480})
+            self.assertTrue(any(op["op"] == "load_image" and op["asset"].endswith("power2.png")
+                                for op in program["ops"]))
             output = root / "delivery"
             result = editor.generate_files(str(output))
             self.assertTrue(result["ok"], result)
@@ -129,6 +157,9 @@ class DisplayProfileTests(unittest.TestCase):
             self.assertEqual((manifest["lvgl_version"], manifest["lvgl_release"]), ("8", "8.4.0"))
             self.assertTrue((output / "ui_lvgl8.h").is_file())
             editor._set_display_target({"target": None, "lvgl_release": "9.5.0"})
+            scene = editor.build_preview_scene(run_mode=True)
+            self.assertEqual(scene["preview_program"]["lvgl_release"], "9.5.0")
+            self.assertNotIn("preview_delta", scene)
             result = editor.generate_files(str(output))
             self.assertTrue(result["ok"], result)
             self.assertEqual([p.name for p in (output / "dependencies/images").iterdir()], ["power.png"])

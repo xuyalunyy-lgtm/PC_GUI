@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""24 类控件同屏 Native/WASM 固定帧 SSIM 验证。"""
+"""双版本全控件同屏 Native/WASM 固定帧 SSIM 验证。"""
 from __future__ import annotations
 
-import json
-import os
-import subprocess
+import argparse
 import sys
 from pathlib import Path
 
@@ -20,58 +18,25 @@ from preview_wasm.fixtures.all_widgets import (
     SCREEN_H,
     SCREEN_W,
     build_all_widgets_program,
-    emit_native_capture_c,
 )
 from preview_wasm.ssim import compare_screenshots
-from preview_wasm.verify_fixture_pack import fixture_asset_dir
+from preview_wasm.fixtures.pack import SsimFixture
+from preview_wasm.verify_fixture_pack import _capture_native, _capture_wasm, _node, fixture_asset_dir
 
 
-def verify_all_widgets(*, threshold: float = 0.98) -> dict:
-    profile = find_embedded_runtime() or {}
+def verify_all_widgets(*, threshold: float = 0.98, release: str = "9.5.0") -> dict:
+    profile = find_embedded_runtime(release)
     if not profile:
-        raise RuntimeError("embedded runtime missing")
-    cmake = str(profile["cmake"])
-    ninja = str(profile["ninja"])
-    compiler = str(profile["compiler"])
-    lvgl = str(profile["lvgl_root"])
-
-    program = build_all_widgets_program(generation=1)
+        raise RuntimeError(f"LVGL {release} SDK missing")
+    program = build_all_widgets_program(generation=1, release=release)
     asset_dir = fixture_asset_dir(program)
-    artifacts = ROOT / "artifacts" / "preview_consistency" / "all_widgets"
+    artifacts = ROOT / "artifacts" / "preview_consistency" / "all_widgets" / release
     artifacts.mkdir(parents=True, exist_ok=True)
-    program_path = artifacts / "preview_program.json"
-    program_path.write_text(json.dumps(program, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-    gen_c = HERE / "tests" / "all_widgets_capture.gen.c"
-    gen_c.write_text(emit_native_capture_c(program), encoding="utf-8", newline="\n")
-
-    # Pass the selected SDK to the portable native capture target.
-    build = HERE / "native-build-all-widgets"
-    subprocess.check_call([
-        cmake, "-S", str(build), "-B", str(build / "out"), "-G", "Ninja",
-        f"-DLVGL_DIR={Path(lvgl).as_posix()}",
-        f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}",
-        f"-DCMAKE_C_COMPILER={Path(compiler).as_posix()}",
-        "-DCMAKE_BUILD_TYPE=Release",
-    ])
-    subprocess.check_call([cmake, "--build", str(build / "out"), "--parallel"])
-    executable = next((build / "out").rglob("preview_all_widgets_capture.exe"))
-
+    fixture = SsimFixture("all_widgets", "全控件", "normal", threshold, 32, (SCREEN_W, SCREEN_H), {})
     native_raw = artifacts / "native.rgba"
     wasm_raw = artifacts / "wasm.rgba"
-    subprocess.check_call([str(executable), str(native_raw)], env={**os.environ, "PREVIEW_ASSET_DIR": str(asset_dir)})
-
-    node = ROOT / "runtime" / "emsdk" / "node" / "22.16.0_64bit" / "bin" / "node.exe"
-    if not node.is_file():
-        node = Path(profile["font_node"])
-    subprocess.check_call([
-        str(node),
-        str(HERE / "tests" / "capture_program.mjs"),
-        str(program_path),
-        str(wasm_raw),
-        "--asset-dir",
-        str(asset_dir),
-    ])
+    _capture_wasm(fixture, program, wasm_raw, _node(profile), asset_dir)
+    _capture_native(fixture, program, native_raw, profile, asset_dir)
 
     expected = SCREEN_W * SCREEN_H * 4
     if native_raw.stat().st_size != expected or wasm_raw.stat().st_size != expected:
@@ -85,9 +50,13 @@ def verify_all_widgets(*, threshold: float = 0.98) -> dict:
     result = compare_screenshots(native_png, wasm_png, artifacts / "report", threshold=threshold)
     if not result["passed"]:
         raise RuntimeError(f"all-widgets Native/WASM SSIM {result['ssim']:.6f} < {threshold}")
-    print(f"all-widgets Native/WASM SSIM: {result['ssim']:.6f}")
+    print(f"LVGL {release} all-widgets Native/WASM SSIM: {result['ssim']:.6f}")
     return result
 
 
 if __name__ == "__main__":
-    verify_all_widgets()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", choices=("8.4.0", "9.5.0"))
+    args = parser.parse_args()
+    for version in ([args.release] if args.release else ("8.4.0", "9.5.0")):
+        verify_all_widgets(release=version)

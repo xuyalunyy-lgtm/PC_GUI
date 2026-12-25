@@ -96,6 +96,80 @@ class Batch1StabilityTests(unittest.TestCase):
             self.svc._apply_canvas_move_many({"items": [{"id": "free", "x": 5, "y": 5}]})
         self.assertEqual(self.svc._document.revision, revision)
 
+    def test_nudge_skips_locked_ancestors_and_managed_items_and_preserves_grid_steps(self):
+        self.svc._select_ids(["inner", "pinned", "r1"])
+        revision = self.svc._document.revision
+        self.svc.nudge("Right")
+        self.assertEqual(self.svc._document.revision, revision)
+        self.assertEqual(len(self.svc._history), 0)
+        self.svc._select_ids(["inner", "pinned", "r1", "wide"])
+        self.svc.grid_enabled.set(True)
+        self.svc.grid_size_var.set(4)
+        self.svc.nudge("Right", 1)
+        self.assertEqual((self._widget("wide")["x"], self._widget("wide")["width"]), (40, "50%"))
+        self.assertEqual(self._widget("inner")["x"], 8)
+        self.assertEqual(self._widget("pinned")["x"], 200)
+        self.assertNotIn("x", self._widget("r1"))
+        for wid in ("inner", "pinned", "r1"):
+            self.assertIn(wid, self.svc.status.cget("text"))
+
+    def test_parent_and_child_translate_once_in_both_sdk_versions(self):
+        from domain.project import widget_abs_xy
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release):
+                spec = _spec()
+                spec.update(lvgl_version=release[0], lvgl_release=release)
+                spec["pages"][0]["widgets"][0]["locked"] = False
+                self.svc._load_text(json.dumps(spec))
+                self.svc._select_ids(["inner", "panel"])
+                self.svc.nudge("Right")
+                self.assertEqual(self._widget("panel")["x"], 11)
+                self.assertEqual(self._widget("inner")["x"], 8)
+                self.svc._apply_canvas_move_many({"items": [
+                    {"id": "panel", "x": 21, "y": 10}, {"id": "inner", "x": 29, "y": 18},
+                ]})
+                widgets = self.svc._document.spec["pages"][0]["widgets"]
+                self.assertEqual(widget_abs_xy(self._widget("inner"), widgets), (29, 18))
+                self.assertEqual(self._widget("panel")["x"], 21)
+                self.assertEqual(len(self.svc._history), 2)
+                self.svc._undo_edit()
+                self.assertEqual(self._widget("panel")["x"], 11)
+
+    def test_noop_move_or_reorder_keeps_history_and_revision(self):
+        revision = self.svc._document.revision
+        self.svc.grid_enabled.set(True)
+        self.svc._apply_canvas_move_many({"items": [{"id": "free", "x": 200, "y": 20}]})
+        self.svc._apply_canvas_geometry_intent({"type": "move", "id": "free", "x": 200, "y": 20})
+        self.svc._apply_canvas_layout_move({"id": "r1", "target_id": "r2", "layout": "flex"})
+        self.svc._apply_canvas_layout_move({"id": "r2", "target_id": "r1", "layout": "grid"})
+        self.assertEqual(self.svc._document.revision, revision)
+        self.assertFalse(self.svc._history)
+        self.svc._apply_canvas_layout_move({"id": "r2", "target_id": "r1", "layout": "flex"})
+        self.assertEqual(self.svc._document.spec["pages"][0]["widgets"][-1]["id"], "r1")
+        self.assertEqual(len(self.svc._history), 1)
+
+    def test_layout_swap_checks_ancestor_lock_target_lock_and_run_mode(self):
+        spec = _spec()
+        row, first, second = spec["pages"][0]["widgets"][-3:]
+        row["layout"] = {"type": "grid", "columns": ["1fr", "1fr"], "rows": ["40"]}
+        first["grid"] = {"column": 0, "row": 0}
+        second["grid"] = {"column": 1, "row": 0}
+        intent = {"id": "r1", "target_id": "r2", "layout": "grid"}
+        for target in (row, first, second):
+            target["locked"] = True
+            self.svc._load_text(json.dumps(spec))
+            self.svc._apply_canvas_layout_move(intent)
+            self.assertFalse(self.svc._history)
+            target.pop("locked")
+        self.svc._load_text(json.dumps(spec))
+        with mock.patch.object(self.svc, "run_mode", True):
+            self.svc._apply_canvas_layout_move(intent)
+        self.assertFalse(self.svc._history)
+        self.svc._apply_canvas_layout_move(intent)
+        self.assertEqual(self._widget("r1")["grid"]["column"], 1)
+        self.assertEqual(self._widget("r2")["grid"]["column"], 0)
+        self.assertEqual(len(self.svc._history), 1)
+
     def test_percent_width_widget_moves_and_keeps_its_percentage(self) -> None:
         self.svc._apply_canvas_geometry_intent({"type": "move", "id": "wide", "x": 12, "y": 190})
         wide = self._widget("wide")
@@ -130,6 +204,9 @@ class Batch1StabilityTests(unittest.TestCase):
         first = self.root / "first.json"
         self.assertTrue(self.svc._command_save({"_picked_save_path": str(first)}, save_as=True)["ok"])
         held = self.svc._document.spec  # e.g. a preview worker's snapshot
+        self.svc._record_export_settings(folder=self.root / "out", board_target="esp_idf", compile_check=True)
+        copied_key = self.svc._project_export_key(self.root / "copy.json")
+        self.svc.project_export_settings[copied_key] = {"folder": "previous-owner"}
         held_id = held["project_id"]
         revision = self.svc._document.revision
         saved = self.svc._command_save({"_picked_save_path": str(self.root / "copy.json")}, save_as=True)
@@ -137,6 +214,8 @@ class Batch1StabilityTests(unittest.TestCase):
         self.assertEqual(held["project_id"], held_id, "the previous root must stay untouched")
         self.assertIsNot(self.svc._document.spec, held)
         self.assertNotEqual(self.svc._document.spec["project_id"], held_id)
+        self.assertEqual(self.svc.last_export_settings, {})
+        self.assertTrue(self.svc.project_export_settings[self.svc._project_export_key(first)]["compile_check"])
         self.assertEqual(self.svc._document.revision, revision)
         self.assertFalse(self.svc._dirty)
 

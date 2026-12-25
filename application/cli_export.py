@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+from application.firmware_delivery import publish_firmware_delivery
 from domain.generation import resolve_generation_target
 from domain.generator_versions import parse_api_version
 from domain.project import normalize_project, validate_spec
@@ -72,14 +73,19 @@ def publish_cli_project(args: argparse.Namespace, *, generate, set_property, ver
             raise ChangeRejected(f"input project changed during export: {args.spec}")
 
     def compile_stage(staging):
-        from application.compile_check import CompileCheckError, check_generated_c
+        from application.compile_check import CompileCheckError, check_generated_c, compile_scope
+        from domain.lvgl_targets import project_target
         conf = output / "lv_conf.h"
+        config = conf if conf.is_file() else None
+        scope = compile_scope(project_target(spec).release, config)
+        print(scope["summary"], file=sys.stderr)
         try:
-            check_generated_c(staging, normalize_project(spec, copy_data=False), config=conf if conf.is_file() else None)
+            check_generated_c(staging, normalize_project(spec, copy_data=False), config=config)
         except CompileCheckError as exc:
             for issue in exc.issues:
                 print(f"{issue['message']} [{issue['dsl_path']}]", file=sys.stderr)
             raise
+        return scope
 
     with prepare_export(output, spec, emit=lambda staging: generate(spec, staging, preserve=True, resources=resources),
                         verify=verify, compile_check=compile_stage if checked else None) as prepared:
@@ -91,6 +97,12 @@ def publish_cli_project(args: argparse.Namespace, *, generate, set_property, ver
         # Everything that can fail happens before publishing: a published export reports success.
         written = [args.output / path.relative_to(output) for path in prepared.paths]
         publish_files(files, document=document_path, output=output, guard=guard)
+        if not tuning:
+            delivery = publish_firmware_delivery(output, prepared)
+            if "delivery_error" in delivery:
+                print("warning: 完整导出已完成，复制目录未更新：" + delivery["delivery_error"], file=sys.stderr)
+            elif "delivery_path" in delivery:
+                print("固件复制目录 " + delivery["delivery_path"], file=sys.stderr)
         for path in written:
             print(path)
     return 0

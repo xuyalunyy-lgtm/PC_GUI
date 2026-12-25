@@ -26,7 +26,16 @@ from infrastructure import publication as p
 registry, document, output = map(Path, sys.argv[1:4])
 p._registry_path = lambda: registry
 operation = sys.argv[4]
-if operation in ('crash', 'committed', 'crash-before', 'crash-after'):
+if operation == 'delivery-crash':
+    original = p._apply
+    def abort_package(journal, entry, index, registry):
+        original(journal, entry, index, registry)
+        if index == 1:
+            os._exit(37)
+    p._apply = abort_package
+    names = ('.agent-gui/firmware-delivery.json', 'firmware/ui_generated.h', '\\u66f4\\u65b0\\u6e05\\u5355.md')
+    p.publish_files({output/name: (p.file_digest(output/name), b'new package') for name in names}, output=output)
+elif operation in ('crash', 'committed', 'crash-before', 'crash-after'):
     original = p._apply
     at = int(sys.argv[5]) if operation.startswith('crash-') else 2
     def apply(journal, entry, index, registry):
@@ -316,6 +325,21 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(self.deleted.read_bytes(), b'obsolete')
                 self.assertFalse(self.created.exists())
                 self._clean()
+
+    def test_crashed_delivery_restores_sources_guide_and_comparison_baseline(self):
+        self.output = self.root / 'full-delivery'
+        files = [self.output / name for name in
+                 ('.agent-gui/firmware-delivery.json', 'firmware/ui_generated.h', '更新清单.md')]
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'old package')
+        self._crash('delivery-crash')
+        self.assertEqual(files[0].read_bytes(), b'new package')
+        self.assertEqual(files[2].read_bytes(), b'old package')
+        pub.recover_publication(output=self.output)
+        self.assertTrue(all(path.read_bytes() == b'old package' for path in files))
+        self.assertEqual(self.document.read_bytes(), b'old DSL')
+        self._clean()
 
     def _assert_rolled_back(self):
         self.assertEqual(self.document.read_bytes(), b'old DSL')

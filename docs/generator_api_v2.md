@@ -19,7 +19,7 @@ out/
 
 1. 链接 `ui_generated` 静态库与 LVGL。
 2. 在 `user/ui_user_hooks.c` 的 `ui_user_hooks_configure` 中填写回调与 `on_lifecycle`。
-3. 调用：
+3. 每个实例保留一份独立的回调表。在路由销毁前，表的地址必须保持有效。以下代码适用于当前作用域覆盖路由整个生命周期的情况。
 
 ```c
 ui_project_hooks_t hooks = {0};
@@ -30,7 +30,11 @@ ui_router_t *router = ui_router_create(parent, &hooks, user_data);
 4. 用枚举更新绑定字段：`ui_page_main_set_text(page, UI_PAGE_MAIN_TEXT_TITLE, "Hi");`
 5. 销毁：`ui_router_destroy(router);`
 
+STM32CubeIDE 示例把回调表保存在 `ui_board_app_t` 中，`ui_board_start` 会配置并绑定回调。ESP-IDF 示例的 `ui_esp_start` 接收调用方持有的表。直接调用底层 `ui_router_create` 时，若无需绑定业务回调，可明确把第二个参数设为 `NULL`。
+
 ## 接入板级构建
+
+采用独立目录导出再手动复制时，请参阅[固件复制与更新](firmware_delivery.md)。以下说明适用于完整导出目录。
 
 Generator API v2、v3、v4 都生成 `ui_generated` 静态库。在已有 `lvgl::lvgl` 目标的板级 CMake 工程中，假设导出目录为 `ui/`：
 

@@ -14,6 +14,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class GeneratorApiV2Tests(unittest.TestCase):
+    def test_lvgl8_keyboard_focus_preserves_the_requested_outline(self):
+        spec = {"framework": "lvgl", "lvgl_release": "8.4.0", "generator_api_version": 2,
+                "screen": {"width": 160, "height": 80}, "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [
+                    {"id": "power", "type": "switch", "styles": [
+                        {"part": "main", "state": "focused", "props": {"outline_color": "#FF00CC",
+                         "outline_width": 4, "outline_opa": 255}}]}]}]}
+        with tempfile.TemporaryDirectory() as folder:
+            generate(spec, Path(folder))
+            source = (Path(folder) / "pages/ui_page_home.c").read_text(encoding="utf-8")
+            self.assertIn("LV_PART_MAIN | LV_STATE_FOCUSED)", source)
+            self.assertIn("LV_PART_MAIN | LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY)", source)
+
     def test_lvgl9_defaults_to_api_v2_tree(self) -> None:
         spec = {
             "project": "demo",
@@ -259,6 +272,87 @@ class GeneratorApiV2Tests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "requires a boolean"):
             validate_spec(spec)
+
+
+class BoardHooksNativeTests(unittest.TestCase):
+    TEST_SUITE = "e2e"
+
+    def test_starter_callbacks_lvgl8(self):
+        self._check_starters("8.4.0")
+
+    def test_starter_callbacks_lvgl9(self):
+        self._check_starters("9.5.0")
+
+    def _check_starters(self, release):
+        import shutil
+        from application.firmware_delivery import publish_firmware_delivery
+        from application.project_export import prepare_export
+        from infrastructure.lvgl_simulator import find_embedded_runtime
+        from infrastructure.publication import publish_files
+        profile = find_embedded_runtime(release)
+        if not profile:
+            self.skipTest(f"Native LVGL {release} SDK required")
+        button = {"id": "save", "type": "button", "text": "Save",
+                  "events": {"clicked": {"action": "callback", "name": "on_save"}}}
+        spec = {"project": "hooks", "framework": "lvgl", "lvgl_release": release,
+                "generator_api_version": 2, "screen": {"width": 160, "height": 80}, "initial_page": "home",
+                "pages": [{"name": "home", "widgets": [button]},
+                          {"name": "settings", "widgets": [{"id": "title", "type": "label", "text": "Settings"}]}]}
+        hooks = b"""#include "ui_user_hooks.h"
+unsigned calls[2];
+const ui_page_home_hooks_t *expected[2];
+static void count(ui_page_home_t *page, lv_event_t *event, void *context) {
+    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
+    for (int n = 0; n < 2; n++) if (page->hooks == expected[n]) calls[n]++;
+}
+void ui_user_hooks_configure(ui_project_hooks_t *hooks) { hooks->home.on_save = count; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "ui"
+            conf = root / "lv_conf.h"
+            conf.write_text("#define LV_MEM_SIZE (1024 * 1024)\n")
+            key = "LV_CONF_PATH" if release.startswith("8.") else "LV_BUILD_CONF_PATH"
+            (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
+project(hooks C CXX)
+add_subdirectory("{Path(profile['lvgl_root']).as_posix()}" sdk)
+add_subdirectory(ui)
+add_executable(probe "{(ROOT / 'tests/fixtures/board_hooks.c').as_posix()}" esp_start.c ui/stm32cubeide/ui_board_glue.c)
+target_include_directories(probe PRIVATE ui/stm32cubeide)
+target_link_libraries(probe PRIVATE ui_generated)
+""", encoding="utf-8")
+            for width in (104, 140):
+                button["width"] = width
+                generate({**spec, "board_target": "esp_idf"}, root / "esp")
+                guide = (root / "esp/board/esp_idf/README_ESP_IDF.md").read_text("utf-8")
+                (root / "esp_start.c").write_text(guide.split("```c\n", 1)[1].split("```", 1)[0], encoding="utf-8")
+                stm = {**spec, "board_target": "stm32cubeide"}
+                full = root / "full"
+                with prepare_export(full, stm, emit=lambda stage: generate(stm, stage, preserve=True)) as prepared:
+                    publish_files(prepared.files, output=full)
+                    delivery = publish_firmware_delivery(full, prepared)
+                    self.assertIn("delivery_path", delivery, delivery)
+                package = Path(delivery["delivery_path"])
+                shutil.copytree(package / "firmware", out, dirs_exist_ok=True)
+                shutil.copytree(package / "board", out, dirs_exist_ok=True)
+                # Drive a host-side build of only the copied firmware sources.
+                shutil.copy(full / "CMakeLists.txt", out)
+                user = out / "user/ui_user_hooks.c"
+                if width == 104:
+                    shutil.copytree(package / "user_template", out / "user")
+                    user.write_bytes(hooks)
+                self.assertEqual(user.read_bytes(), hooks)
+                for command in (
+                    [profile["cmake"], "-S", ".", "-B", "build", "-G", "Ninja",
+                     f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={profile['compiler']}",
+                     f"-DCMAKE_CXX_COMPILER={Path(profile['compiler']).with_name('clang++.exe')}",
+                     f"-D{key}={conf.as_posix()}", "-DCONFIG_LV_BUILD_EXAMPLES=OFF", "-DCONFIG_LV_BUILD_DEMOS=OFF"],
+                    [profile["cmake"], "--build", "build", "--target", "probe", "--parallel", "4"],
+                    [root / "build/probe.exe"],
+                ):
+                    result = subprocess.run(command, cwd=root, capture_output=True, timeout=420)
+                    self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])
+                self.assertEqual(result.stdout.strip(), b"STM32=4 ESP=4")
 
 
 class GeneratorApiV2NativeTests(unittest.TestCase):

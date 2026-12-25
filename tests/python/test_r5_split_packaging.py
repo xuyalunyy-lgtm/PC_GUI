@@ -294,6 +294,12 @@ class SplitPackagePlanAndDiagnosticsTests(unittest.TestCase):
                 self.assertTrue(data["checks"]["native_sdk"]["skipped"])
                 self.assertFalse(data["native_compile_verified"])
                 self.assertTrue(data["checks"]["chinese_fonts"]["ok"])
+                for release in TARGETS:
+                    check = data["checks"]["preview_" + release]["detail"]
+                    self.assertEqual((check["release"], check["mode"], check["clicks"]), (release, "wasm", 1))
+                    self.assertTrue(check["retry"])
+                    self.assertIn(release, data["checks"]["generators"]["detail"])
+                self.assertIn("preview_wasm/dist/lvgl8/lvgl_preview.wasm", data["checks"]["http_assets"]["detail"])
 
                 # Same base edition with --require-native-sdk MUST fail
                 report_req = root / "self-test-req.json"
@@ -321,6 +327,7 @@ class SplitPackagePlanAndDiagnosticsTests(unittest.TestCase):
                 self.assertFalse(data_c["checks"]["native_sdk"]["ok"])
 
     def test_verifier_native_sdk_overlay_flow(self) -> None:
+        from tests.python.test_windows_package_verifier import _passing_self_test
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             exe = root / "LVGLGui.exe"
@@ -335,12 +342,9 @@ class SplitPackagePlanAndDiagnosticsTests(unittest.TestCase):
                     out = Path(cmd[cmd.index("--self-test-json") + 1])
                     with_sdk = "--require-native-sdk" in cmd
                     out.write_text(json.dumps({
-                        "ok": True,
-                        "frozen": True,
+                        **_passing_self_test(native="--verify-native-compile" in cmd),
                         "edition": "base",
                         "native_sdk_state": "installed" if with_sdk else "not_installed",
-                        "native_compile_verified": "--verify-native-compile" in cmd,
-                        "errors": [],
                     }), encoding="utf-8")
                 return {"exit_code": 0, "timed_out": False}
 

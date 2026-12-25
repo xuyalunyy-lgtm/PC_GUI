@@ -43,8 +43,8 @@ class WorkspaceSettingsMixin:
                             entry["lvgl_release"] = str(raw_entry["lvgl_release"])
                         if raw_entry.get("project_lvgl_release"):
                             entry["project_lvgl_release"] = str(raw_entry["project_lvgl_release"])
-                        if "compile_check" in raw_entry:
-                            entry["compile_check"] = bool(raw_entry["compile_check"])
+                        if isinstance(raw_entry.get("compile_check"), bool):
+                            entry["compile_check"] = raw_entry["compile_check"]
                         if entry.get("folder") or entry.get("board_target"):
                             cleaned_map[str(raw_key).casefold()] = entry
                     self.project_export_settings = cleaned_map
@@ -136,8 +136,17 @@ class WorkspaceSettingsMixin:
     def last_export_settings(self) -> dict[str, Any]:
         key = self._project_export_key()
         if key is None:
-            return dict(self._session_export_settings) if self._session_export_settings.get("_doc_open_rev") == self._document_open_revision else {}
-        return dict(self.project_export_settings.get(key) or {})
+            if self._session_export_settings.get("_doc_open_rev") != self._document_open_revision:
+                return {}
+            entry = dict(self._session_export_settings)
+        else:
+            entry = dict(self.project_export_settings.get(key) or {})
+        # The SDK can also change outside the editor. Opening or cancelling
+        # the dialog must not mutate the persisted preferences.
+        if entry.get("project_lvgl_release") and entry["project_lvgl_release"] != project_target(self._document.spec).release:
+            entry.pop("lvgl_release", None)
+            entry.pop("project_lvgl_release")
+        return entry
 
     def _recent_projects_payload(self) -> list[dict[str, Any]]:
         # Avoid touching disk / disconnected network shares on every ui_state projection.
@@ -239,13 +248,8 @@ class WorkspaceSettingsMixin:
         merged["folder"] = folder
         if "board_target" not in merged and remembered.get("board_target"):
             merged["board_target"] = remembered["board_target"]
-        current_proj_release = project_target(self._document.spec).release
         if "lvgl_release" not in merged and remembered.get("lvgl_release"):
-            saved_base = remembered.get("project_lvgl_release")
-            if saved_base and saved_base != current_proj_release:
-                self._clear_remembered_lvgl_override()
-            else:
-                merged["lvgl_release"] = remembered["lvgl_release"]
+            merged["lvgl_release"] = remembered["lvgl_release"]
         if "compile_check" not in merged and "compile_check" in remembered:
             merged["compile_check"] = bool(remembered["compile_check"])
         return self._start_generate_async(merged)

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from domain.lvgl_targets import TARGETS
+from desktop.package_diagnostics import kernel_hashes
+from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS
 from infrastructure.lvgl_simulator import (
     FONT_CONVERTER,
     PORTABLE_TOOLCHAIN,
@@ -95,10 +96,26 @@ def base_runtime_copies() -> list[RuntimeCopy]:
     add(f"{node}/{FONT_CONVERTER['node']['executable']}")
     add(f"{node}/LICENSE")
     add(f"runtime/font_tools/{FONT_CONVERTER['lv_font_conv']['directory']}")
-    for name in ("CanvasWebViewHost.exe", "Microsoft.Web.WebView2.Core.dll",
-                 "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
+    # Stage the references first so a locked development host can be rebuilt
+    # in the isolated package without touching the editor's runtime.
+    for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
+                 "WebView2Loader.dll", "CanvasWebViewHost.exe"):
         add(f"runtime/webview2/sdk/{name}")
     return entries
+
+
+def _copy_runtime_file(source: Path, destination: Path, relative: Path) -> None:
+    try:
+        shutil.copy2(source, destination)
+    except PermissionError:
+        if relative != Path("runtime/webview2/sdk/CanvasWebViewHost.exe") or destination.exists():
+            raise
+        from desktop.webview2_embed import ensure_webview2_host
+
+        host, status = ensure_webview2_host(sdk_directory=destination.parent)
+        if host != destination or not destination.is_file():
+            raise RuntimeError(f"Cannot rebuild the staged WebView2 host: {status}")
+        print("Rebuilt locked WebView2 host from source in package staging.", flush=True)
 
 
 def native_sdk_runtime_copies() -> list[RuntimeCopy]:
@@ -251,7 +268,7 @@ def _claim_build_directory(output: Path, checkout: Path | None = None) -> None:
         owner_file.write_text(json.dumps(owner, indent=2) + "\n", encoding="utf-8")
 
 
-def _verify_common_editor_files(package_root: Path, source_wasm_sha256: str) -> None:
+def _verify_common_editor_files(package_root: Path, source_wasm_sha256: dict[str, str]) -> None:
     font_profile = font_converter_profile_at(package_root / "runtime")
     if {"font_node", "font_converter"} - font_profile.keys():
         raise RuntimeError(f"Incomplete packaged font converter: missing {sorted({'font_node', 'font_converter'} - font_profile.keys())}")
@@ -277,6 +294,7 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: str) -> 
         "_internal/canvas_web/run_input.js",
         "_internal/fonts/SourceHanSansSC-Regular.otf",
         "_internal/desktop/canvas_webview_host.cs",
+        "_internal/desktop/check_preview.cjs",
         "_internal/infrastructure/simulator_mp4.cpp",
         "runtime/webview2/sdk/CanvasWebViewHost.exe",
     ):
@@ -287,11 +305,11 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: str) -> 
     errors = validate_dist(dist, preview / "js" / "lvgl_preview_runtime.js")
     if errors:
         raise RuntimeError("Packaged WASM validation failed:\n" + "\n".join(errors))
-    if hashlib.sha256((dist / "lvgl_preview.wasm").read_bytes()).hexdigest() != source_wasm_sha256:
+    if kernel_hashes(dist) != source_wasm_sha256:
         raise RuntimeError("Packaged WASM does not match the checkout used for the build")
 
 
-def _verify_base_package(package_root: Path, source_wasm_sha256: str) -> None:
+def _verify_base_package(package_root: Path, source_wasm_sha256: dict[str, str]) -> None:
     _verify_common_editor_files(package_root, source_wasm_sha256)
     rt = package_root / "runtime"
     leaked = [name for name in ("toolchain", "sdl2", *(f"lvgl-{rel}" for rel in TARGETS)) if (rt / name).exists()]
@@ -299,7 +317,7 @@ def _verify_base_package(package_root: Path, source_wasm_sha256: str) -> None:
         raise RuntimeError(f"Base editor package must not include Native SDK directories: {leaked}")
 
 
-def _verify_package(package_root: Path, source_wasm_sha256: str) -> None:
+def _verify_package(package_root: Path, source_wasm_sha256: dict[str, str]) -> None:
     _verify_common_editor_files(package_root, source_wasm_sha256)
     required = {"lvgl_root", "cmake", "ninja", "compiler", "font_node", "font_converter", "sdl_dll", "sdl_import", "sdl_include"}
     for release in TARGETS:
@@ -328,7 +346,7 @@ def _verify_native_sdk(sdk_root: Path, expected_compat_id: str) -> None:
 def _write_user_documentation(package_root: Path, *, edition: str = "base", compat_id: str = "") -> None:
     if edition == "base":
         feature_section = f"""功能与配套 Native SDK
-本基础包包含：WASM 即时预览、中文字体及字体转换工具（Node + lv_font_conv）、图片/GIF 转换与全系列 C 代码生成。
+本基础包包含 LVGL 8.4.0 和 9.5.0 两版 WASM 即时预览、中文字体及字体转换工具（Node + lv_font_conv）、图片/GIF 转换与全系列 C 代码生成。
 在离线且无系统 Python/Node 的 Windows 上，可直接编辑、中文预览、保存、迁出工程并导出源码。
 
 PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，兼容标识 {compat_id}）：
@@ -340,7 +358,7 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
 - 配套 Native SDK 仅用于 PC 原生验证，不提供其他目标架构的板卡交叉编译环境。"""
     else:
         feature_section = """功能与故障排查
-包含 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
+包含 LVGL 8.4.0 和 9.5.0 两版 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
 随包工具链不提供其他目标架构的交叉编译环境。"""
 
     readme = f"""LVGLGui Windows x64 便携版（{"基础编辑器版" if edition == "base" else "完整一体版"}）
@@ -359,6 +377,12 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
 关闭应用后可备份此数据目录；用户自行选择保存位置的工程文件也应分别备份。
 
 {feature_section}
+
+切换目标与离线自检
+画布与离线改稿请参阅 _internal/docs/editor_movement_and_drafts.md，固件接入请参阅 _internal/docs/firmware_delivery.md。
+在新建工程向导或「适配与组件 → 设备 SDK」中选择目标版本。切换后请确认画布已显示对应版本。
+在可写目录运行 LVGLGui.exe --self-test-json report.json，可验证两版内核、中文、首次点击和 C 代码生成。
+已安装匹配的 SDK 时，增加 --verify-native-compile 可分别编译两版 Windows 原生模拟器。
 
 故障排查
 不要只复制 EXE，也不要删除 runtime/ 或 _internal/。
@@ -507,7 +531,7 @@ def _build_staged(
         installed = importlib.metadata.version("PyInstaller")
         if installed != PYINSTALLER_VERSION:
             raise RuntimeError(f"Need PyInstaller {PYINSTALLER_VERSION}, found {installed}; install requirements-build.txt")
-        wasm_sha256 = hashlib.sha256((ROOT / "preview_wasm/dist/lvgl_preview.wasm").read_bytes()).hexdigest()
+        wasm_sha256 = kernel_hashes(ROOT / "preview_wasm/dist")
         dist = output / "dist"
         package_root = dist / APP_NAME
         zip_path = output / ZIP_NAME
@@ -531,7 +555,7 @@ def _build_staged(
         for source, relative in runtime:
             destination = _managed_path(package_root / relative, package_root)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+            _copy_runtime_file(source, destination, relative)
         edition = "full" if bundle == "full" else "base"
         if edition == "full":
             _verify_package(package_root, wasm_sha256)
@@ -547,7 +571,8 @@ def _build_staged(
             "pyinstaller": installed,
             "source_commit": source_commit,
             "source_dirty": source_dirty,
-            "preview_wasm_sha256": wasm_sha256,
+            "preview_wasm_sha256": wasm_sha256[DEFAULT_RELEASE],
+            "preview_wasm_sha256_by_release": wasm_sha256,
             "readonly_data": config["readonly_data"],
             "images": [str(path.relative_to(ROOT)).replace("\\", "/") for path in assets],
             "runtime_files": [relative.as_posix() for _source, relative in runtime],

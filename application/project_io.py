@@ -21,6 +21,7 @@ from application.document_lifecycle import (
     spec_fingerprint,
 )
 from application.dsl_patch import diff_docs
+from application.firmware_delivery import publish_firmware_delivery
 from application.editor_core import (
     CONTROL_GALLERY_EXAMPLE,
     EXAMPLE,
@@ -30,7 +31,7 @@ from application.editor_core import (
 from application.project_assets import migrate_legacy_assets, portable_asset_intents
 from application.project_changes import apply_change, plan_prevalidated_change
 from application.project_diagnostics import diagnose_project, has_errors
-from application.compile_check import CompileCheckError, check_generated_c
+from application.compile_check import CompileCheckError, CompileSdkUnavailable, check_generated_c, compile_scope
 from application.project_export import ExportVerificationError, ProjectOwnershipConflict, prepare_export
 from application.project_starters import starter_project
 from domain.display_profile import project_for_display
@@ -846,6 +847,10 @@ class ProjectIO:
         else:
             self._schedule_recovery_draft()
         self._set_status(f"已保存 {path.name}" + ("（仍有新修改未保存）" if self._dirty else ""))
+        if path != prev_path:
+            # A first save or a copy may reuse an old path. Only the current
+            # unsaved document's own wizard/export choices may migrate.
+            self.project_export_settings.pop(self._project_export_key(path), None)
         self._migrate_session_export_settings(path)
         self._record_recent_project(path)
         self._log(f"已保存: {path}")
@@ -1084,10 +1089,14 @@ class ProjectIO:
                 with TemporaryDirectory(prefix="ui-compile-") as folder:
                     root = Path(folder)
                     generate(spec, root, preserve=False, resources=self._resources)
+                    result["compile_scope"] = compile_scope(release, None)
                     try:
                         check_generated_c(root, normalize_project(spec, copy_data=False))
                     except CompileCheckError as exc:
                         issues.extend(exc.issues)
+                        result["compile_check"] = "failed"
+                    except CompileSdkUnavailable as exc:
+                        result.update(compile_check="unavailable", compile_message=str(exc))
                     else:
                         result["compile_check"] = "passed"
             return result
@@ -1117,6 +1126,7 @@ class ProjectIO:
 
     def _publish_export(self, request: _ExportRequest) -> dict[str, Any]:
         release = project_target(request.spec).release
+        scope = None
         project_issues_apply = project_target(request.document.spec).release == release
         def current() -> None:
             # The command lock spans the version check and commit. The input
@@ -1142,9 +1152,12 @@ class ProjectIO:
                     # Give the emitter the same target so it includes the device fonts.
                     spec = {**spec, "lvgl_release": release}
                 def compile_stage(stage):
+                    nonlocal scope
                     board_config = request.output / "lv_conf.h"
-                    check_generated_c(stage, normalize_project(spec, copy_data=False),
-                                      config=board_config if board_config.is_file() else None)
+                    config = board_config if board_config.is_file() else None
+                    scope = compile_scope(release, config)
+                    check_generated_c(stage, normalize_project(spec, copy_data=False), config=config)
+                    return scope
                 proj_rel = project_target(request.document.spec).release
                 with prepare_export(request.output, spec,
                                     emit=lambda stage: generate(spec, stage, preserve=True, resources=request.resources),
@@ -1169,13 +1182,30 @@ class ProjectIO:
                         self.generation_view.insert("1.0", "\n".join(str(p.relative_to(request.output)) for p in delivery.paths))
                         override_note = f"（按覆盖版本，工程为 {proj_rel}）" if release != proj_rel else ""
                         warn_note = f"（含 {warnings} 个警告）" if warnings else ""
-                        self._set_status(f"已生成文件：LVGL {release}{override_note}{warn_note}")
+                    # The primary output has committed. A separate copy package
+                    # owns its rollback boundary and may be retried independently.
+                    copy_result = publish_firmware_delivery(request.output, delivery)
+                    message = f"已生成文件：LVGL {release}{override_note}{warn_note}"
+                    if "delivery_error" in copy_result:
+                        message += " · 复制目录未更新：" + copy_result["delivery_error"]
+                    elif "delivery_path" in copy_result:
+                        message += " · 复制目录 " + copy_result["delivery_path"]
+                    if scope:
+                        message += " · " + scope["summary"]
+                    with self._command_lock:
+                        if self._document is request.document and self._document.revision == request.revision:
+                            self._set_status(message)
                 return {"ok": True, "path": str(request.output), "revision": request.revision, "lvgl_release": release,
+                        **copy_result,
                         **({"project_lvgl_release": proj_rel} if release != proj_rel else {}),
-                        **({"compile_check": "passed"} if request.compile_check else {}),
+                        **({"compile_check": "passed", "compile_scope": scope} if scope else {}),
                         "warnings": warnings, "open_issues": bool(warnings) and project_issues_apply}
         except (OSError, ValueError) as exc:
             result = {"ok": False, "error": str(exc), "open_issues": project_issues_apply}
+            if scope:
+                result["compile_scope"] = scope
+                if isinstance(exc, (CompileCheckError, CompileSdkUnavailable)):
+                    result["compile_check"] = "unavailable" if isinstance(exc, CompileSdkUnavailable) else "failed"
             if isinstance(exc, ExportVerificationError):
                 result["failed_files"] = exc.failed_files
             if isinstance(exc, CompileCheckError):

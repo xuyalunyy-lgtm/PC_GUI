@@ -220,10 +220,10 @@
     const before = sceneNode(id);
     if (!before) throw new Error("No scene geometry for resize target " + id);
     const revision = bridge.revision;
-    // Move one logical grid step at any zoom, and reverse a shrinking
-    // gesture at the handle's minimum instead of silently testing a no-op.
+    // Move beyond both grid rounding and the 6px edge snap radius. A single
+    // 8px step can snap back to the starting edge in the dense 500-widget fixture.
     const scale = Number(document.getElementById("stage").dataset.scale) || 1;
-    const step = Math.max(8, Number(bridge.options.grid_size) || 1);
+    const step = Math.max(16, 2 * (Number(bridge.options.grid_size) || 1));
     const sign = round % 2 ? -1 : 1;
     const offset = (size, nearEdge) => {
       const shrinks = nearEdge ? sign > 0 : sign < 0;
@@ -400,6 +400,89 @@
     return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
       && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
       && rect.left < global.innerWidth && rect.top < global.innerHeight;
+  }
+
+  async function verifyPreviewKernels() {
+    const canvas = document.getElementById("lvgl-canvas");
+    const app = global.CanvasApp;
+    const runs = [];
+    const inputs = [];
+    const originalIntent = bridge.intent;
+    bridge.intent = function (intent) {
+      if (intent?.source === "wasm") inputs.push(intent);
+      return originalIntent.apply(this, arguments);
+    };
+    const sample = () => Array.from(canvas.getContext("2d").getImageData(32, 32, 1, 1).data);
+    const green = () => sample()[1] > 140 && sample()[0] < 90;
+    const blue = () => sample()[2] > 140 && sample()[1] < 140;
+    const current = release => {
+      const state = app.getPerformanceSnapshot();
+      return hasCurrentPreviewFrame(state) && state.painted_lvgl_release === release && !canvas.hidden;
+    };
+    function gesture(phase, x, y) {
+      const rect = canvas.getBoundingClientRect();
+      pointer(phase === "pointerdown" ? canvas : global, phase,
+        rect.left + x * rect.width / canvas.width, rect.top + y * rect.height / canvas.height);
+    }
+    try {
+      // Use the same identifiers and page names on every load to expose stale state.
+      for (const release of ["8.4.0", "9.5.0", "8.4.0"]) {
+        const spec = {
+          framework: "lvgl", lvgl_release: release, lvgl_version: release[0], project: "preview_switch_" + runs.length,
+          screen: {width: 480, height: 320}, initial_page: "main", pages: [
+            {name: "main", widgets: [
+              {id: "save", type: "button", x: 20, y: 20, width: 140, height: 48, text: "保存参数",
+                style: {bg_color: "#2468AE"}, styles: [{state: "pressed", props: {bg_color: "#19CC5A"}}],
+                events: {clicked: {action: "navigate", page: "next"}}},
+              {id: "level", type: "slider", x: 20, y: 120, width: 200, height: 20, value: 25},
+            ]},
+            {name: "next", widgets: []},
+          ],
+        };
+        await command("open_text", {text: JSON.stringify(spec), discard: true});
+        await waitFor(() => bridge.snapshot?.project === spec.project && bridge.options.lvgl_release === release
+          && sceneNode("save") && currentPage() === "main", "switch project to " + release);
+        if (runs.length) gesture("pointerup", 180, 130);
+        if (bridge.options.run_mode) await command("set_run_mode", {run: false});
+        await selectWidgets(["save"]);
+        await startWasmAcceptance();
+        await waitFor(() => current(release) && blue(), release + " default pixels");
+        const revision = bridge.revision;
+        const resting = sample();
+        await command("set_preview_state", {state: "pressed"});
+        await waitFor(() => current(release) && green(), release + " temporary pressed style");
+        const pressed = sample();
+        await command("set_preview_state", {state: "default"});
+        await waitFor(() => current(release) && blue(), release + " restored default pixels");
+        requireWorkflow(bridge.revision === revision && !bridge.uiProjection.dirty, "State preview modified the design");
+        await command("set_run_mode", {run: true});
+        await waitFor(() => bridge.options.run_mode && app.useWasmInput() && current(release), release + " run frame");
+        requireWorkflow(app.inspectPreview(0, 0, "level")?.value === 25, "Slider state leaked across SDKs");
+        const start = inputs.length;
+        gesture("pointerdown", 32, 32);
+        await waitFor(green, release + " pressed pixels");
+        gesture("pointerup", 32, 32);
+        await waitFor(() => currentPage() === "next" && current(release), release + " single click navigation");
+        const emitted = inputs.slice(start);
+        const clicks = emitted.flatMap(i => i.events).filter(e => e.event === "clicked").length;
+        requireWorkflow(clicks === 1 && emitted.every(i => i.lvgl_release === release), "Stale or duplicate LVGL input");
+        runs.push({release, resting, pressed, clicks});
+        if (runs.length < 3) {
+          await command("set_page", {page: "main"});
+          await waitFor(() => currentPage() === "main" && current(release), "slider page");
+          gesture("pointerdown", 70, 130);
+          gesture("pointermove", 180, 130);
+          // Numeric input is batched until release. Inspect LVGL itself while the pointer is held.
+          await waitFor(() => app.inspectPreview(0, 0, "level")?.value > 60,
+            release + " held slider before switching SDK");
+          runs.at(-1).dragged_value = app.inspectPreview(0, 0, "level").value;
+        }
+      }
+      await command("set_run_mode", {run: false});
+      return {ok: true, runs};
+    } finally {
+      bridge.intent = originalIntent;
+    }
   }
 
   async function verifyFeatureDiscovery() {
@@ -794,13 +877,20 @@
     requireWorkflow(button().y === 20 && button().text === "Start", "Style reuse changed layout or text");
     await command("open_text", {text: JSON.stringify({...original, lvgl_version: "8"}), discard: true});
     await waitFor(() => bridge.uiProjection.lvgl_release === "8.4.0" && $("design-reference-layer").hidden, "V8 design document");
+    await startWasmAcceptance();
     await open();
-    requireWorkflow($("reference-frame").hidden && !$("review-baseline-label").textContent &&
-      !$("review-updated").files.length, "New document inherited a draft or V8 offered a DOM pixel comparison");
+    requireWorkflow(!$("reference-frame").hidden && !$("review-baseline-label").textContent &&
+      !$("review-updated").files.length, "New document inherited a draft or V8 has no WASM comparison");
     $("reference-section").open = true;
-    attach("reference-file", image);
+    attach("reference-file", await png($("lvgl-canvas")));
     await waitFor(() => !$("design-reference-layer").hidden, "V8 reference overlay");
     $("reference-pixels").open = true;
+    $("reference-frame").click();
+    requireWorkflow($("reference-diff").textContent.includes("：0 / 76800"), "V8 frame comparison failed");
+    ctx.drawImage($("lvgl-canvas"), 0, 0);
+    const pixel8 = ctx.getImageData(20, 20, 1, 1);
+    pixel8.data[0] ^= 255;
+    ctx.putImageData(pixel8, 20, 20);
     attach("reference-capture", await png(capture));
     await waitFor(() => $("reference-diff").textContent.includes("：1 / 76800"), "V8 comparison uses supplied PNG");
     $("review-close").click();
@@ -846,8 +936,12 @@
     await chooseTheme(originalTheme === "light" ? "dark" : "light");
     await chooseTheme(originalTheme);
     requireWorkflow(style("#left").colorScheme === originalTheme && style("#screen").colorScheme === "dark",
-      "The editor color scheme leaked into the legacy device preview");
-    requireWorkflow(style("#screen").boxShadow !== "none", "The DOM device lost the paint layer used for Windows text antialiasing");
+      "The editor color scheme leaked into the device preview");
+    await startWasmAcceptance();
+    requireWorkflow(global.CanvasApp.getPerformanceSnapshot().painted_lvgl_release === "8.4.0"
+      && document.getElementById("screen").dataset.previewFallback === "overlay"
+      && style("#stage-slot").boxShadow !== "none" && style("#screen").boxShadow === "none",
+      "The 8.4 WASM artboard lost its frame or the transparent screen cast a second shadow");
     const generate = style('#toolbar [data-cmd="generate"]');
     checkContrast("primary", generate.color, generate.backgroundColor);
     const mode = style("#toolbar .mode-switch button.on");
@@ -864,7 +958,14 @@
     }
     checkContrast("placeholder", style("#page-search", "::placeholder").color, style("#page-search").backgroundColor);
     checkContrast("field_edge", style("#page-search").borderTopColor, style("#left").backgroundColor, 3);
-    document.getElementById("page-search").focus();
+    const pageSearch = document.getElementById("page-search");
+    const layers = document.getElementById("left-tab-layers");
+    if (layers.getAttribute("aria-selected") !== "true") layers.click();
+    if (document.getElementById("page-panel-content").hidden) document.getElementById("page-panel-toggle").click();
+    await waitFor(() => pageSearch.getClientRects().length, "visible page search");
+    pageSearch.focus();
+    await waitFor(() => document.activeElement === pageSearch && pageSearch.matches(":focus-visible"),
+      "page search keyboard focus");
     const focused = style("#page-search");
     requireWorkflow(focused.outlineStyle !== "none" && parseFloat(focused.outlineWidth) >= 2, "Search lost its focus ring");
     checkContrast("focus_ring", focused.outlineColor, style("#left").backgroundColor, 3);
@@ -963,6 +1064,9 @@
     await selectWidgets(["second"]);
     await command("enter_component", {id: "second"});
     await selectWidgets(["action"]);
+    requireWorkflow(byId("screen").dataset.previewFallback === "dom" && byId("lvgl-canvas").hidden
+      && getComputedStyle(byId("screen")).boxShadow !== "none",
+      "The approximate component view lost its DOM paint layer for Windows text antialiasing");
     requireWorkflow(byId("props").querySelector('[data-group="event"]').hidden &&
       byId("btn-binding-wizard").hidden, "V8 component definition offered unavailable editing actions");
     byId("display-library-open").click();
@@ -1068,6 +1172,8 @@
       bridge.ready();
       bridge.requestFullSync();
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
+      postAutomationProgress("workflow_preview_kernels");
+      checks.preview_kernels = await verifyPreviewKernels();
       postAutomationProgress("workflow_feature_discovery");
       checks.feature_discovery = await verifyFeatureDiscovery();
       checks.component_inspector = await verifyComponentInspector();

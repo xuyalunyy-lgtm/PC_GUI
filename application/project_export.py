@@ -22,6 +22,7 @@ from infrastructure.project_assets import iter_asset_refs, normalize_asset_name
 
 
 _RECEIPT = ".agent-gui/export-ownership.json"
+_DELIVERY_RECEIPT = ".agent-gui/firmware-delivery.json"
 _RECEIPT_SCHEMA = "agent-gui.export-ownership.v1"
 _MANIFEST = "ui_manifest.json"
 _USER = ("user/ui_user_hooks.h", "user/ui_user_hooks.c",
@@ -107,7 +108,7 @@ def _mode(info: os.stat_result) -> str:
 class _Baseline:
     """Names and relevant file bytes observed before invoking the generator."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, folders: tuple[str, ...] = _LAYOUT):
         self.root = root
         self.entries: dict[str, list[tuple[str, str]]] = {}
         self.scanned: set[str] = set()
@@ -116,7 +117,7 @@ class _Baseline:
             self.scan("")
         else:
             self.scanned.add("")
-        for folder in _LAYOUT:
+        for folder in folders:
             self.scan(folder)
 
     def scan(self, folder: str) -> None:
@@ -572,12 +573,14 @@ def _stage_files(stage: Path) -> dict[str, Path]:
 @contextmanager
 def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path]],
                    verify: Callable[[Path], int] | None = None,
-                   compile_check: Callable[[Path], None] | None = None,
+                   compile_check: Callable[[Path], dict | None] | None = None,
                    allow_takeover: bool = False) -> Iterator[PreparedExport]:
     """Yield byte-CAS intents and final paths; staged files live until context exit."""
     output = Path(os.path.abspath(output))
     recover_publication(output=output)
     baseline = _Baseline(output)
+    if baseline.locate(_DELIVERY_RECEIPT) is not None:
+        raise PublicationConflict("此目录是固件复制包，请另选完整导出目录")
     previous, owner_project, owner_id = _receipt_metadata(baseline)
     current_project = str(spec.get("project") or "").strip()
     current_id = str(spec.get("project_id") or "").strip()
@@ -716,10 +719,12 @@ def prepare_export(output: Path, spec: dict, *, emit: Callable[[Path], list[Path
             if failed:
                 raise ExportVerificationError(failed)
         if compile_check:
-            compile_check(stage)
+            scope = compile_check(stage)
             manifest_path = staged[_MANIFEST]
             checked = json.loads(manifest_path.read_bytes())
             checked["compile_check"] = "passed"
+            if scope:
+                checked["compile_scope"] = scope
             raw = _json_bytes(checked)
             manifest_path.write_bytes(raw)
             managed[_MANIFEST] = _sha(raw)

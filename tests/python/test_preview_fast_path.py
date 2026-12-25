@@ -160,6 +160,25 @@ class PreviewFastPathTests(unittest.TestCase):
         self.assertEqual(result["messages"][0]["type"], "probe")
         self.assertGreater(result["messages"][0]["sequence"], 0)
 
+    def test_http_bridge_serves_both_versioned_kernel_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = CanvasHttpBridge(ROOT / "canvas_web")
+            bridge.set_extra_root("preview_wasm", root)
+            bridge.start()
+            try:
+                for folder in ("dist", "dist/lvgl8"):
+                    (root / folder).mkdir()
+                    for suffix in ("js", "wasm"):
+                        name = f"{folder}/lvgl_preview.{suffix}"
+                        (root / name).write_bytes(name.encode("ascii"))
+                        with urllib.request.urlopen(bridge.base_url + "preview_wasm/" + name, timeout=2) as response:
+                            self.assertEqual(response.read(), name.encode("ascii"))
+                            if suffix == "wasm":
+                                self.assertEqual(response.headers.get_content_type(), "application/wasm")
+            finally:
+                bridge.stop()
+
     def test_http_bridge_rejects_traversal_and_malformed_posts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "web"

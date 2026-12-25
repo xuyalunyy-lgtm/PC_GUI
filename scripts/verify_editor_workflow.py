@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -37,7 +38,7 @@ EXIT_ENVIRONMENT = 2
 
 REQUIRED_CHECKS = (
     "workbench_chrome", "workbench_colors", "selection_tools", "design_review",
-    "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
+    "preview_kernels", "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation", "starter_canvas",
     "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )
@@ -162,6 +163,16 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
         check = checks.get(name)
         if not isinstance(check, dict) or check.get("ok") is not True:
             failures.append("Missing or failed workflow check: " + name)
+    kernels = checks.get("preview_kernels")
+    if isinstance(kernels, dict) and kernels.get("ok") is True:
+        runs = kernels.get("runs")
+        if (not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs)
+                or [run.get("release") for run in runs] != ["8.4.0", "9.5.0", "8.4.0"]
+                or any(run.get("clicks") != 1 or run.get("resting") != [36, 104, 174, 255]
+                       or run.get("pressed") != [25, 204, 90, 255] for run in runs)
+                or any(type(run.get("dragged_value")) is not int or not 60 < run["dragged_value"] <= 100
+                       for run in runs[:2])):
+            failures.append("Missing or stale dual-SDK framebuffer and input evidence")
     frontend = browser.get("frontend") if isinstance(browser.get("frontend"), dict) else {}
     requested = frontend.get("requested_generation")
     painted = frontend.get("painted_generation")
@@ -176,6 +187,23 @@ def validate_workflow(report: dict, run_id: str, *, native_validation: bool = Fa
     if not isinstance(program, dict) or program.get("document_revision") != revision or program.get("generation") != painted:
         failures.append("The current document's compiled program has not been painted")
     return failures
+
+
+def _published_palette_color(delivery: Path, generated: str, widget: str) -> bool:
+    """Follow the edited button's main style into the shared const style pool."""
+    color = "LV_COLOR_MAKE(0xCC, 0x22, 0x44)"
+    if f"lv_obj_set_style_bg_color(page->{widget}, {color}," in generated:
+        return True
+    pool = delivery / "ui_styles.c"
+    if not pool.is_file():
+        return False
+    definitions = pool.read_text(encoding="utf-8")
+    for symbol in re.findall(rf"lv_obj_add_style\(page->{re.escape(widget)}, (?:\(lv_style_t \*\))?&(ui_style_\w+), LV_PART_MAIN\);", generated):
+        props = re.search(rf"\b{symbol}_props\[\] = \{{(.*?)\n\}};", definitions, re.DOTALL)
+        if (props and f"LV_STYLE_CONST_INIT({symbol}, (void *){symbol}_props);" in definitions
+                and f"UI_STYLE_PROPERTY(LV_STYLE_BG_COLOR), {{ .color = {color}" in props.group(1)):
+            return True
+    return False
 
 
 def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str]:
@@ -198,7 +226,7 @@ def _publication_errors(run_dir: Path, scenario: dict, report: dict) -> list[str
     generated = (delivery / "pages" / f"ui_page_{page}.c").read_text(encoding="utf-8")
     if not any(w.get("id") == widget and w.get("style", {}).get("bg_color") == "#CC2244" for w in widgets):
         return ["Saved project does not contain the color applied from the palette"]
-    if "LV_COLOR_MAKE(0xCC, 0x22, 0x44)" not in generated:
+    if not _published_palette_color(delivery, generated, widget):
         return ["Published C page does not contain the saved palette color"]
     # LVGL code can express Unicode as a literal or as explicit UTF-8 bytes.
     if target not in generated and c_utf8_string(target) not in generated:

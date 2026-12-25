@@ -12,7 +12,7 @@ import { assetReader, disableFetch } from "./asset_dir.mjs";
 const CONTROL_ASSET = "placeholder.png";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dist = path.resolve(here, "..", "dist");
+
 const [programPath, flag, assetDir] = process.argv.slice(2);
 if (!programPath || flag !== "--asset-dir" || !assetDir) {
   console.error("usage: node failure_fixture_smoke.mjs <program.json> --asset-dir DIR");
@@ -21,11 +21,15 @@ if (!programPath || flag !== "--asset-dir" || !assetDir) {
 disableFetch("pass --asset-dir");
 const program = JSON.parse(fs.readFileSync(programPath, "utf8"));
 const require = createRequire(import.meta.url);
-const createLvglPreview = require(path.join(dist, "lvgl_preview.js"));
-globalThis.createLvglPreview = createLvglPreview;
+const release = program.lvgl_release || (String(program.lvgl_version) === "8" ? "8.4.0" : "9.5.0");
+const legacy = release === "8.4.0";
+const dist = path.resolve(here, "..", "dist", legacy ? "lvgl8" : ".");
+globalThis[legacy ? "createLvglPreview8" : "createLvglPreview"] = require(path.join(dist, "lvgl_preview.js"));
 require(path.join(dist, "lvgl_preview_runtime.js"));
-const runtime = new globalThis.LvglPreviewRuntime({ readAssetBytes: assetReader(assetDir) });
-runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
+const runtime = new globalThis.LvglPreviewRuntime({
+  lvglRelease: release, wasmUrl: path.join(dist, "lvgl_preview.wasm"),
+  readAssetBytes: assetDir ? assetReader(assetDir) : undefined });
+if (!await runtime.load()) throw new Error("Failed to load LVGL " + release);
 const missing = program.ops.find((op) => op.op === "load_image").asset;
 const first = await runtime.applyProgram(program);
 const stale = await runtime.applyProgram({ ...program, generation: 1 });

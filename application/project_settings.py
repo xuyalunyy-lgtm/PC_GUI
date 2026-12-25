@@ -124,10 +124,10 @@ class ProjectSettings:
 
     def _ai_context(self):
         return (self._document.revision, self._resources.token, self.current_page, tuple(self.selected_ids),
-                bool(self.run_mode), bool(self._edit_scope))
+                bool(self.run_mode), bool(self._edit_scope), self._run_epoch)
 
     def _preview_ai_patch(self, payload: dict) -> dict:
-        from application.offline_design import propose
+        from application.offline_design import describe_changes, propose
         result = {"command": "preview_ai_patch", "request_id": payload.get("request_id")}
         try:
             with self._command_lock:
@@ -140,8 +140,9 @@ class ProjectSettings:
                 resources, locale = self._resources, self._canvas_locale
                 draft_id = uuid.uuid4().hex
                 self._ai_draft = draft_id, context, None, None
-            # Local model latency must not hold the editor's document lock.
+            # Image analysis and layout must not hold the editor's document lock.
             ops, page = propose(snapshot, context[2], list(context[3]), payload)
+            changes = describe_changes(snapshot, ops, page)
             from domain.translations import translated_project
             candidate = apply_ops(snapshot, ops)
             resolve_generation_target(candidate)
@@ -150,15 +151,22 @@ class ProjectSettings:
                 if self._ai_context() != context or not self._ai_draft or self._ai_draft[0] != draft_id:
                     raise ValueError("选区或工程在生成期间已改变，请重新生成")
                 self._ai_draft = draft_id, context, ops, page
-                result.update(ok=True, draft_id=draft_id, patch=copy.deepcopy(ops), page=page, scene=scene)
+                result.update(ok=True, draft_id=draft_id, patch=copy.deepcopy(ops), changes=changes, page=page, scene=scene)
         except Exception as exc:
             result.update(ok=False, error=str(exc))
         return {"ok": result["ok"], "result": result}
+
+    def _discard_offline_draft(self, payload: dict) -> dict:
+        if self._ai_draft and self._ai_draft[0] == payload.get("draft_id"):
+            self._ai_draft = None
+        return {"ok": True}
 
     def _apply_ai_patch(self, payload: dict) -> dict:
         draft = self._ai_draft
         if not draft or draft[:2] != (payload.get("draft_id"), self._ai_context()) or draft[2] is None:
             raise ValueError("补丁已过期，请重新预览")
+        if not draft[2]:
+            raise ValueError("没有需要应用的改动")
         self._commit_project_setting(apply_ops(self._document.spec, draft[2]))
         self._ai_draft = None
         if draft[3] != self.current_page:

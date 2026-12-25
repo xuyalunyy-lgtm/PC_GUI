@@ -1,12 +1,24 @@
 """Exercise the installed application without starting a desktop window (R5)."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import traceback
 import urllib.request
+
+from domain.lvgl_targets import TARGETS
+
+
+PREVIEW_DIRS = {"8.4.0": "lvgl8/", "9.5.0": ""}
+
+
+def kernel_hashes(dist: Path) -> dict[str, str]:
+    return {release: hashlib.sha256((dist / folder / "lvgl_preview.wasm").read_bytes()).hexdigest()
+            for release, folder in PREVIEW_DIRS.items()}
 
 
 def run_self_test(
@@ -30,6 +42,7 @@ def run_self_test(
         "expected_sdk_compat_id": expected_compat,
         "native_sdk_state": "unknown",
         "native_compile_verified": False,
+        "native_compiles": {},
         "exe": sys.executable,
         "resource_root": str(RESOURCE_ROOT),
         "app_root": str(APP_ROOT),
@@ -57,10 +70,16 @@ def run_self_test(
             "screen": {"width": 320, "height": 240}, "initial_page": "main",
             "pages": [{"name": "main", "widgets": [
                 {"id": "title", "type": "label", "text": "你好 LVGL", "x": 8, "y": 8, "width": 160, "height": 32},
+                {"id": "save", "type": "button", "text": "保存", "x": 16, "y": 56, "width": 140, "height": 48,
+                 "style": {"bg_color": "#2468AE"}},
             ]}],
         }
 
+        def target_spec(release):
+            return {**spec, "lvgl_release": release, "lvgl_version": TARGETS[release].major}
+
         def resources():
+            from scripts.check_dist import validate_dist
             required = [
                 "canvas_web/index.html", "canvas_web/editor.js",
                 "canvas_web/stage_pan.js", "canvas_web/command_dispatch.js",
@@ -79,13 +98,20 @@ def run_self_test(
                 "canvas_web/theme_templates.js", "canvas_web/command_client.js",
                 "canvas_web/design_review.js", "canvas_web/project_tools.js",
                 "codegen/ui_motion.h", "examples/lvgl_control_gallery.json",
-                "fonts/SourceHanSansSC-Regular.otf", "preview_wasm/dist/lvgl_preview.js",
-                "preview_wasm/dist/lvgl_preview.wasm", "preview_wasm/dist/lvgl_preview_runtime.js",
+                "fonts/SourceHanSansSC-Regular.otf", "desktop/check_preview.cjs",
+                "docs/editor_movement_and_drafts.md", "docs/firmware_delivery.md",
             ]
             missing = [name for name in required if not (RESOURCE_ROOT / name).is_file()]
             if missing:
                 raise RuntimeError("Missing resources: " + ", ".join(missing))
-            return required
+            root = RESOURCE_ROOT / "preview_wasm"
+            errors = validate_dist(root / "dist", root / "js/lvgl_preview_runtime.js")
+            if errors:
+                raise RuntimeError("Invalid preview resources: " + "; ".join(errors))
+            hashes = kernel_hashes(root / "dist")
+            if report["frozen"] and pkg_manifest.get("preview_wasm_sha256_by_release") != hashes:
+                raise RuntimeError("Preview kernels do not match package-manifest.json")
+            return {"files": required, "preview_wasm_sha256_by_release": hashes}
 
         def host():
             from desktop.webview2_embed import ensure_webview2_host, find_evergreen_browser_folder, find_fixed_runtime
@@ -128,14 +154,16 @@ def run_self_test(
 
         def generators():
             from codegen.api import generate
-            versions = []
-            for version in (2, 3, 4):
-                output = scratch / f"v{version}"
-                generate({**spec, "generator_api_version": version}, output, resources=fixture_assets)
-                manifest = json.loads((output / "ui_manifest.json").read_text(encoding="utf-8"))
-                if manifest["generator_api_version"] != version:
-                    raise RuntimeError(f"Wrong generator version: {manifest}")
-                versions.append(version)
+            versions = {}
+            for release, target in TARGETS.items():
+                versions[release] = []
+                for version in range(2, target.max_generator_api + 1):
+                    output = scratch / release / f"v{version}"
+                    generate({**target_spec(release), "generator_api_version": version}, output, resources=fixture_assets)
+                    manifest = json.loads((output / "ui_manifest.json").read_text(encoding="utf-8"))
+                    if manifest["generator_api_version"] != version or manifest.get("lvgl_release") != release:
+                        raise RuntimeError(f"Wrong generator or LVGL version for {release} v{version}")
+                    versions[release].append(version)
             return versions
 
         def fonts():
@@ -143,10 +171,34 @@ def run_self_test(
             profile = find_font_converter()
             if not profile:
                 raise RuntimeError("Preview font converter is missing")
-            assets = generate_preview_font_bins(spec, scratch / "font-cache", profile)
-            if not assets:
-                raise RuntimeError("Chinese preview font conversion returned no assets")
+            assets = {}
+            for release in TARGETS:
+                assets[release] = generate_preview_font_bins(target_spec(release), scratch / release / "font-cache", profile)
+                if not assets[release]:
+                    raise RuntimeError(f"LVGL {release} Chinese preview font conversion returned no assets")
             return assets
+
+        def preview(release):
+            from codegen.v3.lower import lower_project
+            from codegen.v3.preview_program import emit_preview_program
+            from infrastructure.font_tools import find_font_converter
+            fonts = report["checks"]["chinese_fonts"]["detail"][release]
+            program = emit_preview_program(lower_project(target_spec(release)), generation=1,
+                                           fonts=[{k: v for k, v in font.items() if k != "path"} for font in fonts])
+            fixture = scratch / release / "preview.json"
+            fixture.write_text(json.dumps({
+                "release": release, "program": {**program.to_dict(), "lvgl_release": release},
+                "fonts": {font["asset"]: str(font["path"]) for font in fonts},
+            }), encoding="utf-8")
+            proc = subprocess.run([find_font_converter()["font_node"], str(RESOURCE_ROOT / "desktop/check_preview.cjs"),
+                                   str(fixture)], capture_output=True, encoding="utf-8", errors="replace", timeout=45,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if proc.returncode:
+                raise RuntimeError(f"LVGL {release} preview failed: {proc.stderr[-2000:]}")
+            detail = json.loads(proc.stdout)
+            if detail["release"] != release or detail["mode"] != "wasm" or detail["clicks"] != 1:
+                raise RuntimeError(f"Unexpected LVGL {release} interaction: {detail}")
+            return detail
 
         def bridge():
             from desktop.canvas_http import CanvasHttpBridge
@@ -158,9 +210,16 @@ def run_self_test(
             try:
                 checks = {}
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                for route in ("index.html", "edit_session.js", "command_client.js", "stage_pan.js", "preview_wasm/dist/lvgl_preview.wasm"):
+                routes = [f"preview_wasm/dist/{folder}{filename}" for folder in PREVIEW_DIRS.values()
+                          for filename in ("lvgl_preview.js", "lvgl_preview.wasm", "lvgl_preview_runtime.js")]
+                for route in ("index.html", "edit_session.js", "command_client.js", "stage_pan.js", *routes):
                     with opener.open(base + route, timeout=10) as response:
-                        checks[route] = len(response.read())
+                        data = response.read()
+                        checks[route] = len(data)
+                        if route.endswith(".wasm") and response.headers.get_content_type() != "application/wasm":
+                            raise RuntimeError("Invalid WASM MIME type: " + route)
+                        if route in routes and data != (RESOURCE_ROOT / route).read_bytes():
+                            raise RuntimeError("Incorrect HTTP preview resource: " + route)
                     if not checks[route]:
                         raise RuntimeError("Empty HTTP resource: " + route)
                 with opener.open(base.rstrip("/") + bundled.url(name), timeout=10) as response:
@@ -201,24 +260,30 @@ def run_self_test(
                         raise RuntimeError("Incorrect second preview GIF frame")
             finally:
                 server.stop()
-            gif_spec = {**spec, "pages": [{"name": "main", "widgets": [
-                {"id": "picture", "type": "image", "asset": source.name, "width": 100, "height": 100},
-            ]}]}
-            for version in (2, 3, 4):
-                output = scratch / f"gif-v{version}"
-                generate(gif_spec, output, generator_api_version=version, resources=fixture_assets)
-                if (output / "dependencies" / "images" / source.name).read_bytes() != original:
-                    raise RuntimeError(f"Wrong original GIF in generator v{version}")
-                code = (output / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
-                obj = "page->picture" if version == 2 else "page->widgets.picture"
-                if f"lv_image_set_inner_align({obj}, LV_IMAGE_ALIGN_CONTAIN);" not in code:
-                    raise RuntimeError(f"GIF fitting is missing from generator v{version}")
+            fits = {}
+            for release, target in TARGETS.items():
+                gif_spec = {**target_spec(release), "pages": [{"name": "main", "widgets": [
+                    {"id": "picture", "type": "image", "asset": source.name, "width": 100, "height": 100},
+                ]}]}
+                fits[release] = []
+                for version in range(2, target.max_generator_api + 1):
+                    output = scratch / release / f"gif-v{version}"
+                    generate(gif_spec, output, generator_api_version=version, resources=fixture_assets)
+                    if (output / "dependencies" / "images" / source.name).read_bytes() != original:
+                        raise RuntimeError(f"Wrong original GIF in LVGL {release} generator v{version}")
+                    code = (output / "pages" / "ui_page_main.c").read_text(encoding="utf-8")
+                    obj = "page->picture" if version == 2 else "page->widgets.picture"
+                    fit = (f"lv_obj_add_event_cb({obj}, ui_image_fit, LV_EVENT_SIZE_CHANGED, NULL);"
+                           if target.major == "8" else f"lv_image_set_inner_align({obj}, LV_IMAGE_ALIGN_CONTAIN);")
+                    if fit not in code:
+                        raise RuntimeError(f"GIF fitting is missing from LVGL {release} generator v{version}")
+                    fits[release].append(version)
             if source.read_bytes() != original:
                 raise RuntimeError("GIF conversion changed the source file")
             return {"source_size": [800, 200], "preview_size": [480, 120], "frames": 2,
-                    "native_fit_versions": [2, 3, 4]}
+                    "native_fit_versions": fits}
 
-        def native_compile():
+        def native_compile(release):
             from infrastructure.lvgl_simulator import (
                 DEFAULT_PREVIEW_BACKEND,
                 configure_and_build,
@@ -227,30 +292,36 @@ def run_self_test(
                 find_executable,
                 find_font_converter,
             )
-            profile = find_embedded_runtime("9.5.0")
+            profile = find_embedded_runtime(release)
             if not profile:
-                raise RuntimeError("Native SDK for LVGL 9.5.0 is not available for native compile check")
+                raise RuntimeError(f"Native SDK for LVGL {release} is not available for native compile check")
             merged = {**find_font_converter(), **profile, "backend": DEFAULT_PREVIEW_BACKEND}
-            sim_dir = scratch / "native-compile-check"
-            project = create_project(spec, sim_dir, merged, resources=fixture_assets)
+            sim_dir = scratch / release / "native"
+            project = create_project(target_spec(release), sim_dir, merged, resources=fixture_assets)
             code, build_log = configure_and_build(project, merged)
             if code != 0:
                 raise RuntimeError(f"Native simulator build failed (exit {code}):\n" + build_log[-2000:])
             exe_path = find_executable(project)
             if exe_path is None or not exe_path.is_file():
                 raise RuntimeError("Native simulator executable missing after build")
-            report["native_compile_verified"] = True
-            return {"release": "9.5.0", "executable": str(exe_path), "size_bytes": exe_path.stat().st_size}
+            detail = {"release": release, "executable": exe_path.name, "size_bytes": exe_path.stat().st_size,
+                      "sha256": hashlib.sha256(exe_path.read_bytes()).hexdigest(), "build_log": build_log[-2000:]}
+            report["native_compiles"][release] = detail
+            return detail
 
         check("resources", resources)
         check("webview2", host)
         check_native_sdk()
         check("generators", generators)
         check("chinese_fonts", fonts)
+        for release in TARGETS:
+            check(f"preview_{release}", lambda: preview(release))
         check("http_assets", bridge)
         check("gif_images", gif_images)
         if verify_native_compile:
-            check("native_compile", native_compile)
+            for release in TARGETS:
+                check(f"native_compile_{release}", lambda: native_compile(release))
+            report["native_compile_verified"] = report["native_compiles"].keys() == TARGETS.keys()
 
     report["ok"] = not report["errors"]
     report_path = Path(report_path).resolve()

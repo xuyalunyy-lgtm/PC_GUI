@@ -12,13 +12,23 @@ PUBLISHABLES = frozenset((*ARTIFACTS, "build-info.json", "THIRD_PARTY_LICENSES.t
 
 
 def validate_dist(dist: Path, runtime_source: Path) -> list[str]:
-    """Return every actionable error, including missing files; never repair output."""
+    """Validate both release trees without treating an absent 8.4 build as a fallback."""
+    errors = _validate_release(dist, runtime_source, "9.5.0", "createLvglPreview")
+    errors.extend(f"lvgl8/{error}" for error in _validate_release(
+        dist / "lvgl8", runtime_source, "8.4.0", "createLvglPreview8"
+    ))
+    return errors
+
+
+def _validate_release(dist: Path, runtime_source: Path, release: str, factory: str) -> list[str]:
     errors: list[str] = []
     if not dist.is_dir():
         return [f"Missing publishable directory: {dist}"]
     names = {path.name for path in dist.iterdir()}
     for name in sorted(PUBLISHABLES - names):
         errors.append(f"Missing publishable: {name}")
+    if release == "9.5.0":
+        names.discard("lvgl8")
     for name in sorted(names - PUBLISHABLES):
         errors.append(f"Unexpected publishable: {name}")
     for name in sorted(PUBLISHABLES & names):
@@ -29,6 +39,8 @@ def validate_dist(dist: Path, runtime_source: Path) -> list[str]:
     try:
         info = json.loads(info_path.read_text(encoding="utf-8"))
         artifacts = info["artifacts"]
+        if info.get("lvgl_version") != release or info.get("factory") != factory:
+            errors.append(f"Expected LVGL {release} ({factory}) in build-info.json")
         if not isinstance(artifacts, dict):
             raise ValueError("artifacts must be an object")
     except (OSError, ValueError, TypeError, KeyError) as exc:

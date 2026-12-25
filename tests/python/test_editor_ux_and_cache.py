@@ -515,6 +515,10 @@ class EditorUxAndCacheTests(unittest.TestCase):
                     self.assertTrue(saved["ok"], saved)
                     self.assertEqual(svc.last_export_settings.get("folder"), str(out_dir.absolute()))
                     self.assertEqual(svc.last_export_settings.get("lvgl_release"), "8.4.0")
+                    entry = svc.project_export_settings[svc._project_export_key()]
+                    with mock.patch.dict(entry, project_lvgl_release="8.4.0"):
+                        self.assertNotIn("lvgl_release", svc.last_export_settings)
+                        self.assertEqual(entry["lvgl_release"], "8.4.0")
 
                     # 3. Changing project SDK via set_display_target clears the stale override
                     svc.handle_command({"name": "set_display_target", "payload": {"lvgl_release": "9.5.0", "target": None}})

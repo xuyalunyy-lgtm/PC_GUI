@@ -13,5 +13,9 @@
     "-sFILESYSTEM=0",
     "-sASSERTIONS=0",
     "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,HEAP32"
+  ],
+  "lvgl_versions": [
+    "8.4.0",
+    "9.5.0"
   ]
 }

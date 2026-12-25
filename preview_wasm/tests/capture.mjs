@@ -5,14 +5,16 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dist = path.resolve(here, "..", "dist");
+const release = process.argv[3] || "9.5.0";
+const legacy = release === "8.4.0";
+const dist = path.resolve(here, "..", "dist", legacy ? "lvgl8" : ".");
 const output = process.argv[2] || path.join(here, "wasm.rgba");
 const require = createRequire(import.meta.url);
 const createLvglPreview = require(path.join(dist, "lvgl_preview.js"));
-globalThis.createLvglPreview = createLvglPreview;
+globalThis[legacy ? "createLvglPreview8" : "createLvglPreview"] = createLvglPreview;
 require(path.join(dist, "lvgl_preview_runtime.js"));
-const runtime = new globalThis.LvglPreviewRuntime();
-runtime.module = await createLvglPreview({ locateFile: (name) => path.join(dist, name) });
+const runtime = new globalThis.LvglPreviewRuntime({ lvglRelease: release, wasmUrl: path.join(dist, "lvgl_preview.wasm") });
+if (!await runtime.load()) throw new Error("Could not start LVGL " + release);
 await runtime.applyProgram({
   version: 2, generation: 1, screen: { width: 160, height: 80 },
   initial_page: "main", pages: ["main"], unsupported: [],

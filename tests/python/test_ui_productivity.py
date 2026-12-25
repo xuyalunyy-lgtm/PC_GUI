@@ -1187,6 +1187,90 @@ class UiProductivityTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_nudge_history_respects_targets_time_and_branches(self):
+        from unittest.mock import patch
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        self.addCleanup(app.destroy)
+        app.grid_enabled.set(False)
+        project = {"framework": "lvgl", "screen": {"width": 200, "height": 120}, "initial_page": "home",
+                   "pages": [{"name": name, "widgets": [
+                       {"id": "a", "type": "button", "x": 10, "y": 20},
+                       {"id": "b", "type": "button", "x": 80, "y": 20},
+                       {"id": "pin", "type": "label", "locked": True, "text": "pin"}
+                   ]} for name in ("home", "detail")]}
+        for release in ("9.5.0", "8.4.0"):
+            with self.subTest(release=release), patch("application.canvas_geometry_ops.time") as clock:
+                project.update(lvgl_version=release[0], lvgl_release=release)
+                app._load_text(json.dumps(project))
+                clock.monotonic.return_value = 10.0
+                app._select_ids(["a"])
+                for _ in range(3):
+                    app.nudge("Right")
+                self.assertEqual(len(app._history), 1)
+                app._undo_edit()
+                self.assertEqual(app._document.spec["pages"][0]["widgets"][0]["x"], 10)
+                app._select_ids(["pin"])
+                app.nudge("Right")
+                self.assertEqual(len(app._redo_history), 1)
+                app._redo_edit()
+                app._select_ids(["a"])
+                app.nudge("Right")
+                self.assertEqual(len(app._history), 2)
+                app._undo_edit()
+                app.nudge("Left")
+                self.assertFalse(app._redo_history)
+                self.assertEqual(len(app._history), 2)
+                app._select_ids(["b"])
+                app._select_ids(["a"])
+                app.nudge("Right")
+                self.assertEqual(len(app._history), 3)
+                clock.monotonic.return_value = 10.401
+                app.nudge("Right")
+                self.assertEqual(len(app._history), 4)
+                app._select_page("detail")
+                app._select_ids(["a"])
+                app.nudge("Left")
+                self.assertEqual(len(app._history), 5)
+                app.apply_widget_patch({"x": 30}, interaction_id="drag")
+                app.apply_widget_patch({"x": 40}, interaction_id="drag")
+                self.assertEqual(len(app._history), 6)
+                app.nudge("Right")
+                app.apply_widget_patch({"x": 50}, interaction_id="drag")
+                self.assertEqual(len(app._history), 8)
+                app._undo_edit()
+                self.assertEqual(app._document.spec["pages"][1]["widgets"][0]["x"], 41)
+
+    def test_nudge_group_ends_on_component_roundtrip_and_loading_another_project(self):
+        from unittest.mock import patch
+        import ui_productivity_gui as gui
+        app = gui.UiProductivityApp()
+        self.addCleanup(app.destroy)
+        app.grid_enabled.set(False)
+        spec = {"framework": "lvgl", "screen": {"width": 240, "height": 120}, "initial_page": "main",
+                "pages": [{"name": "main", "widgets": [
+                    {"id": "card", "type": "component", "component": "tile", "x": 10, "y": 8}]}],
+                "components": [{"name": "tile", "width": 100, "height": 48,
+                                "widgets": [{"id": "caption", "type": "label", "text": "OK"}]}]}
+        with patch("application.canvas_geometry_ops.time") as clock:
+            clock.monotonic.return_value = 10.0
+            app._load_text(json.dumps(spec))
+            app._select_ids(["card"])
+            app.nudge("Right")
+            clock.monotonic.return_value = 10.4
+            app.nudge("Right")
+            self.assertEqual(len(app._history), 1)
+            app.enter_component_scope("card")
+            app.exit_edit_scope()
+            app.nudge("Right")
+            self.assertEqual(len(app._history), 2)
+            app._load_text(json.dumps(spec))
+            app._select_ids(["card"])
+            app.nudge("Left")
+            self.assertEqual(len(app._history), 1)
+            app._undo_edit()
+            self.assertEqual(app._document.spec["pages"][0]["widgets"][0]["x"], 10)
+
     def test_gui_nests_widget_in_container_and_nudge_coalesces(self):
         import ui_productivity_gui as gui
         app = gui.UiProductivityApp()

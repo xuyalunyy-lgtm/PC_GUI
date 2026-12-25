@@ -54,7 +54,8 @@ def _pixel_edits(spec, page_name, operations):
 class PreviewCompiler:
     def _build_preview_program(self, preview_source: dict[str, Any], selected_page: str | None,
                                resources: ProjectAssets, *, font_design: dict | None = None) -> dict[str, Any]:
-        if not project_target(preview_source).wasm_preview:
+        target = project_target(preview_source)
+        if not target.wasm_preview:
             return {}
         scene: dict[str, Any] = {}
         # Web 端不再自行猜测 LVGL 行为；预览命令和交付 C 共用 v3 Typed IR。
@@ -81,6 +82,8 @@ class PreviewCompiler:
             )
             # 页面级内容指纹：修改其他页面时不让当前预览做无意义 lowering / apply。
             preview_payload = {
+                "lvgl_release": target.release,
+                "lvgl8_gif_mode": preview_spec.get("lvgl8_gif_mode", "animate"),
                 "assets_scope": resources.token,
                 "screen": preview_spec.get("screen"),
                 "style": preview_spec.get("style"),
@@ -122,6 +125,7 @@ class PreviewCompiler:
             else:
                 self._wasm_preview_generation = int(getattr(self, "_wasm_preview_generation", 0)) + 1
                 font_material = {
+                    "lvgl_release": target.release,
                     "text": preview_payload["glyphs"] if font_settings else project_text(preview_spec),
                     "sizes": preview_payload["sizes"] if font_settings else project_font_sizes(preview_spec),
                     "bpp": font_settings.get("bpp", 4),
@@ -177,13 +181,18 @@ class PreviewCompiler:
                     ],
                 )
                 scene["preview_program"] = program.to_dict()
+                scene["preview_program"]["lvgl_release"] = target.release
                 scene["preview_program"]["resource_scope"] = resources.token
                 # Scope only the editor wire program. Portable generated
                 # source and the saved DSL retain their logical references.
                 for op in scene["preview_program"]["ops"]:
                     if op.get("op") == "load_image":
+                        if (target.major == "8" and preview_payload["lvgl8_gif_mode"] == "first_frame"
+                                and op["asset"].lower().endswith(".gif")):
+                            op["first_frame"] = True
                         op["asset"] = resources.wire_name(op["asset"])
                 if (previous_program and previous_program.get("initial_page") == active_page.get("name")
+                        and previous_program.get("lvgl_release") == target.release
                         and previous_program.get("resource_scope") == resources.token):
                     from codegen.v3.preview_delta import build_preview_delta
 
@@ -200,6 +209,7 @@ class PreviewCompiler:
                 with self._preview_cache_lock:
                     self._preview_program_key = preview_key
                     self._preview_font_source_digest = preview_payload.get("font_digest")
+                    self._preview_named_font_signature = named_fonts
                     self._last_preview_program = scene["preview_program"]
                     self._last_preview_delta = scene.get("preview_delta")
                     self._last_preview_fonts = preview_fonts
@@ -213,18 +223,13 @@ class PreviewCompiler:
         requested_run_mode = bool(self.run_mode)
         requested_runtime_revision = int(self._runtime_state_revision)
         requested_input_sequence = self._run_input_sequence
+        release = project_target(spec).release
         context = None
-        if not requested_run_mode and not self._edit_scope:
-            context = (requested_page, self._resources.token, requested_runtime_revision, self._run_epoch)
+        if not requested_run_mode and not self._edit_scope and self.preview_state_mode == "default":
+            context = (requested_page, self._resources.token, requested_runtime_revision, self._run_epoch, release)
         edits = _pixel_edits(spec, requested_page, operations) if context else None
         font_design = (project_for_display(spec) if requested_run_mode else spec) if spec.get("project_font") else None
-        spec = self._localized_view(spec)
-        prepared = self._runtime_project_view(
-            spec, mutable_page=str(requested_page or "")
-        ) if requested_run_mode else spec
-        if requested_run_mode:
-            self._apply_runtime_data_to_project(prepared)
-            prepared = project_for_display(prepared)
+        prepared = self._preview_source(spec, requested_page, requested_run_mode)
         with self._preview_compile_state_lock:
             self._preview_compile_pending = (
                 prepared,
@@ -233,6 +238,7 @@ class PreviewCompiler:
                 requested_runtime_revision,
                 requested_input_sequence,
                 self._resources,
+                release,
                 font_design,
                 context,
                 edits,
@@ -251,7 +257,7 @@ class PreviewCompiler:
                             self._preview_compile_thread = None
                             return
                     (snapshot, requested_revision, requested_page, requested_runtime_revision,
-                     requested_input_sequence, resources, font_design, context, edits) = pending
+                     requested_input_sequence, resources, requested_release, font_design, context, edits) = pending
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
@@ -273,6 +279,7 @@ class PreviewCompiler:
                     if (self._closing or
                         requested_revision != int(self._document.revision)
                         or resources is not self._resources
+                        or requested_release != project_target(self._document.spec).release
                         or requested_page != self.current_page
                         or requested_runtime_revision != current_runtime_revision
                         or has_newer_request
@@ -281,6 +288,7 @@ class PreviewCompiler:
                     payload = {
                         "type": "preview_program",
                         "protocol": 2,
+                        "lvgl_release": requested_release,
                         "document_revision": requested_revision,
                         "runtime_revision": requested_runtime_revision,
                         "run_input_sequence": requested_input_sequence,
@@ -325,6 +333,8 @@ class PreviewCompiler:
             return None
         with self._preview_cache_lock:
             if previous[2] is not self._last_preview_program:
+                return None
+            if _named_font_signature(spec, resources) != self._preview_named_font_signature:
                 return None
             if source := spec.get("project_font", {}).get("source"):
                 # A local font can change without a DSL edit.

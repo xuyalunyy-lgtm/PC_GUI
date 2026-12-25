@@ -17,6 +17,7 @@ class SsimFixturePackTests(unittest.TestCase):
     TEST_SUITES = {
         "test_optional_ssim_pack_smoke": "e2e",
         "test_gif_fixture_wasm_frames_follow_gif_timeline": "integration",
+        "test_lvgl8_gif_first_frame_is_static": "integration",
     }
 
     def test_fixture_catalog_thresholds(self) -> None:
@@ -73,6 +74,28 @@ class SsimFixturePackTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 3, completed.stdout + completed.stderr)
             self.assertIn("ASSET_LOAD_FAILED", completed.stderr)
             self.assertFalse((root / "no_assets.rgba").exists())
+
+    def test_lvgl8_gif_first_frame_is_static(self) -> None:
+        from infrastructure.lvgl_simulator import find_embedded_runtime
+        from preview_wasm.fixtures.pack import build_program, fixture_gif_animated
+        from preview_wasm.verify_fixture_pack import _capture_wasm, find_node, fixture_asset_dir
+
+        node = find_node(find_embedded_runtime("8.4.0") or {})
+        if node is None:
+            self.skipTest("Node is required")
+        fixture = fixture_gif_animated()
+        program = build_program(fixture, release="8.4.0")
+        asset_dir = fixture_asset_dir(program)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            animated = _capture_wasm(fixture, program, root / "animated.rgba", node, asset_dir)
+            self.assertNotEqual(animated[100].read_bytes(), animated[370].read_bytes())
+            for op in program["ops"]:
+                if op["op"] == "load_image":
+                    op["first_frame"] = True
+            still = _capture_wasm(fixture, program, root / "static.rgba", node, asset_dir)
+            for path in still.values():
+                self.assertEqual(path.read_bytes(), animated[100].read_bytes())
 
     def test_optional_ssim_pack_smoke(self) -> None:
         if os.environ.get("RUN_SSIM_FIXTURES", "").strip() not in {"1", "true", "yes"}:

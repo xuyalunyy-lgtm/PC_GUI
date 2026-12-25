@@ -30,16 +30,23 @@ python ui_editor.py
 ## 产品架构
 
 ```text
-真实视觉：目标版本的原生 LVGL；9.5.0 另提供浏览器内 WASM framebuffer
+真实视觉：LVGL 8.4.0 与 9.5.0 各自的 WASM 帧缓冲和同版原生验证
 编辑交互：SVG/DOM Overlay（选中框、手柄、辅助线、吸附）
 即时反馈：Web 本地 Fast Path（手柄缩放/热属性不经 Python 往返）
 数据真值：Python ProjectDocument + Typed IR
 最终交付：Generator v2 默认 C 代码；V3 为 opt-in
 ```
 
-- **编辑 / 运行**：9.5.0 使用同一 WASM 画面；设计态由 Overlay 接管输入，运行态走 LVGL indev。
-- **DOM 近似层**：8.4.0 在编辑器内显示布局近似图，实际外观与点击交互请用原生模拟器；9.5.0 在首帧或 WASM 不可用时使用近似图。
+- **编辑与运行**　按工程选择 8.4.0 或 9.5.0 的离线 WASM 内核，设计态由画布覆盖层接管输入，运行态由 LVGL 输入设备处理。切换工程会清空旧输入，校验新内核版本并等待真实首帧。
+- **近似预览**　等待首帧或内核加载失败时会显示近似布局。加载失败可重试，也可使用同版本原生模拟器核对。
 - **Native 模拟器**：仅「验证 LVGL / 运行模拟器」时启动，编辑路径**不会**触发 CMake / Native 编译。
+
+### 日常改稿和手动接入
+
+1. 选中控件后用方向键或拖动调整位置。父子同时选中只移动一次，锁定项及受布局控制的控件会跳过。辅助改稿先显示目标、属性与新旧值，确认后可以一次撤销。详见[画布移动与改稿](docs/editor_movement_and_drafts.md)。
+2. 在当前工程的生成窗口确认目标板、输出目录和预检选项。工程间独立保存。预检结果会说明采用的 SDK 和配置来源，语法检查通过后仍须在固件工程里编译、链接和验证。
+3. 例如将 LVGL v2–v4 工程生成到 `build/panel`，打开旁边的 `build/panel-delivery/更新清单.md`。把 `firmware/` 下的内容完整复制到固件 UI 目录，保留相对路径。首次按需补齐 `user_template/` 和 `board/`，后续保留自己的业务代码与板级定制。
+4. 更新清单对比上一次成功生成的复制包。跳过中间版本时，按本版完整清单核对需要移出构建的旧源码。工具不会扫描或改写固件工程。详见[固件目录与更新清单](docs/firmware_delivery.md)。
 
 ### 源码职责与依赖
 
@@ -188,7 +195,8 @@ CI 在任何重建前检查已提交发布物，再运行快速、集成与端�
 Python 依赖由 `requirements.txt` 固定，bootstrap 与 CI 共用；分组规则及完整命令见 [测试与发布验证](docs/testing.md)。
 
 ```powershell
-python preview_wasm/verify_fixture_pack.py          # Native+WASM（需 runtime）
+python preview_wasm/verify_fixture_pack.py          # 双版本布局、中文、焦点与 GIF 采样
+python scripts/verify_generated_preview.py          # 两版复制包独立编译、交互、WASM 截图对照
 python preview_wasm/verify_fixture_pack.py --wasm-only
 $env:RUN_SSIM_FIXTURES=1; python -m unittest tests.python.test_ssim_fixture_pack
 ```

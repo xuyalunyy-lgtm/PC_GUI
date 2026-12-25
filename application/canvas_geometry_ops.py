@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from application.dsl_patch import diff_docs
+from application.geometry_targets import absolute_move_targets
 from application.dummy_ui import DummyEntry
 try:
     from PIL import Image
@@ -350,48 +351,37 @@ class CanvasGeometryOpsMixin:
             return None
         index_by_id = {str(w.get("id")): i for i, w in enumerate(widgets) if isinstance(w, dict) and w.get("id")}
         by_id = widgets_by_id(widgets)
-        absolute_movers = []
-        for widget in movers:
-            parent = by_id.get(str(widget_parent_id(widget) or ""))
-            parent_layout = parent.get("layout") if isinstance(parent, dict) and isinstance(parent.get("layout"), dict) else {}
-            if str(parent_layout.get("type") or "absolute") in {"flex", "grid"}:
-                continue
-            absolute_movers.append(widget)
-        if not absolute_movers:
-            self._set_status("Flex/Grid 子控件请用拖动重排，不能用方向键改绝对坐标")
+        selection = tuple(str(widget["id"]) for widget in movers)
+        roots, skipped = absolute_move_targets(selection, by_id)
+        if skipped:
+            self._set_status("未移动已锁定或由 Flex/Grid 排列的控件：" + "、".join(skipped))
+        if not roots:
             return "break"
         ops: list[dict[str, Any]] = []
         affected_ids: list[str] = []
         affected_indices: list[int] = []
-        for widget in absolute_movers:
-            wid = str(widget.get("id") or "")
-            idx = index_by_id.get(wid)
-            if idx is None:
-                continue
-            ax, ay = widget_abs_xy(widget, widgets)
-            candidate = dict(widget)
-            self._set_abs_xy(candidate, widgets, ax + dx, ay + dy)
+        for wid in roots:
+            widget = by_id[wid]
+            idx = index_by_id[wid]
             prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
-            changed_any = False
-            for axis in ("x", "y"):
-                if candidate.get(axis) != widget.get(axis):
-                    ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}", "value": candidate[axis]})
-                    changed_any = True
-            if changed_any:
-                affected_ids.append(wid)
-                affected_indices.append(idx)
-        if not ops:
-            return "break"
+            # Relative translation does not require re-resolving the entire tree.
+            axis, amount = ("x", dx) if dx else ("y", dy)
+            ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}",
+                        "value": int(widget.get(axis, 0)) + amount})
+            affected_ids.append(wid)
+            affected_indices.append(idx)
         now = time.monotonic()
-        stamp = getattr(self, "_nudge_stamp", None)
-        record_history = stamp is None or now - stamp > 0.4
-        self._nudge_stamp = now
+        context = (self._resources.token, self.current_page, (self._edit_scope or {}).get("name"), selection, self._run_epoch)
+        group = self._nudge_group
+        record_history = (group is None or group[0] != context or group[1] != self._document.revision
+                          or now > group[2] + 0.4)
         self._commit_widget_cow_ops(
             ops,
             affected_ids=affected_ids,
             affected_indices=affected_indices,
             record_history=record_history,
         )
+        self._nudge_group = (context, self._document.revision, now)
         return "break"
 
     def _apply_canvas_geometry_intent(self, intent: dict) -> None:
@@ -429,8 +419,11 @@ class CanvasGeometryOpsMixin:
             if layout_managed:
                 self._set_status("Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
                 return
-            abs_x = int(intent.get("x", widget.get("x", 0)))
-            abs_y = int(intent.get("y", widget.get("y", 0)))
+            old_x, old_y = widget_abs_xy(widget, widgets)
+            abs_x = int(intent.get("x", old_x))
+            abs_y = int(intent.get("y", old_y))
+            if (abs_x, abs_y) == (old_x, old_y):
+                return
             # Sizes may be "50%" or "content"; only those need the page layout.
             raw_w, raw_h = widget.get("width"), widget.get("height")
             if isinstance(raw_w, int) and isinstance(raw_h, int):
@@ -505,30 +498,29 @@ class CanvasGeometryOpsMixin:
         ops: list[dict[str, Any]] = []
         affected_ids: list[str] = []
         affected_indices: list[int] = []
-        skipped: list[str] = []
-        for item in items:
-            wid = str(item.get("id"))
-            widget = by_id.get(wid)
-            idx = index_by_id.get(wid)
-            if widget is None or idx is None:
-                continue
+        moves = {str(item["id"]): item for item in items}
+        roots, skipped = absolute_move_targets(moves, by_id)
+        for wid in roots:
+            widget, item, idx = by_id[wid], moves[wid], index_by_id[wid]
+            old_x, old_y = int(widget.get("x", 0)), int(widget.get("y", 0))
             parent = by_id.get(widget_parent_id(widget))
-            parent_type = str(((parent or {}).get("layout") or {}).get("type") or "absolute")
-            if locked_widget_holder(wid, by_id) is not None or parent_type in {"flex", "grid"}:
-                skipped.append(wid)  # locked, or positioned by its Flex/Grid parent
+            while parent:
+                old_x += int(parent.get("x", 0))
+                old_y += int(parent.get("y", 0))
+                parent = by_id.get(widget_parent_id(parent))
+            abs_x = int(item.get("x", old_x))
+            abs_y = int(item.get("y", old_y))
+            if (abs_x, abs_y) == (old_x, old_y):
                 continue
-            abs_x = int(item.get("x", widget.get("x", 0)))
-            abs_y = int(item.get("y", widget.get("y", 0)))
             if self.grid_enabled.get():
                 abs_x = self._snap(abs_x)
                 abs_y = self._snap(abs_y)
-            candidate = dict(widget)
-            self._set_abs_xy(candidate, widgets, abs_x, abs_y)
             prefix = "/" + "/".join(str(part) for part in [*collection_path, idx])
             changed_any = False
-            for axis in ("x", "y"):
-                if candidate.get(axis) != widget.get(axis):
-                    ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}", "value": candidate[axis]})
+            for axis, delta in (("x", abs_x - old_x), ("y", abs_y - old_y)):
+                if delta:
+                    ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}",
+                                "value": int(widget.get(axis, 0)) + delta})
                     changed_any = True
             if changed_any:
                 affected_ids.append(wid)
@@ -547,7 +539,7 @@ class CanvasGeometryOpsMixin:
         """Flex 通过顺序移动，Grid 通过交换 cell；不写入伪造的绝对坐标。"""
         widget_id = str(intent.get("id") or "")
         target_id = str(intent.get("target_id") or "")
-        if not widget_id or not target_id or widget_id == target_id:
+        if self.run_mode or not widget_id or not target_id or widget_id == target_id:
             return
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
@@ -556,8 +548,14 @@ class CanvasGeometryOpsMixin:
         target = by_id.get(target_id)
         if widget is None or target is None or widget_parent_id(widget) != widget_parent_id(target):
             return
-        self._push_history()
-        layout = str(intent.get("layout") or "")
+        parent = by_id.get(widget_parent_id(widget)) or {}
+        layout = (parent.get("layout") or {}).get("type")
+        if layout not in {"flex", "grid"} or intent.get("layout", layout) != layout:
+            self._set_status("布局已改变，请重新拖动")
+            return
+        if locked_widget_holder(widget_id, by_id) or locked_widget_holder(target_id, by_id):
+            self._set_status("已锁定的控件不能重排，请先解锁")
+            return
         if layout == "grid":
             old_cell = copy.deepcopy(widget.get("grid"))
             target_cell = copy.deepcopy(target.get("grid"))
@@ -576,8 +574,11 @@ class CanvasGeometryOpsMixin:
             if moving_index < target_index:
                 target_index -= 1
             widgets.insert(target_index, widget)
-        validate_spec(spec)
         self._write_project_page_widgets(spec, widgets)
+        if spec == self._document.spec:
+            return
+        validate_spec(spec)
+        self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
 

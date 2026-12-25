@@ -2238,8 +2238,7 @@
           return openColorPalette($("props").elements.bg_color);
         } },
       { id: "pressed-style", label: "按钮按下变色 · 状态样式", keywords: "按钮按下后变色 按下反馈 按钮按压颜色 按钮反馈 pressed state style",
-        description: () => "在「外观」设置按住按钮时的背景色，松开恢复常态。" +
-          (lastUiState?.lvgl_release === "8.4.0" ? "用「原生验证」查看 LVGL 8 的效果。" : "在「交互预览」中按住按钮试色。"),
+        description: "在「外观」设置按住按钮时的背景色，松开恢复常态。在「交互预览」中按住按钮试色。",
         unavailable: () => singleWidgetUnavailable((w) => w.type === "button" && window.CanvasBridgeClient.snapshot?.framework === "lvgl",
           "请在 LVGL 工程中单选一个按钮；也可以搜索「添加按钮」。"),
         run: () => showProperties("pressed_bg_color") },
@@ -2323,7 +2322,7 @@
       { id: "redo", label: "重做", shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"], run: () => commandAsync("redo") },
       { id: "design", label: "返回编辑", shortcuts: ["Shift+F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode, run: () => performPreviewAction("design") },
       { id: "run", label: "交互预览", shortcuts: ["F5"], allowInInput: true, repeatable: true, enabled: canSwitchMode,
-        description: () => lastUiState?.lvgl_release === "8.4.0" ? "LVGL 8 使用近似画布预览；精确外观请用「原生验证」。" : "在画布上操作控件，试验事件与页面跳转。", run: () => performPreviewAction("run") },
+        description: "在画布上操作控件，试验事件与页面跳转。", run: () => performPreviewAction("run") },
       { id: "native", label: () => ["idle", "failed"].includes(previewModeController.getSimulatorStage()) ? "原生验证" : "停止原生验证",
         keywords: "模拟器 运行原片 播放视频 simulator", description: "用当前 SDK 在 Windows 编译运行；MP4 原片在这里播放。",
         unavailable: desktopOnly, enabled: () => canSwitchMode() && !previewModeController.isPreviewModePending(), run: () => performPreviewAction("native") },

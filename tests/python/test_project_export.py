@@ -50,6 +50,24 @@ class ProjectExportTests(unittest.TestCase):
         path.write_bytes(raw)
         return path
 
+    def test_stale_export_cannot_replace_a_newer_delivery(self):
+        from application.firmware_delivery import publish_firmware_delivery
+        spec = _project()
+        with self._prepare(spec) as first:
+            publish_files(first.files, output=self.out)
+            spec["pages"].pop()
+            with self._prepare(spec) as second:
+                publish_files(second.files, output=self.out)
+                result = publish_firmware_delivery(self.out, second)
+                self.assertIn("delivery_path", result, result)
+            package = Path(result["delivery_path"])
+            receipt = package / ".agent-gui/firmware-delivery.json"
+            before = receipt.read_bytes()
+            late = publish_firmware_delivery(self.out, first)
+            self.assertIn("过期", late["delivery_error"])
+            self.assertEqual(receipt.read_bytes(), before)
+            self.assertFalse((package / "firmware/pages/ui_page_details.c").exists())
+
     def test_stale_listed_files_are_removed_unlisted_files_survive(self):
         previous = _project()
         previous["translations"] = {"en": {"hello": "Hello"}}
