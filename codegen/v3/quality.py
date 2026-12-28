@@ -160,6 +160,11 @@ def build_budget_report(
     layout = data_binding_layout(project)
     data_binding_context = data_bindings_bytes(layout)
     data_cache_entry = data_bindings_bytes(replace(layout, points=2)) - data_bindings_bytes(replace(layout, points=1))
+    capacities = {key: value for key, value in asdict(layout).items() if key not in {"points", "empty"}}
+    if layout.empty:
+        # The public macros remain legal nonzero C array sizes for compatibility,
+        # but the generated project itself allocates none of these buffers.
+        capacities = {key: 0 for key in capacities}
 
     return {
         "schema": "ui_budget.v1",
@@ -167,7 +172,11 @@ def build_budget_report(
             "pointer_bytes": pointer_bytes,
             "rom_source_proxy": "用生成 .c/.h 字节数近似 ROM 源码贡献（不含 LVGL 本体与图片像素）",
             "ram_static_proxy": "页面/路由指针字段 × pointer_bytes；不含运行时堆与样式临时对象",
-            "data_bindings_proxy": "ui_data_bindings_t 按数据契约实际用到的队列与文本缓冲计算（无命令/无数据点/无文本值时只留 1 个元素），条目按 8 字节对齐",
+            "data_bindings_proxy": (
+                "工程没有数据点或命令，ui_data_bindings_t 只保留会话状态和计数器，无缓存、事件或命令队列"
+                if layout.empty else
+                "ui_data_bindings_t 按数据契约实际用到的队列与文本缓冲计算（无命令/无数据点/无文本值时只留 1 个元素），条目按 8 字节对齐"
+            ),
             "images": "仅统计引用数量；像素 ROM 需在目标工程转换后另计",
             "fonts": "子集字库体积取决于字形集，交付时由 lv_font_conv 产物决定",
         },
@@ -188,7 +197,7 @@ def build_budget_report(
             "static_context": static_ram,
             "data_bindings_context": data_binding_context,
             "data_binding_cache_entry": data_cache_entry,
-            "data_binding_capacities": {key: value for key, value in asdict(layout).items() if key != "points"},
+            "data_binding_capacities": capacities,
             "runtime_heap_note": "运行时对象由 LVGL 分配，此处不估峰值堆",
         },
         "data_port": {

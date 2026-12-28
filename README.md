@@ -202,6 +202,14 @@ ui_router_t *router = ui_router_create(lv_screen_active(), &hooks, NULL);
 ui_router_navigate(router, UI_PAGE_ID_SETTINGS);
 ```
 
+### 固件内存与升级
+
+更新生成器后，请将同一次导出的头文件和源文件一起同步，并完整重编译 UI 及引用它的固件模块。页面快照和路由结构的布局会随工程变化。请用字段名访问页面状态，避免依赖旧的字段偏移或直接持久化结构体。
+
+- LVGL 8.4 和 9.5 的 v2 路由仍保留 16 条历史记录。页数不超过 256 时，每条只用 1 字节。使用自备内存时，通过 `ui_router_storage_size()` 和 `ui_router_storage_alignment()` 获取大小和对齐要求。切页快照按需分配，需另计堆内存。
+- v2 至 v4 的下拉框选项和复选框初始文案优先引用静态字符串。启用 `LV_USE_ARABIC_PERSIAN_CHARS` 时仍由 LVGL 复制并整形。动态更新接口仍复制传入的文本。
+- LVGL 9.5 的 v3/v4 工程没有数据点和命令时，生成的 `ui_data_bindings.h` 定义 `UI_DATA_NO_RUNTIME_STORAGE`，省去内部缓存和队列数组。公开函数仍可调用。直接读取内部数组的诊断代码应使用 `#ifndef UI_DATA_NO_RUNTIME_STORAGE` 保护相关访问。
+
 ## LVGL 验证（手动）
 
 点「验证 LVGL / 运行模拟器」后走预检 → 构建 → SDL2 运行。依赖 `bootstrap_runtime.ps1` / `python -m scripts.runtime.prepare_runtime` 准备的内置工具链。验证窗口与即时画布分离，失败不覆盖主预览。

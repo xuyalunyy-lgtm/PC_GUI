@@ -10,15 +10,20 @@
 #ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
 #define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
 #endif
-typedef enum {
+/* Offsets use the target ABI. Keep size_t on unknown or larger targets. */
+#if UINTPTR_MAX == UINT32_MAX || UINTPTR_MAX == UINT64_MAX
+typedef uint8_t ui_route_offset_t;
+#else
+typedef size_t ui_route_offset_t;
+#endif
+enum {
     UI_ROUTE_DROPDOWN,
     UI_ROUTE_LABEL,
     UI_ROUTE_SLIDER,
-} ui_route_kind_t;
+};
 typedef struct {
-    size_t object_offset;
-    size_t label_offset;
-    ui_route_kind_t kind;
+    ui_route_offset_t object_offset;
+    uint8_t kind;
 } ui_route_widget_t;
 typedef struct {
     const ui_route_widget_t *widgets;
@@ -33,13 +38,15 @@ typedef struct {
 } ui_route_snapshot_t;
 enum { UI_ROUTE_VISIBLE = 1u, UI_ROUTE_IS_CHECKED = 2u };
 
+typedef char ui_route_offsets_fit_main[(offsetof(ui_page_main_t, router) - 1u <= (ui_route_offset_t)-1) ? 1 : -1];
 static const ui_route_widget_t ui_route_widgets_main[] = {
-    {offsetof(ui_page_main_t, title), 0u, UI_ROUTE_LABEL},
-    {offsetof(ui_page_main_t, speed_slider), 0u, UI_ROUTE_SLIDER},
+    {offsetof(ui_page_main_t, title), UI_ROUTE_LABEL},
+    {offsetof(ui_page_main_t, speed_slider), UI_ROUTE_SLIDER},
 };
 
+typedef char ui_route_offsets_fit_detail[(offsetof(ui_page_detail_t, router) - 1u <= (ui_route_offset_t)-1) ? 1 : -1];
 static const ui_route_widget_t ui_route_widgets_detail[] = {
-    {offsetof(ui_page_detail_t, mode_dd), 0u, UI_ROUTE_DROPDOWN},
+    {offsetof(ui_page_detail_t, mode_dd), UI_ROUTE_DROPDOWN},
 };
 
 static const ui_route_layout_t ui_route_layouts[2] = {
@@ -59,8 +66,7 @@ static size_t ui_snapshot_text_length(const char *value, size_t capacity) {
     return length;
 }
 
-static const char *ui_route_text(const void *page, const ui_route_widget_t *widget, lv_obj_t *obj) {
-    if (widget->label_offset) obj = ui_route_object(page, widget->label_offset);
+static const char *ui_route_text(lv_obj_t *obj) {
     if (!obj) return NULL;
     return lv_label_get_text(obj);
 }
@@ -72,7 +78,7 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
     for (size_t i = 0; i < layout->count; ++i) {
         const ui_route_widget_t *widget = &layout->widgets[i];
         if (!(widget->kind == UI_ROUTE_LABEL)) continue;
-        const char *value = ui_route_text(page, widget, ui_route_object(page, widget->object_offset));
+        const char *value = ui_route_text(ui_route_object(page, widget->object_offset));
         size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);
         if (length >= SIZE_MAX - bytes) return false;
         bytes += length + 1u;
@@ -100,7 +106,7 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
                 *value_slot++ = obj ? (int32_t)lv_slider_get_value(obj) : 0;
                 break;
             case UI_ROUTE_LABEL: {
-                const char *value = ui_route_text(page, widget, obj);
+                const char *value = ui_route_text(obj);
                 size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);
                 if (length) memcpy(text, value, length);
                 text[length] = '\0';
@@ -134,7 +140,6 @@ static void ui_route_restore(void *page, const ui_route_layout_t *layout, const 
                 value_slot++;
                 break;
             case UI_ROUTE_LABEL: {
-                if (widget->label_offset) obj = ui_route_object(page, widget->label_offset);
                 if (obj) {
                     #if !LV_USE_TRANSLATION && !LV_USE_ARABIC_PERSIAN_CHARS
                     const char *current = lv_label_get_text(obj);
@@ -158,8 +163,7 @@ struct ui_router_t {
     const ui_project_hooks_t *hooks;
     void *user_data;
     ui_page_id_t current;
-    ui_page_id_t history[UI_ROUTER_HISTORY];
-    int history_len;
+    uint8_t history[UI_ROUTER_HISTORY];
     union {
         ui_page_main_t main;
         ui_page_detail_t detail;
@@ -170,6 +174,7 @@ struct ui_router_t {
         char main_title_text[UI_CONTROL_TEXT_CAPACITY];
     } controls;
     uint32_t control_update_depth;
+    uint8_t history_len;
     bool control_batch_dirty;
     bool control_batch_deferred;
     bool has_page;
@@ -265,7 +270,7 @@ static bool ui_router_load(ui_router_t *router, ui_page_id_t page, ui_route_acti
     if (action == UI_ROUTE_BACK) router->history_len--;
     else if (action == UI_ROUTE_PUSH && had_page) {
         if (router->history_len == UI_ROUTER_HISTORY) { memmove(router->history, router->history + 1, (UI_ROUTER_HISTORY - 1) * sizeof(router->history[0])); router->history_len--; }
-        router->history[router->history_len++] = previous;
+        router->history[router->history_len++] = (uint8_t)previous;
     }
     router->current = page;
     router->has_page = true;
@@ -311,7 +316,7 @@ bool ui_router_replace(ui_router_t *router, ui_page_id_t page) {
 
 bool ui_router_back(ui_router_t *router) {
     if (!router || router->history_len <= 0) return false;
-    ui_page_id_t page = router->history[router->history_len - 1];
+    ui_page_id_t page = (ui_page_id_t)router->history[router->history_len - 1];
     return ui_router_load(router, page, UI_ROUTE_BACK);
 }
 
@@ -336,20 +341,24 @@ ui_page_detail_t *ui_router_page_detail(ui_router_t *router) {
     return &router->active.detail;
 }
 
+/* Publish the cached value immediately only for an active page outside a batch. */
+static ui_control_result_t ui_control_record(ui_router_t *router, ui_page_id_t page, uint8_t *state) {
+    bool active = router->has_page && router->current == page;
+    *state = UI_CONTROL_CACHED_BIT;
+    if (!router->control_update_depth) return active ? UI_CONTROL_OK : UI_CONTROL_DEFERRED;
+    router->control_batch_dirty = true;
+    if (active) *state |= UI_CONTROL_PENDING_BIT;
+    else router->control_batch_deferred = true;
+    return UI_CONTROL_QUEUED;
+}
+
 ui_control_result_t ui_control_main_title_set_text(ui_router_t *router, const char * value) {
     if (!router || !value) return UI_CONTROL_INVALID_ARGUMENT;
     size_t length = strlen(value);
     if (length >= sizeof(router->controls.main_title_text)) return UI_CONTROL_INVALID_ARGUMENT;
     memcpy(router->controls.main_title_text, value, length + 1u);
-    router->controls.state_main_title_text = UI_CONTROL_CACHED_BIT;
-    bool active = router->has_page && router->current == UI_PAGE_ID_MAIN;
-    if (router->control_update_depth > 0u) {
-        router->control_batch_dirty = true;
-        if (active) router->controls.state_main_title_text |= UI_CONTROL_PENDING_BIT;
-        else router->control_batch_deferred = true;
-        return UI_CONTROL_QUEUED;
-    }
-    if (!active) return UI_CONTROL_DEFERRED;
+    ui_control_result_t result = ui_control_record(router, UI_PAGE_ID_MAIN, &router->controls.state_main_title_text);
+    if (result != UI_CONTROL_OK) return result;
     return ui_page_main_set_text(&router->active.main, UI_PAGE_MAIN_TEXT_TITLE, router->controls.main_title_text) ? UI_CONTROL_OK : UI_CONTROL_APPLY_FAILED;
 }
 

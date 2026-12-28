@@ -40,8 +40,8 @@
       "sha256": "714fd7e40422e9d31951c96b29cba6454ba051213aa30211ac909600ac2f66f2"
     },
     "router/ui_router.c": {
-      "bytes": 15152,
-      "sha256": "7b7f6f707f1b3b014009219c5ac1e1a9f3d40fa60616d0dffbc631bb38027b79"
+      "bytes": 15575,
+      "sha256": "898e6d9a38cff543dfe149bcf3b946e81274051ab330d1cce9069172e33a02fd"
     },
     "router/ui_router.h": {
       "bytes": 1109,

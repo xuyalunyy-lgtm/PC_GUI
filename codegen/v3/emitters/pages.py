@@ -304,6 +304,8 @@ def emit_page_source(
     source.line(END)
     include_font_helpers(source, styles_include)
     include_styles_header(source, styles_include, pooled=bool(pool_plan.pools))
+    if source.mentions("offsetof(", since=styles_include):
+        source.insert_line(styles_include, "#include <stddef.h>")
     return source.text()
 
 

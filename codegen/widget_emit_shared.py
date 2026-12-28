@@ -8,9 +8,14 @@ from codegen.cwriter import CWriter
 from codegen.pipeline import center_in_parent
 
 
+_LITERAL_SETTERS = {
+    "UI_CHECKBOX_SET_LITERAL": "lv_checkbox_set_text",
+    "UI_DROPDOWN_SET_LITERAL_OPTIONS": "lv_dropdown_set_options",
+}
+
 _TEXT_OPTION_SETTERS = {
-    "checkbox": "lv_checkbox_set_text",
-    "dropdown": "lv_dropdown_set_options",
+    "checkbox": "UI_CHECKBOX_SET_LITERAL",
+    "dropdown": "UI_DROPDOWN_SET_LITERAL_OPTIONS",
     "roller": "lv_roller_set_options",
     "textarea": "lv_textarea_set_text",
 }
@@ -67,7 +72,7 @@ def emit_text_options_widget(
     text: str | None = None,
     selected: Any = None,
 ) -> None:
-    """Emit checkbox/dropdown/roller/textarea text/options and dropdown/roller initial selection."""
+    """Emit design literals and initial selection. Runtime setters must copy their input."""
     if widget_type in _TEXT_OPTION_SETTERS and text is not None:
         extra = ", LV_ROLLER_MODE_NORMAL" if widget_type == "roller" else ""
         source.line(f"{_TEXT_OPTION_SETTERS[widget_type]}({obj}, {c_utf8_string(text)}{extra});")
@@ -222,3 +227,17 @@ def include_font_helpers(source: CWriter, at: int) -> None:
                if used]
     for text in reversed(helpers):
         source.insert_line(at, text)
+    # Only the copying setters shape Arabic/Persian. Select them once per
+    # translation unit, keeping the option lists themselves out of the macros.
+    literals = [(macro, setter) for macro, setter in _LITERAL_SETTERS.items()
+                if source.mentions(macro + "(", since=at)]
+    if literals:
+        source.insert_line(at, "\n".join([
+            "/* Keep design literals in ROM unless LVGL needs a writable copy for shaping. */",
+            "#if LV_USE_ARABIC_PERSIAN_CHARS",
+            *(f"#define {macro}(obj, text) {setter}(obj, text)" for macro, setter in literals),
+            "#else",
+            *(f"#define {macro}(obj, text) {setter}_static(obj, text)" for macro, setter in literals),
+            "#endif",
+            "",
+        ]))

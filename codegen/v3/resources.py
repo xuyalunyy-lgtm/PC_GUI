@@ -34,7 +34,8 @@ _WRITABLE_ACCESS = frozenset({"write", "read_write"})
 class DataBindingLayout:
     """Capacities of the generated ``ui_data_bindings_t``, sized by the data contract.
 
-    A queue or text buffer the project cannot use takes one element instead
+    Projects without points and commands omit all storage arrays. Otherwise,
+    a queue or text buffer the project cannot use takes one element instead
     of the configured capacity: without commands nothing can be sent, without
     data points every push is rejected before it is queued, and without a
     text-valued point no string is ever stored. Only text points own text
@@ -54,6 +55,7 @@ class DataBindingLayout:
     text_points: int = 0         # points of type string: value and device text
     write_text_points: int = 0   # writable string points: previous, queued and failed text too
     text_event_queue: int = 1    # text slots shared by queued string values
+    empty: bool = False          # the generated context contains only the scalar fields
 
 
 def text_data_points(project: ProjectIR) -> list:
@@ -92,6 +94,7 @@ def data_binding_layout(project: ProjectIR) -> DataBindingLayout:
         # A text point keeps one queued text change (newer ones replace it), a writable one may wait
         # for one acknowledgement too, and the event being processed holds its slot.
         text_event_queue=len(text_points) + len(writable_text_data_points(project)) + 1 if text_points else 1,
+        empty=not project.data_points and not project.commands,
     )
 
 
@@ -104,6 +107,10 @@ def data_bindings_bytes(layout: DataBindingLayout) -> int:
     point and every queued event 256-byte text buffers, a gallery with ten
     numeric points and one text point measured 25,680 B; it measures 4,500 B.
     """
+    if layout.empty:
+        # Four 32-bit pointers, ten uint32_t, four uint16_t and four bools.
+        return 68
+
     def entry(fixed: int, text: int) -> int:
         return -(-(fixed + text) // 8) * 8
     name, payload, text = layout.command_name, layout.command_payload, layout.point_text

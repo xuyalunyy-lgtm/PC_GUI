@@ -1,6 +1,8 @@
 """Emit the data binding context and orchestrate device-to-UI updates."""
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from codegen.cwriter import CWriter
 from codegen.v3.emitters._data_routes import (
     _active_page_points,
@@ -23,11 +25,13 @@ from codegen.v3.emitters.data_port import (
     _ownership_token,
     _value_type_name,
     emit_cache_and_queue,
+    emit_port_status,
     emit_port_transactions,
 )
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
 from codegen.v3.resources import data_binding_layout, text_data_points, writable_text_data_points
+from codegen.v3.types import DataPointIR
 
 
 def emit_data_bindings_header(project: ProjectIR) -> str:
@@ -54,9 +58,14 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.include_local("ui_common.h")
     layout = data_binding_layout(project)
     text = "UI_DATA_STRING_CAPACITY" if layout.point_text > 1 else "1u"
-    w.comment("Capacities sized by the data contract (see ui_budget_report.json); a queue or text buffer the")
-    w.comment("contract cannot use holds one element. A board may define any of them, for every translation")
-    w.comment("unit (for example with -D), to resize the data runtime.")
+    if layout.empty:
+        w.comment("No device points or commands. Public limits and types remain available to adapters,")
+        w.comment("but the project stores no cache, polling table, queues or text buffers.")
+        w.line("#define UI_DATA_NO_RUNTIME_STORAGE 1")
+    else:
+        w.comment("Capacities sized by the data contract (see ui_budget_report.json); a queue or text buffer the")
+        w.comment("contract cannot use holds one element. A board may define any of them, for every translation")
+        w.comment("unit (for example with -D), to resize the data runtime.")
     for name, value, note in (
         ("UI_DATA_BINDING_CACHE_CAPACITY", f"{max(1, layout.points)}", "One entry per data point."),
         ("UI_DATA_STRING_CAPACITY", f"{layout.string_capacity}u", "Bytes of one text value, terminator included."),
@@ -184,24 +193,28 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     w.line("ui_data_command_ack_cb_t command_ack;")
     w.line("void *command_ack_context;")
     w.line("uint32_t now_ms;")
-    w.line("uint32_t poll_last_ms[UI_DATA_BINDING_CACHE_CAPACITY];")
+    if not layout.empty:
+        w.line("uint32_t poll_last_ms[UI_DATA_BINDING_CACHE_CAPACITY];")
     w.line("uint32_t write_timeout_ms;")
-    w.comment("Filled by the port callbacks and drained by ui_data_bindings_process_pending(), all on the LVGL/UI")
-    w.comment("thread: the queues take no locks and are not safe to fill from other threads or interrupts.")
+    if not layout.empty:
+        w.comment("Filled by the port callbacks and drained by ui_data_bindings_process_pending(), all on the LVGL/UI")
+        w.comment("thread: the queues take no locks and are not safe to fill from other threads or interrupts.")
     w.line("volatile uint16_t event_head;")
     w.line("volatile uint16_t event_tail;")
     w.line("uint32_t dropped_events;")
     w.line("uint32_t rejected_values;")
-    w.line("ui_data_event_t events[UI_DATA_EVENT_QUEUE_CAPACITY];")
-    w.line("bool event_text_used[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY];")
-    w.line("char event_texts[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY][UI_DATA_POINT_TEXT_CAPACITY];")
+    if not layout.empty:
+        w.line("ui_data_event_t events[UI_DATA_EVENT_QUEUE_CAPACITY];")
+        w.line("bool event_text_used[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY];")
+        w.line("char event_texts[UI_DATA_TEXT_EVENT_QUEUE_CAPACITY][UI_DATA_POINT_TEXT_CAPACITY];")
     w.line("volatile uint16_t command_head;")
     w.line("volatile uint16_t command_tail;")
     w.line("uint32_t dropped_commands;")
     w.line("uint32_t late_command_acks;")
-    w.line("ui_data_command_event_t command_events[UI_DATA_COMMAND_QUEUE_CAPACITY];")
-    w.line("ui_data_pending_command_t pending_commands[UI_DATA_COMMAND_QUEUE_CAPACITY];")
-    w.line("ui_data_binding_cache_entry_t cache[UI_DATA_BINDING_CACHE_CAPACITY];")
+    if not layout.empty:
+        w.line("ui_data_command_event_t command_events[UI_DATA_COMMAND_QUEUE_CAPACITY];")
+        w.line("ui_data_pending_command_t pending_commands[UI_DATA_COMMAND_QUEUE_CAPACITY];")
+        w.line("ui_data_binding_cache_entry_t cache[UI_DATA_BINDING_CACHE_CAPACITY];")
     if layout.text_points:
         w.line("ui_data_point_text_t point_texts[UI_DATA_TEXT_POINTS];")
     if layout.write_text_points:
@@ -245,10 +258,79 @@ def emit_data_bindings_header(project: ProjectIR) -> str:
     return w.text()
 
 
+def _emit_unsubscribe(w: CWriter, session_points: Iterable[DataPointIR], *, empty: bool = False) -> None:
+    w.begin_block("static void ui_data_bindings_unsubscribe_active(ui_data_bindings_t *bindings)")
+    w.line("if (!bindings || !bindings->port) return;")
+    if not empty:
+        w.line("ui_data_bindings_unsubscribe_page(bindings);")
+    w.begin_block("if (bindings->port->unsubscribe_sample)")
+    w.line("bindings->port->unsubscribe_sample(bindings->port->context, ui_data_bindings_on_sample, bindings);")
+    w.end_block()
+    for point in session_points:
+        w.line(f"if (bindings->port->unsubscribe_sample_point) bindings->port->unsubscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings);")
+    w.begin_block("if (bindings->subscribed && bindings->port->unsubscribe)")
+    w.line("bindings->port->unsubscribe(bindings->port->context, ui_data_bindings_on_change, bindings);")
+    w.end_block()
+    w.line("bindings->subscribed = false;")
+    w.line("bindings->sample_stream = false;")
+    w.line("bindings->session_points_subscribed = false;")
+    w.end_block()
+    w.blank()
+
+
+def _emit_set_port(w: CWriter, *, empty: bool = False) -> None:
+    w.begin_block("void ui_data_bindings_set_port(ui_data_bindings_t *bindings, const ui_data_port_t *port)")
+    w.line("if (!bindings) return;")
+    w.line("ui_data_bindings_unsubscribe_active(bindings);")
+    w.line("bindings->port = port;")
+    w.line("bindings->subscribed = false;")
+    if not empty:
+        w.line("ui_data_bindings_subscribe_if_active(bindings);")
+        w.line("ui_data_bindings_refresh_active(bindings);")
+        w.line("ui_data_bindings_apply_cached_active(bindings);")
+    w.end_block()
+    w.blank()
+
+
+def _emit_empty_contract(w: CWriter) -> None:
+    """Keep the device adapter API without the queue, cache and dispatch machinery."""
+    w.include_sys("string.h")
+    w.blank()
+    w.line("static uint32_t ui_data_bindings_next_session_id = 1u;")
+    w.blank()
+    _emit_unsubscribe(w, (), empty=True)
+    _emit_set_port(w, empty=True)
+    w.comment("This project declares no points or commands. Every device key is unknown.")
+    for name in ("bind_active", "refresh_active", "poll_active"):
+        with w.block(f"void ui_data_bindings_{name}(ui_data_bindings_t *bindings)"):
+            w.line("(void)bindings;")
+    for name in ("refresh_point", "reset_local", "retry_failed", "show_cached"):
+        with w.block(f"bool ui_data_bindings_{name}(ui_data_bindings_t *bindings, const char *point)"):
+            w.line("(void)bindings; (void)point;")
+            w.line("return false;")
+    for name in ("apply", "write", "command"):
+        key, value = ("command", "payload") if name == "command" else ("point", "value")
+        with w.block(f"bool ui_data_bindings_{name}(ui_data_bindings_t *bindings, const char *{key}, const ui_data_value_t *{value})"):
+            w.line(f"(void)bindings; (void){key}; (void){value};")
+            w.line("return false;")
+    with w.block("void ui_data_bindings_on_change(void *callback_context, const char *point, const ui_data_value_t *value)"):
+        w.line("(void)callback_context; (void)point; (void)value;")
+    with w.block("void ui_data_bindings_on_sample(void *callback_context, const ui_data_sample_t *sample)"):
+        w.line("(void)callback_context; (void)sample;")
+    with w.block("void ui_data_bindings_process_pending(ui_data_bindings_t *bindings, uint32_t now_ms)"):
+        w.line("if (bindings) bindings->now_ms = now_ms;")
+    w.blank()
+    emit_port_status(w)
+
+
 def emit_data_bindings_source(project: ProjectIR) -> str:
     w = CWriter()
     w.comment("Generated data routing implementation; device data arrives through ui_data_port_t.")
     w.include_local("ui_data_bindings.h")
+    if not project.data_points and not project.commands:
+        _emit_empty_contract(w)
+        _emit_lifecycle(w)
+        return w.text()
     w.include_local("ui_router.h")
     w.include_sys("float.h")
     w.include_sys("stddef.h")
@@ -528,22 +610,7 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
         w.line(f"if (bindings->port->unsubscribe_point) bindings->port->unsubscribe_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_change, bindings);")
     w.end_block()
     w.blank()
-    w.begin_block("static void ui_data_bindings_unsubscribe_active(ui_data_bindings_t *bindings)")
-    w.line("if (!bindings || !bindings->port) return;")
-    w.line("ui_data_bindings_unsubscribe_page(bindings);")
-    w.begin_block("if (bindings->port->unsubscribe_sample)")
-    w.line("bindings->port->unsubscribe_sample(bindings->port->context, ui_data_bindings_on_sample, bindings);")
-    w.end_block()
-    for point in session_points:
-        w.line(f"if (bindings->port->unsubscribe_sample_point) bindings->port->unsubscribe_sample_point(bindings->port->context, {_c_string(point.point_id)}, ui_data_bindings_on_sample, bindings);")
-    w.begin_block("if (bindings->subscribed && bindings->port->unsubscribe)")
-    w.line("bindings->port->unsubscribe(bindings->port->context, ui_data_bindings_on_change, bindings);")
-    w.end_block()
-    w.line("bindings->subscribed = false;")
-    w.line("bindings->sample_stream = false;")
-    w.line("bindings->session_points_subscribed = false;")
-    w.end_block()
-    w.blank()
+    _emit_unsubscribe(w, session_points)
     w.begin_block("static void ui_data_bindings_subscribe_if_active(ui_data_bindings_t *bindings)")
     w.line("if (!bindings || !bindings->port || !bindings->router || !ui_router_has_page(bindings->router)) return;")
     w.line("const ui_data_port_t *port = bindings->port;")
@@ -674,16 +741,7 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.end_block()
     w.end_block()
     w.blank()
-    w.begin_block("void ui_data_bindings_set_port(ui_data_bindings_t *bindings, const ui_data_port_t *port)")
-    w.line("if (!bindings) return;")
-    w.line("ui_data_bindings_unsubscribe_active(bindings);")
-    w.line("bindings->port = port;")
-    w.line("bindings->subscribed = false;")
-    w.line("ui_data_bindings_subscribe_if_active(bindings);")
-    w.line("ui_data_bindings_refresh_active(bindings);")
-    w.line("ui_data_bindings_apply_cached_active(bindings);")
-    w.end_block()
-    w.blank()
+    _emit_set_port(w)
     w.begin_block("bool ui_data_bindings_command(ui_data_bindings_t *bindings, const char *command, const ui_data_value_t *payload)")
     w.line("if (!bindings || !bindings->port || !bindings->port->command_async || !ui_data_bindings_is_known_command(command, payload)) return false;")
     w.line("ui_data_pending_command_t *pending = NULL;")
@@ -715,6 +773,13 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("return dispatched;")
     w.end_block()
     w.blank()
+    _emit_lifecycle(w)
+    if w.mentions("ui_data_to_i32(", since=helpers_at):
+        w.insert_line(helpers_at, _TO_I32_HELPER)
+    return w.text()
+
+
+def _emit_lifecycle(w: CWriter) -> None:
     w.begin_block("void ui_data_bindings_init(ui_data_bindings_t *bindings, ui_router_t *router, const ui_data_port_t *port)")
     w.line("if (!bindings) return;")
     w.line("memset(bindings, 0, sizeof(*bindings));")
@@ -748,9 +813,6 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.comment("Only the data writers listen to this private event; the user's VALUE_CHANGED/READY actions do not run.")
     w.line("if (obj) lv_obj_send_event(obj, ui_data_bindings_write_event(), &trigger);")
     w.end_block()
-    if w.mentions("ui_data_to_i32(", since=helpers_at):
-        w.insert_line(helpers_at, _TO_I32_HELPER)
-    return w.text()
 
 
 _TO_I32_HELPER = """\

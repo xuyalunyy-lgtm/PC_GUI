@@ -87,8 +87,8 @@ typedef struct {
     bool title_text_truncated;
     bool power_btn_visible;
     bool speed_slider_visible;
-    int32_t speed_slider_value;
     bool temp_badge_visible;
+    int32_t speed_slider_value;
 } ui_page_main_runtime_state_t;
 
 bool ui_page_main_init(ui_page_main_t *page, lv_obj_t *parent, ui_router_t *router, const ui_page_main_hooks_t *hooks, void *user_data);
