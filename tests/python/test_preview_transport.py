@@ -92,6 +92,33 @@ class PreviewTransportTests(unittest.TestCase):
         self.assertEqual(body, expected)
         self.assertEqual(self.host.bridge_telemetry, before)
 
+    def test_consecutive_page_requests_reuse_the_connection_but_not_the_ticket(self):
+        self.bridge.start()
+        self._receive({"type": "ready", "preview_fetch": True})
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=3)
+        self.addCleanup(conn.close)
+        first = self._send(_frame())["ticket"]
+        conn.request("GET", "/api/preview", headers={"X-Preview-Ticket": first})
+        socket = conn.sock
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read())["sequence"], 1)
+        self.assertIsNotNone(socket)
+        self.assertIs(conn.sock, socket)
+        for _ in range(2):
+            latest = self._send(_frame())["ticket"]
+        for ticket, status in [(first, 404), (latest, 200)]:
+            conn.request("GET", "/api/preview", headers={"X-Preview-Ticket": ticket})
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, status)
+                data = response.read()
+                if status == 200:
+                    self.assertEqual(json.loads(data)["sequence"], 3)
+            self.assertIs(conn.sock, socket)
+        conn.request("GET", "/api/preview")
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 403)
+
     def test_aborting_a_superseded_frame_is_local_to_its_connection(self):
         self.bridge.start()
         self._receive({"type": "ready", "preview_fetch": True})

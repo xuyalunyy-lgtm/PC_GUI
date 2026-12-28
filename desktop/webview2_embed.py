@@ -554,6 +554,9 @@ class WebView2Host:
     def post_json(self, message: dict) -> None:
         self._http.post_json(message)
 
+    def page_response(self):
+        return self._http.page_response()
+
     def resize(self) -> None:
         self._resize_child()
 

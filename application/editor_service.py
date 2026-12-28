@@ -11,7 +11,7 @@ import threading
 import tempfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable
 
@@ -482,7 +482,7 @@ class EditorService(
                 return
             # Dispatch and enqueue the initial response before a fast export
             # worker can enqueue its terminal response for the same request.
-            with self._timed_command_lock(f"host:{message.get('name') or ''}"):
+            with self._timed_command_lock(f"host:{message.get('name') or ''}"), self._page_response(host, message):
                 name = str(message.get("name") or "")
                 if name == "select" and self._confirm_same_selection(message.get("payload") or message, command=True):
                     return
@@ -519,6 +519,17 @@ class EditorService(
                     self.publish_ui_state()
             return
         self._canvas_bridge.handle_web_message(message)
+
+    def _page_response(self, host: EditorHost, message: dict[str, Any]):
+        # The scene, acknowledgement and inspector must become visible together.
+        # Older transports still receive the individual messages in order.
+        if message.get("name") == "set_page" and not self.run_mode:
+            payload = message.get("payload") or message
+            page = payload.get("page") if isinstance(payload, dict) else None
+            batch = getattr(type(host), "page_response", None)
+            if page and page != self.current_page and batch is not None:
+                return batch(host)
+        return nullcontext()
 
     def configure_launch_mode(self, mode: str) -> None:
         """Apply host-specific file-I/O restrictions before the UI connects."""

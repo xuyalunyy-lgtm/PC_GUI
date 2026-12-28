@@ -10,6 +10,7 @@
     selection: document.getElementById("selection"),
     banner: document.getElementById("banner"),
     canvas: document.getElementById("lvgl-canvas"),
+    pageSnapshot: document.getElementById("page-snapshot"),
     previewMode: document.getElementById("preview-mode"),
     retryPreview: document.getElementById("retry-preview"),
     artboardRenderer: document.getElementById("artboard-renderer"),
@@ -242,6 +243,11 @@
   }
 
   function canEditWasmFrame() {
+    if (roots.pageSnapshot && !roots.pageSnapshot.hidden) {
+      // An edit needs live DOM feedback while the real page is loading.
+      snapshotPage = null;
+      syncPreviewChrome();
+    }
     return hasPaintedWasmFrame() && paintedFrame.target.resourceScope
       === String(window.CanvasBridgeClient.options.asset_context_token || "");
   }
@@ -261,7 +267,65 @@
   }
 
   let lastSelectionAt = -Infinity;
-  window.CanvasBridgeClient.onSelectionStart = () => { lastSelectionAt = performance.now(); };
+  let pageSelection = null;
+  // Bound the combined wait for decoding and replay, including missing
+  // projections and windows where animation frames have been suspended.
+  // A new page can use 60 ms to install the first selection. Leave room for
+  // a follow-up click and its paint without extending this cap per click.
+  const pageSelectionBudget = 112;
+  window.CanvasBridgeClient.onSelectionStart = message => {
+    lastSelectionAt = performance.now();
+    // On a newly installed page the tree and inspector may still be mounting.
+    // The click is not ready to paint until its own projection has arrived.
+    if (previewTarget.runMode || !paintedFrame || paintedFrame.target.page === previewTarget.page) return;
+    const request = message.payload?.request_id;
+    const interaction = message.intent?.interaction_id;
+    if (request != null || interaction != null) {
+      pageSelection = {
+        request, interaction,
+        deadline: pageSelection?.deadline ?? lastSelectionAt + pageSelectionBudget,
+        decode: pageSelection?.decode,
+      };
+    }
+  };
+  window.CanvasBridgeClient.beforePreviewDecode = () => {
+    // Fetch concurrently, but don't parse a large page on the main thread
+    // between the click and the inspector paint.
+    const selection = pageSelection;
+    if (!selection) return;
+    const remaining = selection.deadline - performance.now();
+    if (remaining <= 0) return;
+    if (!selection.decode) {
+      const decode = selection.decode = {};
+      decode.ready = new Promise(resolve => {
+        const timeout = setTimeout(resolve, Math.ceil(remaining));
+        decode.release = () => {
+          clearTimeout(timeout);
+          resolve();
+        };
+      });
+    }
+    return selection.decode.ready;
+  };
+  window.CanvasBridgeClient.onSelectionProjection = changes => {
+    const selection = pageSelection;
+    if (!selection || (selection.request != null
+      ? selection.request !== changes.command_result?.request_id
+      : selection.interaction !== changes.selection_interaction_id)) return;
+    // A frame callback runs before paint. Queue the release after the frame
+    // so the next click can share this wait instead of racing JSON parsing.
+    window.requestAnimationFrame(() => setTimeout(() => {
+      if (selection !== pageSelection) return;
+      pageSelection = null;
+      selection.decode?.release();
+      const frame = requestedFrame;
+      if (frame?.waitingForSelection && isCurrentRequest(frame)) {
+        clearTimeout(frame.waitingForSelection);
+        frame.waitingForSelection = null;
+        resumeWasmProgram();
+      }
+    }, 0));
+  };
 
   function canApplyDelta(frame) {
     const delta = frame.delta;
@@ -302,10 +366,13 @@
 
   function waitForSelectionPaint(frame) {
     if (frame.target.runMode || (!frame.retryPending && canApplyDelta(frame))) return 0;
-    // Preserve the single interval for edits on the mounted page. During
-    // page changes the first click can be followed by another before the
-    // background rebuild starts. Allow at most two intervals in that case.
     const now = performance.now();
+    if (pageSelection && paintedFrame?.target.page !== frame.target.page) {
+      // A dropped acknowledgement, a hidden tab or repeated clicks must
+      // never postpone a full rebuild indefinitely.
+      frame.selectionDeadline ??= pageSelection.deadline;
+      return Math.max(0, frame.selectionDeadline - now);
+    }
     if (lastSelectionAt + 16 <= now) return 0;
     frame.selectionDeadline ??= lastSelectionAt + (paintedFrame?.target.page === frame.target.page ? 16 : 32);
     return Math.max(0, Math.min(lastSelectionAt + 16, frame.selectionDeadline) - now);
@@ -317,14 +384,44 @@
     if (frame.waitingForSelection || (!frame.retryPending && (paintedFrame === frame || frame.failed))) return;
     const remaining = waitForSelectionPaint(frame);
     if (remaining > 0) {
-      frame.waitingForSelection = true;
-      setTimeout(() => {
-        frame.waitingForSelection = false;
+      frame.waitingForSelection = setTimeout(() => {
+        frame.waitingForSelection = null;
         if (requestedFrame === frame) resumeWasmProgram();
       }, Math.ceil(remaining));
       return;
     }
     applyWasmProgram(frame, !!frame.retryPending);
+  }
+
+  // One visual placeholder for dense design pages. It never owns events,
+  // edits or a WASM generation. Every page switch increments BOTH counters
+  // by one, so an intervening locale, state or runtime change invalidates it.
+  let snapshotPage = null;
+  function rememberPage(next) {
+    const bitmap = roots.pageSnapshot, canvas = roots.canvas, old = previewTarget;
+    if (!bitmap) return;
+    const adjacent = old.page !== next.page && old.scenePage === old.page && next.scenePage === next.page
+      && old.defaultState && next.defaultState && !old.runMode && !next.runMode
+      && old.wasmPreview && next.wasmPreview && old.release === next.release
+      && old.document === next.document && old.documentRevision === next.documentRevision
+      && old.resourceScope === next.resourceScope && old.runEpoch + 1 === next.runEpoch
+      && old.runtimeRevision >= 0 && old.runtimeRevision + 1 === next.runtimeRevision;
+    if (adjacent && snapshotPage === next.page) return;
+    snapshotPage = null;
+    if (!adjacent || !paintedFrame?.settled || paintedFrame.target !== old || paintedFrame !== requestedFrame
+        || canvas.hidden || window.CanvasInteract.drag || paintedFrame.edited || scene?.nodes?.length < 160
+        || !canvas.width || !canvas.height || canvas.width * canvas.height > 262144) {
+      if (bitmap.width) bitmap.width = 0;
+      return;
+    }
+    // Limit the backing store to 1 MiB of RGBA. Never copy the active
+    // canvas back into the runtime, which may already be drawing a new page.
+    bitmap.width = canvas.width;
+    bitmap.height = canvas.height;
+    const context = bitmap.getContext("2d");
+    if (!context) return;
+    context.drawImage(canvas, 0, 0);
+    snapshotPage = old.page;
   }
 
   function updatePreviewTarget(documentRevision, nextScene) {
@@ -347,11 +444,16 @@
     if (Number.isFinite(revision) && revision < previousRuntime) return false;
     const runtimeRevision = Number.isFinite(revision) ? revision : previousRuntime;
     if (sameInputContext && runtimeRevision === previousRuntime) return true;
+    const next = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope,
+      runMode, runEpoch, wasmPreview, release, defaultState: options.default_preview_state === true };
+    rememberPage(next);
     requestedFrame = null;
     if (!sameInputContext) {
+      pageSelection?.decode?.release();
+      pageSelection = null;
       runInput.resetContext(options.run_input_sequence ?? 0);
     }
-    previewTarget = { document: bridge.snapshot, documentRevision, runtimeRevision, page, scenePage, resourceScope, runMode, runEpoch, wasmPreview, release };
+    previewTarget = next;
     if (changeKernel) {
       if (window.CanvasInteract.drag?.mode === "wasm_pointer") window.CanvasInteract.cancelDrag();
       retireKernel();
@@ -404,16 +506,19 @@
   function syncPreviewChrome() {
     const wantWasm = previewBackend === "wasm" || previewBackend === "syncing";
     const wasmLayer = wantWasm && hasPaintedWasmFrame();
-    const renderer = wasmLayer ? "WASM" : "DOM";
+    const showSnapshot = !wasmLayer && previewBackend === "syncing" && snapshotPage === previewTarget.page;
+    if (roots.pageSnapshot) roots.pageSnapshot.hidden = !showSnapshot;
+    const overlay = wasmLayer || showSnapshot;
+    const renderer = wasmLayer ? "WASM" : showSnapshot ? "快照" : "DOM";
     if (roots.artboardRenderer && roots.artboardRenderer.textContent !== renderer) roots.artboardRenderer.textContent = renderer;
     if (roots.screen) {
-      const fallback = wasmLayer ? "overlay" : "dom";
+      const fallback = overlay ? "overlay" : "dom";
       if (roots.screen.dataset.previewFallback !== fallback) {
         roots.screen.dataset.previewFallback = fallback;
         window.CanvasRenderer.updateScreenBackground(roots.screen, scene?.screen);
       }
-      if (roots.screen.classList.contains("is-dom-approx") === wasmLayer) {
-        roots.screen.classList.toggle("is-dom-approx", !wasmLayer);
+      if (roots.screen.classList.contains("is-dom-approx") === overlay) {
+        roots.screen.classList.toggle("is-dom-approx", !overlay);
       }
     }
     if (roots.canvas && roots.canvas.hidden === wasmLayer) {
@@ -669,6 +774,7 @@
     cancelRunPointer: () => runInput.cancelPointer(),
     beginTransientEdit: function (id) {
       if (!previewRuntime || !canEditWasmFrame() || !previewRuntime.beginTransientEdit) return false;
+      paintedFrame.edited = true;
       return previewRuntime.beginTransientEdit(id);
     },
     updateTransientGeometry: function (id, patch) {
@@ -719,6 +825,7 @@
       const previousGeometry = { x: node.x, y: node.y, w: node.w, h: node.h };
       let refreshSpatialIndex = false;
       const runtime = canEditWasmFrame() ? previewRuntime : null;
+      if (runtime) paintedFrame.edited = true;
       let changed = false;
       Object.keys(patch).forEach(function (name) {
         const value = patch[name];

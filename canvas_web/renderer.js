@@ -524,8 +524,8 @@
       && a.pad_all === b.pad_all && a.indicator_color === b.indicator_color && a.knob_color === b.knob_color;
   }
 
-  function syncWidget(node, el) {
-    if (!el || !sameWidgetAppearance(el.__paintedNode, node)) {
+  function syncWidget(node, el, replace = false) {
+    if (replace || !el || !sameWidgetAppearance(el.__paintedNode, node)) {
       const next = renderNode(node);
       if (el) {
         el.replaceWith(next);
@@ -555,6 +555,42 @@
     return (scene.__nodeById = nodes);
   }
 
+  // Pages built from the same layout often have different IDs and captions.
+  // Reuse only plain text elements with no focus, scroll or gesture state.
+  function reuseTextWidgets(order, nodes, existing) {
+    if (order?.length !== nodes.length) return false;
+    const replace = [];
+    for (let i = 0; i < nodes.length; ++i) {
+      const node = nodes[i];
+      const el = order[i].element;
+      if ((node.type !== "button" && node.type !== "label") || node.scrollable === "on"
+          || el.__transformed || !sameWidgetAppearance(el.__paintedNode, node, true)) {
+        // If most of the stack changes, replace it as one fragment instead.
+        if (replace.push(i) > nodes.length / 2) return false;
+      }
+    }
+    existing.clear();
+    let cursor = 0;
+    for (let i = 0; i < nodes.length; ++i) {
+      const node = nodes[i], slot = order[i], el = slot.element;
+      slot.id = node.id;
+      if (i === replace[cursor]) {
+        cursor++;
+        syncWidget(node, el, true);
+      } else {
+        el.dataset.id = node.id;
+        updateRect(el, node);
+        const text = node.text || (node.type === "button" ? node.id : "");
+        if (el.firstChild?.nodeType === 3 && text) {
+          if (el.firstChild.data !== text) el.firstChild.data = text;
+        } else if (el.textContent !== text) el.textContent = text;
+        rememberWidget(el, node);
+      }
+      existing.set(node.id, slot.element);
+    }
+    return true;
+  }
+
   function reconcileWidgets(scene, screen) {
     const existing = screen.__widgetElements || (screen.__widgetElements = new Map());
     const ordered = scene.nodes || [];
@@ -573,6 +609,7 @@
     }
     const nextOrder = [];
     if (ordered.length && (!existing.size || (screen.replaceChildren && !ordered.some(node => existing.has(node.id))))) {
+      if (ordered.length >= 160 && reuseTextWidgets(order, ordered, existing)) return;
       // New page without shared widgets. Mount once instead of detaching
       // hundreds of siblings individually before installing the new stack.
       const fragment = document.createDocumentFragment();
@@ -683,8 +720,19 @@
     }
     if (sameSize && scene.nodes.every((node, i) => {
           const old = layer.order[i];
-          return old.id === node.id && old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
-        })) return true;
+          return old.x === node.x && old.y === node.y && old.w === node.w && old.h === node.h;
+        })) {
+      // Outlines depend only on geometry. Keep the index for the next leaf
+      // edit current even if the new page uses completely different IDs.
+      if (scene.nodes.some((node, i) => node.id !== layer.order[i].id)) {
+        rectangles.clear();
+        layer.order.forEach((rect, i) => {
+          rect.id = scene.nodes[i].id;
+          rectangles.set(rect.id, rect);
+        });
+      }
+      return true;
+    }
     layer.width = width;
     layer.height = height;
     if (canvas.width !== width * scale || canvas.height !== height * scale) {

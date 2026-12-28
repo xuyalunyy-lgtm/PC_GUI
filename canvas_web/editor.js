@@ -210,7 +210,7 @@
     }
     // Read the viewport before touching the DOM. Search results have their
     // own scroll position; leaving search restores the original list.
-    const viewport = { height: host.clientHeight, top: host.scrollTop };
+    const viewport = host.__virtualTree?.viewport ?? { height: host.clientHeight, top: host.scrollTop };
     const filter = String(treeFilter || "").trim().toLowerCase();
     const view = treeSearch.project(nextWidgets, filter, filterChanged, treeExpanded, scopeChanged ? 0 : viewport.top);
     const { forest, scrollTop } = view;

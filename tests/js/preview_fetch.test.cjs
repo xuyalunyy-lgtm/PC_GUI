@@ -60,6 +60,23 @@ function harness(disable) {
     syncs: () => sent.filter(message => message.type === "request_full_sync") };
 }
 
+test("a preview superseded while waiting for selection never reaches the new page", async () => {
+  const h = harness();
+  const ref = ticket(1);
+  let release;
+  h.bridge.beforePreviewDecode = () => new Promise(resolve => { release = resolve; });
+  h.deliver(ref);
+  h.requests[0].respond(inline(ref));
+  await turn();
+  assert.equal(h.frames.length, 0);
+  h.deliver(patch);
+  release();
+  await turn();
+  assert.equal(h.frames.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.syncs().length, 0);
+});
+
 test("selection keeps the context at pointer down while an edit is flushing", () => {
   const { bridge, deliver, sent } = harness();
   deliver({ type: "options", options: { run_epoch: 4 } });

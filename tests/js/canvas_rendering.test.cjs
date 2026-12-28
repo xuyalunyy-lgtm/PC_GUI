@@ -292,6 +292,45 @@ test("full scene refresh after leaf replacement keeps the mounted widget and sta
   assert.equal(h.screen.children[0], h.screen.__widgetElements.get("b"));
 });
 
+test("compatible dense pages reuse text elements and reindex selection, hit testing and bounds", () => {
+  let clears = 0;
+  const h = harness({
+    setTransform() {}, scale() {}, clearRect() { clears++; }, roundRect() {}, setLineDash() {},
+    beginPath() {}, stroke() {}, drawImage() {},
+  });
+  const page = prefix => scene(Array.from({ length: 200 }, (_, i) =>
+    widget(prefix + i, { type: i % 2 ? "button" : "label", text: i === 199 ? "" : prefix + i })), [prefix + 199]);
+  load(h, page("before"));
+  const original = h.screen.children.slice();
+  const count = clears;
+  const next = page("after");
+  next.page = "settings";
+  updateScene(h, next, { page: next.page });
+  assert.equal(clears, count);
+  assert.ok(original.every((node, i) => h.screen.children[i] === node));
+  assert.equal(original[0].textContent, "after0");
+  assert.equal(original[199].textContent, "after199");
+  assert.equal(h.screen.__widgetElements.has("before199"), false);
+  assert.equal(h.screen.__widgetOrder[199].id, "after199");
+  assert.equal(h.interact.hitTest(3, 4).id, "after199");
+  assert.equal(h.selection.firstChild.dataset.id, "after199");
+  assert.equal(h.assist.__boundsLayer.rectangles.has("before199"), false);
+  h.app.previewPropertyPatch("after199", { x: 70 });
+  assert.equal(h.assist.__boundsLayer.rectangles.get("after199").x, 70);
+  assert.equal(h.interact.hitTest(3, 4).id, "after198");
+  assert.equal(h.interact.hitTest(71, 4).id, "after199");
+  const different = page("other");
+  different.nodes[3].style.bg_color = "#abc";
+  different.nodes[0].type = "textarea";
+  updateScene(h, different, { page: different.page });
+  assert.notEqual(h.screen.children[0], original[0]);
+  assert.equal(h.screen.children[1], original[1]);
+  assert.notEqual(h.screen.children[3], original[3]);
+  assert.equal(h.screen.children[3].style.background, "#abc");
+  assert.equal(h.screen.__widgetOrder[3].element, h.screen.children[3]);
+  assert.equal(h.screen.__widgetElements.get("other0"), h.screen.children[0]);
+});
+
 test("full text and lock updates reuse the spatial grid and dense outlines while replacing live nodes", () => {
   let paints = 0;
   const h = harness({

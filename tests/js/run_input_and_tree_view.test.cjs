@@ -227,13 +227,13 @@ test("long trees mount only the rows near the viewport", () => {
       return el;
     };
     TreeView.mountWidgetRows(host, rows, renderRow, 0);
-    assert.equal(rendered.length, 30, "10 visible rows plus the overscan, not 1000");
+    assert.equal(rendered.length, 18, "10 visible rows and four extra per side");
     assert.equal(host.children[0].style.height, "0px");
-    assert.equal(host.children.at(-1).style.height, (970 * 30) + "px");
+    assert.equal(host.children.at(-1).style.height, (982 * 30) + "px");
     host.scrollTop = 15000;
     host.scroll();
-    assert.equal(rendered.at(-1), "w519");
-    assert.equal(host.children[0].style.height, (490 * 30) + "px");
+    assert.equal(rendered.at(-1), "w513");
+    assert.equal(host.children[0].style.height, (496 * 30) + "px");
 
     const savedObserver = globalThis.ResizeObserver;
     try {
@@ -285,7 +285,7 @@ test("long trees mount only the rows near the viewport", () => {
     };
     TreeView.mountWidgetRows(restored, rows, renderRow, 1200, ["w42"]);
     assert.deepEqual(events, ["measure", "mount", "scroll 1200"]);
-    assert.equal(restored.mounted[1].rows[12].dataset.widget, "w42");
+    assert.equal(restored.mounted[1].rows[6].dataset.widget, "w42");
     events.length = 0;
     const reduced = { replaceChildren: restored.replaceChildren, set scrollTop(value) { events.push("scroll " + value); } };
     TreeView.mountWidgetRows(reduced, rows.slice(0, 11), renderRow, 0, ["w0"], { height: 300, top: 1200 });
@@ -310,15 +310,15 @@ test("virtual tree keeps overlapping rows mounted and reuses at most one extra w
     const scroll = n => {
       host.scrollTop = n * 30;
       host.scroll();
-      const start = Math.max(0, n - 10);
+      const start = Math.max(0, n - 4);
       assert.deepEqual(host.querySelectorAll().map(row => row.dataset.widget),
-        rows.slice(start, start + 30).map(row => row.widget.id));
+        rows.slice(start, start + 18).map(row => row.widget.id));
     };
     const first = host.children[1], focused = host.children[18];
     TreeView.updateTreeSelectionOnly(host, ["w0"]);
     first.classes.add("drop-before");
-    scroll(11);
-    assert.equal(rendered, 31);
+    scroll(5);
+    assert.equal(rendered, 19);
     assert.equal(host.children[17], focused);
     assert.ok(!focused.removed, "a focused overlapping row stays in the DOM");
     scroll(0);
@@ -330,13 +330,13 @@ test("virtual tree keeps overlapping rows mounted and reuses at most one extra w
     assert.equal(host.children[1], first);
     assert.equal(first.getAttribute("aria-selected"), "false");
     assert.ok(!first.classes.has("active"));
-    assert.equal(rendered, 61, "the previous window was reused");
+    assert.equal(rendered, 37, "the previous window was reused");
     scroll(500);
     const widgets = rows.map(row => row.widget);
     widgets[0] = { id: "w0", text: "updated while parked" };
     widgets[500] = { id: "w500", text: "visible edit" };
     assert.ok(state.refreshFlatRows(widgets));
-    assert.equal(host.children[11].text, "visible edit");
+    assert.equal(host.children[5].text, "visible edit");
     scroll(0);
     assert.notEqual(host.children[1], first);
     assert.equal(host.children[1].text, "updated while parked");

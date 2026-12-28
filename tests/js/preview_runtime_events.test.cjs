@@ -531,7 +531,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function previewHarness() {
+function previewHarness(pageSnapshot) {
   const dist = path.join(root, "preview_wasm/dist");
   const createModule = require(path.join(dist, "lvgl_preview.js"));
   const load = deferred();
@@ -578,7 +578,7 @@ function previewHarness() {
     URLSearchParams, performance, Blob, TextEncoder, AbortController, setTimeout, clearTimeout, fetch() {
       throw new Error("Use the controlled asset reader");
     },
-    document: { getElementById: id => ({"lvgl-canvas": canvas, stage, "preview-mode": mode, "retry-preview": retry})[id] || null },
+    document: { getElementById: id => ({"lvgl-canvas": canvas, "page-snapshot": pageSnapshot, stage, "preview-mode": mode, "retry-preview": retry})[id] || null },
     ImageData: class { constructor(data, w, h) { Object.assign(this, { data, width: w, height: h }); } },
     location: { hash: "", search: "?automation=1&defer_wasm=1" },
     // Keep the bridge's outbound hooks and sequence handling in the test path.
@@ -1066,6 +1066,70 @@ function switchSdk(h, release, checked = false, generation = 1) {
   return program;
 }
 
+async function densePageReturn(t, changes = {}, runtimeRevision = 3, reload = false) {
+  const copies = [];
+  const bitmap = { hidden: true, getContext: () => ({ drawImage(canvas) { copies.push(canvas); } }) };
+  const h = previewHarness(bitmap);
+  t.after(h.destroy);
+  const message = loadPreview("project", 12, 1);
+  Object.assign(message.options, { run_epoch: 1, default_preview_state: true });
+  message.scene.nodes = Array.from({ length: 200 }, (_, i) => ({ id: "w" + i, type: "button", x: 0, y: 0, w: 10, h: 10 }));
+  h.send(message);
+  h.send(switchProgram(1, 1, false));
+  h.load.resolve();
+  await h.start();
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  h.send({ type: "scene", revision: 12, options: { page: "next", run_epoch: 2 }, scene: overlay(2, "next") });
+  assert.deepEqual(copies, [h.canvas]);
+  assert.equal(bitmap.hidden, true);
+  const other = switchProgram(2, 2, false);
+  other.page = other.program.initial_page = "next";
+  h.send(other);
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  const back = reload ? loadPreview("project", 12, runtimeRevision)
+    : { type: "scene", revision: 12, scene: overlay(runtimeRevision) };
+  back.options = { ...message.options, run_epoch: 3, ...changes };
+  h.send(back);
+  assert.equal(h.canvas.hidden, true);
+  assert.equal(h.accepted(), false);
+  return { h, bitmap };
+}
+
+test("a dense return page can display its snapshot without claiming a current WASM frame", async t => {
+  const { h, bitmap } = await densePageReturn(t);
+  assert.equal(bitmap.hidden, false);
+  assert.equal(h.snapshot().painted_page, "next");
+  h.send(switchProgram(3, 3, false));
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  assert.equal(bitmap.hidden, true);
+});
+
+test("editing before the return frame arrives exposes the live DOM", async t => {
+  const { h, bitmap } = await densePageReturn(t);
+  assert.equal(bitmap.hidden, false);
+  assert.equal(h.sandbox.CanvasApp.beginTransientEdit("enabled"), false);
+  assert.equal(bitmap.hidden, true);
+});
+
+test("changes to scope, state, epoch or mode invalidate a previous design bitmap", async t => {
+  for (const changes of [{ asset_context_token: "other" }, { default_preview_state: false }, { run_epoch: 4 }, { run_mode: true }]) {
+    const { bitmap } = await densePageReturn(t, changes);
+    assert.equal(bitmap.hidden, true);
+    assert.equal(bitmap.width, 0);
+  }
+});
+
+test("a locale revision jump or a different document with identical counters cannot reuse the bitmap", async t => {
+  for (const [revision, reload] of [[4, false], [3, true]]) {
+    const { bitmap } = await densePageReturn(t, {}, revision, reload);
+    assert.equal(bitmap.hidden, true);
+    assert.equal(bitmap.width, 0);
+  }
+});
+
 async function selectionPreview(t) {
   const h = previewHarness();
   t.after(h.destroy);
@@ -1129,7 +1193,7 @@ test("a selection gives a full preview only the remaining 16 ms, even during con
   assert.equal(h.snapshot().painted_generation, 3, "an expired selection must not defer the next program");
 });
 
-test("a second click during a page change can yield the rebuild for at most two intervals", async t => {
+test("a lost projection or continuous page selections cannot starve a full rebuild", async t => {
   const h = await selectionPreview(t);
   const click = () => h.bridge.intent({ type: "select", ids: ["enabled"] });
   h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(2, "next") });
@@ -1137,19 +1201,81 @@ test("a second click during a page change can yield the rebuild for at most two 
   next.page = next.program.initial_page = "next";
   click();
   h.send(next);
-  assert.deepEqual([...h.timers.values()], [16]);
-  h.advance(14);
+  assert.deepEqual([...h.timers.values()], [112]);
+  h.advance(56);
   click();
-  h.advance(2);
-  assert.deepEqual([...h.timers.values()], [30]);
-  h.advance(13);
+  h.advance(55);
   click();
+  assert.deepEqual([...h.timers.values()], [112]);
+  assert.equal(h.snapshot().painted_generation, 1);
   h.advance(1);
-  assert.deepEqual([...h.timers.values()], [32]);
-  h.advance(2);
   await h.waitForApply();
   assert.ok(h.accepted());
   assert.equal(h.snapshot().painted_page, "next");
+});
+
+test("the latest page selection waits for its own inspector projection and frame", async t => {
+  const h = await selectionPreview(t);
+  h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(2, "next") });
+  const next = switchProgram(2, 2, true);
+  next.page = next.program.initial_page = "next";
+  h.bridge.intent({ type: "select", ids: ["enabled"], interaction_id: "first" });
+  h.advance(22);
+  h.send(next);
+  h.send({ type: "ui_state", revision: 12, projection_sequence: 1, selection_interaction_id: "first" });
+  h.tick();
+  h.bridge.push({ type: "command", name: "select", payload: { ids: ["enabled"], request_id: "second" } });
+  h.advance(0);
+  h.send({ type: "ui_delta", revision: 12, projection_sequence: 2, changes: {
+    command_result: { request_id: "other" },
+  } });
+  h.advance(24);
+  h.tick();
+  await h.waitForApply();
+  assert.equal(h.snapshot().painted_generation, 1);
+  h.send({ type: "ui_delta", revision: 12, projection_sequence: 3, changes: {
+    command_result: { request_id: "second", command: "select", ok: true },
+  } });
+  await h.waitForApply();
+  assert.equal(h.snapshot().painted_generation, 1);
+  h.tick();
+  h.advance(0);
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  assert.equal(h.timers.size, 0);
+});
+
+test("preview decoding yields to the latest page click with a single bounded wait", async t => {
+  const h = await selectionPreview(t);
+  h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(2, "next") });
+  const click = interaction_id => h.bridge.intent({ type: "select", ids: ["enabled"], interaction_id });
+  const confirm = id => h.send({ type: "ui_state", revision: 12, selection_interaction_id: id });
+  click("first");
+  h.advance(56);
+  let ready = false;
+  const wait = h.bridge.beforePreviewDecode().then(() => { ready = true; });
+  click("second");
+  assert.ok(h.bridge.beforePreviewDecode());
+  confirm("first");
+  h.tick();
+  await Promise.resolve();
+  assert.equal(ready, false);
+  confirm("second");
+  h.advance(22);
+  await Promise.resolve();
+  assert.equal(ready, false, "a second selection still owns the paint after 78 ms");
+  h.tick();
+  h.advance(0);
+  await wait;
+  assert.ok(ready);
+  assert.equal(h.timers.size, 0);
+  click("lost");
+  const expired = h.bridge.beforePreviewDecode();
+  h.advance(40);
+  click("again");
+  h.advance(72);
+  await expired;
+  assert.equal(h.bridge.beforePreviewDecode(), undefined);
 });
 
 test("a delayed canvas selection cannot paint the old page or start the next page early", async t => {
@@ -1160,7 +1286,7 @@ test("a delayed canvas selection cannot paint the old page or start the next pag
   assert.deepEqual([...h.timers.values()], [16]);
   h.advance(5);
   h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(3, "next") });
-  h.bridge.intent({ type: "select", ids: ["enabled"] });
+  h.bridge.intent({ type: "select", ids: ["enabled"], interaction_id: "next-selection" });
   const next = switchProgram(3, 3, false);
   next.page = next.program.initial_page = "next";
   h.send(next);
@@ -1172,6 +1298,9 @@ test("a delayed canvas selection cannot paint the old page or start the next pag
   assert.equal(h.canvas.hidden, true);
   assert.equal(h.snapshot().requested_generation, 3);
   h.advance(5);
+  h.send({ type: "ui_state", revision: 12, selection_interaction_id: "next-selection" });
+  h.tick();
+  h.advance(0);
   await h.waitForApply();
   assert.ok(h.accepted());
   assert.equal(h.snapshot().painted_page, "next");

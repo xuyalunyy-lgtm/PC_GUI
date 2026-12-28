@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -158,6 +159,8 @@ class CanvasHttpBridge:
         # touching queue.Queue's private internals.  load/patch/command_result
         # remain ordered; only messages explicitly marked latest-wins collapse.
         self._outbound: deque[_OutboundMessage] = deque()
+        self._page_batch: deque[_OutboundMessage] = deque()
+        self._page_depth = 0
         self._outbound_condition = threading.Condition()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -391,7 +394,6 @@ class CanvasHttpBridge:
                 if path == "/api/preview":
                     # WebView receives a capability for one frame only. Never
                     # put the ticket in URLs or expose the bridge control token.
-                    self.close_connection = True
                     tickets = self.headers.get_all("X-Preview-Ticket") or []
                     if not self._origin_ok() or len(tickets) != 1 or not tickets[0].isascii():
                         self._reject(403, b"invalid preview request")
@@ -399,15 +401,18 @@ class CanvasHttpBridge:
                     with bridge._lock:
                         data = next((raw for key, raw in bridge._preview_frames
                                      if hmac.compare_digest(tickets[0], key)), None)
-                    if data is None:
-                        self._send(404, b"expired", "text/plain")
-                    else:
-                        try:
+                    # Reuse the local HTTP/1.1 connection when switching pages.
+                    # Authorize each GET separately, including on a reused socket.
+                    if "Transfer-Encoding" in self.headers or "Content-Length" in self.headers:
+                        self.close_connection = True
+                    try:
+                        if data is None:
+                            self._send(404, b"expired", "text/plain")
+                        else:
                             self._send(200, data, "application/json")
-                        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                            # The WebView aborts the old fetch on a newer frame.
-                            # This response owns no state or acknowledgement.
-                            return
+                    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                        # Superseded requests can disconnect even after ticket expiry.
+                        self.close_connection = True
                     return
                 if path == "/api/pull":
                     if not self._origin_ok():
@@ -596,6 +601,22 @@ class CanvasHttpBridge:
         self._thread.start()
         return self.base_url
 
+    @contextmanager
+    def page_response(self):
+        # Don't hold the transport lock during scene construction or while
+        # starting the compiler. Its replies must not overtake the scene.
+        with self._outbound_condition:
+            self._page_depth += 1
+        try:
+            yield
+        finally:
+            with self._outbound_condition:
+                self._page_depth -= 1
+                if not self._page_depth:
+                    while self._page_batch:
+                        self._enqueue_locked(self._page_batch.popleft())
+                    self._outbound_condition.notify()
+
     def post_json(self, message: dict[str, Any]) -> None:
         payload = dict(message)
         with self._lock:
@@ -624,30 +645,39 @@ class CanvasHttpBridge:
                 "runtime_revision": payload.get("runtime_revision"),
             })
         with self._outbound_condition:
-            if message_type == "ui_delta":
-                # The inspector and canvas options for a confirmed selection
-                # must both reach the client before its acknowledgement.
-                for offset, item in enumerate(reversed(self._outbound), 1):
-                    item = item.payload
-                    if item.get("type") == "ui_state" or _selection_ack(item):
-                        break
-                    if item.get("type") == "ui_delta":
-                        if item.get("projection_sequence") == payload.get("base_projection_sequence") and item.get("revision") == payload.get("base_revision"):
-                            queued = _OutboundMessage.encode(_merge_transient_message(item, payload))
-                            del self._outbound[-offset]
-                        break
-            elif message_type in LATEST_WINS_TYPES:
-                for offset, item in enumerate(reversed(self._outbound), 1):
-                    if message_type == "options" and _selection_ack(item.payload):
-                        break
-                    if item.payload.get("type") != message_type:
-                        continue
-                    if message_type == "options":
-                        queued = _OutboundMessage.encode(_merge_transient_message(item.payload, payload))
-                    del self._outbound[-offset]
-                    break
-            self._outbound.append(queued)
+            if self._page_depth:
+                self._page_batch.append(queued)
+                return
+            self._enqueue_locked(queued)
             self._outbound_condition.notify()
+
+    def _enqueue_locked(self, queued: _OutboundMessage) -> None:
+        payload = queued.payload
+        message_type = str(payload.get("type") or "")
+        if message_type == "ui_delta":
+            # The inspector and canvas options for a confirmed selection
+            # must both reach the client before its acknowledgement.
+            for offset, item in enumerate(reversed(self._outbound), 1):
+                previous = item.payload
+                if previous.get("type") == "ui_state" or _selection_ack(previous):
+                    break
+                if previous.get("type") == "ui_delta":
+                    if (previous.get("projection_sequence") == payload.get("base_projection_sequence")
+                            and previous.get("revision") == payload.get("base_revision")):
+                        queued = _OutboundMessage.encode(_merge_transient_message(previous, payload))
+                        del self._outbound[-offset]
+                    break
+        elif message_type in LATEST_WINS_TYPES:
+            for offset, item in enumerate(reversed(self._outbound), 1):
+                if message_type == "options" and _selection_ack(item.payload):
+                    break
+                if item.payload.get("type") != message_type:
+                    continue
+                if message_type == "options":
+                    queued = _OutboundMessage.encode(_merge_transient_message(item.payload, payload))
+                del self._outbound[-offset]
+                break
+        self._outbound.append(queued)
 
     def record_inbound_message(self, message: dict[str, Any], byte_len: int) -> None:
         self._record_telemetry("in", message, byte_len)

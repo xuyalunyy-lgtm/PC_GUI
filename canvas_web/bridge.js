@@ -183,6 +183,9 @@
           signal: controller.signal,
         });
         if (!response.ok) throw new Error("Preview HTTP " + response.status);
+        const ready = this.beforePreviewDecode?.();
+        if (ready) await ready;
+        if (!current()) return;
         const frame = await response.json();
         if (!current()) return;
         if (frame.type !== "preview_program" || frame.sequence !== ref.sequence || !frame.program || frame.ticket) {
@@ -295,6 +298,7 @@
         this.uiProjection = message;
         this.uiSyncPending = false;
         if (this.onUiState) this.onUiState(message);
+        this.onSelectionProjection?.(message);
         return;
       }
       if (type === "ui_delta") {
@@ -337,6 +341,7 @@
           projection_sequence: message.projection_sequence,
         });
         if (this.onUiState) this.onUiState(this.uiProjection);
+        this.onSelectionProjection?.(incomingChanges);
         if (this.onUiDelta) this.onUiDelta(message);
         return;
       }
@@ -389,7 +394,7 @@
 
     push(message) {
       if (message.name === "select" || message.intent?.type === "select") {
-        this.onSelectionStart?.();
+        this.onSelectionStart?.(message);
       }
       const payload = Object.assign({}, message || {}, {
         sequence: ++this.sequence,

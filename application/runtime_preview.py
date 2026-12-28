@@ -454,6 +454,7 @@ class RuntimePreview(PreviewCompiler):
             "asset_context_token": self._resources.token,
             "selected_ids": selected,
             "wasm_preview": target.wasm_preview,
+            "default_preview_state": self.preview_state_mode == "default",
             "lvgl_release": target.release,
             "layout_assist": bool(self._layout_assist) or self._preview_display_mode == "compare",
             "grid_enabled": bool(self.grid_enabled.get()),

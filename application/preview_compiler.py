@@ -133,6 +133,7 @@ def _merge_pixel_edits(earlier, later):
 
 
 _MAX_SKIPPED_SLOTS = 128
+_MAX_RETURN_PAGE_OPS = 8192
 
 
 class _PreviewSlots(NamedTuple):
@@ -161,6 +162,52 @@ class _PreviewSlots(NamedTuple):
 
 class PreviewCompiler:
     _skipped_preview_slots: _PreviewSlots | None = None
+    _published_design_snapshot: dict | None = None
+    _return_page: tuple[dict, _FontSubset] | None = None
+
+    def _reuse_return_page(self, request: _PreviewRequest) -> dict | None:
+        """Swap a single published design page on A -> B -> A navigation."""
+        cached, self._return_page = self._return_page, None
+        snapshot, self._published_design_snapshot = self._published_design_snapshot, None
+        frame = self._previous_design_frame
+        # Localized views have their own immutable identity. A different
+        # revision, a skipped frame or a runtime view breaks the chain.
+        if (not request.page_preview or snapshot is not request.snapshot or not frame
+                or not frame[0] or frame[1] != request.revision or not frame[2]
+                or frame[0][0] == request.page or frame[0][1] != request.resources.token
+                or frame[0][-1] != request.release
+                or (*frame[:2], frame[2]["generation"]) != self._published_preview_base):
+            return None
+        mounted = getattr(self, "_preview_mounted_subset", None)
+        if (not mounted or mounted.resources is not request.resources or mounted.error
+                or mounted.cancelled.is_set() or frame[2] is not self._last_preview_program):
+            return None
+        if len(frame[2]["ops"]) <= _MAX_RETURN_PAGE_OPS:
+            self._return_page = (frame[2], mounted)
+        if not cached or cached[1] is not mounted:
+            return None
+        program = cached[0]
+        if (program.get("initial_page") != request.page or program.get("lvgl_release") != request.release
+                or program.get("resource_scope") != request.resources.token
+                or (mounted.assets and not mounted.available(set()))):
+            return None
+        # A file may change on disk even when the document has not changed.
+        design = request.font_design or request.snapshot
+        source = design.get("project_font", {}).get("source")
+        digest = file_digest(request.resources.font_path(source)) if source else _bundled_font_digest()
+        if (digest != self._preview_font_source_digest
+                or _named_font_signature(design, request.resources) != self._preview_named_font_signature):
+            return None
+        generation = self._wasm_preview_generation + 1
+        ops = [{**op, "generation": generation} if op["op"] in ("reset", "begin_page") else op
+               for op in program["ops"]]
+        program = {**program, "generation": generation, "ops": ops}
+        with self._preview_cache_lock:
+            self._wasm_preview_generation = generation
+            self._preview_program_key = self._preview_edit_slots = self._last_preview_delta = None
+            self._last_preview_program = program
+        self._ensure_preview_font_mount()
+        return {"preview_program": program, "preview_fonts": self._last_preview_fonts}
 
     def _convert_preview_fonts(self, batch: _FontSubset, design: dict) -> None:
         """One converter at a time. Completing a subset never mounts or publishes it."""
@@ -463,8 +510,10 @@ class PreviewCompiler:
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
-                            compiled = self._reuse_pixel_preview(context, requested_revision, edits, snapshot, resources,
-                                                                 base_revision=base_revision)
+                            compiled = self._reuse_return_page(pending)
+                            if compiled is None:
+                                compiled = self._reuse_pixel_preview(context, requested_revision, edits, snapshot, resources,
+                                                                     base_revision=base_revision)
                             if compiled is None:
                                 compiled = self._build_preview_program(snapshot, requested_page, resources,
                                                                        font_design=font_design, interruptible=True)
@@ -528,6 +577,8 @@ class PreviewCompiler:
                     if self._canvas_host is not None:
                         self._canvas_host.post_json(payload)
                         self._published_preview_base = (context, requested_revision, payload["preview_generation"])
+                        if context and not payload["error"] and compiled.get("preview_program"):
+                            self._published_design_snapshot = snapshot
 
             with self._preview_compile_state_lock:
                 if self._closing or self._preview_compile_timer is not timer:

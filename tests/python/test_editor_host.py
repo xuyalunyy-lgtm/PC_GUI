@@ -62,6 +62,16 @@ class EditorHostPortTests(unittest.TestCase):
         self.host.post_json.assert_called_once_with({"type": "command_result", "result": {"code": "generated"}})
         self.service.ui_state.assert_not_called()
 
+    def test_page_change_is_optional_for_legacy_hosts(self) -> None:
+        self.service.run_mode = False
+        self.service.current_page = "main"
+        result = {"ok": True, "request_id": "page"}
+        self.service.handle_command.return_value = {"result": result, "state": {"revision": 7}}
+        self.service.handle_host_message({"type": "command", "name": "set_page", "payload": {"page": "other"}})
+        self.assertEqual([call.args[0] for call in self.host.post_json.call_args_list], [
+            {"type": "command_result", "result": result}, {"type": "ui", "revision": 7},
+        ])
+
     def test_ready_reaches_canvas_bridge_and_forces_ui_sync(self) -> None:
         message = {"type": "ready"}
         self.service.handle_host_message(message)
@@ -125,6 +135,40 @@ class EditorTargetValidationTests(unittest.TestCase):
         self.service = EditorService()
         self.addCleanup(self.service.shutdown_lifecycle)
         self.service._load_text(json.dumps(empty_project()), mark_saved=True)
+
+    def test_page_change_publishes_scene_ack_and_tree_in_one_envelope(self) -> None:
+        from desktop.canvas_http import CanvasHttpBridge
+        from desktop.webview2_embed import WebView2Host
+
+        project = empty_project()
+        project["pages"].append({"name": "other", "widgets": [
+            {"id": "target", "type": "button", "x": 0, "y": 0, "width": 60, "height": 20, "text": "Go"},
+        ]})
+        self.service._load_text(json.dumps(project), mark_saved=True)
+        host = object.__new__(WebView2Host)
+        bridge = host._http = CanvasHttpBridge(Path(__file__).parent)
+        self.service.attach_host(host)
+        self.service.publish_ui_state()
+        initial = json.loads(bridge.drain_outbound_envelope())["messages"][-1]
+        revision = self.service._document.revision
+        # A reader can run after any post, including immediately after the scene.
+        def probe(message):
+            bridge.post_json(message)
+            self.assertIsNone(bridge.drain_outbound_envelope(timeout=0))
+
+        with patch.object(host, "post_json", side_effect=probe):
+            self.service.handle_host_message({
+                "type": "command", "name": "set_page", "payload": {"page": "other", "request_id": "switch"},
+            })
+        envelope = json.loads(bridge.drain_outbound_envelope())
+        scene, ack, delta = envelope["messages"]
+        self.assertEqual([scene["type"], ack["type"], delta["type"]], ["scene", "command_result", "ui_delta"])
+        self.assertEqual(scene["options"]["page"], "other")
+        self.assertEqual(ack["result"]["request_id"], "switch")
+        self.assertEqual(delta["base_projection_sequence"], initial["projection_sequence"])
+        self.assertEqual((scene["revision"], delta["revision"]), (revision, revision))
+        self.assertEqual(delta["changes"]["current_page"], "other")
+        self.assertEqual(delta["changes"]["widgets"][0]["id"], "target")
 
     def assert_rejected_open_preserves_document(self, candidate: dict) -> None:
         before = copy.deepcopy(self.service._document.spec)

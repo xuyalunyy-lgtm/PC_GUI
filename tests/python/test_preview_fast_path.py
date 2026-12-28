@@ -21,6 +21,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PreviewFastPathTests(unittest.TestCase):
+    def test_page_batch_preserves_concurrent_preview_order_even_on_failure(self) -> None:
+        bridge = CanvasHttpBridge(ROOT / "canvas_web")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with bridge.page_response():
+                bridge.post_json({"type": "scene", "revision": 2})
+                worker = threading.Thread(target=bridge.post_json, args=({"type": "preview_program", "generation": 1},))
+                worker.start()
+                worker.join(timeout=1.0)
+                self.assertFalse(worker.is_alive())
+                self.assertIsNone(bridge.drain_outbound_envelope(timeout=0))
+                with bridge.page_response():
+                    bridge.post_json({"type": "preview_program", "generation": 2})
+                self.assertIsNone(bridge.drain_outbound_envelope(timeout=0))
+                raise RuntimeError("interrupted")
+        messages = json.loads(bridge.drain_outbound_envelope())["messages"]
+        self.assertEqual([m["type"] for m in messages], ["scene", "preview_program"])
+        self.assertEqual(messages[-1]["generation"], 2)
+        bridge.post_json({"type": "options"})
+        self.assertEqual(json.loads(bridge.drain_outbound_envelope())["messages"][0]["type"], "options")
+
     def test_renderer_uses_keyed_overlay_updates(self) -> None:
         renderer = (ROOT / "canvas_web" / "renderer.js").read_text(encoding="utf-8")
         interact = (ROOT / "canvas_web" / "interact.js").read_text(encoding="utf-8")

@@ -266,8 +266,12 @@
       mount(scroll = host.scrollTop, viewport = host.clientHeight) {
         if (host.__virtualTree !== state) return;
         if (state.observer) state.viewport = { top: scroll, height: viewport };
-        const count = Math.max(1, Math.ceil(viewport / rowHeight) + 20);
-        const start = Math.max(0, Math.floor(scroll / rowHeight) - 10);
+        // A selection can jump to a completely different window. Size the
+        // margin to the visible list so short panels don't build 20 extra rows.
+        const visible = Math.max(1, Math.ceil(viewport / rowHeight));
+        const margin = Math.min(10, Math.max(4, Math.ceil(visible / 3)));
+        const count = visible + 2 * margin;
+        const start = Math.max(0, Math.floor(scroll / rowHeight) - margin);
         const end = Math.min(rows.length, start + count);
         const { start: oldStart, end: oldEnd } = state;
         if (start === state.start && end === state.end) return;
