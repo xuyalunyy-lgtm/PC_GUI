@@ -1225,6 +1225,7 @@ test("the latest page selection waits for its own inspector projection and frame
   h.send({ type: "ui_state", revision: 12, projection_sequence: 1, selection_interaction_id: "first" });
   h.tick();
   h.bridge.push({ type: "command", name: "select", payload: { ids: ["enabled"], request_id: "second" } });
+  assert.equal(h.bridge.beforePreviewFetch(), undefined, "commands may fetch while the inspector updates");
   h.advance(0);
   h.send({ type: "ui_delta", revision: 12, projection_sequence: 2, changes: {
     command_result: { request_id: "other" },
@@ -1253,6 +1254,7 @@ test("preview decoding yields to the latest page click with a single bounded wai
   click("first");
   h.advance(56);
   let ready = false;
+  assert.equal(h.bridge.beforePreviewFetch(), h.bridge.beforePreviewDecode(), "one budget for transfer and parsing");
   const wait = h.bridge.beforePreviewDecode().then(() => { ready = true; });
   click("second");
   assert.ok(h.bridge.beforePreviewDecode());

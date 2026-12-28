@@ -178,10 +178,7 @@
       this.pendingPreview = { controller, ref };
       const timeout = global.setTimeout(() => controller.abort(), 3000);
       try {
-        // Avoid dispatching a large page response while the inspector is
-        // waiting for confirmation. A click can also arrive during the fetch,
-        // so check again before decoding. Both share the same page deadline.
-        const pending = this.beforePreviewDecode?.();
+        const pending = this.beforePreviewFetch?.();
         if (pending) {
           await pending;
           if (!current()) return;

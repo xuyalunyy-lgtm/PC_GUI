@@ -60,20 +60,26 @@ function harness(disable) {
     syncs: () => sent.filter(message => message.type === "request_full_sync") };
 }
 
-test("a superseded page waiting for selection never starts the transfer", async () => {
-  const h = harness();
-  const ref = ticket(1);
-  let release;
-  h.bridge.beforePreviewDecode = () => new Promise(resolve => { release = resolve; });
-  h.deliver(ref);
-  assert.equal(h.requests.length, 0);
-  h.deliver(patch);
-  release();
-  await turn();
-  assert.equal(h.requests.length, 0);
-  assert.equal(h.frames.length, 0);
-  assert.equal(h.timers.size, 0);
-  assert.equal(h.syncs().length, 0);
+test("superseded transfers waiting for a canvas click never start, current tickets still arrive", async () => {
+  for (const supersede of [false, true]) {
+    const h = harness();
+    let release;
+    h.bridge.beforePreviewFetch = () => new Promise(resolve => { release = resolve; });
+    const ref = ticket(1);
+    h.deliver(ref);
+    assert.equal(h.requests.length, 0);
+    if (supersede) h.deliver(patch);
+    release();
+    await turn();
+    assert.equal(h.requests.length, supersede ? 0 : 1);
+    if (!supersede) {
+      h.requests[0].respond(inline(ref));
+      await turn();
+    }
+    assert.equal(h.frames.length, supersede ? 0 : 1);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.syncs().length, 0);
+  }
 });
 
 test("a click during transfer can still hold decoding until the page is superseded", async () => {

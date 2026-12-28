@@ -288,9 +288,14 @@
       };
     }
   };
-  window.CanvasBridgeClient.beforePreviewDecode = () => {
-    // Hold the transfer or decoding only while the new page has a click
-    // waiting for its own inspector paint.
+  // A direct canvas click competes with the incoming page transfer as well
+  // as its JSON parsing. Commands can fetch concurrently. If a click starts
+  // after the fetch, check again before decoding, using the same deadline.
+  window.CanvasBridgeClient.beforePreviewFetch = () => {
+    if (pageSelection?.interaction != null) return waitForInspectorPaint();
+  };
+  window.CanvasBridgeClient.beforePreviewDecode = waitForInspectorPaint;
+  function waitForInspectorPaint() {
     const selection = pageSelection;
     if (!selection) return;
     const remaining = selection.deadline - performance.now();
@@ -306,7 +311,7 @@
       });
     }
     return selection.decode.ready;
-  };
+  }
   window.CanvasBridgeClient.onSelectionProjection = changes => {
     const selection = pageSelection;
     if (!selection || (selection.request != null

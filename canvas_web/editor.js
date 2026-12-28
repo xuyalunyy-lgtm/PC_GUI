@@ -1415,6 +1415,19 @@
     return !previous || keys.some((key) => previous[key] !== next[key]);
   }
 
+  function isSelectionConfirmation(previous, next) {
+    if (dslUserEdited || !previous?.selected_widget || previous.selected_widget !== next.selected_widget ||
+        previous.projection_sequence === next.projection_sequence) return false;
+    const result = next.command_result;
+    const confirmed = result
+      ? result !== previous.command_result && result.command === "select" && result.ok === true
+      : next.selection_interaction_id != null && next.selection_interaction_id !== previous.selection_interaction_id;
+    // Deltas preserve references. A real selection, edit, status update or
+    // full snapshot still needs to reach the normal renderers.
+    return confirmed && Object.keys(next).every(key => next[key] === previous[key] ||
+      key === "projection_sequence" || key === "command_result" || key === "selection_interaction_id");
+  }
+
   function applyState(next) {
     if (!next || next.type !== "ui_state") return;
     const previous = lastUiState;
@@ -1445,6 +1458,9 @@
         }
       }
       if (next.capability_catalog) capabilityCatalog = next.capability_catalog;
+      // A confirmed reselect can advance just the projection sequence and
+      // request id. Keep the acknowledgement above, but leave the DOM alone.
+      if (isSelectionConfirmation(previous, next)) return;
       // Selection reveal reads scrollTop/clientHeight. Do it before changing
       // the toolbar and inspector so those writes don't force a layout here.
       if (fieldsChanged(previous, next, "widgets", "selected_ids", "current_page", "edit_scope", "document_open_revision")) {

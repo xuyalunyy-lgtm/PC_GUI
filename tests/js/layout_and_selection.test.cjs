@@ -10,7 +10,7 @@ const web = path.resolve(__dirname, "../../canvas_web");
 function layoutHarness(choice = "cancel") {
   const writes = [], timers = new Map(), events = {}, closes = [];
   let finishClose;
-  const prompts = [], posted = [];
+  const prompts = [], posted = [], reviews = [];
   const stage = {
     dataset: { scale: 3 }, reads: 0,
     getBoundingClientRect() { this.reads++; return { left: 0, top: 0 }; },
@@ -63,7 +63,8 @@ function layoutHarness(choice = "cancel") {
       PALETTE_GROUPS: require(path.join(web, "widget_palette.js")).PALETTE_GROUPS,
       mountWidgetPalette: () => ({ refresh() { refreshes++; } }),
     },
-    DesignReview: { sync() {} }, WorkspaceGuidance: { create: () => ({ sync() {} }) },
+    DesignReview: { sync(next, previous) { reviews.push({ next, previous }); } },
+    WorkspaceGuidance: { create: () => ({ sync() {} }) },
     createDataCenterPanel: () => ({ renderDataCenter() {} }),
     createProjectTools: () => ({ sync() {} }),
     createInspectorPanel: () => ({ renderProps() {} }),
@@ -79,7 +80,7 @@ function layoutHarness(choice = "cancel") {
     vm.runInContext(fs.readFileSync(path.join(web, file), "utf8"), env, { filename: file });
   }
   return {
-    writes, status: nodes.get("status"), stage, closes, prompts, posted, layout: env.__workspaceLayout,
+    writes, status: nodes.get("status"), stage, closes, prompts, posted, reviews, layout: env.__workspaceLayout,
     persistWorkspaceLayout: env.__persistWorkspaceLayout,
     handleCloseRequest(id) {
       const completed = new Promise(resolve => { finishClose = resolve; });
@@ -184,6 +185,30 @@ test("continuing after a layout failure still invokes the normal project close c
   assert.match(h.prompts[0].hint, /not writable/);
   assert.deepEqual(h.closes, ["3"]);
   assert.deepEqual(h.posted, []);
+});
+
+test("only a pure reselect acknowledgement skips rendering and still advances the projection", () => {
+  const h = layoutHarness();
+  const state = { revision: 3, projection_sequence: 1, selected_ids: ["a"], selected_widget: { id: "a" } };
+  function advance(changes) {
+    Object.assign(state, changes);
+    state.projection_sequence++;
+    h.refresh(state);
+  }
+  const ack = (request_id) => ({ ok: true, command: "select", request_id });
+  h.refresh(state);
+  advance({ command_result: ack("cmd-1") });
+  advance({ command_result: null, selection_interaction_id: "click-2" });
+  assert.equal(h.reviews.length, 1);
+  advance({ command_result: ack("cmd-3"), status: "updated" });
+  assert.equal(h.reviews[1].previous.selection_interaction_id, "click-2");
+  assert.equal(h.reviews[1].previous.projection_sequence, 3);
+  assert.equal(h.status.textContent, "updated");
+  advance({ command_result: { ...ack("error"), ok: false } });
+  advance({ command_result: ack("edit"), selected_widget: { id: "a", text: "changed" } });
+  advance({ command_result: ack("revision"), revision: 4 });
+  advance({ command_result: ack("switch"), selected_ids: ["b"], selected_widget: { id: "b" } });
+  assert.equal(h.reviews.length, 6);
 });
 
 test("the draggable palette refreshes for real availability changes, not ordinary selection", () => {
