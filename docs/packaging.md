@@ -22,6 +22,8 @@ python -m venv build/package-venv
 
 日常发布前关闭正在使用该目录的便携程序。打包脚本会校验已有的 `preview_wasm/dist/`，无需安装 emsdk。`--plan` 只检查本地输入，无参数命令执行正式打包。
 
+一体版优先使用构建机 `PATH` 中的 `7z` 或 `7zz` 进行标准 ZIP Deflate 压缩。两者都未找到时，脚本使用 Python 的 `zipfile` 模块，以 9 级压缩生成 ZIP。用户可直接用 Windows 资源管理器解压，无需安装 7-Zip。
+
 ```powershell
 $python = '.\build\package-venv\Scripts\python.exe'
 & $python scripts/package_windows.py --plan
@@ -67,6 +69,8 @@ if ($hash -ne $expected) { throw "校验和不符 $zip" }
 完整一体版 EXE 旁的 `runtime/` 包含字体转换器及 Node、已编译的 WebView2 宿主和三个 SDK DLL，以及两版 LVGL 源码、CMake、Ninja、LLVM-MinGW 和 SDL2 x64。LLVM-MinGW 随包保留 Windows x64 模拟器所需的编译器、库和 sysroot。其他目标架构需使用板卡自己的交叉编译环境。
 
 两个 SDK（8.4.0、9.5.0）均可离线编译。8.4.0 的上游 CMake 需要 examples 和 demos 源码才能配置；不打包演示用的截图 GIF。9.5.0 不打包 examples 和 demos。两个版本均排除重复的 CMSIS 包及内置字体制作素材，保留编译用的字体源和随附许可证。
+
+仅完整一体版会进一步排除 LVGL 8.4 的部分示例媒体和字体素材、LVGL 9.5 的 Cortex 版 NemaGFX 库，以及桌面模拟器用不到的 LLVM 分析工具、其他平台库和重复 DLL。包内保留 C/C++ 离线编译和 MP4 原生播放所需的头文件、库及随附许可证。`runtime/` 目录布局不变，解压后即可直接使用随包工具链。
 
 分发包还排除 emsdk、下载压缩包、构建中间件、缓存、LVGL 文档及测试、CMake 文档和 GUI／打包／测试工具、LLVM 调试器及其 Python、Clang 的 Linux 运行库、非 x64 sysroot、SDL2 测试和静态库，以及 Node 的 npm/corepack。SDL2 的 x64 导入库和 DLL 保留。裁剪不改本机 `runtime/`。
 

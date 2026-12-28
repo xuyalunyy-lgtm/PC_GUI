@@ -119,7 +119,7 @@ def _copy_runtime_file(source: Path, destination: Path, relative: Path) -> None:
         print("Rebuilt locked WebView2 host from source in package staging.", flush=True)
 
 
-def native_sdk_runtime_copies() -> list[RuntimeCopy]:
+def native_sdk_runtime_copies(*, simulator_only: bool = False) -> list[RuntimeCopy]:
     """Companion Native SDK sidecar: both offline LVGL SDKs, LLVM-MinGW, CMake, Ninja, SDL2."""
     entries: list[RuntimeCopy] = []
 
@@ -134,8 +134,15 @@ def native_sdk_runtime_copies() -> list[RuntimeCopy]:
         # LVGL 8's CMake unconditionally declares both targets from their sources.
         if target.major == "8":
             exclude += ("env_support/cmsis-pack/*.pack", "demos/*/screenshot*.gif")
+            if simulator_only:
+                # Both targets still need their C sources at configure time. These
+                # are media used to author/demo them, not the editor's assets.
+                exclude += ("src/font/korean.ttf", "demos/**/*.png",
+                            *(f"examples/**/*.{ext}" for ext in ("mp4", "png", "bmp", "gif", "fnt", "ttf", "sjpg")))
         else:
             exclude += ("demos", "examples", "env_support/cmsis-pack")
+            if simulator_only:
+                exclude += ("libs/nema_gfx/lib/core/cortex_*",)
             add(f"{lvgl}/scripts/built_in_font/font_license")
         add(lvgl, exclude)
     for name, tool in PORTABLE_TOOLCHAIN.items():
@@ -146,10 +153,28 @@ def native_sdk_runtime_copies() -> list[RuntimeCopy]:
             add(f"{relative}/doc/cmake", ("html", "CMake.qch", "cmake.org.html"))
         elif name == "compiler":
             foreign_arches = ("aarch64", "arm64ec", "armv7", "i686")
-            add(relative, ("lib/clang/*/lib/linux", "python", "bin/libpython3*.dll", "bin/liblldb.dll", "bin/lldb*.exe",
-                           "bin/clangd.exe", "bin/clang-format.exe", "bin/clang-tidy.exe",
-                           *(f"{arch}-w64-mingw32" for arch in foreign_arches),
-                           *(f"bin/{arch}-*" for arch in foreign_arches)))
+            exclude = ("lib/clang/*/lib/linux", "python", "bin/libpython3*.dll", "bin/liblldb.dll", "bin/lldb*.exe",
+                       "bin/clangd.exe", "bin/clang-format.exe", "bin/clang-tidy.exe",
+                       *(f"{arch}-w64-mingw32" for arch in foreign_arches),
+                       *(f"bin/{arch}-*" for arch in foreign_arches))
+            if simulator_only:
+                # Ninja builds ordinary Windows x64 C and C++ programs. Keep
+                # clang++, libc++, the x64 builtins, import libraries and DLLs
+                # beside clang.exe, including the Media Foundation/SDL2 path.
+                exclude += (
+                    "busybox/*.exe", "include/*.idl", "bin/*widl.exe", "bin/mingw32-make.exe",
+                    "bin/libclang_rt.asan_dynamic-*.dll", "bin/libomp.dll", "x86_64-w64-mingw32/bin/*.dll",
+                    # The pinned desktop compiler uses UCRT and desktop import libraries.
+                    *(f"x86_64-w64-mingw32/lib/lib{name}.a" for name in
+                      ("msvcr[0-9]*", "onecore*", "windowscoreheadless_apiset", "nanosrv", "windowsapp", "mincore")),
+                    "bin/x86_64-w64-mingw32uwp-*", "bin/*readelf.exe", "bin/*addr2line.exe",
+                    *(f"bin/llvm-{tool}.exe" for tool in
+                      ("cov", "pdbutil", "profdata", "readobj", "symbolizer")),
+                    *(f"lib/clang/*/lib/windows/libclang_rt.{name}*" for name in
+                      ("asan", "fuzzer", "profile", "stats", "ubsan", "builtins-aarch64", "builtins-arm", "builtins-i386")),
+                    "lib/clang/*/lib/windows/liborc_rt-*.a",
+                )
+            add(relative, exclude)
         else:
             add(relative)
     # The simulator links the x64 import library and ships the SDL2 DLL.
@@ -161,7 +186,7 @@ def native_sdk_runtime_copies() -> list[RuntimeCopy]:
 
 def runtime_copies() -> list[RuntimeCopy]:
     """Combined runtime copy list (Native SDK + Base Editor) for full bundles and plan tests."""
-    return [*native_sdk_runtime_copies(), *base_runtime_copies()]
+    return [*native_sdk_runtime_copies(simulator_only=True), *base_runtime_copies()]
 
 
 def runtime_files(entry: RuntimeCopy):
@@ -480,11 +505,44 @@ def _zip_sha256(zip_path: Path) -> str:
     return digest.hexdigest()
 
 
-def _zip_directory_with_sha256(source_root: Path, archive_base: Path, zip_path: Path) -> str:
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(source_root.rglob("*")):
-            if path.is_file():
-                archive.write(path, path.relative_to(archive_base).as_posix())
+def _write_full_zip(encoder: str, archive_base: Path, files: dict[str, Path], zip_path: Path) -> None:
+    """Use the build machine's optional 7-Zip encoder, restricted to standard ZIP Deflate."""
+    with tempfile.TemporaryDirectory(dir=zip_path.parent) as tmp:
+        listing = Path(tmp).resolve() / "files.txt"
+        listing.write_text("\n".join(files) + "\n", encoding="utf-8")
+        # A fresh destination prevents the 'a' command from retaining removed files.
+        candidate = listing.with_name("release.zip")
+        subprocess.run(
+            [encoder, "a", "-tzip", "-mm=Deflate", "-mx=9", "-mfb=258", "-mpass=5", "-mmt=8",
+             "-mtc=off", "-mcu=on", "-scsUTF-8", "-sse", "-spd", "-bso0", "-bsp0", str(candidate), f"@{listing}"],
+            cwd=archive_base, check=True,
+        )
+        with zipfile.ZipFile(candidate) as archive:
+            entries = archive.infolist()
+            if len(entries) != len(files) or set(archive.namelist()) != files.keys():
+                raise ValueError("ZIP file list differs from the staged editor")
+            for item in entries:
+                if (item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or item.file_size != files[item.filename].stat().st_size):
+                    raise ValueError(f"Unexpected ZIP method or size: {item.filename}")
+            corrupt = archive.testzip()
+            if corrupt:
+                raise ValueError(f"ZIP integrity check failed: {corrupt}")
+        candidate.replace(zip_path)
+
+
+def _zip_directory_with_sha256(
+    source_root: Path, archive_base: Path, zip_path: Path, *, compact: bool = False,
+) -> str:
+    files = {p.relative_to(archive_base).as_posix(): p for p in sorted(source_root.rglob("*")) if p.is_file()}
+    encoder = (shutil.which("7z") or shutil.which("7zz")) if compact else None
+    if encoder:
+        print("Compressing full editor with 7-Zip (standard ZIP Deflate)", flush=True)
+        _write_full_zip(encoder, archive_base, files, zip_path)
+    else:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9 if compact else 6) as archive:
+            for name, path in files.items():
+                archive.write(path, name)
     sha256_hex = _zip_sha256(zip_path)
     zip_path.with_suffix(".zip.sha256").write_text(f"{sha256_hex}  {zip_path.name}\n", encoding="ascii")
     return sha256_hex
@@ -595,7 +653,7 @@ def _build_staged(
         if edition == "base":
             manifest["companion_sdk_artifact"] = SDK_ZIP_NAME
         (package_root / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        _zip_directory_with_sha256(package_root, dist, zip_path)
+        _zip_directory_with_sha256(package_root, dist, zip_path, compact=edition == "full")
         size_mib = zip_path.stat().st_size / 1048576
         print(f"Built {zip_path} ({size_mib:.2f} MiB, edition={edition})", flush=True)
         if edition == "base" and size_mib > BASE_ZIP_TARGET_MIB:

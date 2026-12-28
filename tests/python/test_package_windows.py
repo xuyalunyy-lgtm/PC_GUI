@@ -1,11 +1,14 @@
 """Packaging safety and resource-selection tests; no PyInstaller build is run."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +27,48 @@ def _write_sdk_pair(root: Path, output: Path, *, artifact: str = package.SDK_ART
 
 
 class PortablePackagePlanTests(unittest.TestCase):
+    def _check_compact_zip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            editor = root / package.APP_NAME
+            (editor / "runtime").mkdir(parents=True)
+            files = {"LVGLGui/LVGLGui.exe": b"editor", "LVGLGui/runtime/离线 工具.dll": b"bytes" * 4096}
+            for name, content in files.items():
+                (root / name).write_bytes(content)
+            (root / "not-in-package.txt").write_bytes(b"unrelated")
+            target = root / package.ZIP_NAME
+            target.write_bytes(b"old package")
+            package._zip_directory_with_sha256(editor, root, target, compact=True)
+            with zipfile.ZipFile(target) as archive:
+                self.assertCountEqual(archive.namelist(), files)
+                for item in archive.infolist():
+                    self.assertIn(item.compress_type, (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED))
+                    self.assertEqual(archive.read(item), files[item.filename])
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            self.assertEqual(target.with_suffix(".zip.sha256").read_text().split(), [digest, target.name])
+
+    def test_compact_zip_without_external_encoder(self):
+        with patch.object(package.shutil, "which", return_value=None):
+            self._check_compact_zip()
+
+    @unittest.skipUnless(shutil.which("7z") or shutil.which("7zz"), "optional 7-Zip encoder unavailable")
+    def test_compact_zip_with_7zip_uses_standard_methods_and_utf8(self):
+        self._check_compact_zip()
+
+    def test_unexpected_encoder_output_cannot_replace_existing_zip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            target = base / package.ZIP_NAME
+            target.write_bytes(b"existing")
+
+            def wrong_files(args, **kwargs):
+                with zipfile.ZipFile(args[-2], "w") as archive:
+                    archive.writestr("extra", b"data")
+
+            with patch.object(package.subprocess, "run", side_effect=wrong_files), self.assertRaises(ValueError):
+                package._write_full_zip("7z", base, {}, target)
+            self.assertEqual(target.read_bytes(), b"existing")
+
     def test_default_command_plans_one_full_editor_without_writing_outputs(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(package, "_primary_checkout", return_value=Path(tmp)), \
                 patch.object(package, "build") as build, \
@@ -196,6 +241,71 @@ class PortablePackagePlanTests(unittest.TestCase):
                     path.write_bytes(b"data")
                 files = {path.relative_to(entry.source).as_posix() for path, _ in package.runtime_files(entry)}
                 self.assertEqual(files, {keep, "LICENSE.txt"})
+
+    def test_only_full_bundle_trims_sdk_without_losing_offline_simulator_inputs(self) -> None:
+        tools = {key: Path("runtime/toolchain") / tool["directory"]
+                 for key, tool in package.PORTABLE_TOOLCHAIN.items()}
+        llvm = tools["compiler"]
+        libs = llvm / "x86_64-w64-mingw32/lib"
+        clang = llvm / "lib/clang/22/lib/windows"
+        sdl = Path("runtime/sdl2") / package.SDL2_RUNTIME["directory"]
+        lv8, lv9 = Path("runtime/lvgl-8.4.0"), Path("runtime/lvgl-9.5.0")
+        keep = {
+            tools["cmake"] / "bin/cmake.exe", tools["cmake"] / "bin/cmcldeps.exe",
+            tools["cmake"] / "doc/cmake/Copyright.txt", tools["ninja"] / "ninja.exe",
+            llvm / "busybox/LICENSE.txt", llvm / "busybox/share/make/COPYING.txt",
+            llvm / "include/windows.h", llvm / "include/c++/v1/vector", llvm / "include/mfreadwrite.h",
+            clang / "libclang_rt.builtins-x86_64.a",
+            *(llvm / "bin" / name for name in (
+                "clang.exe", "clang++.exe", "clang-22.exe", "ld.lld.exe", "llvm-ar.exe", "llvm-ranlib.exe",
+                "libLLVM-22.dll", "libclang-cpp.dll", "libc++.dll", "libunwind.dll", "libwinpthread-1.dll",
+            )),
+            # MP4 uses C++17, static linking and Windows Media Foundation.
+            *(libs / f"lib{name}.a" for name in (
+                "msvcrt", "ucrt", "mingw32", "c++", "unwind", "mfreadwrite", "mfplat", "mfuuid", "ole32", "user32",
+            )),
+            *(sdl / package.SDL2_RUNTIME[key] for key in ("header", "import_lib", "dll")),
+            lv8 / "lvgl.h", lv8 / "demos/music/assets/cover.c", lv8 / "examples/libs/ffmpeg/video.c",
+            lv8 / "src/font/lv_font_montserrat_14.c", lv9 / "lvgl.h",
+            lv9 / "scripts/built_in_font/font_license/LICENSE.txt", lv9 / "libs/nema_gfx/include/nema_core.h",
+        }
+        standalone_only = {
+            llvm / "busybox/bash.exe", llvm / "include/mshtml.idl", llvm / "x86_64-w64-mingw32/bin/libc++.dll",
+            *(llvm / "bin" / name for name in (
+                "x86_64-w64-mingw32-widl.exe", "mingw32-make.exe", "x86_64-w64-mingw32uwp-clang.exe",
+                "libomp.dll", "libclang_rt.asan_dynamic-x86_64.dll", "llvm-readelf.exe", "llvm-addr2line.exe",
+                "llvm-cov.exe", "llvm-pdbutil.exe", "llvm-profdata.exe", "llvm-readobj.exe", "llvm-symbolizer.exe",
+            )),
+            *(libs / f"lib{name}.a" for name in (
+                "msvcr120", "onecore", "onecoreuap_apiset", "windowscoreheadless_apiset", "nanosrv", "windowsapp", "mincore",
+            )),
+            clang / "liborc_rt-x86_64.a",
+            *(clang / f"libclang_rt.{name}.a" for name in (
+                "asan_dynamic-x86_64.dll", "fuzzer_no_main-x86_64", "stats-x86_64", "ubsan_standalone-x86_64",
+                "profile-x86_64", "builtins-aarch64", "builtins-arm", "builtins-i386",
+            )),
+            lv8 / "src/font/korean.ttf", lv8 / "demos/music/assets/cover.png",
+            *(lv8 / f"examples/libs/media/asset.{ext}" for ext in ("mp4", "png", "bmp", "gif", "fnt", "ttf", "sjpg")),
+            lv9 / "libs/nema_gfx/lib/core/cortex_m55/gcc/libnemagfx.a",
+        }
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            for name in keep | standalone_only:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+
+            # Redirect only the SDK inventory. Run the real glob filters and bundle routing.
+            def workspace_path(relative):
+                return (root if relative.startswith("runtime/") else package.ROOT) / relative
+
+            with patch.object(package, "_workspace_path", workspace_path), \
+                    patch.object(package, "base_runtime_copies", return_value=[]):
+                for bundle in ("full", "split", "sdk"):
+                    with self.subTest(bundle=bundle):
+                        _, editor, _, sdk = package.build_plan(bundle=bundle)
+                        self.assertEqual({dst for _, dst in editor}, keep if bundle == "full" else set())
+                        self.assertEqual({dst for _, dst in sdk}, set() if bundle == "full" else keep | standalone_only)
 
     def test_managed_paths_reject_sibling_and_checkout_files(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
