@@ -81,7 +81,7 @@ void page_settings_apply_text(page_settings_view_t *view, const char *key, const
 
 void page_settings_apply_value(page_settings_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_settings_register_group(page_settings_view_t *view, lv_group_t *group) {

@@ -69,6 +69,13 @@ class SnapshotTextTests(unittest.TestCase):
 
 
 class Utf8LiteralTests(unittest.TestCase):
+    def test_c99_trigraphs_are_escaped_without_changing_other_question_marks(self) -> None:
+        for suffix in "=/'()!<>-":
+            with self.subTest(suffix=suffix):
+                self.assertEqual(_c_string("??" + suffix), '"?\\?' + suffix + '"')
+        self.assertEqual(_c_string("Ready? ?? OK???"), '"Ready? ?? OK???"')
+        self.assertEqual(_c_string("中A???/??!"), r'"\xE4\xB8\xAD""A??\?/?\?!"')
+
     def test_c_literals_carry_utf8_bytes_instead_of_json_unicode_escapes(self) -> None:
         literal = _c_string(EMOJI_TEXT)
         self.assertNotIn("\\u", literal)
@@ -94,6 +101,7 @@ class Utf8LiteralTests(unittest.TestCase):
             scenario.write_text(json.dumps({"schema": "agent-gui-debug-scenario-v1", "actions": [
                 {"type": "data", "at_ms": 0, "point": "sensor.label", "value": EMOJI_TEXT,
                  "target": {"page": "主页", "widget_id": "status"}},
+                {"type": "data", "at_ms": 1, "point": "sensor.label", "value": "Ready???/??!"},
             ]}, ensure_ascii=False), encoding="utf-8")
             output = root / "demo_scenario.c"
             run = subprocess.run([sys.executable, "-I", str(script), str(scenario), str(output)],
@@ -102,6 +110,7 @@ class Utf8LiteralTests(unittest.TestCase):
             text = output.read_text(encoding="utf-8")
         self.assertIn('"\\xE4\\xB8\\xBB\\xE9\\xA1\\xB5"', text)  # 主页
         self.assertNotIn('"\\u', text)
+        self.assertIn(r"Ready??\?/?\?!", text)
 
 
 class MissingGlyphTests(unittest.TestCase):
@@ -151,7 +160,7 @@ class GeneratedCodeCompileTests(unittest.TestCase):
         if not profile or not profile.get("compiler"):
             self.skipTest("LVGL 9.5.0 toolchain not installed")
         spec = _v4_spec()
-        spec["pages"][0]["widgets"][3]["text"] = EMOJI_TEXT
+        spec["pages"][0]["widgets"][3]["text"] = EMOJI_TEXT + "??/"
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
             out = Path(tmp)
             generate(spec, out, preserve=True)

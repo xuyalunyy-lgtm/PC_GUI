@@ -41,7 +41,9 @@ def _roundtrip_project(release: str = "9.5.0", api_version: int = 2) -> dict:
                      "min_value": 0, "max_value": 100, "value": 30},
                     {"id": "power_sw", "type": "switch", "x": 140, "y": 80, "width": 52, "height": 28, "checked": False},
                     {"id": "mode_dd", "type": "dropdown", "x": 140, "y": 120, "width": 120, "height": 32,
-                     "text": "自动\n手动\n节能", "value": 0},
+                     "text": "自动\n手动\n节能", "value": 0, "binding": {"options": "modes"}},
+                    {"id": "mode_roll", "type": "roller", "x": 240, "y": 8, "width": 72, "height": 48,
+                     "text": "A\nB\nC", "value": 0, "binding": {"options": "modes"}},
                     {"id": "note_ta", "type": "textarea", "x": 16, "y": 160, "width": 180, "height": 36, "text": "init"},
                     {"id": "go_detail", "type": "button", "x": 210, "y": 160, "width": 96, "height": 36, "text": "Detail",
                      "events": {"clicked": {"action": "navigate", "page": "detail"}}},
@@ -118,6 +120,8 @@ class CodegenQualityAndRuntimeTests(unittest.TestCase):
                 if not profile or not profile.get("compiler"):
                     self.skipTest(f"LVGL {release} toolchain not installed")
                 spec = _roundtrip_project(release=release, api_version=2)
+                spec["pages"][0]["widgets"][0]["text"] = "Ready??/Sales"
+                spec["pages"][0]["widgets"][-1]["text"] = "详情???/??!"
                 with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
                     out = Path(tmp)
                     generate(spec, out, preserve=True)
@@ -198,6 +202,14 @@ class CodegenQualityAndRuntimeTests(unittest.TestCase):
                 '    }\n'
                 '    lv_slider_set_value(p->level_slider, 88, LV_ANIM_OFF);\n'
                 '    lv_obj_add_state(p->power_sw, LV_STATE_CHECKED);\n'
+                '    lv_dropdown_set_selected(p->mode_dd, 2);\n'
+                '    lv_roller_set_selected(p->mode_roll, 1, LV_ANIM_OFF);\n'
+                '    if (ui_page_main_set_text(p, UI_PAGE_MAIN_TEXT_MODES, NULL)) return 23;\n'
+                '    if (!ui_page_main_set_text(p, UI_PAGE_MAIN_TEXT_MODES, "a\\nb\\nc")) return 24;\n'
+                '    if (lv_dropdown_get_selected(p->mode_dd) != 2 || lv_roller_get_selected(p->mode_roll) != 1) return 25;\n'
+                '    if (!ui_page_main_set_text(p, UI_PAGE_MAIN_TEXT_MODES, "only")) return 26;\n'
+                '    if (lv_dropdown_get_selected(p->mode_dd) != 0 || lv_roller_get_selected(p->mode_roll) != 0) return 27;\n'
+                '    if (!ui_page_main_set_text(p, UI_PAGE_MAIN_TEXT_MODES, "a\\nb\\nc")) return 28;\n'
                 '    lv_dropdown_set_selected(p->mode_dd, 2);\n'
                 '    lv_textarea_set_text(p->note_ta, "edited-note");\n'
                 '    if (!ui_router_navigate(router, UI_PAGE_ID_DETAIL)) return 13;\n'

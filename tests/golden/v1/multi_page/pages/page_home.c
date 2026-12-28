@@ -81,7 +81,7 @@ void page_home_apply_text(page_home_view_t *view, const char *key, const char *v
 
 void page_home_apply_value(page_home_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_home_register_group(page_home_view_t *view, lv_group_t *group) {

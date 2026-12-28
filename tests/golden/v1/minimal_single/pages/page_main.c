@@ -76,7 +76,7 @@ void page_main_apply_text(page_main_view_t *view, const char *key, const char *v
 
 void page_main_apply_value(page_main_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_main_register_group(page_main_view_t *view, lv_group_t *group) {

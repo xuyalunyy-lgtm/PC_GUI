@@ -194,7 +194,7 @@ void page_data_apply_text(page_data_view_t *view, const char *key, const char *v
 
 void page_data_apply_value(page_data_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_data_register_group(page_data_view_t *view, lv_group_t *group) {

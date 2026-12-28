@@ -2,6 +2,7 @@
 """Binding setter emission for Generator API v3."""
 from __future__ import annotations
 
+from codegen.binding_emit import emit_options_update, emit_setter_body
 from codegen.cwriter import CWriter
 from codegen.framed import frame_objects
 from codegen.presentation import bound_update
@@ -28,27 +29,11 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
         key_type = f"{prefix.lower()}_{kind}_key_t"
         source.blank()
         source.begin_block(f"bool ui_page_{page.name}_set_{kind}({type_name} *page, {key_type} key, {value_type} value)")
-        source.line("if (!page || !page->initialized) return false;")
-        if not bindings.get(kind):
-            source.line("(void)value;")
-        source.begin_block("switch (key)")
-        seen: set[str] = set()
-        for widget, binding in bindings.get(kind, []):
-            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            if token in seen:
-                continue
-            seen.add(token)
-            source.line(f"case {token}:")
-            source._indent += 1
-            for other_widget, other_binding in bindings.get(kind, []):
-                if other_binding.key != binding.key:
-                    continue
-                bound_update(source, page, other_widget, kind, widget_access(other_widget),
-                             lambda: body(source, other_widget, other_binding))
-            source.line("return true;")
-            source._indent -= 1
-        source.line("default: return false;")
-        source.end_block()
+        def update(widget, binding):
+            bound_update(source, page, widget, kind, widget_access(widget),
+                         lambda: body(source, widget, binding))
+
+        emit_setter_body(source, prefix, kind, bindings[kind], "page", update)
         source.end_block()
 
     def text_body(w: CWriter, widget: WidgetIR, binding) -> None:
@@ -62,12 +47,12 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
         if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
             if widget.kind not in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
                 raise ValueError(f"options binding unsupported for {widget.kind.value}")
-            emit_options_update(w, widget.kind, obj)
+            with w.block(f"if ({obj})"):
+                emit_options_update(w, widget.kind.value, obj, version="9")
             return
         if not cap.text_setter:
             raise ValueError(f"text binding unsupported for {widget.kind.value} at {binding.dsl_path}")
-        extra = ", LV_ROLLER_MODE_NORMAL" if widget.kind == WidgetKind.ROLLER else ""
-        w.line(f"if ({obj}) {cap.text_setter}({obj}, value{extra});")
+        w.line(f"if ({obj}) {cap.text_setter}({obj}, value);")
 
     def value_body(w: CWriter, widget: WidgetIR, binding) -> None:
         obj = widget_access(widget)
@@ -121,26 +106,6 @@ def emit_binding_setters(source: CWriter, page: PageIR, *, localized=False) -> N
     emit_setter("asset", "const void *", asset_body)
     emit_setter("bg_color", "uint32_t", bg_color_body)
     emit_setter("text_color", "uint32_t", text_color_body)
-
-
-def emit_options_update(w: CWriter, kind: WidgetKind, obj: str) -> None:
-    """Replace dropdown/roller options from data, keeping the user's choice.
-
-    LVGL selects the first option whenever options are set, so an identical
-    push (a polled or re-sent snapshot) does nothing, and a real change keeps
-    the selected index while it still exists (as ui_page_*_apply_locale does).
-    """
-    name = "dropdown" if kind == WidgetKind.DROPDOWN else "roller"
-    mode = ", LV_ROLLER_MODE_NORMAL" if kind == WidgetKind.ROLLER else ""
-    anim = ", LV_ANIM_OFF" if kind == WidgetKind.ROLLER else ""
-    w.begin_block(f"if ({obj} && value)")
-    w.line(f"const char *current = lv_{name}_get_options({obj});")
-    w.begin_block("if (!current || strcmp(current, value) != 0)")
-    w.line(f"uint32_t selected = lv_{name}_get_selected({obj});")
-    w.line(f"lv_{name}_set_options({obj}, value{mode});")
-    w.line(f"if (selected < lv_{name}_get_option_count({obj})) lv_{name}_set_selected({obj}, selected{anim});")
-    w.end_block()
-    w.end_block()
 
 
 def data_options_widgets(page: PageIR) -> list[WidgetIR]:

@@ -5,6 +5,7 @@ import hashlib
 import json
 from typing import Any
 
+from codegen.binding_emit import emit_options_update
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
@@ -374,6 +375,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
 
     source = CWriter()
     source.include_local(f"ui_component_{name}.h")
+    if any(w.type in {"dropdown", "roller"} and b.prop in {"text", "options"} for w, b in external_bindings):
+        source.include_sys("string.h")
     if catalog:
         source.include_local("ui_i18n.h")
     if any(w.props.get("animation") for w in component.widgets):
@@ -500,7 +503,10 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
             continue
         source.blank()
         source.begin_block(f"bool ui_component_{name}_{widget.c_ident}_set_{prop}(lv_obj_t *component, {value_type} value)")
-        source.line("if (!component) return false;")
+        if prop in {"text", "options"}:
+            source.line("if (!component || !value) return false;")
+        else:
+            source.line("if (!component) return false;")
         source.line(f"lv_obj_t *widget = {component_widget_expr(widget)};")
         source.line("if (!widget) return false;")
         if prop in {"text", "options"}:
@@ -508,12 +514,12 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 source.line("lv_obj_t *label = lv_obj_get_child(widget, 0);")
                 source.line("if (!label) return false;")
                 source.line("lv_label_set_text(label, value);")
-            elif widget.type == "roller":
-                source.line("lv_roller_set_options(widget, value, LV_ROLLER_MODE_NORMAL);")
+            elif widget.type in {"dropdown", "roller"}:
+                emit_options_update(source, widget.type, "widget", version=version)
             else:
                 setter = {
                     "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text",
-                    "dropdown": "lv_dropdown_set_options", "textarea": "lv_textarea_set_text",
+                    "textarea": "lv_textarea_set_text",
                 }.get(widget.type)
                 if setter:
                     source.line(f"{setter}(widget, value);")

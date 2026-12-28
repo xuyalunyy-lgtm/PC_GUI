@@ -5,6 +5,7 @@ static const comp_status_card_props_t comp_status_card_defaults = {
 };
 
 lv_obj_t *comp_status_card_create_with_props(lv_obj_t *parent, int w, int h, const comp_status_card_props_t *props) {
+    (void)props;
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, w, h);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);

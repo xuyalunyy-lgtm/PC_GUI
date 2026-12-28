@@ -507,7 +507,8 @@ def _structure_issue_from_exc(exc: Exception, *, revision: int) -> GenerationIss
     elif "unsupported widget type" in message:
         code = "widget.unsupported"
         property_name = "type"
-    elif "is a C keyword or standard macro" in message or "collides with the generated page hook" in message:
+    elif ("is a C keyword or standard macro" in message or "is a C++ keyword" in message
+          or "collides with the generated page hook" in message):
         code = "codegen.reserved_name"
     return _issue(
         "error",
@@ -533,10 +534,12 @@ _EVENT_STRUCTURE_CODES = frozenset({
 
 
 def _reserved_name_message(name: str, kind: str) -> str | None:
-    from domain.identifiers import C_KEYWORDS, PAGE_HOOK_MEMBERS
+    from domain.identifiers import C_KEYWORDS, CPP_KEYWORDS, PAGE_HOOK_MEMBERS
 
     if name in C_KEYWORDS:
         return f"{kind} {name!r} 是 C 关键字或标准宏，生成的代码无法编译，请改名"
+    if name in CPP_KEYWORDS:
+        return f"{kind} {name!r} 是 C++ 关键字，生成的公共头文件无法在 C++ 工程中编译，请改名"
     if kind == "回调名" and name in PAGE_HOOK_MEMBERS:
         return f"{kind} {name!r} 与生成的页面生命周期钩子同名，请改名"
     return None
@@ -764,19 +767,24 @@ def _check_codegen_identifier_collisions(project: dict[str, Any], *, revision: i
                                        dsl_path=f"/components/{comp_name}/props/{prop_name}",
                                        page_id=f"component:{comp_name}", property="props", revision=revision))
         ports = comp.get("ports") if isinstance(comp.get("ports"), dict) else {}
+        port_ids = [(str(key), f"ports/{key}") for key in ports]
+        if isinstance(comp.get("data_ports"), list):
+            port_ids.extend((str(port["id"]), f"data_ports/{index}/id")
+                            for index, port in enumerate(comp["data_ports"])
+                            if isinstance(port, dict) and port.get("id"))
         seen_ports: dict[str, str] = {}
-        for port_key in ports:
-            token = _enum_token(f"UI_COMP_{comp_name.upper()}_PORT", str(port_key))
+        for port_key, port_path in port_ids:
+            token = _enum_token(f"UI_COMPONENT_{comp_name.upper()}_PORT", port_key)
             prev = seen_ports.get(token)
-            if prev is not None and prev != str(port_key):
+            if prev is not None and prev != port_key:
                 findings.append(_issue(
                     "error", "codegen", "codegen.port_enum_collision",
                     f"组件 {comp_name} 的端口键名折叠后冲突：{prev!r} 与 {port_key!r} 均生成枚举 {token}",
-                    dsl_path=f"/components/{comp_name}/ports/{port_key}",
+                    dsl_path=f"/components/{comp_name}/{port_path}",
                     page_id=f"component:{comp_name}", revision=revision,
                 ))
             else:
-                seen_ports[token] = str(port_key)
+                seen_ports[token] = port_key
 
         comp_reg = CNameRegistry()
         seen_comp_setters: dict[str, str] = {}

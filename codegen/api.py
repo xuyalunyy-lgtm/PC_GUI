@@ -283,7 +283,8 @@ def _lvgl_code(
     component_props: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     page = spec["page"]
-    component_includes = "\n".join(f'#include "comp_{w["component"]}.h"' for w in spec["widgets"] if w.get("component"))
+    component_names = dict.fromkeys(w["component"] for w in spec["widgets"] if w.get("component"))
+    component_includes = "\n".join(f'#include "comp_{name}.h"' for name in component_names)
 
     def source_name(name: str) -> str:
         return object_names.get(name, name)
@@ -759,6 +760,7 @@ static void ui_init_shared_styles(void) {{
     text_bindings = []
     value_bindings = []
     for widget_id, prop, key, widget_type in bindings:
+        condition = f"strcmp(key, {c_utf8_string(key)}) == 0 && view->{widget_id}"
         if prop in {"text", "label", "options"}:
             setters = {
                 "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "textarea": "lv_textarea_set_text",
@@ -766,17 +768,17 @@ static void ui_init_shared_styles(void) {{
             }
             setter = setters.get(widget_type, "lv_label_set_text" if prop in {"text", "label"} else "lv_dropdown_set_options")
             extra = ", LV_ROLLER_MODE_NORMAL" if widget_type == "roller" else ""
-            text_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ {setter}(view->{widget_id}, value{extra}); return; }}')
+            text_bindings.append(f'    if ({condition}) {{ {setter}(view->{widget_id}, value{extra}); return; }}')
         if prop in {"value", "checked", "visible"}:
             if prop == "value":
                 setter = {"slider": "lv_slider_set_value", "bar": "lv_bar_set_value", "arc": "lv_arc_set_value"}.get(widget_type)
                 if setter:
                     args = f"view->{widget_id}, value" if widget_type == "arc" else f"view->{widget_id}, value, LV_ANIM_OFF"
-                    value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ {setter}({args}); return; }}')
+                    value_bindings.append(f'    if ({condition}) {{ {setter}({args}); return; }}')
             elif prop == "checked":
-                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) lv_obj_add_state(view->{widget_id}, LV_STATE_CHECKED); else {remove_state}(view->{widget_id}, LV_STATE_CHECKED); return; }}')
+                value_bindings.append(f'    if ({condition}) {{ if (value) lv_obj_add_state(view->{widget_id}, LV_STATE_CHECKED); else {remove_state}(view->{widget_id}, LV_STATE_CHECKED); return; }}')
             else:
-                value_bindings.append(f'    if (strcmp(key, "{key}") == 0 && view->{widget_id}) {{ if (value) {remove_flag}(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); return; }}')
+                value_bindings.append(f'    if ({condition}) {{ if (value) {remove_flag}(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(view->{widget_id}, LV_OBJ_FLAG_HIDDEN); return; }}')
     source = f'''#include "{page}.h"
  #include <string.h>
 {font_include}

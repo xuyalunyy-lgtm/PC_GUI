@@ -160,7 +160,7 @@ void page_input_apply_text(page_input_view_t *view, const char *key, const char 
 
 void page_input_apply_value(page_input_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_input_register_group(page_input_view_t *view, lv_group_t *group) {

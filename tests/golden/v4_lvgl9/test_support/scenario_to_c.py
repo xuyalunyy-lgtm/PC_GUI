@@ -17,7 +17,9 @@ def cstr(value):
         else:
             out.append(chr(92) + "x%02X" % b)
             hexed = True
-    return '"' + "".join(out) + '"'
+    # Match the generator's C99 trigraph escaping in this standalone script.
+    body = re.sub(r"\?\?(?=[=/'()!<>-])", r"?\\?", "".join(out))
+    return '"' + body + '"'
 def convert(source, output):
     doc = json.loads(pathlib.Path(source).read_text(encoding="utf-8"))
     if doc.get("schema") != "agent-gui-debug-scenario-v1": raise ValueError("unsupported scenario schema")

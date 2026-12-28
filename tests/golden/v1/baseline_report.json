@@ -8,8 +8,8 @@
           "lines": 15
         },
         "pages/page_main.c": {
-          "sha256": "322f102d3ebf9dca91bf05f99d7800d4e6d69f266c65764b73138e4b8f46fed9",
-          "bytes": 2452,
+          "sha256": "dfe436fab1a150255cad7b46da35b82b5cb38b70a95b2437c0625c45deda0bf6",
+          "bytes": 2468,
           "lines": 82
         },
         "pages/page_main.h": {
@@ -43,9 +43,9 @@
           "lines": 20
         },
         "components/comp_status_card.c": {
-          "sha256": "f994325de1f63c371c9be8a1ec7e62ec4b6a9591b0045e855812f86293d80ac4",
-          "bytes": 1602,
-          "lines": 37
+          "sha256": "d02006e97aa7418b5576539c60e165694c99551bb8fb0074ec737c05afce60f6",
+          "bytes": 1619,
+          "lines": 38
         },
         "components/comp_status_card.h": {
           "sha256": "045500011d5c818c8238fbf74658edd32bc149daf44ce2cdc7da1017d9dcf6ab",
@@ -83,8 +83,8 @@
           "lines": 1
         },
         "pages/page_basic.c": {
-          "sha256": "d167741a120c233adcd634e483e8d5e999b4ad6ba8001dedd3b1b086003c160d",
-          "bytes": 8614,
+          "sha256": "dbb3deaf35a9cb011311f27d865135043cefa284c9c35bad095f7c20aae82e04",
+          "bytes": 8630,
           "lines": 217
         },
         "pages/page_basic.h": {
@@ -93,8 +93,8 @@
           "lines": 37
         },
         "pages/page_data.c": {
-          "sha256": "b45e55199f833e7a21cb7c4bad968dda58c03c85466a75673aaf9f1bd54d0732",
-          "bytes": 7911,
+          "sha256": "b8a2cc394c3d4283ed3edcb99fc4448f6de9bf6751e9cff4e022525f851260b6",
+          "bytes": 7927,
           "lines": 209
         },
         "pages/page_data.h": {
@@ -103,8 +103,8 @@
           "lines": 39
         },
         "pages/page_extra.c": {
-          "sha256": "9ed1a48ec3074077e18ad9d94672c60636c63d5de7a08e8a87b1da224e437605",
-          "bytes": 10063,
+          "sha256": "1c5a70d073cfa1209b3e330f7e0483422f0f1e14809b5fe458c1e6d30683b2ad",
+          "bytes": 10079,
           "lines": 245
         },
         "pages/page_extra.h": {
@@ -113,8 +113,8 @@
           "lines": 40
         },
         "pages/page_input.c": {
-          "sha256": "9ea6bbb0ae4fee163c92056ed63263724d10945ac2985cc124859434713c0e01",
-          "bytes": 6548,
+          "sha256": "fec30a33b163ae4695b73932b19a87b8668f76797176e9f5dfa43298ad5f0b26",
+          "bytes": 6564,
           "lines": 174
         },
         "pages/page_input.h": {
@@ -148,9 +148,9 @@
           "lines": 15
         },
         "components/comp_status_card.c": {
-          "sha256": "e81ed8e6677cb67f052f76e4b4fad3292def55b1b9b52d8d28cdd7113cfbd868",
-          "bytes": 1357,
-          "lines": 32
+          "sha256": "ec442aef57223e043af375d03bb6749ec10eee62214294e033d5f071f38614d1",
+          "bytes": 1374,
+          "lines": 33
         },
         "components/comp_status_card.h": {
           "sha256": "045500011d5c818c8238fbf74658edd32bc149daf44ce2cdc7da1017d9dcf6ab",
@@ -198,8 +198,8 @@
           "lines": 15
         },
         "pages/page_main.c": {
-          "sha256": "6dca703fc5052de48088a765b568846ddd932611c2cec1f8653cf1ff8d8ec2e3",
-          "bytes": 2408,
+          "sha256": "0927d8b1d718ae1de3127e88ed7b89d604cce292d5cfe639c096edaee8f52986",
+          "bytes": 2424,
           "lines": 85
         },
         "pages/page_main.h": {
@@ -233,8 +233,8 @@
           "lines": 16
         },
         "pages/page_home.c": {
-          "sha256": "15d4f4d91b686b65995f58c074d9cf378b8366dca10be652b880386a3eaa566d",
-          "bytes": 2868,
+          "sha256": "058cdf743a6e42f833c0d99b976f8dde83440eadff402c4bac03ae2c8f2551ef",
+          "bytes": 2884,
           "lines": 90
         },
         "pages/page_home.h": {
@@ -243,8 +243,8 @@
           "lines": 26
         },
         "pages/page_settings.c": {
-          "sha256": "f184df8ba0396748ee3194ad2dc3e8ce7373ad601fee6234e06a48ece520d5b6",
-          "bytes": 2915,
+          "sha256": "5d6d3287d053068b8f0478c8f0d7c0511bde0481400a0340270c304f7bd13ac6",
+          "bytes": 2931,
           "lines": 90
         },
         "pages/page_settings.h": {

@@ -92,12 +92,103 @@ class DataTimerTests(unittest.TestCase):
                 header = files["data/ui_data_bindings.h"]
                 self.assertEqual("lv_timer_create(" in router, expected)
                 self.assertEqual("ui_project_data_timer_cb" in router, expected)
+                self.assertEqual("!project->data_timer || !ui_router_load(" in router, expected)
                 self.assertNotIn("10u, project)", router, "the period is the overridable macro")
                 if expected:
                     self.assertIn("lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);", router)
                 self.assertIn("#ifndef UI_DATA_POLL_PERIOD_MS\n#define UI_DATA_POLL_PERIOD_MS 10u\n#endif", header)
                 # Deinit still copes with a project that never created the timer.
                 self.assertIn("if (project->data_timer) { lv_timer_delete(project->data_timer);", router)
+
+    def test_timer_and_first_page_failures_unwind_and_allow_retry(self) -> None:
+        compiler = _c_compiler()
+        if not compiler:
+            self.skipTest("a GCC-compatible C compiler is required")
+        spec = _spec([_LEVEL])
+        spec["overlays"] = [{"name": "menu", "kind": "modal", "text": "Menu", "buttons": [{"text": "Close"}]}]
+        for api in (3, 4):
+            with self.subTest(api=api), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                router = _generate(spec, out, api)["router/ui_router.c"]
+                # Exercise the actual emitted functions with deterministic allocation failures.
+                probe = _TIMER_STUBS + "".join(_function(router, signature) for signature in (
+                    "static void ui_project_data_timer_cb(",
+                    "UI_API bool ui_project_init_with_data(",
+                    "UI_API void ui_project_deinit(",
+                )) + _TIMER_RETRY
+                src, exe = out / "timer.c", out / "timer.exe"
+                src.write_text(probe, encoding="utf-8")
+                for command in ([compiler, "-std=c99", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
+                                [str(exe)]):
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+_TIMER_STUBS = r"""
+#include <stdbool.h>
+#include <string.h>
+#define UI_API
+typedef int lv_obj_t, ui_project_hooks_t, ui_data_port_t;
+typedef struct { void *user_data; } lv_timer_t;
+typedef struct {
+    lv_obj_t *parent;
+    const ui_project_hooks_t *hooks;
+    void *user_data;
+    int active_slot, *data_bindings;
+} ui_router_t;
+typedef struct {
+    ui_router_t router;
+    ui_project_hooks_t hooks_storage;
+    const ui_project_hooks_t *hooks;
+    int data_bindings;
+    lv_timer_t *data_timer;
+    bool initialized;
+} ui_project_t;
+
+static int timers, bindings, overlays, pages, loads, polls;
+static bool fail_timer, fail_page;
+static lv_timer_t timer;
+#define ui_project_hooks_init(h) (*(h) = 0)
+#define ui_overlays_mount(r) (++overlays, true)
+#define ui_overlays_dispose(r) (--overlays)
+#define ui_data_bindings_init(b, r, p) ((void)(p), ++bindings)
+#define ui_data_bindings_deinit(b) (--bindings)
+#define ui_data_bindings_process_pending(b, now) (++polls)
+#define ui_router_load(r, page, action) (++loads, !fail_page && ++pages)
+#define ui_router_deinit_active(r) (--pages)
+#define lv_timer_get_user_data(t) ((t)->user_data)
+#define lv_timer_create(cb, period, user) create_timer(cb, user)
+#define lv_timer_delete(t) (--timers)
+static lv_timer_t *create_timer(void (*cb)(lv_timer_t *), void *user) {
+    if (fail_timer) return NULL;
+    ++timers;
+    timer.user_data = user;
+    cb(&timer); /* Even an immediate tick must not process a partially initialized project. */
+    return &timer;
+}
+"""
+
+_TIMER_RETRY = r"""
+int main(void) {
+    ui_project_t p = {0};
+    lv_obj_t parent = 0;
+    fail_timer = true;
+    if (ui_project_init_with_data(&p, &parent, NULL, NULL, NULL)) return 1;
+    if (loads || timers || bindings || overlays || p.initialized || p.router.parent) return 2;
+    fail_timer = false;
+    fail_page = true;
+    if (ui_project_init_with_data(&p, &parent, NULL, NULL, NULL)) return 3;
+    if (loads != 1 || timers || bindings || overlays || p.initialized || p.data_timer) return 4;
+    fail_page = false;
+    if (!ui_project_init_with_data(&p, &parent, NULL, NULL, NULL)) return 5;
+    if (polls || timers != 1 || bindings != 1 || overlays != 1 || pages != 1) return 6;
+    ui_project_data_timer_cb(p.data_timer);
+    if (polls != 1) return 7;
+    ui_project_deinit(&p);
+    if (pages || timers || bindings || overlays || p.initialized || p.data_timer) return 8;
+    return 0;
+}
+"""
 
 
 _START = {"id": "dev.start", "payload_type": "boolean", "requires_confirmation": True, "timeout_ms": 500}

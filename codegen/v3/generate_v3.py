@@ -127,23 +127,17 @@ def emit_manifest(
     resources_records: tuple | None = None,
     context_budget: dict[str, Any] | None = None,
 ) -> str:
-    from codegen.v3.emitters._util import enum_token, page_prefix
+    from codegen.binding_emit import binding_keys
+    from codegen.v3.emitters._util import collect_bindings, page_prefix
     from codegen.v3.resources import collect_resources, estimate_context_bytes
 
     bindings: dict[str, Any] = {}
     points_by_id = {point.point_id: point for point in project.data_points}
     for page in project.pages:
-        page_map: dict[str, dict[str, str]] = {"text": {}, "value": {}, "checked": {}, "visible": {}}
-        prefix = page_prefix(page)
-        for widget in page.widgets:
-            for binding in widget.bindings:
-                kind = binding.kind.value
-                if kind == "options":
-                    kind = "text"
-                if kind not in page_map:
-                    continue
-                page_map[kind][binding.key] = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-        bindings[page.name] = page_map
+        keys = binding_keys(page_prefix(page), collect_bindings(page), f"页面 {page.name}")
+        # Preserve the four original groups on pages with no bindings.
+        bindings[page.name] = {kind: values for kind, values in keys.items()
+                               if values or kind in {"text", "value", "checked", "visible"}}
     resources = [
         {
             "kind": item.kind,

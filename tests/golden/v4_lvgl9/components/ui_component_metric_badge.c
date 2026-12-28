@@ -45,66 +45,58 @@ UI_API lv_obj_t *ui_component_metric_badge_root(const ui_component_metric_badge_
 }
 
 bool ui_component_metric_badge_set_text(ui_component_metric_badge_t *comp, ui_component_metric_badge_text_key_t key, const char * value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_value(ui_component_metric_badge_t *comp, ui_component_metric_badge_value_key_t key, int32_t value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_checked(ui_component_metric_badge_t *comp, ui_component_metric_badge_checked_key_t key, bool value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_visible(ui_component_metric_badge_t *comp, ui_component_metric_badge_visible_key_t key, bool value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_enabled(ui_component_metric_badge_t *comp, ui_component_metric_badge_enabled_key_t key, bool value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_asset(ui_component_metric_badge_t *comp, ui_component_metric_badge_asset_key_t key, const void * value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_bg_color(ui_component_metric_badge_t *comp, ui_component_metric_badge_bg_color_key_t key, uint32_t value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_component_metric_badge_set_text_color(ui_component_metric_badge_t *comp, ui_component_metric_badge_text_color_key_t key, uint32_t value) {
-    if (!comp || !comp->initialized) return false;
+    (void)comp;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 /* --- GUI GENERATED CODE END --- */

@@ -13,7 +13,7 @@ from codegen.v3.capability import DEFAULT_REGISTRY
 from codegen.v3.enums import BindingKind, LayoutKind, WidgetKind
 from codegen.v3.ir import ComponentIR, PageIR, ProjectIR, WidgetIR
 from codegen.v3.emitters._util import collect_bindings, enum_token, size_expr
-from codegen.v3.emitters.bindings import emit_options_update
+from codegen.binding_emit import emit_binding_enums, emit_options_update, emit_setter_body
 from codegen.framed import follow_state_registration, frame_objects
 from codegen.v3.emitters.styles import StylePoolPlan, build_style_pool_plan, emit_widget_styles, frame_follows_state
 from codegen.c_support import BEGIN, END, c_utf8_string
@@ -69,26 +69,7 @@ def _emit_component_binding_declarations(header: CWriter, component: ComponentIR
                 header.line(f"{port_token},")
     header.end_block(f" {prefix.lower()}_port_key_t;")
     header.line(f"#define {prefix}_PORT_COUNT {len(component.data_ports)}u")
-    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
-        seen: dict[str, str] = {}
-        keys: list[str] = []
-        for _widget, binding in bindings.get(kind, []):
-            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            prev_key = seen.get(token)
-            if prev_key is not None and prev_key != binding.key:
-                raise ValueError(
-                    f"组件 {component.name} 的 {kind} 绑定键名折叠后冲突："
-                    f"{prev_key!r} 与 {binding.key!r} 均生成枚举 {token}"
-                )
-            if prev_key is None:
-                seen[token] = binding.key
-                keys.append(token)
-        header.blank()
-        header.begin_block("typedef enum")
-        header.line(f"{prefix}_{kind.upper()}_NONE = 0,")
-        for token in keys:
-            header.line(f"{token},")
-        header.end_block(f" {prefix.lower()}_{kind}_key_t;")
+    emit_binding_enums(header, prefix, bindings, f"组件 {component.name}")
     header.blank()
     header.line(f"bool ui_component_{component.name}_set_text({type_name} *comp, {prefix.lower()}_text_key_t key, const char *value);")
     header.line(f"bool ui_component_{component.name}_set_value({type_name} *comp, {prefix.lower()}_value_key_t key, int32_t value);")
@@ -118,25 +99,7 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
     def emit_setter(kind: str, value_type: str, body) -> None:
         source.blank()
         source.begin_block(f"bool ui_component_{component.name}_set_{kind}({type_name} *comp, {prefix.lower()}_{kind}_key_t key, {value_type} value)")
-        source.line("if (!comp || !comp->initialized) return false;")
-        if not bindings.get(kind):
-            source.line("(void)value;")
-        source.begin_block("switch (key)")
-        seen: set[str] = set()
-        for widget, binding in bindings.get(kind, []):
-            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            if token in seen:
-                continue
-            seen.add(token)
-            source.line(f"case {token}:")
-            source._indent += 1
-            for other_widget, other_binding in bindings.get(kind, []):
-                if other_binding.key == binding.key:
-                    body(other_widget, other_binding)
-            source.line("return true;")
-            source._indent -= 1
-        source.line("default: return false;")
-        source.end_block()
+        emit_setter_body(source, prefix, kind, bindings[kind], "comp", body)
         source.end_block()
 
     def text_body(widget: WidgetIR, binding: Any) -> None:
@@ -149,7 +112,8 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
         cap = DEFAULT_REGISTRY.get(widget.kind)
         if binding.kind == BindingKind.OPTIONS or widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
             if widget.kind in {WidgetKind.DROPDOWN, WidgetKind.ROLLER}:
-                emit_options_update(source, widget.kind, obj)
+                with source.block(f"if ({obj})"):
+                    emit_options_update(source, widget.kind.value, obj, version="9")
             return
         if cap.text_setter:
             source.line(f"if ({obj}) {cap.text_setter}({obj}, value);")

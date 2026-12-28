@@ -376,13 +376,21 @@ def _lower_widgets(
     stable_keys: bool = False,
 ) -> tuple[WidgetIR, ...]:
     ordered = ordered_widgets(list(widgets))
-    parent_ids = {widget_parent_id(w) for w in ordered if widget_parent_id(w)}
-    sibling_counters: dict[str | None, int] = {}
-    result: list[WidgetIR] = []
+    # Public widget IDs take precedence over synthesized labels and frames,
+    # regardless of which one appears first in the user's display order.
+    parent_ids: set[str] = set()
+    identifiers: dict[str, str] = {}
     for widget in ordered:
         wid = str(widget.get("id") or "").strip()
         if not wid:
             raise ValueError(f"widget missing id at {path_prefix}/widgets")
+        if parent_id := widget_parent_id(widget):
+            parent_ids.add(parent_id)
+        identifiers[wid] = registry.must_register(wid, owner_id=wid, dsl_path=f"{path_prefix}/widgets/{wid}")
+    sibling_counters: dict[str | None, int] = {}
+    result: list[WidgetIR] = []
+    for widget in ordered:
+        wid = str(widget["id"]).strip()
         dsl_path = f"{path_prefix}/widgets/{wid}"
         type_name = str(widget.get("type") or "").strip()
         cap = caps.require(type_name, dsl_path=f"{dsl_path}/type")
@@ -390,7 +398,7 @@ def _lower_widgets(
         parent = parent_raw or None
         sibling_index = sibling_counters.get(parent, 0)
         sibling_counters[parent] = sibling_index + 1
-        c_ident = registry.must_register(wid, owner_id=wid, dsl_path=dsl_path)
+        c_ident = identifiers[wid]
 
         for field in sorted(cap.editor_only_fields):
             if field in widget:
@@ -398,15 +406,15 @@ def _lower_widgets(
 
         needs_visual = cap.needs_visual_frame and container_needs_visual_frame(widget, wid in parent_ids)
         visual = (
-            registry.register(f"{wid}__visual", owner_id=f"{wid}__visual", dsl_path=f"{dsl_path}/visual")
+            registry.register(f"{wid}__visual", owner_id=f"visual:{wid}", dsl_path=f"{dsl_path}/visual")
             if needs_visual else None
         )
         button_label = (
-            registry.register(f"{wid}_label", owner_id=f"{wid}_label", dsl_path=f"{dsl_path}/button_label")
+            registry.register(f"{wid}_label", owner_id=f"button_label:{wid}", dsl_path=f"{dsl_path}/button_label")
             if cap.needs_button_label and "text" in widget else None
         )
         arc_label = (
-            registry.register(f"{wid}_label", owner_id=f"{wid}_arc_label", dsl_path=f"{dsl_path}/arc_label")
+            registry.register(f"{wid}_label", owner_id=f"arc_label:{wid}", dsl_path=f"{dsl_path}/arc_label")
             if cap.needs_arc_label else None
         )
         def build_node():

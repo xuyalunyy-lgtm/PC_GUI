@@ -127,13 +127,14 @@ UI_API bool ui_project_init_with_data(ui_project_t *project, lv_obj_t *parent, c
     project->router.active_slot = 0;
     project->router.data_bindings = &project->data_bindings;
     ui_data_bindings_init(&project->data_bindings, &project->router, data_port);
-    if (!ui_router_load(&project->router, UI_PAGE_ID_MAIN, UI_ROUTE_REPLACE)) {
+    project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);
+    if (!project->data_timer || !ui_router_load(&project->router, UI_PAGE_ID_MAIN, UI_ROUTE_REPLACE)) {
+        if (project->data_timer) lv_timer_delete(project->data_timer);
         ui_data_bindings_deinit(&project->data_bindings);
         memset(project, 0, sizeof(*project));
         return false;
     }
     project->initialized = true;
-    project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);
     return true;
 }
 

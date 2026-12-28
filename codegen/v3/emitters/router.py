@@ -138,7 +138,8 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.include_sys("string.h")
     presentation.router_functions(source, project, embed_font)
     source.blank()
-    if project.data_points or project.commands:
+    needs_data_timer = bool(project.data_points or project.commands)
+    if needs_data_timer:
         source.begin_block("static void ui_project_data_timer_cb(lv_timer_t *timer)")
         source.line("ui_project_t *project = (ui_project_t *)lv_timer_get_user_data(timer);")
         source.line("if (project && project->initialized) ui_data_bindings_process_pending(&project->data_bindings, lv_tick_get());")
@@ -329,20 +330,22 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     if project.overlays:
         source.line("if (!ui_overlays_mount(&project->router)) return false;")
     source.line("ui_data_bindings_init(&project->data_bindings, &project->router, data_port);")
-    source.line(f"if (!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)) {{")
-    source._indent += 1
+    load_failed = f"!ui_router_load(&project->router, UI_PAGE_ID_{project.initial_page.upper()}, UI_ROUTE_REPLACE)"
+    if needs_data_timer:
+        # Reserve the timer before the first page can subscribe or invoke SHOW hooks.
+        # The callback ignores an unfinished project, including during rollback.
+        source.line("project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);")
+        load_failed = f"!project->data_timer || {load_failed}"
+    source.begin_block(f"if ({load_failed})")
+    if needs_data_timer:
+        source.line("if (project->data_timer) lv_timer_delete(project->data_timer);")
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
     if project.overlays:
         source.line("ui_overlays_dispose(&project->router);")
     source.line("memset(project, 0, sizeof(*project));")
     source.line("return false;")
-    source._indent -= 1
-    source.line("}")
+    source.end_block()
     source.line("project->initialized = true;")
-    if project.data_points or project.commands:
-        # Drains device callbacks, polls `poll` points and times out writes/commands.
-        # A project without data points and commands has nothing to drain and lets LVGL sleep.
-        source.line("project->data_timer = lv_timer_create(ui_project_data_timer_cb, UI_DATA_POLL_PERIOD_MS, project);")
     source.line("return true;")
     source.end_block()
     source.blank()

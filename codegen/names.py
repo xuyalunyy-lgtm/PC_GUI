@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from domain.identifiers import C_RESERVED_IDENTIFIERS
+from domain.identifiers import C_RESERVED_IDENTIFIERS, c_ident
 
 
 # One reserved list for the whole project (see domain.identifiers).
@@ -15,6 +15,11 @@ C_RESERVED = C_RESERVED_IDENTIFIERS
 def enum_token(prefix: str, key: str) -> str:
     """Build an uppercase C enum identifier from a prefix and arbitrary DSL key."""
     token = re.sub(r"[^A-Za-z0-9]+", "_", str(key)).strip("_").upper() or "VALUE"
+    # NONE is the zero sentinel. Ports also publish a COUNT macro. A trailing
+    # underscore cannot occur in a normalized key, so this preserves every
+    # other user's spelling (including keys like "none_key").
+    if token == "NONE" or (token == "COUNT" and prefix.endswith("_PORT")):
+        token += "_"
     return f"{prefix}_{token}"
 
 
@@ -39,15 +44,7 @@ class CNameRegistry:
     _taken: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def sanitize(self, raw: str) -> str:
-        ident = str(raw or "widget")
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
-            ident = "w_" + re.sub(r"[^A-Za-z0-9_]", "_", ident)
-            ident = re.sub(r"_+", "_", ident).strip("_") or "widget"
-            if ident[0].isdigit():
-                ident = "w_" + ident
-        if ident in C_RESERVED:
-            ident = ident + "_widget"
-        return ident
+        return c_ident(raw)
 
     def register(self, preferred: str, *, owner_id: str, dsl_path: str) -> str:
         base = self.sanitize(preferred)

@@ -5,7 +5,6 @@
 #include <string.h>
 #include <stdbool.h>
 #include "ui_project_font.h"
-#include "ui_component_metric_badge.h"
 
 /* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */
 
@@ -163,7 +162,7 @@ void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main
 }
 
 bool ui_page_main_set_text(ui_page_main_t *page, ui_page_main_text_key_t key, const char * value) {
-    if (!page || !page->initialized) return false;
+    if (!page || !page->initialized || !value) return false;
     switch (key) {
         case UI_PAGE_MAIN_TEXT_TITLE:
             if (page->widgets.title) lv_label_set_text(page->widgets.title, value);
@@ -183,51 +182,45 @@ bool ui_page_main_set_value(ui_page_main_t *page, ui_page_main_value_key_t key, 
 }
 
 bool ui_page_main_set_checked(ui_page_main_t *page, ui_page_main_checked_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_set_visible(ui_page_main_t *page, ui_page_main_visible_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_set_enabled(ui_page_main_t *page, ui_page_main_enabled_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_set_asset(ui_page_main_t *page, ui_page_main_asset_key_t key, const void * value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_set_bg_color(ui_page_main_t *page, ui_page_main_bg_color_key_t key, uint32_t value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_set_text_color(ui_page_main_t *page, ui_page_main_text_color_key_t key, uint32_t value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_main_title_set_text(ui_page_main_t *page, const char * value) {

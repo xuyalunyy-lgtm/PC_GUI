@@ -8,8 +8,10 @@ single source of truth for IR normalization across v2/v3/v4.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
+from codegen.i18n import has_locale_binding
 from codegen.ir import (
     AutoSize,
     BindingIR,
@@ -55,6 +57,7 @@ from codegen.v3.types import (
     SizeExpr as V3SizeExpr,
     StyleProp as V3StyleProp,
 )
+from domain.identifiers import image_safe_identifiers
 
 
 def _adapt_size(size: V3SizeExpr) -> SizeExpr:
@@ -265,13 +268,25 @@ def _adapt_widget(w: V3WidgetIR) -> WidgetIR:
     )
 
 
-def _adapt_page(page: V3PageIR) -> PageIR:
+def _adapt_page(page: V3PageIR, *, localized: bool) -> PageIR:
     bg = f"#{page.bg_color.rgb:06X}" if isinstance(page.bg_color, V3Color) else (str(page.bg_color) if page.bg_color else None)
+    widgets = tuple(_adapt_widget(w) for w in page.widgets)
+    # Only v2 puts widget pointers beside page metadata. Do not rename valid
+    # component fields or the separate widgets struct in v3/v4.
+    reserved = {"identity", "initialized", "restoring_runtime_state"}
+    if localized and any(has_locale_binding(w) for w in widgets):
+        reserved.add("locale_overrides")
+    if any(w.c_ident in reserved for w in widgets):
+        names = (name for w in widgets for name in (
+            w.c_ident, w.visual_ident, w.button_label_ident, w.arc_label_ident
+        ) if name)
+        aliases = image_safe_identifiers(names, (), reserved=reserved)
+        widgets = tuple(replace(w, c_ident=aliases[w.c_ident]) if w.c_ident in aliases else w for w in widgets)
     return PageIR(
         dsl_path=page.dsl_path,
         name=page.name,
         c_ident=page.c_ident,
-        widgets=tuple(_adapt_widget(w) for w in page.widgets),
+        widgets=widgets,
         callback_names=page.callback_names,
         bg_color=bg,
         timelines=page.timelines,
@@ -302,7 +317,7 @@ def lower_project(spec: dict[str, Any], *, generator_api_version: int = 2) -> Pr
         screen_width=v3.screen_width,
         screen_height=v3.screen_height,
         initial_page=v3.initial_page,
-        pages=tuple(_adapt_page(p) for p in v3.pages),
+        pages=tuple(_adapt_page(p, localized=bool(v3.translations)) for p in v3.pages),
         components=tuple(_adapt_component(c) for c in v3.components),
         model=dict(v3.model),
         translations={lang: dict(entries) for lang, entries in v3.translations},

@@ -113,67 +113,59 @@ void ui_page_detail_restore_runtime_state(ui_page_detail_t *page, const ui_page_
 }
 
 bool ui_page_detail_set_text(ui_page_detail_t *page, ui_page_detail_text_key_t key, const char * value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_value(ui_page_detail_t *page, ui_page_detail_value_key_t key, int32_t value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_checked(ui_page_detail_t *page, ui_page_detail_checked_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_visible(ui_page_detail_t *page, ui_page_detail_visible_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_enabled(ui_page_detail_t *page, ui_page_detail_enabled_key_t key, bool value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_asset(ui_page_detail_t *page, ui_page_detail_asset_key_t key, const void * value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_bg_color(ui_page_detail_t *page, ui_page_detail_bg_color_key_t key, uint32_t value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 bool ui_page_detail_set_text_color(ui_page_detail_t *page, ui_page_detail_text_color_key_t key, uint32_t value) {
-    if (!page || !page->initialized) return false;
+    (void)page;
+    (void)key;
     (void)value;
-    switch (key) {
-        default: return false;
-    }
+    return false;
 }
 
 void ui_page_detail_register_group(ui_page_detail_t *page, lv_group_t *group) {

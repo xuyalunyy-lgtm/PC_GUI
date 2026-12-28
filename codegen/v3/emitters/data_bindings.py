@@ -25,7 +25,7 @@ from codegen.v3.emitters.data_port import (
     emit_cache_and_queue,
     emit_port_transactions,
 )
-from codegen.v3.enums import BindingKind, WidgetKind
+from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
 from codegen.v3.resources import data_binding_layout, text_data_points, writable_text_data_points
 
@@ -334,8 +334,10 @@ def emit_data_bindings_source(project: ProjectIR) -> str:
     w.line("return false;")
     w.end_block()
     w.blank()
-    if any(binding.kind == BindingKind.ASSET and binding.mode in {"read", "two_way"}
-           for scope in (*project.pages, *project.components) for widget in scope.widgets for binding in widget.bindings):
+    # Only a device route converts an asset ID to an LVGL source. External
+    # controls receive the source directly, and unwired ports have no reader.
+    if any(route.get("property") == "asset" and route.get("point") and route.get("mode") in {"read", "two_way"}
+           for route in project.binding_routes):
         w.begin_block("static const void *ui_data_bindings_resolve_asset(const ui_data_bindings_t *bindings, const char *asset_id)")
         w.line("if (!bindings || !bindings->port || !bindings->port->resolve_asset || !asset_id) return NULL;")
         w.line("return bindings->port->resolve_asset(bindings->port->context, asset_id);")

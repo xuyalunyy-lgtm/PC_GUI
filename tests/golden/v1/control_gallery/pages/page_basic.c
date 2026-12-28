@@ -203,7 +203,7 @@ void page_basic_apply_text(page_basic_view_t *view, const char *key, const char 
 
 void page_basic_apply_value(page_basic_view_t *view, const char *key, int32_t value) {
     if (!view || !key) return;
-
+    (void)value;
 }
 
 void page_basic_register_group(page_basic_view_t *view, lv_group_t *group) {

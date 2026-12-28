@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any
 
+from codegen.names import enum_token
 from codegen.v3.enums import BindingKind, EventKind, LayoutKind
 from codegen.v3.ir import PageIR, WidgetIR
 from codegen.v3.types import (
@@ -29,11 +29,6 @@ def size_expr(size: SizeExpr) -> str:
     if isinstance(size, (ContentSize, AutoSize)):
         return "LV_SIZE_CONTENT"
     raise TypeError(f"unsupported size expression: {size!r}")
-
-
-def enum_token(prefix: str, key: str) -> str:
-    token = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper() or "VALUE"
-    return f"{prefix}_{token}"
 
 
 def fingerprint(payload: Any) -> str:

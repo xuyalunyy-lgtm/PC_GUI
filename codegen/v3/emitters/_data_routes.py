@@ -227,6 +227,8 @@ def _emit_apply_for_page(w: CWriter, project: ProjectIR, page: PageIR, transform
     for route in project.binding_routes:
         if str(route.get("page") or "") != page.name or not route.get("point") or route.get("source") != "component_instance":
             continue
+        if route.get("mode") not in {"read", "two_way"}:
+            continue
         instance_id = str(route.get("instance_path") or "").rsplit("/", 1)[-1]
         instance_info = instances.get(instance_id)
         if instance_info is None:

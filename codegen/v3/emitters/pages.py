@@ -5,6 +5,7 @@ from codegen.theme_tokens import is_token, mark_style
 from codegen.presentation import page_timeline_init
 from codegen.component_props import instance_assets
 
+from codegen.binding_emit import emit_binding_enums
 from codegen.cwriter import CWriter
 from codegen.widget_emit_shared import include_font_helpers
 from codegen.pipeline import include_styles_header
@@ -18,7 +19,6 @@ from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import PageIR, ProjectIR
 from codegen.v3.emitters._util import (
     collect_bindings,
-    enum_token,
     image_symbol,
     page_hooks_name,
     page_prefix,
@@ -50,34 +50,14 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
     header.include_local("ui_common.h")
     header.include_sys("stdbool.h")
     header.include_sys("stdint.h")
-    for widget in page.widgets:
-        if widget.kind == WidgetKind.COMPONENT and widget.component_name:
-            header.include_local(f"ui_component_{widget.component_name}.h")
+    component_widgets = [w for w in page.widgets if w.kind == WidgetKind.COMPONENT and w.component_name]
+    for name in dict.fromkeys(w.component_name for w in component_widgets):
+        header.include_local(f"ui_component_{name}.h")
     header.begin_cpp_guard()
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
 
-    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
-        entries = bindings.get(kind, [])
-        keys = []
-        seen: dict[str, str] = {}
-        for _widget, binding in entries:
-            token = enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            prev_key = seen.get(token)
-            if prev_key is not None and prev_key != binding.key:
-                raise ValueError(
-                    f"页面 {page.name} 的 {kind} 绑定键名折叠后冲突："
-                    f"{prev_key!r} 与 {binding.key!r} 均生成枚举 {token}"
-                )
-            if prev_key is None:
-                seen[token] = binding.key
-                keys.append(token)
-        header.blank()
-        header.begin_block("typedef enum")
-        header.line(f"{prefix}_{kind.upper()}_NONE = 0,")
-        for token in keys:
-            header.line(f"{token},")
-        header.end_block(f" {prefix.lower()}_{kind}_key_t;")
+    emit_binding_enums(header, prefix, bindings, f"页面 {page.name}")
 
     header.blank()
     header.begin_block(f"struct {hooks_name}")
@@ -108,7 +88,6 @@ def emit_page_header(project: ProjectIR, page: PageIR) -> str:
         for ident in internals:
             header.line(f"lv_obj_t *{ident};")
     header.end_block(" internal;")
-    component_widgets = [w for w in page.widgets if w.kind == WidgetKind.COMPONENT and w.component_name]
     header.begin_block("struct")
     if component_widgets:
         for widget in component_widgets:
@@ -174,9 +153,6 @@ def emit_page_source(
     source.include_sys("stdbool.h")
     if embed_font:
         source.include_local("ui_project_font.h")
-    for widget in page.widgets:
-        if widget.kind == WidgetKind.COMPONENT and widget.component_name:
-            source.include_local(f"ui_component_{widget.component_name}.h")
     image_assets = sorted({
         image_symbol(widget.asset) for widget in page.widgets
         if widget.kind == WidgetKind.IMAGE and widget.asset

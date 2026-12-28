@@ -23,6 +23,17 @@ C_KEYWORDS = frozenset({
     "NULL", "EOF", "stdin", "stdout", "stderr", "errno",
 })
 
+# Additional C++17 keywords, including the alternative operator spellings.
+# Contextual identifiers such as final and override remain valid field names.
+CPP_KEYWORDS = frozenset({
+    "and", "and_eq", "bitand", "bitor", "catch", "char16_t", "char32_t",
+    "class", "compl", "const_cast", "decltype", "delete", "dynamic_cast",
+    "explicit", "export", "friend", "mutable", "namespace", "new", "noexcept",
+    "not", "not_eq", "operator", "or", "or_eq", "private", "protected", "public",
+    "reinterpret_cast", "static_cast", "template", "this", "throw", "try",
+    "typeid", "typename", "using", "virtual", "wchar_t", "xor", "xor_eq",
+})
+
 # Names the generated code declares itself next to widget fields: parameters,
 # locals and page/router members.
 GENERATOR_NAMES = frozenset({
@@ -32,9 +43,9 @@ GENERATOR_NAMES = frozenset({
 
 # The one reserved-identifier list.  Code generation renames a widget id found
 # here (``c_ident`` and ``codegen.names.CNameRegistry``); the validator rejects
-# page, callback and component property names that are C keywords, because
+# page, callback and component property names that are keywords, because
 # those are emitted as written.
-C_RESERVED_IDENTIFIERS = C_KEYWORDS | GENERATOR_NAMES
+C_RESERVED_IDENTIFIERS = C_KEYWORDS | CPP_KEYWORDS | GENERATOR_NAMES
 
 # Members every generated page hooks struct declares beside the callbacks.
 PAGE_HOOK_MEMBERS = frozenset({"on_lifecycle"})
@@ -44,6 +55,8 @@ def reserved_name_problem(name: str, kind: str) -> str | None:
     """Why ``name`` cannot be used as a page, callback or component property name."""
     if name in C_KEYWORDS:
         return f"{kind} '{name}' is a C keyword or standard macro and cannot be used in the generated code; rename it"
+    if name in CPP_KEYWORDS:
+        return f"{kind} '{name}' is a C++ keyword and cannot be used in the generated headers; rename it"
     if kind == "callback" and name in PAGE_HOOK_MEMBERS:
         return f"callback '{name}' collides with the generated page hook of the same name; rename it"
     return None

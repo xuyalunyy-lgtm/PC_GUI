@@ -1,11 +1,21 @@
 """Shared generated-code markers and UTF-8 C string encoding."""
 from __future__ import annotations
 
+import re
+
 
 BEGIN = "/* --- GUI GENERATED CODE BEGIN: DO NOT TOUCH --- */"
 
 
 END = "/* --- GUI GENERATED CODE END --- */"
+
+
+def _quote_c_string(body: str) -> str:
+    # C99 translates trigraphs even inside strings. Escape the second '?'
+    # so the original bytes survive, including overlapping runs like ???/.
+    if "??" in body:
+        body = re.sub(r"\?\?(?=[=/'()!<>-])", r"?\\?", body)
+    return '"' + body + '"'
 
 
 def c_utf8_string(value: str) -> str:
@@ -16,7 +26,7 @@ def c_utf8_string(value: str) -> str:
     """
     value = str(value)
     if value.isascii() and value.isprintable() and '"' not in value and "\\" not in value:
-        return '"' + value + '"'
+        return _quote_c_string(value)
     encoded = value.encode("utf-8")
     parts: list[str] = []
     after_hex = False
@@ -46,4 +56,4 @@ def c_utf8_string(value: str) -> str:
         else:
             parts.append(f"\\x{byte:02X}")
             after_hex = True
-    return '"' + "".join(parts) + '"'
+    return _quote_c_string("".join(parts))

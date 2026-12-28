@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
 from __future__ import annotations
+from codegen.binding_emit import binding_keys, emit_binding_enums, emit_options_update, group_targets
 from codegen.component_props import instance_assets, instance_fields
 from codegen.framed import emit_follow_state_callback, follow_state_registration, frame_objects
 from codegen.v2_widgets import (
@@ -52,7 +53,7 @@ from domain.project import normalize_project, validate_spec
 from domain.focus import is_focusable
 from infrastructure.assets import materialize_dependencies
 from infrastructure.project_assets import ProjectAssets
-from domain.identifiers import image_safe_identifiers, image_symbol
+from domain.identifiers import c_ident, image_symbol
 
 
 from codegen.names import enum_token as _enum_token
@@ -136,6 +137,12 @@ def _project_external_controls(project: ProjectIR) -> list[tuple[PageIR, WidgetI
     ]
 
 
+def _control_prefix(page: PageIR, widget: WidgetIR) -> str:
+    # A page's private metadata may force a member alias. The external API and
+    # its cross-page collision diagnostics still use the original widget ID.
+    return f"{page.name}_{c_ident(widget.user_id)}"
+
+
 def _control_value_type(prop: str) -> str | None:
     return {
         "text": "const char *",
@@ -181,7 +188,7 @@ def emit_controls_header(project: ProjectIR) -> str:
         value_type = _control_value_type(binding.prop)
         if value_type:
             header.line(
-                f"ui_control_result_t ui_control_{page.name}_{widget.c_ident}_set_{binding.prop}"
+                f"ui_control_result_t ui_control_{_control_prefix(page, widget)}_set_{binding.prop}"
                 f"(ui_router_t *router, {value_type} value);"
             )
     header.blank()
@@ -237,29 +244,7 @@ def emit_page_files(
     header.line(f"typedef struct {type_name} {type_name};")
     header.line(f"typedef struct {hooks_name} {hooks_name};")
     header.line(f"#define {prefix}_IDENTITY 0x{_page_identity(page):08X}u")
-    for kind in ("text", "value", "checked", "visible", "enabled", "asset", "bg_color", "text_color"):
-        entries = bindings.get(kind, [])
-        if not entries:
-            continue
-        keys = []
-        seen: dict[str, str] = {}
-        for _widget, binding in entries:
-            token = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            prev_key = seen.get(token)
-            if prev_key is not None and prev_key != binding.key:
-                raise ValueError(
-                    f"页面 {page.name} 的 {kind} 绑定键名折叠后冲突："
-                    f"{prev_key!r} 与 {binding.key!r} 均生成枚举 {token}"
-                )
-            if prev_key is None:
-                seen[token] = binding.key
-                keys.append(token)
-        header.blank()
-        header.begin_block("typedef enum")
-        header.line(f"{prefix}_{kind.upper()}_NONE = 0,")
-        for token in keys:
-            header.line(f"{token},")
-        header.end_block(f" {prefix.lower()}_{kind}_key_t;")
+    emit_binding_enums(header, prefix, bindings, f"页面 {page.name}", skip_empty=True)
     header.blank()
     header.begin_block(f"struct {hooks_name}")
     for callback in page.callback_names:
@@ -322,9 +307,8 @@ def emit_page_files(
                 source.line(f"bool {helper}({type_name} *page, lv_obj_t *box, const void *design_src);")
     if embed_font:
         source.include_local("ui_project_font.h")
-    for widget in page.widgets:
-        if widget.props.get("component"):
-            source.include_local(f"ui_component_{widget.props['component']}.h")
+    for name in dict.fromkeys(w.props["component"] for w in page.widgets if w.props.get("component")):
+        source.include_local(f"ui_component_{name}.h")
     image_assets = sorted({
         image_symbol(str(widget.props["asset"]))
         for widget in page.widgets
@@ -643,17 +627,12 @@ def emit_page_files(
             invalid += " || !value"
         source.line(f"if ({invalid}) return false;")
         source.begin_block("switch (key)")
-        seen = set()
-        for widget, binding in bindings.get(kind, []):
-            token = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
-            if token in seen:
-                continue
-            seen.add(token)
+        for key, entries in group_targets(bindings[kind]).items():
+            token = _enum_token(f"{prefix}_{kind.upper()}", key)
             source.line(f"case {token}:")
             source._indent += 1
-            targets = [w for w, b in bindings[kind] if b.key == binding.key]
             if kind == "asset" and project.lvgl_version == "8":
-                images = [w for w in targets if w.type == "image"]
+                images = [w for w, _ in entries if w.type == "image"]
                 if len(images) > 1:
                     source.begin_block("")
                     items = ", ".join(f"{{page->{w.c_ident}, NULL}}" for w in images)
@@ -665,7 +644,7 @@ def emit_page_files(
                 else:
                     source.line("return true;")
             else:
-                for target in targets:
+                for target, binding in entries:
                     presentation.bound_update(source, page, target, kind, f"page->{target.c_ident}",
                                               lambda: body_builder(source, target, binding))
                 source.line("return true;")
@@ -677,14 +656,17 @@ def emit_page_files(
     def text_body(w: CWriter, widget: WidgetIR, binding: BindingIR) -> None:
         if catalog and has_locale_binding(widget):
             w.line(f"page->locale_overrides.{widget.c_ident} = true;")
+        if widget.type in {"dropdown", "roller"}:
+            obj = f"page->{widget.c_ident}"
+            with w.block(f"if ({obj})"):
+                emit_options_update(w, widget.type, obj, version=project.lvgl_version)
+            return
         setters = {
             "label": "lv_label_set_text", "checkbox": "lv_checkbox_set_text", "textarea": "lv_textarea_set_text",
-            "dropdown": "lv_dropdown_set_options", "roller": "lv_roller_set_options", "button": None,
         }
         setter = setters.get(widget.type)
         if setter:
-            extra = ", LV_ROLLER_MODE_NORMAL" if widget.type == "roller" else ""
-            w.line(f"if (page->{widget.c_ident}) {setter}(page->{widget.c_ident}, value{extra});")
+            w.line(f"if (page->{widget.c_ident}) {setter}(page->{widget.c_ident}, value);")
         elif widget.type == "button" and widget.button_label_ident:
             w.line(f"if (page->{widget.button_label_ident}) lv_label_set_text(page->{widget.button_label_ident}, value);")
 
@@ -775,7 +757,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         seen_page_ids[page_token] = page.name
 
     def control_field(page: PageIR, widget: WidgetIR, binding: BindingIR) -> str:
-        return f"{page.name}_{widget.c_ident}_{binding.prop}"
+        return f"{_control_prefix(page, widget)}_{binding.prop}"
 
     seen_control_fields: dict[str, str] = {}
     for page, widget, binding in controls:
@@ -1138,7 +1120,7 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         field = control_field(page, widget, binding)
         source.blank()
         source.begin_block(
-            f"ui_control_result_t ui_control_{page.name}_{widget.c_ident}_set_{binding.prop}"
+            f"ui_control_result_t ui_control_{_control_prefix(page, widget)}_set_{binding.prop}"
             f"(ui_router_t *router, {value_type} value)"
         )
         if checked_assets and binding.prop == "asset":
@@ -1263,18 +1245,8 @@ void ui_user_hooks_configure(ui_project_hooks_t *hooks)
 def emit_manifest(project: ProjectIR, *, build: DeviceBuild | None = None) -> str:
     bindings: dict[str, Any] = {}
     for page in project.pages:
-        page_map: dict[str, dict[str, str]] = {
-            "text": {}, "value": {}, "checked": {}, "visible": {}, "enabled": {},
-            "asset": {}, "bg_color": {}, "text_color": {},
-        }
         prefix = f"UI_PAGE_{page.name.upper()}"
-        for widget in page.widgets:
-            for binding in widget.bindings:
-                kind = "text" if binding.prop in {"text", "label", "options"} else binding.prop
-                if kind not in page_map:
-                    continue
-                page_map[kind][binding.key] = _enum_token(f"{prefix}_{kind.upper()}", binding.key)
-        bindings[page.name] = page_map
+        bindings[page.name] = binding_keys(prefix, _collect_bindings(page), f"页面 {page.name}")
     payload = {
         "generator_api_version": project.generator_api_version,
         "project": project.project,
