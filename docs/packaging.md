@@ -27,13 +27,15 @@ python -m venv build/package-venv
 PyInstaller、中间文件和待发布的包在输出目录内的临时目录构建。构建和文件校验成功后才一起替换应用、ZIP 和校验和；遇到未认领的输出会停止，替换失败则恢复原包。发布前请关闭正在运行的便携程序。若发布进程异常退出，`.publish-previous` 中可能保有上次发布，检查并恢复后再重试。
 日常打包无需 `--output`。只有需要隔离验收时才指定当前工作树下的 `--output build/windows/<候选目录>`。
 
-### 隔离构建两份候选包
+### 复用候选包目录
 
-在工作树根目录使用已准备的打包环境。第一次运行选择未使用过的子目录，复跑时只复用同一脚本已认领的输出。先确认两版 WASM 和前端已完成更新，再在同一工作树执行以下命令。
+反复验收同一份候选包时，可固定使用 `build/windows/candidate-a`。需要对比两个构建时，保留第一份，将下方的 `$output` 改为 `build/windows/candidate-b` 再构建第二份。后续复测复用对应目录，避免每轮都留下一份完整包。
+
+首次构建选择未使用过的目录。复用时保留脚本写入的 `package-owner.json`，关闭正在使用该目录的便携程序。确认两版 WASM 和前端已更新后，在工作树根目录运行以下命令。
 
 ```powershell
 $python = '.\build\package-venv\Scripts\python.exe'
-$output = 'build/windows/editor-phase2'
+$output = 'build/windows/candidate-a'
 & $python scripts/check_dist.py
 if ($LASTEXITCODE) { throw '请检查两套 WASM 发布物' }
 & $python scripts/package_windows.py --bundle split --output $output --plan

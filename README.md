@@ -2,7 +2,7 @@
 
 面向 Windows 的 LVGL 界面编辑器，支持 8.4.0 和 9.5.0 的离线预览、JSON 工程编辑与 C 源码生成。使用 Windows 基础版无需安装 Python 或 Node.js。
 
-产品范围与优先级见[项目大纲与实施路线](Agent_GUI.txt)；Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
+产品范围与优先级见[项目大纲与实施路线](docs/project_outline.md)。Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
 
 ## 新设备上手
 
@@ -260,19 +260,19 @@ $env:RUN_SSIM_FIXTURES=1; python -m unittest tests.python.test_ssim_fixture_pack
 
 | 路径 | 是否进 Git | 说明 |
 |------|------------|------|
-| `ui_editor.py` / `application/editor_service.py` | 是 | 编辑器入口与会话逻辑 |
+| `ui_editor.py` / `ui_productivity.py` / `desktop/` | 是 | 编辑器入口、命令行工具与 Windows 桌面宿主 |
 | `domain/` / `application/` / `infrastructure/` | 是 | 共享领域规则、应用会话与外部资源适配 |
-| `scripts/` / `requirements.txt` | 是 | 测试入口、发布检查与 Python 依赖 |
-| `application/document_lifecycle.py` | 是 | 保存、指纹、崩溃恢复 |
-| `canvas_web/` | 是 | 编辑器前端（HTML/CSS/JS） |
-| `codegen/` | 是 | C 代码生成（v2/v3） |
-| `preview_wasm/` | 是（含 `dist/`） | WASM 预览内核源码与发布物 |
-| `examples/` / `docs/` / `tests/` | 是 | 示例、文档、分层 Python/JS 测试、黄金基线与 fixture |
-| `runtime/` | 否 | 本机工具链，bootstrap 生成 |
+| `frontend/` / `canvas_web/` | 是 | TypeScript 源码与构建配置、编辑器加载的 HTML、CSS 和 JS |
+| `codegen/` | 是 | C 代码生成器（v2、v3、v4） |
+| `preview_wasm/` | 是（含 `dist/`） | 预览内核源码和编辑器离线加载的两版 WASM |
+| `examples/` / `fonts/` / `images/` | 内置资源 | 示例工程、字体与图片 |
+| `docs/` / `tests/` / `scripts/` | 是 | 项目文档、回归测试与基线、验证和打包脚本 |
+| `runtime/` | 否 | 本机使用的 LVGL SDK、字体工具、WebView2 宿主和原生工具链 |
+| `build/windows/` / `artifacts/` | 否 | 便携包与验收记录，按需生成。重复打包可[复用输出目录](docs/packaging.md) |
 | `.ui_dependencies/` / `.ui_preview_cache/` | 否 | 依赖与预览缓存 |
 | `%LOCALAPPDATA%/LVGLGui/recovery/` | 否 | 崩溃恢复草稿（不在仓库根目录） |
 
-本地生成的 `build*/`、`verify_out/`、`artifacts/`、`__pycache__/`、日志等已由 `.gitignore` 排除，勿提交。
+本地生成的 `build*/`、`verify_out/`、`artifacts/`、`__pycache__/`、日志等已由 `.gitignore` 排除，勿提交。源码启动直接加载 `canvas_web/`。修改 TypeScript 前可用 `npm ci --prefix frontend` 恢复开发依赖，构建与校验步骤见[测试说明](docs/testing.md)。
 
 远程示例：
 
