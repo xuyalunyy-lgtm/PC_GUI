@@ -10,7 +10,7 @@ function harness(canvasContext) {
   const writes = [];
   const elements = new Map();
   class Element {
-    constructor(tag) {
+    constructor(tag, style) {
       this.tag = tag;
       this.children = [];
       this.dataset = {};
@@ -21,13 +21,21 @@ function harness(canvasContext) {
         contains: (name) => classes.has(name),
         toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
       };
-      this.style = new Proxy({ setProperty(key, value) { this[key] = value; } }, {
+      this.style = new Proxy({ setProperty(key, value) { this[key] = value; }, ...style }, {
         set: (properties, key, value) => {
           writes.push([this, key]);
           properties[key] = value;
           return true;
         },
       });
+    }
+    cloneNode(deep) {
+      assert.equal(deep, false);
+      const copy = new Element(this.tag, this.style);
+      copy.className = this.className;
+      copy.dataset = { ...this.dataset };
+      writes.push([copy, "clone"]);
+      return copy;
     }
     set id(value) { elements.set(value, this); }
     set innerHTML(value) {
@@ -228,6 +236,44 @@ test("a dense leaf edit clips the old and new pixels and redraws overlapping out
   assert.ok(drawn.every(([, , clip]) => !clip));
 });
 
+test("batch mounting reuses text widget styles while keeping offscreen geometry and updates independent", () => {
+  const h = harness();
+  const nodes = [
+    widget("first"),
+    widget("offscreen", { x: 35, y: 160, w: 32, h: 15, text: "" }),
+    widget("styled", { style: { bg_color: "#abc", radius: 4 } }),
+    widget("title", { type: "label" }),
+    widget("caption", { type: "label", text: "" }),
+    widget("hidden", { type: "label", hidden: true }),
+  ];
+  load(h, scene(nodes));
+  const [first, offscreen, styled, title, caption, hidden] = h.screen.children;
+  assert.deepEqual(ids(h.screen), nodes.map(n => n.id));
+  assert.deepEqual(h.writes.filter(([, key]) => key === "clone").map(([el]) => el.dataset.id), ["offscreen", "caption"]);
+  assert.equal(offscreen.textContent, "offscreen");
+  assert.equal(offscreen.style.background, "#3478C9");
+  assert.equal(offscreen.style.top, "160px");
+  assert.equal(offscreen.style.width, "32px");
+  assert.equal(offscreen.style.height, "15px");
+  assert.equal(styled.style.background, "#abc");
+  assert.equal(styled.style.borderRadius, "4px");
+  assert.equal(caption.className, "widget label");
+  assert.equal(caption.textContent, "");
+  assert.equal(hidden.style.display, "none");
+
+  nodes[1].y = 2;
+  nodes[4].style.text_color = "#123";
+  updateScene(h, scene(nodes.slice()));
+  assert.equal(h.screen.children[1], offscreen);
+  assert.equal(offscreen.style.top, "2px");
+  assert.equal(first.style.left, "1px");
+  assert.equal(h.interact.hitTest(36, 3).id, "offscreen");
+  assert.equal(h.screen.children[3], title);
+  assert.notEqual(h.screen.children[4], caption);
+  assert.equal(h.screen.children[4].style.color, "#123");
+  assert.equal(h.screen.__widgetOrder[4].element, h.screen.children[4]);
+});
+
 test("full scene refresh after leaf replacement keeps the mounted widget and stacking order", () => {
   const h = harness();
   load(h, scene([widget("a"), widget("b")]));
@@ -254,6 +300,7 @@ test("full text and lock updates reuse the spatial grid and dense outlines while
   });
   const makeScene = () => scene(Array.from({ length: 2000 }, (_, i) => widget("w" + i)), ["w1999"]);
   load(h, makeScene());
+  assert.equal(h.writes.filter(([, key]) => key === "clone").length, 1999);
   const buckets = h.interact.spatialBuckets;
   const order = h.interact.zOrderById;
   const mounted = h.screen.__widgetOrder;

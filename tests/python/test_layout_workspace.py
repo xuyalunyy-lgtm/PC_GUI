@@ -13,6 +13,22 @@ from application.canvas_scene import resolve_geometry
 
 
 class LayoutEngineTests(unittest.TestCase):
+    def test_fixed_page_geometry_matches_general_layout(self) -> None:
+        widgets = [
+            {"id": "b", "type": "button", "x": -7, "width": 80, "height": 24},
+            {"id": "a", "type": "label", "y": 80, "width": -1, "height": 0},
+        ]
+        project = {"screen": {"width": 320, "height": 240}, "pages": [{"name": "main", "widgets": widgets}]}
+        with mock.patch("domain.layout_engine._content_size", side_effect=AssertionError):
+            fixed = resolve_page_layout(project)
+        self.assertEqual(list(fixed.widgets), ["b", "a"])
+        self.assertEqual(fixed.as_dict()["a"], {"x": 0, "y": 80, "w": 0, "h": 0})
+        widgets[1]["y"] = "80"
+        self.assertEqual(resolve_page_layout(project), fixed)
+        widgets[1].update(parent="b", y="50%", width="50%", height="content")
+        child = resolve_page_layout(project).widgets["a"]
+        self.assertEqual((child.x, child.y, child.w, child.mode), (-7, 12, 40, "content"))
+
     def test_absolute_and_percent(self) -> None:
         project = {
             "framework": "lvgl",

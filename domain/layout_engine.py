@@ -166,6 +166,21 @@ def _grid_place(children: list[dict[str, Any]], box: Rect, layout: dict[str, Any
     return positions
 
 
+def _fixed_root_geometry(widgets: list[dict[str, Any]]) -> dict[str, WidgetGeometry] | None:
+    """Resolve independent pixel rectangles in source order without building a layout tree."""
+    result: dict[str, WidgetGeometry] = {}
+    for widget in widgets:
+        wid = str(widget.get("id") or "")
+        if not wid or wid in result or widget_parent_id(widget) or widget.get("layout"):
+            return None
+        w, h = widget.get("width"), widget.get("height")
+        x, y = widget.get("x", 0), widget.get("y", 0)
+        if type(w) is not int or type(h) is not int or type(x) is not int or type(y) is not int:
+            return None
+        result[wid] = WidgetGeometry(wid, x, y, max(0, w), max(0, h))
+    return result
+
+
 def resolve_page_layout(
     project: dict[str, Any],
     page: dict[str, Any] | str | None = None,
@@ -184,6 +199,9 @@ def resolve_page_layout(
     screen_w = _as_int(screen.get("width"), 320)
     screen_h = _as_int(screen.get("height"), 240)
     widgets = list(current.get("widgets") or [])
+    fixed = _fixed_root_geometry(widgets)
+    if fixed is not None:
+        return LayoutSnapshot(str(current.get("name") or "main"), screen_w, screen_h, fixed)
     by_id = widgets_by_id(widgets)
     ordered = ordered_widgets(widgets)
     sizes: dict[str, tuple[int, int]] = {}

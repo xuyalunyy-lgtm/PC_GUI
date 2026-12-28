@@ -844,6 +844,8 @@ def ordered_widgets(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
             children.setdefault(parent, []).append(widget)
         else:
             roots.append(widget)
+    if not children:
+        return roots
     result: list[dict[str, Any]] = []
 
     def walk(nodes: list[dict[str, Any]]) -> None:

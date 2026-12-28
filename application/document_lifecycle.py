@@ -41,6 +41,30 @@ def spec_fingerprint(spec: dict[str, Any]) -> str:
     return content_fingerprint(canonical_dsl_text(spec))
 
 
+class DeferredSpecFingerprint:
+    """Share one saved revision's canonical digest with its recovery writer."""
+
+    def __init__(self, spec: dict[str, Any]) -> None:
+        # Keep top-level fields independent of the editor. All nested branches
+        # are immutable after publication, as in the undo history.
+        self.spec = spec.copy()
+        self._digest: str | None = None
+        self._lock = threading.Lock()
+
+    def shares_fields(self, document: dict[str, Any]) -> bool:
+        # Identity also distinguishes equal JSON values such as 1 and 1.0.
+        return len(self.spec) == len(document) and all(
+            key == other_key and value is other_value
+            for (key, value), (other_key, other_value) in zip(self.spec.items(), document.items())
+        )
+
+    def resolve(self, known_digest: str | None = None) -> str:
+        with self._lock:
+            if self._digest is None:
+                self._digest = known_digest or spec_fingerprint(self.spec)
+            return self._digest
+
+
 def atomic_write_text(path: Path | str, text: str, *, encoding: str = "utf-8") -> None:
     """先写临时文件再 replace，失败时保留原文件。"""
     target = Path(path)
@@ -265,7 +289,7 @@ class RecoveryStore:
         document_path: Path | str | None,
         current_page: str | None,
         dirty: bool,
-        saved_fingerprint: str | None,
+        saved_fingerprint: str | DeferredSpecFingerprint | None,
         disk_fingerprint: str | None = None,
         asset_workspace: str | None = None,
         idle_sec: float = RECOVERY_IDLE_SEC,
@@ -337,18 +361,26 @@ class RecoveryStore:
 
     def _write_payload(self, payload: dict[str, Any]) -> None:
         document = payload["document"]
+        saved = payload.get("saved_fingerprint")
+        # Release the saved revision's temporary JSON before formatting an
+        # edited revision. A DSL-only draft can reuse its own digest instead.
+        if isinstance(saved, DeferredSpecFingerprint) and not saved.shares_fields(document):
+            saved = saved.resolve()
         text = canonical_dsl_text(document)
+        digest = content_fingerprint(text)
+        if isinstance(saved, DeferredSpecFingerprint):
+            saved = saved.resolve(digest)
         draft = RecoveryDraft(
             format_version=RECOVERY_FORMAT_VERSION,
             session_id=self.session_id,
             document_path=payload.get("document_path"),
-            content_fingerprint=content_fingerprint(text),
+            content_fingerprint=digest,
             document=document,
             dsl_draft=payload.get("dsl_draft"),
             current_page=payload.get("current_page"),
             timestamp=time.time(),
             dirty=bool(payload.get("dirty")),
-            saved_fingerprint=payload.get("saved_fingerprint"),
+            saved_fingerprint=saved,
             disk_fingerprint=payload.get("disk_fingerprint"),
             asset_workspace=payload.get("asset_workspace"),
         )

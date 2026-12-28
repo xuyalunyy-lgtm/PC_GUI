@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from application.document_lifecycle import (
+    DeferredSpecFingerprint,
     canonical_dsl_text,
     content_fingerprint,
     spec_fingerprint,
@@ -514,11 +515,16 @@ class ProjectIO:
         # Equal values still require the byte check (key order, 1 vs 1.0).
         was_dirty = self._dirty
         saved = self._saved_spec
+        baseline = self._saved_fingerprint
         if canonical_text is None and saved is not None and saved != self._document.spec:
             self._dirty = True
+        elif canonical_text is None and isinstance(baseline, DeferredSpecFingerprint) and baseline.shares_fields(self._document.spec):
+            self._dirty = bool(self._dsl_draft)
         else:
+            if isinstance(baseline, DeferredSpecFingerprint):
+                baseline = baseline.resolve()
             current = self._current_fingerprint(canonical_text=canonical_text)
-            self._dirty = current != self._saved_fingerprint or bool(self._dsl_draft)
+            self._dirty = current != baseline or bool(self._dsl_draft)
         if was_dirty and not self._dirty:
             self._recovery.discard_current_draft()
         else:
@@ -528,8 +534,11 @@ class ProjectIO:
         if self._dirty or self._dsl_draft:
             self._recovery.discard_current_draft()
         self._document_path = Path(path).absolute() if path else None
-        self._saved_spec = self._document.spec
-        self._saved_fingerprint = self._current_fingerprint()
+        # Opening a project need not pretty-print the entire DSL. A pending
+        # draft retains this baseline even if another project is opened.
+        self._cached_spec_fingerprint = None
+        self._saved_fingerprint = DeferredSpecFingerprint(self._document.spec)
+        self._saved_spec = self._saved_fingerprint.spec
         self._disk_fingerprint = disk_digest if disk_digest is not None or path is None else file_digest(path)
         self._dsl_draft = None
         self._dirty = False
@@ -653,6 +662,7 @@ class ProjectIO:
             # Opening a file changes its identity without breaking revision
             # continuity on the existing connection.
             self._document = ProjectDocument(project, revision=self._document.revision + 1)
+            self._cached_spec_fingerprint = None
             self._document_open_revision = self._document.revision
             self._design_review = None
             self._canvas_locale = ""

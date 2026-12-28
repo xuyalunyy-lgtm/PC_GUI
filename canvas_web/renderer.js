@@ -487,6 +487,10 @@
     } else {
       el.textContent = node.text || "";
     }
+    return rememberWidget(el, node);
+  }
+
+  function rememberWidget(el, node) {
     // Keep the rendered values separate from the scene's mutable drag/edit nodes.
     el.__paintedNode = { ...node, style: node.style && { ...node.style } };
     return el;
@@ -496,8 +500,8 @@
   // are consumed by the interaction layer, not the widget's presentation.
   const SIZE_DEPENDENT_TYPES = new Set(["slider", "bar", "switch", "arc", "chart"]);
 
-  function sameWidgetAppearance(previous, node) {
-    if (previous.type !== node.type || previous.text !== node.text || previous.hidden !== node.hidden
+  function sameWidgetAppearance(previous, node, ignoreText = false) {
+    if (previous.type !== node.type || (!ignoreText && previous.text !== node.text) || previous.hidden !== node.hidden
         || previous.scrollable !== node.scrollable || previous.image_align !== node.image_align) return false;
     if (node.type !== "button" && node.type !== "label" && (previous.checked !== node.checked
         || previous.value !== node.value || previous.min_value !== node.min_value || previous.max_value !== node.max_value
@@ -573,8 +577,22 @@
       // hundreds of siblings individually before installing the new stack.
       const fragment = document.createDocumentFragment();
       const next = new Map();
+      // Only reuse a fresh, detached text widget in this batch. Mounted
+      // elements may already carry gesture transforms or preview styles.
+      let template;
       for (const node of ordered) {
-        const el = renderNode(node);
+        let el;
+        if ((node.type === "button" || node.type === "label") && template?.cloneNode
+            && sameWidgetAppearance(template.__paintedNode, node, true)) {
+          el = template.cloneNode(false);
+          el.dataset.id = node.id;
+          el.__rect = { ...template.__rect };
+          updateRect(el, node);
+          el.textContent = node.text || (node.type === "button" ? node.id : "");
+          rememberWidget(el, node);
+        } else {
+          template = el = renderNode(node);
+        }
         nextOrder.push(el.__slot = {id: node.id, element: el});
         next.set(node.id, el);
         fragment.appendChild(el);

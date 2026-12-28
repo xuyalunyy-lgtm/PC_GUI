@@ -72,6 +72,63 @@ class EditorLifecycleTests(unittest.TestCase):
         self.service.shutdown_lifecycle()
         self._tmp.cleanup()
 
+    def test_open_and_first_edit_leave_saved_digest_to_recovery_and_reuse_it(self) -> None:
+        service = self.service
+        service._current_fingerprint()  # Populate the previous document's cache.
+        project = {**empty_project(), "project": "未格式化", "lvgl_version": "8"}
+        with mock.patch("application.document_lifecycle.canonical_dsl_text", wraps=canonical_dsl_text) as encode:
+            service._load_text(json.dumps(project))
+            original = service._document.spec
+            self.assertIsNone(service._cached_spec_fingerprint)
+            self.assertIs(service._saved_spec["pages"], original["pages"])
+            self.assertTrue(service._flush_pending_edits()["ok"])
+            for index, width in enumerate((400, 500)):
+                service.handle_command({"name": "set_screen", "payload": {"width": width, "height": 240}})
+                self.assertTrue(service._dirty)
+                if index == 0:
+                    encode.assert_not_called()
+                self.assertTrue(service._recovery.flush_now())
+                draft = service._recovery.load_draft(service._recovery.session_id)
+                self.assertEqual(draft.document["screen"]["width"], width)
+                self.assertEqual(draft.saved_fingerprint, content_fingerprint(canonical_dsl_text(original)))
+                self.assertEqual(encode.call_count, 2 + index)  # One saved root plus each edited revision.
+
+    def test_clean_close_needs_no_digest(self) -> None:
+        service = self.service
+        with mock.patch("application.document_lifecycle.canonical_dsl_text", wraps=canonical_dsl_text) as encode:
+            service._load_text(json.dumps(empty_project()))
+            self.assertTrue(service._command_request_close({"close_request_id": "1"})["allow"])
+            encode.assert_not_called()
+
+    def test_dsl_only_draft_reuses_document_digest_on_shutdown(self) -> None:
+        other = EditorService()
+        try:
+            other._load_text(json.dumps(empty_project()))
+            original = other._document.spec
+            other._import_json_from_text("{broken")
+        finally:
+            with mock.patch("application.document_lifecycle.canonical_dsl_text", wraps=canonical_dsl_text) as encode:
+                other.shutdown_lifecycle()
+        self.assertEqual(encode.call_count, 1)
+        result = self.service._command_restore_recovery({"session_id": other._recovery.session_id})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.service._dsl_draft, "{broken")
+        self.assertEqual(self.service._saved_fingerprint, content_fingerprint(canonical_dsl_text(original)))
+        self.service._dsl_draft = None
+        self.service._refresh_dirty_from_baseline()
+        self.assertFalse(self.service._dirty)
+
+    def test_equal_values_with_different_json_still_count_as_edits(self) -> None:
+        original = self.service._document.spec
+        for changed in (dict(reversed(original.items())), {**original, "screen": {**original["screen"], "width": 320.0}}):
+            self.assertEqual(changed, original)
+            self.service._document.replace(changed)
+            self.service._refresh_dirty_from_baseline()
+            self.assertTrue(self.service._dirty)
+            self.service._document.replace(json.loads(canonical_dsl_text(original)))
+            self.service._refresh_dirty_from_baseline()
+            self.assertFalse(self.service._dirty)
+
     def test_save_roundtrip_and_dirty_baseline(self) -> None:
         path = self.root / "demo.json"
         self.service._document_path = path
