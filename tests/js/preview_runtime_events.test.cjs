@@ -1097,12 +1097,54 @@ async function densePageReturn(t, changes = {}, runtimeRevision = 3, reload = fa
   return { h, bitmap };
 }
 
+test("a hidden design page sleeps and a quick return resumes the existing animation loop", async t => {
+  const h = previewHarness();
+  t.after(h.destroy);
+  h.send(loadPreview("project", 12, 1));
+  h.send(switchProgram(1, 1, false));
+  h.load.resolve();
+  await h.start();
+  await h.waitForApply();
+  const runtime = h.runtime();
+  const step = runtime._step.bind(runtime);
+  const ticks = [];
+  runtime._step = (ms, ...args) => { ticks.push(ms); return step(ms, ...args); };
+  h.tick();
+  assert.equal(ticks.length, 1);
+  h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(2, "next") });
+  assert.equal(h.canvas.hidden, true);
+  h.tick();
+  h.tick();
+  assert.equal(ticks.length, 1);
+  assert.equal(runtime._raf, 0);
+  h.send({ type: "scene", revision: 12, options: { page: "main" }, scene: overlay(3) });
+  assert.equal(h.canvas.hidden, false);
+  assert.equal(h.accepted(), false, "showing the old pixels is not a new confirmation");
+  h.tick();
+  assert.deepEqual(ticks, [16, 16], "resume once without catching up the hidden interval");
+});
+
+test("an interactive preview continues to tick during a page change", async t => {
+  const h = previewHarness();
+  t.after(h.destroy);
+  switchSdk(h, "9.5.0");
+  h.load.resolve();
+  await h.start();
+  await h.waitForApply();
+  h.send({ type: "scene", revision: 12, options: { page: "next", run_mode: true }, scene: overlay(2, "next") });
+  h.tick();
+  assert.ok(h.runtime()._raf);
+});
+
 test("a dense return page can display its snapshot without claiming a current WASM frame", async t => {
   const { h, bitmap } = await densePageReturn(t);
   assert.equal(bitmap.hidden, false);
   assert.equal(h.snapshot().painted_page, "next");
+  h.tick();
+  assert.equal(h.runtime()._raf, 0);
   h.send(switchProgram(3, 3, false));
   await h.waitForApply();
+  assert.ok(h.runtime()._raf, "the newly applied program starts its own loop");
   assert.ok(h.accepted());
   assert.equal(bitmap.hidden, true);
 });

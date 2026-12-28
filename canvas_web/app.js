@@ -528,6 +528,8 @@
     }
     if (roots.canvas && roots.canvas.hidden === wasmLayer) {
       roots.canvas.hidden = !wasmLayer;
+      // A quick return can reveal the previous frame without a new apply.
+      if (wasmLayer) previewRuntime?.wake?.();
     }
     if (domLayersDeferred && scene && (!wasmLayer || !window.CanvasBridgeClient.options.run_mode)
         && scene.page === previewTarget.scenePage && sceneResourceScope === previewTarget.resourceScope) {
@@ -623,6 +625,10 @@
     const runtime = new window.LvglPreviewRuntime({
       canvas: roots.canvas,
       scriptUrl, lvglRelease: release,
+      // Don't run the old page's timers and blit behind the first selection.
+      // Live previews and same-page edits keep their normal animation loop.
+      shouldTick: () => previewTarget.runMode || !roots.canvas.hidden || !paintedFrame
+        || paintedFrame.target.page === previewTarget.page,
       onEvents: function (events) {
         if (previewRuntime === runtime && canUseWasmInput()) runInput.dispatchEvents(events, paintedFrame);
       },

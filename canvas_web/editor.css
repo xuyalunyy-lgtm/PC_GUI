@@ -766,6 +766,8 @@ html, body.editor-shell {
 }
 #widget-tree {
   overflow: auto;
+  /* The virtual list restores its viewport and reveals the selected row. */
+  overflow-anchor: none;
   contain: content;
   content-visibility: auto;
   contain-intrinsic-size: 560px;
@@ -790,7 +792,7 @@ html, body.editor-shell {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.widget-tree-row::before {
+.widget-tree-row:not([aria-level="1"])::before {
   content: ""; position: absolute; inset: 0 auto 0 12px; width: var(--tree-indent, 0);
   background: repeating-linear-gradient(to right, var(--ui-divider) 0 1px, transparent 1px 14px); pointer-events: none;
 }
@@ -1409,7 +1411,9 @@ body.is-placing #workspace #stage-wrap {
 .page-link small { flex: none; margin-left: auto; padding: 0 6px; border-radius: var(--ui-radius-small); color: var(--ui-accent); background: var(--ui-accent-soft); font-size: 10px; font-weight: 600; line-height: 17px; }
 #left .page-link:focus-visible { outline-offset: -2px; }
 #left > .side-panel.is-open[data-panel="widgets"] { flex: 1 1 auto; max-height: none; }
-#right #props-pane { flex: 1 1 auto; min-height: 0; border-top: 0; border-bottom: 0; padding-top: 0; overflow: auto; }
+/* The inspector fills the sidebar. Its nested grids need no intrinsic
+   height measurement when a page selection makes the form visible. */
+#right #props-pane { flex: 1 1 0; min-height: 0; border-top: 0; border-bottom: 0; padding-top: 0; overflow: auto; }
 #right #props-pane h2, #right #page-settings-pane h2 { padding: 2px 0 6px; color: var(--ui-text); font-size: 17px; letter-spacing: normal; }
 #right #props-pane > * { flex-shrink: 0; }
 #right #props-pane { scrollbar-gutter: stable; }
@@ -1551,7 +1555,6 @@ body.is-placing #workspace #stage-wrap {
 .bottom-drawer-head .side-tabs { flex: 1; }
 #bottom-drawer > .side-panel { flex: 1 1 auto; min-height: 0; }
 #bottom-drawer-resizer { position: absolute; left: 0; right: 0; top: -5px; height: 10px; cursor: ns-resize; z-index: 3; }
-#right > #props-pane { min-height: 0; flex: 1 1 auto; }
 #right > .side-tabs { display: none; }
 #bottom-drawer .side-tabs { display: flex; gap: 3px; }
 #bottom-drawer .side-tabs button {

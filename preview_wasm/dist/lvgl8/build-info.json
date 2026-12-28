@@ -32,8 +32,8 @@
       "sha256": "099c8c278d7a5dbaf26729a7426764783e38e0b61394b96a1b1176a6e762aab8"
     },
     "lvgl_preview_runtime.js": {
-      "bytes": 93016,
-      "sha256": "cfdfb4bd7ad11a7e048d4c8b63f601788a1b6ba29dd1c0d1db72fa8b0677f375"
+      "bytes": 93057,
+      "sha256": "6b3ce1493ce85f5fb353387d28a1ac28ab7bde1b4257dcb3c4fc76a7c507e840"
     }
   }
 }

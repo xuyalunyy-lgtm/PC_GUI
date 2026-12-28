@@ -2027,7 +2027,7 @@
     const self = this;
     const IDLE_SLEEP_FRAMES = 45;
     const step = function (ts) {
-      if (!self.module || !self.host || self._frameSuspended) {
+      if (!self.module || !self.host || self._frameSuspended || self.options.shouldTick?.() === false) {
         self._raf = 0;
         self._lastTs = 0;
         return;
