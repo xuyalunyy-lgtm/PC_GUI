@@ -1,4 +1,4 @@
-"""Build the Windows x64 portable editor and its companion Native SDK from one pipeline (R5)."""
+"""Build the Windows x64 portable editor with its Native SDK included by default."""
 from __future__ import annotations
 
 import argparse
@@ -42,6 +42,7 @@ from scripts.check_dist import validate_dist
 
 
 APP_NAME = "LVGLGui"
+DEFAULT_BUNDLE = "full"
 BUILD_ROOT = ROOT / "build" / "windows"
 ZIP_NAME = f"{APP_NAME}-windows-x64.zip"
 SDK_ARTIFACT_NAME = NATIVE_SDK_ARTIFACT_NAME
@@ -206,14 +207,14 @@ def example_assets() -> list[Path]:
     return result
 
 
-def build_plan(*, bundle: str = "split") -> tuple[dict, list[tuple[Path, Path]], list[Path], list[tuple[Path, Path]]]:
+def build_plan(*, bundle: str = DEFAULT_BUNDLE) -> tuple[dict, list[tuple[Path, Path]], list[Path], list[tuple[Path, Path]]]:
     """Validate inputs and collect copy plans for the requested bundle mode.
 
     ``bundle`` may be:
-    - ``"split"`` (R5 default): Base Editor (<=100 MiB target) + Companion Native SDK ZIP.
+    - ``"full"`` (default): Editor and Native SDK in a single portable ZIP.
+    - ``"split"``: Base Editor (<=100 MiB target) + Companion Native SDK ZIP.
     - ``"base"``: Base Editor only.
     - ``"sdk"``: Companion Native SDK ZIP only.
-    - ``"full"``: Legacy combined single-ZIP distribution.
     """
     if bundle not in {"split", "base", "sdk", "full"}:
         raise ValueError(f"Unsupported bundle mode: {bundle}")
@@ -346,7 +347,7 @@ def _verify_native_sdk(sdk_root: Path, expected_compat_id: str) -> None:
             raise RuntimeError(f"Missing Native SDK output: {relative}")
 
 
-def _write_user_documentation(package_root: Path, *, edition: str = "base", compat_id: str = "") -> None:
+def _write_user_documentation(package_root: Path, *, edition: str = DEFAULT_BUNDLE, compat_id: str = "") -> None:
     if edition == "base":
         feature_section = f"""功能与配套 Native SDK
 本基础包包含 LVGL 8.4.0 和 9.5.0 两版 WASM 即时预览、中文字体及字体转换工具（Node + lv_font_conv）、图片/GIF 转换与全系列 C 代码生成。
@@ -361,8 +362,9 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
   LVGLGui.exe sdk-status
 - 配套 Native SDK 仅用于 PC 原生验证，不提供其他目标架构的板卡交叉编译环境。"""
     else:
-        feature_section = """功能与故障排查
-包含 LVGL 8.4.0 和 9.5.0 两版 WASM 即时预览、中文字体工具、代码生成和 Windows x64 Native 模拟器编译工具链。
+        feature_section = f"""内置 Native SDK
+本包包含 LVGL 8.4.0 和 9.5.0 两版 WASM 即时预览、中文字体工具、代码生成和 Windows x64 原生模拟器编译工具链。
+完整解压后即可使用「原生验证」，无需单独安装 SDK。分享时只需发送 {ZIP_NAME}。
 随包工具链不提供其他目标架构的交叉编译环境。"""
 
     readme = f"""LVGLGui Windows x64 便携版（{"基础编辑器版" if edition == "base" else "完整一体版"}）
@@ -376,10 +378,10 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
 
 首次使用
 在欢迎页点击「打开示例，开始引导」，拖动「保存参数」按钮，保存 JSON 工程，再选择目录导出 C。
-编辑、保存和生成 C 无需安装 Native SDK。按 Ctrl+K 搜索「新手引导」可再次打开。
+按 Ctrl+K 搜索「新手引导」可再次打开。
 
 数据位置
-图片、生成代码、缓存、设置、日志、恢复草稿和可选 Native SDK 默认位于：
+图片、生成代码、缓存、设置、日志和恢复草稿的默认位置为
 %LOCALAPPDATA%\\LVGLGui
 应用目录不需要可写。设置环境变量 AGENT_GUI_DATA_DIR 可指定其他可写数据目录。
 关闭应用后可备份此数据目录；用户自行选择保存位置的工程文件也应分别备份。
@@ -390,7 +392,7 @@ PC 原生模拟器验证需要配套的 Windows Native SDK（{SDK_ZIP_NAME}，�
 画布与离线改稿请参阅 _internal/docs/editor_movement_and_drafts.md，固件接入请参阅 _internal/docs/firmware_delivery.md。
 在新建工程向导或「适配与组件 → 设备 SDK」中选择目标版本。切换后请确认画布已显示对应版本。
 在可写目录运行 LVGLGui.exe --self-test-json report.json，可验证两版内核、中文、首次点击和 C 代码生成。
-已安装匹配的 SDK 时，增加 --verify-native-compile 可分别编译两版 Windows 原生模拟器。
+{"基础版安装配套 SDK 后，" if edition == "base" else ""}增加 --verify-native-compile 可分别编译两版 Windows 原生模拟器。
 
 故障排查
 不要只复制 EXE，也不要删除 runtime/ 或 _internal/。
@@ -470,16 +472,20 @@ def _write_sdk_documentation(sdk_root: Path, *, compat_id: str) -> None:
     (notice_root / "SDK-INDEX.txt").write_text("Native SDK third-party notices and license files\n\n" + "\n".join(sorted(notices)) + "\n", encoding="utf-8")
 
 
+def _zip_sha256(zip_path: Path) -> str:
+    digest = hashlib.sha256()
+    with zip_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _zip_directory_with_sha256(source_root: Path, archive_base: Path, zip_path: Path) -> str:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in sorted(source_root.rglob("*")):
             if path.is_file():
                 archive.write(path, path.relative_to(archive_base).as_posix())
-    digest = hashlib.sha256()
-    with zip_path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    sha256_hex = digest.hexdigest()
+    sha256_hex = _zip_sha256(zip_path)
     zip_path.with_suffix(".zip.sha256").write_text(f"{sha256_hex}  {zip_path.name}\n", encoding="ascii")
     return sha256_hex
 
@@ -523,7 +529,7 @@ def _build_staged(
     assets: list[Path],
     output: Path,
     *,
-    bundle: str = "split",
+    bundle: str = DEFAULT_BUNDLE,
     sdk_runtime: list[tuple[Path, Path]] | None = None,
 ) -> tuple[Path, ...]:
     source_commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
@@ -574,7 +580,6 @@ def _build_staged(
             "app": APP_NAME,
             "edition": edition,
             "expected_sdk_compat_id": compat_id,
-            "companion_sdk_artifact": SDK_ZIP_NAME,
             "python": sys.version.split()[0],
             "pyinstaller": installed,
             "source_commit": source_commit,
@@ -587,6 +592,8 @@ def _build_staged(
             "license_index": "licenses/INDEX.txt",
             "system_requirements": ["Windows x64", ".NET Framework 4.6.2+", "Microsoft Edge WebView2 Runtime (Evergreen)"],
         }
+        if edition == "base":
+            manifest["companion_sdk_artifact"] = SDK_ZIP_NAME
         (package_root / "package-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         _zip_directory_with_sha256(package_root, dist, zip_path)
         size_mib = zip_path.stat().st_size / 1048576
@@ -607,7 +614,29 @@ def _build_staged(
     return tuple(published)
 
 
-def _publish_package(stage: Path, output: Path, *, paths: tuple[Path, ...] | None = None) -> None:
+def _previous_sdk_files(output: Path) -> tuple[Path, ...]:
+    """Retire only a matching SDK pair in the claimed output, never other ZIPs."""
+    sdk = output / SDK_ZIP_NAME
+    checksum = output / (SDK_ZIP_NAME + ".sha256")
+    if not sdk.exists() and not checksum.exists():
+        return ()
+    try:
+        if all(p.is_file() and not p.is_symlink() for p in (sdk, checksum)):
+            expected = checksum.read_text(encoding="ascii").split()
+            if expected == [_zip_sha256(sdk), SDK_ZIP_NAME]:
+                with zipfile.ZipFile(sdk) as archive:
+                    manifest = json.loads(archive.read(f"{SDK_ARTIFACT_NAME}/runtime/{SDK_MANIFEST_NAME}"))
+                if isinstance(manifest, dict) and manifest.get("artifact") == SDK_ARTIFACT_NAME:
+                    return Path(sdk.name), Path(checksum.name)
+    except (OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile):
+        pass
+    print(f"WARNING: Preserving unverified standalone SDK files in {output}", file=sys.stderr)
+    return ()
+
+
+def _publish_package(
+    stage: Path, output: Path, *, paths: tuple[Path, ...] | None = None, retire_sdk: bool = False,
+) -> None:
     target_paths = paths if paths is not None else (Path("dist") / APP_NAME, Path(ZIP_NAME), Path(ZIP_NAME + ".sha256"))
     if any(p.parts[0] == "dist" for p in target_paths):
         (output / "dist").mkdir(exist_ok=True)
@@ -617,7 +646,9 @@ def _publish_package(stage: Path, output: Path, *, paths: tuple[Path, ...] | Non
     saved: list[Path] = []
     installed: list[Path] = []
     try:
-        for path in target_paths:
+        # Check under the publisher lock. Restore retired files too if any install fails.
+        retired = _previous_sdk_files(output) if retire_sdk else ()
+        for path in target_paths + retired:
             if (output / path).exists():
                 (output / path).rename(previous / path.name)
                 saved.append(path)
@@ -641,13 +672,13 @@ def build(
     *,
     output: Path,
     checkout: Path | None = None,
-    bundle: str = "split",
+    bundle: str = DEFAULT_BUNDLE,
     sdk_runtime: list[tuple[Path, Path]] | None = None,
 ) -> None:
     _claim_build_directory(output, checkout)
     with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as stage:
         published = _build_staged(config, runtime, assets, Path(stage), bundle=bundle, sdk_runtime=sdk_runtime)
-        _publish_package(Path(stage), output, paths=published)
+        _publish_package(Path(stage), output, paths=published, retire_sdk=bundle == "full")
     if bundle != "sdk":
         print(f"Published {output / ZIP_NAME}", flush=True)
     if bundle in {"split", "sdk"}:
@@ -660,8 +691,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--bundle",
         choices=("split", "base", "sdk", "full"),
-        default="split",
-        help="split (R5 default): Base Editor ZIP + Companion Native SDK ZIP; base: Base Editor only; sdk: Native SDK only; full: legacy combined ZIP",
+        default=DEFAULT_BUNDLE,
+        help="full (default): one editor ZIP with Native SDK included. "
+             "Other choices are split (two ZIPs), base (editor only) and sdk (Native SDK only).",
     )
     parser.add_argument("--output", type=Path, help="Default: the primary worktree's build/windows; a named child of the current checkout's build/windows is an isolated candidate")
     args = parser.parse_args(argv)

@@ -1,6 +1,6 @@
 # LVGL 可视化开发工具
 
-面向 Windows 的 LVGL 界面编辑器，支持 8.4.0 和 9.5.0 的离线预览、JSON 工程编辑与 C 源码生成。使用 Windows 基础版无需安装 Python 或 Node.js。
+面向 Windows 的 LVGL 界面编辑器，支持 8.4.0 和 9.5.0 的离线预览、JSON 工程编辑与 C 源码生成。默认的 Windows 完整一体版内置 Native SDK，无需另装 SDK、Python 或 Node.js。
 
 产品范围与优先级见[项目大纲与实施路线](docs/project_outline.md)。Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
 
@@ -8,13 +8,17 @@
 
 ### 选择启动方式
 
+**分享正式版只需发送 `build/windows/LVGLGui-windows-x64.zip`。** 对方完整解压后，双击 `LVGLGui.exe` 即可使用编辑器和原生模拟器。保留 EXE 旁的 `_internal/` 和 `runtime/`，目标电脑需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
+
 | 使用场景 | 操作 | 包含的能力 |
 |---|---|---|
-| 设计界面、保存工程、生成 C | 完整解压 `LVGLGui-windows-x64.zip`，双击 `LVGLGui.exe` | 基础版已含两版 WASM、中文字体和代码生成器 |
-| 在 Windows 编译并运行原生模拟器 | 在基础版「更多 → 安装 Native SDK 离线包」中选择配套的 `LVGLGui-native-sdk-windows-x64.zip`，将同名 `.sha256` 文件与 ZIP 放在一起 | 可选的本机编译工具链，不含目标板的交叉编译器 |
+| 使用完整一体版（默认） | 启动后打开示例或工程，需要本机编译运行时点击「原生验证」 | 两版 WASM、中文字体、代码生成器和 Windows 原生模拟器工具链 |
+| 已使用分开发行的基础版，需补装原生模拟器工具链 | 在「更多 → 安装 Native SDK 离线包」中选择配套的 `LVGLGui-native-sdk-windows-x64.zip`，将同名 `.sha256` 文件与 ZIP 放在一起 | 基础版可直接编辑、预览和导出 C，安装配套 SDK 后可做原生验证 |
 | 从源码开发编辑器 | 在项目根目录执行 `.\bootstrap_runtime.ps1 -EditorOnly` 后运行 `python ui_editor.py` | 使用随仓库提供的两版 WASM，跳过原生工具链和 emsdk |
 
-Windows 便携版需要 Windows x64、.NET Framework 4.6.2+ 和 WebView2 Runtime。解压后保留 `_internal/` 和 `runtime/`。欢迎页的「安装 Native SDK」和原生验证缺少工具链时的提示都使用同一个安装流程。工程中的「设备 SDK」指目标 LVGL 版本，切换版本和导出代码无需安装 Native SDK。
+工程中的「设备 SDK」指目标 LVGL 版本。Native SDK 用于 Windows 原生验证，目标板固件仍需使用板卡自己的交叉编译器。
+
+准备好[打包环境](docs/packaging.md)后，执行 `.\build\package-venv\Scripts\python.exe scripts/package_windows.py` 即可生成完整一体版。日常构建省略 `--output`，每次成功发布都在 `build/windows/` 更新同一套程序目录、ZIP 和校验文件，只保留最新正式版。
 
 ### 第一次从示例生成 C
 

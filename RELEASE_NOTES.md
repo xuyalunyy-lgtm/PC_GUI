@@ -1,5 +1,10 @@
 # LVGLGui 发布说明
 
+## Windows 默认完整一体版
+
+- 使用 [Windows 打包脚本](docs/packaging.md) 即可生成内置 Native SDK 的 `LVGLGui-windows-x64.zip`。完整解压后可直接编译 LVGL 8.4.0 和 9.5.0 原生模拟器。
+- 重复打包会更新同一份正式版目录、ZIP 与校验文件。由分包切回一体版时，同目录内可确认来源且校验通过的旧 SDK 分包会随成功发布一并清理。
+
 ## LVGL 资源分析与固件同步（候选）
 
 - [资源分析](docs/resource_workbench.md)分开统计 Flash 与 RAM，支持 16/32 位色深和两种页面切换策略。通过上次成功同步后的差异、资源排行和引用路径定位变化。
@@ -15,7 +20,7 @@
 
 ## R3–R5 重构、代码生成瘦身与工作台增强
 
-- **R5 双产物离线发行链（基础包 ≤100 MiB）。** `scripts/package_windows.py` 默认 `--bundle split` 原子产出两份发行物：
+- **R5 双产物离线发行链（基础包 ≤100 MiB）。** 显式使用 `scripts/package_windows.py --bundle split` 可同时生成以下两份发行物。
   - **基础编辑器便携包**（`LVGLGui-windows-x64.zip`，约 **66.6 MiB**，较旧版 183.6 MiB 缩减 63.7%）：完整保留 WASM 即时预览、中文字体与 Node/`lv_font_conv` 转换工具、图片/GIF 转换及全系列 C 代码生成，断网且应用目录只读即可运行。
   - **配套 Windows Native SDK**（`LVGLGui-native-sdk-windows-x64.zip`，约 **115.7 MiB**）：包含 LVGL 8.4.0 / 9.5.0 源码、LLVM-MinGW x64、CMake、Ninja、SDL2 x64、`native-sdk-manifest.json` 与许可证索引。通过 `LVGLGui.exe install-sdk <zip>` 离线安装至可写用户目录，安装器校验 `.sha256`、兼容标识与文件完整性，版本不匹配或损坏直接拦截且绝不混用旧缓存。
   - 轻量开发引导新增 `bootstrap_runtime.ps1 -EditorOnly` / `prepare_runtime.py --profile editor`，工具链下载支持镜像变量（`AGENT_GUI_GITHUB_MIRROR`、`AGENT_GUI_NODE_MIRROR`、`AGENT_GUI_NPM_REGISTRY`）、HTTP `Range` 断点续传与 SHA-256 校验。

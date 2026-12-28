@@ -1,8 +1,9 @@
-"""Verify a packaged Windows editor with its self-test, optional Native SDK overlay, and WebView2 automation.
+"""Verify a packaged Windows editor with its self-test, Native SDK, and WebView2 automation.
 
 Example:
-  python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --skip-ui
-  python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --native-sdk build/windows/LVGLGui-native-sdk-windows-x64.zip --verify-native-compile --skip-ui
+  python scripts/verify_windows_package.py --exe build/windows/dist/LVGLGui/LVGLGui.exe --require-native-sdk --verify-native-compile
+
+For an explicit split build, pass --native-sdk with the companion ZIP to test installation.
 
 Every invocation keeps its reports, logs and screenshots in a separate run folder.
 The verifier never prepares, repairs or downloads runtime dependencies over the network.
