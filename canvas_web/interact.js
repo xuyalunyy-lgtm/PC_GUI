@@ -131,7 +131,7 @@
           for (let i = 0; i < nodes.length; ++i) this.zOrderById.set(String(nodes[i].id), i);
           this.rebuildSpatialIndex();
         }
-        if (this.drag?.mode === "move" || this.drag?.mode === "resize") {
+        if (this.drag?.mode === "move" || this.drag?.mode === "resize" || this.drag?.mode === "layout_move") {
           this.refreshGeometryDrag(previousPage);
         }
       }
@@ -146,9 +146,11 @@
       const ids = drag.ids || [drag.id];
       const moving = ids.map(id => this.getNode(id));
       const preview = drag.previewNodes?.map(item => this.getNode(item.id)) || moving;
+      const layout = drag.mode === "layout_move";
       if (this.scene?.page !== previousPage || preview.some(item => !item)
           || moving.some(item => item.hidden || item.locked || this.hasAncestor(item, parent => parent.locked)
-            || item.parent_layout === "flex" || item.parent_layout === "grid")) {
+            || (layout ? item.parent !== drag.moving[0].parent || item.parent_layout !== drag.moving[0].parent_layout
+              : item.parent_layout === "flex" || item.parent_layout === "grid"))) {
         // The replacement scene already owns the geometry, even if a new
         // page contains a widget with the same ID as the previous target.
         this.cancelDrag({ restoreGeometry: false });
@@ -157,8 +159,13 @@
       // A delayed scene update can replace the objects painted in the last
       // animation frame. Pointerup must apply its position to the live nodes.
       drag.appliedPoint = null;
-      if (drag.mode === "move") {
+      if (layout || drag.mode === "move") {
         drag.moving = moving;
+        if (!drag.armed) return;
+        if (layout) {
+          drag.layoutSiblings = this.collectLayoutSiblings(moving[0]);
+          return;
+        }
         drag.previewNodes = preview;
       }
       drag.snapTargets = this.collectSnapTargets(new Set(preview.map(item => item.id)));
@@ -523,12 +530,6 @@
         return;
       }
       const movingList = moving.map((item) => item.id);
-      const movingIds = new Set(movingList);
-      // DOM and selection overlays use screen coordinates. The LVGL tree and
-      // saved document inherit the parent's translation, so only send roots.
-      const followers = layoutManaged ? [] : this.scene.nodes.filter(item =>
-        !item.hidden && !movingIds.has(item.id) && this.hasAncestor(item, p => movingIds.has(p.id)));
-      const previewNodes = moving.concat(followers);
       this.drag = {
         mode: layoutManaged ? "layout_move" : "move",
         pointerId: ev.pointerId,
@@ -542,20 +543,36 @@
         startY: pt.y,
         stageRect: metrics.rect,
         stageScale: metrics.scale,
-        orig: { x: node.x, y: node.y, w: node.w, h: node.h },
-        moving, previewNodes,
-        originals: Object.fromEntries(previewNodes.map((item) => [item.id, {
-          x: item.x, y: item.y, w: item.w, h: item.h,
-        }])),
-        // Neighbours are stationary throughout this gesture. Cache their
-        // snap edges once instead of rebuilding an O(page widgets) list per frame.
-        snapTargets: layoutManaged ? null : this.collectSnapTargets(new Set(previewNodes.map(item => item.id))),
-        layoutSiblings: layoutManaged ? (this.scene.nodes || []).filter((item) =>
-          item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden
-        ) : null,
+        moving,
+        layoutSiblings: null,
       };
       this._capturePointer(ev);
       ev.preventDefault();
+    },
+
+    collectLayoutSiblings(node) {
+      return this.scene.nodes.filter(item =>
+        item.id !== node.id && item.parent === node.parent && !item.locked && !item.hidden);
+    },
+
+    armMove(drag) {
+      // A click needs only the selection. Scan the page once the pointer has
+      // moved far enough, using any newer scene received since pointerdown.
+      drag.armed = true;
+      if (drag.mode === "layout_move") {
+        drag.layoutSiblings = this.collectLayoutSiblings(drag.moving[0]);
+        return;
+      }
+      const movingIds = new Set(drag.ids);
+      // Descendants follow their parents on screen. Only roots move in LVGL.
+      const followers = this.scene.nodes.filter(item =>
+        !item.hidden && !movingIds.has(item.id) && this.hasAncestor(item, p => movingIds.has(p.id)));
+      drag.previewNodes = drag.moving.concat(followers);
+      drag.originals = Object.fromEntries(drag.previewNodes.map(item => [item.id, {
+        x: item.x, y: item.y, w: item.w, h: item.h,
+      }]));
+      drag.snapTargets = this.collectSnapTargets(new Set(drag.previewNodes.map(item => item.id)));
+      for (const id of drag.ids) global.CanvasApp?.beginTransientEdit?.(id);
     },
 
     applyValue(node, pt) {
@@ -688,10 +705,7 @@
       if ((this.drag.mode === "move" || this.drag.mode === "layout_move") && !this.drag.armed) {
         const dist = Math.hypot(ev.clientX - this.drag.clientStartX, ev.clientY - this.drag.clientStartY);
         if (dist < MOVE_THRESHOLD) return;
-        this.drag.armed = true;
-        if (this.drag.mode === "move" && global.CanvasApp && global.CanvasApp.beginTransientEdit) {
-          (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.beginTransientEdit(id));
-        }
+        this.armMove(this.drag);
       }
       const pt = this.localPoint(ev, this.drag.stageRect, this.drag.stageScale);
       if (this.drag.mode === "wasm_pointer") {
@@ -934,8 +948,12 @@
       this.updateHud(null, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateMarquee) global.CanvasRenderer.updateMarquee(this.roots, null);
       if (global.CanvasRenderer && global.CanvasRenderer.updateLayoutTarget) global.CanvasRenderer.updateLayoutTarget(this.roots, null);
-      if (this.drag && this.drag.id && (this.drag.mode !== "move" || this.drag.armed)
-          && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
+      // An unarmed move or layout reorder never changed any widget geometry.
+      if (this.drag.mode === "layout_move" || (this.drag.mode === "move" && !this.drag.armed)) {
+        this.drag = null;
+        return;
+      }
+      if (this.drag.id && global.CanvasApp && global.CanvasApp.rollbackTransientEdit) {
         (this.drag.ids || [this.drag.id]).forEach((id) => global.CanvasApp.rollbackTransientEdit(id));
       }
       if (restoreGeometry && this.drag && this.drag.id && this.scene) {

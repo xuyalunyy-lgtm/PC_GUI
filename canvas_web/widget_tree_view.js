@@ -167,6 +167,7 @@
 
   function syncRowSelection(row, selected) {
     const active = selected.has(row.dataset.widget);
+    if (active) row.__showActions?.();
     row.classList.toggle("active", active);
     if (row.getAttribute("aria-selected") !== String(active)) row.setAttribute("aria-selected", String(active));
   }
@@ -220,6 +221,17 @@
       element.remove();
       parked.set(index, element);
     }
+    function trimParked(count) {
+      while (parked.size > count) parked.delete(parked.keys().next().value);
+    }
+    function windowFor(scroll, height) {
+      // Size the margin to the visible list so short panels don't build 20 extra rows.
+      const visible = Math.max(1, Math.ceil(height / rowHeight));
+      const margin = Math.min(10, Math.max(4, Math.ceil(visible / 3)));
+      const count = visible + 2 * margin;
+      const start = Math.max(0, Math.floor(scroll / rowHeight) - margin);
+      return { start, end: Math.min(rows.length, start + count), count };
+    }
     function fragment(first, last) {
       const frag = document.createDocumentFragment();
       for (let i = first; i < last; ++i) {
@@ -263,24 +275,42 @@
         }
         return true;
       },
+      prepareSelection(ids) {
+        // Build detached rows during the backend round trip. An unconfirmed
+        // click must not scroll, focus a row, or change the active selection.
+        // A scroll event can precede the next click by less than one frame.
+        // Only detached preparation may use the last measurement as a hint.
+        if (host.__virtualTree !== state || !state.lastViewport?.height || ids?.length !== 1) return;
+        const { top, height } = state.lastViewport;
+        const target = treeScrollTop(rows, top, height, ids);
+        if (target === top) return;
+        const { start, end, count } = windowFor(target, height);
+        for (let i = start; i < end; ++i) {
+          if (i >= state.start && i < state.end) continue;
+          const row = parked.get(i);
+          if (row) parked.delete(i);
+          parked.set(i, row || renderRow(rows[i]));
+        }
+        trimParked(count);
+      },
       mount(scroll = host.scrollTop, viewport = host.clientHeight) {
         if (host.__virtualTree !== state) return;
-        if (state.observer) state.viewport = { top: scroll, height: viewport };
-        // A selection can jump to a completely different window. Size the
-        // margin to the visible list so short panels don't build 20 extra rows.
-        const visible = Math.max(1, Math.ceil(viewport / rowHeight));
-        const margin = Math.min(10, Math.max(4, Math.ceil(visible / 3)));
-        const count = visible + 2 * margin;
-        const start = Math.max(0, Math.floor(scroll / rowHeight) - margin);
-        const end = Math.min(rows.length, start + count);
+        if (state.observer) state.lastViewport = state.viewport = { top: scroll, height: viewport };
+        const { start, end, count } = windowFor(scroll, viewport);
         const { start: oldStart, end: oldEnd } = state;
         if (start === state.start && end === state.end) return;
         state.start = start;
         state.end = end;
         top.style.height = (start * rowHeight) + "px";
         bottom.style.height = Math.max(0, (rows.length - end) * rowHeight) + "px";
-        if (oldStart < 0) {
+        if (oldStart < 0 || start >= oldEnd || end <= oldStart) {
+          // A distant jump has no shared rows or focus to preserve. Swap
+          // the whole window in one DOM write instead of removing each row.
+          for (let i = oldStart; i < oldEnd; ++i) {
+            parked.set(i, host.children[1 + i - oldStart]);
+          }
           host.replaceChildren(top, fragment(start, end), bottom);
+          trimParked(count);
           return;
         }
         // Don't detach overlapping rows, including the focused row or button.
@@ -288,7 +318,7 @@
         for (let i = oldEnd - 1; i >= Math.max(end, oldStart); i--) park(i, bottom.previousSibling);
         if (start < oldStart) host.insertBefore(fragment(start, Math.min(end, oldStart)), top.nextSibling);
         if (end > oldEnd) host.insertBefore(fragment(Math.max(start, oldEnd), end), bottom);
-        while (parked.size > count) parked.delete(parked.keys().next().value);
+        trimParked(count);
       },
       onScroll() {
         state.viewport = null;

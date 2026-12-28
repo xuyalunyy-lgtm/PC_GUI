@@ -96,7 +96,18 @@
   const commandClient = window.CommandClient.create({
     editSession: editSession,
     send: (message) => window.CanvasBridgeClient.push(message),
-    sendIntent: (intent) => window.CanvasBridgeClient.sendIntent(intent),
+    sendIntent(intent) {
+      const bridge = window.CanvasBridgeClient;
+      bridge.sendIntent(intent);
+      // Only prepare rows after any pending edit has cleared and the click
+      // has actually been sent. The projection still owns selection/scroll.
+      const context = intent.selection_context;
+      if (intent.type === "select" && intent.ids?.length === 1 && context && !context.edit_scope
+          && lastUiState?.current_page === context.page && !lastUiState.edit_scope
+          && context.run_epoch === bridge.options.run_epoch && context.asset_context_token === bridge.options.asset_context_token) {
+        safeRender("控件树", () => $("widget-tree")?.__virtualTree?.prepareSelection(intent.ids));
+      }
+    },
   });
   window.CanvasBridgeClient.intentDispatcher = (intent) => commandClient.intent(intent);
 
@@ -292,36 +303,39 @@
       label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
       const actions = document.createElement("span");
       actions.className = "widget-tree-actions";
-      const visBtn = document.createElement("button");
-      visBtn.type = "button";
-      visBtn.append(workbenchIcon(widget.visible === false ? "eye-off" : "eye"));
-      visBtn.title = (widget.visible === false ? "显示 " : "隐藏 ") + widget.id;
-      visBtn.setAttribute("aria-label", visBtn.title);
-      visBtn.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        const selection = treeSelectionPayload([widget.id]);
-        const flushed = await flushPendingEdits();
-        if (!flushed.ok) return;
-        const selectedResult = await commandAsync("select", selection);
-        if (selectedResult && selectedResult.ok === false) return;
-        await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { visible: widget.visible === false } }));
-      });
-      const lockBtn = document.createElement("button");
-      lockBtn.type = "button";
-      lockBtn.append(workbenchIcon(widget.locked ? "lock" : "unlock"));
-      lockBtn.title = (widget.locked ? "解锁 " : "锁定 ") + widget.id;
-      lockBtn.setAttribute("aria-label", lockBtn.title);
-      lockBtn.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        const selection = treeSelectionPayload([widget.id]);
-        const flushed = await flushPendingEdits();
-        if (!flushed.ok) return;
-        const selectedResult = await commandAsync("select", selection);
-        if (selectedResult && selectedResult.ok === false) return;
-        await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), { target_page: next.current_page, target_ids: [widget.id], patch: { locked: !widget.locked } }));
-      });
-      actions.appendChild(visBtn);
-      actions.appendChild(lockBtn);
+      function addAction(icon, title, patch) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.append(workbenchIcon(icon));
+        button.title = title + widget.id;
+        button.setAttribute("aria-label", button.title);
+        button.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const selection = treeSelectionPayload([widget.id]);
+          const flushed = await flushPendingEdits();
+          if (!flushed.ok) return;
+          const result = await commandAsync("select", selection);
+          if (result?.ok === false) return;
+          await commandAsync("apply_properties", Object.assign(capturePropertyTarget(widget.id), {
+            target_page: next.current_page, target_ids: [widget.id], patch,
+          }));
+        });
+        actions.appendChild(button);
+      }
+      // Match the three ways a row's action strip becomes visible in CSS.
+      // Most rows in a virtual window never need either SVG or its handlers.
+      function showActions() {
+        if (actions.firstChild) return;
+        const hidden = widget.visible === false;
+        addAction(hidden ? "eye-off" : "eye", hidden ? "显示 " : "隐藏 ", { visible: hidden });
+        addAction(widget.locked ? "lock" : "unlock", widget.locked ? "解锁 " : "锁定 ", { locked: !widget.locked });
+      }
+      if (!host.__virtualTree || treeSelection.has(widget.id)) showActions();
+      else {
+        row.__showActions = showActions;
+        row.addEventListener("pointerenter", showActions, { once: true });
+        row.addEventListener("focusin", showActions, { once: true });
+      }
       row.dataset.category = widgetCategory(widget);
       row.append(toggle, workbenchIcon(WIDGET_ICONS[widget.native_mp4 ? "video" : widget.type] || "widget"), label, actions);
       row.addEventListener("click", (ev) => {

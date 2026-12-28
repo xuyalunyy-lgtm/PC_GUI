@@ -293,6 +293,73 @@ test("long trees mount only the rows near the viewport", () => {
   });
 });
 
+test("canvas selections can prepare one detached tree window while waiting for confirmation", () => {
+  withTreeDom(() => {
+    const observer = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+    try {
+      let rendered = 0, scroll = 0;
+      const actionRows = new Set();
+      const host = {
+        ...treeHost(),
+        get scrollTop() { throw Error("unexpected scroll read"); },
+        get clientHeight() { throw Error("unexpected layout read"); },
+        set scrollTop(value) { scroll = value; },
+      };
+      const rows = Array.from({ length: 500 }, (_, i) => ({ widget: { id: "w" + i } }));
+      const render = ({ widget }) => {
+        rendered++;
+        const row = treeElement();
+        row.dataset.widget = widget.id;
+        row.text = widget.text;
+        row.__showActions = () => actionRows.add(widget.id);
+        return row;
+      };
+      TreeView.mountWidgetRows(host, rows, render, 0, [], { height: 300, top: 0 });
+      TreeView.updateTreeSelectionOnly(host, ["w1"]);
+      const state = host.__virtualTree;
+      const initial = host.children.slice();
+      for (const ids of [["w2"], ["missing"], ["w59", "w119"]]) state.prepareSelection(ids);
+      assert.equal(rendered, 18);
+      state.prepareSelection(["w59"]);
+      state.prepareSelection(["w59"]);
+      assert.equal(rendered, 36);
+      assert.equal(scroll, 0);
+      assert.deepEqual(host.children, initial);
+      assert.deepEqual([...state.selected], ["w1"]);
+      assert.deepEqual([...actionRows], ["w1"], "preparing a row does not mount its action buttons");
+      assert.equal(host.children[2].getAttribute("aria-selected"), "true");
+      TreeView.updateTreeSelectionOnly(host, ["w59"]);
+      assert.equal(rendered, 36, "confirmation consumes the prepared rows");
+      assert.ok(initial.every(row => !row.removed), "a distant jump replaces the window as a unit");
+      assert.equal(scroll, 57 * 30);
+      const active = () => host.querySelectorAll().find(row => row.classes.has("active"));
+      assert.equal(active().dataset.widget, "w59");
+      assert.deepEqual([...actionRows], ["w1", "w59"], "confirmed rows expose actions even without hover");
+      state.viewport = null; // A scroll event arrived just before the next click.
+      state.prepareSelection(["w119"]);
+      assert.equal(rendered, 54, "detached preparation may reuse the previous dimensions");
+      assert.equal(state.viewport, null, "the last measurement cannot confirm a real scroll");
+      state.mount(scroll, 300);
+      state.prepareSelection(["w219"]);
+      state.prepareSelection(["w119"]);
+      assert.equal(rendered, 90, "superseded windows do not accumulate");
+      const widgets = rows.map(row => row.widget);
+      widgets[119] = { id: "w119", text: "edited while waiting" };
+      assert.ok(state.refreshFlatRows(widgets));
+      TreeView.updateTreeSelectionOnly(host, ["w119"]);
+      assert.equal(rendered, 91, "only the edited row was invalidated");
+      assert.equal(active().text, "edited while waiting");
+      assert.equal(active().getAttribute("aria-selected"), "true");
+      TreeView.mountWidgetRows(host, rows, render, 0, [], { height: 300, top: scroll });
+      state.prepareSelection(["w419"]);
+      assert.equal(rendered, 109, "discarded projections cannot prepare rows");
+    } finally {
+      globalThis.ResizeObserver = observer;
+    }
+  });
+});
+
 test("virtual tree keeps overlapping rows mounted and reuses at most one extra window", () => {
   withTreeDom(() => {
     const host = treeHost();

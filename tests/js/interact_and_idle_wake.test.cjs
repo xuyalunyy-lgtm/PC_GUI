@@ -249,6 +249,82 @@ test("a page switch, lock or removal cancels a pending drag without restoring ob
   }
 });
 
+test("a click never scans off-target widgets for descendants, layout siblings or snap edges", () => {
+  for (const layout of [undefined, "grid"]) {
+    const h = createInteractHarness();
+    let reads = 0;
+    const first = { id: "a", x: 20, y: 30, w: 60, h: 30, parent_layout: layout };
+    const second = { id: "b", get x() { reads++; return 240; }, y: 140, w: 60, h: 30,
+      get parent() { reads++; return undefined; }, parent_layout: layout };
+    h.interact.setScene({ screen: { width: 320, height: 240 }, nodes: [first, second], selected_ids: [] });
+    reads = 0;
+    h.down({ clientX: 130, clientY: 90 });
+    h.move({ clientX: 133, clientY: 90 });
+    h.up({ clientX: 133, clientY: 90 });
+    assert.equal(reads, 0);
+    assert.deepEqual(h.intents.map(event => event.type), ["select"]);
+    assert.deepEqual(h.transientCalls, []);
+    assert.deepEqual(h.released, [1]);
+  }
+});
+
+test("a refresh before crossing the move threshold uses live descendants and takes one snap snapshot", () => {
+  const h = createInteractHarness();
+  const scene = { page: "home", screen: { width: 320, height: 240 }, selected_ids: ["box"],
+    nodes: [{ id: "box", x: 10, y: 10, w: 90, h: 60 }] };
+  h.interact.setScene(scene);
+  const exclusions = [];
+  const collect = h.interact.collectSnapTargets;
+  h.interact.collectSnapTargets = function(ids) {
+    exclusions.push(Array.from(ids));
+    return collect.call(this, ids);
+  };
+  h.down({ clientX: 115, clientY: 75 });
+  const parent = { ...scene.nodes[0], x: 30 };
+  const child = { id: "label", x: 45, y: 20, w: 30, h: 24, parent: "box" };
+  h.interact.setScene({ ...scene, nodes: [parent, child] });
+  assert.deepEqual(exclusions, []);
+  h.move({ clientX: 119, clientY: 75 });
+  h.move({ clientX: 135, clientY: 75 });
+  h.flushRaf();
+  assert.deepEqual(exclusions, [["box", "label"]]);
+  assert.deepEqual([parent.x, child.x], [50, 65]);
+  h.cancel();
+  assert.deepEqual([parent.x, child.x, scene.nodes[0].x], [30, 45, 10]);
+  assert.deepEqual(h.transientCalls, [["begin", "box"], ["rollback", "box"]]);
+});
+
+test("cancelling an unarmed group cannot restore one widget's geometry over the others", () => {
+  const h = createInteractHarness();
+  const scene = { page: "home", screen: { width: 320, height: 240 }, selected_ids: ["a", "b"], nodes: [
+    { id: "a", x: 20, y: 30, w: 60, h: 30 }, { id: "b", x: 115, y: 52, w: 44, h: 28 },
+  ] };
+  h.interact.setScene(scene);
+  h.down({ clientX: 130, clientY: 90 });
+  const updated = scene.nodes.map(node => ({ ...node, x: node.x + 10 }));
+  h.interact.setScene({ ...scene, nodes: updated });
+  h.keydown("Escape");
+  assert.deepEqual(updated.map(node => [node.x, node.y]), [[30, 30], [125, 52]]);
+  assert.deepEqual(h.transientCalls, []);
+  assert.deepEqual(h.released, [1]);
+});
+
+test("a layout reorder uses the current siblings and cannot cross pages", () => {
+  for (const switched of [false, true]) {
+    const h = createInteractHarness();
+    const node = { id: "a", x: 20, y: 30, w: 60, h: 30, parent: "group", parent_layout: "flex" };
+    const scene = { page: "home", screen: { width: 320, height: 240 }, selected_ids: ["a"],
+      nodes: [node, { ...node, id: "old", x: 140 }] };
+    h.interact.setScene(scene);
+    h.down({ clientX: 130, clientY: 90 });
+    h.interact.setScene({ ...scene, page: switched ? "other" : "home", nodes: [{ ...node }, { ...node, id: "next", x: 140 }] });
+    h.move({ clientX: 250, clientY: 90 });
+    h.up({ clientX: 250, clientY: 90 });
+    assert.deepEqual(h.intents.filter(e => e.type === "layout_move").map(e => e.target_id), switched ? [] : ["next"]);
+    assert.deepEqual(h.transientCalls, []);
+  }
+});
+
 test("drag below 4px threshold emits no move, >= 4px commits move", () => {
   const h = createInteractHarness();
   const box = { id: "b1", type: "button", x: 20, y: 30, w: 60, h: 30 };

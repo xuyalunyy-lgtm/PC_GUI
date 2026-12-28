@@ -163,7 +163,8 @@ class _PreviewSlots(NamedTuple):
 class PreviewCompiler:
     _skipped_preview_slots: _PreviewSlots | None = None
     _published_design_snapshot: dict | None = None
-    _return_page: tuple[dict, _FontSubset] | None = None
+    _return_page: tuple[dict, _FontSubset, Path | None] | None = None
+    _fallback_font_target: tuple[int, Path] | None = None
 
     def _reuse_return_page(self, request: _PreviewRequest) -> dict | None:
         """Swap a single published design page on A -> B -> A navigation."""
@@ -183,10 +184,20 @@ class PreviewCompiler:
                 or mounted.cancelled.is_set() or frame[2] is not self._last_preview_program):
             return None
         if len(frame[2]["ops"]) <= _MAX_RETURN_PAGE_OPS:
-            self._return_page = (frame[2], mounted)
-        if not cached or cached[1] is not mounted:
+            target = self._fallback_font_target
+            required = target[1] if target and target[0] == frame[2]["generation"] else None
+            self._return_page = (frame[2], mounted, required)
+        if not cached:
             return None
-        program = cached[0]
+        program, prior, expected_root = cached
+        # A page can render with a covering subset while a newly typed glyph
+        # on another page is being converted. Only promote it to the exact
+        # full project subset requested by that generation. Its key covers
+        # glyphs, faces, sizes, source digests and converter settings.
+        promote = prior is not mounted
+        if promote and (expected_root != mounted.root or not prior.compatible(mounted)
+                        or not mounted.assets or prior.error):
+            return None
         if (program.get("initial_page") != request.page or program.get("lvgl_release") != request.release
                 or program.get("resource_scope") != request.resources.token
                 or (mounted.assets and not mounted.available(set()))):
@@ -201,9 +212,27 @@ class PreviewCompiler:
         generation = self._wasm_preview_generation + 1
         ops = [{**op, "generation": generation} if op["op"] in ("reset", "begin_page") else op
                for op in program["ops"]]
+        if promote:
+            # Both programs share the same immutable document. Take the
+            # mounted frame's font preamble including all new asset digests.
+            def font_end(items):
+                end = 1  # reset, load_font*, set_default_font, ...
+                while end < len(items) and items[end]["op"] == "load_font":
+                    end += 1
+                return end
+
+            current = frame[2]["ops"]
+            end = font_end(current)
+            if end == 1:
+                return None
+            ops[1:font_end(ops)] = current[1:end]
         program = {**program, "generation": generation, "ops": ops}
         with self._preview_cache_lock:
             self._wasm_preview_generation = generation
+            # Both pages can share the fallback while a third page's glyphs
+            # are being built. Preserve its exact target across another swap.
+            self._fallback_font_target = ((generation, expected_root)
+                                          if expected_root is not None and not promote else None)
             self._preview_program_key = self._preview_edit_slots = self._last_preview_delta = None
             self._last_preview_program = program
         self._ensure_preview_font_mount()
@@ -381,8 +410,9 @@ class PreviewCompiler:
                 font_key = hashlib.sha256(
                     json.dumps(font_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
                 ).hexdigest()
+                required_root = PREVIEW_CACHE_DIR / "font-subsets" / font_key
                 subset = self._prepare_preview_fonts(
-                    _FontSubset(PREVIEW_CACHE_DIR / "font-subsets" / font_key, profile, text, resources),
+                    _FontSubset(required_root, profile, text, resources),
                     font_design, {**preview_spec, "pages": [active_page]}, font_material, interruptible)
                 if subset is None:
                     return None if interruptible else {}
@@ -438,6 +468,8 @@ class PreviewCompiler:
                 with self._preview_cache_lock:
                     self._preview_program_key = None if subset.error else preview_key
                     self._preview_mounted_subset = subset
+                    self._fallback_font_target = ((self._wasm_preview_generation, required_root)
+                                                  if subset.root != required_root else None)
                     self._last_preview_font_dir = subset.root / "dependencies" / "fonts" if font_assets else None
                     self._preview_font_source_digest = preview_payload.get("font_digest")
                     self._preview_named_font_signature = named_fonts
