@@ -178,6 +178,14 @@
       this.pendingPreview = { controller, ref };
       const timeout = global.setTimeout(() => controller.abort(), 3000);
       try {
+        // Avoid dispatching a large page response while the inspector is
+        // waiting for confirmation. A click can also arrive during the fetch,
+        // so check again before decoding. Both share the same page deadline.
+        const pending = this.beforePreviewDecode?.();
+        if (pending) {
+          await pending;
+          if (!current()) return;
+        }
         const response = await global.fetch("/api/preview", {
           headers: { "X-Preview-Ticket": ref.ticket }, cache: "no-store", redirect: "error",
           signal: controller.signal,
@@ -367,7 +375,7 @@
     },
 
     ready() {
-      this.push({ type: "ready", preview_op_edits: true,
+      this.push({ type: "ready", preview_op_edits: true, omit_property_capabilities: true,
         preview_fetch: typeof global.fetch === "function" && typeof AbortController === "function" });
     },
 

@@ -51,12 +51,13 @@
 
   let activeDragId = "";
 
-  function attachTreeRowDragDrop(row, widget, opts) {
-    const { containerTypes, getWidgetsById, isEditEnabled, onReparent } = opts || {};
-    if (!row || !widget) return;
-    row.draggable = !widget.locked;
+  function attachTreeRowDragDrop(row, initialWidget, opts) {
+    const { containerTypes, getWidgetsById, isEditEnabled, onReparent, getWidget = () => initialWidget } = opts || {};
+    if (!row || !initialWidget) return;
+    row.draggable = !initialWidget.locked;
 
     row.addEventListener("dragstart", (ev) => {
+      const widget = getWidget();
       if (widget.locked || (typeof isEditEnabled === "function" && !isEditEnabled())) {
         ev.preventDefault();
         return;
@@ -77,6 +78,7 @@
     });
 
     row.addEventListener("dragover", (ev) => {
+      const widget = getWidget();
       const dragId = activeDragId || (ev.dataTransfer && ev.dataTransfer.getData(TREE_MIME)) || "";
       if (!dragId) return;
       if (typeof isEditEnabled === "function" && !isEditEnabled()) return;
@@ -97,6 +99,7 @@
     });
 
     row.addEventListener("drop", (ev) => {
+      const widget = getWidget();
       const dragId = activeDragId || (ev.dataTransfer && ev.dataTransfer.getData(TREE_MIME)) || "";
       clearDropClasses(row);
       if (!dragId) return;

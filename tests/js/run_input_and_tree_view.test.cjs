@@ -360,6 +360,58 @@ test("canvas selections can prepare one detached tree window while waiting for c
   });
 });
 
+test("confirmed flat jumps reuse compatible rows, manual scrolling restores overscan", () => {
+  withTreeDom(() => {
+    const observer = globalThis.ResizeObserver;
+    let resize;
+    globalThis.ResizeObserver = class {
+      constructor(fn) { resize = fn; }
+      observe() {}
+    };
+    try {
+      const host = treeHost();
+      const rows = Array.from({ length: 500 }, (_, i) => ({ widget: { id: "w" + i } }));
+      let created = 0;
+      const render = ({ widget }) => {
+        const row = treeElement();
+        created++;
+        row.__canReuse = () => !row.busy;
+        row.__bindWidget = item => { row.dataset.widget = item.id; };
+        row.__bindWidget(widget);
+        return row;
+      };
+      TreeView.mountWidgetRows(host, rows, render, 0, [], { top: 0, height: 300 }, true);
+      const state = host.__virtualTree;
+      resize();
+      assert.equal(created, 12);
+      const initial = host.querySelectorAll();
+      initial[0].busy = true;
+      state.prepareSelection(["w59"]);
+      assert.equal(created, 13);
+      assert.equal(initial[3].dataset.widget, "w3", "no speculative rebinding");
+      initial[1].busy = true;
+      TreeView.updateTreeSelectionOnly(host, ["w59"]);
+      assert.equal(created, 14, "a newly focused row also needs a replacement");
+      assert.equal(initial[0].dataset.widget, "w0");
+      assert.equal(initial[1].dataset.widget, "w1");
+      assert.equal(initial[3].dataset.widget, "w59");
+      assert.ok(initial[3].classes.has("active"));
+      host.scroll();
+      assert.equal(host.querySelectorAll().length, 12);
+      host.scrollTop += 31;
+      host.scroll();
+      assert.equal(host.querySelectorAll().length, 18);
+      assert.ok(host.querySelectorAll().includes(initial[3]));
+      assert.equal(new Set(host.querySelectorAll().map(r => r.dataset.widget)).size, 18);
+      TreeView.updateTreeSelectionOnly(host, ["w499"]);
+      assert.equal(host.querySelectorAll().at(-1).dataset.widget, "w499");
+      assert.ok(host.querySelectorAll().at(-1).classes.has("active"));
+    } finally {
+      globalThis.ResizeObserver = observer;
+    }
+  });
+});
+
 test("virtual tree keeps overlapping rows mounted and reuses at most one extra window", () => {
   withTreeDom(() => {
     const host = treeHost();

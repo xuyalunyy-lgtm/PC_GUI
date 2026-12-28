@@ -289,8 +289,8 @@
     }
   };
   window.CanvasBridgeClient.beforePreviewDecode = () => {
-    // Fetch concurrently, but don't parse a large page on the main thread
-    // between the click and the inspector paint.
+    // Hold the transfer or decoding only while the new page has a click
+    // waiting for its own inspector paint.
     const selection = pageSelection;
     if (!selection) return;
     const remaining = selection.deadline - performance.now();

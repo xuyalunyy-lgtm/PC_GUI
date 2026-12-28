@@ -60,12 +60,28 @@ function harness(disable) {
     syncs: () => sent.filter(message => message.type === "request_full_sync") };
 }
 
-test("a preview superseded while waiting for selection never reaches the new page", async () => {
+test("a superseded page waiting for selection never starts the transfer", async () => {
   const h = harness();
   const ref = ticket(1);
   let release;
   h.bridge.beforePreviewDecode = () => new Promise(resolve => { release = resolve; });
   h.deliver(ref);
+  assert.equal(h.requests.length, 0);
+  h.deliver(patch);
+  release();
+  await turn();
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.frames.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.syncs().length, 0);
+});
+
+test("a click during transfer can still hold decoding until the page is superseded", async () => {
+  const h = harness();
+  const ref = ticket(1);
+  h.deliver(ref);
+  let release;
+  h.bridge.beforePreviewDecode = () => new Promise(resolve => { release = resolve; });
   h.requests[0].respond(inline(ref));
   await turn();
   assert.equal(h.frames.length, 0);
@@ -108,6 +124,7 @@ test("ready negotiates fetch only with cancellation support and always accepts i
     assert.equal(ready.type, "ready");
     assert.equal(ready.preview_fetch, !disable);
     assert.equal(ready.preview_op_edits, true);
+    assert.equal(ready.omit_property_capabilities, true);
     h.deliver(inline(ticket(1)));
     assert.equal(h.frames.length, 1);
     assert.equal(h.requests.length, 0);

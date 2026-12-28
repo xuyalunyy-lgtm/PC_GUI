@@ -439,15 +439,19 @@ class UiProjectionMixin:
                 "events": list(widget_events.get("events") or []),
                 "actions": list(widget_events.get("actions") or []),
             }
-            field_names = set(editable_props) | set(selected.keys()) | {
-                "text", "asset", "image_align", "target", "checked", "visible", "locked",
-                "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
-                "border_width", "radius", "opa", "font_size", "font_family", "font_id",
-                "event_trigger", "event_action", "event_page", "event_target", "event_property",
-                "event_value", "event_callback", "parent",
-            }
-            for name in sorted(field_names):
-                property_capabilities[name] = property_support(type_name, name, generator=generator)
+            # Clearing the selection on a page switch also clears this map.
+            # Clients using editable_properties can skip resending every
+            # property's support details on the first click of each page.
+            if not self._canvas_bridge.omit_property_capabilities:
+                field_names = set(editable_props) | set(selected.keys()) | {
+                    "text", "asset", "image_align", "target", "checked", "visible", "locked",
+                    "min_value", "max_value", "value", "bg_color", "text_color", "border_color",
+                    "border_width", "radius", "opa", "font_size", "font_family", "font_id",
+                    "event_trigger", "event_action", "event_page", "event_target", "event_property",
+                    "event_value", "event_callback", "parent",
+                }
+                for name in sorted(field_names):
+                    property_capabilities[name] = property_support(type_name, name, generator=generator)
             if self._edit_scope:
                 owner = f"component_{self._edit_scope['name']}"
             else:

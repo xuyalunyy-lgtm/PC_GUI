@@ -34,6 +34,7 @@ class CanvasBridge:
     _expected_web_revision: int = 0
     protocol_version: int = 2
     supports_preview_edits: bool = False
+    omit_property_capabilities: bool = False
 
     def set_state(self, state: CanvasState, detail: str = "") -> None:
         self.state = state
@@ -148,6 +149,7 @@ class CanvasBridge:
         kind = str(message.get("type", ""))
         if kind == "ready":
             self.supports_preview_edits = message.get("preview_op_edits") is True
+            self.omit_property_capabilities = message.get("omit_property_capabilities") is True
             self.mark_ready()
             self.request_full_sync()
             return

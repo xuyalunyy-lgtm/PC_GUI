@@ -257,12 +257,12 @@
       return;
     }
     lastTreeStructureKey = structKey;
+    const flatList = forest.flat && !filter;
     function renderRow({ widget, depth }) {
       const kids = forest.children[widget.id] || [];
       const row = document.createElement("div");
       row.className = "widget-tree-row" + (treeSelection.has(widget.id) ? " active" : "");
       if (widget.visible === false) row.classList.add("is-hidden-node");
-      row.dataset.widget = widget.id;
       row.tabIndex = 0;
       row.style.paddingLeft = (8 + depth * 14) + "px";
       if (depth) row.style.setProperty("--tree-indent", depth * 14 + "px");
@@ -291,16 +291,27 @@
       const label = document.createElement("span");
       label.className = "widget-tree-label";
       if (widget.data_bound) label.dataset.dataBound = "true";
-      const typeLabel = widgetTypeLabel(widget);
-      const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
       const identity = document.createElement("span");
       identity.className = "tree-identity";
-      setHighlightedText(identity, widget.id, filter);
       const detail = document.createElement("span");
       detail.className = "tree-detail";
-      setHighlightedText(detail, " · " + typeLabel + textBit, filter);
       label.append(identity, detail);
-      label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
+      function bindWidget(item) {
+        widget = item;
+        row.dataset.widget = widget.id;
+        const typeLabel = widgetTypeLabel(widget);
+        const textBit = widget.text ? " · " + String(widget.text).slice(0, 24) : "";
+        const description = " · " + typeLabel + textBit;
+        if (!filter && identity.firstChild && detail.firstChild) {
+          identity.firstChild.data = widget.id;
+          if (detail.firstChild.data !== description) detail.firstChild.data = description;
+        } else {
+          setHighlightedText(identity, widget.id, filter);
+          setHighlightedText(detail, description, filter);
+        }
+        label.title = (widget.id || "") + " · " + (widget.type || "") + (typeLabel ? " / " + typeLabel : "") + textBit;
+      }
+      bindWidget(widget);
       const actions = document.createElement("span");
       actions.className = "widget-tree-actions";
       function addAction(icon, title, patch) {
@@ -335,6 +346,15 @@
         row.__showActions = showActions;
         row.addEventListener("pointerenter", showActions, { once: true });
         row.addEventListener("focusin", showActions, { once: true });
+        if (flatList) {
+          // No tree branches or search markup. Keep the icon and listeners
+          // only while their semantics match, and never retarget a button.
+          row.__canReuse = item => !actions.firstChild
+            && !row.matches(":focus-within, :hover, .is-tree-dragging, .drop-before, .drop-after, .drop-inside")
+            && item.type === widget.type && item.locked === widget.locked && item.visible === widget.visible
+            && item.data_bound === widget.data_bound && item.native_mp4 === widget.native_mp4;
+          row.__bindWidget = bindWidget;
+        }
       }
       row.dataset.category = widgetCategory(widget);
       row.append(toggle, workbenchIcon(WIDGET_ICONS[widget.native_mp4 ? "video" : widget.type] || "widget"), label, actions);
@@ -374,6 +394,7 @@
       });
       if (window.EditorWidgetTreeOps && typeof window.EditorWidgetTreeOps.attachTreeRowDragDrop === "function") {
         window.EditorWidgetTreeOps.attachTreeRowDragDrop(row, widget, {
+          getWidget: () => widget,
           containerTypes: CONTAINER_TYPES,
           getWidgetsById: () => new Map(lastTreeWidgets.map((item) => [item.id, item])),
           isEditEnabled: () => !editUnavailable(),
@@ -398,7 +419,7 @@
         onReparent: (payload) => { void commandAsync("reparent_widget", payload); },
       });
     }
-    mountWidgetRows(host, rows, renderRow, scrollTop, treeSelectedIds, viewport);
+    mountWidgetRows(host, rows, renderRow, scrollTop, treeSelectedIds, viewport, flatList);
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "widget-tree-empty";

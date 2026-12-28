@@ -170,6 +170,40 @@ class EditorTargetValidationTests(unittest.TestCase):
         self.assertEqual(delta["changes"]["current_page"], "other")
         self.assertEqual(delta["changes"]["widgets"][0]["id"], "target")
 
+    def test_selection_support_details_are_optional_only_for_the_current_client(self) -> None:
+        project = empty_project()
+        project["pages"][0]["widgets"].append({
+            "id": "target", "type": "button", "x": 0, "y": 0, "width": 60, "height": 20, "text": "Go",
+        })
+        self.service._load_text(json.dumps(project), mark_saved=True)
+        host = Mock()
+        self.service.attach_host(host)
+        self.service.handle_host_message({"type": "ready", "omit_property_capabilities": True})
+        initial = host.post_json.call_args.args[0]
+        self.assertEqual(initial["property_capabilities"], {})
+        with patch("application.ui_projection.property_support") as details:
+            self.service.handle_host_message({"type": "intent", "intent": {
+                "type": "select", "ids": ["target"], "interaction_id": "first-click",
+            }})
+            details.assert_not_called()
+        delta = host.post_json.call_args.args[0]
+        self.assertEqual(delta["type"], "ui_delta")
+        self.assertEqual(delta["base_projection_sequence"], initial["projection_sequence"])
+        changes = delta["changes"]
+        self.assertEqual(changes["selection_interaction_id"], "first-click")
+        self.assertEqual(changes["selected_ids"], ["target"])
+        self.assertNotIn("property_capabilities", changes)
+        self.service.handle_host_message({"type": "request_ui_sync"})
+        compact = host.post_json.call_args.args[0]
+        self.assertEqual(compact["property_capabilities"], {})
+        self.assertEqual(compact["selected_widget"]["text"], "Go")
+        for options in ({}, {"omit_property_capabilities": "true"}):
+            self.service.handle_host_message({"type": "ready", **options})
+            legacy = host.post_json.call_args.args[0]
+            self.assertTrue(legacy["property_capabilities"]["text"]["editable"])
+            for key in ("selected_widget", "property_sources", "event_capability", "editable_properties"):
+                self.assertEqual(legacy[key], compact[key])
+
     def assert_rejected_open_preserves_document(self, candidate: dict) -> None:
         before = copy.deepcopy(self.service._document.spec)
         revision = self.service._document.revision

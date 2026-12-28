@@ -62,6 +62,23 @@ function fakeRow() {
   };
 }
 
+test("a rebound tree row uses the live drag source and drop destination", () => {
+  const source = fakeRow(), target = fakeRow();
+  target.getBoundingClientRect = () => ({ top: 0, height: 30 });
+  let sourceItem = { id: "old" }, targetItem = { id: "other" }, dropped;
+  treeOps.attachTreeRowDragDrop(source, sourceItem, { getWidget: () => sourceItem });
+  treeOps.attachTreeRowDragDrop(target, targetItem, {
+    getWidget: () => targetItem, onReparent: payload => { dropped = payload; },
+  });
+  sourceItem = { id: "current" };
+  targetItem = { id: "destination" };
+  const data = {};
+  source.handlers.dragstart({ dataTransfer: { setData(k, v) { data[k] = v; } } });
+  assert.equal(data["text/plain"], "current");
+  target.handlers.drop({ clientY: 1, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(dropped, { id: "current", parent: null, before_id: "destination", after_id: null });
+});
+
 test("locked rows cannot start a tree drag", () => {
   const locked = fakeRow();
   treeOps.attachTreeRowDragDrop(locked, { id: "pinned", type: "label", locked: true }, { isEditEnabled: () => true });
