@@ -174,27 +174,66 @@ test("tree scroll offsets keep selected rows in view without scrolling ancestor 
   assert.equal(TreeView.needsTreeReveal(rows, ["42"], new Set(["1"])), false, "a virtual offscreen item is in the list");
 });
 
-test("long trees mount only the rows near the viewport", () => {
-  const listeners = {};
-  const element = () => ({ style: {}, setAttribute() {} });
+function treeElement() {
+  const classes = new Set();
+  return {
+    style: {}, dataset: {}, attributes: {}, classes,
+    classList: {
+      toggle(name, active) { if (active) classes.add(name); else classes.delete(name); },
+      remove(...names) { for (const name of names) classes.delete(name); },
+    },
+    setAttribute(key, value) { this.attributes[key] = value; },
+    getAttribute(key) { return this.attributes[key]; },
+    get nextSibling() { return this.parent.children[this.parent.children.indexOf(this) + 1]; },
+    get previousSibling() { return this.parent.children[this.parent.children.indexOf(this) - 1]; },
+    remove() { this.removed = true; this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+    replaceWith(other) { other.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = other; },
+  };
+}
+
+function treeHost() {
+  return {
+    clientHeight: 300, scrollTop: 0,
+    replaceChildren(...nodes) {
+      this.children = nodes.flatMap(node => node.rows || [node]);
+      for (const node of this.children) node.parent = this;
+    },
+    insertBefore(fragment, before) {
+      for (const node of fragment.rows) node.parent = this;
+      this.children.splice(this.children.indexOf(before), 0, ...fragment.rows);
+    },
+    querySelectorAll() { return this.children.filter(node => node.dataset.widget); },
+    addEventListener(type, fn) { this[type] = fn; },
+    removeEventListener(type, fn) { if (this[type] === fn) delete this[type]; },
+  };
+}
+
+function withTreeDom(run) {
   const saved = { document: globalThis.document, window: globalThis.window };
-  globalThis.document = { createElement: element, createDocumentFragment: () => ({ rows: [], appendChild(row) { this.rows.push(row); } }) };
-  globalThis.window = { requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {} };
-  try {
-    const host = { clientHeight: 300, scrollTop: 0, mounted: [],
-      replaceChildren(...children) { this.mounted = children; },
-      addEventListener: (type, handler) => { listeners[type] = handler; }, removeEventListener() {} };
+  globalThis.document = { createElement: treeElement, createDocumentFragment: () => ({ rows: [], appendChild(row) { this.rows.push(row); } }) };
+  globalThis.window = { requestAnimationFrame: (fn) => { fn(); return 0; }, cancelAnimationFrame() {} };
+  try { run(); } finally { Object.assign(globalThis, saved); }
+}
+
+test("long trees mount only the rows near the viewport", () => {
+  withTreeDom(() => {
+    const host = treeHost();
     const rows = Array.from({ length: 1000 }, (_, index) => ({ widget: { id: "w" + index } }));
     const rendered = [];
-    const renderRow = (row) => { rendered.push(row.widget.id); return row.widget.id; };
+    const renderRow = ({ widget }) => {
+      rendered.push(widget.id);
+      const el = treeElement();
+      el.dataset.widget = widget.id;
+      return el;
+    };
     TreeView.mountWidgetRows(host, rows, renderRow, 0);
     assert.equal(rendered.length, 30, "10 visible rows plus the overscan, not 1000");
-    assert.equal(host.mounted[0].style.height, "0px");
-    assert.equal(host.mounted[2].style.height, (970 * 30) + "px");
+    assert.equal(host.children[0].style.height, "0px");
+    assert.equal(host.children.at(-1).style.height, (970 * 30) + "px");
     host.scrollTop = 15000;
-    listeners.scroll();
+    host.scroll();
     assert.equal(rendered.at(-1), "w519");
-    assert.equal(host.mounted[0].style.height, (490 * 30) + "px");
+    assert.equal(host.children[0].style.height, (490 * 30) + "px");
 
     const savedObserver = globalThis.ResizeObserver;
     try {
@@ -205,13 +244,10 @@ test("long trees mount only the rows near the viewport", () => {
         disconnect() { disconnected = true; }
       };
       const measured = {
+        ...treeHost(),
         get clientHeight() { reads++; return height; },
         get scrollTop() { reads++; return position; },
         set scrollTop(value) { position = value; },
-        querySelectorAll() { return []; },
-        replaceChildren() {},
-        addEventListener(type, fn) { this[type] = fn; },
-        removeEventListener() {},
       };
       TreeView.mountWidgetRows(measured, rows, renderRow, 0, [], { top: 0, height });
       TreeView.updateTreeSelectionOnly(measured, ["w5"]);
@@ -231,9 +267,9 @@ test("long trees mount only the rows near the viewport", () => {
       globalThis.ResizeObserver = savedObserver;
     }
 
-    const small = { ...host, mounted: [], replaceChildren(...children) { this.mounted = children; } };
+    const small = treeHost();
     TreeView.mountWidgetRows(small, rows.slice(0, 200), renderRow, 12);
-    assert.equal(small.mounted.length, 200, "short trees are mounted whole");
+    assert.equal(small.children.length, 200, "short trees are mounted whole");
     assert.equal(small.scrollTop, 12);
     let writes = 0;
     const short = { clientHeight: 360, set scrollTop(value) { writes++; },
@@ -249,15 +285,73 @@ test("long trees mount only the rows near the viewport", () => {
     };
     TreeView.mountWidgetRows(restored, rows, renderRow, 1200, ["w42"]);
     assert.deepEqual(events, ["measure", "mount", "scroll 1200"]);
-    assert.equal(restored.mounted[1].rows[12], "w42");
+    assert.equal(restored.mounted[1].rows[12].dataset.widget, "w42");
     events.length = 0;
     const reduced = { replaceChildren: restored.replaceChildren, set scrollTop(value) { events.push("scroll " + value); } };
     TreeView.mountWidgetRows(reduced, rows.slice(0, 11), renderRow, 0, ["w0"], { height: 300, top: 1200 });
     assert.deepEqual(events, ["scroll 0", "mount"]);
-  } finally {
-    globalThis.document = saved.document;
-    globalThis.window = saved.window;
-  }
+  });
+});
+
+test("virtual tree keeps overlapping rows mounted and reuses at most one extra window", () => {
+  withTreeDom(() => {
+    const host = treeHost();
+    const rows = Array.from({ length: 2000 }, (_, i) => ({ widget: { id: "w" + i } }));
+    let rendered = 0;
+    const render = ({ widget }) => {
+      rendered++;
+      const row = treeElement();
+      row.dataset.widget = widget.id;
+      row.text = widget.text;
+      return row;
+    };
+    TreeView.mountWidgetRows(host, rows, render, 0);
+    const state = host.__virtualTree;
+    const scroll = n => {
+      host.scrollTop = n * 30;
+      host.scroll();
+      const start = Math.max(0, n - 10);
+      assert.deepEqual(host.querySelectorAll().map(row => row.dataset.widget),
+        rows.slice(start, start + 30).map(row => row.widget.id));
+    };
+    const first = host.children[1], focused = host.children[18];
+    TreeView.updateTreeSelectionOnly(host, ["w0"]);
+    first.classes.add("drop-before");
+    scroll(11);
+    assert.equal(rendered, 31);
+    assert.equal(host.children[17], focused);
+    assert.ok(!focused.removed, "a focused overlapping row stays in the DOM");
+    scroll(0);
+    assert.equal(host.children[1], first);
+    assert.ok(first.classes.has("active"));
+    assert.ok(!first.classes.has("drop-before"));
+    TreeView.updateTreeSelectionOnly(host, ["w500"]);
+    scroll(0);
+    assert.equal(host.children[1], first);
+    assert.equal(first.getAttribute("aria-selected"), "false");
+    assert.ok(!first.classes.has("active"));
+    assert.equal(rendered, 61, "the previous window was reused");
+    scroll(500);
+    const widgets = rows.map(row => row.widget);
+    widgets[0] = { id: "w0", text: "updated while parked" };
+    widgets[500] = { id: "w500", text: "visible edit" };
+    assert.ok(state.refreshFlatRows(widgets));
+    assert.equal(host.children[11].text, "visible edit");
+    scroll(0);
+    assert.notEqual(host.children[1], first);
+    assert.equal(host.children[1].text, "updated while parked");
+    const updated = host.children[1];
+    scroll(500);
+    scroll(1000);
+    scroll(0);
+    assert.notEqual(host.children[1], updated, "old windows were evicted");
+    const before = host.children[1];
+    assert.equal(state.refreshFlatRows(widgets.toReversed()), false);
+    TreeView.mountWidgetRows(host, rows, render, 0);
+    assert.notEqual(host.children[1], before, "a new projection never inherits row listeners");
+    state.mount(4500, 300);
+    assert.equal(host.children[1].dataset.widget, "w0", "old scroll callbacks cannot mutate a new tree");
+  });
 });
 
 const PreviewMode = require(path.join(web, "preview_mode_commands.js"));

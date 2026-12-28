@@ -191,6 +191,36 @@ class RuntimePreview(PreviewCompiler):
                             if font_design.get("project_font") else {})))
         return scene
 
+    def _recover_preview_program(self, request: dict[str, Any]) -> bool:
+        """Recover a missing indexed-edit base without reloading the document and scene."""
+        revision = request.get("document_revision")
+        if (type(revision) is not int or self._canvas_bridge.revision != self._document.revision
+                or self.run_mode or self._edit_scope or self.preview_state_mode != "default"):
+            return False
+        release = project_target(self._document.spec).release
+        scope = self._resources.token
+        if (request.get("page") != self.current_page or request.get("resource_scope") != scope
+                or request.get("lvgl_release") != release):
+            return False
+        if revision < self._document.revision:
+            # The ordered document stream has advanced. The next preview
+            # carries its own generation and can request recovery if needed.
+            return True
+        context = (self.current_page, scope, self._runtime_state_revision, self._run_epoch, release)
+        frame = self._previous_design_frame
+        if (revision != self._document.revision or not frame or frame[:2] != (context, revision)
+                or not frame[2] or frame[2]["generation"] != request.get("preview_generation")):
+            return False
+        # The compiler replaces this immutable frame as a unit. Send it
+        # inline, so subsequent edits cannot overtake another ticket fetch.
+        self._canvas_host.post_json({
+            "type": "preview_program", "protocol": 2, "lvgl_release": release,
+            "document_revision": revision, "runtime_revision": self._runtime_state_revision,
+            "run_input_sequence": self._run_input_sequence, "page": self.current_page,
+            "preview_generation": frame[2]["generation"], "program": frame[2],
+        })
+        return True
+
     def _on_bridge_outbound(self, message: dict[str, Any]) -> None:
         if message.get("type") in {"load", "patch"}:
             try:

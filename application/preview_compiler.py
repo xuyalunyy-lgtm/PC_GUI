@@ -132,7 +132,36 @@ def _merge_pixel_edits(earlier, later):
     return merged
 
 
+_MAX_SKIPPED_SLOTS = 128
+
+
+class _PreviewSlots(NamedTuple):
+    """Only retain indices across skipped frames, never another program."""
+    published: tuple
+    compiled: tuple
+    indices: tuple[int, ...]
+
+    def extend(self, base, current, edits):
+        if self.compiled != base or self.published[0] != current[0]:
+            return None
+        indices = set(self.indices)
+        indices.update(index for index, _ in edits)
+        if len(indices) > _MAX_SKIPPED_SLOTS:
+            return None  # Large batches use the ordinary full program.
+        return _PreviewSlots(self.published, current, tuple(sorted(indices)))
+
+    def wire(self, program, delta):
+        # Text and geometry ops are absolute. Read the final version at
+        # each index, including fresh generation markers, in program order.
+        edits = [(index, program["ops"][index]) for index in self.indices]
+        ops = [op for _, op in edits if op["op"] in {"set_geometry", "set_text"}]
+        return edits, {**delta, "base_generation": self.published[2], "ops": ops,
+                       "reasons": sorted({op["op"] for op in ops})}
+
+
 class PreviewCompiler:
+    _skipped_preview_slots: _PreviewSlots | None = None
+
     def _convert_preview_fonts(self, batch: _FontSubset, design: dict) -> None:
         """One converter at a time. Completing a subset never mounts or publishes it."""
         from infrastructure.font_tools import prune_preview_font_cache
@@ -429,6 +458,8 @@ class PreviewCompiler:
                     (snapshot, requested_revision, requested_page, requested_runtime_revision,
                      requested_input_sequence, resources, requested_release, font_design, context, edits,
                      base_revision, page_preview) = pending
+                    skipped = self._skipped_preview_slots
+                    self._skipped_preview_slots = None
                     started = time.perf_counter()
                     try:
                         with self._preview_compile_lock:
@@ -449,6 +480,15 @@ class PreviewCompiler:
                     self._record_runtime_metric("preview_compile_ms", elapsed_ms)
                     with self._preview_compile_state_lock:
                         has_newer_request = self._preview_compile_pending is not None
+                    direct = False
+                    slots = None
+                    op_edits = compiled.get("op_edits")
+                    if op_edits and context and self._canvas_bridge.supports_preview_edits:
+                        base = (context, base_revision, compiled["preview_delta"]["base_generation"])
+                        current = (context, requested_revision, compiled["preview_program"]["generation"])
+                        direct = base == self._published_preview_base
+                        if not direct and skipped and skipped.published == self._published_preview_base:
+                            slots = skipped.extend(base, current, op_edits)
                     current_runtime_revision = int(self._runtime_state_revision)
                     if (self._closing or
                         requested_revision != int(self._document.revision)
@@ -458,6 +498,9 @@ class PreviewCompiler:
                         or requested_runtime_revision != current_runtime_revision
                         or has_newer_request
                     ):
+                        if direct and len(op_edits) <= _MAX_SKIPPED_SLOTS:
+                            slots = _PreviewSlots(base, current, tuple(index for index, _ in op_edits))
+                        self._skipped_preview_slots = slots
                         continue
                     payload = {
                         "type": "preview_program",
@@ -475,14 +518,12 @@ class PreviewCompiler:
                         "error": compiled.get("preview_error") or compiled.get("preview_font_error") or "",
                         "metrics": {"preview_compile_ms": round(elapsed_ms, 3)},
                     }
-                    # The compiler can advance while a newer request suppresses publication.
-                    # Never ask the browser to reconstruct a frame it was not sent.
-                    base_generation = (compiled.get("preview_delta") or {}).get("base_generation")
-                    if (compiled.get("op_edits") and self._canvas_bridge.supports_preview_edits
-                            and self._published_preview_base == (context, base_revision, base_generation)):
-                        # Preserve full programs for older hosts and every resync.
+                    if slots:
+                        op_edits, payload["preview_delta"] = slots.wire(payload["program"], payload["preview_delta"])
+                        base_revision = slots.published[1]
+                    if direct or slots:
                         payload.pop("program")
-                        payload.update(op_edits=compiled["op_edits"], resource_scope=resources.token,
+                        payload.update(op_edits=op_edits, resource_scope=resources.token,
                                        preview_base_revision=base_revision)
                     if self._canvas_host is not None:
                         self._canvas_host.post_json(payload)

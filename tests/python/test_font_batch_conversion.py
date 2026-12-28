@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import struct
 import tempfile
 import time
 import unittest
@@ -91,6 +92,42 @@ class FontBatchConversionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"转换失败（18px）: .*doesn't have any characters"):
             _run_font_jobs(jobs, self.node, self.converter)
         self.assertTrue(jobs[0].output.is_file())
+
+    def test_preview_worker_rereads_a_same_size_face_with_unchanged_timestamp(self) -> None:
+        # The CLI gets underline thickness from OpenType, while glyphs come
+        # from FreeType. Both need to see the same bytes after a replacement.
+        font = self.root / "SourceHanSansSC-Regular.otf"
+        data = bytearray((FONT_DIR / font.name).read_bytes())
+        font.write_bytes(data)
+        original = font.stat()
+        output = self.root / "preview.bin"
+        args = _conversion_args(font, 20, "4", "bin", output, _font_range_args(TEXT, font),
+                                named=False, compress=False)
+        job = _FontJob("20px", font, output, args, "failed: ")
+        worker = font_tools.PreviewFontConverter()
+        self.addCleanup(worker.close)
+
+        def convert() -> bytes:
+            self.assertTrue(worker.convert([job], self.node, self.converter, None))
+            content = output.read_bytes()
+            output.unlink()
+            return content
+
+        first = convert()
+        process = worker._process
+        self.assertEqual(convert(), first)
+        count, = struct.unpack_from(">H", data, 4)
+        entries = struct.iter_unpack(">4sIII", data[12:12 + count * 16])
+        post = next(offset for tag, _, offset, _ in entries if tag == b"post")
+        struct.pack_into(">h", data, post + 10, 350)  # post.underlineThickness
+        font.write_bytes(data)
+        os.utime(font, ns=(original.st_atime_ns, original.st_mtime_ns))
+        changed = convert()
+        self.assertIs(worker._process, process)
+        self.assertNotEqual(changed, first)
+        reference = _run_cancellable([self.node, self.converter, *args])
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        self.assertEqual(output.read_bytes(), changed)
 
     def test_all_sizes_and_formats_convert_in_one_node_process(self) -> None:
         spec = _spec(_label("body", "正文"), _label("title", "标题", 24), _label("note", "注释", 18))

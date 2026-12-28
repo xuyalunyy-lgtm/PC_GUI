@@ -89,7 +89,9 @@ const cli = require(path.join(root, 'lib', 'cli'));
 const parse = opentype.parse;
 let parsed = null;  // jobs arrive grouped by font: keep only the last parsed font
 let lowMemory = false;
+let previewBytes = null;
 opentype.parse = function (buffer, options) {
+  if (previewBytes && buffer === previewBytes) buffer = previewBytes.buffer;
   const digest = crypto.createHash('sha256').update(new Uint8Array(buffer)).digest('hex');
   if (!parsed || parsed.digest !== digest || parsed.options !== options || parsed.lowMemory !== lowMemory) {
     parsed = null;
@@ -112,6 +114,32 @@ const describe = err => err instanceof AppError ? err.message.trim() : String(er
   if (process.argv[3] !== '--preview') {
     return run(JSON.parse(fs.readFileSync(process.argv[3], 'utf8')));
   }
+  // lv_font_conv copies a Node Buffer into an ArrayBuffer for each size. Give
+  // FreeType a Uint8Array and OpenType its backing store instead. Jobs in this
+  // worker are sequential, so refill the same storage before each conversion.
+  // Always hash the new bytes, even if the file size and timestamp are unchanged.
+  const readFile = fs.readFileSync;
+  fs.readFileSync = function (file, ...options) {
+    if (!lowMemory || file !== previewFont || options.length) return readFile(file, ...options);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (!previewBytes || previewBytes.length !== size) previewBytes = new Uint8Array(size);
+      let offset = 0;
+      while (offset < size) {
+        const n = fs.readSync(fd, previewBytes, offset, size - offset, null);
+        if (!n) break;
+        offset += n;
+      }
+      if (offset === size && fs.fstatSync(fd).size === size) return previewBytes;
+    } finally {
+      fs.closeSync(fd);
+    }
+    // A concurrent replacement or truncation needs a fresh read.
+    previewBytes = null;
+    parsed = null;
+    return readFile(file);
+  };
   // Sequential requests only. Retain the last parsed face between keystrokes,
   // and release it even if the editor never sends another request.
   const idleMs = Number(process.argv[5]);

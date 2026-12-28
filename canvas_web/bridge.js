@@ -275,7 +275,11 @@
           if (!base || base.release !== release || base.revision !== baseRevision || baseRevision >= revision
               || base.program.generation !== message.preview_delta?.base_generation
               || base.program.initial_page !== message.page || base.program.resource_scope !== message.resource_scope) {
-            this.requestFullSync();
+            // The document patch is current. Only the preview lost its base
+            // (e.g. a superseded fetch). Older hosts still do a full sync.
+            this.push({ type: "request_full_sync", preview_only: true, document_revision: revision,
+              preview_generation: message.preview_generation, page: message.page,
+              resource_scope: message.resource_scope, lvgl_release: release });
             return;
           }
           const ops = base.program.ops.slice();

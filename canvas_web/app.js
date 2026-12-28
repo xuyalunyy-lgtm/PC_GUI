@@ -276,26 +276,55 @@
       && delta.base_generation === paintedFrame.generation && previewRuntime.generation === delta.base_generation;
   }
 
+  // A burst of edits can advance the bridge past the last painted generation.
+  // Indexed edits share the immutable handle table and unchanged op objects.
+  // Recover just the final absolute values instead of rebuilding the page.
+  function rebaseIndexedEdits(program, delta) {
+    if (!delta?.indexed || delta.kind !== "hot" || !Number.isFinite(delta.base_generation)
+        || previewTarget.runMode || !paintedFrame?.settled
+        || delta.base_generation <= paintedFrame.generation || delta.base_generation >= program.generation
+        || previewRuntime?.generation !== paintedFrame.generation) return delta;
+    const previous = paintedFrame.program;
+    if (!program.handles || program.handles !== previous.handles
+        || program.ops.length !== previous.ops.length) return delta;
+    const ops = [];
+    for (let i = 0; i < program.ops.length; ++i) {
+      const op = program.ops[i];
+      const old = previous.ops[i];
+      if (op === old) continue;
+      if (op.op !== old.op || op.handle !== old.handle) return delta;
+      if (op.op === "reset" || op.op === "begin_page") continue;
+      if (op.op !== "set_geometry" && op.op !== "set_text") return delta;
+      ops.push(op);
+    }
+    return { ...delta, base_generation: paintedFrame.generation, ops };
+  }
+
+  function waitForSelectionPaint(frame) {
+    if (frame.target.runMode || (!frame.retryPending && canApplyDelta(frame))) return 0;
+    // Preserve the single interval for edits on the mounted page. During
+    // page changes the first click can be followed by another before the
+    // background rebuild starts. Allow at most two intervals in that case.
+    const now = performance.now();
+    if (lastSelectionAt + 16 <= now) return 0;
+    frame.selectionDeadline ??= lastSelectionAt + (paintedFrame?.target.page === frame.target.page ? 16 : 32);
+    return Math.max(0, Math.min(lastSelectionAt + 16, frame.selectionDeadline) - now);
+  }
+
   function resumeWasmProgram() {
     const frame = requestedFrame;
     if (!wasmReady || !frame || !isCurrentRequest(frame) || !canApplyWasmFrame(frame) || frame.applying) return;
-    if (!frame.retryPending && (paintedFrame === frame || frame.failed)) return;
-    // A full page rebuild validates thousands of operations before it yields.
-    // Leave the first display interval to the selection and inspector. Budget
-    // this only once per request, even during a stream of clicks.
-    if (!frame.target.runMode && (frame.retryPending || !canApplyDelta(frame)) && !frame.selectionYielded) {
-      const remaining = 16 - (performance.now() - lastSelectionAt);
-      if (remaining > 0) {
-        frame.selectionYielded = true;
-        frame.waitingForSelection = true;
-        setTimeout(() => {
-          frame.waitingForSelection = false;
-          if (requestedFrame === frame) resumeWasmProgram();
-        }, remaining);
-        return;
-      }
+    if (frame.waitingForSelection || (!frame.retryPending && (paintedFrame === frame || frame.failed))) return;
+    const remaining = waitForSelectionPaint(frame);
+    if (remaining > 0) {
+      frame.waitingForSelection = true;
+      setTimeout(() => {
+        frame.waitingForSelection = false;
+        if (requestedFrame === frame) resumeWasmProgram();
+      }, Math.ceil(remaining));
+      return;
     }
-    if (!frame.waitingForSelection) applyWasmProgram(frame, !!frame.retryPending);
+    applyWasmProgram(frame, !!frame.retryPending);
   }
 
   function updatePreviewTarget(documentRevision, nextScene) {
@@ -528,7 +557,8 @@
       clearTimeout(fontRetryTimer);
       fontRetryTimer = 0;
     }
-    requestedFrame = { target: previewTarget, generation, program, delta, inputSequence, settled: false, failed: false };
+    requestedFrame = { target: previewTarget, generation, program, delta: rebaseIndexedEdits(program, delta),
+      inputSequence, settled: false, failed: false };
     resumeWasmProgram();
   }
 
@@ -547,7 +577,7 @@
     try {
       const options = {
         isCurrent: () => isCurrentRequest(frame),
-        canStart: () => canApplyWasmFrame(frame),
+        canStart: () => canApplyWasmFrame(frame) && !waitForSelectionPaint(frame),
         onPaint: () => { if (isCurrentRequest(frame)) paintedFrame = frame; },
         retryFonts: fontRetry,
         yieldToUi: !frame.target.runMode,

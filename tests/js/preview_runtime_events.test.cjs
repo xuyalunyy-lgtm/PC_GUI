@@ -737,6 +737,47 @@ test("a running WASM overlay defers DOM widgets and restores the latest scene on
   } finally { h.destroy(); }
 });
 
+test("coalesced indexed edits preserve both widgets when the intermediate preview missed its paint", async () => {
+  const h = previewHarness();
+  const ops = [{ op: "reset", generation: 1 }];
+  for (const handle of [1, 2]) {
+    ops.push({ op: "create", kind: "button", object_id: "btn" + handle, handle },
+      { op: "attach", handle, parent: 0 },
+      { op: "set_geometry", handle, x: 4, y: handle === 1 ? 4 : 32, w: 24, h: 22 },
+      { op: "apply_style", handle, name: "bg_color", value: { kind: "color", rgb: 0x2468ae } });
+  }
+  ops.push({ op: "commit" });
+  const program = { version: 2, generation: 1, resource_scope: "design", screen: { width: 80, height: 60 },
+    initial_page: "main", ops, handles: { btn1: 1, btn2: 2 } };
+  const frame = { type: "preview_program", page: "main", runtime_revision: 0, resource_scope: "design" };
+  const advance = (revision, index) => {
+    h.send({ type: "patch", revision, base_revision: revision - 1, operations: [], scene: overlay(0) });
+    const move = { ...ops[index], x: 46 };
+    h.send({ ...frame, document_revision: revision, preview_generation: revision,
+      preview_delta: { kind: "hot", base_generation: revision - 1, generation: revision, ops: [move] },
+      op_edits: [[0, { op: "reset", generation: revision }], [index, move]] });
+  };
+  try {
+    h.send(loadPreview("design", 1, 0));
+    h.send({ ...frame, document_revision: 1, program });
+    h.load.resolve();
+    await h.start();
+    await h.waitForApply();
+    const pixel = (x, y) => Array.from(h.runtime().copyFrame().slice((80 * y + x) * 4, (80 * y + x) * 4 + 3));
+    const color = pixel(16, 15);
+    assert.notDeepEqual(pixel(58, 15), color);
+    advance(2, 3);
+    advance(3, 7);
+    await h.waitForApply();
+    assert.equal(h.snapshot().painted_generation, 3);
+    assert.equal(h.runtime().getDiagnostics().last_apply_mode, "delta");
+    assert.deepEqual(pixel(58, 15), color);
+    assert.deepEqual(pixel(58, 43), color);
+    assert.notDeepEqual(pixel(16, 15), color);
+    assert.equal(ops[3].x, 4);
+  } finally { h.destroy(); }
+});
+
 test("matching native switch and checkbox echoes advance the frame without forcing a refresh", async () => {
   const h = previewHarness();
   const program = (generation, states) => ({
@@ -1086,6 +1127,29 @@ test("a selection gives a full preview only the remaining 16 ms, even during con
   h.send(switchProgram(3, 3, false));
   await h.waitForApply();
   assert.equal(h.snapshot().painted_generation, 3, "an expired selection must not defer the next program");
+});
+
+test("a second click during a page change can yield the rebuild for at most two intervals", async t => {
+  const h = await selectionPreview(t);
+  const click = () => h.bridge.intent({ type: "select", ids: ["enabled"] });
+  h.send({ type: "scene", revision: 12, options: { page: "next" }, scene: overlay(2, "next") });
+  const next = switchProgram(2, 2, true);
+  next.page = next.program.initial_page = "next";
+  click();
+  h.send(next);
+  assert.deepEqual([...h.timers.values()], [16]);
+  h.advance(14);
+  click();
+  h.advance(2);
+  assert.deepEqual([...h.timers.values()], [30]);
+  h.advance(13);
+  click();
+  h.advance(1);
+  assert.deepEqual([...h.timers.values()], [32]);
+  h.advance(2);
+  await h.waitForApply();
+  assert.ok(h.accepted());
+  assert.equal(h.snapshot().painted_page, "next");
 });
 
 test("a delayed canvas selection cannot paint the old page or start the next page early", async t => {

@@ -422,7 +422,10 @@ internal static class Program
                         // Keep GPU compositing, but rasterize UI tiles on CPU. On a cold
                         // profile, compiling the first selection's shaders can block
                         // the compositor for hundreds of milliseconds after UI updates.
-                        AdditionalBrowserArguments = "--disable-gpu-rasterization"
+                        // Limit each V8 young-generation semi-space to 4 MiB for
+                        // temporary preview data. Keep normal old-generation growth
+                        // for large projects and latency-sensitive tree clicks.
+                        AdditionalBrowserArguments = "--disable-gpu-rasterization --js-flags=--max-semi-space-size=4"
                     });
                 await web.EnsureCoreWebView2Async(env);
                 core = web.CoreWebView2;

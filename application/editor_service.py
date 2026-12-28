@@ -510,6 +510,9 @@ class EditorService(
             return
         if kind in {"request_ui_sync", "ready", "request_full_sync"}:
             with self._timed_command_lock(f"host:{kind}"):
+                if kind == "request_full_sync" and message.get("preview_only") is True:
+                    if self._recover_preview_program(message):
+                        return
                 if kind != "request_ui_sync":
                     self._canvas_bridge.handle_web_message(message)
                 if kind != "request_full_sync":

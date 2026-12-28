@@ -165,7 +165,15 @@
     return Math.min(limit, Math.max(0, target));
   }
 
+  function syncRowSelection(row, selected) {
+    const active = selected.has(row.dataset.widget);
+    row.classList.toggle("active", active);
+    if (row.getAttribute("aria-selected") !== String(active)) row.setAttribute("aria-selected", String(active));
+  }
+
   function updateTreeSelectionOnly(host, selectedIds) {
+    const selected = new Set(selectedIds || []);
+    if (host.__virtualTree) host.__virtualTree.selected = selected;
     if (host.__treeRows && selectedIds?.length) {
       // Reusing the last mounted viewport avoids forcing a layout of the
       // inspector on every click. Scroll and resize invalidate it below.
@@ -177,12 +185,7 @@
         host.__virtualTree?.mount(target, height);
       }
     }
-    const selected = new Set(selectedIds || []);
-    host.querySelectorAll(".widget-tree-row").forEach((row) => {
-      const active = selected.has(row.dataset.widget);
-      row.classList.toggle("active", active);
-      if (row.getAttribute("aria-selected") !== String(active)) row.setAttribute("aria-selected", String(active));
-    });
+    host.querySelectorAll(".widget-tree-row").forEach(row => syncRowSelection(row, selected));
   }
 
   function mountWidgetRows(host, rows, renderRow, scrollTop, selectedIds, viewport) {
@@ -210,8 +213,29 @@
     const bottom = document.createElement("div");
     top.setAttribute("aria-hidden", "true");
     bottom.setAttribute("aria-hidden", "true");
+    // Rows own their widget's listeners and icons. Keep one extra window of
+    // detached rows only within this projection (page, order and filter).
+    const parked = new Map();
+    function park(index, element) {
+      element.remove();
+      parked.set(index, element);
+    }
+    function fragment(first, last) {
+      const frag = document.createDocumentFragment();
+      for (let i = first; i < last; ++i) {
+        const row = parked.get(i);
+        if (row) {
+          parked.delete(i);
+          row.classList.remove("is-tree-dragging", "drop-before", "drop-after", "drop-inside");
+          syncRowSelection(row, state.selected);
+        }
+        frag.appendChild(row || renderRow(rows[i]));
+      }
+      return frag;
+    }
     const state = {
       rows,
+      selected: new Set(selectedIds || []),
       rowHeight,
       top,
       bottom,
@@ -230,6 +254,7 @@
         }
         if (changed.length > 32) return false;
         for (const index of changed) {
+          parked.delete(index);
           rows[index] = { ...rows[index], widget: widgets[index] };
           if (index >= state.start && index < state.end) {
             // The leading spacer occupies child 0.
@@ -239,18 +264,27 @@
         return true;
       },
       mount(scroll = host.scrollTop, viewport = host.clientHeight) {
+        if (host.__virtualTree !== state) return;
         if (state.observer) state.viewport = { top: scroll, height: viewport };
         const count = Math.max(1, Math.ceil(viewport / rowHeight) + 20);
         const start = Math.max(0, Math.floor(scroll / rowHeight) - 10);
         const end = Math.min(rows.length, start + count);
+        const { start: oldStart, end: oldEnd } = state;
         if (start === state.start && end === state.end) return;
         state.start = start;
         state.end = end;
         top.style.height = (start * rowHeight) + "px";
         bottom.style.height = Math.max(0, (rows.length - end) * rowHeight) + "px";
-        const frag = document.createDocumentFragment();
-        for (let i = start; i < end; i += 1) frag.appendChild(renderRow(rows[i]));
-        host.replaceChildren(top, frag, bottom);
+        if (oldStart < 0) {
+          host.replaceChildren(top, fragment(start, end), bottom);
+          return;
+        }
+        // Don't detach overlapping rows, including the focused row or button.
+        for (let i = oldStart; i < Math.min(start, oldEnd); i++) park(i, top.nextSibling);
+        for (let i = oldEnd - 1; i >= Math.max(end, oldStart); i--) park(i, bottom.previousSibling);
+        if (start < oldStart) host.insertBefore(fragment(start, Math.min(end, oldStart)), top.nextSibling);
+        if (end > oldEnd) host.insertBefore(fragment(Math.max(start, oldEnd), end), bottom);
+        while (parked.size > count) parked.delete(parked.keys().next().value);
       },
       onScroll() {
         state.viewport = null;

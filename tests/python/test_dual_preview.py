@@ -91,6 +91,39 @@ class DualPreviewTests(unittest.TestCase):
             self.assertEqual(after_style.edits, {"save": {"h": 60}})
             self.assertEqual(edit(9, "y", 50).base_revision, 8)
 
+    def test_preview_only_recovery_reuses_the_current_program_without_reloading_the_project(self):
+        editor = self.editor
+        editor.current_page = "main"
+        for release in ("8.4.0", "9.5.0"):
+            with self.subTest(release=release):
+                doc = SimpleNamespace(spec=project(release), revision=3)
+                program = editor._build_preview_program(doc.spec, "main", editor._resources)["preview_program"]
+                scope = editor._resources.token
+                context = ("main", scope, editor._runtime_state_revision, editor._run_epoch, release)
+                editor._previous_design_frame = (context, doc.revision, program)
+                request = {"type": "request_full_sync", "preview_only": True, "document_revision": 3,
+                           "preview_generation": program["generation"], "page": "main",
+                           "lvgl_release": release, "resource_scope": scope}
+                with (patch.object(editor, "_document", doc), patch.object(editor, "_canvas_host") as host,
+                      patch.object(editor._canvas_bridge, "revision", 3),
+                      patch.object(editor._canvas_bridge, "request_full_sync") as reload_project):
+                    editor.handle_host_message(request)
+                    host.post_json.assert_called_once()
+                    sent = host.post_json.call_args.args[0]
+                    self.assertEqual(sent["type"], "preview_program")
+                    self.assertIs(sent["program"], program)
+                    self.assertNotIn("op_edits", sent)
+                    self.assertNotIn("snapshot", sent)
+                    host.reset_mock()
+                    editor.handle_host_message(dict(request, document_revision=2))
+                    reload_project.assert_not_called()
+                    for changes in ({"page": "other"}, {"resource_scope": "other"}, {"preview_generation": -1},
+                                    {"lvgl_release": "other"}, {"preview_only": False}):
+                        editor.handle_host_message(dict(request, **changes))
+                        reload_project.assert_called_once()
+                        reload_project.reset_mock()
+                    host.post_json.assert_not_called()
+
     def test_suppressed_compile_is_never_a_browser_delta_base(self):
         editor = self.editor
         editor.current_page = "main"
