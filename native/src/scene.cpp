@@ -90,7 +90,7 @@ struct ImageBudget {
     }
 };
 
-QString prepareImage(QJsonObject &w,ImageBudget &budget){
+QString prepareImage(QJsonObject &w,ImageBudget &budget,const SceneImageCache::Entry &previous){
     const int width=w.value("w").toInt(),height=w.value("h").toInt();
     if(width<1||height<1||width>2047||height>2047||
        !validNumber(w,"imageWidth",1,4096)||!validNumber(w,"imageHeight",1,4096))
@@ -112,6 +112,12 @@ QString prepareImage(QJsonObject &w,ImageBudget &budget){
     const int sourceBytes=srcW*srcH*4;
     const auto issue=budget.reserve(count*sourceBytes,count*width*height*4);
     if(!issue.isEmpty())return issue;
+    // Count every instance even on a hit. The input already includes the
+    // effective layout and all overrides, including the full frame sequence.
+    if(w==previous.input){
+        w=previous.output;
+        return {};
+    }
     const bool resize=width!=srcW||height!=srcH;
     QJsonArray scaled;
     for(int index=0;index<count;++index){
@@ -220,6 +226,9 @@ QVector<QRect> place(const QJsonArray &children,QRect area,const QJsonObject &pa
 }
 
 struct Resolver {
+    const SceneImageCache::Images *cached=nullptr;
+    SceneImageCache::Images prepared;
+    QString imageScope;
     QSet<QString> videoIds;
     QHash<QString,QJsonObject> definitions;
     QSet<QString> active,used;
@@ -307,8 +316,11 @@ struct Resolver {
                 auto err=controlError(w);
                 if(!err.isEmpty())return reject(path,err);
                 if(type=="image"){
-                    const auto imageError=prepareImage(w,imageBudget);
+                    const auto key=qMakePair(imageScope,path);
+                    auto input=cached?w:QJsonObject{};
+                    const auto imageError=prepareImage(w,imageBudget,cached?cached->value(key):SceneImageCache::Entry{});
                     if(!imageError.isEmpty())return reject(path,imageError);
+                    if(cached)prepared.insert(key,SceneImageCache::Entry{std::move(input),w});
                 }
                 if(type=="textarea")inputs.insert(id,out.size());
                 if(type=="keyboard")keyboards.append(out.size());
@@ -350,10 +362,11 @@ struct Resolver {
 };
 }
 
-QJsonObject resolveProject(const QJsonObject &project,QString *error){
+QJsonObject resolveProject(const QJsonObject &project,QString *error,SceneImageCache *cache){
     if(error)error->clear();
     auto fail=[&](const QString &reason){if(error)*error=reason;return QJsonObject{};};
     Resolver resolver;
+    if(cache)resolver.cached=&cache->images;
     if(project.contains("videos")&&!project["videos"].isArray())return fail("视频资源列表无效");
     qint64 bytes=0;
     for(auto item:project["videos"].toArray()){
@@ -382,6 +395,7 @@ QJsonObject resolveProject(const QJsonObject &project,QString *error){
     QJsonArray pages;
     for(auto value:project["pages"].toArray()){
         auto pg=value.toObject();QJsonArray out;
+        resolver.imageScope="page/"+pg.value("id").toString();
         if(!resolver.children(pg,{0,0,width,height},{},out))return fail(pg["id"].toString()+"/"+resolver.error);
         int videos=0;
         if(!resolver.videoIds.isEmpty())for(auto v:out){
@@ -401,8 +415,10 @@ QJsonObject resolveProject(const QJsonObject &project,QString *error){
             if(field.key()!="widgets")host[field.key()]=field.value();
         const QRect area(0,0,root["w"].toInt(width),root["h"].toInt(height));
         QJsonArray ignored;
+        resolver.imageScope="component/"+i.key();
         if(!resolver.children(host,area,{},ignored))return fail(i.key()+"/"+resolver.error);
     }
+    if(cache)cache->images=std::move(resolver.prepared);
     auto next=project;next["pages"]=pages;next.remove("components");return next;
 }
 }

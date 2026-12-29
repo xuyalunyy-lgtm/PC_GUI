@@ -268,6 +268,53 @@ private slots:
         QVERIFY(!reopened.dirty());
     }
 
+    void cachedImageMatchesUncachedResolutionAcrossEdits()
+    {
+        auto image = animatedImage();
+        auto input = withChildren(project(), {image});
+        auto other = image;
+        other["pixels"] = pixels("1234abcd");
+        auto second = input.value("pages").toArray().first().toObject();
+        second["id"] = "detail";
+        second["widgets"] = QJsonArray{other};
+        auto pages = input.value("pages").toArray();
+        pages.append(second);
+        input["pages"] = pages;
+        // Same scope id and local path as the first page, but unused.
+        input["components"] = QJsonArray{QJsonObject{
+            {"id","home"},{"name","未使用"},{"widgets",QJsonArray{other}}}};
+        Document doc;
+        QString error;
+        QVERIFY2(doc.load(input, &error), qPrintable(error));
+        QVERIFY(doc.select("picture"));
+        const auto original = doc.selectedWidget();
+        QVERIFY(doc.changeProject({{"keepParents", 2}}));
+        QCOMPARE(doc.selectedWidget(), original);
+        QCOMPARE(doc.resolvedProject(), resolveProject(doc.project(), &error));
+        QVERIFY(doc.changeWidget({{"pixels",pixels("ZZZZ1234")}}));
+        QVERIFY(doc.selectedWidget().value("pixels") != original.value("pixels"));
+        const QJsonArray frames{pixels("WXYZ5678"),pixels("abcd1234")};
+        QVERIFY(doc.changeWidget({{"frames",frames}}));
+        QVERIFY(doc.selectedWidget().value("frames") != original.value("frames"));
+        QVERIFY(doc.changeWidget({{"widthPercent",50}}));
+        QVERIFY(doc.changeProject({{"width", 100}}));
+        QCOMPARE(doc.selectedWidget().value("w").toInt(), 50);
+        QCOMPARE(doc.resolvedProject(), resolveProject(doc.project(), &error));
+        const auto valid = doc.resolvedProject();
+        QVERIFY(!doc.changeWidget({{"pixels","invalid"}}));
+        QVERIFY(!doc.changeWidget({{"frames",QJsonArray{"invalid"}}}));
+        QVERIFY(!doc.changeWidget({{"frameMs",0}}));
+        QVERIFY(!doc.changeWidget({{"imageHeight",2}}));
+        QCOMPARE(doc.resolvedProject(), valid);
+        doc.undo.undo();
+        QVERIFY(doc.changeProject({{"keepParents",3}}));
+        QCOMPARE(doc.resolvedProject(), resolveProject(doc.project(), &error));
+        QVERIFY(doc.load(withChildren(project(), {other})));
+        QVERIFY(doc.changeProject({{"keepParents",2}}));
+        QVERIFY(doc.widgetById("picture").value("pixels") != original.value("pixels"));
+        QCOMPARE(doc.resolvedProject(), resolveProject(doc.project(), &error));
+    }
+
     void imageSequenceScalesAllFramesAndPreservesSource()
     {
         Document doc;
@@ -369,15 +416,17 @@ private slots:
         // Sixteen 1024 x 1024 frames would consume exactly 64 MiB. The
         // preceding icon pushes either budget over by one RGBA pixel.
         QString error;
+        SceneImageCache cache;
+        QVERIFY(!resolveProject(withChildren(project(), {icon}), &error, &cache).isEmpty());
         sequence["imageWidth"] = 1024;
         sequence["imageHeight"] = 1024;
-        QVERIFY(resolveProject(withChildren(project(), {icon, sequence}), &error).isEmpty());
+        QVERIFY(resolveProject(withChildren(project(), {icon, sequence}), &error, &cache).isEmpty());
         QVERIFY2(error.contains("原图") && error.contains("64 MiB"), qPrintable(error));
         sequence["imageWidth"] = 1;
         sequence["imageHeight"] = 1;
         sequence["w"] = 1024;
         sequence["h"] = 1024;
-        QVERIFY(resolveProject(withChildren(project(), {icon, sequence}), &error).isEmpty());
+        QVERIFY(resolveProject(withChildren(project(), {icon, sequence}), &error, &cache).isEmpty());
         QVERIFY2(error.contains("布局后") && error.contains("64 MiB"), qPrintable(error));
     }
 

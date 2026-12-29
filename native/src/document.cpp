@@ -65,7 +65,7 @@ static bool validId(const QString &id) {
     return rx.match(id).hasMatch();
 }
 
-static QString validateAndResolve(const QJsonObject &doc,QJsonObject *expanded) {
+static QString validateAndResolve(const QJsonObject &doc,QJsonObject *expanded,SceneImageCache *images=nullptr) {
     if(doc["format"]!=1 || (doc["lvgl"]!="8.4.0" && doc["lvgl"]!="9.5.0"))
         return "请选择原生版格式 1 的 LVGL 8.4.0 或 9.5.0 工程。";
     if(!number(doc["width"],1,2048)||!number(doc["height"],1,2048)||!number(doc["keepParents"],0,16))
@@ -93,7 +93,7 @@ static QString validateAndResolve(const QJsonObject &doc,QJsonObject *expanded) 
     }
     if(!pageIds.contains(doc["initialPage"].toString())) return "找不到起始页。";
     QString sceneError;
-    const auto compiled=resolveProject(doc,&sceneError);
+    const auto compiled=resolveProject(doc,&sceneError,images);
     if(!sceneError.isEmpty())return sceneError;
     const auto components=doc["components"].toArray();
     auto checkWidgets=[&](auto &&self,const QJsonArray &widgets,const QString &path,bool definition)->QString{
@@ -146,17 +146,23 @@ QString validate(const QJsonObject &doc) {
 
 class Edit final : public QUndoCommand {
     Document &doc;
-    QJsonObject before, after;
+    // Keep each validated tree next to its source. Adjacent commands share
+    // their common revision via Qt's implicit sharing.
+    QJsonObject before, after, beforeScene, afterScene;
     Document::Location oldView, newView;
 public:
-    Edit(Document &d,QJsonObject next,const Document::Location &dest,const QString &title)
+    Edit(Document &d,QJsonObject next,QJsonObject expanded,const Document::Location &dest,const QString &title)
         : QUndoCommand(title),doc(d),before(d.data),after(std::move(next)),
+          beforeScene(d.resolved),afterScene(std::move(expanded)),
           oldView{d.current,d.selected,d.scale,d.group},newView(dest) {}
-    void undo() override { doc.restore(before,oldView); }
-    void redo() override { doc.restore(after,newView); }
+    void undo() override { doc.restore(before,oldView,beforeScene); }
+    void redo() override { doc.restore(after,newView,afterScene); }
 };
 
-Document::Document(QObject *parent):QObject(parent) { load(exampleProject()); }
+Document::Document(QObject *parent):QObject(parent) {
+    undo.setUndoLimit(64);
+    load(exampleProject());
+}
 
 std::unique_ptr<Document> Document::verificationSnapshot() const {
     // Both trees are from the same validated revision. Qt's copy-on-write
@@ -170,8 +176,10 @@ std::unique_ptr<Document> Document::verificationSnapshot() const {
 
 bool Document::load(QJsonObject project,QString *error,const QString &file) {
     QJsonObject expanded;
-    QString msg=validateAndResolve(project,&expanded);
+    SceneImageCache freshImages;
+    QString msg=validateAndResolve(project,&expanded,&freshImages);
     if(!msg.isEmpty()){if(error)*error=msg;return false;}
+    imageCache=std::move(freshImages);
     state=Design; filename=file;savedDigest.clear();stack.clear(); values={}; scale=100;
     undo.clear();
     // clear() can be a no-op for an unedited import with no clean index.
@@ -251,17 +259,20 @@ void Document::refreshPage() {
 }
 void Document::restore(const QJsonObject &project,const Location &view,const QJsonObject &expanded) {
     const bool swapped=project["lvgl"]!=data["lvgl"];
-    data=project;resolved=expanded.isEmpty()?resolveProject(data,nullptr):expanded;
+    data=project;resolved=expanded;
     current=view.page;selected=view.widget;group=view.group; ++rev;
     if(swapped)++epoch;
     refreshPage();emit contentChanged();
 }
 bool Document::edit(QJsonObject next,QString pageId,QString id,const QString &label) {
     if(state==Running||data==next)return false;
-    auto msg=validate(next);
+    QJsonObject expanded;
+    auto nextImages=imageCache;
+    auto msg=validateAndResolve(next,&expanded,&nextImages);
     if(!msg.isEmpty()){emit message(msg);return false;}
+    imageCache=std::move(nextImages);
     auto selection=pageId==current&&id==selected?group:QStringList{};
-    undo.push(new Edit(*this,next,{pageId,id,scale,selection},label));
+    undo.push(new Edit(*this,std::move(next),std::move(expanded),{pageId,id,scale,selection},label));
     return true;
 }
 

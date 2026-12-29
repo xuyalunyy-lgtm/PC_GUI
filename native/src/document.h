@@ -1,5 +1,6 @@
 #pragma once
 
+#include "scene.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSize>
@@ -106,7 +107,7 @@ private:
     struct Location { QString page, widget; int zoom = 100; QStringList group; };
     friend class Edit;
     bool edit(QJsonObject next, QString pageId, QString id, const QString &label);
-    void restore(const QJsonObject &project, const Location &view, const QJsonObject &expanded = {});
+    void restore(const QJsonObject &project, const Location &view, const QJsonObject &expanded);
     void refreshPage();
     QString nextId(const QString &base);
     bool insertItem(QJsonObject w);
@@ -115,6 +116,7 @@ private:
     bool applyEdits(const QHash<QString,QJsonObject> &changes,const QString &title);
     QSet<QString> reservedIds;
     QJsonObject data,resolved;
+    SceneImageCache imageCache;
     QString filename, current, selected;
     QByteArray savedDigest;
     QStringList group;

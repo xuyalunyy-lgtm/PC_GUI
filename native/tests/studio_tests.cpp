@@ -32,6 +32,23 @@ private slots:
         QCoreApplication::setOrganizationName("Test");
         QCoreApplication::setApplicationName("StudioQA");
     }
+    void boundedHistoryAndValidatedScenes(){
+        Document doc;
+        const int limit=doc.undo.undoLimit();
+        QVERIFY(limit>0);
+        QVERIFY(doc.select("title"));
+        for(int i=0;i<limit+3;++i)
+            QVERIFY(doc.changeWidget({{"text",QString::number(i)}}));
+        QCOMPARE(doc.undo.count(),limit);
+        const auto scene=doc.resolvedProject();
+        QVERIFY(!doc.changeWidget({{"w",0}}));
+        QCOMPARE(doc.resolvedProject(),scene);
+        doc.undo.setIndex(0);
+        QCOMPARE(doc.selectedWidget()["text"].toString(),QString("2"));
+        QVERIFY(doc.dirty());
+        doc.undo.setIndex(limit);
+        QCOMPARE(doc.resolvedProject(),scene);
+    }
     void appearanceAndInspector(){
         QSettings settings;
         settings.remove("appearance");
