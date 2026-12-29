@@ -94,4 +94,41 @@ test("locked rows cannot start a tree drag", () => {
   free.handlers.dragstart({ preventDefault() { assert.fail("an unlocked row must start dragging"); },
     dataTransfer: { setData(type, value) { data[type] = value; } } });
   assert.equal(data["text/plain"], "free");
+  free.handlers.dragend();
+});
+
+test("dropping a tree row on itself or a child never reaches the page root", () => {
+  const items = { box: { id: "box" }, child: { id: "child", parent: "box" } };
+  for (const item of Object.values(items)) {
+    const row = fakeRow(), root = fakeRow();
+    row.getBoundingClientRect = () => ({ top: 0, height: 30 });
+    const onReparent = () => assert.fail("invalid drop moved a widget");
+    treeOps.attachTreeRootDrop(root, { onReparent });
+    treeOps.attachTreeRowDragDrop(row, item, { getWidgetsById: () => items, onReparent });
+    for (const event of ["dragover", "drop"]) {
+      let stopped = false;
+      const e = { clientY: 10, dataTransfer: { getData: () => "box" }, preventDefault() {},
+        stopPropagation() { stopped = true; } };
+      row.handlers[event](e);
+      if (!stopped) root.handlers[event](e);
+      assert.ok(stopped);
+    }
+  }
+});
+
+test("focus loss releases space, capture and any unfinished pan", () => {
+  const { attachStagePan } = require(path.join(web, "stage_pan.js"));
+  const win = fakeRow(), stage = fakeRow();
+  let released;
+  stage.hasPointerCapture = id => id === 7;
+  stage.releasePointerCapture = id => { released = id; };
+  const pan = attachStagePan({ targetWindow: win, stageWrap: stage });
+  win.handlers.keydown({ code: "Space" });
+  stage.handlers.pointerdown({ button: 0, pointerId: 7, preventDefault() {}, stopPropagation() {} });
+  assert.ok(pan.isPanning());
+  win.handlers.blur();
+  assert.equal(released, 7);
+  assert.ok(!pan.isSpaceHeld() && !pan.isPanning());
+  stage.handlers.pointerdown({ button: 0 });
+  assert.ok(!pan.isPanning());
 });

@@ -184,6 +184,40 @@ class EditorLifecycleTests(unittest.TestCase):
         self.assertEqual(after.get("project"), before.get("project"))
         self.assertEqual(after_ids, before_ids)
 
+    def test_component_group_ungroup_and_reorder_commit_to_the_definition(self) -> None:
+        children = [
+            {"id": "panel", "type": "container", "x": 20, "y": 15, "width": 150, "height": 70},
+            {"id": "a", "type": "label", "parent": "panel", "x": 6, "y": 8, "width": 30, "height": 18},
+            {"id": "b", "type": "label", "parent": "panel", "x": 48, "y": 8, "width": 30, "height": 18},
+        ]
+        project = {**empty_project(), "initial_page": "main",
+                   "components": [{"name": "card", "width": 200, "height": 100, "widgets": children}],
+                   "pages": [{"name": "main", "widgets": [
+                       {"id": "item", "type": "component", "component": "card", "width": 200, "height": 100},
+                   ]}]}
+        service = self.service
+        service._load_text(json.dumps(project))
+        service.enter_component_scope("item")
+        service._select_ids(["a", "b"])
+        service._group_selected()
+        grouped = service._document.spec["components"][0]["widgets"]
+        self.assertEqual([item["id"] for item in grouped], ["panel", "a", "b", "group"])
+        self.assertEqual((grouped[3]["parent"], grouped[3]["x"], grouped[3]["y"]), ("panel", 6, 8))
+        self.assertEqual(grouped[1]["parent"], "group")
+        self.assertEqual(service._document.spec["pages"], project["pages"])
+        service._ungroup_selected()
+        self.assertEqual(service._document.spec["components"][0]["widgets"], children)
+        service._select_ids(["a"])
+        service._reorder_sibling(to_front=True)
+        reordered = service._document.spec["components"][0]["widgets"]
+        self.assertEqual([item["id"] for item in reordered], ["panel", "b", "a"])
+        service._reorder_sibling(to_front=True)
+        self.assertEqual(len(service._history), 3)
+        for expected in (children, grouped, children):
+            service._undo_edit()
+            self.assertEqual(service._document.spec["components"][0]["widgets"], expected)
+        self.assertFalse(service._dirty)
+
     def test_external_conflict_requires_force(self) -> None:
         path = self.root / "conflict.json"
         atomic_write_text(path, canonical_dsl_text(empty_project()))

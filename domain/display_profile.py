@@ -90,6 +90,8 @@ def project_for_display(spec: dict) -> dict:
                         value = pixels(props[key])
                         if key == "border_width":
                             value = min(value, 255)
+                        elif key in {"shadow_width", "outline_width"}:
+                            value = min(value, 64)
                         elif key in {"radius", "pad_all"}:
                             value = min(value, 32767)
                         props[key] = value

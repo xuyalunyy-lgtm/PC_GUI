@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from functools import lru_cache
 import marshal
+import math
 import re
 from typing import Any, Iterator
 
@@ -399,7 +400,7 @@ def validate_project(data: dict[str, Any]) -> None:
                 or any(type(v) is not int or v <= 0 for v in budget.values())):
             raise ValueError("resource_budget：flash_kb / ram_kb 必须是正整数（KiB）")
     for key in ("width", "height"):
-        if not isinstance(data.get("screen", {}).get(key), (int, float)) or data["screen"][key] <= 0:
+        if not _finite_number(data.get("screen", {}).get(key)) or data["screen"][key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
     screen_bg = data.get("screen", {}).get("bg_color")
     if screen_bg is not None and not color_ref(screen_bg):
@@ -452,7 +453,7 @@ _HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
 _STYLE_COLORS = frozenset({"bg_color", "text_color", "border_color", "indicator_color", "knob_color", "outline_color", "shadow_color", "bg_grad_color", "line_color"})
 _STYLE_NUMBERS = {"border_width": (0, 255), "radius": (0, 32767), "opa": (0, 255),
                   "pad_all": (0, 32767), "line_width": (0, 32767), "font_size": (MIN_FONT_SIZE, MAX_FONT_SIZE),
-                  "shadow_width": (0, 32767), "outline_width": (0, 32767), "transform_scale": (1, 4096),
+                  "shadow_width": (0, 64), "outline_width": (0, 64), "transform_scale": (1, 4096),
                   "shadow_opa": (0, 255), "outline_opa": (0, 255)}
 _ALLOWED_STYLE_KEYS = frozenset(STYLE_PROPERTIES) | frozenset({"indicator_color", "knob_color"})
 _ANIM_ALLOWED_KEYS = frozenset({"entry", "duration_ms", "delay_ms", "easing", "value_ms"})
@@ -544,24 +545,70 @@ def widget_value_problems(widget: dict[str, Any], *, design_tokens: dict | None 
         problems.append(("checked", f"{wid}.checked must be true or false"))
     for key in ("x", "y", "width", "height"):
         value = widget.get(key, 0)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if _finite_number(value):
             if (key == "width" or key == "height") and value < 0:
                 problems.append((key, f"{wid} dimensions cannot be negative"))
-        elif isinstance(value, str) and (value in _CONTENT_SIZE_TOKENS or _is_percent(value)):
+        elif isinstance(value, str) and (_is_percent(value) or
+                                         (key in ("width", "height") and value in _CONTENT_SIZE_TOKENS)):
             continue
         else:
             problems.append((key, f"{wid}.{key} must be numeric, a percentage, or content"))
     return problems
 
 
+def _finite_number(value: Any) -> bool:
+    return type(value) in (int, float) and -2147483648 <= value <= 2147483647 and math.isfinite(value)
+
+
 def _is_percent(value: str) -> bool:
     if not value.endswith("%"):
         return False
     try:
-        float(value[:-1])
+        number = float(value[:-1])
     except ValueError:
         return False
-    return True
+    return math.isfinite(number) and -1000 <= number <= 1000
+
+
+def _valid_track(track: Any) -> bool:
+    if _finite_number(track):
+        return int(track) == track and 0 <= track <= 32000
+    if not isinstance(track, str):
+        return False
+    text = track.lower()
+    if text in {"auto", "content", "fr"}:
+        return True
+    if re.fullmatch(r"[0-9]{1,3}fr", text):
+        return 1 <= int(text[:-2]) <= 100
+    return bool(re.fullmatch(r"[0-9]{1,5}", text)) and int(text) <= 32000
+
+
+def _check_component_cycles(components: list[dict]) -> None:
+    # Also check definitions unreachable from any page, without recursive descent.
+    from graphlib import CycleError, TopologicalSorter
+    dependencies = TopologicalSorter()
+    for component in components:
+        refs = [item["component"] for item in component.get("widgets", [])
+                if isinstance(item, dict) and isinstance(item.get("component"), str)]
+        dependencies.add(component["name"], *refs)
+    try:
+        dependencies.prepare()
+    except CycleError as err:
+        raise ValueError("组件循环引用: " + " → ".join(err.args[1])) from err
+
+
+def validate_widget_range(widget: dict[str, Any], lvgl_major: str | None = None) -> None:
+    wtype, wid = widget.get("type"), widget.get("id", "?")
+    if wtype in _RANGE_WIDGET_TYPES:
+        minimum = widget.get("min_value", 0)
+        maximum = widget.get("max_value", 100)
+        value = widget.get("value", minimum)
+        if (not all(_finite_number(n) and int(n) == n for n in (minimum, maximum, value))
+                or not minimum <= value <= maximum or minimum >= maximum
+                or maximum - minimum > 2147483647):
+            raise ValueError(f"{wid} slider range/value is invalid")
+        if wtype == "arc" and str(lvgl_major).split(".")[0] == "8" and not -32768 <= minimum < maximum <= 32767:
+            raise ValueError(f"{wid} LVGL 8 arc range must fit signed 16-bit values (-32768..32767)")
 
 
 def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: dict | None = None,
@@ -592,12 +639,7 @@ def validate_editable_widget_values(widget: dict[str, Any], *, design_tokens: di
             raise ValueError(f"{wid}.animation.easing 必须是 {' / '.join(sorted(_ANIM_EASINGS))}")
     if wtype == "image" and widget.get("image_align", "contain") not in _IMAGE_ALIGNS:
         raise ValueError(f"{wid}.image_align must be contain, stretch, cover, or center")
-    if wtype in _RANGE_WIDGET_TYPES:
-        minimum = widget.get("min_value", 0)
-        maximum = widget.get("max_value", 100)
-        value = widget.get("value", minimum)
-        if not (isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and isinstance(value, (int, float))) or not minimum <= value <= maximum:
-            raise ValueError(f"{wid} slider range/value is invalid")
+    validate_widget_range(widget, lvgl_major)
     for _path, message in widget_value_problems(widget, design_tokens=design_tokens, lvgl_major=lvgl_major):
         raise ValueError(message)
     if wtype in {"chart", "table", "spinbox", "line", "spangroup"}:
@@ -635,7 +677,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     if not isinstance(screen, dict):
         raise ValueError("screen must be an object")
     for key in ("width", "height"):
-        if not isinstance(screen.get(key), (int, float)) or screen[key] <= 0:
+        if not _finite_number(screen.get(key)) or screen[key] <= 0:
             raise ValueError(f"screen.{key} must be a positive number")
     if "font_size" in screen:
         _normalize_font_size(screen.get("font_size"), "screen.font_size")
@@ -691,13 +733,18 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
                     if layout.get(key, "start") not in FLEX_ALIGNS:
                         raise ValueError(f"{wid}.layout.{key} is unsupported")
             if layout.get("type") == "grid":
-                for key in ("columns", "rows"):
+                for key in ("columns", "rows", "col_dsc", "row_dsc"):
                     if key in layout and (not isinstance(layout[key], list) or not layout[key]):
                         raise ValueError(f"{wid}.layout.{key} must be a non-empty array")
+                    if not all(_valid_track(track) for track in layout.get(key, [])):
+                        raise ValueError(f"{wid}.layout.{key} invalid grid track: use pixels, content or 1fr..100fr")
         grid = widget.get("grid")
         if grid is not None and (not isinstance(grid, dict) or not all(key in {"column", "row", "column_span", "row_span", "x_align", "y_align"} for key in grid)):
             raise ValueError(f"{wid}.grid has unsupported properties")
         if isinstance(grid, dict):
+            for key in ("column", "row", "column_span", "row_span"):
+                if key in grid and (type(grid[key]) is not int or not int(key.endswith("_span")) <= grid[key] <= 32767):
+                    raise ValueError(f"{wid}.grid.{key} is invalid")
             for key in ("x_align", "y_align"):
                 if grid.get(key, "stretch") not in GRID_ALIGNS:
                     raise ValueError(f"{wid}.grid.{key} is unsupported")
@@ -786,7 +833,7 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
             from domain.component_props import validate_visual_props
             validate_visual_props(component)
         for key in ("width", "height"):
-            if not isinstance(component.get(key, 0), (int, float)) or component.get(key, 0) < 0:
+            if not _finite_number(component.get(key, 0)) or component.get(key, 0) < 0:
                 raise ValueError(f"{name}.{key} must be a non-negative number")
     for widget in data["widgets"]:
         if "component" in widget and widget["component"] not in component_names:
@@ -806,11 +853,13 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
     # prevents a library component from becoming a hidden codegen failure.
     for component in components:
         nested = component.get("widgets", [])
+        if not isinstance(nested, list):
+            raise ValueError(f"{component['name']}.widgets must be an array")
         if nested:
-            if not isinstance(nested, list):
-                raise ValueError(f"{component['name']}.widgets must be an array")
             component_refs = [{key: value for key, value in item.items() if key != "widgets"} for item in components]
-            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": data.get("lvgl_version", "8"), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
+            validate_spec({"page": f"component_{component['name']}", "framework": data["framework"], "lvgl_version": _target_major(data), "screen": {"width": component.get("width", 1) or 1, "height": component.get("height", 1) or 1}, "components": component_refs, "widgets": nested})
+    if any("widgets" in item for item in components):
+        _check_component_cycles(components)
 
 
 CONTAINER_TYPES = frozenset({"container", "custom_container", "list", "table", "tabview", "tileview"})
@@ -870,20 +919,27 @@ def ordered_widgets(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def widget_abs_xy(widget: dict[str, Any], widgets: list[dict[str, Any]]) -> tuple[int, int]:
-    by_id = widgets_by_id(widgets)
-    x, y = int(widget.get("x", 0)), int(widget.get("y", 0))
-    seen: set[str] = set()
-    parent = widget_parent_id(widget)
-    while parent and parent not in seen:
-        seen.add(parent)
-        node = by_id.get(parent)
-        if node is None:
-            break
-        x += int(node.get("x", 0))
-        y += int(node.get("y", 0))
+def widget_abs_xy(widget: dict[str, Any], widgets: list[dict[str, Any]],
+                  screen: dict | None = None, *, by_id: dict | None = None) -> tuple[int, int]:
+    """Resolve authored offsets against each immediate parent, including nested percentages."""
+    chain, seen = [], set()
+    node = widget
+    while node is not None:
+        chain.append(node)
         parent = widget_parent_id(node)
-    return x, y
+        if not parent or parent in seen:
+            break
+        seen.add(parent)
+        if by_id is None:
+            by_id = widgets_by_id(widgets)
+        node = by_id.get(parent)
+    if any(isinstance(item.get(axis), str) for item in chain for axis in ("x", "y")):
+        from domain.layout_engine import resolve_page_layout
+        page = {"name": "geometry", "widgets": widgets}
+        project = {"framework": "lvgl", "pages": [page], "screen": screen or {"width": 320, "height": 240}}
+        geometry = resolve_page_layout(project, page, copy_data=False).widgets[str(widget["id"])]
+        return geometry.x, geometry.y
+    return sum(int(w.get("x", 0)) for w in chain), sum(int(w.get("y", 0)) for w in chain)
 
 
 def descendant_ids(widget_id: str, widgets: list[dict[str, Any]]) -> set[str]:

@@ -43,18 +43,28 @@ class CanvasGeometryOpsMixin:
         px, _mode = resolve_dimension(value, int(available), content_fallback=int(content))
         return float(px)
 
-    def _layout_widget_size(self, widget: dict, widgets: list, seen: set[str] | None = None) -> tuple[float, float]:
+    def _geometry_screen(self) -> dict:
+        spec = self._document.spec
+        scope = self._edit_scope or {}
+        if scope.get("kind") == "component":
+            for definition in spec.get("components", []):
+                if definition.get("name") == scope.get("name"):
+                    return {axis: definition.get(axis) or spec["screen"][axis] for axis in ("width", "height")}
+        return spec["screen"]
+
+    def _geometry_boxes(self, widgets: list):
         from domain.layout_engine import resolve_page_layout
-        screen_w, screen_h = getattr(self, "_layout_screen_size", (320.0, 240.0))
         page = {"name": self.current_page or "main", "widgets": widgets}
         project = {
             "framework": "lvgl",
-            "screen": {"width": int(screen_w), "height": int(screen_h)},
+            "screen": self._geometry_screen(),
             "pages": [page],
             "initial_page": page["name"],
         }
-        snap = resolve_page_layout(project, page)
-        geom = snap.widgets.get(str(widget.get("id", "")))
+        return resolve_page_layout(project, page, copy_data=False).widgets
+
+    def _layout_widget_size(self, widget: dict, widgets: list, seen: set[str] | None = None) -> tuple[float, float]:
+        geom = self._geometry_boxes(widgets).get(str(widget.get("id", "")))
         if geom is None:
             return 24.0, 24.0
         return float(geom.w), float(geom.h)
@@ -69,30 +79,26 @@ class CanvasGeometryOpsMixin:
             return None
         return (left, top, right, bottom)
 
-    def _widget_clip_rect(self, widget: dict, widgets: list):
-        ax, ay = widget_abs_xy(widget, widgets)
-        width, height = self._layout_widget_size(widget, widgets)
-        box = (float(ax), float(ay), float(ax) + width, float(ay) + height)
-        parent = widget_parent_id(widget)
-        by_id = widgets_by_id(widgets)
-        while parent:
-            node = by_id.get(parent)
-            if node is None:
-                break
-            px, py = widget_abs_xy(node, widgets)
-            parent_width, parent_height = self._layout_widget_size(node, widgets)
-            clipped = self._intersect_rect(box, (float(px), float(py), float(px) + parent_width, float(py) + parent_height))
-            if clipped is None:
+    def _widget_clip_rect(self, widget: dict, widgets: list, *, geometry=None, by_id=None):
+        geometry = self._geometry_boxes(widgets) if geometry is None else geometry
+        by_id = widgets_by_id(widgets) if by_id is None else by_id
+        box = None
+        while widget:
+            rect = geometry.get(str(widget.get("id")))
+            if rect is None:
                 return None
-            box = clipped
-            parent = widget_parent_id(node)
+            bounds = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)
+            box = bounds if box is None else self._intersect_rect(box, bounds)
+            if box is None:
+                return None
+            widget = by_id.get(widget_parent_id(widget))
         return box
 
     def _set_abs_xy(self, widget: dict, widgets: list, abs_x: float, abs_y: float) -> None:
         parent = widget_parent_id(widget)
         if parent:
             node = widgets_by_id(widgets).get(parent)
-            px, py = widget_abs_xy(node, widgets) if node else (0, 0)
+            px, py = widget_abs_xy(node, widgets, self._geometry_screen()) if node else (0, 0)
             widget["x"] = int(round(abs_x - px))
             widget["y"] = int(round(abs_y - py))
         else:
@@ -100,7 +106,7 @@ class CanvasGeometryOpsMixin:
             widget["y"] = int(round(abs_y))
 
     def _set_parent_keeping_abs(self, widget: dict, widgets: list, parent_id: str | None) -> None:
-        ax, ay = widget_abs_xy(widget, widgets)
+        ax, ay = widget_abs_xy(widget, widgets, self._geometry_screen())
         if parent_id:
             widget["parent"] = parent_id
         else:
@@ -110,13 +116,15 @@ class CanvasGeometryOpsMixin:
     def _deepest_container_at(self, widgets: list, x: float, y: float, exclude: set[str] | None = None):
         exclude = exclude or set()
         hit = None
+        geometry = self._geometry_boxes(widgets)
+        by_id = widgets_by_id(widgets)
         for widget in ordered_widgets(widgets):
             if widget.get("type") not in CONTAINER_TYPES:
                 continue
             wid = str(widget.get("id", ""))
             if wid in exclude:
                 continue
-            clip = self._widget_clip_rect(widget, widgets)
+            clip = self._widget_clip_rect(widget, widgets, geometry=geometry, by_id=by_id)
             if clip and clip[0] <= x <= clip[2] and clip[1] <= y <= clip[3]:
                 hit = widget
         return hit
@@ -125,7 +133,7 @@ class CanvasGeometryOpsMixin:
         widgets = self._active_widgets(spec)
         parent = widgets_by_id(widgets).get(widget_parent_id(widget))
         if parent:
-            return int(parent.get("width", 0)), int(parent.get("height", 0))
+            return tuple(map(int, self._layout_widget_size(parent, widgets)))
         screen = spec["screen"]
         return int(screen["width"]), int(screen["height"])
 
@@ -293,20 +301,26 @@ class CanvasGeometryOpsMixin:
         horizontal = mode in {"left", "hcenter", "right", "outside_left", "outside_right"}
         vertical = mode in {"top", "vcenter", "bottom", "outside_top", "outside_bottom"}
         all_widgets = self._active_widgets(spec)
+        boxes = self._geometry_boxes(all_widgets)
+        abs_ref = dict(reference)
+        if reference.get("id"):
+            ref = boxes[reference["id"]]
+            abs_ref.update(x=ref.x, y=ref.y, width=ref.w, height=ref.h)
         for widget in movers:
-            ax, ay = widget_abs_xy(widget, all_widgets)
-            abs_widget = dict(widget)
-            abs_widget["x"], abs_widget["y"] = ax, ay
-            abs_ref = dict(reference)
-            if reference.get("id"):
-                rx, ry = widget_abs_xy(reference, all_widgets)
-                abs_ref["x"], abs_ref["y"] = rx, ry
+            box = boxes[widget["id"]]
+            ax, ay = box.x, box.y
+            abs_widget = dict(widget, x=ax, y=ay, width=box.w, height=box.h)
             nx, ny = aligned_widget_xy(abs_widget, abs_ref, mode, ox, oy)
             if not (horizontal or ox):
                 nx = ax
             if not (vertical or oy):
                 ny = ay
-            self._set_abs_xy(widget, all_widgets, nx, ny)
+            candidate = dict(widget)
+            self._set_abs_xy(candidate, all_widgets, nx, ny)
+            if nx != ax:
+                widget["x"] = candidate["x"]
+            if ny != ay:
+                widget["y"] = candidate["y"]
         self._write_spec_to_editor(spec)
         self.render_preview(spec)
 
@@ -327,6 +341,17 @@ class CanvasGeometryOpsMixin:
     def nudge(self, keysym: str, state: int = 0) -> str | None:
         event = type("Event", (), {"keysym": keysym, "state": state, "widget": self.canvas})()
         return self._nudge_selected(event)
+
+    def _local_offset(self, widget, axis, by_id):
+        value = widget.get(axis, 0)
+        if not isinstance(value, str):
+            return int(value)
+        parent = by_id.get(widget_parent_id(widget))
+        if parent:
+            extent = self._layout_widget_size(parent, list(by_id.values()))[0 if axis == "x" else 1]
+        else:
+            extent = self._geometry_screen()["width" if axis == "x" else "height"]
+        return round(extent * float(value[:-1]) / 100)
 
     def _nudge_selected(self, event: Any | None = None) -> str | None:
         if self.run_mode or event is None or not (self.selected_ids or self.selected_widget):
@@ -367,7 +392,7 @@ class CanvasGeometryOpsMixin:
             # Relative translation does not require re-resolving the entire tree.
             axis, amount = ("x", dx) if dx else ("y", dy)
             ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}",
-                        "value": int(widget.get(axis, 0)) + amount})
+                        "value": self._local_offset(widget, axis, by_id) + amount})
             affected_ids.append(wid)
             affected_indices.append(idx)
         now = time.monotonic()
@@ -419,8 +444,7 @@ class CanvasGeometryOpsMixin:
             if layout_managed:
                 self._set_status("Flex/Grid 子控件请用拖动重排，不能写绝对坐标")
                 return
-            old_x, old_y = (widget_abs_xy(widget, widgets) if parent else
-                            (int(widget.get("x", 0)), int(widget.get("y", 0))))
+            old_x, old_y = widget_abs_xy(widget, widgets, self._geometry_screen(), by_id=by_id)
             abs_x = int(intent.get("x", old_x))
             abs_y = int(intent.get("y", old_y))
             if (abs_x, abs_y) == (old_x, old_y):
@@ -448,6 +472,10 @@ class CanvasGeometryOpsMixin:
                 abs_x = self._snap(abs_x)
                 abs_y = self._snap(abs_y)
             self._set_abs_xy(candidate, widgets, abs_x, abs_y)
+            if new_parent == old_parent:
+                for axis, old, new in (("x", old_x, abs_x), ("y", old_y, abs_y)):
+                    if old == new and isinstance(widget.get(axis), str):
+                        candidate[axis] = widget[axis]
             changes = diff_docs(widget, candidate)
             if not changes:
                 return
@@ -478,8 +506,12 @@ class CanvasGeometryOpsMixin:
 
     def _set_resize_geometry(self, widget: dict, widgets: list, intent: dict) -> None:
         if "x" in intent or "y" in intent:
-            self._set_abs_xy(widget, widgets, int(intent.get("x", widget.get("x", 0))),
-                             int(intent.get("y", widget.get("y", 0))))
+            old_x, old_y = widget_abs_xy(widget, widgets, self._geometry_screen())
+            candidate = dict(widget)
+            self._set_abs_xy(candidate, widgets, int(intent.get("x", old_x)), int(intent.get("y", old_y)))
+            for axis in ("x", "y"):
+                if axis in intent:
+                    widget[axis] = candidate[axis]
         # Only sizes the gesture supplies are rewritten; "50%" or "content" stay as they are.
         if "width" in intent:
             widget["width"] = max(1, int(intent["width"]))
@@ -492,7 +524,7 @@ class CanvasGeometryOpsMixin:
         if not items or self.run_mode:
             return
         spec = self._document.spec
-        self._active_widgets(spec)
+        widgets = self._active_widgets(spec)
         collection_path = self._active_collection_path(spec)
         if collection_path is None:
             return
@@ -505,12 +537,7 @@ class CanvasGeometryOpsMixin:
         roots, skipped = absolute_move_targets(moves, by_id)
         for wid in roots:
             widget, item, idx = by_id[wid], moves[wid], index_by_id[wid]
-            old_x, old_y = int(widget.get("x", 0)), int(widget.get("y", 0))
-            parent = by_id.get(widget_parent_id(widget))
-            while parent:
-                old_x += int(parent.get("x", 0))
-                old_y += int(parent.get("y", 0))
-                parent = by_id.get(widget_parent_id(parent))
+            old_x, old_y = widget_abs_xy(widget, widgets, self._geometry_screen(), by_id=by_id)
             abs_x = int(item.get("x", old_x))
             abs_y = int(item.get("y", old_y))
             if (abs_x, abs_y) == (old_x, old_y):
@@ -523,7 +550,7 @@ class CanvasGeometryOpsMixin:
             for axis, delta in (("x", abs_x - old_x), ("y", abs_y - old_y)):
                 if delta:
                     ops.append({"op": "replace" if axis in widget else "add", "path": f"{prefix}/{axis}",
-                                "value": int(widget.get(axis, 0)) + delta})
+                                "value": self._local_offset(widget, axis, by_id) + delta})
                     changed_any = True
             if changed_any:
                 affected_ids.append(wid)
@@ -597,10 +624,10 @@ class CanvasGeometryOpsMixin:
         spec = self.read_spec()
         widgets = self._active_widgets(spec)
         hit = None
+        geometry = self._geometry_boxes(widgets)
         for widget in reversed(list(ordered_widgets(widgets))):
-            ax, ay = widget_abs_xy(widget, widgets)
-            w, h = self._layout_widget_size(widget, widgets)
-            if ax <= event.x <= ax + w and ay <= event.y <= ay + h:
+            box = geometry[widget["id"]]
+            if box.x <= event.x <= box.x + box.w and box.y <= event.y <= box.y + box.h:
                 hit = str(widget.get("id"))
                 break
         if hit:
@@ -616,10 +643,10 @@ class CanvasGeometryOpsMixin:
         scale, ox, oy = self._canvas_transform
         x = (event.x - ox) / max(scale, 0.001)
         y = (event.y - oy) / max(scale, 0.001)
+        geometry = self._geometry_boxes(widgets)
         for widget in reversed(list(ordered_widgets(widgets))):
-            ax, ay = widget_abs_xy(widget, widgets)
-            w, h = float(widget.get("width") or 0), float(widget.get("height") or 0)
-            if ax <= x <= ax + w and ay <= y <= ay + h:
+            box = geometry[widget["id"]]
+            if box.x <= x <= box.x + box.w and box.y <= y <= box.y + box.h:
                 return str(widget.get("id"))
         return None
 
@@ -645,8 +672,11 @@ class CanvasGeometryOpsMixin:
         pixels = image.load()
         widgets = self._active_widgets(spec)
 
+        geometry = self._geometry_boxes(widgets)
+        by_id = widgets_by_id(widgets)
+
         def box_of(widget: dict):
-            clip = self._widget_clip_rect(widget, widgets)
+            clip = self._widget_clip_rect(widget, widgets, geometry=geometry, by_id=by_id)
             if clip is None:
                 return None
             return (max(0, int(clip[0])), max(0, int(clip[1])), min(width, int(clip[2])), min(height, int(clip[3])))

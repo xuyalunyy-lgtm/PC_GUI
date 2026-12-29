@@ -268,7 +268,9 @@ class DocumentEditingMixin:
             name = str(scope.get("name") or "")
             for component in spec.get("components") or []:
                 if isinstance(component, dict) and str(component.get("name") or "") == name:
-                    return list(component.get("widgets") or [])
+                    # This is a detached edit candidate. Structural edits must
+                    # update its real collection, just as they do on a page.
+                    return component.get("widgets", [])
             return []
         return self._project_page(spec).get("widgets", [])
 
@@ -756,11 +758,11 @@ class DocumentEditingMixin:
 
         self._push_history()
         # Compute absolute position before parent change so visual position stays stable.
-        abs_x, abs_y = widget_abs_xy(by_id[wid], widgets)
+        abs_x, abs_y = widget_abs_xy(by_id[wid], widgets, self._geometry_screen())
         old_parent = widget_parent_id(by_id[wid])
         if target_parent != old_parent:
             if target_parent:
-                px, py = widget_abs_xy(by_id[target_parent], widgets)
+                px, py = widget_abs_xy(by_id[target_parent], widgets, self._geometry_screen())
                 new_x, new_y = int(round(abs_x - px)), int(round(abs_y - py))
             else:
                 new_x, new_y = int(round(abs_x)), int(round(abs_y))
@@ -1262,7 +1264,7 @@ class DocumentEditingMixin:
         widgets = self._active_widgets(spec)
         host = self._deepest_container_at(widgets, x, y)
         if host:
-            px, py = widget_abs_xy(host, widgets)
+            px, py = widget_abs_xy(host, widgets, self._geometry_screen())
             rel_x = self._snap(int(round(x - px)))
             rel_y = self._snap(int(round(y - py)))
             return str(host.get("id")), rel_x, rel_y, px + rel_x, py + rel_y
@@ -1455,26 +1457,32 @@ class DocumentEditingMixin:
         parent_ids = {widget_parent_id(item) for item in roots}
         if len(parent_ids) != 1:
             raise ValueError("组合的控件必须位于同一父容器")
-        bounds = [(widget_abs_xy(item, all_widgets), int(item.get("width", 0)), int(item.get("height", 0))) for item in roots]
-        left = min(x for (x, _y), _w, _h in bounds)
-        top = min(y for (_x, y), _w, _h in bounds)
-        right = max(x + w for (x, _y), w, _h in bounds)
-        bottom = max(y + h for (_x, y), _w, h in bounds)
+        boxes = self._geometry_boxes(all_widgets)
+        bounds = [boxes[item["id"]] for item in roots]
+        left = min(box.x for box in bounds)
+        top = min(box.y for box in bounds)
+        right = max(box.x + box.w for box in bounds)
+        bottom = max(box.y + box.h for box in bounds)
         existing = {str(item.get("id")) for item in all_widgets}
         index = 1
         group_id = "group"
         while group_id in existing:
             index += 1
             group_id = f"group_{index}"
-        self._push_history()
         group = {"id": group_id, "type": "container", "x": left, "y": top, "width": right - left, "height": bottom - top}
         parent = parent_ids.pop()
         if parent:
             group["parent"] = parent
+            self._set_abs_xy(group, all_widgets, left, top)
         all_widgets.append(group)
         for item in roots:
-            self._set_parent_keeping_abs(item, all_widgets, group_id)
+            box = boxes[item["id"]]
+            item.update(parent=group_id, x=box.x - left, y=box.y - top)
+            for key, pixels in (("width", box.w), ("height", box.h)):
+                if str(item.get(key)).endswith("%"):
+                    item[key] = pixels
         validate_spec(spec)
+        self._push_history()
         self.selected_widget = group_id
         self.selected_ids = [group_id]
         self._write_spec_to_editor(spec)
@@ -1490,12 +1498,12 @@ class DocumentEditingMixin:
         children = [item for item in all_widgets if widget_parent_id(item) == str(group.get("id"))]
         if not children:
             raise ValueError("该容器没有直接子控件")
-        self._push_history()
         parent = widget_parent_id(group) or None
         for child in children:
             self._set_parent_keeping_abs(child, all_widgets, parent)
         all_widgets.remove(group)
         validate_spec(spec)
+        self._push_history()
         self.selected_ids = [str(item["id"]) for item in children]
         self.selected_widget = self.selected_ids[-1]
         self._write_spec_to_editor(spec)
@@ -1509,10 +1517,14 @@ class DocumentEditingMixin:
         widgets = self._active_widgets(spec)
         widget = next(item for item in widgets if item.get("id") == self.selected_widget)
         parent = widget_parent_id(widget)
-        self._push_history()
+        previous = widgets.index(widget)
         widgets.remove(widget)
-        indexes = [index for index, item in enumerate(widgets) if widget_parent_id(item) == parent]
+        indexes = [i for i, item in enumerate(widgets) if widget_parent_id(item) == parent]
         insert_at = (indexes[-1] + 1 if indexes else len(widgets)) if to_front else (indexes[0] if indexes else 0)
+        if insert_at == previous:
+            return
         widgets.insert(insert_at, widget)
+        validate_spec(spec)
+        self._push_history()
         self._write_spec_to_editor(spec)
         self.render_preview(spec)

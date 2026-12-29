@@ -181,13 +181,13 @@ def _grid_track(raw: Any, *, dsl_path: str) -> GridTrack:
     text = str(raw or "").strip().lower()
     if text in {"content", "auto"}:
         return GridTrack(kind="content", value=1)
+    if text == "fr":
+        return GridTrack(kind="fr", value=1)
     if text.endswith("fr"):
         try:
             return GridTrack(kind="fr", value=max(1, int(float(text[:-2]) or 1)))
         except ValueError as exc:
             raise ValueError(f"invalid grid track at {dsl_path}: {raw!r}") from exc
-    if text == "fr":
-        return GridTrack(kind="fr", value=1)
     try:
         return GridTrack(kind="px", value=int(float(text)))
     except ValueError as exc:

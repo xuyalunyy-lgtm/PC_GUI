@@ -1140,7 +1140,7 @@ class RuntimePreview(PreviewCompiler):
         if target_scope:
             widget["_runtime_target"] = target_scope
         scale, ox, oy = self._canvas_transform
-        ax, ay = widget_abs_xy(widget, widgets)
+        ax, ay = widget_abs_xy(widget, widgets, spec["screen"])
         width, height = self._layout_widget_size(widget, widgets)
         local_x = (event.x - ox) / max(scale, 0.001) - ax
         min_v = float(widget.get("min_value") or 0)

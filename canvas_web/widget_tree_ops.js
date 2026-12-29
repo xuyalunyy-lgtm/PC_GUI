@@ -87,9 +87,14 @@
       const isCont = containerTypes ? containerTypes.has(widget.type) : false;
       const plan = computeTreeDropTarget(dragId, widget, ratio, isCont, typeof getWidgetsById === "function" ? getWidgetsById() : null);
       clearDropClasses(row);
-      if (!plan) return;
-      ev.preventDefault();
+      // Even an invalid row target owns this event. Never bubble it to
+      // the empty-space handler that moves a widget to the page root.
       ev.stopPropagation();
+      if (!plan) {
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "none";
+        return;
+      }
+      ev.preventDefault();
       if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
       row.classList.add("drop-" + plan.mode);
     });
@@ -109,9 +114,14 @@
       const isCont = containerTypes ? containerTypes.has(widget.type) : false;
       const plan = computeTreeDropTarget(dragId, widget, ratio, isCont, typeof getWidgetsById === "function" ? getWidgetsById() : null);
       activeDragId = "";
-      if (!plan) return;
-      ev.preventDefault();
+      // Even an invalid row target owns this event. Never bubble it to
+      // the empty-space handler that moves a widget to the page root.
       ev.stopPropagation();
+      if (!plan) {
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "none";
+        return;
+      }
+      ev.preventDefault();
       if (typeof onReparent === "function") {
         onReparent({
           id: dragId,

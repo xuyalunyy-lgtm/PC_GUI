@@ -17,6 +17,7 @@ from domain.layout_engine import resolve_page_layout
 from domain.project import (
     CONTAINER_TYPES,
     STYLE_PROPERTIES, STYLE_STATES,
+    _target_major,
     descendant_ids,
     validate_editable_widget_values,
     validate_spec,
@@ -161,6 +162,7 @@ class InspectorOps:
         affected_ids: list[str] = []
         affected_indices: list[int] = []
         design_tokens = spec.get("design_tokens", {})
+        major = _target_major(spec)
         for target_id in targets:
             widget = by_id.get(str(target_id))
             if widget is None:
@@ -175,7 +177,7 @@ class InspectorOps:
                 local_patch.pop("y", None)
             candidate = copy.deepcopy(widget)
             self._apply_patch_to_widget(candidate, widgets, local_patch, multi=len(targets) > 1)
-            validate_editable_widget_values(candidate, design_tokens=design_tokens)
+            validate_editable_widget_values(candidate, design_tokens=design_tokens, lvgl_major=major)
             changes = diff_docs(widget, candidate)
             if changes:
                 affected_ids.append(str(target_id))
