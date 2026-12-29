@@ -900,7 +900,7 @@ class UiProjectionMixin:
 
     def _preflight_data_binding(self, payload: dict[str, Any]) -> dict[str, Any]:
         target = project_target(self._document.spec)
-        if target.max_generator_api < 3:
+        if target.max_generator_api < 3 and (payload or {}).get("operation") != "simulate":
             return {"ok": False, "can_apply": False, "errors": [
                 {"code": "binding.sdk", "message": f"LVGL {target.release} 不支持设备数据契约，请使用 LVGL 9"}
             ]}
@@ -938,8 +938,11 @@ class UiProjectionMixin:
             checked.update(ok=False, error="绑定预检查未通过")
             return checked
         candidate = checked.pop("candidate")
+        simulate = plan.get("operation") == "simulate"
+        if simulate and all(row["status"] == "noop" for row in checked["targets"]):
+            return {**checked, "skipped": True}
         raw_contract = candidate.get("data_contract") if isinstance(candidate.get("data_contract"), dict) else {}
-        if int(raw_contract.get("version", 1) or 1) < 2:
+        if not simulate and int(raw_contract.get("version", 1) or 1) < 2:
             candidate = migrate_project_to_v2(candidate)
         validate_spec(candidate)
         resolve_generation_target(candidate)
@@ -947,14 +950,19 @@ class UiProjectionMixin:
         self._write_spec_to_editor(
             candidate,
             change_set={
-                "kind": "data_binding",
-                "pages": [str(plan.get("target_page") or self.current_page or "")],
-                "widgets": list(plan.get("target_ids") or []),
+                "kind": "simulator_data" if simulate else "data_binding",
+                "data_changed": not simulate,
+                "pages": [str(plan.get("target_scope") or plan.get("target_page") or self.current_page or "")],
+                "widgets": checked["plan"]["target_ids"],
                 "structural": str(plan.get("operation") or "") == "expose_port",
             },
             sync_editor=False,
         )
-        self._set_status(f"已应用数据绑定（{len(checked.get('targets') or [])} 个控件）")
+        if simulate:
+            action = "已移除模拟数据" if plan["simulator_data"] is None else "已设置模拟数据"
+            self._set_status(f"{action}，下次原生验证时生效")
+        else:
+            self._set_status(f"已应用数据绑定（{len(checked.get('targets') or [])} 个控件）")
         self.render_preview(candidate)
         checked.update(ok=True, revision=int(self._document.revision))
         return checked

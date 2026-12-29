@@ -17,6 +17,8 @@ from domain.data_contract import (
     widget_can_write_binding,
 )
 from domain.data_binding_graph import component_ports, normalize_transform
+from domain.project import widget_parent_id
+from domain.simulator_data import series_problem, supports_series
 
 
 def _scope(project: dict[str, Any], page: str, scope: str) -> tuple[str, int, dict[str, Any]] | None:
@@ -66,6 +68,63 @@ def _component_port(project: dict[str, Any], widget: dict[str, Any], port_id: st
     return component_ports(component).get(str(port_id)) if isinstance(component, dict) else None
 
 
+def _simulate(candidate: dict, scope: dict, plan: dict, errors: list, include_candidate: bool) -> dict:
+    """Edit preview metadata without creating points or changing the firmware API."""
+    prop, series = plan["property"], plan["simulator_data"]
+    widgets = {w["id"]: w for w in scope.get("widgets", []) if isinstance(w, dict) and "id" in w}
+    occupied = {widget_parent_id(w) for w in widgets.values()}
+    targets, warnings = [], []
+    for wid in plan["target_ids"]:
+        widget = widgets.get(wid)
+        problem = ""
+        if not widget:
+            problem = "目标已不存在"
+        elif not supports_series(widget, prop):
+            problem = "此控件属性不支持模拟数据"
+        elif series is not None:
+            problem = series_problem(widget, prop, series)
+            if prop == "display" and widget["type"] == "list" and wid in occupied:
+                problem = "列表已有子控件，请在空列表上模拟内容"
+        if problem:
+            targets.append({"widget_id": wid, "status": "incompatible", "reason": problem})
+            errors.append({"code": "binding.simulator_data", "widget_id": wid, "message": f"{wid} · {problem}"})
+            continue
+
+        settings = dict(widget.get("simulator_data") or {})
+        old = settings.get(prop)
+        if series is None:
+            settings.pop(prop, None)
+            status = "removed" if old else "noop"
+        else:
+            if widget["type"] in {"roller", "dropdown"} and prop in {"text", "options"}:
+                other = "options" if prop == "text" else "text"
+                if settings.pop(other, None):
+                    warnings.append({"message": f"{wid} 的文字和选项共用显示内容，将替换原轮播。"})
+            if prop in (widget.get("binding") or {}):
+                warnings.append({"message": f"{wid} 已绑定设备数据。模拟值仅在原生验证中使用，保留原绑定。"})
+            if prop == "value" and any(
+                not widget.get("min_value", 0) <= n <= widget.get("max_value", 100) for n in series["values"]
+            ):
+                warnings.append({"message": f"{wid} 的部分模拟值超出控件范围，显示时会限制到边界值。"})
+            status = "noop" if old == series else "updated" if old else "added"
+            settings[prop] = copy.deepcopy(series)
+        if settings:
+            widget["simulator_data"] = settings
+        else:
+            widget.pop("simulator_data", None)
+        targets.append({"widget_id": wid, "type": widget["type"], "status": status})
+
+    first = next((widgets[wid] for wid in plan["target_ids"] if wid in widgets), {})
+    key = ("samples" if first.get("type") == "chart" else "text") if prop == "display" else prop
+    design = first.get(key, (first.get("style") or {}).get(key))
+    return {
+        "ok": not errors, "can_apply": not errors, "revision": plan["base_revision"],
+        "plan": plan, "targets": targets, "errors": errors, "warnings": warnings,
+        "preview": {"design_value": copy.deepcopy(design), "simulator_data": series},
+        **({"candidate": candidate} if include_candidate else {}),
+    }
+
+
 def preflight_data_binding(
     project: dict[str, Any],
     *,
@@ -75,7 +134,7 @@ def preflight_data_binding(
 ) -> dict[str, Any]:
     """Build a normalized binding plan, optionally returning an independent candidate."""
     operation = str(payload.get("operation") or "bind")
-    if operation not in {"bind", "unbind", "set_ownership", "expose_port"}:
+    if operation not in {"bind", "unbind", "set_ownership", "expose_port", "simulate"}:
         return {"ok": False, "can_apply": False, "errors": [{"message": "不支持的绑定操作"}]}
     page = str(payload.get("target_page") or "")
     scope = str(payload.get("target_scope") or "")
@@ -101,6 +160,17 @@ def preflight_data_binding(
         errors.append({"code": "binding.targets", "message": "没有可应用的目标控件"})
     location = _scope(project, page, scope)
     target_scope = location[2] if location is not None else {}
+    if operation == "simulate":
+        if "simulator_data" not in payload:
+            errors.append({"code": "binding.simulator_data", "message": "缺少模拟数据配置"})
+        plan = {
+            "operation": operation, "base_revision": revision, "target_page": page, "target_scope": scope,
+            "target_ids": list(dict.fromkeys(target_ids)), "excluded_ids": sorted(excluded),
+            "property": property_name, "simulator_data": copy.deepcopy(payload.get("simulator_data")),
+        }
+        candidate = copy.deepcopy(project) if include_candidate else _summary_candidate(project, location, target_ids)
+        row = candidate[location[0]][location[1]] if location is not None else {}
+        return _simulate(candidate, row, plan, errors, include_candidate)
     if operation in {"bind", "unbind"} and not binding_property_type(property_name) and not any(
         _component_port(project, widget, property_name)
         for widget in target_scope.get("widgets") or [] if isinstance(widget, dict)

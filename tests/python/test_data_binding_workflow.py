@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from application.data_binding_workflow import preflight_data_binding
+from domain.generation import resolve_generation_target
+from domain.project import validate_spec
+from domain.simulator_data import without_simulator_data
 
 
 def fixture() -> dict:
@@ -20,6 +26,116 @@ def fixture() -> dict:
             {"id": "label_a", "type": "label", "text": "x"},
         ]}],
     }
+
+
+class SimulatorBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.series = {"preset": "battery", "values": [96, 58, 12], "interval_ms": 1250}
+        self.request = {
+            "operation": "simulate", "target_page": "main", "target_ids": ["slider_a", "slider_b"],
+            "property": "value", "simulator_data": self.series,
+        }
+
+    def test_no_device_migration_or_overwrite_on_explicit_simulation(self):
+        project = fixture()
+        project["pages"][0]["widgets"][0]["binding"] = {"value": "device.value"}
+        original = copy.deepcopy(project)
+        full = preflight_data_binding(project, revision=4, payload=self.request)
+        self.assertTrue(full["can_apply"], full["errors"])
+        self.assertTrue(full["warnings"])
+        candidate = full.pop("candidate")
+        self.assertEqual(full, preflight_data_binding(project, revision=4, payload=self.request, include_candidate=False))
+        self.assertEqual(project, original)
+        self.assertEqual(without_simulator_data(candidate), original)
+        self.assertEqual(resolve_generation_target(candidate), resolve_generation_target(original))
+        self.assertIs(without_simulator_data(project), project)
+        self.series["values"][0] = 0
+        self.assertEqual(candidate["pages"][0]["widgets"][0]["simulator_data"]["value"]["values"][0], 96)
+
+    def test_batch_service_undo_redo_save_open_remove_on_v8(self):
+        from application import editor_service
+        project = fixture()
+        del project["data_contract"]
+        project.update(lvgl_version="8", lvgl_release="8.4.0", project="mock_test")
+        with tempfile.TemporaryDirectory() as folder, patch.object(editor_service, "SETTINGS_PATH", Path(folder) / "prefs.json"):
+            service = editor_service.EditorService()
+            service._desktop_file_io = True
+            try:
+                service._write_spec_to_editor(project, mark_dirty=False)
+                service.current_page = "main"
+                service._select_ids(["slider_a", "slider_b"])
+                self.assertFalse(service._preflight_data_binding({"operation": "bind"})["can_apply"])
+                checked = service._preflight_data_binding(self.request)
+                self.assertTrue(checked["can_apply"], checked)
+                self.assertNotIn("candidate", checked)
+                self.assertTrue(service._apply_data_binding_plan(checked["plan"])["ok"])
+                self.assertTrue(service._apply_data_binding_plan(checked["plan"])["revision_conflict"])
+                again = service._preflight_data_binding(self.request)
+                self.assertTrue(service._apply_data_binding_plan(again["plan"])["skipped"])
+                service._undo_edit()
+                self.assertEqual(service.read_spec()["pages"], project["pages"])
+                service._redo_edit()
+                path = Path(folder) / "simulator.json"
+                saved = service._command_save({"_picked_save_path": str(path)}, save_as=True)
+                self.assertTrue(saved["ok"], saved)
+                opened = service._command_open_file({"path": str(path), "discard": True})
+                self.assertTrue(opened["ok"], opened)
+                reopened = service.read_spec()
+                self.assertNotIn("data_contract", reopened)
+                for widget in reopened["pages"][0]["widgets"][:2]:
+                    self.assertEqual(widget["simulator_data"], {"value": self.series})
+                remove = service._preflight_data_binding({**self.request, "simulator_data": None})
+                self.assertTrue(service._apply_data_binding_plan(remove["plan"])["ok"])
+                self.assertEqual(service.read_spec()["pages"], project["pages"])
+            finally:
+                service.destroy()
+
+    def test_exclusions_and_component_target_with_same_id(self):
+        project = fixture()
+        project["components"] = [{"name": "meter", "widgets": [
+            {"id": "slider_a", "type": "arc"}, {"id": "slider_b", "type": "label"}]}]
+        request = {**self.request, "target_scope": "component:meter"}
+        self.assertFalse(preflight_data_binding(project, revision=1, payload=request)["can_apply"])
+        result = preflight_data_binding(project, revision=1, payload={**request, "excluded_ids": ["slider_b"]})
+        self.assertTrue(result["can_apply"])
+        self.assertEqual(result["plan"]["target_ids"], ["slider_a"])
+        candidate = result["candidate"]
+        self.assertEqual(candidate["pages"], project["pages"])
+        self.assertEqual(candidate["components"][0]["widgets"][0]["simulator_data"]["value"], self.series)
+
+    def test_rejects_invalid_settings_on_preflight_and_load(self):
+        for changes in ({"values": [True, 13]}, {"values": [42]}, {"values": [1] * 65},
+                        {"values": [1, 32768]}, {"interval_ms": 199}, {"interval_ms": 3600001},
+                        {"interval_ms": 240.5}, {"preset": "bad\npreset"}):
+            with self.subTest(changes=changes):
+                project = fixture()
+                invalid = {**self.series, **changes}
+                request = {**self.request, "simulator_data": invalid}
+                self.assertFalse(preflight_data_binding(project, revision=1, payload=request)["can_apply"])
+                project["pages"][0]["widgets"][0]["simulator_data"] = {"value": invalid}
+                with self.assertRaisesRegex(ValueError, "simulator_data"):
+                    validate_spec(project)
+
+    def test_display_grids_and_flat_project_safety(self):
+        project = fixture()
+        request = {**self.request, "property": "display", "target_ids": ["readings"]}
+        widgets = project["pages"][0]["widgets"]
+        for kind, valid, invalid in (
+            ("list", ["A|1\nB|2", "A|3"], ["a|b|c", "ok"]),
+            ("table", ["A|1\nB", "A|3|4"], ["a\n" * 32 + "b", "ok"]),
+            ("chart", [[-32768, 32766], [2, 5, 3]], [[1, 32767], [0, 2]]),
+        ):
+            widgets[:] = [{"type": kind, "id": "readings"}]
+            request["simulator_data"] = {"preset": "custom", "values": invalid, "interval_ms": 500}
+            self.assertFalse(preflight_data_binding(project, revision=1, payload=request)["can_apply"])
+            request["simulator_data"]["values"] = valid
+            result = preflight_data_binding(project, revision=1, payload=request)
+            self.assertTrue(result["can_apply"], result)
+            flat = result["candidate"]["pages"][0]
+            self.assertEqual(without_simulator_data(flat)["widgets"], widgets)
+            if kind == "list":
+                widgets.append({"type": "label", "id": "row", "parent": "readings"})
+                self.assertFalse(preflight_data_binding(project, revision=1, payload=request)["can_apply"])
 
 
 class DataBindingWorkflowTests(unittest.TestCase):
