@@ -25,7 +25,8 @@ BUILD = ROOT / "build"
 WORK = BUILD / "native-validation"
 TOOLS = BUILD / "native-deps/Tools/mingw1310_64/bin"
 VERSIONS = {"8.4.0": "84/lib/liblvgl.a", "9.5.0": "95/lvgl/lib/liblvgl.a"}
-FLAGS = ["-std=c11", "-O0", "-pipe", "-fdiagnostics-color=never",
+FLAGS = ["-std=c11", "-O0", "-pipe", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+         "-fdiagnostics-color=never", "-fmax-errors=8",
          "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_LVGL_H_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE"]
 
 
@@ -95,6 +96,32 @@ def sections(obj: Path) -> dict:
     if not {".text", ".data", ".bss", ".rdata"} <= sizes.keys():
         raise ValueError(f"Unexpected sections in {obj}")
     return sizes
+
+
+def source_files(firmware: Path, legacy: bool = False) -> list[Path]:
+    """Use the same constrained path syntax as the editor's build driver."""
+    manifest = firmware / "ui_sources.txt"
+    if legacy:
+        if manifest.exists():
+            raise ValueError("Do not use --legacy-source for a layered export")
+        names = ["studio_ui.c"]
+    else:
+        names = manifest.read_text(encoding="ascii").splitlines()
+    if not names:
+        raise ValueError(f"Empty source list in {firmware}")
+    base = firmware.resolve()
+    sources, seen = [], set()
+    for name in names:
+        if not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.c", name):
+            raise ValueError(f"Invalid generated source name: {name!r}")
+        src = firmware / name
+        path = src.resolve(strict=True)
+        key = str(path).casefold()
+        if not path.is_relative_to(base) or not path.is_file() or not path.stat().st_size or key in seen:
+            raise ValueError(f"Duplicate, invalid or external generated source: {name}")
+        seen.add(key)
+        sources.append(src)
+    return sources
 
 
 def link_probe(version: str, work: Path, simulator: Path, probe: Path, library: Path, flags: list[str],
@@ -240,7 +267,7 @@ def measure(args: argparse.Namespace) -> None:
             "host": platform.platform(), "gcc_sha256": digest(TOOLS / "gcc.exe"),
             "simulator_sha256": digest(simulator), "probe_sha256": digest(probe),
             "lv_conf_sha256": digest(HERE.parent / "preview/lv_conf.h"),
-            "flags": FLAGS, "reused_build": args.reuse, "versions": {}}
+            "flags": FLAGS, "reused_build": args.reuse, "legacy_source": args.legacy_source, "versions": {}}
     for version, archive in VERSIONS.items():
         work = base / version
         work.mkdir(exist_ok=args.reuse)
@@ -249,12 +276,12 @@ def measure(args: argparse.Namespace) -> None:
                    PATH=os.pathsep.join(map(str, [TOOLS, BUILD / "native-deps/bin", os.environ["PATH"]])))
         lvgl = ROOT / ("runtime/lvgl-" + version)
         library = BUILD / ("native-preview-qt" + archive)
-        flags = [*FLAGS, "-I" + str(HERE.parent / "preview"), "-I" + str(lvgl), "-Ioutput/firmware"]
+        flags = [*FLAGS, "-I" + str(HERE.parent / "preview"), "-isystem", str(lvgl), "-Ioutput/firmware"]
         if version == "8.4.0":
             flags.append("-DPREVIEW_LVGL8=1")
         gcc = TOOLS / "gcc.exe"
         obj = work / "studio_ui.o"
-        src = work / "output/firmware/studio_ui.c"
+        firmware = work / "output/firmware"
         runner = work / "probe.exe"
         if not args.reuse:
             local = project_path
@@ -262,17 +289,29 @@ def measure(args: argparse.Namespace) -> None:
                 local = target_copy(work, version, project, records)
             print(f"{version}: exporting and compiling", flush=True)
             subprocess.run([app, "--export", local, work / "output"], cwd=work, env=env, check=True, timeout=240)
-            subprocess.run([gcc, *flags, "-c", "output/firmware/studio_ui.c", "-o", obj.name],
-                           cwd=work, env=env, check=True, timeout=300)
-        elif obj.stat().st_mtime < src.stat().st_mtime:
-            raise ValueError("Existing object predates source")
-        compact = b"#define STUDIO_COMPACT_VIDEO" in src.with_suffix(".h").read_bytes()
+        sources = source_files(firmware, args.legacy_source)
+        if not args.reuse:
+            response = work / "studio_sources.rsp"
+            response.write_text("".join(src.relative_to(work).as_posix() + "\n" for src in sources),
+                                encoding="ascii", newline="\n")
+            subprocess.run([gcc, *flags, "-nostdlib", "-r", "@" + response.name, "-o", obj.name],
+                           cwd=work, env=env, check=True, timeout=360)
+        else:
+            inputs = [*sources, *firmware.rglob("*.h")]
+            if not args.legacy_source:
+                inputs.append(firmware / "ui_sources.txt")
+            if obj.stat().st_mtime_ns < max(path.stat().st_mtime_ns for path in inputs):
+                raise ValueError("Existing object predates generated inputs")
+        compact = bool(re.search(rb"(?m)^#define\s+STUDIO_COMPACT_VIDEO\s+1\s*$",
+                                 (firmware / "studio_ui.h").read_bytes()))
         link_probe(version, work, simulator, probe, library, flags, runner, env, compact=compact)
         sizes = sections(obj)
+        hashes = {src.relative_to(firmware).as_posix(): digest(src) for src in sources}
+        source_digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode("ascii")).hexdigest()
         entry = {"sections": sizes, "linked_simulator_sections": sections(runner),
                  "library_sha256": digest(library), "object_sha256": digest(obj), "runner_sha256": digest(runner),
                  "compact_video": compact,
-                 "c_sha256": digest(src), "c_bytes": src.stat().st_size,
+                 "c_sha256": source_digest, "c_files": hashes, "c_bytes": sum(src.stat().st_size for src in sources),
                  "ui_flash_proxy": sizes[".text"] + sizes[".rdata"] + sizes[".data"],
                  "ui_static_ram": sizes[".data"] + sizes[".bss"],
                  **sample_project(runner, project, args.rounds, env)}
@@ -335,6 +374,7 @@ if __name__ == "__main__":
     capture.add_argument("--run", required=True, help="fresh directory name below build/native-validation")
     capture.add_argument("--rounds", type=int, default=40)
     capture.add_argument("--reuse", action="store_true", help="explicitly reuse known precompiled studio_ui.o files")
+    capture.add_argument("--legacy-source", action="store_true", help="measure an older single-source exporter as baseline")
     comparison = commands.add_parser("compare")
     comparison.add_argument("reports", type=Path, nargs=2)
     comparison.add_argument("--media-only", action="store_true", help="compare album detail images, excluding chrome")

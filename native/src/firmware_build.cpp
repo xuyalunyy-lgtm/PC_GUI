@@ -2,14 +2,19 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
 #include <QtEndian>
 
 namespace studio {
 bool firmwareBuild(const QString &version, const QString &directory, bool simulator,
-                   QString *compiler, QStringList *args, QString *error, QStringList *moduleArgs)
+                   QString *compiler, QStringList *args, QString *error, QStringList *moduleArgs,
+                   qint64 *sourceBytes)
 {
     if (error) error->clear();
     if (moduleArgs) moduleArgs->clear();
+    if (sourceBytes) *sourceBytes = 0;
     const auto fail = [error](const QString &message) {
         if (error) *error = message;
         return false;
@@ -30,11 +35,44 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
     const QString library = root + "/build/native-preview-qt" +
         (v8 ? "84/lib/liblvgl.a" : "95/lvgl/lib/liblvgl.a");
     const QString firmware = QDir(directory).absoluteFilePath("output/firmware") + '/';
-    for (const auto &path : {firmware + "studio_ui.c", firmware + "studio_ui.h"}) {
-        const QFileInfo file(path);
-        if (!file.isFile() || !file.isReadable() || file.size() == 0)
-            return fail("生成的固件文件缺失或不可读，请重新导出。\n" + QDir::toNativeSeparators(path));
+    const auto base = QFileInfo(firmware).canonicalFilePath();
+    const auto generated = [&base](const QFileInfo &file) {
+        return !base.isEmpty() && file.isFile() && file.isReadable() && file.size() > 0 &&
+               file.canonicalFilePath().startsWith(base + '/');
+    };
+    QFile manifest(firmware + "ui_sources.txt");
+    if (!generated(QFileInfo(firmware + "studio_ui.h")) || !generated(QFileInfo(manifest)) ||
+        manifest.size() > 16 * 1024 * 1024 || !manifest.open(QIODevice::ReadOnly))
+        return fail("缺少有效的固件接口或编译清单 ui_sources.txt，请重新导出。");
+
+    // Only accept generated relative C paths. Never feed the raw manifest to
+    // gcc, where options or additional @response files would be interpreted.
+    static const QRegularExpression pathPattern(
+        R"(\A(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.c\z)");
+    QSet<QString> seen;
+    QByteArray response;
+    qint64 bytes = 0;
+    while (!manifest.atEnd()) {
+        auto line = manifest.readLine();
+        if (line.endsWith('\n')) line.chop(1);
+        if (line.endsWith('\r')) line.chop(1);
+        const auto name = QString::fromLatin1(line);
+        if (!pathPattern.match(name).hasMatch())
+            return fail("固件编译清单包含无效的 C 文件路径。");
+        const QFileInfo file(firmware + name);
+        if (!generated(file)) return fail("编译清单中的文件缺失或不可读。\n" + name);
+        const auto key = file.canonicalFilePath().toCaseFolded();
+        if (seen.contains(key)) return fail("编译清单中的文件重复。\n" + name);
+        seen.insert(key);
+        bytes += file.size();
+        response += "output/firmware/" + line + '\n';
     }
+    if (response.isEmpty() || manifest.error() != QFile::NoError)
+        return fail("无法读取固件编译清单 ui_sources.txt。");
+    QSaveFile sources(QDir(directory).filePath("studio_sources.rsp"));
+    if (!sources.open(QIODevice::WriteOnly) || sources.write(response) != response.size() || !sources.commit())
+        return fail("无法创建编译参数文件。\n" + sources.errorString());
+    if (sourceBytes) *sourceBytes = bytes;
     for (const auto &path : {gcc, entry, config + "/lv_conf.h", lvgl + "/lvgl.h", library}) {
         const QFileInfo file(path);
         if (!file.isFile() || !file.isReadable() || file.size() == 0)
@@ -46,14 +84,17 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
     // Keep user-dependent paths out of MinGW command arguments, including
     // non-ASCII temp directories. Stream large image arrays to the assembler.
     *compiler = gcc;
-    *args = QStringList{"-std=c11", "-O0", "-pipe", "-fdiagnostics-color=never",
+    *args = QStringList{"-std=c11", "-O0", "-pipe", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+                       "-fdiagnostics-color=never", "-fmax-errors=8",
                        "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_LVGL_H_INCLUDE_SIMPLE",
-                       "-DLV_KCONFIG_IGNORE", "-I" + config, "-I" + lvgl, "-Ioutput/firmware"};
+                       "-DLV_KCONFIG_IGNORE", "-I" + config, "-isystem", lvgl, "-Ioutput/firmware"};
     if (v8) *args << "-DPREVIEW_LVGL8=1";
-    QString module = "output/firmware/studio_ui.c";
+    QString module = "@studio_sources.rsp";
     if (moduleArgs && !simulator) {
         *moduleArgs = *args;
-        *moduleArgs << "-c" << module << "-o" << "studio_ui.o";
+        // -r merges only the generated objects. Do not mix CRT, LVGL or the
+        // verification program into the resource measurement.
+        *moduleArgs << "-nostdlib" << "-r" << module << "-o" << "studio_ui.o";
         module = "studio_ui.o";
     }
     if (!simulator) *args << "-municode";
@@ -76,7 +117,9 @@ CompiledSize compiledModuleSize(const QString &objectFile)
     const auto machine = qFromLittleEndian<quint16>(header.constData());
     const int count = qFromLittleEndian<quint16>(header.constData() + 2);
     const auto optional = qFromLittleEndian<quint16>(header.constData() + 16);
-    if ((machine != 0x8664 && machine != 0x014c) || optional || count > 256)
+    // Every external page/asset may add a .rdata$.refptr section to a
+    // relocatable MinGW object. The COFF section count is already 16-bit.
+    if ((machine != 0x8664 && machine != 0x014c) || optional || !count)
         return {-1, -1, "目标文件不是支持的 MinGW COFF 格式，已跳过资源实测。"};
     const auto table = file.read(count * sectionBytes);
     if (table.size() != count * sectionBytes) return invalid;

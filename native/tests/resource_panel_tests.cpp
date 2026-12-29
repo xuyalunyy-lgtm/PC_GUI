@@ -2,6 +2,7 @@
 #include "resource_panel.h"
 #include "catalog.h"
 #include <QAction>
+#include <QDialog>
 #include <QDir>
 #include <QLabel>
 #include <QSettings>
@@ -66,13 +67,74 @@ private slots:
         doc.run();
         QTRY_VERIFY(!monitor.pending());
         QCOMPARE(monitor.result().ram.video,0);
+        QCOMPARE(monitor.result().ram.device.input,0);
+        QCOMPARE(monitor.result().ram.pages.first().input,200);
+        const auto devicePeak=monitor.result().ram.devicePeak.total();
         const auto flash=monitor.result().flash.total();
         const auto peak=monitor.result().ram.peak;
         doc.setSample({80,true,false});QTRY_VERIFY(!monitor.pending());
         QCOMPARE(monitor.result().ram.video,200);
+        QCOMPARE(monitor.result().ram.device.input,200);
+        QCOMPARE(monitor.result().ram.devicePeak.total(),devicePeak);
         QCOMPARE(monitor.result().flash.total(),flash);QCOMPARE(monitor.result().ram.peak,peak);
         doc.setSample({80,false,false});QTRY_VERIFY(!monitor.pending());
         QCOMPARE(monitor.result().ram.video,0);
+        QCOMPARE(monitor.result().ram.device.input,0);
+        QCOMPARE(monitor.result().ram.devicePeak.total(),devicePeak);
+    }
+    void deviceSettings(){
+        {
+            Window window;window.resize(960,660);window.show();
+            auto dock=window.findChild<ResourcePanel*>("resourceAnalysis");QVERIFY(dock);
+            auto monitor=dock->findChild<ResourceMonitor*>();QVERIFY(monitor);
+            auto tabs=dock->findChild<QTabBar*>("resourceTabs");QVERIFY(tabs);
+            auto details=dock->findChild<QTextBrowser*>("usageDetails");QVERIFY(details);
+            auto config=dock->findChild<QToolButton*>("resourceConfigure");QVERIFY(config);
+            const auto before=window.doc.revision();
+            dock->setCompiled(before,3840,256,"");
+            dock->show();tabs->setCurrentIndex(5);QTRY_VERIFY(!monitor->pending());
+            QVERIFY(config->isVisible());QVERIFY(details->toPlainText().contains("显示缓冲"));
+            QVERIFY(dock->statusButton()->text().contains("设备 RAM"));
+            const auto flash=monitor->result().flash.total();
+            const auto original=monitor->result().ram.device.total();
+            config->click();
+            QPointer<QDialog> dialog=dock->findChild<QDialog*>("resourceDeviceDialog");QVERIFY(dialog);
+            auto depth=dialog->findChild<QComboBox*>("deviceDepth");
+            auto display=dialog->findChild<QComboBox*>("deviceDisplay");
+            auto rows=dialog->findChild<QSpinBox*>("deviceRows");
+            auto pool=dialog->findChild<QSpinBox*>("devicePool");
+            auto video=dialog->findChild<QComboBox*>("deviceVideo");
+            auto preview=dialog->findChild<QLabel*>("devicePreview");
+            QVERIFY(depth&&display&&rows&&pool&&video&&preview);
+            QVERIFY(!rows->isEnabled());
+            depth->setCurrentIndex(1);display->setCurrentIndex(3);
+            QVERIFY(rows->isEnabled());rows->setValue(24);
+            video->setCurrentIndex(2);pool->setValue(1);
+            QTRY_VERIFY(!monitor->pending());
+            QCOMPARE(monitor->result().ram.device.display,320*24*4*2);
+            QVERIFY(monitor->result().ram.poolMissing()>0);
+            QVERIFY(preview->text().contains("LVGL 池少"));
+            QVERIFY(details->toPlainText().contains("LVGL 池少"));
+            QCOMPARE(monitor->result().flash.total(),flash);
+            QVERIFY(!window.doc.dirty());QCOMPARE(window.doc.revision(),before);
+            QVERIFY(dock->findChild<QLabel*>("measuredSize")->text().contains("实测"));
+            if(qEnvironmentVariableIsSet("STUDIO_CAPTURE_UI")){
+                const auto path=QCoreApplication::applicationDirPath()+"/evidence/resources";
+                QVERIFY(QDir().mkpath(path));
+                QVERIFY(dialog->grab().save(path+"/device-settings.png"));
+            }
+            dialog->reject();QTRY_VERIFY(dialog.isNull());QTRY_VERIFY(!monitor->pending());
+            QCOMPARE(monitor->result().ram.device.total(),original);
+            config->click();
+            dialog=dock->findChild<QDialog*>("resourceDeviceDialog");QVERIFY(dialog);
+            dialog->findChild<QSpinBox*>("deviceStacks")->setValue(128);
+            dialog->accept();QTRY_VERIFY(dialog.isNull());QTRY_VERIFY(!monitor->pending());
+            QCOMPARE(monitor->result().ram.device.total(),original+128*1024);
+        }
+        Window reopened;
+        auto monitor=reopened.findChild<ResourceMonitor*>();QVERIFY(monitor);
+        QCOMPARE(monitor->settings().stacks,128*1024);
+        QSettings().remove("resourceDevice");
     }
     void liveAnalysis(){
         Window window;window.resize(1320,884);window.show();
@@ -140,7 +202,7 @@ private slots:
         window.resize(820,600);QTest::qWait(60);
         QVERIFY(bar->isVisible()&&bar->geometry().right()<window.width());
         QVERIFY(bar->width()>=bar->sizeHint().width());
-        QVERIFY(tabs->tabRect(4).right()<=tabs->width());
+        QVERIFY(tabs->tabRect(5).right()<=tabs->width());
         capture(window,"compact");
         dock->setFloating(true);QVERIFY(dock->isFloating());dock->close();QVERIFY(!bar->isChecked());
         bar->click();QTRY_VERIFY(dock->isVisible());dock->setFloating(false);
@@ -185,7 +247,7 @@ private slots:
                 auto button=dock->findChild<QToolButton*>("resourceCompile");QVERIFY(button);
                 auto resultLabel=dock->findChild<QLabel*>("measuredSize");QVERIFY(resultLabel);
                 button->click();
-                QTRY_VERIFY_WITH_TIMEOUT(resultLabel->text().startsWith("实测"),150000);
+                QTRY_VERIFY_WITH_TIMEOUT(resultLabel->text().startsWith("实测"),380000);
                 qInfo()<<version<<resultLabel->toolTip();
                 QTRY_COMPARE_WITH_TIMEOUT(button->text(),QString("逐页核对"),120000);
                 auto status=window.findChild<QLabel*>("verificationStatus");QVERIFY(status);
@@ -196,6 +258,14 @@ private slots:
             QCOMPARE(doc.stackDepth(),4);
             QTRY_VERIFY_WITH_TIMEOUT(!monitor->pending(),5000);
             QVERIFY(result.ram.video>0);QVERIFY(result.ram.parents>0);
+            QCOMPARE(result.ram.device.input,460800);
+            QCOMPARE(result.ram.device.display,614400);
+            QCOMPARE(result.ram.device.total(),result.ram.total()+460800+614400);
+            QVERIFY(result.ram.devicePeak.total()>=result.ram.device.total());
+            QVERIFY(result.ram.devicePeakPath.contains("STUDIO_ROOT"));
+            tabs->setCurrentIndex(5);capture(window,"device-"+version);
+            qInfo()<<version<<"device"<<result.ram.device.total()<<"device peak"<<result.ram.devicePeak.total()
+                   <<"pool minimum"<<result.ram.heapPeak()<<result.ram.devicePeakPath;
             qInfo()<<version<<"video"<<result.ram.video<<"page with video"<<result.ram.total();
             doc.stop(false);QTRY_VERIFY(!monitor->pending());
             window.findChild<QAction*>("appearance_dark")->trigger();

@@ -1,6 +1,8 @@
 #include "firmware_build.h"
 #include "verifier.h"
+#include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -33,6 +35,65 @@ class CompiledSizeTests : public QObject {
     }
 
 private slots:
+    void sourceList()
+    {
+        QTemporaryDir work;
+        QVERIFY(work.isValid());
+        const auto dir = QDir(work.filePath("output/firmware"));
+        QVERIFY(dir.mkpath("pages"));
+        QVERIFY(dir.mkpath("assets"));
+        auto write = [&](const QString &name,const QByteArray &bytes) {
+            QFile file(dir.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(write("studio_ui.h", "#pragma once\n"));
+        // Same basename in two different folders. Both must be compiled and
+        // measured, without pulling in any unlisted C files.
+        const QByteArray page = "extern const char image[];\nint state[20];\n"
+                                "int read_pixel(void) {return image[0]+state[0];}\n";
+        const QByteArray data = "const char image[512]={1};\n";
+        QVERIFY(write("pages/home.c", page));
+        QVERIFY(write("assets/home.c", data));
+        QVERIFY(write("unrelated.c", "#error unexpected file\n"));
+        QString cc,error;
+        QStringList args,module;
+        qint64 size=0;
+        auto prepare = [&](bool simulator) {
+            return firmwareBuild("9.5.0",work.path(),simulator,&cc,&args,&error,&module,&size);
+        };
+        QVERIFY(!prepare(false));
+        for (const auto &line : {"", "pages/home.c\npages/home.c\n", "../outside.c\n",
+                                 "-o bad.c\n", "@other.c\n", "pages\\home.c\n",
+                                 "pages/home.c\nmissing.c\n", "pages/home.c\n\n", "assets/home.h\n"}) {
+            QVERIFY(write("ui_sources.txt", line));
+            QVERIFY(!prepare(false));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(module.isEmpty() && args.isEmpty());
+        }
+        QVERIFY(write("ui_sources.txt","pages/home.c\r\nassets/home.c\r\n"));
+        QVERIFY2(prepare(true),qPrintable(error));
+        QVERIFY(args.contains("@studio_sources.rsp"));
+        QVERIFY(module.isEmpty());
+        QVERIFY2(prepare(false),qPrintable(error));
+        QCOMPARE(size,page.size()+data.size());
+        QVERIFY(args.contains("studio_ui.o"));
+        QVERIFY(module.contains("@studio_sources.rsp"));
+        for (const auto &flag : {"-std=c11","-Wall","-Wextra","-Wpedantic","-Werror"})
+            QVERIFY(module.contains(flag));
+        QProcess process;
+        process.setWorkingDirectory(work.path());
+        process.start(cc,module);
+        QVERIFY(process.waitForFinished(30000));
+        QVERIFY2(process.exitCode()==0,process.readAllStandardError().constData());
+        const auto usage = compiledModuleSize(work.filePath("studio_ui.o"));
+        QVERIFY2(usage.flash>=512 && usage.staticRam>=80,qPrintable(usage.message));
+        QVERIFY(write("assets/home.c",data+"static int unused;\n"));
+        process.start(cc,module);
+        QVERIFY(process.waitForFinished(30000));
+        QVERIFY(process.exitCode()!=0);
+        QVERIFY(process.readAllStandardError().contains("unused"));
+    }
+
     void sections()
     {
         QTemporaryDir work;

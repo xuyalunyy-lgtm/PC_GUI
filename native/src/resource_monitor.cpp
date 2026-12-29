@@ -14,17 +14,14 @@ struct ResourceMonitor::Worker {
     quint64 cachedRevision=0;
     FlashReport cached;
 
-    void analyze(ResourceResult &out,const QJsonObject &scene,bool videoVisible){
+    void analyze(ResourceResult &out,const QJsonObject &scene,const RamSettings &settings,bool videoVisible){
         if(cachedRevision!=out.revision){
             cached=estimator.estimate(scene);
             cachedRevision=out.revision;
         }
         out.flash=cached;
         if(!cached.error.isEmpty())return;
-        out.ram=estimateRam(scene,out.stack);
-        // The ranking and peak keep the potential playing cost. Only the
-        // active page's readout follows current simulation bindings.
-        if(!videoVisible)out.ram.video=0;
+        out.ram=estimateRam(scene,out.stack,settings,videoVisible);
         const auto pages=scene.value("pages").toArray();
         if(pages.size()!=out.ram.pages.size()||pages.size()!=cached.pages.size()){
             out.flash.error="资源统计缺少页面";return;
@@ -74,6 +71,13 @@ ResourceMonitor::~ResourceMonitor(){
     debounce.stop();
     pool.waitForDone();
 }
+void ResourceMonitor::setSettings(const RamSettings &settings){
+    if(deviceSettings==settings)return;
+    deviceSettings=settings;
+    ++requested;
+    debounce.start(40);
+    emit updating();
+}
 void ResourceMonitor::schedule(){
     const auto stack=doc.residentPages();
     bool videoVisible=true;
@@ -100,8 +104,8 @@ void ResourceMonitor::start(){
     ResourceResult result;
     result.serial=doc.projectSerial();result.revision=wantedRevision;
     result.version=doc.version();result.stack=wantedStack;
-    pool.start([this,ticket,scene=doc.resolvedProject(),visible=wantedVideo,result=std::move(result)]() mutable {
-        worker->analyze(result,scene,visible);
+    pool.start([this,ticket,scene=doc.resolvedProject(),settings=deviceSettings,visible=wantedVideo,result=std::move(result)]() mutable {
+        worker->analyze(result,scene,settings,visible);
         QMetaObject::invokeMethod(this,[this,ticket,result=std::move(result)]() mutable {
             running=false;
             if(ticket==requested){

@@ -1,4 +1,4 @@
-/* Interactive desktop host. Compile alongside the generated studio_ui.c and
+/* Interactive desktop host. Compile alongside the C files in ui_sources.txt and
    its matching LVGL library. stdin and stdout carry exactly one command and
    one frame at a time, with no unsolicited frame on startup. */
 #include "studio_ui.h"

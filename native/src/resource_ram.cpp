@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QSet>
+#include <utility>
 
 namespace studio {
 namespace {
@@ -13,13 +14,14 @@ namespace {
 // lists, events, children and allocator overhead. Rounded to words, not an ABI.
 struct Profile {
     bool v8, compact;
+    RamSettings::Video input;
     int bytes(int lv8, int lv9) const { return v8 ? lv8 : lv9; }
 
-    qint64 resident(const QSet<QString> &types) const
+    qint64 lvglStatic(const QSet<QString> &types) const
     {
         // LVGL .data/.bss of a minimal display + pointer, excluding LV_MEM_SIZE,
-        // plus occupied pool bytes after registration (including TLSF metadata).
-        qint64 total = bytes(1053 + 3448, 509 + 6068);
+        // to keep fixed-pool reservations separate from static data.
+        qint64 total = bytes(1053, 509);
         if (types.contains("textarea") || types.contains("spinbox") || types.contains("keyboard")) total += 4;
         if (types.contains("keyboard")) total += bytes(72, 80);
         if (v8) {
@@ -37,11 +39,18 @@ struct Profile {
         const QString text = w["text"].toString();
         if (type == "image") {
             if (!w["videoId"].toString().isEmpty()) {
-                const int bpp = compact && w["opacity"].toInt(255) == 255 ? 2 : bytes(3, 4);
+                // Matches submit_video_frame. RGB565 always stays packed.
+                // Native input is copied in full if even one pixel has alpha.
+                const bool packed = input == RamSettings::Video::Rgb565;
+                const bool convertible = compact && input == RamSettings::Video::NativeOpaque &&
+                                         w["opacity"].toInt(255) == 255;
+                const int inputBpp = packed ? 2 : bytes(3, 4);
+                const int storedBpp = convertible ? 2 : inputBpp;
                 const qint64 pixels = qint64(w["w"].toInt()) * w["h"].toInt();
-                return {bytes(256, 316), canShow ? pixels * bpp : 0,
-                        canShow ? QString("播放时另存一帧，每像素 %1 字节").arg(bpp)
-                                : QStringLiteral("始终隐藏，仅保留视频对象")};
+                if (!canShow) return {bytes(256, 316), 0, "始终隐藏，仅保留视频对象"};
+                return {bytes(256, 316), pixels * storedBpp,
+                        QString("帧副本每像素 %1 字节，另计输入每像素 %2 字节").arg(storedBpp).arg(inputBpp),
+                        pixels * inputBpp};
             }
             if (!w["frames"].toArray().isEmpty())
                 return {bytes(292, 356), 0, "序列帧共用描述符和定时器，像素从 Flash 读取"};
@@ -117,87 +126,147 @@ struct Route {
     bool back = false;
 };
 
-// A push builds the destination before evicting old parents or restoring
-// the source video's poster. The destination frame can only arrive later.
-// Maximise the *object* sum over retained walks of each possible length.
-// A walk may repeat a page. Bounding by keep+1 avoids enumerating cycles.
-void estimatePeak(RamReport &report, const QList<Route> &routes, int keep, const QList<int> &live)
+qint64 displayBytes(const QJsonObject &scene, const RamSettings &s)
 {
-    const auto &pages = report.pages;
-    const int n = int(pages.size());
-    const qint64 fixed = report.resident + report.staticBytes;
-    report.peak = report.total();
-    QList<int> path = live;
-    int next = -1;
-    bool returning = false;
-    if (!live.isEmpty()) {
-        // The real stack can include links removed during a paused edit.
-        for (int target : routes[live.last()].targets) {
-            const auto peak = report.total() + pages[target].objects;
-            if (peak > report.peak) { report.peak = peak; next = target; }
-        }
-    }
-    QList<qint64> sums;
-    sums.reserve(n);
-    for (const auto &page : pages) sums.append(page.objects);
-    QList<QList<int>> predecessor;
-    int best = -1, length = 0;
-    for (int depth = 1; depth <= keep + 1; ++depth) {
-        QList<qint64> longer(n, 0);
-        QList<int> from(n, -1);
-        bool any = false;
-        for (int p = 0; p < n; ++p) {
-            if (!sums[p]) continue;
-            auto consider = [&](qint64 amount, int source, int target, bool back) {
-                if (fixed + amount <= report.peak) return;
-                report.peak = fixed + amount;
-                best = source;
-                length = depth;
-                next = target;
-                returning = back;
-            };
-            const auto active = sums[p] + pages[p].video;
-            consider(active, p, -1, false);
-            for (int target : routes[p].targets) {
-                consider(active + pages[target].objects, p, target, false);
-                // When no parents are kept, Back must rebuild the predecessor.
-                // With retention, this pair is covered by its steady 2-page walk.
-                if (keep == 0 && routes[target].back)
-                    consider(pages[target].total() + pages[p].objects, target, p, true);
-                const auto combined = sums[p] + pages[target].objects;
-                if (depth <= keep && combined > longer[target]) {
-                    longer[target] = combined;
-                    from[target] = p;
-                    any = true;
-                }
+    using Display = RamSettings::Display;
+    const bool partial = s.display == Display::PartialSingle || s.display == Display::PartialDouble;
+    const bool two = s.display == Display::FullDouble || s.display == Display::PartialDouble;
+    const int height = scene["height"].toInt();
+    const int rows = partial ? qMin(height, qMax(1, s.rows)) : height;
+    return qint64(scene["width"].toInt()) * rows * (s.depth == 32 ? 4 : 2) * (two ? 2 : 1);
+}
+
+DeviceUse deviceUse(const RamReport &r, qint64 ui, qint64 input, qint64 display)
+{
+    const auto &s = r.settings;
+    const qint64 heap = ui - r.staticBytes - r.lvglStatic;
+    // An undersized pool cannot meet the requested heap. Keep the required
+    // minimum in the total and report the shortage independently.
+    return {ui, heap, qMax<qint64>(0, s.pool - heap), display, input,
+            input ? s.decoder : 0, s.stacks, s.reserve};
+}
+
+// The root has been evicted only after at least keep+1 pushes. Find all
+// possible starts of the final retained walk following a nonempty prefix.
+// Even a cycle returning to the initial page creates a distinct instance.
+QList<bool> afterRoot(const QList<Route> &routes, int root, int keep)
+{
+    QList<bool> seen(routes.size(), false);
+    QList<int> level{root};
+    for (int depth = 1; !level.isEmpty() && depth + keep < 32; ++depth) {
+        QList<int> next;
+        for (int page : std::as_const(level)) {
+            for (int target : routes[page].targets) {
+                if (seen[target]) continue;
+                seen[target] = true;
+                next.append(target);
             }
         }
-        if (!any) break;
-        predecessor.append(std::move(from));
-        sums = std::move(longer);
+        level = std::move(next);
     }
-    if (best >= 0) {
-        path.clear();
-        path.prepend(best);
-        for (int i = length - 2; i >= 0; --i) path.prepend(predecessor[i][path.first()]);
+    return seen;
+}
+
+// A push builds the destination before releasing old objects or frames.
+// Price each live state separately: a page with a smaller UI heap may have
+// a larger decoder input. Never add the maxima of independent columns.
+void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QList<int> &live, int root)
+{
+    const auto &pages = r.pages;
+    const int n = int(pages.size());
+    const qint64 fixed = r.resident + r.staticBytes;
+    r.peak = fixed;
+    r.devicePeak = deviceUse(r, fixed, 0, r.device.display);
+    if (live.isEmpty()) return;
+    enum class Move {Stay, Push, Back, Root};
+    auto consider = [&](qint64 cost, int source, int target, Move move, auto &&getPath) {
+        const auto ui = fixed + cost;
+        const auto device = deviceUse(r, ui, pages[source].input, r.device.display);
+        if (ui <= r.peak && device.total() <= r.devicePeak.total()) return;
+        QStringList names;
+        for (int p : getPath()) names.append(routes[p].name);
+        if (target >= 0) names.append(routes[target].name);
+        QString path = names.join(" → ");
+        switch (move) {
+        case Move::Stay: path += "（停留）"; break;
+        case Move::Push: path += "（新页已建，旧页尚未释放）"; break;
+        case Move::Back: path += "（返回重建）"; break;
+        case Move::Root: path += "（假设固件调用 STUDIO_ROOT，重建首页）"; break;
+        }
+        if (ui > r.peak) { r.peak = ui; r.peakPath = path; }
+        if (device.total() > r.devicePeak.total()) {
+            r.devicePeak = device;
+            r.devicePeakPath = path;
+        }
+    };
+    // A paused edit can remove links while preserving live parents. The
+    // maximum always includes a potentially visible bound video.
+    const int active = live.last();
+    const qint64 liveCost = r.parents + pages[active].total();
+    const auto livePath = [&] { return live; };
+    consider(liveCost, active, -1, Move::Stay, livePath);
+    for (int target : routes[active].targets)
+        consider(liveCost + pages[target].objects, active, target, Move::Push, livePath);
+
+    // Maximise object bytes for each retained suffix and final page. Only
+    // the visible page owns an input frame. A second pass restricts starts
+    // to suffixes where a firmware STUDIO_ROOT would rebuild the first page.
+    const auto eligible = afterRoot(routes, root, keep);
+    for (bool rebuild : {false, true}) {
+        QList<qint64> sums(n, 0);
+        for (int i = 0; i < n; ++i)
+            if (!rebuild || eligible[i]) sums[i] = pages[i].objects;
+        QList<QList<int>> predecessor;
+        for (int depth = 1; depth <= keep + 1; ++depth) {
+            QList<qint64> longer(n, 0);
+            QList<int> from(n, -1);
+            bool any = false;
+            for (int p = 0; p < n; ++p) {
+                if (!sums[p]) continue;
+                auto path = [&] {
+                    QList<int> ids{p};
+                    for (int i = depth - 2; i >= 0; --i) ids.prepend(predecessor[i][ids.first()]);
+                    return ids;
+                };
+                const auto cost = sums[p] + pages[p].video;
+                if (rebuild && depth == keep + 1) {
+                    consider(cost + pages[root].objects, p, root, Move::Root, path);
+                    continue;
+                }
+                if (!rebuild) consider(cost, p, -1, Move::Stay, path);
+                for (int target : routes[p].targets) {
+                    if (!rebuild) {
+                        consider(cost + pages[target].objects, p, target, Move::Push, path);
+                        if (keep == 0 && routes[target].back)
+                            consider(pages[target].total() + pages[p].objects, target, p, Move::Back,
+                                     [target] { return QList<int>{target}; });
+                    }
+                    const auto combined = sums[p] + pages[target].objects;
+                    if (depth <= keep && combined > longer[target]) {
+                        longer[target] = combined;
+                        from[target] = p;
+                        any = true;
+                    }
+                }
+            }
+            if (!any) break;
+            predecessor.append(std::move(from));
+            sums = std::move(longer);
+        }
     }
-    QStringList names;
-    for (int i : path) names.append(routes[i].name);
-    report.peakPath = names.join(" → ");
-    if (next >= 0) {
-        report.peakPath += " → " + routes[next].name;
-        report.peakPath += returning ? "（返回重建）" : "（新页已建，旧页尚未释放）";
-    } else if (!path.isEmpty()) report.peakPath += "（停留）";
 }
 
 } // namespace
 
-RamReport estimateRam(const QJsonObject &scene, const QStringList &stack)
+RamReport estimateRam(const QJsonObject &scene, const QStringList &stack,
+                      const RamSettings &settings, bool videoVisible)
 {
     RamReport result;
+    result.settings = settings;
     const bool v8 = scene["lvgl"] == "8.4.0";
     const auto storage = scene["imageStorage"];
-    const Profile profile{v8, storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565"};
+    const Profile profile{v8, storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
+                          settings.video};
     const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
@@ -232,7 +301,9 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack)
             if (type == "image" && !w["videoId"].toString().isEmpty()) video = true;
             auto item = profile.widget(w, type, canShow);
             page.objects += item.bytes; // hidden objects are built too
-            page.video = qMax(page.video, item.video);
+            // A page supports at most one video. Keep its input and stored
+            // sizes together, including when the poster starts hidden.
+            if (item.video) { page.video = item.video; page.input = item.input; }
             page.widgets.append(std::move(item));
         }
         result.pages.append(std::move(page));
@@ -240,26 +311,32 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack)
     // studio_context_t: host + port, stack, FIFO, counters/status/samples.
     // Video adds live_videos and a monotonic token serial (not per video).
     result.staticBytes = 32 + 32 * 8 + 16 * 16 + 28 + (video ? 8 : 0);
-    result.resident = profile.resident(types);
+    result.lvglStatic = profile.lvglStatic(types);
+    result.resident = result.lvglStatic + profile.bytes(3448, 6068); // initial LVGL heap, incl. TLSF
     QList<int> live;
     for (auto it = stack.crbegin(); it != stack.crend() && live.size() <= keep; ++it) {
         const int p = indices.value(*it, -1);
         if (p >= 0) live.prepend(p);
     }
-    if (live.isEmpty() && !pages.isEmpty()) live.append(indices.value(scene["initialPage"].toString(), 0));
+    const int root = indices.value(scene["initialPage"].toString(), 0);
+    if (live.isEmpty() && !pages.isEmpty()) live.append(root);
+    qint64 input = 0;
     if (!live.isEmpty()) {
         const auto &active = result.pages.at(live.last());
         result.current = active.objects;
-        result.video = active.video;
+        if (videoVisible) {
+            result.video = active.video;
+            input = active.input;
+        }
         for (int i = 0; i + 1 < live.size(); ++i) result.parents += result.pages.at(live.at(i)).objects;
     }
-    estimatePeak(result, routes, keep, live);
+    result.device = deviceUse(result, result.total(), input, displayBytes(scene,settings));
+    estimatePeak(result, routes, keep, live, root);
     result.note = "按 32 位、无主题的 LVGL 内置分配器校准估算，含默认 32 层页面栈和 16 条消息。"
-                  "常驻仅计静态区及已用堆。峰值覆盖各页与按钮跳转，不推断固件额外路由。";
+                  "峰值考虑按钮跳转、返回和固件直接回首页，未覆盖自定义路由。";
     if (video)
-        result.note += QString("视频按可见时播放一帧估算，%1带透明通道的输入按每像素 %2 字节。")
-                           .arg(profile.compact ? "不透明帧采用 RGB565，" : "").arg(profile.bytes(3, 4));
-    result.note += "不含板级显示缓冲、解码器、任务栈、临时分配及碎片。";
+        result.note += "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
+    result.note += "UI 不含显示缓冲、解码、任务栈、临时绘制与碎片。";
     return result;
 }
 

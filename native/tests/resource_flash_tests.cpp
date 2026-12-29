@@ -156,7 +156,7 @@ private slots:
         keyboard["inputIndex"] = -1;
         QVERIFY(bound.fonts > estimator.estimate(scene({input,keyboard})).fonts);
         QCOMPARE(bound.pages.first().bytes + bound.code,bound.total());
-        QCOMPARE(bound.metadata,16+5+44*2+1);
+        QCOMPARE(bound.metadata,20+5+44*2+1);
     }
 };
 

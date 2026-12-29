@@ -31,12 +31,15 @@ private:
     void populate();
     void filter();
     void updateDetails();
+    void updateDevice();
+    void configureDevice();
     void presentCompiled();
     void activate(const QModelIndex &index);
     Document &doc;
     ResourceMonitor monitor;
-    QToolButton *summary;
+    QToolButton *summary,*configure;
     QLabel *edition,*flashValue,*ramValue,*peakValue,*measured,*hint;
+    QLabel *deviceValue,*devicePeakValue;
     QTabBar *tabs;
     QCheckBox *currentOnly;
     QLineEdit *search;
@@ -47,6 +50,7 @@ private:
     QTextBrowser *details;
     quint64 serial=0,revision=0,compiledRevision=0;
     qint64 baselineFlash=0,baselinePeak=0,previousFlash=0,previousPeak=0;
+    RamSettings previousSettings;
     qint64 measuredFlash=-1,measuredRam=-1;
     QString measurementNote;
     bool dirty=true;

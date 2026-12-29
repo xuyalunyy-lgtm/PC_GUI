@@ -1,4 +1,5 @@
 #include "exporter.h"
+#include "fixture.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -55,7 +56,6 @@ int main(int argc, char **argv)
                             {"pixels",QString::fromLatin1(raw.toBase64())}};
     for (const QString &version : {QString("8.4.0"), QString("9.5.0")}) {
         const auto dir = QDir(app.arguments()[1]).filePath(version);
-        const auto source = dir + "/firmware/studio_ui.c";
         QJsonObject project{{"format",1},{"lvgl",version},{"initialPage","home"},{"width",116},{"height",48},
                             {"imageStorage", "rgb565"}};
         QString error;
@@ -63,11 +63,7 @@ int main(int argc, char **argv)
             project["pages"] = QJsonArray{QJsonObject{{"id","home"},{"widgets",items}}};
             return studio::exportFirmware(project, dir, &error);
         };
-        auto read = [&] {
-            QFile file(source);
-            check(file.open(QIODevice::ReadOnly), file.errorString());
-            return file.readAll();
-        };
+        auto read = [&] { return fixtureBytes(dir); };
         check(generate({still}), error);
         check(!read().contains("#define STUDIO_USE_SEQUENCE 1"), "Static image enabled animation");
         // A single translucent pixel in a *later* frame must keep the entire
@@ -84,7 +80,8 @@ int main(int argc, char **argv)
         const auto initial = read();
         check(initial.contains("#define STUDIO_USE_SEQUENCE 1") &&
               initial.count("IMAGE_ASSET | IMAGE_RGB565") == 2 &&
-              initial.count("unsigned char rows[") == 2 && initial.count("unsigned char tail[") == 1 &&
+              initial.count("const uint64_t studio_img_") == 1 &&
+              initial.count("const uint64_t studio_seq_") == 1 &&
               !initial.contains(".incbin"), "Frame storage not deduplicated or non-portable");
         QTemporaryDir temporary;
         check(temporary.isValid(), temporary.errorString());
@@ -101,11 +98,11 @@ int main(int argc, char **argv)
               bytes.mid(frame, 2) == QByteArray::fromHex("e007") &&
               bytes.mid(frame * 2, 2) == QByteArray::fromHex("1f00"),
               "Simulator image data, frame format, or deduplication mismatch");
-        QFile compact(output + "/firmware/studio_ui.c");
-        check(compact.open(QIODevice::ReadOnly), compact.errorString());
-        const auto code = compact.readAll();
-        check(code.contains(".incbin") && code.contains("studio_sim_pixels + " + QByteArray::number(offset) + ")") &&
-              !code.contains("unsigned char rows["), "Simulator pixel storage mismatch");
+        const auto code = fixtureBytes(output);
+        QFile refs(output + "/firmware/assets/studio_assets.h");
+        check(refs.open(QIODevice::ReadOnly), refs.errorString());
+        check(code.contains(".incbin") && refs.readAll().contains("studio_sim_pixels + " + QByteArray::number(offset) + ")") &&
+              !code.contains("const uint64_t studio_seq_"), "Simulator pixel storage mismatch");
         check(!studio::exportSimulatorFirmware(project, output, &error), "Simulator replaced an existing build");
         auto bad = fast;
         bad.remove("frameMs");

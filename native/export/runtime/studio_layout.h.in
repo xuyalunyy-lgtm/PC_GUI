@@ -1,0 +1,39 @@
+#ifndef STUDIO_LAYOUT_H
+#define STUDIO_LAYOUT_H
+
+/* Pure page data. These files need no display, allocator or LVGL headers. */
+#include <stddef.h>
+#include <stdint.h>
+#include "core/studio_features.h"
+#ifdef STUDIO_USE_CONTROLS
+#include "components/widget_kind.h"
+#endif
+
+enum { NO_ACTION, PUSH_PAGE, GO_BACK, CONFIRM };
+enum { NO_SIGNAL, ALARM_SIGNAL, DOOR_SIGNAL };
+enum { BUTTON = 1, INITIAL_HIDDEN = 2, TEMPERATURE = 4, IMAGE_ASSET = 8, IMAGE_RGB565 = 16 };
+
+typedef struct {
+    const void *data; /* UTF-8 text or immutable native image pixels */
+    const char *intent_id; /* confirmation target or video ID */
+    uint32_t bg, fg;
+    int16_t x, y, width, height;
+    /* A sequence has neither a navigation target nor a font. */
+    union { uint16_t target; uint16_t frame_count; };
+    union { uint16_t pixels; uint16_t frame_ms; };
+    uint16_t radius;
+    uint8_t opacity;
+#ifdef STUDIO_USE_CONTROLS
+    int16_t value, minimum, maximum;
+    uint8_t kind;
+#endif
+    uint8_t flags, signal, action;
+} widget_t;
+typedef struct {
+    const char *id;
+    const widget_t *widgets;
+    uint32_t bg;
+    uint16_t count;
+} page_t;
+
+#endif

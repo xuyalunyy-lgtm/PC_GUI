@@ -151,13 +151,13 @@ void Verifier::nextPage(){
 void Verifier::compile(){
     QString compiler,error;
     QStringList args;
-    if(!firmwareBuild(snapshot->version(),workspace->path(),false,&compiler,&linkArgs,&error,&args)){
+    qint64 bytes=0;
+    if(!firmwareBuild(snapshot->version(),workspace->path(),false,&compiler,&linkArgs,&error,&args,&bytes)){
         finish(false,error);return;
     }
     tools=QFileInfo(compiler).absolutePath();
-    const auto bytes=QFileInfo(workspace->filePath("output/firmware/studio_ui.c")).size();
-    phase="编译 LVGL "+snapshot->version()+" 独立固件程序";
-    timeout.start(bytes>16*1024*1024?180000:60000);
+    phase="按清单严格编译 LVGL "+snapshot->version()+" 独立固件程序";
+    timeout.start(bytes>16*1024*1024?360000:120000);
     const auto current=workspace;
     emit progress("正在"+phase+QString("（共 %1 页）").arg(pageCount));
     if(workspace!=current)return;

@@ -29,6 +29,8 @@ public:
     ~ResourceMonitor() override;
     const ResourceResult &result() const {return latest;}
     bool pending() const {return requested!=delivered;}
+    RamSettings settings() const {return deviceSettings;}
+    void setSettings(const RamSettings &settings);
 signals:
     void updating();
     void updated();
@@ -42,6 +44,7 @@ private:
     QThreadPool pool;
     quint64 requested=0,delivered=0,wantedRevision=0;
     QStringList wantedStack;
+    RamSettings deviceSettings;
     bool wantedVideo=true;
     bool running=false;
     ResourceResult latest;

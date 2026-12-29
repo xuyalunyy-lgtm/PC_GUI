@@ -1,0 +1,17 @@
+#include "core/studio_internal.h"
+
+#ifdef STUDIO_HAS_BUTTON
+/* Defer navigation until LVGL has finished dispatching the click. Events
+   originating before a page transition cannot change the next presentation. */
+void studio_clicked(lv_event_t *event)
+{
+    const widget_t *w = lv_event_get_user_data(event);
+    lv_obj_t *obj = lv_event_get_target(event);
+    if (!studio_ctx.depth || lv_obj_get_parent(obj) != studio_top()->root ||
+        lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+    message_t m = {w->action == PUSH_PAGE ? STUDIO_PUSH : STUDIO_BACK, w->target,
+                   studio_ctx.presentation, w->action == CONFIRM ? w : NULL};
+    studio_status_t status = studio_enqueue(m);
+    if (status != STUDIO_OK) studio_ctx.input_error = status;
+}
+#endif

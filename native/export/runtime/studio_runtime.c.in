@@ -1,0 +1,61 @@
+#include "core/studio_internal.h"
+
+studio_context_t studio_ctx;
+
+studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
+{
+    if (studio_ctx.host) return STUDIO_BUSY;
+    if (!host || (port && ((!!port->lock != !!port->unlock) ||
+        (!!port->lock != !!port->is_ui_thread)))) return STUDIO_INVALID;
+    if (port && port->is_ui_thread && !port->is_ui_thread(port->context)) return STUDIO_WRONG_THREAD;
+    if (port) studio_ctx.port = *port;
+    studio_ctx.host = host;
+    studio_ctx.busy = true;
+    lv_obj_t *root = studio_build_page(INITIAL_PAGE);
+    if (!root) {
+        studio_ctx = (studio_context_t){0};
+        return STUDIO_BUILD_FAILED;
+    }
+    studio_ctx.stack[0] = (frame_t){root, INITIAL_PAGE};
+    studio_ctx.depth = 1;
+    studio_ctx.presentation = 1;
+    studio_ctx.busy = false;
+    return STUDIO_OK;
+}
+
+studio_status_t studio_process(void)
+{
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    if (studio_ctx.busy) return STUDIO_BUSY;
+    studio_ctx.busy = true;
+    studio_status_t result = studio_ctx.input_error;
+    studio_ctx.input_error = STUDIO_OK;
+    /* Bound each UI iteration even when producers run continuously. */
+    for (uint16_t budget = STUDIO_QUEUE_CAPACITY; budget && result == STUDIO_OK; --budget) {
+        if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
+        bool empty = !studio_ctx.count;
+        message_t message;
+        if (!empty) {
+            message = studio_ctx.fifo[studio_ctx.head];
+            studio_ctx.head = (studio_ctx.head + 1u) % STUDIO_QUEUE_CAPACITY;
+            --studio_ctx.count;
+        }
+        if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
+        if (empty) break;
+        result = studio_dispatch(message);
+    }
+    studio_ctx.busy = false;
+    return result;
+}
+
+studio_status_t studio_stop(void)
+{
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    if (studio_ctx.busy) return STUDIO_BUSY;
+    studio_ctx.busy = true;
+    while (studio_ctx.depth) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
+    studio_ctx = (studio_context_t){0};
+    return STUDIO_OK;
+}

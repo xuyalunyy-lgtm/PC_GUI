@@ -18,7 +18,7 @@ pwsh -NoProfile -File native/validation/compare_controls.ps1 -ExporterDirectory 
 ## 检查内容
 
 1. 调用已有的导出器测试程序生成两份 C 样例。工程定义来自 `native/export/tests/exporter_test.cpp` 的 `example()` 和 `catalog()`。
-2. 使用本地 GCC 为每个版本编译一次 `verify_main.c` 和导出的 `studio_ui.c`，链接与该版预览进程相同的 LVGL 静态库。
+2. 使用本地 GCC 为每个版本编译一次 `verify_main.c` 和导出清单 `ui_sources.txt` 中的全部 C 文件，链接与该版预览进程相同的 LVGL 静态库。
 3. 向 `preview84.exe` 和 `preview95.exe` 发送预先定义的期望场景，依次采集对应 C 程序的页面首帧，逐字节比较 320×240 的 RGBA8888 数据。三个数据输入均未提供样本，按工程初始状态渲染。
 4. 每个版本包含 26 页，覆盖 25 类控件、中文与不同字号、初始隐藏、空页面、图片复用、键盘关联和组件实例的覆盖值与位置。
 

@@ -1,0 +1,64 @@
+#include "core/studio_internal.h"
+#include <string.h>
+
+uint16_t studio_page_index(const char *id)
+{
+    if (id)
+        for (uint16_t i = 0; i < STUDIO_PAGE_COUNT; ++i)
+            if (!strcmp(id, studio_pages[i]->id)) return i;
+    return STUDIO_PAGE_INVALID;
+}
+
+uint16_t studio_current_page(void) { return studio_ctx.depth ? studio_top()->page : STUDIO_PAGE_INVALID; }
+uint16_t studio_stack_size(void) { return studio_ctx.depth; }
+
+void studio_release_page(frame_t *entry)
+{
+    if (entry->root) destroy_obj(entry->root);
+    entry->root = NULL;
+}
+
+studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
+{
+    bool pop = op == STUDIO_ROOT || op == STUDIO_BACK;
+    if (pop && studio_ctx.depth == 1) return STUDIO_AT_ROOT;
+    if (op == STUDIO_PUSH && studio_ctx.depth == STUDIO_STACK_CAPACITY) return STUDIO_STACK_FULL;
+    uint16_t destination = op == STUDIO_ROOT ? 0 : pop ? studio_ctx.depth - 2 :
+                           op == STUDIO_PUSH ? studio_ctx.depth : studio_ctx.depth - 1;
+    if (pop) index = studio_ctx.stack[destination].page;
+    lv_obj_t *root = pop ? studio_ctx.stack[destination].root : NULL;
+    bool retained = root != NULL;
+    if (!root) root = studio_build_page(index);
+    if (!root) return STUDIO_BUILD_FAILED; /* Previous page is still intact. */
+    if (op == STUDIO_PUSH) {
+#ifdef STUDIO_HAS_VIDEO
+        /* Retained parents start at their poster when re-entered, and only
+           the visible video ever needs to keep a decoded frame in RAM. */
+        studio_suspend_video();
+#endif
+#if defined(STUDIO_USE_DROPDOWN) && STUDIO_USE_DROPDOWN
+        /* The popup lives on the screen, outside the page being hidden. */
+        const page_t *page = studio_pages[studio_top()->page];
+        for (uint16_t i = 0; i < page->count; ++i)
+            if (page->widgets[i].kind == STUDIO_WIDGET_DROPDOWN) {
+                lv_obj_t *widget = lv_obj_get_child(studio_top()->root, i);
+                if (lv_dropdown_is_open(widget)) lv_dropdown_close(widget);
+            }
+#endif
+        lv_obj_add_flag(studio_top()->root, LV_OBJ_FLAG_HIDDEN);
+    }
+    else {
+        while (studio_ctx.depth > destination + 1u) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
+        if (!pop) studio_release_page(studio_top());
+    }
+    studio_ctx.stack[destination] = (frame_t){root, index};
+    studio_ctx.depth = destination + 1;
+    if (++studio_ctx.presentation == 0) ++studio_ctx.presentation;
+    if (destination > STUDIO_KEEP_PARENTS)
+        studio_release_page(&studio_ctx.stack[destination - STUDIO_KEEP_PARENTS - 1]);
+    if (retained) {
+        studio_refresh(STUDIO_BACK);
+        lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
+    }
+    return STUDIO_OK;
+}

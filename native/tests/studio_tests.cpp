@@ -193,7 +193,7 @@ private slots:
             doc.changeProject({{"lvgl",version}});
             auto path=home.path()+"/out-"+version;
             QVERIFY2(exportFirmware(doc.project(),path,&err),qPrintable(err));
-            QFile c(path+"/firmware/studio_ui.c");QVERIFY(c.open(QIODevice::ReadOnly));auto initial=c.readAll();c.close();
+            QFile c(path+"/firmware/pages/studio_page_home.c");QVERIFY(c.open(QIODevice::ReadOnly));auto initial=c.readAll();c.close();
             QVERIFY(!initial.isEmpty());
             doc.changeProject({{"simulation",QJsonObject{{"interval",3000},{"groups",QJsonArray{QJsonObject{{"temperature",99}},QJsonObject{{"temperature",0}}}}}}});
             doc.select("warning");doc.changeWidget({{"canvasVisible",false}});

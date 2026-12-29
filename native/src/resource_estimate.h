@@ -44,11 +44,33 @@ struct RamItem {
     qint64 bytes=0;            // object and auxiliary allocations, excludes video
     qint64 video=0;            // full active video buffer
     QString detail;
+    qint64 input=0;            // separate frame supplied by the decoder
 };
 struct RamPage {
     qint64 objects=0,video=0;  // root and widgets; active video buffer separately
     qint64 total() const {return objects+video;}
     QList<RamItem> widgets;
+    qint64 input=0;
+};
+// Device assumptions are local to the editor. They never change the
+// project's image format, generated APIs or LVGL configuration.
+struct RamSettings {
+    enum class Display {FullSingle,FullDouble,PartialSingle,PartialDouble};
+    enum class Video {Rgb565,NativeOpaque,NativeAlpha};
+    Display display=Display::FullSingle;
+    Video video=Video::Rgb565;
+    int depth=16,rows=40;
+    qint64 pool=0,decoder=0,stacks=0,reserve=0; // bytes, 0 means unspecified
+    bool operator==(const RamSettings &s) const {
+        return display==s.display&&video==s.video&&depth==s.depth&&rows==s.rows&&
+               pool==s.pool&&decoder==s.decoder&&stacks==s.stacks&&reserve==s.reserve;
+    }
+};
+struct DeviceUse {
+    qint64 ui=0,heap=0;              // heap is already included in ui
+    qint64 poolUnused=0;            // only unused reserved bytes are added
+    qint64 display=0,input=0,decoder=0,stacks=0,reserve=0;
+    qint64 total() const {return ui+poolUnused+display+input+decoder+stacks+reserve;}
 };
 struct RamReport {
     qint64 staticBytes=0;      // generated module, default queue/stack
@@ -59,6 +81,13 @@ struct RamReport {
     QList<RamPage> pages;
     QString peakPath;          // names of pages or scenario
     QString note;              // assumptions or exclusions
+    RamSettings settings;
+    qint64 lvglStatic=0;       // part of resident, outside the allocator
+    DeviceUse device,devicePeak;
+    QString devicePeakPath;
+    qint64 heapPeak() const {return peak-staticBytes-lvglStatic;}
+    qint64 poolMissing() const {return settings.pool?qMax<qint64>(0,heapPeak()-settings.pool):0;}
 };
-RamReport estimateRam(const QJsonObject &scene,const QStringList &stack);
+RamReport estimateRam(const QJsonObject &scene,const QStringList &stack,
+                      const RamSettings &settings={},bool videoVisible=true);
 }

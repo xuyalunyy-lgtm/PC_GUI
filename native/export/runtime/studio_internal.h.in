@@ -1,0 +1,79 @@
+#ifndef STUDIO_INTERNAL_H
+#define STUDIO_INTERNAL_H
+
+#include "studio_ui.h"
+#include "core/studio_layout.h"
+#include "pages/studio_pages.h"
+
+#if STUDIO_STACK_CAPACITY <= STUDIO_KEEP_PARENTS || STUDIO_STACK_CAPACITY > 65535
+#error "STUDIO_STACK_CAPACITY must exceed STUDIO_KEEP_PARENTS"
+#endif
+#if STUDIO_QUEUE_CAPACITY < 1 || STUDIO_QUEUE_CAPACITY > 65535
+#error "STUDIO_QUEUE_CAPACITY is out of range"
+#endif
+
+#if LVGL_VERSION_MAJOR == 8
+#define make_button lv_btn_create
+#define destroy_obj lv_obj_del
+#else
+#define make_button lv_button_create
+#define destroy_obj lv_obj_delete
+#endif
+
+typedef struct {
+    lv_obj_t *root;
+    uint16_t page;
+} frame_t;
+
+typedef struct {
+    studio_operation_t op;
+    int32_t value;
+    uint32_t origin; /* 0 for firmware messages, otherwise a presentation ID */
+    const widget_t *intent;
+} message_t;
+
+typedef struct {
+    lv_obj_t *host;
+    studio_port_t port;
+    frame_t stack[STUDIO_STACK_CAPACITY];
+    message_t fifo[STUDIO_QUEUE_CAPACITY];
+    uint16_t depth, head, count;
+    uint32_t presentation;
+    studio_status_t input_error;
+    int32_t temperature;
+    bool busy, has_temperature, has_alarm, has_door, alarm, door;
+} studio_context_t;
+extern studio_context_t studio_ctx;
+
+static inline frame_t *studio_top(void) { return &studio_ctx.stack[studio_ctx.depth - 1]; }
+static inline bool studio_is_ui_thread(void)
+{
+    return !studio_ctx.port.is_ui_thread || studio_ctx.port.is_ui_thread(studio_ctx.port.context);
+}
+
+extern const page_t *const studio_pages[STUDIO_PAGE_COUNT];
+lv_obj_t *studio_build_page(uint16_t index);
+void studio_release_page(frame_t *entry);
+studio_status_t studio_navigate(studio_operation_t op, uint16_t index);
+studio_status_t studio_enqueue(message_t message);
+studio_status_t studio_dispatch(message_t message);
+void studio_visibility(lv_obj_t *obj, const widget_t *widget);
+void studio_refresh(studio_operation_t change);
+
+#ifdef STUDIO_HAS_BUTTON
+void studio_clicked(lv_event_t *event);
+#endif
+#ifdef STUDIO_HAS_TEXT
+void studio_show_temperature(lv_obj_t *label);
+#endif
+#if defined(STUDIO_HAS_TEXT) || defined(STUDIO_USE_CONTROLS)
+const lv_font_t *studio_project_font(uint16_t pixels);
+#endif
+#ifdef STUDIO_HAS_VIDEO
+lv_obj_t *studio_create_video(lv_obj_t *root, const widget_t *widget);
+void studio_hide_video(lv_obj_t *obj);
+void studio_suspend_video(void);
+lv_obj_t *studio_video_object(const widget_t *widget);
+#endif
+
+#endif

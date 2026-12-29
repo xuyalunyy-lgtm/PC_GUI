@@ -2,13 +2,19 @@
 #include "document.h"
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPainter>
+#include <QPushButton>
+#include <QSettings>
 #include <QSortFilterProxyModel>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyledItemDelegate>
@@ -19,9 +25,9 @@
 
 namespace studio {
 namespace {
-enum View {Controls,Pages,Assets,Advice,Details};
-const QStringList fullTabs{"控件排行","页面排行","图片与字体","优化建议","用量明细"};
-const QStringList shortTabs{"控件","页面","素材","建议","明细"};
+enum View {Controls,Pages,Assets,Advice,Details,Device};
+const QStringList fullTabs{"控件排行","页面排行","图片与字体","优化建议","用量明细","设备 RAM"};
+const QStringList shortTabs{"控件","页面","素材","建议","明细","设备"};
 enum Column {Object,Page,Flash,Ram,Explanation};
 enum Role {SortValue=Qt::UserRole+1,Fraction};
 QString sizeText(qint64 bytes){
@@ -31,6 +37,36 @@ QString sizeText(qint64 bytes){
     return QString::number(value,'f',value==qint64(value)?0:2)+(mib?" MiB":" KiB");
 }
 QString exact(qint64 bytes){return QString::number(bytes)+" 字节";}
+const QStringList displays{"全屏单缓冲","全屏双缓冲","局部单缓冲","局部双缓冲"};
+QStringList videoModes(const QString &version){
+    const QString format=version=="8.4.0"?"RGB565 + A8":"BGRA8888";
+    return {"RGB565",format+" · 全不透明",format+" · 含透明像素"};
+}
+constexpr int maxKiB=4194304;
+RamSettings loadSettings(){
+    QSettings prefs;
+    prefs.beginGroup("resourceDevice");
+    RamSettings s;
+    s.display=RamSettings::Display(qBound(0,prefs.value("display").toInt(),3));
+    s.video=RamSettings::Video(qBound(0,prefs.value("video").toInt(),2));
+    s.depth=prefs.value("depth").toInt()==32?32:16;
+    s.rows=qBound(1,prefs.value("rows",40).toInt(),2048);
+    auto bytes=[&](const char *key){return qBound(0,prefs.value(key).toInt(),maxKiB)*1024LL;};
+    s.pool=bytes("poolKiB");s.decoder=bytes("decoderKiB");
+    s.stacks=bytes("stacksKiB");s.reserve=bytes("reserveKiB");
+    return s;
+}
+void saveSettings(const RamSettings &s){
+    QSettings prefs;
+    prefs.beginGroup("resourceDevice");
+    prefs.setValue("display",int(s.display));prefs.setValue("video",int(s.video));
+    prefs.setValue("depth",s.depth);prefs.setValue("rows",s.rows);
+    prefs.setValue("poolKiB",s.pool/1024);prefs.setValue("decoderKiB",s.decoder/1024);
+    prefs.setValue("stacksKiB",s.stacks/1024);prefs.setValue("reserveKiB",s.reserve/1024);
+}
+QString shortage(const RamReport &r){
+    return r.poolMissing()?"LVGL 池少 "+sizeText(r.poolMissing())+"，预算已按所需容量补足。":QString();
+}
 QString delta(qint64 value,qint64 base){
     if(!base||value==base)return {};
     return QString(value>base?"  +":"  −")+sizeText(qAbs(value-base));
@@ -130,7 +166,7 @@ ResourcePanel::ResourcePanel(Document &source,QAction *verify,QMainWindow *windo
     layout->setContentsMargins(12,6,12,8);layout->setSpacing(14);
     auto left=new QWidget;left->setObjectName("usageSummary");
     auto metrics=new QGridLayout(left);metrics->setContentsMargins(12,9,12,10);
-    metrics->setVerticalSpacing(8);metrics->setHorizontalSpacing(9);
+    metrics->setVerticalSpacing(3);metrics->setHorizontalSpacing(9);
     edition=plain("正在估算…");edition->setProperty("caption",true);
     metrics->addWidget(edition,0,0,1,2);
     auto metric=[&](int row,const QString &label,const char *id){
@@ -139,15 +175,17 @@ ResourcePanel::ResourcePanel(Document &source,QAction *verify,QMainWindow *windo
         metrics->addWidget(plain(label),row,0);metrics->addWidget(amount,row,1);return amount;
     };
     flashValue=metric(1,"工程 Flash","estimatedFlash");
-    ramValue=metric(2,"当前 RAM","estimatedRam");
-    peakValue=metric(3,"峰值 RAM","estimatedPeak");
-    metrics->setRowStretch(4,1);
+    ramValue=metric(2,"UI 当前","estimatedRam");
+    peakValue=metric(3,"UI 峰值","estimatedPeak");
+    deviceValue=metric(4,"设备当前","estimatedDevice");
+    devicePeakValue=metric(5,"设备峰值","estimatedDevicePeak");
+    metrics->setRowStretch(6,1);
     measured=plain("尚未编译");measured->setObjectName("measuredSize");
-    measured->setProperty("caption",true);metrics->addWidget(measured,5,0,1,2);
+    measured->setProperty("caption",true);metrics->addWidget(measured,7,0,1,2);
     auto compile=new QToolButton;compile->setObjectName("resourceCompile");
     compile->setDefaultAction(verify);compile->setToolButtonStyle(Qt::ToolButtonTextOnly);
     compile->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
-    metrics->addWidget(compile,6,0,1,2);
+    metrics->addWidget(compile,8,0,1,2);
     left->setMinimumWidth(244);layout->addWidget(left);
     auto body=new QVBoxLayout;body->setSpacing(5);layout->addLayout(body,1);
     auto tools=new QHBoxLayout;tools->setSpacing(8);body->addLayout(tools);
@@ -160,6 +198,13 @@ ResourcePanel::ResourcePanel(Document &source,QAction *verify,QMainWindow *windo
     search=new QLineEdit;search->setObjectName("resourceSearch");search->setPlaceholderText("搜索页面或控件");
     search->setClearButtonEnabled(true);search->setMaximumWidth(220);search->setMinimumWidth(96);
     tools->addWidget(search);
+    configure=new QToolButton;
+    configure->setObjectName("resourceConfigure");
+    configure->setText("设备参数");
+    configure->setToolTip("设置显示缓冲、视频输入和固定内存预留");
+    configure->hide();
+    tools->addWidget(configure);
+    connect(configure,&QToolButton::clicked,this,&ResourcePanel::configureDevice);
     content=new QStackedWidget;body->addWidget(content,1);
     model=new UsageTable(this);
     sorted=new QSortFilterProxyModel(this);sorted->setSourceModel(model);sorted->setSortRole(SortValue);
@@ -212,20 +257,21 @@ ResourcePanel::ResourcePanel(Document &source,QAction *verify,QMainWindow *windo
     connect(&doc,&Document::modeChanged,this,[this]{
         if(isVisible()&&!monitor.pending())filter();
     });
+    monitor.setSettings(loadSettings());
     markPending();
 }
 
 void ResourcePanel::resizeEvent(QResizeEvent *event){
     QDockWidget::resizeEvent(event);
-    if(compact==(width()<970))return;
-    compact=width()<970;
+    if(compact==(width()<1060))return;
+    compact=width()<1060;
     const auto &titles=compact?shortTabs:fullTabs;
     for(int i=0;i<titles.size();++i)tabs->setTabText(i,titles.at(i));
     table->setColumnWidth(Object,compact?90:132);
     table->setColumnWidth(Page,compact?108:164);
     for(int col:{Flash,Ram})table->setColumnWidth(col,compact?90:112);
     table->setColumnWidth(Explanation,compact?124:182);
-    search->setMaximumWidth(compact?148:220);
+    search->setMaximumWidth(compact?116:220);
 }
 void ResourcePanel::markPending(){
     const bool edit=revision!=doc.revision();
@@ -239,6 +285,7 @@ void ResourcePanel::markPending(){
     edition->setText("LVGL "+doc.version()+"    正在估算…");
     if(edit)flashValue->setText("—");
     ramValue->setText("—");peakValue->setText("—");
+    deviceValue->setText("—");devicePeakValue->setText("—");
     table->setEnabled(false);hint->setText("正在更新资源预估");
     if(edit){
         qobject_cast<QLabel*>(content->widget(2))->setText("正在分析…");
@@ -260,15 +307,18 @@ void ResourcePanel::refresh(){
     if(revision!=result.revision){
         const bool same=serial==result.serial;
         baselineFlash=same?previousFlash:0;
-        baselinePeak=same?previousPeak:0;
+        baselinePeak=same&&previousSettings==ram.settings?previousPeak:0;
         previousFlash=flash.total();previousPeak=ram.peak;
+    }else if(!(previousSettings==ram.settings)){
+        baselinePeak=0;previousPeak=ram.peak;
     }
+    previousSettings=ram.settings;
     serial=result.serial;revision=result.revision;
     const auto total=sizeText(flash.total()),active=sizeText(ram.total()),peak=sizeText(ram.peak);
-    summary->setText("资源分析    Flash ≈ "+total+"    RAM ≈ "+active);
-    summary->setToolTip("当前页面及保留父页的预估 RAM，含视频缓冲。峰值约 "+peak+
-                        "。\n点击展开明细，或按 Ctrl+Shift+R。");
-    edition->setText("LVGL "+result.version+"   ·   32 位目标预估");
+    summary->setText("资源分析   Flash ≈ "+total+"   设备 RAM ≈ "+sizeText(ram.device.total()));
+    summary->setToolTip("UI 当前 "+active+"，峰值 "+peak+"。\n设备峰值约 "+sizeText(ram.devicePeak.total())+
+                        "，仅含已设项目。"+shortage(ram)+"\n点击展开明细，或按 Ctrl+Shift+R。");
+    edition->setText("LVGL "+result.version+"   ·   32 位目标 RAM 预估");
     auto amount=[](QLabel *label,qint64 value,const QString &change,const QString &note){
         label->setText(sizeText(value)+change);
         label->setToolTip((exact(value)+"\n"+note+(change.isEmpty()?QString():"\n较上次编辑"+change))
@@ -277,6 +327,8 @@ void ResourcePanel::refresh(){
     amount(flashValue,flash.total(),delta(flash.total(),baselineFlash),"图片、动图、字体、代码与常量，跨页去重");
     amount(ramValue,ram.total(),{},"当前页、保留父页、常驻开销与一帧视频");
     amount(peakValue,ram.peak,delta(ram.peak,baselinePeak),ram.peakPath);
+    amount(deviceValue,ram.device.total(),{},"含 UI、显示缓冲、独立输入和已设预留。未设置项另计。");
+    amount(devicePeakValue,ram.devicePeak.total(),{},ram.devicePeakPath+"\n"+shortage(ram)+"仅计已设项目。");
     presentCompiled();
     dirty=true;
     if(isVisible())populate();
@@ -289,14 +341,19 @@ void ResourcePanel::populate(){
 }
 void ResourcePanel::filter(){
     const int view=tabs->currentIndex();
-    const bool breakdown=view==Details;
+    const bool breakdown=view==Details||view==Device;
     currentOnly->setVisible(view==Controls||view==Advice);
     search->setPlaceholderText(view==Assets?"搜索图片或字体":"搜索页面或控件");
     search->setVisible(!breakdown);
+    configure->setVisible(view==Device);
     if(monitor.pending()||dirty||!monitor.result().flash.error.isEmpty())return;
     if(breakdown){
-        updateDetails();content->setCurrentIndex(1);
-        hint->setText("预估不含板级显示缓冲与解码器。编译实测只覆盖生成模块。");
+        if(view==Device)updateDevice();
+        else{
+            updateDetails();
+            hint->setText("设备 RAM 另计显示缓冲与视频输入。编译实测只覆盖生成模块。");
+        }
+        content->setCurrentIndex(1);
         return;
     }
     const auto &result=monitor.result();
@@ -352,12 +409,151 @@ void ResourcePanel::updateDetails(){
     const QString ram=pair("生成模块静态区",r.staticBytes)+pair("LVGL 常驻",r.resident)+
         pair("当前页对象",r.current)+pair("保留父页对象",r.parents)+pair("视频帧缓冲",r.video);
     QString html="<table width='100%' cellspacing='4'><tr>"+col("工程 Flash",flash)+
-        "<td width='4%'></td>"+col("当前 RAM",ram)+"</tr></table>";
-    html+="<p><b>预估峰值 "+sizeText(r.peak)+"</b>　"+r.peakPath.toHtmlEscaped()+"</p>";
+        "<td width='4%'></td>"+col("UI 当前 RAM",ram)+"</tr></table>";
+    html+="<p><b>UI 峰值 "+sizeText(r.peak)+"</b>　"+r.peakPath.toHtmlEscaped()+"</p>";
     if(compiledRevision==revision&&measuredFlash>=0&&measuredRam>=0)
         html+="<p><b>主机编译实测</b>　Flash "+exact(measuredFlash)+"　静态 RAM "+exact(measuredRam)+
               "。主机指针宽度和链接方式与目标板不同，最终以目标板的链接映射文件为准。</p>";
     html+="<p>"+f.note.toHtmlEscaped()+"</p><p>"+r.note.toHtmlEscaped()+"</p>";
     details->setHtml(html);
+}
+void ResourcePanel::updateDevice(){
+    const auto &result=monitor.result();
+    const auto &r=result.ram;
+    const auto &s=r.settings;
+    const auto &now=r.device;
+    const auto &peak=r.devicePeak;
+    auto table=[](const QString &name,const QString &rows){
+        return "<td width='48%' valign='top'><table width='100%' cellspacing='3'>"
+               "<tr><td><b>"+name+"</b></td><td align='right'>当前</td><td align='right'>峰值场景</td></tr>"+
+               rows+"</table></td>";
+    };
+    auto row=[](const QString &title,qint64 a,qint64 b,bool unset=false){
+        auto cell=[unset](qint64 value){
+            return "<td align='right'>"+(unset?QString("未设"):sizeText(value))+"</td>";
+        };
+        return "<tr><td>"+title+"</td>"+cell(a)+cell(b)+"</tr>";
+    };
+    const auto ui=row("UI 静态区",now.ui-now.heap,peak.ui-peak.heap)+
+        row("LVGL 已用堆",now.heap,peak.heap)+row("池内剩余预留",now.poolUnused,peak.poolUnused,!s.pool)+
+        row("显示缓冲",now.display,peak.display);
+    const auto other=row("视频输入",now.input,peak.input)+
+        row("解码器额外",now.decoder,peak.decoder,!s.decoder)+
+        row("任务栈",now.stacks,peak.stacks,!s.stacks)+row("其他预留",now.reserve,peak.reserve,!s.reserve);
+    QString html="<table width='100%' cellspacing='3'><tr>"+table("UI 与显示",ui)+
+        "<td width='4%'></td>"+table("输入与预留",other)+"</tr></table>";
+    html+="<p><b>设备峰值 "+sizeText(peak.total())+"</b>　"+r.devicePeakPath.toHtmlEscaped()+"</p>";
+    if(r.poolMissing())html+="<p><b>"+shortage(r)+"</b></p>";
+    const auto project=doc.project();
+    const int height=project["height"].toInt();
+    auto mode=displays.at(int(s.display));
+    if(s.display==RamSettings::Display::PartialSingle||s.display==RamSettings::Display::PartialDouble)
+        mode+=QString(" %1 行").arg(qMin(s.rows,height));
+    html+=QString("<p>%1 × %2 · %3 位%4 · 视频输入 %5</p>")
+        .arg(project["width"].toInt()).arg(height).arg(s.depth).arg(mode,videoModes(result.version).at(int(s.video)));
+    html+="<p>LVGL 堆峰值 "+sizeText(r.heapPeak())+"。"+
+          (s.pool?"固定池 "+sizeText(s.pool)+" 已包含用量，额外只计剩余预留。":QString("未指定固定池，按实际场景所需的堆容量估算。"))+
+          "UI 与设备可能在不同页面达到峰值。</p>";
+    html+="<p>播放期间按一帧 UI 副本、一帧独立输入及所设解码内存估算，切页按旧帧仍在计算。"
+          "显示缓冲按紧密排列估算。未计入临时绘制、碎片、对齐和未设置的系统开销。请结合板端实测留出余量。</p>";
+    details->setHtml(html);
+    hint->setText(shortage(r)+"仅合计已设项目。显示和输入参数只用于估算。");
+}
+void ResourcePanel::configureDevice(){
+    const auto previous=monitor.settings();
+    auto dialog=new QDialog(this);
+    dialog->setObjectName("resourceDeviceDialog");
+    dialog->setWindowTitle("设备 RAM 参数");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto body=new QVBoxLayout(dialog);
+    body->setContentsMargins(18,16,18,16);body->setSpacing(12);
+    const auto project=doc.project();
+    const int height=project["height"].toInt();
+    auto header=plain(QString("工程分辨率  %1 × %2　·　LVGL %3")
+                      .arg(project["width"].toInt()).arg(height).arg(doc.version()));
+    header->setProperty("metric",true);
+    body->addWidget(header);
+    auto form=new QGridLayout;
+    form->setHorizontalSpacing(12);form->setVerticalSpacing(10);
+    body->addLayout(form);
+    auto field=[&](int row,int col,const QString &label,QWidget *control,const char *id){
+        control->setObjectName(id);
+        form->addWidget(plain(label),row,col);
+        form->addWidget(control,row,col+1);
+    };
+    auto depth=new QComboBox;depth->addItems({"16 位","32 位"});
+    auto display=new QComboBox;display->addItems(displays);
+    auto rows=new QSpinBox;rows->setRange(1,height);rows->setSuffix(" 行");
+    auto video=new QComboBox;video->addItems(videoModes(doc.version()));
+    field(0,0,"显示色深",depth,"deviceDepth");
+    field(1,0,"刷新方式",display,"deviceDisplay");
+    field(2,0,"局部缓冲",rows,"deviceRows");
+    field(3,0,"视频输入",video,"deviceVideo");
+    auto allocation=[&](int index,const QString &name,const char *id,const QString &note){
+        auto spin=new QSpinBox;
+        spin->setRange(0,maxKiB);
+        spin->setSuffix(" KiB");
+        spin->setSpecialValueText(index==0?"按需估算":"未设置");
+        spin->setToolTip(note);
+        field(index,2,name,spin,id);
+        return spin;
+    };
+    auto pool=allocation(0,"LVGL 固定池","devicePool","包含已用堆。若容量不足，预算会补上缺口。");
+    auto decoder=allocation(1,"解码器额外","deviceDecoder","视频播放时的解码器工作区，不含一帧独立输入。");
+    auto stacks=allocation(2,"任务栈","deviceStacks","所有任务的栈预留总和。");
+    auto reserve=allocation(3,"其他预留","deviceReserve","可包含系统、业务、临时绘制和堆碎片余量。");
+    auto explanation=plain("数值为 0 时，LVGL 堆按需估算，其余项不计入。参数仅保存在本机。");
+    explanation->setWordWrap(true);explanation->setProperty("caption",true);
+    body->addWidget(explanation);
+    auto preview=plain("正在估算…");
+    preview->setObjectName("devicePreview");
+    preview->setProperty("metric",true);preview->setWordWrap(true);
+    preview->setMinimumHeight(42);
+    body->addWidget(preview);
+    auto buttons=new QDialogButtonBox;
+    auto reset=buttons->addButton("恢复默认",QDialogButtonBox::ResetRole);
+    buttons->addButton("取消",QDialogButtonBox::RejectRole);
+    buttons->addButton("保存",QDialogButtonBox::AcceptRole)->setDefault(true);
+    body->addWidget(buttons);
+    auto load=[=](const RamSettings &s){
+        depth->setCurrentIndex(s.depth==32);
+        display->setCurrentIndex(int(s.display));rows->setValue(s.rows);
+        rows->setEnabled(display->currentIndex()>=2);
+        video->setCurrentIndex(int(s.video));
+        pool->setValue(int(s.pool/1024));decoder->setValue(int(s.decoder/1024));
+        stacks->setValue(int(s.stacks/1024));reserve->setValue(int(s.reserve/1024));
+    };
+    load(previous);
+    auto change=[=]{
+        RamSettings s;
+        s.depth=depth->currentIndex()?32:16;
+        s.display=RamSettings::Display(display->currentIndex());
+        rows->setEnabled(display->currentIndex()>=2);
+        s.rows=rows->value();
+        s.video=RamSettings::Video(video->currentIndex());
+        s.pool=1024LL*pool->value();s.decoder=1024LL*decoder->value();
+        s.stacks=1024LL*stacks->value();s.reserve=1024LL*reserve->value();
+        monitor.setSettings(s);
+    };
+    auto refreshPreview=[this,preview]{
+        const auto &r=monitor.result();
+        if(monitor.pending())preview->setText("正在估算…");
+        else if(!r.flash.error.isEmpty())preview->setText("无法估算，请检查工程资源。");
+        else preview->setText("当前 "+sizeText(r.ram.device.total())+"　设备峰值 "+sizeText(r.ram.devicePeak.total())+
+                              "　LVGL 堆峰值 "+sizeText(r.ram.heapPeak())+"\n"+shortage(r.ram));
+    };
+    for(auto c:{depth,display,video})connect(c,&QComboBox::currentIndexChanged,dialog,change);
+    for(auto sb:{rows,pool,decoder,stacks,reserve})connect(sb,&QSpinBox::valueChanged,dialog,change);
+    connect(&monitor,&ResourceMonitor::updating,dialog,refreshPreview);
+    connect(&monitor,&ResourceMonitor::updated,dialog,refreshPreview);
+    connect(reset,&QPushButton::clicked,dialog,[load]{load(RamSettings{});});
+    connect(buttons,&QDialogButtonBox::accepted,dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    connect(dialog,&QDialog::finished,this,[this,previous](int code){
+        if(code==QDialog::Accepted)saveSettings(monitor.settings());
+        else monitor.setSettings(previous);
+    });
+    refreshPreview();
+    dialog->open();
 }
 }

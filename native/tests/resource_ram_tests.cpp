@@ -51,20 +51,23 @@ private slots:
             QCOMPARE(report.current, report.pages[1].objects + items[0].bytes + 2 * items[1].bytes);
             QCOMPARE(report.peak, report.total());
             doc["pages"] = QJsonArray{page("A", {video(20)}), page("B", {video(50)})};
-            const auto native = estimateRam(doc, {"B"});
+            RamSettings nativeApi;
+            nativeApi.video = RamSettings::Video::NativeOpaque;
+            const auto native = estimateRam(doc, {"B"}, nativeApi);
             QCOMPARE(native.staticBytes, 580);
             QCOMPARE(native.video, 2500 * (v8 ? 2 : 4));
             QCOMPARE(native.current, native.pages[1].objects);
             QCOMPARE(native.peak, native.total());
             doc["example"] = "album";
-            QCOMPARE(estimateRam(doc, {"A"}).video, 800);
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 800);
             doc["imageStorage"] = "native";
-            QCOMPARE(estimateRam(doc, {"A"}).video, 400 * (v8 ? 3 : 4));
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 400 * (v8 ? 3 : 4));
             auto transparent = video(20);
             transparent["opacity"] = 120;
             doc["imageStorage"] = "rgb565";
             doc["pages"] = QJsonArray{page("A", {transparent})};
-            QCOMPARE(estimateRam(doc, {}).video, 400 * (v8 ? 3 : 4));
+            QCOMPARE(estimateRam(doc, {}, nativeApi).video, 400 * (v8 ? 3 : 4));
+            QCOMPARE(estimateRam(doc, {}).video, 800);
         }
     }
 
@@ -78,7 +81,7 @@ private slots:
         const auto r = estimateRam(doc, {"A", "B", "C"});
         QCOMPARE(r.parents, r.pages[1].objects);
         QCOMPARE(r.current, r.pages[2].objects);
-        QCOMPARE(r.video, 1600);
+        QCOMPARE(r.video, 800);
         QCOMPARE(r.total(), r.staticBytes + r.resident + r.parents + r.current + r.video);
         QCOMPARE(r.peak, r.staticBytes + r.resident + r.pages[0].objects
                              + r.pages[1].total() + r.pages[2].objects);
@@ -130,12 +133,101 @@ private slots:
         button["visibleSignal"] = "alarm";
         doc["pages"] = QJsonArray{page("A", {clip, button}), page("B")};
         const auto bound = estimateRam(doc, {"A"});
-        QCOMPARE(bound.video, 40000);
+        QCOMPARE(bound.video, 20000);
         QCOMPARE(bound.peak, bound.total() + bound.pages[1].objects);
         const auto paused = estimateRam(doc, {"B", "A"});
         QCOMPARE(paused.peak, paused.total() + paused.pages[1].objects);
         const auto empty = estimateRam(scene({}), {});
         QCOMPARE(empty.total(), empty.peak);
+    }
+
+    void boardAndFrameFormats()
+    {
+        auto clip=video(640);
+        clip["h"]=360;
+        auto doc=scene({page("A",{clip})});
+        doc["width"]=640; doc["height"]=480; doc["imageStorage"]="rgb565";
+        for(bool v8:{true,false}){
+            doc["lvgl"]=v8?"8.4.0":"9.5.0";
+            RamSettings s;
+            const auto rgb=estimateRam(doc,{},s);
+            QCOMPARE(rgb.device.display,614400);
+            QCOMPARE(rgb.video,460800);
+            QCOMPARE(rgb.device.input,460800);
+            QCOMPARE(rgb.device.total(),rgb.total()+614400+460800);
+            QCOMPARE(rgb.devicePeak.total(),rgb.device.total());
+            QCOMPARE(rgb.device.heap,rgb.current+rgb.video+(v8?3448:6068));
+            s.depth=32; s.display=RamSettings::Display::FullDouble;
+            const auto full=estimateRam(doc,{},s);
+            QCOMPARE(full.device.display,2457600);
+            QCOMPARE(full.video,460800); // display depth never changes video storage
+            s.display=RamSettings::Display::PartialSingle; s.rows=32;
+            QCOMPARE(estimateRam(doc,{},s).device.display,81920);
+            s.display=RamSettings::Display::PartialDouble;
+            QCOMPARE(estimateRam(doc,{},s).device.display,163840);
+            s.rows=900;
+            QCOMPARE(estimateRam(doc,{},s).device.display,full.device.display);
+            s.video=RamSettings::Video::NativeOpaque;
+            const auto opaque=estimateRam(doc,{},s);
+            QCOMPARE(opaque.device.input,v8?691200:921600);
+            QCOMPARE(opaque.video,460800);
+            s.video=RamSettings::Video::NativeAlpha;
+            const auto alpha=estimateRam(doc,{},s);
+            QCOMPARE(alpha.device.input,opaque.device.input);
+            QCOMPARE(alpha.video,alpha.device.input);
+            QCOMPARE(alpha.device.total()-opaque.device.total(),alpha.video-opaque.video);
+            s.decoder=65536; s.stacks=20480; s.reserve=8192;
+            const auto hidden=estimateRam(doc,{},s,false);
+            QCOMPARE(hidden.video,0); QCOMPARE(hidden.device.input,0);
+            QCOMPARE(hidden.device.decoder,0);
+            QCOMPARE(hidden.devicePeak.total(),alpha.device.total()+65536+20480+8192);
+            QCOMPARE(hidden.device.total(),hidden.total()+full.device.display+20480+8192);
+        }
+    }
+    void fixedPoolAndDifferentPeakPages()
+    {
+        QJsonObject list{{"type","list"},{"text",QString(40,'\n')}};
+        auto doc=scene({page("A",{list}),page("B",{video(40)})});
+        for(auto version:{"8.4.0","9.5.0"}){
+            doc["lvgl"]=version;
+            RamSettings s;
+            s.decoder=65536;
+            auto r=estimateRam(doc,{},s);
+            QCOMPARE(r.peak,r.total());
+            QVERIFY(r.peakPath.contains("页面A"));
+            QVERIFY(r.devicePeakPath.contains("页面B"));
+            QCOMPARE(r.devicePeak.ui,r.staticBytes+r.resident+r.pages[1].total());
+            QCOMPARE(r.devicePeak.total(),r.devicePeak.ui+65536+3200);
+            QVERIFY(r.devicePeak.total()<r.peak+65536+3200);
+            s.pool=512*1024;
+            auto fixed=estimateRam(doc,{},s);
+            QCOMPARE(fixed.poolMissing(),0);
+            QCOMPARE(fixed.device.total(),s.pool+r.staticBytes+r.lvglStatic);
+            QCOMPARE(fixed.devicePeak.total(),fixed.device.total()+65536+3200);
+            QCOMPARE(fixed.peak,r.peak);
+            s.pool=1024;
+            auto small=estimateRam(doc,{},s);
+            QCOMPARE(small.poolMissing(),r.heapPeak()-1024);
+            QVERIFY(small.poolMissing()>0);
+            QCOMPARE(small.device.total(),r.device.total());
+        }
+    }
+    void firmwareReturnToRoot()
+    {
+        auto doc=scene({page("A",{push("B")}),page("B",{push("C")}),
+                        page("C",{push("D")}),page("D",{video(400)})});
+        const auto r=estimateRam(doc,{"C","D"});
+        QCOMPARE(r.peak,r.total()+r.pages[0].objects);
+        QCOMPARE(r.devicePeak.total(),r.device.total()+r.pages[0].objects);
+        QVERIFY(r.peakPath.contains("STUDIO_ROOT"));
+        QVERIFY(r.devicePeakPath.contains("STUDIO_ROOT"));
+        doc["keepParents"]=3;
+        const auto all=estimateRam(doc,{"A","B","C","D"});
+        QCOMPARE(all.peak,all.total());
+        QVERIFY(!all.peakPath.contains("STUDIO_ROOT"));
+        doc["keepParents"]=1;
+        doc["pages"]=QJsonArray{page("A"),page("B",{push("C")}),page("C",{video(300)})};
+        QVERIFY(!estimateRam(doc,{}).peakPath.contains("STUDIO_ROOT"));
     }
 
     void textAndRowStorage()

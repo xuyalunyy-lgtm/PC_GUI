@@ -1,0 +1,26 @@
+#include "core/studio_internal.h"
+
+studio_status_t studio_enqueue(message_t m)
+{
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
+    bool full = studio_ctx.count == STUDIO_QUEUE_CAPACITY;
+    if (!full) {
+        studio_ctx.fifo[((uint32_t)studio_ctx.head + studio_ctx.count) % STUDIO_QUEUE_CAPACITY] = m;
+        ++studio_ctx.count;
+    }
+    if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
+    if (full) return STUDIO_QUEUE_FULL;
+    if (studio_ctx.port.wake) studio_ctx.port.wake(studio_ctx.port.context);
+    return STUDIO_OK;
+}
+
+studio_status_t studio_post(studio_operation_t op, int32_t value)
+{
+    if ((unsigned)op > STUDIO_ROOT) return STUDIO_INVALID;
+    if ((op == STUDIO_ALARM || op == STUDIO_DOOR) && value != 0 && value != 1)
+        return STUDIO_INVALID;
+    if ((op == STUDIO_PUSH || op == STUDIO_REPLACE) && (uint32_t)value >= STUDIO_PAGE_COUNT)
+        return STUDIO_INVALID;
+    return studio_enqueue((message_t){op, value, 0, NULL});
+}

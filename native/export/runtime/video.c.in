@@ -1,3 +1,7 @@
+#include "core/studio_internal.h"
+#include <string.h>
+#include "components/widget_image.h"
+
 /* Video is an optional overlay on a generated still image. The board owns
    the decoder. A visible control needs at most one copy of a decoded frame. */
 typedef struct video_image {
@@ -31,7 +35,7 @@ static void drop_video(lv_event_t *event)
     STUDIO_IMAGE_FREE(video);
 }
 
-static lv_obj_t *create_video(lv_obj_t *root, const widget_t *w)
+lv_obj_t *studio_create_video(lv_obj_t *root, const widget_t *w)
 {
     studio_image_t *image = studio_prepare_image(w->width, w->height, w->data, 1, sizeof(video_image_t),
                                                 w->flags & IMAGE_RGB565);
@@ -77,7 +81,7 @@ static void restore_poster(video_image_t *video)
 static video_image_t *page_video(void)
 {
     for (video_image_t *v = live_videos; v; v = v->next) {
-        if (lv_obj_get_parent(v->object) == top()->root) return v;
+        if (lv_obj_get_parent(v->object) == studio_top()->root) return v;
     }
     return NULL;
 }
@@ -92,9 +96,9 @@ studio_status_t studio_video_get(studio_video_t *out)
 {
     if (!out) return STUDIO_INVALID;
     *out = (studio_video_t){0};
-    if (!ui.host) return STUDIO_INVALID;
-    if (!ui_thread()) return STUDIO_WRONG_THREAD;
-    if (ui.busy) return STUDIO_BUSY;
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    if (studio_ctx.busy) return STUDIO_BUSY;
     const video_image_t *video = active_video();
     if (!video) return STUDIO_INVALID;
     const widget_t *w = video->widget;
@@ -127,15 +131,15 @@ static void copy_opaque_frame(uint8_t *dest, const uint8_t *src, uint32_t count)
 
 static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes, bool rgb565)
 {
-    if (!ui.host) return STUDIO_INVALID;
-    if (!ui_thread()) return STUDIO_WRONG_THREAD;
-    if (ui.busy) return STUDIO_BUSY;
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    if (studio_ctx.busy) return STUDIO_BUSY;
     video_image_t *video = active_video();
     if (!video || token != video->token) return STUDIO_STALE;
     const uint32_t count = (uint32_t)video->widget->width * video->widget->height;
     const uint32_t expected = count * (rgb565 ? 2u : STUDIO_VIDEO_BYTES_PER_PIXEL);
     if (bytes != (pixels ? expected : 0)) return STUDIO_INVALID;
-    ui.busy = true;
+    studio_ctx.busy = true;
     if (!pixels) {
         restore_poster(video);
     } else {
@@ -154,7 +158,7 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
             else next = lv_realloc(video->frame, stored);
 #endif
             if (!next) {
-                ui.busy = false;
+                studio_ctx.busy = false;
                 return STUDIO_BUILD_FAILED;
             }
             video->frame = next;
@@ -166,7 +170,7 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
             memcpy(video->frame, pixels, stored);
         show_video(video, video->frame, compact);
     }
-    ui.busy = false;
+    studio_ctx.busy = false;
     return STUDIO_OK;
 }
 
@@ -178,4 +182,26 @@ studio_status_t studio_video_frame(uint32_t token, const uint8_t *pixels, uint32
 studio_status_t studio_video_frame_rgb565(uint32_t token, const uint8_t *pixels, uint32_t bytes)
 {
     return submit_video_frame(token, pixels, bytes, true);
+}
+
+void studio_suspend_video(void)
+{
+    video_image_t *previous = active_video();
+    if (previous) restore_poster(previous);
+}
+
+void studio_hide_video(lv_obj_t *obj)
+{
+    for (video_image_t *v = live_videos; v; v = v->next) {
+        if (v->object == obj) {
+            restore_poster(v);
+            break;
+        }
+    }
+}
+
+lv_obj_t *studio_video_object(const widget_t *widget)
+{
+    video_image_t *video = page_video();
+    return video && video->widget == widget ? video->object : NULL;
 }

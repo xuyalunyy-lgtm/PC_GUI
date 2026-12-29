@@ -4,9 +4,28 @@
 
 编辑器调用 `studio::exportFirmware(project, outputDir, &error)`，将工程格式 1 的起始页、布局、数据绑定和按钮动作生成到独立目录。目标为 LVGL 8.4.0 或 9.5.0。模拟数据、画布可见状态和编辑器工作台布局不参与导出。
 
-将 `firmware/` 内的 `studio_ui.h` 和 `studio_ui.c` 复制到固件工程的独立 UI 目录。将 `studio_ui.c` 加入编译，通过 `studio_ui.h` 调用公开接口。生成的 C 文件包含全部页面、图片像素、字形、数据绑定和页面栈。工程必须提供匹配的 `lvgl.h`，并在 `lv_conf.h` 开启所用控件和 UTF-8 支持。
+将整个 `firmware/` 复制到固件工程的独立 UI 目录，保留子目录。把它加入头文件搜索路径，按 `ui_sources.txt` 的相对路径逐项加入 C11 编译。固件仍通过 `studio_ui.h` 调用公开 API。升级旧导出时从 IDE 和构建列表中移除旧的单文件 `studio_ui.c`，防止重复定义。工程必须提供匹配的 `lvgl.h`，并在 `lv_conf.h` 开启所用控件和 UTF-8 支持。
 
-`更新清单.md` 列出生成文件的变化，`.studio-export.json` 保存文件摘要。两项留在导出目录，无需加入固件。首次导出请选择空目录。再次导出时会检查已有文件及其摘要，发现手改文件或无关文件时停止。业务代码和平台适配请放在生成目录之外。
+| 目录 | 用途 |
+|---|---|
+| `core/` | 生命周期、消息队列、页面栈、可选视频接口及私有数据结构 |
+| `pages/` | 每页单独一份 `studio_page_*.c`，另有页号和注册表。普通小写 ID 可从文件名直接识别，中文、长 ID 等用稳定摘要映射，原始 ID 仍供 `studio_page_index` 查询 |
+| `components/` | 共享控件构造和页面创建函数。组件实例的坐标与属性在导出时展开 |
+| `bindings/`、`events/` | 样本分发、可见性、动态文字和按钮回调。无按钮时不生成按钮回调文件 |
+| `assets/images/`、`assets/animations/` | 按像素内容去重，同一素材的所有帧共用连续数据，文件名与内容相关 |
+| `assets/fonts/` | 每个字号一份字形文件，集中查找和分发，不含完整 TTF/OTF |
+| `port/` | 平台回调声明及只读资源段配置，业务、任务和同步实现留在导出目录之外 |
+
+CMake 工程可引用生成的清单。以下示例假定已有目标 `app`，目标已经配置 LVGL。
+
+```cmake
+include(firmware/ui_sources.cmake)
+target_sources(app PRIVATE ${STUDIO_UI_SOURCES})
+target_include_directories(app PRIVATE ${STUDIO_UI_INCLUDE_DIR})
+target_compile_features(app PRIVATE c_std_11)
+```
+
+`更新清单.md` 列出新增、修改、未变、移除项。`.studio-export.json` 记录上次交付摘要。两项留在导出目录，均无需加入固件。再次导出时只写变化或缺失的文件，过期项须在旧清单中且内容未手改。发现未知、手改文件或不明链接会停止。发布失败会尝试恢复，恢复失败时错误提示会给出备份位置。业务文件放在独立目录。
 
 导出器在 Qt GUI 环境下按字号收集项目文字和动态温度所需的字符，用与预览相同的栅格化函数生成 A8 字形。默认读取应用旁的 `fonts/SourceHanSansSC-Regular.otf`，对应许可证写在 C 文件里。也可以用第四个参数指定字体文件，缺字会报告码点和字号。固件运行时直接读取常量字形，无需字体文件或 Qt。可选的 `studio_port_t.font` 允许固件按像素字号提供另一套字库，返回空指针时仍使用导出的子集。
 
@@ -40,9 +59,9 @@
 
 导出器会把整段动画转换为连续的原生像素，同样的序列即使播放速度不同也可复用存储。固件中每个动画实例有独立的描述符和 LVGL 定时器。定时器按经过时间选择帧，循环播放，控件删除时释放。按常量数组放在 Flash 的配置，单份序列的像素占用为宽 × 高 × 帧数 × 每像素字节数，8.4 为 3 字节，9.5 为 4 字节。实际 Flash 还包含代码、字库和元数据。目标板无需 GIF 解码库，仍须为 LVGL 绘制、对象和定时器留出 RAM。
 
-不足 4 KiB 的图片使用字节数组。较大图片以每行 768 字节的八进制转义字符串写入定长字符数组，末尾不足一行的部分单独保存。每一行的数组长度正好容纳像素字节，不保存字符串末尾的零字节。各行和帧之间没有额外填充，固件按像素格式和帧大小直接读取连续数据。
+不足 4 KiB 的图片按 4 字节对齐，字节数组保留原始顺序。较大图片使用小端 `uint64_t` 常量数组，单个资源末尾最多补 7 字节，帧之间不补位。帧大小与步长按有效字节计算。该格式面向小端固件，避免了字符串末尾零字节告警。使用内存映射的外部 Flash 时，可在构建中指定 `STUDIO_ASSET_STORAGE` 作为编译器的节属性，配合链接脚本放置只读像素和字形。固件需要保证地址可直接读取并满足对齐要求。文件系统流式加载、MP4 数据与解码器由平台处理。
 
-开发版的独立模拟器另用 `exportSimulatorFirmware`，在专用临时目录的 `output/firmware` 中生成代码。有图片时，按相同的格式和去重顺序写入 `studio_pixels.bin`，各张图片起点按 4 字节对齐。MinGW x64 在工作目录中通过 `.incbin` 将这份文件编入模拟器的只读段。正式交付和逐页核对仍使用 `exportFirmware` 生成的 C 数组，复制到固件时无需二进制资源文件。
+开发版的独立模拟器另用 `exportSimulatorFirmware`，在专用临时目录的 `output/firmware` 中生成代码。有图片时，按相同的格式和去重顺序写入 `studio_pixels.bin`，各张图片起点按 4 字节对齐。MinGW x64 在工作目录中通过 `.incbin` 将这份文件编入模拟器的只读段。正式交付和逐页核对仍使用 `exportFirmware` 生成的独立 C 数组，复制到固件时无需二进制资源文件。
 
 ### 视频封面与板端播放
 
@@ -131,7 +150,7 @@ ctest --test-dir build/native-export-qt --parallel 2 --output-on-failure
 
 主工程包含同一组 CTest。MinGW 下默认开启固件检查。`studio_export` 在构建目录中生成双版样例。两项 `studio_runtime*_compile` 使用 GCC 分别链接同版预览静态库。两项 `studio_runtime*` 启动独立的 C 测试程序。CTest 自动处理依赖，可以单独用 `-R studio_runtime84` 复现一组。
 
-通过 `-R studio_sequence` 可单独验证动图。测试用 Qt 的 GIF 插件解码内置三色 GIF89a，并以不同的播放间隔共享同一段像素。两版均以 C99 和 `-Woverlength-strings -Werror` 编译，检查静图及动图逐像素数据、切帧时刻、循环、回调延迟和界面重建。
+通过 `-R studio_sequence` 可单独验证动图。测试用 Qt 的 GIF 插件解码内置三色 GIF89a，并以不同的播放间隔共享同一段像素。两版的每个生成 C 文件都以 C11 和 `-Wall -Wextra -Wpedantic -Werror` 编译，检查静图及动图逐像素数据、切帧时刻、循环、回调延迟和界面重建。
 
 默认从 `build/native-preview-qt84/lib/liblvgl.a`、`build/native-preview-qt95/lvgl/lib/liblvgl.a` 及 `runtime/lvgl-8.4.0`、`runtime/lvgl-9.5.0` 读取。异地构建可设置 `STUDIO_PREVIEW_BUILD_ROOT`、`STUDIO_LVGL_ROOT` 和 `STUDIO_TEST_CC`。若只开发导出器且本机缺少 SDK，可显式关闭 `STUDIO_TEST_FIRMWARE`，此时只运行生成测试。
 
@@ -145,7 +164,8 @@ ctest --test-dir build/native-export-qt --parallel 2 --output-on-failure
 
 ```powershell
 $ui = "build/native-export-qt/generated-fixtures/8.4.0/firmware"
-gcc -std=c11 -O1 -municode -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE -DLV_KCONFIG_IGNORE -DPREVIEW_LVGL8=1 -Inative/preview -Iruntime/lvgl-8.4.0 "-I$ui" native/export/verify_main.c "$ui/studio_ui.c" build/native-preview-qt84/lib/liblvgl.a -o build/native-export-qt/verify84.exe
+$sources = Get-Content -LiteralPath "$ui/ui_sources.txt" | ForEach-Object { Join-Path $ui $_ }
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -municode -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE -DLV_KCONFIG_IGNORE -DPREVIEW_LVGL8=1 -Inative/preview -isystem runtime/lvgl-8.4.0 "-I$ui" native/export/verify_main.c @sources build/native-preview-qt84/lib/liblvgl.a -o build/native-export-qt/verify84.exe
 & build/native-export-qt/verify84.exe build/native-export-qt/frame.rgba 88 1 -
 & build/native-export-qt/verify84.exe build/native-export-qt/detail.rgba 88 1 - 1
 ```

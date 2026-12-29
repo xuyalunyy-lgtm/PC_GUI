@@ -1,4 +1,5 @@
 #include "exporter.h"
+#include "fixture.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -55,11 +56,11 @@ int main(int argc, char **argv)
                                        page("empty",{})};
         const auto native = QDir(app.arguments()[1] + "-native").filePath(version);
         check(studio::exportFirmware(project, dir, &error), error);
-        check(read("firmware/studio_ui.c").contains("IMAGE_ASSET | IMAGE_RGB565") == (version == "8.4.0"),
+        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_RGB565") == (version == "8.4.0"),
               "Unexpected default storage format");
         project["example"] = "album";
         check(studio::exportFirmware(project, dir, &error), error);
-        check(read("firmware/studio_ui.c").contains("IMAGE_ASSET | IMAGE_RGB565"), "Album not compact");
+        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_RGB565"), "Album not compact");
         project["imageStorage"] = "native";
         check(studio::exportFirmware(project, native, &error), error);
         project.remove("example");
@@ -67,7 +68,7 @@ int main(int argc, char **argv)
         check(!studio::exportFirmware(project, dir, &error), "Invalid storage setting accepted");
         project["imageStorage"] = "rgb565";
         check(studio::exportFirmware(project, dir, &error), error);
-        const auto c = read("firmware/studio_ui.c"), h = read("firmware/studio_ui.h");
+        const auto c = fixtureBytes(dir), h = read("firmware/studio_ui.h");
         const auto notes = read("更新清单.md");
         check(h.contains("studio_video_frame_rgb565") && c.contains("IMAGE_ASSET | IMAGE_RGB565") &&
               c.contains("clip1") && c.contains("clip2"),
@@ -82,7 +83,7 @@ int main(int argc, char **argv)
         check(!studio::exportFirmware(project, dir, &error), "Multiple videos on a page accepted");
         project["videos"] = QJsonArray{};
         project["pages"] = QJsonArray{page("home",{first})};
-        check(!studio::exportFirmware(project, dir, &error) && read("firmware/studio_ui.c") == c,
+        check(!studio::exportFirmware(project, dir, &error) && fixtureBytes(dir) == c,
               "Missing reference published");
     }
 }

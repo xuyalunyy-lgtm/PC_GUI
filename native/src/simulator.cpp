@@ -159,7 +159,7 @@ void SimulatorWindow::start(){
     if(workspace)return;
     workspace=std::make_shared<QTemporaryDir>(QDir::temp().filePath("lvgl-simulator-XXXXXX"));
     if(!workspace->isValid()){fail("无法创建模拟器临时目录。");return;}
-    deadline.start(180000);
+    deadline.start(360000);
     const auto font=QApplication::applicationDirPath()+"/fonts/SourceHanSansSC-Regular.otf";
     generator.start([this,dir=workspace,copy=project,font]{
         QString why;
@@ -174,7 +174,7 @@ void SimulatorWindow::start(){
 void SimulatorWindow::compile(){
     QString gcc,why;QStringList args;
     if(!firmwareBuild(project["lvgl"].toString(),workspace->path(),true,&gcc,&args,&why)){fail(why);return;}
-    message->setText("正在编译并链接 LVGL "+project["lvgl"].toString()+"…");
+    message->setText("正在按清单编译并链接 LVGL "+project["lvgl"].toString()+"…");
     auto env=QProcessEnvironment::systemEnvironment();
     env.insert("PATH",QDir::toNativeSeparators(QFileInfo(gcc).absolutePath())+";"+env.value("PATH"));
     env.insert("TMP",workspace->path());env.insert("TEMP",workspace->path());

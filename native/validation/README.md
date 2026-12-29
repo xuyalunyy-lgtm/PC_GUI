@@ -26,14 +26,14 @@ try {
 ```powershell
 $project = 'build/native-preview-app/examples/album.lvgs'
 if (!(Test-Path -LiteralPath $project)) { $project = 'build/native-preview-app/examples/album.json' }
-python -B native/validation/firmware_resources.py measure --run before --app 'D:/old/LVGLStudio.exe' --project $project
+python -B native/validation/firmware_resources.py measure --legacy-source --run before --app 'D:/old/LVGLStudio.exe' --project $project
 python -B native/validation/firmware_resources.py measure --run after --app 'D:/new/LVGLStudio.exe' --project $project
 python -B native/validation/firmware_resources.py compare build/native-validation/before/resources.json build/native-validation/after/resources.json
 ```
 
-每次在 `build/native-validation/<运行名>/` 创建独立目录。工程原件只读。需要切换目标库时，仅在临时副本修改顶层 `lvgl` 后调用 `--export`。支持 JSON 和 LVGS v1。LVGS 副本保留原媒体记录，重新打包索引与校验信息，由应用实际解码素材。两次运行均使用开发工具链的同一组参数。为单独考察工程编码，可以固定导出程序，另选一个运行名对新工程运行 `measure`。若两份项目文件摘要不同，比较器会提醒检查工作量差异。
+旧版只有单个 `studio_ui.c` 时才指定 `--legacy-source`。新版从 `firmware/ui_sources.txt` 解析独立源文件，用 `-Wall -Wextra -Wpedantic -Werror` 严格编译后合并生成模块统计，不包含验证程序本身。每次在 `build/native-validation/<运行名>/` 创建独立目录。工程原件只读。需要切换目标库时，仅在临时副本修改顶层 `lvgl` 后调用 `--export`。支持 JSON 和 LVGS v1。LVGS 副本保留原媒体记录，重新打包索引与校验信息，由应用实际解码素材。两次运行均使用开发工具链的同一组参数。为单独考察工程编码，可以固定导出程序，另选一个运行名对新工程运行 `measure`。若两份项目文件摘要不同，比较器会提醒检查工作量差异。
 
-- `project_bytes` 是输入文件实际字节数。`c_bytes` 是生成的 `studio_ui.c` 文件长度。
+- `project_bytes` 是输入文件实际字节数。`c_bytes` 是清单中全部 C 文件长度之和。
 - `sections` 来自 MinGW `size -A -d studio_ui.o`。Windows COFF 主只读段为 `.rdata`。用 `.text + .rdata + .data` 作为生成模块的 Flash 对比值，`.data + .bss` 表示静态 RAM。报告另列其余段及链接后模拟器的段大小。MCU 的最终占用仍需使用目标编译器、链接脚本和固件 map 文件核对。
 - 链接时通过 GNU ld `--wrap` 观察真实 `studio_video_frame` 调用中的 LVGL 内存申请。报告保留输入字节数、最大单次分配和该次总分配。连续送相同尺寸的不透明帧时若重复申请，会报错。该结果不含解码器、平台缓冲、堆管理开销和其他 UI 对象。
 - 逐页记录模拟器返回的完整 RGBA 首帧摘要。为影集每个顶层动图详情页逐次推进 `frameMs`，比较后续各帧。每个视频先送四帧合成色块核对颜色，再计时 40 帧，可用 `--rounds` 调整。时间从写命令开始，到收到完整画面结束，包含管道通信、格式转换、生成固件和 LVGL 绘制。它不包含 MP4 解码或桌面窗口呈现，也不代表板上帧率。

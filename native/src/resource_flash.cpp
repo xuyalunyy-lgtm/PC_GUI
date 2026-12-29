@@ -12,9 +12,9 @@
 
 namespace studio {
 namespace {
-// ABI model for the C declarations in studio_ui.c.in and glyphs.c.in.
+// ABI model for the C declarations in studio_layout.h.in and glyphs.h.in.
 // 32-bit pointers, 4-byte struct alignment, no packing pragmas.
-constexpr int pageBytes = 16;
+constexpr int pageBytes = 16 + 4; // page descriptor and registry pointer
 constexpr int basicWidgetBytes = 36, extendedWidgetBytes = 44;
 constexpr int glyphBytes = 20, glyphSetBytes = 12;
 constexpr int maxCachedImages = 4096, maxCachedGlyphs = 16384;

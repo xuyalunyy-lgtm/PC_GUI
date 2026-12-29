@@ -7,5 +7,5 @@
 
 namespace studio {
 using CharacterSets = QMap<int, QSet<uint>>;
-bool emitFonts(const CharacterSets &sets, const QString &path, QByteArray &output, QString *error);
+bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QByteArray> &files, QString *error);
 }

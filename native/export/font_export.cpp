@@ -17,13 +17,15 @@ QByteArray resource(const QString &name)
 }
 }
 
-bool emitFonts(const CharacterSets &sets, const QString &path, QByteArray &output, QString *error)
+bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QByteArray> &files, QString *error)
 {
     const auto fail = [error](const QString &text) {
         if (error) *error = text;
         return false;
     };
-    QByteArray selector = "static const lv_font_t *project_font(uint16_t pixels)\n"
+    const QString dir = QStringLiteral("firmware/assets/fonts/");
+    QByteArray output = "#include \"studio_ui.h\"\n\n";
+    QByteArray selector = "const lv_font_t *studio_project_font(uint16_t pixels)\n"
                           "{\n    switch (pixels) {\n";
     if (!sets.isEmpty()) {
         if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
@@ -39,6 +41,9 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QByteArray &outpu
         }
         const auto callbacks = resource("runtime/glyphs.c.in");
         if (callbacks.isEmpty()) return fail(QStringLiteral("缺少字库输出模板。"));
+        const auto header = resource("runtime/glyphs.h.in");
+        if (header.isEmpty()) return fail(QStringLiteral("缺少字库声明模板。"));
+        files.insert(dir + "studio_glyphs.h", header);
         output += callbacks;
         for (auto it = sets.cbegin(); it != sets.cend(); ++it) {
             raw.setPixelSize(it.key());
@@ -60,21 +65,25 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QByteArray &outpu
                 rows += "},\n";
                 mask.append(g.mask);
             }
-            output += "\nstatic const uint8_t pixels_" + size + "[] = {";
+            QByteArray face = "#include \"studio_glyphs.h\"\n\n";
+            face += "STUDIO_ASSET_STORAGE static const uint8_t pixels_" + size + "[] = {";
             if (mask.isEmpty()) mask.append(char(0)); // A font containing only spaces.
-            appendByteArray(output, mask);
-            output += "};\n"
-                      "static const glyph_t glyphs_" + size + "[] = {\n" + rows + "};\n"
+            appendByteArray(face, mask);
+            face += "};\n"
+                      "STUDIO_ASSET_STORAGE static const glyph_t glyphs_" + size + "[] = {\n" + rows + "};\n"
                       "static const glyph_set_t set_" + size + " = {glyphs_" + size + ", pixels_" + size +
                       ", " + QByteArray::number(codepoints.size()) + "};\n"
-                      "static const lv_font_t face_" + size + " = {\n"
-                      "    .get_glyph_dsc = describe_glyph, .get_glyph_bitmap = glyph_bitmap,\n"
+                      "const lv_font_t studio_face_" + size + " = {\n"
+                      "    .get_glyph_dsc = studio_describe_glyph, .get_glyph_bitmap = studio_glyph_bitmap,\n"
                       "    .line_height = " + QByteArray::number(qCeil(raw.ascent()) + baseline) +
                       ", .base_line = " + QByteArray::number(baseline) + ", .dsc = &set_" + size + "\n};\n";
-            selector += "        case " + size + ": return &face_" + size + ";\n";
+            files.insert(dir + "studio_font_" + QString::number(it.key()) + ".c", face);
+            output += "extern const lv_font_t studio_face_" + size + ";\n";
+            selector += "        case " + size + ": return &studio_face_" + size + ";\n";
         }
     }
     output += selector + "        default: return LV_FONT_DEFAULT;\n    }\n}\n";
+    files.insert(dir + "studio_fonts.c", output);
     return true;
 }
 }

@@ -1,16 +1,5 @@
-/* Project glyphs are immutable, sorted by Unicode code point and shared
-   across pages. No glyph cache, font parser or file system is needed. */
-typedef struct {
-    uint32_t codepoint, offset;
-    uint16_t width, height, advance;
-    int16_t left, bottom;
-} glyph_t;
-
-typedef struct {
-    const glyph_t *glyphs;
-    const uint8_t *pixels;
-    uint32_t count;
-} glyph_set_t;
+#include "studio_glyphs.h"
+#include <string.h>
 
 static const glyph_t *lookup(const lv_font_t *font, uint32_t cp)
 {
@@ -26,7 +15,7 @@ static const glyph_t *lookup(const lv_font_t *font, uint32_t cp)
     return NULL;
 }
 
-static bool describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
+bool studio_describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
                            uint32_t cp, uint32_t next)
 {
     (void)next;
@@ -49,14 +38,14 @@ static bool describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
 }
 
 #if LVGL_VERSION_MAJOR == 8
-static const uint8_t *glyph_bitmap(const lv_font_t *font, uint32_t cp)
+const uint8_t *studio_glyph_bitmap(const lv_font_t *font, uint32_t cp)
 {
     const glyph_set_t *set = font->dsc;
     const glyph_t *g = lookup(font, cp);
     return g ? set->pixels + g->offset : NULL;
 }
 #else
-static const void *glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
+const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
 {
     const glyph_set_t *set = info->resolved_font->dsc;
     const glyph_t *g = lookup(info->resolved_font, info->gid.index);

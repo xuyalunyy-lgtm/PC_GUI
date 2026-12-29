@@ -1,8 +1,10 @@
 #include "exporter.h"
+#include "fixture.h"
 #include "../src/scene.h"
 
 #include <QGuiApplication>
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -141,7 +143,7 @@ int main(int argc, char **argv)
         project["lvgl"] = version;
         QString error;
         const auto out = tmp.filePath("交付 test " + version);
-        const auto source = out + "/firmware/studio_ui.c";
+        const auto source = out + "/firmware/pages/studio_page_detail.c";
         const auto header = out + "/firmware/studio_ui.h";
         assert(!studio::exportFirmware(project, out, &error, tmp.filePath("absent.otf")));
         assert(!error.isEmpty() && !QFile::exists(source));
@@ -151,6 +153,29 @@ int main(int argc, char **argv)
         assert(!c.contains("#define STUDIO_USE_CONTROLS") && !c.contains("#define STUDIO_IMAGE_NATIVE"));
         assert(!h.contains("@MAJOR@") && h.contains("STUDIO_KEEP_PARENTS 1"));
         assert(h.contains("STUDIO_STACK_CAPACITY 32"));
+        assert(!QFile::exists(out + "/firmware/studio_ui.c"));
+        const auto before = fixtureBytes(out);
+        assert(before.contains("studio_page_more") && before.contains("studio_enqueue"));
+        assert(!c.contains("lv_obj_") && !c.contains("glyphs_") && c.contains(".action = CONFIRM"));
+        const auto homePath = out + "/firmware/pages/studio_page_home.c";
+        const auto runtime = out + "/firmware/core/studio_runtime.c";
+        assert(!readFile(runtime).contains("static const widget_t"));
+        const auto originalHome = readFile(homePath);
+        const auto originalTime = QFileInfo(homePath).lastModified();
+        auto edited = project;
+        auto list = edited["pages"].toArray();
+        auto detail = list[1].toObject();
+        detail["bg"] = "#102030";
+        list[1] = detail;
+        list.removeLast();
+        edited["pages"] = list;
+        assert(studio::exportFirmware(edited, out, &error, font));
+        assert(!QFile::exists(out + "/firmware/pages/studio_page_more.c"));
+        assert(readFile(source) != c && readFile(homePath) == originalHome);
+        assert(originalTime == QFileInfo(homePath).lastModified());
+        assert(readFile(out + "/更新清单.md").contains("移除  firmware/pages/studio_page_more.c"));
+        assert(studio::exportFirmware(project, out, &error, font));
+        assert(fixtureBytes(out) == before);
         auto pages = project["pages"].toArray();
         auto home = pages.at(0).toObject();
         auto widgets = home["widgets"].toArray();
@@ -162,7 +187,7 @@ int main(int argc, char **argv)
         pages[0] = home;
         project["pages"] = pages;
         assert(studio::exportFirmware(project, out, &error, font));
-        assert(readFile(source) == c && readFile(header) == h);
+        assert(readFile(source) == c && readFile(header) == h && fixtureBytes(out) == before);
         auto invalid = project;
         invalid["initialPage"] = "missing";
         assert(!studio::exportFirmware(invalid, out, &error, font));
@@ -199,13 +224,13 @@ int main(int argc, char **argv)
                 std::fprintf(stderr, "Export fixture failed [%s] %s\n", qUtf8Printable(dir), qUtf8Printable(error));
                 return 1;
             }
-            const auto gallery = readFile(dir + "/firmware/studio_ui.c");
+            const auto gallery = fixtureBytes(dir);
             assert(gallery.contains("#define STUDIO_USE_TABLE 1") && gallery.contains("status/ack"));
             assert(!gallery.contains("#include \"widget_advanced.h\""));
-            assert(gallery.count("static const uint8_t image_") == 1);
+            assert(gallery.count("const uint8_t studio_img_") == 1);
             assert(gallery.contains(version.startsWith("8") ? "0x00,0xf8,0xff,0xe0,0x07,0x80,"
                                                            : "0x00,0x00,0xff,0xff,0x00,0xff,0x00,0x80,"));
-            for (const auto *name : {"firmware/studio_ui.c", "firmware/studio_ui.h",
+            for (const auto *name : {"firmware/core/studio_runtime.c", "firmware/studio_ui.h",
                                      "更新清单.md", ".studio-export.json"}) {
                 const QString path = QDir(dir).filePath(name);
                 if (!inheritsAccess(path)) {

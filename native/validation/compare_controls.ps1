@@ -92,10 +92,12 @@ function Compare-ControlFrames([string]$Version, [string]$Tag, [string]$Archive)
     if ($header -notmatch '(?m)^#define STUDIO_PAGE_COUNT (\d+)' -or [int]$Matches[1] -ne $pages.Count) {
         throw "$Version fixture page count changed. Update the expected scenes."
     }
-    $flags = @('-std=c11','-O1','-municode','-DLV_CONF_INCLUDE_SIMPLE','-DLV_LVGL_H_INCLUDE_SIMPLE','-DLV_KCONFIG_IGNORE')
+    $flags = @('-O1','-municode','-DLV_CONF_INCLUDE_SIMPLE','-DLV_LVGL_H_INCLUDE_SIMPLE','-DLV_KCONFIG_IGNORE')
     if ($Tag -eq '84') { $flags += '-DPREVIEW_LVGL8=1' }
-    & "$mingw/gcc.exe" @flags "-I$native/preview" "-I$root/runtime/lvgl-$Version" "-I$ui" `
-        "$native/export/verify_main.c" "$ui/studio_ui.c" "$build/native-preview-qt$Tag/$Archive" -o $runner
+    & "$root/runtime/toolchain/cmake-4.4.3/bin/cmake.exe" "-DCC=$mingw/gcc.exe" "-DOPTIONS=$($flags -join ';')" `
+        "-DCONFIG=$native/preview" "-DLVGL_DIR=$root/runtime/lvgl-$Version" "-DLAYOUT=$ui" `
+        "-DCHECK=$native/export/verify_main.c" "-DARCHIVE=$build/native-preview-qt$Tag/$Archive" `
+        "-DRUNNER=$runner" -P "$native/export/tests/compile.cmake"
     if ($LASTEXITCODE) { throw "$Version capture build failed ($LASTEXITCODE)" }
 
     $responses = @($requests | & $worker)

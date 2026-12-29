@@ -56,7 +56,7 @@ if(BUILD_TESTING)
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 120)
   endforeach()
   # The optional HD album test builds and verifies the generated module for both LVGL releases.
-  set_tests_properties(studio_resource_panel_tests PROPERTIES TIMEOUT 600)
+  set_tests_properties(studio_resource_panel_tests PROPERTIES TIMEOUT 1080)
   add_executable(studio_bench validation/smoke.cpp)
   target_link_libraries(studio_bench PRIVATE studio_core Qt6::Test)
   add_executable(studio_tests tests/studio_tests.cpp)

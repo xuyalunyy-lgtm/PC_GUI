@@ -1,0 +1,25 @@
+#ifndef STUDIO_PORT_H
+#define STUDIO_PORT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "lvgl.h"
+
+typedef struct {
+    void *context;
+    /* Bare metal: all three may be NULL if all calls are serialized.
+       RTOS: provide all three. Protect only the bounded FIFO. */
+    void (*lock)(void *context);
+    void (*unlock)(void *context);
+    bool (*is_ui_thread)(void *context);
+    /* Optional. Must not call studio_process recursively. */
+    void (*wake)(void *context);
+    /* UI thread: enqueue a request for the application, without waiting for
+       approval. Returning true does not clear the alarm. */
+    bool (*on_confirm)(void *context, const char *page_id, const char *widget_id);
+    /* UI thread: optional project font for a requested pixel size.
+       Returned fonts must remain valid until studio_stop. */
+    const lv_font_t *(*font)(void *context, uint16_t pixels);
+} studio_port_t;
+
+#endif

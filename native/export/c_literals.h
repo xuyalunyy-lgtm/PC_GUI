@@ -31,52 +31,54 @@ inline void appendByteArray(QByteArray &source, const QByteArray &bytes)
     *out = '\n';
 }
 
-// Long comma-separated initializers create a compiler token for every byte.
-// Use fixed-size C99 character arrays instead. Each literal fits within the
-// required 4095-character translation limits, including the physical line.
-constexpr qsizetype imageChunk = 768;
-constexpr qsizetype imageStringThreshold = 4096;
-constexpr qsizetype imageSourceSize(qsizetype size)
+// Packed words keep large assets cheap to tokenize. The generated firmware
+// targets little-endian LVGL. Only the very last word can contain padding.
+// Image and animation strides still use the exact, unpadded pixel counts.
+constexpr qsizetype wordThreshold = 4096;
+
+inline QByteArray imageElement(qsizetype count)
 {
-    return size < imageStringThreshold ? initializerSize(size) + 64
-                                       : size * 4 + (size / imageChunk + 1) * 12 + 256;
+    return count < wordThreshold ? "uint8_t" : "uint64_t";
 }
 
-inline void appendImageArray(QByteArray &source, const QByteArray &name, const QByteArray &bytes)
+inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels)
 {
-    if (bytes.size() < imageStringThreshold) {
-        source += "static const uint8_t " + name + "[] = {";
-        appendByteArray(source, bytes);
-        source += "};\n";
-        return;
+    QByteArray out = "#include <stdint.h>\n#include \"port/studio_storage.h\"\n\n";
+    const auto bytes = pixels.size();
+    if (bytes < wordThreshold) {
+        out += "_Alignas(4) STUDIO_ASSET_STORAGE const uint8_t " + symbol + "[] = {";
+        appendByteArray(out, pixels);
+        out += "};\n";
+        return out;
     }
-    // Explicit lengths consume exactly the payload, excluding each literal's
-    // terminating NUL. A short final row gets its own field to avoid padding.
-    const qsizetype rows = bytes.size() / imageChunk, tail = bytes.size() % imageChunk;
-    source += "static const struct {\n    unsigned char rows[" + QByteArray::number(rows) +
-              "][" + QByteArray::number(imageChunk) + "];\n";
-    if (tail) source += "    unsigned char tail[" + QByteArray::number(tail) + "];\n";
-    source += "} " + name + " = {\n    {\n";
-    const auto *data = reinterpret_cast<const unsigned char *>(bytes.constData());
-    const auto appendLiteral = [&source, &data](qsizetype count) {
-        const auto start = source.size();
-        source.resize(start + 4 * count + 8);
-        char *out = source.data() + start;
-        std::memcpy(out, "    \"", 5);
-        out += 5;
-        for (qsizetype i = 0; i < count; ++i) {
-            const unsigned char pixel = *data++;
-            *out++ = '\\';
-            *out++ = char('0' + (pixel >> 6));
-            *out++ = char('0' + ((pixel >> 3) & 7));
-            *out++ = char('0' + (pixel & 7));
+    out += "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n"
+           "#error \"Generated LVGL assets require a little-endian target\"\n#endif\n"
+           "STUDIO_ASSET_STORAGE const uint64_t " + symbol + "[] = {\n";
+    constexpr char hex[] = "0123456789abcdef";
+    const auto words = (bytes + 7) / 8;
+    const auto start = out.size();
+    out.resize(start + 22 * words + 5 * ((words + 5) / 6));
+    auto dest = out.data() + start;
+    for (qsizetype word = 0; word < words; ++word) {
+        if (word % 6 == 0) {
+            std::memcpy(dest, "    ", 4);
+            dest += 4;
         }
-        std::memcpy(out, "\",\n", 3);
-    };
-    for (qsizetype row = 0; row < rows; ++row) appendLiteral(imageChunk);
-    source += "    },\n";
-    if (tail) appendLiteral(tail);
-    source += "};\ntypedef char " + name + "_size_check[sizeof(" + name + ") == " +
-              QByteArray::number(bytes.size()) + " ? 1 : -1];\n";
+        *dest++ = '0';
+        *dest++ = 'x';
+        for (int i = 7; i >= 0; --i) {
+            const auto index = word * 8 + i;
+            const auto value = index < bytes ? static_cast<unsigned char>(pixels.at(index)) : 0;
+            *dest++ = hex[value >> 4];
+            *dest++ = hex[value & 15];
+        }
+        std::memcpy(dest, "ULL,", 4);
+        dest += 4;
+        if (word % 6 == 5 || word + 1 == words) *dest++ = '\n';
+    }
+    Q_ASSERT(dest == out.constData() + out.size());
+    out += "};\n_Static_assert(sizeof(" + symbol + ") == " + QByteArray::number(words * 8) +
+           ", \"Incomplete pixel array\");\n";
+    return out;
 }
 }

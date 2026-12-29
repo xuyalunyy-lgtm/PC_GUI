@@ -1,0 +1,10 @@
+#ifndef STUDIO_STORAGE_H
+#define STUDIO_STORAGE_H
+
+/* Set in your build flags to place immutable data in a memory-mapped bank.
+ * Keep the section readable throughout UI execution and naturally aligned. */
+#ifndef STUDIO_ASSET_STORAGE
+#define STUDIO_ASSET_STORAGE
+#endif
+
+#endif
