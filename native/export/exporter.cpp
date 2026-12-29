@@ -557,6 +557,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     QDir out(outputDir);
     if (!out.mkpath(".")) return fail(error, QStringLiteral("无法创建导出目录。"));
     QLockFile lock(out.filePath(".studio-export.lock"));
+    lock.setStaleLockTime(0); // A large export may outlast the default stale interval.
     if (!lock.tryLock()) return fail(error, QStringLiteral("无法锁定导出目录。"));
     files.insert(checklist, {});
     QJsonObject previous;

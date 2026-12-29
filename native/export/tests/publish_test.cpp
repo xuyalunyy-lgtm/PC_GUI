@@ -59,6 +59,100 @@ bool deliver(const QDir &out, const Files &files)
     assert(ok || !error.isEmpty());
     return ok;
 }
+
+// Recreate the durable states seen after process termination, without relying
+// on scheduling a kill at a specific filesystem call.
+void interrupted(const QDir &out, const Files &previous, const Files &next)
+{
+    const auto before = previous.isEmpty() ? Files{} : withManifest(previous);
+    const auto after = withManifest(next);
+    const QDir stage(out.filePath(".studio-export.pending"));
+    assert(stage.mkpath("new/firmware"));
+    if (!previous.isEmpty()) assert(stage.mkpath("old/firmware"));
+    write(stage.filePath("transaction.json"), QJsonDocument(QJsonObject{
+        {"before", QString::fromUtf8(before.value(record))},
+        {"after", QString::fromUtf8(after.value(record))}
+    }).toJson(QJsonDocument::Compact));
+    for (const auto &name : after.keys())
+        if (before.value(name) != after.value(name)) write(stage.filePath("new/" + name), after[name]);
+}
+
+void recoveryTest(const QDir &out)
+{
+    assert(out.mkpath("firmware"));
+    const Files first{{header, "original"}, {oldSource, "first"}, {"更新清单.md", "one"}};
+    const Files second{{header, "changed"}, {oldSource, "second"}, {"更新清单.md", "two"}};
+    const QDir stage(out.filePath(".studio-export.pending"));
+    auto backup = [&](const QString &name) {
+        assert(QFile::rename(out.filePath(name), stage.filePath("old/" + name)));
+    };
+    auto install = [&](const QString &name) {
+        assert(QFile::rename(stage.filePath("new/" + name), out.filePath(name)));
+    };
+    QString error;
+    QJsonObject previous;
+    // Initial export was interrupted. A partially installed header must not
+    // become an unknown permanent resident in firmware/.
+    interrupted(out, {}, first);
+    install(header);
+    assert(ownedFiles(out, second, previous, &error) && previous.isEmpty());
+    assert(!stage.exists() && !QFile::exists(out.filePath(header)));
+    assert(deliver(out, first));
+
+    interrupted(out, first, second);
+    backup(header);
+    install(header);
+    backup(oldSource);
+    write(out.filePath(header), "manual change");
+    assert(!ownedFiles(out, second, previous, &error));
+    assert(read(out.filePath(header)) == "manual change");
+    assert(read(stage.filePath("old/" + header)) == "original");
+    write(out.filePath(header), "changed");
+    assert(ownedFiles(out, second, previous, &error));
+    assert(read(out.filePath(header)) == "original" && read(out.filePath(oldSource)) == "first");
+    assert(!stage.exists());
+
+    // The old manifest was moved but the new one has not yet been committed.
+    interrupted(out, first, second);
+    for (const auto &name : first.keys()) { backup(name); install(name); }
+    backup(record);
+    assert(ownedFiles(out, second, previous, &error));
+    assert(read(out.filePath(record)) == withManifest(first)[record]);
+    assert(!stage.exists());
+
+    // The last rename completed. Only cleanup is pending.
+    interrupted(out, first, second);
+    for (const auto &name : first.keys()) { backup(name); install(name); }
+    backup(record);
+    install(record);
+    assert(ownedFiles(out, first, previous, &error));
+    assert(read(out.filePath(header)) == "changed" && read(out.filePath(record)) == withManifest(second)[record]);
+    assert(deliver(out, first));
+    assert(out.entryList({".studio-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+    // Legacy export left verified sibling .part files and a matching backup.
+    const QDir legacy(out.filePath(".studio-bN84kP"));
+    assert(legacy.mkpath("firmware"));
+    const auto next = withManifest(second);
+    const QString suffix = ".studio-bN84kP.part";
+    for (const auto &name : next.keys()) write(out.filePath(name + suffix), next[name]);
+    assert(QFile::rename(out.filePath(header), legacy.filePath(header)));
+    assert(QFile::rename(out.filePath(header + suffix), out.filePath(header)));
+    write(out.filePath(oldSource + suffix), "changed externally");
+    assert(!ownedFiles(out, first, previous, &error));
+    assert(read(out.filePath(oldSource + suffix)) == "changed externally");
+    write(out.filePath(oldSource + suffix), next[oldSource]);
+    assert(ownedFiles(out, first, previous, &error));
+    assert(read(out.filePath(header)) == "original" && !legacy.exists());
+    assert(!QFile::exists(out.filePath(oldSource + suffix)));
+    assert(deliver(out, first));
+
+    assert(stage.mkpath("."));
+    write(stage.filePath("transaction.json"), "not a delivery");
+    assert(!deliver(out, second));
+    assert(read(stage.filePath("transaction.json")) == "not a delivery");
+    assert(read(out.filePath(header)) == "original");
+}
 }
 
 int main(int argc, char **argv)
@@ -66,6 +160,7 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     QTemporaryDir tmp;
     assert(tmp.isValid());
+    recoveryTest(QDir(tmp.filePath("中断恢复")));
     const QDir out(tmp.filePath("分层 交付"));
     assert(out.mkpath("."));
     const auto outside = tmp.filePath("custom.c");
