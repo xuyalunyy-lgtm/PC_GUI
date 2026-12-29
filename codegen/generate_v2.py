@@ -45,7 +45,7 @@ from codegen.pipeline import (
     materialize_generation_assets,
     prepare_generation_target,
 )
-from codegen.project_files import write_generated as _write
+from codegen.project_files import ordinary_child, write_generated as _write
 from codegen.runtime_state import (
     emit_route_snapshots,
     has_mutable_route_widgets,
@@ -1347,10 +1347,13 @@ def _extract_legacy_slots(text: str) -> list[dict[str, Any]]:
 
 
 def export_legacy_slots(output: Path) -> list[dict[str, Any]]:
-    legacy_root = output / "user" / "legacy_slots"
+    legacy_root = ordinary_child(output, "user/legacy_slots")
+    if legacy_root is None:
+        raise ValueError("旧代码迁移目录不可指向链接。")
     report: list[dict[str, Any]] = []
     for path in list(output.rglob("*.c")) + list(output.rglob("*.cpp")):
-        if "user" in path.parts:
+        relative = path.relative_to(output)
+        if relative.parts[0].casefold() == "user" or not ordinary_child(output, relative.as_posix()):
             continue
         with path.open(encoding="utf-8") as source:
             # Large generated image and font arrays rarely contain user slots.
@@ -1361,11 +1364,20 @@ def export_legacy_slots(output: Path) -> list[dict[str, Any]]:
         if not slots:
             continue
         legacy_root.mkdir(parents=True, exist_ok=True)
-        export_name = path.name + ".txt"
-        export_path = legacy_root / export_name
-        chunks = []
+        chunks = [f"/* exported {slot['type']} from {path.name} */\n{slot['body']}\n" for slot in slots]
+        contents = "\n".join(chunks)
+        # Multiple folders (or an earlier migration) can have the same basename.
+        suffix = 1
+        while True:
+            export_name = path.name + ("" if suffix == 1 else f".{suffix}") + ".txt"
+            export_path = ordinary_child(legacy_root, export_name)
+            if export_path is None:
+                raise ValueError(f"旧代码备份路径无效：{export_name}")
+            if not export_path.exists() or export_path.read_bytes() == contents.encode("utf-8"):
+                break
+            suffix += 1
+        _write(export_path, contents)
         for slot in slots:
-            chunks.append(f"/* exported {slot['type']} from {path.name} */\n{slot['body']}\n")
             report.append({
                 "source": path.as_posix(),
                 "type": slot["type"],
@@ -1374,12 +1386,9 @@ def export_legacy_slots(output: Path) -> list[dict[str, Any]]:
                 "needs_manual_migration": True,
                 "suggested_hook": "ui_user_hooks_configure / page hooks",
             })
-        export_path.write_text("\n".join(chunks), encoding="utf-8", newline="\n")
     if report:
         legacy_root.mkdir(parents=True, exist_ok=True)
-        (legacy_root / "migration_report.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
-        )
+        _write(legacy_root / "migration_report.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     return report
 
 

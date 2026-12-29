@@ -16,7 +16,7 @@ from typing import Any
 from codegen.cwriter import CWriter
 from codegen.preview_hooks import LivePreview, PreviewHooks
 from codegen.device_requirements import device_manifest
-from codegen.project_files import delivery_files, write_generated, write_user_files
+from codegen.project_files import delivery_files, ordinary_child, write_generated, write_user_files
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import project_target, unsupported_widget_setting
 from domain.project import normalize_project, validate_project, validate_spec
@@ -387,29 +387,32 @@ class DeliveryCollector:
         keep_components: set[str],
     ) -> None:
         """Delete stale generated files from previous runs without touching user files."""
-        keep_set = set(keep_rel)
-        old_manifest_path = self.out / "ui_manifest.json"
-        if old_manifest_path.is_file():
+        keep_set = {rel.casefold() for rel in keep_rel}
+        old_manifest_path = ordinary_child(self.out, "ui_manifest.json")
+        if old_manifest_path and old_manifest_path.is_file():
             try:
                 old = json.loads(old_manifest_path.read_text(encoding="utf-8"))
-                for rel in old.get("generated_files") or []:
-                    if rel.startswith("user/") or rel == "ui_strings.json":
+                names = old.get("generated_files") if isinstance(old, dict) else None
+                for rel in names if isinstance(names, list) else ():
+                    if not isinstance(rel, str):
                         continue
-                    if rel not in keep_set:
-                        stale = self.out / rel
-                        if stale.is_file():
-                            stale.unlink(missing_ok=True)
-            except (json.JSONDecodeError, OSError):
+                    key = rel.casefold()
+                    if key.startswith("user/") or key == "ui_strings.json" or key in keep_set:
+                        continue
+                    stale = ordinary_child(self.out, rel)
+                    if stale and stale.is_file():
+                        stale.unlink(missing_ok=True)
+            except (json.JSONDecodeError, UnicodeError, OSError):
                 pass
-        pages_dir = self.out / "pages"
-        if pages_dir.is_dir():
-            for path in pages_dir.glob("*.*"):
-                stem = path.stem
-                if stem.startswith("page_") or (stem.startswith("ui_page_") and stem not in keep_pages):
-                    path.unlink(missing_ok=True)
-        comps_dir = self.out / "components"
-        if comps_dir.is_dir():
-            for path in comps_dir.glob("*.*"):
-                stem = path.stem
-                if stem.startswith("comp_") or (stem.startswith("ui_component_") and stem not in keep_components):
+        for folder, legacy, current, keep in (("pages", "page_", "ui_page_", keep_pages),
+                                                ("components", "comp_", "ui_component_", keep_components)):
+            root = ordinary_child(self.out, folder)
+            if not root or not root.is_dir():
+                continue
+            kept = {stem.casefold() for stem in keep}
+            for path in root.iterdir():
+                stem = path.stem.casefold()
+                if (path.suffix.lower() in {".c", ".h", ".cpp", ".hpp"}
+                        and (stem.startswith(legacy) or (stem.startswith(current) and stem not in kept))
+                        and ordinary_child(root, path.name) and path.is_file()):
                     path.unlink(missing_ok=True)

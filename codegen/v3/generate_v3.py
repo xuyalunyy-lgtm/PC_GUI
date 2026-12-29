@@ -288,6 +288,10 @@ def generate_v3(
     device = prep.device
     embed_lvgl_font = prep.embed_lvgl_font
     ir = lower_project(project_dict, generator_api_version=api_version)
+    # The CLI can upgrade a v1 export directly to either typed API.
+    if out.exists():
+        from codegen.generate_v2 import export_legacy_slots
+        export_legacy_slots(out)
     dependency_paths, font_sources = materialize_generation_assets(
         prep,
         out,

@@ -2,9 +2,31 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 import tempfile
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+
+def ordinary_child(root: Path, name: object) -> Path | None:
+    """Resolve a canonical delivery name without following links or Windows aliases."""
+    if not isinstance(name, str):
+        return None
+    path = root
+    for part in name.split("/"):
+        if (not part or part.endswith((".", " ")) or PureWindowsPath(part).is_reserved()
+                or re.search(r"~[0-9]+(?:\.|$)", part)
+                or any(c in '\\:<>"|?*' or ord(c) < 32 for c in part)):
+            return None
+        path /= part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+    return path
 
 
 def write_generated(path: Path, content: str) -> Path:

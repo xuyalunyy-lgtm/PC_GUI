@@ -50,3 +50,35 @@ class GenerationSafetyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "折叠后冲突"):
                     generate(spec, Path(tmp))
                 self.assertFalse((Path(tmp) / "pages").exists())
+
+    def test_cli_migration_inside_an_ancestor_named_user(self):
+        for api in (2, 3, 4):
+            with self.subTest(api=api), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+                out = Path(tmp) / "user" / "firmware"
+                old = out / "pages/page_home.c"
+                old.parent.mkdir(parents=True)
+                old.write_text("/* === USER SLOTS BEGIN === */\ncustom();\n/* === USER SLOTS END === */\n")
+                generate(design("9.5.0", api), out)
+                self.assertIn("custom();", (out / "user/legacy_slots/page_home.c.txt").read_text())
+                self.assertFalse(old.exists())
+
+    def test_cleanup_cannot_escape_or_delete_user_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "firmware"
+            delivery = DeliveryCollector(out)
+            external = out.parent / "outside.c"
+            external.touch()
+            delivery.write("user/keep.c", "user")
+            delivery.write("pages/ui_page_home.c", "keep")
+            delivery.write("stale.c", "old")
+            (out / "ui_manifest.json").write_text(json.dumps({"generated_files": [
+                "../outside.c", "..\\outside.c", str(external), external.as_posix(), "User/keep.c",
+                "user/keep.c", "pages/../user/keep.c", "pages/ui_page_HOME.c", "stale.c", None,
+            ]}))
+            delivery.cleanup_stale(keep_rel={"pages/ui_page_home.c"}, keep_pages={"ui_page_home"},
+                                   keep_components=set())
+            self.assertTrue(external.exists())
+            self.assertTrue((out / "user/keep.c").exists())
+            self.assertTrue((out / "pages/ui_page_home.c").exists())
+            self.assertFalse((out / "stale.c").exists())
