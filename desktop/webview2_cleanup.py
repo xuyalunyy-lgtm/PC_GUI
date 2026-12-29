@@ -142,9 +142,11 @@ def _terminate(pids: Iterable[int]) -> None:
 
 
 def stop_browser_tree(host_pid: int, *, since: float, grace_s: float = 2.0) -> list[int]:
-    """Give the host's browser processes ``grace_s`` to exit, then end the rest.
+    """Stop browsers belonging to a private, single-use profile only.
 
-    Returns the ids that had to be terminated.
+    Callers must exclude shared profiles: WebView2 can keep the first host
+    as the browser's parent even after another editor attaches to it.
+    Returns the ids that had to be terminated after ``grace_s``.
     """
     if sys.platform != "win32" or not host_pid:
         return []

@@ -466,6 +466,20 @@ class EditorService(
             # _picked_* key came from the page, and handle_command would read it
             # whenever the payload is missing or empty.
             message = {key: value for key, value in message.items() if not str(key).startswith("_picked_")}
+            name = message.get("name")
+            if name in {"open_file", "open_text", "generate", "regenerate_last"}:
+                # Do not turn a page-supplied path into authority over a local
+                # file. Native picker results arrive only in the nested payload.
+                field = "path" if name in {"open_file", "open_text"} else "folder"
+                message.pop(field, None)
+                if isinstance(message.get("payload"), dict):
+                    payload = dict(message["payload"])
+                    payload.pop(field, None)
+                    if name == "open_file":
+                        payload["path"] = payload.pop("_picked_open_path", None)
+                    elif name == "generate":
+                        payload["folder"] = payload.pop("_picked_output_folder", None)
+                    message["payload"] = payload
             if message.get("name") in RESOURCE_QUERIES:
                 self._dispatch_resource_query(message, host)
                 return

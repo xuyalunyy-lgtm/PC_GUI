@@ -22,6 +22,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class R4StdioAndNativeDialogsTests(unittest.TestCase):
+    def test_destroy_never_terminates_browsers_sharing_a_persistent_profile(self) -> None:
+        for private in (False, True):
+            with self.subTest(private=private), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch("desktop.webview2_embed.PREVIEW_CACHE_DIR", Path(tmp)), \
+                    mock.patch.dict(os.environ, AGENT_GUI_EPHEMERAL_WEBVIEW2="1" if private else ""), \
+                    mock.patch("desktop.webview2_embed.stop_browser_tree", return_value=[]) as stop:
+                host = WebView2Host(mode=LAUNCH_DESKTOP)
+                host._edge_proc = mock.Mock(pid=31415, stdin=None, stdout=None)
+                host._edge_proc.poll.return_value = 0
+                host.destroy()
+                if private:
+                    stop.assert_called_once_with(31415, since=host._edge_launched_at)
+                else:
+                    stop.assert_not_called()
+
     def test_queued_selection_projection_cannot_be_merged_past_its_ack(self) -> None:
         bridge = CanvasHttpBridge(ROOT)
         self.addCleanup(bridge.stop)

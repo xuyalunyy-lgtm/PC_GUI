@@ -46,6 +46,19 @@ class HostExitTests(unittest.TestCase):
 
 
 class PageTrustTests(unittest.TestCase):
+    def test_native_picker_grants_are_checked_before_forwarding_file_commands(self) -> None:
+        source = HOST.read_text(encoding="utf-8")
+        self.assertIn("core.Settings.AreDevToolsEnabled = false;", source)
+        self.assertNotIn("core.Settings.AreDevToolsEnabled = true;", source)
+        handler = source[source.index("core.WebMessageReceived +="):source.index("form.FormClosed +=")]
+        self.assertIn('commandPayload["_picked_open_path"] = selectedFile;', handler)
+        self.assertIn('selectedOutputFolder = selectedFolder;', handler)
+        check = handler.index("String.Equals(folder, selectedOutputFolder, StringComparison.Ordinal)")
+        self.assertLess(handler.index("RemoveHostOnlyKeys(parsed)"), check)
+        self.assertLess(check, handler.index('data["_picked_output_folder"] = folder;'))
+        self.assertIn('data.Remove("folder");', handler)
+        self.assertIn('messageName == "open_text"', handler)
+
     def test_host_drops_page_supplied_picked_paths(self) -> None:
         source = HOST.read_text(encoding="utf-8")
         handler = source[source.index("core.WebMessageReceived +="):source.index("form.FormClosed +=")]

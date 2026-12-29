@@ -467,6 +467,30 @@ class EditorLifecycleTests(unittest.TestCase):
         self.assertTrue(self._host_command(host, "save", _picked_save_path=str(picked))["ok"])
         self.assertEqual(self.service._document_path, picked.absolute())
 
+    def test_desktop_host_requires_authorized_paths_for_open_and_export(self) -> None:
+        host = _RecordingHost()
+        service = self.service
+        service.attach_host(host)
+        service._save_workspace_settings = mock.Mock()
+        service.recent_projects = []
+        path = self.root / "demo.json"
+        text = canonical_dsl_text(empty_project())
+        path.write_text(text, encoding="utf-8")
+        target = str(self.root / "firmware")
+        self.assertFalse(self._host_command(host, "open_file", path=str(path))["ok"])
+        self.assertFalse(self._host_command(host, "open_recent", path=str(path))["ok"])
+        self.assertTrue(self._host_command(host, "open_text", text=text, path=str(path))["ok"])
+        self.assertIsNone(service._document_path)
+        self.assertTrue(self._host_command(host, "open_file", _picked_open_path=str(path))["ok"])
+        self.assertEqual(service._document_path, path)
+        self.assertTrue(self._host_command(host, "open_recent", path=str(path))["ok"])
+        self.assertFalse(self._host_command(host, "generate", folder=target)["ok"])
+        self.assertFalse(self._host_command(host, "regenerate_last", folder=target)["ok"])
+        self.assertFalse(Path(target).exists())
+        with mock.patch.object(service, "_start_generate_async", return_value={"ok": True}) as generate:
+            self.assertTrue(self._host_command(host, "generate", folder="wrong", _picked_output_folder=target)["ok"])
+            self.assertEqual(generate.call_args.args[0]["folder"], target)
+
     def test_recovery_serial_write_and_restore(self) -> None:
         store = RecoveryStore(root=self.recovery_root)
         other = RecoveryStore(session_id="deadbeef", root=self.recovery_root)

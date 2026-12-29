@@ -721,9 +721,10 @@ class WebView2Host:
                 except OSError:
                     pass
             self._edge_proc = None
-            if self._use_sdk_host:
-                # A browser that outlives its host (failed start-up, killed host)
-                # keeps the profile locked; the next launch could not use it.
+            if self._use_sdk_host and self._ephemeral_user_data:
+                # Persistent profiles share a browser across editor windows.
+                # Its original parent PID does not imply exclusive ownership.
+                # Only our private temporary profile may need forced cleanup.
                 try:
                     stopped = stop_browser_tree(proc.pid, since=self._edge_launched_at)
                     if stopped:

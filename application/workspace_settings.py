@@ -162,6 +162,8 @@ class WorkspaceSettingsMixin:
         raw_path = str(payload.get("path") or "").strip()
         if not raw_path:
             return {"ok": False, "error": "缺少工程路径"}
+        if raw_path not in self.recent_projects:
+            return {"ok": False, "error": "该文件不在最近工程中，请使用“打开”选择工程"}
         target = Path(raw_path)
         if not target.is_file():
             key = raw_path.casefold()
@@ -247,7 +249,7 @@ class WorkspaceSettingsMixin:
 
     def _command_regenerate_last(self, payload: dict[str, Any]) -> dict[str, Any]:
         remembered = self.last_export_settings
-        folder = str(payload.get("folder") or remembered.get("folder") or "").strip()
+        folder = str(remembered.get("folder") or "").strip()
         if not folder:
             return {"ok": False, "needs_export_dialog": True, "error": "当前工程尚未记住生成目录，请先使用“生成 LVGL 源文件”选择输出目录"}
         merged = dict(payload)

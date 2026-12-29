@@ -432,7 +432,7 @@ internal static class Program
                 if (core == null) throw new InvalidOperationException("WebView2 core initialization returned null");
                 if (automation) AutomationTrace(automationResult, "WebView2 core ready");
                 core.Settings.AreDefaultContextMenusEnabled = false;
-                core.Settings.AreDevToolsEnabled = true;
+                core.Settings.AreDevToolsEnabled = false;
                 core.Settings.IsStatusBarEnabled = false;
                 core.NavigationStarting += (navSender, navArgs) =>
                 {
@@ -589,6 +589,9 @@ internal static class Program
                     }) { IsBackground = true, Name = "stdio-writer" };
                     writerThread.Start();
                 }
+                // A generate command follows the native folder picker, and a
+                // takeover retry must use exactly the same approved directory.
+                string selectedOutputFolder = null;
                 core.WebMessageReceived += async (source, message) =>
                 {
                     try
@@ -643,6 +646,23 @@ internal static class Program
                             // empty, so page keys are dropped there as well.
                             bool dropped = RemoveHostOnlyKeys(parsed);
                             if (RemoveHostOnlyKeys(MessageObject(parsed, "payload"))) dropped = true;
+                            var data = MessageObject(parsed, "payload");
+                            if (messageName == "generate" || messageName == "regenerate_last")
+                            {
+                                string folder = MessageString(data, "folder");
+                                if (messageName == "generate" && !String.IsNullOrWhiteSpace(folder)
+                                    && (automation || String.Equals(folder, selectedOutputFolder, StringComparison.Ordinal)))
+                                    data["_picked_output_folder"] = folder;
+                                if (data != null) data.Remove("folder");
+                                parsed.Remove("folder");
+                                json = Json.Serialize(parsed);
+                            }
+                            else if (messageName == "open_text" || messageName == "open_file")
+                            {
+                                if (data != null && messageName == "open_text") data.Remove("path");
+                                parsed.Remove("path");
+                                json = Json.Serialize(parsed);
+                            }
                             if (dropped)
                             {
                                 AutomationTrace(automationResult, "page-supplied _picked_* keys dropped: " + messageName);
@@ -679,6 +699,7 @@ internal static class Program
                                     selectedFolder = dialog.SelectedPath;
                             }
                             if (web.IsDisposed || !IsEditorDocument(editorDocument, core.Source)) return;
+                            selectedOutputFolder = selectedFolder;
                             var pickerResult = new
                             {
                                 messages = new object[]
@@ -703,8 +724,16 @@ internal static class Program
                         if (messageType == "command" && messageName == "open_file")
                         {
                             var commandPayload = MessageObject(parsed, "payload");
-                            string existingPath = MessageString(commandPayload, "path");
-                            if (String.IsNullOrWhiteSpace(existingPath))
+                            // Only the host's automation runner supplies a path
+                            // without interacting with this native dialog.
+                            string existingPath = automation ? MessageString(commandPayload, "path") : "";
+                            if (!String.IsNullOrWhiteSpace(existingPath))
+                            {
+                                commandPayload["_picked_open_path"] = existingPath;
+                                commandPayload.Remove("path");
+                                json = Json.Serialize(parsed);
+                            }
+                            else
                             {
                                 string requestId = MessageString(commandPayload, "request_id");
                                 string initialDir = SafeInitialDir(MessageString(commandPayload, "initial_dir"));
@@ -736,7 +765,8 @@ internal static class Program
                                     commandPayload = new Dictionary<string, object>();
                                     parsed["payload"] = commandPayload;
                                 }
-                                commandPayload["path"] = selectedFile;
+                                commandPayload["_picked_open_path"] = selectedFile;
+                                commandPayload.Remove("path");
                                 json = Json.Serialize(parsed);
                             }
                         }
