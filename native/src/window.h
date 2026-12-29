@@ -18,6 +18,7 @@
 #include <QTabWidget>
 #include <QPushButton>
 #include <QProgressBar>
+#include <QThreadPool>
 
 namespace studio {
 class SimulatorWindow;
@@ -71,6 +72,9 @@ private:
     bool canReplace();
     bool save(bool as);
     void exportFiles();
+    Q_SLOT void startExport(const QString &directory);
+    QAction *exportAction;
+    bool exporting=false,closeAfterExport=false;
     void expireVerification();
     Verifier verifier;
     QPointer<SimulatorWindow> simulator;
@@ -120,5 +124,7 @@ private:
     int sampleIndex=-1,remaining=-1;
     bool updating=false;
     QPoint originScroll;
+    // Drains before the other members are destroyed, even on application quit.
+    QThreadPool exportPool;
 };
 }

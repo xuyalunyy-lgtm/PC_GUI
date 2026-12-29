@@ -242,7 +242,8 @@ void Window::setupToolbar(){
         checkLabel->setText(checkResult);verifyAction->setText("取消验证");verifier.start(doc);
     });
     verifyAction->setToolTip("后台比对生成代码与画布上每一页的首帧（Ctrl+Shift+F5）");
-    auto exportAction=tool("导出 C",QKeySequence("Ctrl+E"),[this]{exportFiles();});
+    exportAction=tool("导出 C",QKeySequence("Ctrl+E"),[this]{exportFiles();});
+    exportAction->setObjectName("exportFirmware");
     auto results=fileMenu->addAction("查看验证结果",this,[this]{QMessageBox::information(this,"独立原生验证",checkResult);});
     auto output=new QToolButton;output->setText("导出");output->setPopupMode(QToolButton::InstantPopup);
     auto exportMenu=new QMenu(output);output->setMenu(exportMenu);
@@ -928,9 +929,34 @@ void Window::exportFiles(){
     if(QMessageBox::question(this,"导出 LVGL C",msg+"\n只导出已应用的设计，继续？")!=QMessageBox::Yes)return;
     QString out=QFileDialog::getExistingDirectory(this,"选择空目录或上次的独立导出目录");
     if(out.isEmpty())return;
-    QString err;
-    if(!exportFirmware(doc.project(),out,&err))QMessageBox::warning(this,"生成失败",err);
-    else status("生成完成："+out+"/firmware");
+    startExport(out);
+}
+void Window::startExport(const QString &out){
+    if(out.isEmpty()||editingDefinition||exporting)return;
+    exporting=true;
+    exportAction->setEnabled(false);
+    exportAction->setText("正在导出…");
+    statusBar()->showMessage("正在后台导出当前设计…");
+    // Copy-on-write snapshot. A later edit, undo, or project replacement
+    // must not change the files being built or make this result look current.
+    exportPool.start([this,out,project=doc.project(),revision=doc.revision()]{
+        QString error;
+        const bool ok=exportFirmware(project,out,&error);
+        QMetaObject::invokeMethod(this,[this,out,revision,ok,error]{
+            exporting=false;
+            exportAction->setEnabled(true);
+            exportAction->setText("导出 C");
+            const bool pending=closeAfterExport;
+            closeAfterExport=false;
+            if(!ok){
+                status("导出失败");
+                QMessageBox::warning(this,"生成失败",error);
+                return;
+            }
+            status((doc.revision()==revision?QString("生成完成："):QString("已导出开始时的设计，当前工程已变化："))+out+"/firmware");
+            if(pending)close();
+        },Qt::QueuedConnection);
+    });
 }
 void Window::restoreLayout(){
     QSettings prefs;
@@ -953,6 +979,12 @@ void Window::resizeEvent(QResizeEvent *event){
     checkLabel->setVisible(width()>=960);
 }
 void Window::closeEvent(QCloseEvent *event){
+    if(exporting){
+        closeAfterExport=true;
+        statusBar()->showMessage("导出仍在进行，完成后将继续关闭窗口。");
+        event->ignore();
+        return;
+    }
     if(!canReplace()){event->ignore();return;}
     QSettings prefs;prefs.setValue("geometry",saveGeometry());prefs.setValue("layout",saveState(1));
     event->accept();

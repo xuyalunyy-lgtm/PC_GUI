@@ -49,6 +49,38 @@ private slots:
         doc.undo.setIndex(limit);
         QCOMPARE(doc.resolvedProject(),scene);
     }
+    void exportUsesFrozenSnapshot(){
+        QTemporaryDir dir;
+        Window window;
+        auto action=window.findChild<QAction*>("exportFirmware");
+        QVERIFY(action);
+        QVERIFY(dir.isValid());
+        const auto target=dir.filePath("out");
+        QVERIFY(QMetaObject::invokeMethod(&window,"startExport",Q_ARG(QString,target)));
+        QVERIFY(!action->isEnabled());
+        QVERIFY(window.doc.addPage());
+        const auto duplicate=dir.filePath("duplicate");
+        QVERIFY(QMetaObject::invokeMethod(&window,"startExport",Q_ARG(QString,duplicate)));
+        QTRY_VERIFY_WITH_TIMEOUT(action->isEnabled(),30000);
+        QVERIFY(!QFileInfo::exists(duplicate));
+        QVERIFY(QFileInfo::exists(target+"/firmware/studio_ui.h"));
+        QVERIFY(QFileInfo::exists(target+"/firmware/pages/studio_page_home.c"));
+        QVERIFY(!QFileInfo::exists(target+"/firmware/pages/studio_page_page1.c"));
+    }
+    void closeWaitsForExportOnly(){
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Window window;
+        window.show();
+        const auto target=dir.filePath("out");
+        QVERIFY(QMetaObject::invokeMethod(&window,"startExport",Q_ARG(QString,target)));
+        QVERIFY(!window.close());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(),30000);
+        QVERIFY(QFileInfo::exists(target+"/firmware/studio_ui.h"));
+        Window idle;
+        idle.findChild<QAction*>("exportFirmware")->setEnabled(false);
+        QVERIFY(idle.close());
+    }
     void appearanceAndInspector(){
         QSettings settings;
         settings.remove("appearance");
