@@ -24,6 +24,33 @@ def _dummy_sdl_profile(root: Path) -> dict[str, str]:
 
 
 class PreviewSessionTests(unittest.TestCase):
+    def test_wizard_series_respect_native_toggle_and_do_not_enter_device_bindings(self):
+        with tempfile.TemporaryDirectory() as folder, patch("infrastructure.lvgl_simulator.preflight", return_value=[]), \
+                patch("infrastructure.lvgl_simulator.generate_project_font") as convert, \
+                patch.dict("os.environ", {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):
+            root = Path(folder)
+            profile = {"lvgl_root": str(root), "backend": "windows_legacy"}
+            for major, release in (("8", "8.4.0"), ("9", "9.5.0")):
+                spec = {"page": "main", "framework": "lvgl", "lvgl_version": major,
+                        "lvgl_release": release, "generator_api_version": 2,
+                        "screen": {"width": 320, "height": 240}, "widgets": [
+                            {"id": "name", "type": "label", "text": "Original", "x": 0, "y": 0,
+                             "width": 120, "height": 32, "simulator_data": {"text": {
+                                 "preset": "custom", "interval_ms": 450, "values": ["mock-only", "轮播"]}}},
+                        ]}
+                for enabled in (True, False):
+                    with self.subTest(major=major, enabled=enabled):
+                        project = create_project(spec, root, profile, demo_data=enabled)
+                        page = (project.generated_dir / "pages/ui_page_main.c").read_text(encoding="utf-8")
+                        self.assertEqual("ui_sim_series_attach" in page, enabled)
+                        self.assertEqual("轮" in convert.call_args.kwargs["extra_default_glyphs"], enabled)
+                        self.assertIn("Original", page)
+                        self.assertNotIn("mock-only", page)
+                        if enabled:
+                            header = (project.root / "simulator_demo_data.h").read_text(encoding="utf-8")
+                            self.assertIn("UI_SERIES_LABEL, 450, 2", header)
+                            self.assertIn("mock-only", header)
+
     def test_native_demo_toggle_reuses_build_without_leaking_data_or_font_glyphs(self):
         spec = {"page": "page_2", "framework": "lvgl", "lvgl_version": "9",
                 "screen": {"width": 320, "height": 240}, "widgets": [

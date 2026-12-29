@@ -21,6 +21,7 @@ from domain.generation import resolve_generation_target
 from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS, project_target
 from domain.display_profile import project_for_display
 from domain.project import CONTAINER_TYPES, named_font_symbol, normalize_project, project_default_font_size, project_font_sizes, project_font_symbol, project_named_font_pairs, project_named_fonts, validate_spec
+from domain.simulator_data import without_simulator_data
 from infrastructure import lvgl8_simulator
 from infrastructure.assets import resolve_dependencies
 from infrastructure.font_subset import (
@@ -31,7 +32,7 @@ from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR,
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
 from infrastructure.simulator_video import interlude_dispatch
-from infrastructure.simulator_demo import demo_data_header, demo_hooks
+from infrastructure.simulator_demo import demo_data_header, demo_font_spec, demo_hooks
 from codegen.api import generate
 # Moved to focused modules; imported back so existing callers and patches keep working.
 from infrastructure.tool_runner import (  # noqa: F401
@@ -787,6 +788,7 @@ def create_project(
     # Like the device, each font size holds only the characters that can render at it.
     # live_preview makes the pages call ui_sim_widget_created (simulator_main.c) for every widget.
     hooks = demo_hooks(project_spec) if demo_data else None
+    project_spec = without_simulator_data(project_spec)
     emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=hooks or not v8, resources=resources,
                        per_size_fonts=True)
     sources, includes = _native_ui_inputs(generated_dir, api, emitted)
@@ -798,9 +800,11 @@ def create_project(
     if hooks:
         demo = (RESOURCE_ROOT / "infrastructure" / "simulator_demo.h").read_text(encoding="utf-8")
         _write_text_if_changed(root / "simulator_demo.h", demo)
-        _write_text_if_changed(root / "simulator_demo_data.h", demo_data_header())
-    font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes, resources=resources,
-                                 per_size=True, extra_default_glyphs=hooks.default_glyphs if hooks else "")
+        _write_text_if_changed(root / "simulator_demo_data.h", demo_data_header(hooks))
+    font = generate_project_font(
+        demo_font_spec(project_spec, hooks), generated_dir, font_profile, sizes=sizes, resources=resources,
+        per_size=True, extra_default_glyphs=hooks.default_glyphs if hooks else "",
+    )
     sources = [path for path in sources if path.parent != font_dir]
     if font is not None:
         sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)

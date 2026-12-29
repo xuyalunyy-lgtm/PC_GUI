@@ -10,10 +10,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codegen.api import generate
+from codegen.c_support import c_utf8_string
 from codegen.preview_hooks import PreviewHooks
 from domain.project import normalize_project
+from domain.simulator_data import without_simulator_data
 from domain.widget_content import DEFAULT_SAMPLES, DEFAULT_TABLE
-from infrastructure.simulator_demo import demo_hooks
+from infrastructure.font_subset import font_text_by_size
+from infrastructure.simulator_demo import demo_data_header, demo_font_spec, demo_hooks
 
 
 def _project(api: int, release: str = "9.5.0") -> dict:
@@ -47,6 +50,66 @@ def _calls(source: str) -> list[str]:
 
 
 class SimulatorDemoTests(unittest.TestCase):
+    def test_explicit_sequences_share_qualified_target_but_keep_independent_intervals(self):
+        project = _project(4)
+        bar = project["components"][0]["widgets"][0]  # Already bound to telemetry.
+        bar["simulator_data"] = {
+            "value": {"preset": "battery", "interval_ms": 2100, "values": [20, 50, 95]},
+            "visible": {"preset": "custom", "interval_ms": 500, "values": [True, False]},
+        }
+        chart = project["pages"][1]["widgets"][2]
+        chart["simulator_data"] = {"display": {
+            "preset": "custom", "interval_ms": 1200, "values": [[-45, 40, 80], [1, 120]]}}
+        original = copy.deepcopy(project)
+        hooks = demo_hooks(project)
+        self.assertEqual(len(hooks.series), 3)
+        self.assertIn("ui_sim_series_attach(bar, 0, 2)", hooks.demo_call("components", "main", "readings", "bar"))
+        self.assertIn("ui_sim_series_attach(chart, 2, 3)", hooks.demo_call("pages", "details", "load", "chart"))
+        self.assertIn("ui_sim_demo_attach(list)", hooks.demo_call("pages", "main", "readings", "list"))
+        header = demo_data_header(hooks)
+        self.assertIn("UI_SERIES_BAR, 2100, 3", header)
+        self.assertIn("UI_SERIES_VISIBLE, 500, 2", header)
+        self.assertIn("UI_SERIES_CHART, 1200, 2, -45, 120", header)
+        self.assertIn(".count = 3, .samples = (const int16_t[]){-45, 40, 80}", header)
+        self.assertEqual(project, original)
+        chart["simulator_data"]["display"]["values"][0][0] = 30
+        self.assertEqual(header, demo_data_header(hooks))
+        self.assertNotEqual(hooks, demo_hooks(project))
+
+    def test_text_escaping_cells_and_native_only_custom_size_glyphs(self):
+        project = _project(4)
+        value = '警报"\\??/2'
+        project["pages"][0]["widgets"] = [
+            {"id": "title", "type": "label", "text": "Base", "style": {"font_size": 24},
+             "simulator_data": {"text": {"preset": "custom", "values": ["就绪", value], "interval_ms": 400}}},
+            {"id": "grid", "type": "table",
+             "simulator_data": {"display": {"preset": "custom", "values": ["a|1\nb", "c"], "interval_ms": 200}}},
+            {"id": "items", "type": "list",
+             "simulator_data": {"display": {"preset": "custom", "values": ["a|2\nb", "c"], "interval_ms": 200}}},
+        ]
+        hooks = demo_hooks(project)
+        header = demo_data_header(hooks)
+        self.assertIn(c_utf8_string(value), header)
+        self.assertIn('{"a", "1", "b", ""}', header)
+        self.assertIn('{"a   2", "b"}', header)
+        self.assertNotIn("\n", hooks.default_glyphs)
+        firmware = without_simulator_data(project)
+        for restriction in ({}, {"characters": "A-Z"}):
+            firmware["project_font"] = restriction
+            native = demo_font_spec(firmware, hooks)
+            self.assertTrue(set("警报就绪") <= set(font_text_by_size(native, [16, 24])[24]))
+            self.assertNotIn("警", font_text_by_size(firmware, [16, 24])[24])
+
+    def test_occupied_list_and_invalid_sequences_cannot_trigger_native_mutation(self):
+        project = {"pages": [{"name": "main", "widgets": [
+            {"id": "list", "type": "list", "simulator_data": {"display": {
+                "preset": "custom", "values": ["1", "2"], "interval_ms": 200}}},
+            {"id": "caption", "parent": "list", "type": "label"},
+            {"id": "bad", "type": "bar", "simulator_data": {"value": {
+                "preset": "custom", "values": [3, 4], "interval_ms": 0}}},
+        ]}]}
+        self.assertIsNone(demo_hooks(project))
+
     def test_empty_and_factory_content_only(self):
         defaults = [
             {"type": "chart", "samples": list(DEFAULT_SAMPLES)}, {"type": "chart", "samples": []},
