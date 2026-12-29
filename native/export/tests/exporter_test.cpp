@@ -127,6 +127,9 @@ static QJsonObject catalog(QJsonObject project)
         "layout":"row","gap":6,"padding":4,"overrides":{"bar":{"value":30}}
     })").object();
     pages.append(QJsonObject{{"id","sample_component"},{"widgets", QJsonArray{instance}}});
+    // Public API names, a runtime filename, case variants and a suffix collision.
+    for (const auto *id : {"index", "index_2", "INDEX", "stack", "count", "invalid"})
+        pages.append(QJsonObject{{"id",id},{"widgets", QJsonArray{}}});
     project["components"] = QJsonArray{badge};
     project["pages"] = pages;
     return project;
@@ -225,6 +228,8 @@ int main(int argc, char **argv)
                 return 1;
             }
             const auto gallery = fixtureBytes(dir);
+            assert(!gallery.contains("const page_t studio_page_index "));
+            assert(!gallery.contains("const page_t studio_page_stack "));
             assert(gallery.contains("#define STUDIO_USE_TABLE 1") && gallery.contains("status/ack"));
             assert(!gallery.contains("#include \"widget_advanced.h\""));
             assert(gallery.count("const uint8_t studio_img_") == 1);

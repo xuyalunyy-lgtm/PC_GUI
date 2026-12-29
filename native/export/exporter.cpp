@@ -394,7 +394,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     Images images;
     bool labels = false;
     CharacterSets sets;
-    QSet<QByteArray> taken{"count", "invalid"};
+    // Reserve the public macros, studio_page_index() and the object basename
+    // of core/studio_page_stack.c (some firmware IDEs flatten object paths).
+    QSet<QByteArray> taken{"count", "invalid", "index", "stack"};
     QList<QByteArray> names;
     QByteArray registry = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n\n";
     QByteArray table = "const page_t *const studio_pages[] = {\n";

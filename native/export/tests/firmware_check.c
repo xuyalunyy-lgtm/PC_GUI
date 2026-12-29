@@ -82,6 +82,15 @@ static int check_glyph(lv_obj_t *widget, uint32_t codepoint)
 
 static void check_catalog(lv_obj_t *host)
 {
+    const char *reserved[] = {"index", "index_2", "INDEX", "stack", "count", "invalid"};
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0]; ++i) {
+        uint16_t page = studio_page_index(reserved[i]);
+        assert(page < STUDIO_PAGE_COUNT);
+        for (size_t j = 0; j < i; ++j) assert(page != studio_page_index(reserved[j]));
+        apply(STUDIO_PUSH, page);
+        assert(studio_current_page() == page);
+        apply(STUDIO_BACK, 0);
+    }
     static const struct { const char *page; const lv_obj_class_t *type; } cases[] = {
         {"sample_bar", &lv_bar_class}, {"sample_slider", &lv_slider_class},
         {"sample_switch", &lv_switch_class}, {"sample_checkbox", &lv_checkbox_class},
