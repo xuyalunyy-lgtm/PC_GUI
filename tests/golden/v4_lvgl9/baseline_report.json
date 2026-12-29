@@ -44,28 +44,28 @@
       "sha256": "4c7bd146185779e2c992ac3872930ceba7b59c9c2699089c7473b5bb60be1072"
     },
     "pages/ui_page_detail.c": {
-      "bytes": 7433,
-      "sha256": "c880440de8c2e4ce1af8a876b49ee4116675e961c45f7956ccc60208c9a63f9f"
+      "bytes": 7496,
+      "sha256": "1032b53a391eaf6a7e3133d3370986315f0f4add59a327cb7dbc21e4b2e257a7"
     },
     "pages/ui_page_detail.h": {
       "bytes": 3264,
-      "sha256": "d116f238c2e2ccbc3af702c5818b163a7616ee31f26b3c9546f1c3eba1d652dc"
+      "sha256": "51d8d5c4f95914618a881c0d00f0af5d4d6b9e345ba213b3a6411cadd1bda498"
     },
     "pages/ui_page_main.c": {
-      "bytes": 11577,
-      "sha256": "5406be1e0716af3e2070fd9ec41c0d64c4cb9a334b48642c385f579f3fadd086"
+      "bytes": 13251,
+      "sha256": "be73ea2cd2518c6136775abab483864efc6a82e5f2a1abf5799c45ac98428fe1"
     },
     "pages/ui_page_main.h": {
-      "bytes": 3657,
-      "sha256": "376b013f51f46916e58f4552ecd1eb06787f4902109062c1fc077b1cfe2973f2"
+      "bytes": 4248,
+      "sha256": "6075c34a2a97fc46a1f54f2652b8bcb73250c6811b2e848e39b83eb0ad11a426"
     },
     "preview/preview_program.json": {
       "bytes": 8921,
       "sha256": "2426a72e54370b82e54ff9784d2c7c9f17da312538269fb28a0f551814d39ed7"
     },
     "router/ui_router.c": {
-      "bytes": 9847,
-      "sha256": "5ce7952e2bb993faf99926a8ee39dc7199ee8f98011d32e598e554e8bc0aabc1"
+      "bytes": 9999,
+      "sha256": "52ba32ea213b9a4fdd95bfdf43b251ffd19d23c65b9bc5630cca87af58d35a3b"
     },
     "router/ui_router.h": {
       "bytes": 3338,
@@ -97,7 +97,7 @@
     },
     "ui_budget_report.json": {
       "bytes": 2574,
-      "sha256": "c1437386aa447aa6f8602b68adaa29d599bda97824dff34f88dfedf15efae66d"
+      "sha256": "a22b8681643b29ea94a21d6edcca5ac3cfee3bfb8a0521b2bbb6b52dcdc54670"
     },
     "ui_common.h": {
       "bytes": 481,
@@ -117,7 +117,7 @@
     },
     "ui_source_map.json": {
       "bytes": 3352,
-      "sha256": "9475a2ce9eb4cb6898a50ce56d9a741603188608a92d0b083861a20280419f82"
+      "sha256": "2605127e81a01115a4f1cff082bea54d19c2811a7d783f97de8773363485be9c"
     },
     "ui_styles.c": {
       "bytes": 4594,

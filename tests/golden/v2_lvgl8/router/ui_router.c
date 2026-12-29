@@ -8,9 +8,6 @@
 #include "ui_page_main.h"
 #include "ui_page_detail.h"
 
-#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY
-#define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
-#endif
 /* Offsets use the target ABI. Keep size_t on unknown or larger targets. */
 #if UINTPTR_MAX == UINT32_MAX || UINTPTR_MAX == UINT64_MAX
 typedef uint8_t ui_route_offset_t;
@@ -59,14 +56,6 @@ static lv_obj_t *ui_route_object(const void *page, size_t offset) {
     return *(lv_obj_t *const *)((const unsigned char *)page + offset);
 }
 
-static size_t ui_snapshot_text_length(const char *value, size_t capacity) {
-    if (!value) return 0u;
-    size_t length = 0u;
-    while (length < capacity - 1u && value[length] != '\0') length++;
-    while (length > 0u && (((unsigned char)value[length] & 0xC0u) == 0x80u)) length--;
-    return length;
-}
-
 static const char *ui_route_text(lv_obj_t *obj) {
     if (!obj) return NULL;
     return lv_label_get_text(obj);
@@ -80,7 +69,7 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
         const ui_route_widget_t *widget = &layout->widgets[i];
         if (!(widget->kind == UI_ROUTE_LABEL)) continue;
         const char *value = ui_route_text(ui_route_object(page, widget->object_offset));
-        size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);
+        size_t length = value ? strlen(value) : 0u;
         if (length >= SIZE_MAX - bytes) return false;
         bytes += length + 1u;
     }
@@ -108,7 +97,7 @@ static bool ui_route_capture(const void *page, const ui_route_layout_t *layout, 
                 break;
             case UI_ROUTE_LABEL: {
                 const char *value = ui_route_text(obj);
-                size_t length = ui_snapshot_text_length(value, UI_PAGE_RUNTIME_TEXT_CAPACITY);
+                size_t length = value ? strlen(value) : 0u;
                 if (length) memcpy(text, value, length);
                 text[length] = '\0';
                 text += length + 1u;

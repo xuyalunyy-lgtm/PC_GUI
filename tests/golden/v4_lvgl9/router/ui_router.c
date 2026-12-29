@@ -7,15 +7,15 @@ static void ui_project_data_timer_cb(lv_timer_t *timer) {
     if (project && project->initialized) ui_data_bindings_process_pending(&project->data_bindings, lv_tick_get());
 }
 
-static void ui_router_capture_active(ui_router_t *router) {
-    if (!router || !router->has_page) return;
-    if (router->current == UI_PAGE_ID_MAIN) ui_page_main_capture_runtime_state(&router->slots[router->active_slot].main, &router->runtime.main);
-    if (router->current == UI_PAGE_ID_DETAIL) ui_page_detail_capture_runtime_state(&router->slots[router->active_slot].detail, &router->runtime.detail);
+static bool ui_router_capture_active(ui_router_t *router) {
+    if (!router->has_page) return true;
+    if (router->current == UI_PAGE_ID_MAIN) return ui_page_main_capture_owned_runtime_state(&router->slots[router->active_slot].main, &router->runtime.main);
+    if (router->current == UI_PAGE_ID_DETAIL) return ui_page_detail_capture_runtime_state(&router->slots[router->active_slot].detail, &router->runtime.detail);
+    return false;
 }
 
 static void ui_router_deinit_active(ui_router_t *router) {
     if (!router || !router->has_page) return;
-    ui_router_capture_active(router);
     if (router->current == UI_PAGE_ID_MAIN) ui_page_main_deinit(&router->slots[router->active_slot].main);
     if (router->current == UI_PAGE_ID_DETAIL) ui_page_detail_deinit(&router->slots[router->active_slot].detail);
     router->has_page = false;
@@ -80,6 +80,8 @@ static bool ui_router_load(ui_router_t *router, ui_page_id_t page, ui_route_acti
     if (!router || (unsigned)page >= 2u) return false;
     ui_page_id_t previous = router->current;
     bool had_page = router->has_page;
+    bool captured = ui_router_capture_active(router);
+    if (!captured) return false;
 #if UI_ROUTER_KEEP_PAGE_DURING_SWITCH
     uint8_t slot = had_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;
     if (!ui_router_init_page(router, page, slot)) return false;
@@ -146,6 +148,7 @@ UI_API void ui_project_deinit(ui_project_t *project) {
     if (!project || !project->initialized) return;
     if (project->data_timer) { lv_timer_delete(project->data_timer); project->data_timer = NULL; }
     ui_router_deinit_active(&project->router);
+    ui_page_main_release_runtime_state(&project->router.runtime.main);
     ui_data_bindings_deinit(&project->data_bindings);
     memset(project, 0, sizeof(*project));
 }

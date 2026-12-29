@@ -82,3 +82,51 @@ class GenerationSafetyTests(unittest.TestCase):
             self.assertTrue((out / "user/keep.c").exists())
             self.assertTrue((out / "pages/ui_page_home.c").exists())
             self.assertFalse((out / "stale.c").exists())
+
+
+class GeneratedLifetimeTests(unittest.TestCase):
+    TEST_SUITE = "e2e"
+
+    def test_focus_navigation_and_long_text(self):
+        probe = (Path(__file__).resolve().parents[1] / "fixtures/generated_lifetime.c").as_posix()
+        for release, apis in (("8.4.0", (2,)), ("9.5.0", (2, 3, 4))):
+            profile = find_embedded_runtime(release)
+            if not profile:
+                self.skipTest(f"LVGL {release} toolchain not installed")
+            compiler = Path(profile["compiler"])
+            env = {**os.environ, "PATH": str(compiler.parent) + os.pathsep + os.environ["PATH"],
+                   "AGENT_GUI_EXPORT_CACHE_DIR": "0"}
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env):
+                root = Path(tmp)
+                conf = root / "lv_conf.h"
+                conf.write_text("#define LV_MEM_CUSTOM 1\n" if release.startswith("8") else
+                                "#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB\n")
+                conf_key = "LV_CONF_PATH" if release.startswith("8") else "LV_BUILD_CONF_PATH"
+                (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
+project(lifetime C CXX)
+add_subdirectory("{Path(profile['lvgl_root']).as_posix()}" sdk)
+add_subdirectory(ui)
+if(TEST_MAJOR EQUAL 9)
+    target_compile_definitions(ui_generated PRIVATE lv_malloc=test_page_malloc)
+endif()
+add_executable(lifetime "{probe}")
+target_compile_definitions(lifetime PRIVATE TEST_API=${{TEST_API}})
+target_link_libraries(lifetime PRIVATE ui_generated)
+""")
+                for api in apis:
+                    with self.subTest(release=release, api=api):
+                        generate(design(release, api), root / "ui")
+                        for command in (
+                            [profile["cmake"], "-S", ".", "-B", "build", "-G", "Ninja",
+                             f"-DCMAKE_MAKE_PROGRAM={profile['ninja']}", f"-DCMAKE_C_COMPILER={compiler}",
+                             f"-DCMAKE_CXX_COMPILER={compiler.with_name('clang++.exe')}",
+                             "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer -g",
+                             "-DCMAKE_CXX_FLAGS=-fsanitize=address -fno-omit-frame-pointer -g",
+                             "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address",
+                             f"-D{conf_key}={conf.as_posix()}", "-DCONFIG_LV_BUILD_EXAMPLES=OFF",
+                             "-DCONFIG_LV_BUILD_DEMOS=OFF", f"-DTEST_API={api}", f"-DTEST_MAJOR={release[0]}"],
+                            [profile["cmake"], "--build", "build", "--target", "lifetime", "--parallel", "6"],
+                            [root / "build/lifetime.exe"],
+                        ):
+                            result = subprocess.run(command, cwd=root, capture_output=True, timeout=300)
+                            self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")[-5000:])

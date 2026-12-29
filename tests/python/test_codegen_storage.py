@@ -98,7 +98,11 @@ class RouterStorageCompileTests(unittest.TestCase):
 
     def test_visibility_tables_and_numeric_fields_survive_navigation(self):
         profile = find_embedded_runtime("9.5.0")
-        lib = ROOT / "preview_wasm/native-build-all-widgets/out/lvgl/lib/liblvgl.a"
+        # verify_all_widgets_ssim builds the same preview configuration in
+        # a release-specific directory. Retain the older local fixture too.
+        lib = ROOT / "preview_wasm/native-build-fixtures/9.5.0/out/lvgl/lib/liblvgl.a"
+        if not lib.is_file():
+            lib = ROOT / "preview_wasm/native-build-all-widgets/out/lvgl/lib/liblvgl.a"
         if not lib.is_file() or not profile or not profile.get("compiler"):
             self.skipTest("native LVGL 9.5 fixture not installed")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"}):

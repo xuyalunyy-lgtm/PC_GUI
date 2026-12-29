@@ -5,7 +5,7 @@ from __future__ import annotations
 from codegen.cwriter import CWriter
 from codegen import presentation
 from codegen.i18n import emit_router_locale
-from codegen.runtime_state import runtime_state_type_name
+from codegen.runtime_state import has_snapshot_text, runtime_state_type_name
 from codegen.v3.emitters.bindings import data_options_widgets
 from codegen.v3.enums import WidgetKind
 from codegen.v3.ir import ProjectIR
@@ -147,21 +147,22 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         source.blank()
 
     # Active page helpers
-    source.begin_block("static void ui_router_capture_active(ui_router_t *router)")
-    source.line("if (!router || !router->has_page) return;")
+    source.begin_block("static bool ui_router_capture_active(ui_router_t *router)")
+    source.line("if (!router->has_page) return true;")
     if project.translations:
         source.line("router->snapshot_locales[router->current] = ui_i18n_get_locale();")
     for page in project.pages:
+        capture = "capture_owned_runtime_state" if has_snapshot_text(page) else "capture_runtime_state"
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
-            f"ui_page_{page.name}_capture_runtime_state(&router->slots[router->active_slot].{page.name}, &router->runtime.{page.name});"
+            f"return ui_page_{page.name}_{capture}(&router->slots[router->active_slot].{page.name}, &router->runtime.{page.name});"
         )
+    source.line("return false;")
     source.end_block()
     source.blank()
 
     source.begin_block("static void ui_router_deinit_active(ui_router_t *router)")
     source.line("if (!router || !router->has_page) return;")
-    source.line("ui_router_capture_active(router);")
     for page in project.pages:
         source.line(
             f"if (router->current == UI_PAGE_ID_{page.name.upper()}) "
@@ -269,6 +270,8 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
     source.line(f"if (!router || (unsigned)page >= {len(project.pages)}u) return false;")
     source.line("ui_page_id_t previous = router->current;")
     source.line("bool had_page = router->has_page;")
+    source.line("bool captured = ui_router_capture_active(router);")
+    source.line("if (!captured) return false;")
     source.directive("#if UI_ROUTER_KEEP_PAGE_DURING_SWITCH")
     source.line("uint8_t slot = had_page ? (uint8_t)(1u - router->active_slot) : router->active_slot;")
     source.line("if (!ui_router_init_page(router, page, slot)) return false;")
@@ -364,6 +367,9 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
         source.line("ui_overlays_dispose(&project->router);")
     source.line("if (project->data_timer) { lv_timer_delete(project->data_timer); project->data_timer = NULL; }")
     source.line("ui_router_deinit_active(&project->router);")
+    for page in project.pages:
+        if has_snapshot_text(page):
+            source.line(f"ui_page_{page.name}_release_runtime_state(&project->router.runtime.{page.name});")
     source.line("ui_data_bindings_deinit(&project->data_bindings);")
     source.line("memset(project, 0, sizeof(*project));")
     source.end_block()

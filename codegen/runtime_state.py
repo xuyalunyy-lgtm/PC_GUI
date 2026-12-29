@@ -96,6 +96,11 @@ def runtime_text_tracked(widget: Any, text_targets: set[str]) -> bool:
     return widget_id in text_targets
 
 
+def has_snapshot_text(page: Any) -> bool:
+    targets = _text_set_targets(page)
+    return any(runtime_text_tracked(widget, targets) for widget in page.widgets)
+
+
 def _page_event_targets(page: Any) -> set[str]:
     targets: set[str] = set()
     for widget in getattr(page, "widgets", ()) or ():
@@ -136,6 +141,12 @@ def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = F
     header.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {int(text_capacity)}")
     header.line("#endif")
     header.begin_block("typedef struct")
+    if has_snapshot_text(page):
+        header.line("#if UI_PAGE_RUNTIME_TEXT_CAPACITY < 1")
+        header.line('#error "UI_PAGE_RUNTIME_TEXT_CAPACITY must include space for NUL"')
+        header.line("#endif")
+        header.comment("Only owned capture uses overflow storage. Never shallow-copy an owning snapshot.")
+        header.line("char *text_overflow;")
     header.line("bool captured;")
     for widget in page.widgets:
         ident = widget.c_ident
@@ -156,7 +167,13 @@ def emit_runtime_state_header(header: CWriter, page: Any, *, localized: bool = F
 
 def emit_runtime_state_declarations(header: CWriter, page: Any, page_type: str) -> None:
     state_type = runtime_state_type_name(page)
-    header.line(f"void ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state);")
+    if has_snapshot_text(page):
+        header.comment("Inline capture is write-only. On overflow it returns false and clears captured.")
+    header.line(f"bool ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state);")
+    if has_snapshot_text(page):
+        header.comment("Owned capture: zero-initialize once, reuse on this path only, then release.")
+        header.line(f"bool ui_page_{page.name}_capture_owned_runtime_state({page_type} *page, {state_type} *state);")
+        header.line(f"void ui_page_{page.name}_release_runtime_state({state_type} *state);")
     header.line(f"void ui_page_{page.name}_restore_runtime_state({page_type} *page, const {state_type} *state);")
 
 
@@ -264,15 +281,48 @@ def emit_runtime_state_functions(
     if text_widgets:
         _emit_text_length(source)
         source.blank()
-        source.begin_block("static bool ui_capture_text(char *dest, size_t capacity, const char *value)")
+        source.begin_block("static bool ui_measure_overflow(const char *value, size_t *bytes)")
+        source.line("size_t n = value ? strlen(value) : 0;")
+        source.line("if (n < UI_PAGE_RUNTIME_TEXT_CAPACITY) return true;")
+        source.line("if (n >= SIZE_MAX - *bytes) return false;")
+        source.line("*bytes += n + 1u;")
+        source.line("return true;")
+        source.end_block()
+        source.blank()
+        source.begin_block("static bool ui_capture_text(char *dest, size_t capacity, const char *value, char **overflow)")
         source.line("size_t length = ui_snapshot_text_length(value, capacity);")
         source.line("if (length) memcpy(dest, value, length);")
         source.line("dest[length] = '\\0';")
-        source.line("return value && value[length] != '\\0';")
+        source.line("if (!value || !value[length]) return false;")
+        source.line("size_t bytes = strlen(value) + 1u;")
+        source.line("memcpy(*overflow, value, bytes);")
+        source.line("*overflow += bytes;")
+        source.line("return true;")
         source.end_block()
         source.blank()
-    source.begin_block(f"void ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
-    source.line(f"if (!page || !({page_validity}) || !state) return;")
+        source.begin_block(f"void ui_page_{page.name}_release_runtime_state({state_type} *state)")
+        source.line("if (!state) return;")
+        source.line("if (state->text_overflow) lv_free(state->text_overflow);")
+        source.line("state->text_overflow = NULL;")
+        source.line("state->captured = false;")
+        source.end_block()
+        source.blank()
+    if text_widgets:
+        source.begin_block(f"static bool ui_capture_snapshot({page_type} *page, {state_type} *state, bool owned)")
+    else:
+        source.begin_block(f"bool ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
+        source.line("if (state) state->captured = false;")
+    source.line(f"if (!page || !({page_validity}) || !state) return false;")
+    if text_widgets:
+        source.comment("One allocation for all oversized fields. Failure leaves the previous snapshot intact.")
+        source.line("size_t bytes = 0;")
+        for obj, getter, _setter in text_widgets.values():
+            source.line(f"if ({obj} && !ui_measure_overflow({getter}({obj}), &bytes)) return false;")
+        source.line("if (bytes && !owned) return false;")
+        source.line("char *overflow = bytes ? lv_malloc(bytes) : NULL;")
+        source.line("if (bytes && !overflow) return false;")
+        source.line(f"if (owned) ui_page_{page.name}_release_runtime_state(state);")
+        source.line("state->text_overflow = overflow;")
     for widget in page.widgets:
         ident = widget.c_ident
         if ident in batched:
@@ -285,10 +335,22 @@ def emit_runtime_state_functions(
             text_obj, getter, _setter = text
             if localized and has_locale_binding(widget):
                 source.line(f"state->{ident}_text_override = page->locale_overrides.{ident};")
-            source.line(f"if ({text_obj}) state->{ident}_text_truncated = ui_capture_text("
-                        f"state->{ident}_text, sizeof(state->{ident}_text), {getter}({text_obj}));")
+            source.line(f"state->{ident}_text_truncated = ui_capture_text("
+                        f"state->{ident}_text, sizeof(state->{ident}_text), {text_obj} ? {getter}({text_obj}) : NULL, &overflow);")
     source.line("state->captured = true;")
+    source.line("return true;")
     source.end_block()
+    if text_widgets:
+        source.blank()
+        source.begin_block(f"bool ui_page_{page.name}_capture_runtime_state({page_type} *page, {state_type} *state)")
+        source.line("if (!state) return false;")
+        source.line("memset(state, 0, sizeof(*state));")
+        source.line("return ui_capture_snapshot(page, state, false);")
+        source.end_block()
+        source.blank()
+        source.begin_block(f"bool ui_page_{page.name}_capture_owned_runtime_state({page_type} *page, {state_type} *state)")
+        source.line("return ui_capture_snapshot(page, state, true);")
+        source.end_block()
 
     source.blank()
     if page.widgets:
@@ -306,6 +368,8 @@ def emit_runtime_state_functions(
     source.begin_block(f"void ui_page_{page.name}_restore_runtime_state({page_type} *page, const {state_type} *state)")
     source.line(f"if (!page || !({page_validity}) || !state || !state->captured) return;")
     source.line("page->restoring_runtime_state = true;")
+    if text_widgets:
+        source.line("const char *overflow = state->text_overflow;")
     for widget in page.widgets:
         ident = widget.c_ident
         if ident in batched:
@@ -319,15 +383,16 @@ def emit_runtime_state_functions(
             text_obj, _getter, setter = text
             if localized and has_locale_binding(widget):
                 source.line(f"page->locale_overrides.{ident} = state->{ident}_text_override;")
-            source.line(f"if ({text_obj}) {setter}({text_obj}, state->{ident}_text);")
+            source.line(f"if ({text_obj}) {setter}({text_obj}, state->{ident}_text_truncated ? overflow : state->{ident}_text);")
+            source.line(f"if (state->{ident}_text_truncated) overflow += strlen(overflow) + 1u;")
     source.line("page->restoring_runtime_state = false;")
     source.end_block()
 
 
-def _route_kind(widget: WidgetIR) -> str:
+def _route_kind(widget: WidgetIR, text_targets: set[str]) -> str:
     if _tracks_value(widget):
         return widget.type
-    if _tracks_text(widget):
+    if runtime_text_tracked(widget, text_targets):
         return "textarea" if widget.type == "textarea" else "label"
     if _tracks_checked(widget):
         return "checked"
@@ -370,27 +435,17 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     widgets = [widget for page in project.pages for widget in page_widgets[page.name]]
     if not widgets:
         return
-    kinds = {_route_kind(widget) for widget in widgets}
+    text_targets = {page.name: _text_set_targets(page) for page in project.pages}
+    kinds = {_route_kind(widget, text_targets[name]) for name, items in page_widgets.items() for widget in items}
     value_kinds = sorted({widget.type for widget in widgets if _tracks_value(widget)})
     text_kinds = sorted(kinds & {"label", "textarea"})
     arc_labels = any(widget.type == "arc" and widget.arc_label_ident for widget in widgets)
-    button_labels = any(widget.button_label_ident for widget in widgets)
+    button_labels = any(widget.button_label_ident and runtime_text_tracked(widget, text_targets[name])
+                        for name, items in page_widgets.items() for widget in items)
     secondary_text = arc_labels or button_labels
     secondary_object = secondary_text or "framed" in kinds
     has_label_text = "label" in text_kinds or arc_labels
     has_text_stream = bool(text_kinds) or arc_labels
-    if has_label_text and "textarea" in text_kinds:
-        text_capacity = "widget->kind == UI_ROUTE_TEXTAREA ? SIZE_MAX : UI_PAGE_RUNTIME_TEXT_CAPACITY"
-    elif "textarea" in text_kinds:
-        text_capacity = "SIZE_MAX"
-    elif has_label_text:
-        text_capacity = "UI_PAGE_RUNTIME_TEXT_CAPACITY"
-    else:
-        text_capacity = None
-    if has_label_text:
-        source.line("#ifndef UI_PAGE_RUNTIME_TEXT_CAPACITY")
-        source.line(f"#define UI_PAGE_RUNTIME_TEXT_CAPACITY {int(getattr(project, 'control_text_capacity', RUNTIME_TEXT_CAPACITY))}")
-        source.line("#endif")
     check_offsets = _emit_route_offset_type(source, project, page_widgets)
     source.begin_block("enum")
     for kind in sorted(kinds):
@@ -429,7 +484,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
             if secondary_object:
                 label = widget.button_label_ident or widget.arc_label_ident or widget.visual_ident
                 fields.append(f"offsetof({page_type}, {label})" if label else "0u")
-            fields.append(f"UI_ROUTE_{_route_kind(widget).upper()}")
+            fields.append(f"UI_ROUTE_{_route_kind(widget, text_targets[page.name]).upper()}")
             source.line("{" + ", ".join(fields) + "},")
         source.end_block(";")
     source.blank()
@@ -446,8 +501,6 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
     source.line("return *(lv_obj_t *const *)((const unsigned char *)page + offset);")
     source.end_block()
     if has_text_stream:
-        source.blank()
-        _emit_text_length(source)
         source.blank()
         mixed_text = "textarea" in text_kinds and has_label_text
         params = ("const void *page, " if secondary_text else "")
@@ -481,7 +534,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
             text_conds.append("(widget->kind == UI_ROUTE_ARC && widget->label_offset != 0u)")
         source.line(f"if (!({' || '.join(text_conds)})) continue;")
         source.line(f"const char *value = ui_route_text({args}ui_route_object(page, widget->object_offset));")
-        source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
+        source.line("size_t length = value ? strlen(value) : 0u;")
         source.line("if (length >= SIZE_MAX - bytes) return false;")
         source.line("bytes += length + 1u;")
         source.end_block()
@@ -515,7 +568,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
                 source.line("*value_slot++ = obj ? (int32_t)lv_arc_get_value(obj) : 0;")
                 source.begin_block("if (widget->label_offset)")
                 source.line(f"const char *value = ui_route_text({args}obj);")
-                source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
+                source.line("size_t length = value ? strlen(value) : 0u;")
                 source.line("if (length) memcpy(text, value, length);")
                 source.line("text[length] = '\\0';")
                 source.line("text += length + 1u;")
@@ -531,7 +584,7 @@ def emit_route_snapshots(source: CWriter, project: ProjectIR) -> None:
         if text_kinds:
             source.begin_block(f"case UI_ROUTE_{text_kinds[-1].upper()}:")
             source.line(f"const char *value = ui_route_text({args}obj);")
-            source.line(f"size_t length = ui_snapshot_text_length(value, {text_capacity});")
+            source.line("size_t length = value ? strlen(value) : 0u;")
             source.line("if (length) memcpy(text, value, length);")
             source.line("text[length] = '\\0';")
             source.line("text += length + 1u;")

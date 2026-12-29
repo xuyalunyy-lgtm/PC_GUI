@@ -90,12 +90,14 @@ lv_obj_t *ui_page_detail_root(ui_page_detail_t *page) {
     return (page && page->initialized) ? page->root : NULL;
 }
 
-void ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state) {
-    if (!page || !(page->initialized) || !state) return;
+bool ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state) {
+    if (state) state->captured = false;
+    if (!page || !(page->initialized) || !state) return false;
     if (page->widgets.back_btn) state->back_btn_visible = !lv_obj_has_flag(page->widgets.back_btn, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.mode_dd) state->mode_dd_visible = !lv_obj_has_flag(page->widgets.mode_dd, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.mode_dd) state->mode_dd_value = (int32_t)lv_dropdown_get_selected(page->widgets.mode_dd);
     state->captured = true;
+    return true;
 }
 
 static void ui_restore_visible(lv_obj_t *obj, bool visible) {

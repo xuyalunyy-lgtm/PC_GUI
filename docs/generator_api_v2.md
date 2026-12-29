@@ -56,7 +56,9 @@ target_link_libraries(firmware PRIVATE ui_generated)
 ## 嵌入式资源预算
 
 - v2 的共用样式、Grid 描述和回页字段描述放入只读数据。离开非空页面时才分配快照，按实际文本字节打包；同页复用已有容量，只在需要增长时先分配新块、再释放旧块。快照分配失败时切页或 `Back` 返回 `false`，活动页和历史保持不变。销毁或反初始化路由时释放所有快照。
-- `UI_PAGE_RUNTIME_TEXT_CAPACITY` 是每个回页文本的上限（含 NUL），超限按 UTF-8 字符边界截断；`UI_CONTROL_TEXT_CAPACITY` 是外部文本或选项的缓存容量，超限拒绝输入。两者默认都取工程的 `control_text_capacity`（未设置时用数据契约的 `string_capacity`，再缺省为 256 字节），v2 与 v3/v4 一致。两个宏的定义必须对生成代码和使用其头文件的应用编译单元一致。
+- v2 路由快照按实际 UTF-8 字节数保存文字。v3/v4 的 `UI_PAGE_RUNTIME_TEXT_CAPACITY` 是各文本字段的内联容量（含 NUL）。较长的文字由每页一块按需分配的 LVGL 堆内存完整保存，切页时若无法分配，导航返回 `false`，保留当前页和历史记录。外部文本或选项仍受 `UI_CONTROL_TEXT_CAPACITY` 限制。两个容量均默认取工程的 `control_text_capacity`（未设置时用数据契约的 `string_capacity`，再缺省为 256 字节），修改后应统一重新编译。
+- v3/v4 路由自动管理快照。手写代码调用原有的 `ui_page_*_capture_runtime_state` 时需要检查布尔返回值。该函数只写入内联缓冲，超出容量时返回 `false` 并清除 `captured`，避免恢复半段文字。
+- 手动保存长文本时，将快照初始化为 `{0}`，调用 `ui_page_*_capture_owned_runtime_state`，用完调用 `ui_page_*_release_runtime_state`。成功捕获的长文本可完整恢复，分配失败时保留上次快照。持有堆内存的快照禁止浅复制，也不要在释放前改用内联捕获函数。重新生成后请一起更新头文件和 C 文件。
 - 回页快照（v2 的路由快照，v3/v4 的 `ui_page_*_runtime_state_t`）只保存创建后可能改变的内容：可交互控件的值与选中状态、有文本绑定或“外部控制”的文字、被“设置文字”事件改写的控件、文本框输入和圆弧数值标签。其余文字由页面创建函数原样重建，不占快照内存。
   - 固件若在 hooks 里通过 `page->...` 直接改写这些“静态”文字或可见性，离开页面再返回后不会恢复；需要保留的改动请改用生成的 setter（勾选“外部控制”），或在页面的 `on_enter` hook 里重新设置。
 - 生成代码对字面量文字使用 `lv_label_set_text_static`，文字直接指向只读数据。不要在固件里把这些标签设为 LVGL 8.4 的 `LV_LABEL_LONG_DOT`：该模式会改写文字缓冲区来写省略号，指向 Flash 时会触发硬件异常（LVGL 9.5 只会少显示省略号）。确需截断显示时，先用 `lv_label_set_text` 设置一份可写副本。

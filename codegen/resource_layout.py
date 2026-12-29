@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from codegen.i18n import has_locale_binding
 from codegen.runtime_state import (
-    _text_set_targets, _tracks_checked, _tracks_text, _tracks_value,
+    _text_set_targets, _tracks_checked, _tracks_value, has_snapshot_text,
     mutable_route_widgets, runtime_text_tracked,
 )
 from codegen.v3.resources import DataBindingLayout, data_binding_layout, data_bindings_bytes
@@ -78,7 +78,10 @@ def _fixed_snapshots(ir) -> dict[str, int]:
     for page in ir.pages:
         start = offset
         value_fields = sum(_tracks_value(w) for w in page.widgets)
-        offset = (_align(offset) if value_fields else offset) + 1  # captured
+        has_text = has_snapshot_text(page)
+        if value_fields or has_text:
+            offset = _align(offset)
+        offset += 4 * has_text + 1  # optional overflow pointer, then captured
         targets = _text_set_targets(page)
         for w in page.widgets:
             offset += 1 + int(_tracks_checked(w))
@@ -86,7 +89,7 @@ def _fixed_snapshots(ir) -> dict[str, int]:
                 offset += ir.control_text_capacity + 1
                 if ir.translations and has_locale_binding(w):
                     offset += 1
-        if value_fields:
+        if value_fields or has_text:
             offset = _align(offset) + 4 * value_fields
         sizes[page.name] = offset - start
     return sizes
@@ -98,14 +101,31 @@ def _dynamic_snapshots(ir) -> dict[str, int]:
     sizes = {}
     for page in ir.pages:
         tracked = mutable_route_widgets(page)
+        targets = _text_set_targets(page)
         size = 4 + len(tracked) if tracked else 0
         for w in tracked:
             if _tracks_value(w):
                 size += 4
-            if _tracks_text(w):
-                text = w.props.get("value", 0) if w.arc_label_ident else w.props.get("text") or ""
-                length = len(str(text).encode("utf-8")) + 1
-                size += length if w.type == "textarea" else min(length, ir.control_text_capacity)
+            if runtime_text_tracked(w, targets):
+                text = w.props.get("text")
+                if text is None and w.arc_label_ident:
+                    text = w.props.get("value", 0)
+                size += len(str(text if text is not None else "").encode("utf-8")) + 1
+        sizes[page.name] = size
+    return sizes
+
+
+def _snapshot_overflow(ir) -> dict[str, int]:
+    """Heap storage for the full values of oversized v3/v4 design fields."""
+    sizes = {}
+    for page in ir.pages:
+        targets = _text_set_targets(page)
+        size = 0
+        for w in page.widgets:
+            if runtime_text_tracked(w, targets):
+                n = len((w.text or "").encode("utf-8")) + 1
+                if n > ir.control_text_capacity:
+                    size += n
         sizes[page.name] = size
     return sizes
 
@@ -141,7 +161,7 @@ def resident_layout(ir, *, keep_page: bool) -> dict:
     if api >= 3:
         router += 4 * (16 + 2)  # history, history_len and data_bindings pointer
         runtime = parts["snapshots"]
-        if any(_tracks_value(w) for page in ir.pages for w in page.widgets):
+        if any(has_snapshot_text(page) or any(_tracks_value(w) for w in page.widgets) for page in ir.pages):
             runtime = _align(runtime)
         router += _align(runtime + 2) - parts["snapshots"]  # active_slot, has_page and padding
         if ir.translations:
@@ -164,4 +184,5 @@ def resident_layout(ir, *, keep_page: bool) -> dict:
         flags = 3 + 2 * bool(parts["controls"]) + int(checked_assets)
         router += 4 + _align(flags)  # update depth, history length and flags
     parts["router"] = router
-    return dict(parts=parts, pages=pages, snapshots=snapshots, slots=slots)
+    return dict(parts=parts, pages=pages, snapshots=snapshots, slots=slots,
+                snapshot_overflow=_snapshot_overflow(ir) if api >= 3 else {})

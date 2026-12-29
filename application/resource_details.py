@@ -176,6 +176,10 @@ def complete_report(report, project, ir, scopes, widget_costs, scratch, *,
     keep_page = keep_page and api >= 3
     layout = resident_layout(ir, keep_page=keep_page) if ir else dict(parts={}, pages={}, snapshots={}, slots=0)
     parts = layout["parts"]
+    # Owned snapshots keep overflow strings on the LVGL heap, outside sizeof(ui_project_t).
+    for name, size in layout.get("snapshot_overflow", {}).items():
+        layout["snapshots"][name] += size
+        parts["snapshots"] += size
     if ir and ir.overlays:
         parts["overlays"] = sum(2 * widget_heap["container"] + widget_heap["label"] +
                                 len(o["buttons"]) * widget_heap["button+text"] for o in ir.overlays)
@@ -214,7 +218,7 @@ def complete_report(report, project, ir, scopes, widget_costs, scratch, *,
         "RAM 按 32 位 MCU 估算生成界面的常驻状态、控件堆与解码开销。未计板级缓冲、系统堆栈和内存碎片。",
         "页面已包含组件与控件。组件和控件按单个实例列出，排行各行不宜相加。",
     ]
-    if api == 2:
+    if api >= 2:
         notes.append("状态快照按遍历各页后的设计文本估算，运行时输入可能增大快照。")
     elif api == 1:
         notes.append("旧版 API v1 无可核算的路由上下文，常驻项未计。")

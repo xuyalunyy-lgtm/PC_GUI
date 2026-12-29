@@ -122,24 +122,62 @@ static size_t ui_snapshot_text_length(const char *value, size_t capacity) {
     return length;
 }
 
-static bool ui_capture_text(char *dest, size_t capacity, const char *value) {
+static bool ui_measure_overflow(const char *value, size_t *bytes) {
+    size_t n = value ? strlen(value) : 0;
+    if (n < UI_PAGE_RUNTIME_TEXT_CAPACITY) return true;
+    if (n >= SIZE_MAX - *bytes) return false;
+    *bytes += n + 1u;
+    return true;
+}
+
+static bool ui_capture_text(char *dest, size_t capacity, const char *value, char **overflow) {
     size_t length = ui_snapshot_text_length(value, capacity);
     if (length) memcpy(dest, value, length);
     dest[length] = '\0';
-    return value && value[length] != '\0';
+    if (!value || !value[length]) return false;
+    size_t bytes = strlen(value) + 1u;
+    memcpy(*overflow, value, bytes);
+    *overflow += bytes;
+    return true;
 }
 
-void ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state) {
-    if (!page || !(page->initialized) || !state) return;
+void ui_page_main_release_runtime_state(ui_page_main_runtime_state_t *state) {
+    if (!state) return;
+    if (state->text_overflow) lv_free(state->text_overflow);
+    state->text_overflow = NULL;
+    state->captured = false;
+}
+
+static bool ui_capture_snapshot(ui_page_main_t *page, ui_page_main_runtime_state_t *state, bool owned) {
+    if (!page || !(page->initialized) || !state) return false;
+    /* One allocation for all oversized fields. Failure leaves the previous snapshot intact. */
+    size_t bytes = 0;
+    if (page->widgets.title && !ui_measure_overflow(lv_label_get_text(page->widgets.title), &bytes)) return false;
+    if (bytes && !owned) return false;
+    char *overflow = bytes ? lv_malloc(bytes) : NULL;
+    if (bytes && !overflow) return false;
+    if (owned) ui_page_main_release_runtime_state(state);
+    state->text_overflow = overflow;
     if (page->widgets.card_bg) state->card_bg_visible = !lv_obj_has_flag(page->widgets.card_bg, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.parent_box) state->parent_box_visible = !lv_obj_has_flag(page->widgets.parent_box, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.title) state->title_visible = !lv_obj_has_flag(page->widgets.title, LV_OBJ_FLAG_HIDDEN);
-    if (page->widgets.title) state->title_text_truncated = ui_capture_text(state->title_text, sizeof(state->title_text), lv_label_get_text(page->widgets.title));
+    state->title_text_truncated = ui_capture_text(state->title_text, sizeof(state->title_text), page->widgets.title ? lv_label_get_text(page->widgets.title) : NULL, &overflow);
     if (page->widgets.power_btn) state->power_btn_visible = !lv_obj_has_flag(page->widgets.power_btn, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.speed_slider) state->speed_slider_visible = !lv_obj_has_flag(page->widgets.speed_slider, LV_OBJ_FLAG_HIDDEN);
     if (page->widgets.speed_slider) state->speed_slider_value = lv_slider_get_value(page->widgets.speed_slider);
     if (page->widgets.temp_badge) state->temp_badge_visible = !lv_obj_has_flag(page->widgets.temp_badge, LV_OBJ_FLAG_HIDDEN);
     state->captured = true;
+    return true;
+}
+
+bool ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state) {
+    if (!state) return false;
+    memset(state, 0, sizeof(*state));
+    return ui_capture_snapshot(page, state, false);
+}
+
+bool ui_page_main_capture_owned_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state) {
+    return ui_capture_snapshot(page, state, true);
 }
 
 static void ui_restore_visible(lv_obj_t *obj, bool visible) {
@@ -150,10 +188,12 @@ static void ui_restore_visible(lv_obj_t *obj, bool visible) {
 void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main_runtime_state_t *state) {
     if (!page || !(page->initialized) || !state || !state->captured) return;
     page->restoring_runtime_state = true;
+    const char *overflow = state->text_overflow;
     ui_restore_visible(page->widgets.card_bg, state->card_bg_visible);
     ui_restore_visible(page->widgets.parent_box, state->parent_box_visible);
     ui_restore_visible(page->widgets.title, state->title_visible);
-    if (page->widgets.title) lv_label_set_text(page->widgets.title, state->title_text);
+    if (page->widgets.title) lv_label_set_text(page->widgets.title, state->title_text_truncated ? overflow : state->title_text);
+    if (state->title_text_truncated) overflow += strlen(overflow) + 1u;
     ui_restore_visible(page->widgets.power_btn, state->power_btn_visible);
     ui_restore_visible(page->widgets.speed_slider, state->speed_slider_visible);
     if (page->widgets.speed_slider) lv_slider_set_value(page->widgets.speed_slider, state->speed_slider_value, LV_ANIM_OFF);

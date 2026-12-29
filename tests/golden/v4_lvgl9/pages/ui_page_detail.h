@@ -92,7 +92,7 @@ bool ui_page_detail_set_asset(ui_page_detail_t *page, ui_page_detail_asset_key_t
 bool ui_page_detail_set_bg_color(ui_page_detail_t *page, ui_page_detail_bg_color_key_t key, uint32_t color);
 bool ui_page_detail_set_text_color(ui_page_detail_t *page, ui_page_detail_text_color_key_t key, uint32_t color);
 void ui_page_detail_register_group(ui_page_detail_t *page, lv_group_t *group);
-void ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state);
+bool ui_page_detail_capture_runtime_state(ui_page_detail_t *page, ui_page_detail_runtime_state_t *state);
 void ui_page_detail_restore_runtime_state(ui_page_detail_t *page, const ui_page_detail_runtime_state_t *state);
 
 #ifdef __cplusplus

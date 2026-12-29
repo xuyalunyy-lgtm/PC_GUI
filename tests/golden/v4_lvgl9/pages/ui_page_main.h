@@ -79,6 +79,11 @@ struct ui_page_main_t {
 #define UI_PAGE_RUNTIME_TEXT_CAPACITY 96
 #endif
 typedef struct {
+    #if UI_PAGE_RUNTIME_TEXT_CAPACITY < 1
+    #error "UI_PAGE_RUNTIME_TEXT_CAPACITY must include space for NUL"
+    #endif
+    /* Only owned capture uses overflow storage. Never shallow-copy an owning snapshot. */
+    char *text_overflow;
     bool captured;
     bool card_bg_visible;
     bool parent_box_visible;
@@ -106,7 +111,11 @@ bool ui_page_main_set_bg_color(ui_page_main_t *page, ui_page_main_bg_color_key_t
 bool ui_page_main_set_text_color(ui_page_main_t *page, ui_page_main_text_color_key_t key, uint32_t color);
 bool ui_page_main_title_set_text(ui_page_main_t *page, const char * value);
 void ui_page_main_register_group(ui_page_main_t *page, lv_group_t *group);
-void ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state);
+/* Inline capture is write-only. On overflow it returns false and clears captured. */
+bool ui_page_main_capture_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state);
+/* Owned capture: zero-initialize once, reuse on this path only, then release. */
+bool ui_page_main_capture_owned_runtime_state(ui_page_main_t *page, ui_page_main_runtime_state_t *state);
+void ui_page_main_release_runtime_state(ui_page_main_runtime_state_t *state);
 void ui_page_main_restore_runtime_state(ui_page_main_t *page, const ui_page_main_runtime_state_t *state);
 
 #ifdef __cplusplus
