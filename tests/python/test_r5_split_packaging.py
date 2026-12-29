@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import tempfile
 import threading
 import unittest
@@ -17,6 +18,7 @@ import infrastructure.native_sdk as native_sdk
 from application.editor_service import EditorService
 from desktop import package_diagnostics
 from domain.lvgl_targets import TARGETS
+from infrastructure.font_subset import _parse_cmap
 from scripts import package_windows as package
 from scripts import verify_windows_package as verifier
 
@@ -287,6 +289,22 @@ class DownloadHardeningTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "emsdk 提交"):
                     build.build()
             check.assert_called_once_with(["git", "-C", str(directory), "rev-parse", "HEAD"], text=True)
+
+    def test_cmap_groups_are_bounded_sorted_and_kept_as_ranges(self) -> None:
+        def cmap(*ranges):
+            groups = b"".join(struct.pack(">III", *group) for group in ranges)
+            table = struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(ranges)) + groups
+            directory = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + table
+            return struct.pack(">4sH6x4sIII", b"OTTO", 1, b"cmap", 0, 28, len(directory)) + directory
+
+        result = _parse_cmap(cmap((65, 67, 0), (68, 70, 3)))
+        self.assertNotIn(65, result)
+        self.assertEqual(len(result), 5)
+        self.assertEqual(len(result._starts), 1)
+        for data in (cmap((0x110000, 0x110001, 1)), cmap((2, 1, 1)), cmap((1, 4, 1), (4, 6, 1)),
+                     cmap((1, 5, 65535)), cmap((1, 4, 1))[:-2]):
+            with self.assertRaises(ValueError):
+                _parse_cmap(data)
 
     def test_mirror_env_rewrites_github_node_and_npm_urls(self) -> None:
         env = {

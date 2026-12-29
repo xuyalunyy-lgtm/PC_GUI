@@ -1,6 +1,7 @@
 """Glyph collection, font manifests and output conventions shared by C and WASM."""
 from __future__ import annotations
 
+import mmap
 import re
 import struct
 from array import array
@@ -487,6 +488,17 @@ class CodepointSet:
         self._starts, self._ends = starts, ends
         self._count = sum(end - start + 1 for start, end in zip(starts, ends))
 
+    def append_range(self, first: int, last: int) -> None:
+        """Append a sorted non-overlapping cmap group without expanding its codepoints."""
+        if first > last:
+            return
+        if self._ends and self._ends[-1] + 1 == first:
+            self._ends[-1] = last
+        else:
+            self._starts.append(first)
+            self._ends.append(last)
+        self._count += last - first + 1
+
     def __contains__(self, code: object) -> bool:
         if not isinstance(code, int):
             return False
@@ -500,7 +512,7 @@ class CodepointSet:
         return f"CodepointSet({self._count} codepoints in {len(self._starts)} ranges)"
 
 
-def _parse_cmap(data: bytes) -> CodepointSet:
+def _parse_cmap(data: bytes | mmap.mmap) -> CodepointSet:
     """Codepoints mapped by a TrueType/OpenType font's Unicode cmap (formats 4 and 12)."""
     offset = 0
     if data[:4] == b"ttcf":  # font collection: the first font
@@ -511,13 +523,20 @@ def _parse_cmap(data: bytes) -> CodepointSet:
         tag, _checksum, table_offset, _length = struct.unpack_from(">4sIII", data, offset + 12 + 16 * index)
         if tag == b"cmap":
             cmap = table_offset
+            cmap_end = table_offset + _length
+            if _length < 4 or cmap_end > len(data):
+                raise ValueError("truncated cmap")
             break
     if cmap is None:
         raise ValueError("font has no cmap table")
     count = struct.unpack_from(">H", data, cmap + 2)[0]
+    if cmap + 4 + count * 8 > cmap_end:
+        raise ValueError("truncated cmap directory")
     subtables = []
     for index in range(count):
         platform, encoding, sub_offset = struct.unpack_from(">HHI", data, cmap + 4 + 8 * index)
+        if cmap + sub_offset + 2 > cmap_end:
+            raise ValueError("invalid cmap subtable offset")
         fmt = struct.unpack_from(">H", data, cmap + sub_offset)[0]
         unicode = platform == 0 or (platform == 3 and encoding in (1, 10))
         if unicode and fmt in (4, 12):
@@ -525,23 +544,36 @@ def _parse_cmap(data: bytes) -> CodepointSet:
     if not subtables:
         raise ValueError("font has no Unicode cmap subtable")
     _rank, start, fmt = min(subtables)
-    codes: set[int] = set()
     if fmt == 12:
+        length = struct.unpack_from(">I", data, start + 4)[0]
         groups = struct.unpack_from(">I", data, start + 12)[0]
+        if length < 16 + 12 * groups or start + length > cmap_end or groups > 0x110000:
+            raise ValueError("invalid format 12 cmap size")
+        result = CodepointSet(())
+        previous = -1
         for index in range(groups):
             first, last, glyph = struct.unpack_from(">III", data, start + 16 + 12 * index)
-            if glyph:
-                codes.update(range(first, last + 1))
-            else:
-                codes.update(code for code in range(first, last + 1) if code - first + glyph)
-        return CodepointSet(codes)
-    segments = struct.unpack_from(">H", data, start + 6)[0] // 2
+            if not previous < first <= last <= 0x10FFFF or glyph + last - first > 0xFFFF:
+                raise ValueError("invalid format 12 cmap group")
+            previous = last
+            result.append_range(first if glyph else first + 1, last)
+        return result
+    codes: set[int] = set()
+    length = struct.unpack_from(">H", data, start + 2)[0]
+    doubled = struct.unpack_from(">H", data, start + 6)[0]
+    segments = doubled // 2
+    if doubled % 2 or length < 16 + 8 * segments or start + length > cmap_end:
+        raise ValueError("invalid format 4 cmap size")
     ends = struct.unpack_from(f">{segments}H", data, start + 14)
     starts = struct.unpack_from(f">{segments}H", data, start + 16 + 2 * segments)
     deltas = struct.unpack_from(f">{segments}h", data, start + 16 + 4 * segments)
     range_offsets_at = start + 16 + 6 * segments
     range_offsets = struct.unpack_from(f">{segments}H", data, range_offsets_at)
     for index, (first, last, delta, range_offset) in enumerate(zip(starts, ends, deltas, range_offsets)):
+        if first > last or (index and first <= ends[index - 1]):
+            raise ValueError("invalid format 4 cmap segments")
+        if range_offset and range_offsets_at + 2 * index + range_offset + 2 * (last - first + 1) > start + length:
+            raise ValueError("invalid format 4 glyph offset")
         for code in range(first, last + 1):
             if code == 0xFFFF:
                 continue
@@ -559,8 +591,9 @@ def _parse_cmap(data: bytes) -> CodepointSet:
 @lru_cache(maxsize=16)
 def _cached_codepoints(path: str, size: int, mtime_ns: int) -> CodepointSet | None:
     try:
-        return _parse_cmap(Path(path).read_bytes())
-    except (OSError, ValueError, struct.error):
+        with Path(path).open("rb") as font, mmap.mmap(font.fileno(), 0, access=mmap.ACCESS_READ) as view:
+            return _parse_cmap(view)
+    except (OSError, ValueError, OverflowError, struct.error):
         return None
 
 
