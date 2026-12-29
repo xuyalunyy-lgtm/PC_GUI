@@ -1428,6 +1428,39 @@ test("only the latest SDK can paint and dispatch after 8→9→8 with unresolved
   } finally { h.destroy(); }
 });
 
+for (const release of ["8.4.0", "9.5.0"]) {
+  test(release + " restarts a trapped frame once, then waits for a new program", { timeout: 12000 }, async () => {
+    const h = previewHarness();
+    try {
+      h.load.resolve();
+      switchSdk(h, release, true, 1);
+      await h.start();
+      await h.waitForApply();
+      assert.ok(h.accepted());
+      const first = h.runtime();
+      const trap = () => { throw new WebAssembly.RuntimeError("tick interrupted"); };
+      first._step = trap;
+      h.tick();
+      assert.notEqual(h.runtime(), first);
+      await h.start();
+      await h.waitForApply();
+      assert.ok(h.accepted());
+      assert.equal(h.value(), 1);
+      const second = h.runtime();
+      second._step = trap;
+      h.tick();
+      assert.equal(h.accepted(), false);
+      assert.equal(h.runtime(), second);
+      assert.equal(h.retry.hidden, false);
+      switchSdk(h, release, false, 2);
+      await h.start();
+      await h.waitForApply();
+      assert.ok(h.accepted());
+      assert.equal(h.value(), 0);
+    } finally { h.destroy(); }
+  });
+}
+
 test("a mismatched kernel blocks interaction and offers retry without showing old pixels", { timeout: 10000 }, async () => {
   const h = previewHarness();
   try {

@@ -558,6 +558,17 @@
     if (global.console && console.warn) console.warn("[LVGL preview]", message);
   }
 
+  // Optimistic inspector updates arrive before the Python validator.
+  // Never let a transient zero span or an overflowing v8 arc reach LVGL.
+  function assertRange(op, kind, release) {
+    if (!["arc", "bar", "slider"].includes(kind)) return;
+    const low = op.min ?? 0, high = op.max ?? 100, value = op.value ?? low;
+    const narrow = kind === "arc" && release === "8.4.0";
+    if (![low, high, value].every(Number.isInteger) || low >= high || value < low || value > high
+        || low < (narrow ? -32768 : -2147483648) || high > (narrow ? 32767 : 2147483647)
+        || high - low > 2147483647) throw new Error("控件数值或上下限无效");
+  }
+
   LvglPreviewRuntime.prototype._applyOp = function (op, easeValues) {
     const m = this.module;
     const h = this.host;
@@ -637,6 +648,7 @@
       case "set_keyboard_target": rc = m._js_preview_host_set_keyboard_target(h, g, op.handle, op.target); break;
       case "set_scrollable": rc = m._js_preview_host_set_scrollable(h, g, op.handle, op.scrollable ? 1 : 0); break;
       case "set_value":
+        assertRange(op, op.rangeKind || this._kindById[this._handleToId[op.handle]], this.lvglRelease);
         rc = easeValues && op.value_ms
           ? m._js_preview_host_ease_value(h, g, op.handle, op.min ?? 0, op.max ?? 100, op.value || 0, op.value_ms)
           : m._js_preview_host_set_value(h, g, op.handle, op.min ?? 0, op.max ?? 100, op.value || 0);
@@ -662,8 +674,13 @@
           value = op.value_code != null ? op.value_code : TEXT_ALIGN[String(value)] == null ? 0 : TEXT_ALIGN[String(value)];
         }
         else if (op.name === "font_family") value = fontFamilyCode(this, value);
+        const style = op.style_code == null ? STYLE[op.name] : op.style_code;
+        if ((style === STYLE.shadow_width || style === STYLE.outline_width) &&
+            (!Number.isInteger(value) || value < 0 || value > 64)) {
+          throw new Error("阴影和轮廓宽度须为 0 至 64 像素");
+        }
         rc = m._js_preview_host_set_style(h, g, op.handle,
-          op.style_code == null ? STYLE[op.name] : op.style_code, Number(value) || 0, rgb,
+          style, Number(value) || 0, rgb,
           op.part_code == null ? (PART[op.part] || 0) : op.part_code,
           op.state_code == null ? (STATE[op.state] || 0) : op.state_code);
         break;
@@ -1702,10 +1719,10 @@
       op = { op: "set_state", handle: handle, checked: Boolean(Number(value)) };
     } else if (name === "value" || name === "min_value" || name === "max_value") {
       op = {
-        op: "set_value", handle: handle,
-        min: Number(name === "min_value" ? value : info.min_value) || 0,
-        max: Number(name === "max_value" ? value : info.max_value) || 100,
-        value: Number(name === "value" ? value : info.value) || 0,
+        op: "set_value", handle: handle, rangeKind: kind,
+        min: Number(name === "min_value" ? value : info.min_value ?? 0),
+        max: Number(name === "max_value" ? value : info.max_value ?? 100),
+        value: Number(name === "value" ? value : info.value ?? 0),
       };
     } else if (name === "checked") {
       op = { op: "set_state", handle: handle, checked: !!value };
@@ -2034,7 +2051,15 @@
       }
       const elapsed = self._lastTs ? Math.max(1, Math.min(40, Math.round(ts - self._lastTs))) : 16;
       self._lastTs = ts;
-      const active = self._step(elapsed, true);
+      let active;
+      try {
+        active = self._step(elapsed, true);
+      } catch (error) {
+        // The callback has already fired. A stale nonzero id blocks wake().
+        self._raf = self._lastTs = 0;
+        (self.options.onFrameError || self.onError)(error);
+        return;
+      }
       const timedAlive = self._keepAliveUntil > 0 && Date.now() < self._keepAliveUntil;
       if (active || self.hasPressedInput() || self._keepAlive || timedAlive) {
         self._idleFrames = 0;
@@ -2087,12 +2112,18 @@
     if (Number(program.version) !== LvglPreviewRuntime.PROTOCOL_VERSION) errors.push("version must be " + LvglPreviewRuntime.PROTOCOL_VERSION);
     if (!Array.isArray(program.ops)) return errors.concat("ops must be an array");
     const handles = new Set([0]);
+    const kinds = new Map();
     for (const op of program.ops) {
       if (!op || typeof op.op !== "string") { errors.push("op missing"); continue; }
       if (op.op === "create") {
         if (!(op.kind in WIDGET)) errors.push("unknown widget " + op.kind);
         if (handles.has(op.handle)) errors.push("duplicate handle " + op.handle);
         handles.add(op.handle);
+        kinds.set(op.handle, op.kind);
+      }
+      if (op.op === "set_value") {
+        try { assertRange(op, kinds.get(op.handle), program.lvgl_release); }
+        catch (error) { errors.push(error.message); }
       }
       if (op.op === "attach" && (!handles.has(op.handle) || !handles.has(op.parent || 0))) errors.push("attach handle missing " + op.handle);
     }

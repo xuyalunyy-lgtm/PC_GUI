@@ -539,6 +539,28 @@ test("WASM runtime idles after 45 clean frames, wakes on hot edits/encoder, and 
   }
   assert.ok(rt._raf > 0, "delayed timeline keepAlive must prevent premature idle sleep");
 
+  const faults = [];
+  rt.onError = error => faults.push(error.message);
+  const normalStep = rt._step;
+  rt._step = () => { throw new Error("frame failure"); };
+  rafCb(2000);
+  assert.deepEqual(faults, ["frame failure"]);
+  assert.equal(rt._raf, 0);
+  assert.equal(rt._lastTs, 0);
+  rt._step = normalStep;
+  rt.wake();
+  assert.ok(rt._raf > 0, "a recovered kernel must restart its loop");
+  rt.lvglRelease = "8.4.0";
+  rt.module._js_preview_host_set_style = () => 0;
+  assert.equal(rt.setTransientProperty("btn", "outline_width", 1000, {}), false);
+  assert.equal(rt.setTransientProperty("btn", "shadow_width", 1000, {}), false);
+  assert.equal(rt.setTransientProperty("btn", "outline_width", 3, {}), true);
+  assert.equal(rt.setTransientProperty("btn", "min_value", 50, { type: "slider", value: 10 }), false);
+  assert.equal(rt.setTransientProperty("btn", "max_value", 0, { type: "arc", min_value: 0 }), false);
+  assert.equal(rt.setTransientProperty("btn", "max_value", 100000, { type: "arc", value: 10 }), false);
+  rt.lvglRelease = "9.5.0";
+  assert.equal(rt.setTransientProperty("btn", "max_value", 100000, { type: "arc", value: 10 }), true);
+
   // 4. Font fetch uses default cache with digest, no-store without digest
   await rt._loadFont({ asset: "ui_project_font_14.bin", digest: "abc123", size: 14 }, [], () => true);
   await rt._loadFont({ asset: "ui_project_font_16.bin", digest: "", size: 16 }, [], () => true);

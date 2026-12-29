@@ -606,7 +606,8 @@
     paintedFrame = null;
     wasmReady = false;
     wasmStartPromise = null;
-    previous?.destroy();
+    // A trapped module may also reject its own destructor.
+    try { previous?.destroy(); } catch (error) { console.warn("LVGL cleanup", error); }
     updateAssetTelemetry(null);
   }
 
@@ -625,6 +626,23 @@
     const runtime = new window.LvglPreviewRuntime({
       canvas: roots.canvas,
       scriptUrl, lvglRelease: release,
+      onFrameError(error) {
+        if (previewRuntime !== runtime) return;
+        const frame = requestedFrame;
+        retireKernel();
+        setPreviewMode("LVGL 帧异常 · 近似布局", "dom", "error");
+        if (roots.previewMode) roots.previewMode.title = String(error?.message || error);
+        if (!frame || !isCurrentRequest(frame)) return;
+        // Only retry once per generation. A fresh instance needs the whole
+        // program, never an incremental delta against the crashed instance.
+        if (frame.restarted) {
+          frame.failed = true;
+          return;
+        }
+        requestedFrame = { target: frame.target, generation: frame.generation, program: frame.program,
+          inputSequence: frame.inputSequence, restarted: true, settled: false, failed: false };
+        tryStartWasmPreview();
+      },
       // Don't run the old page's timers and blit behind the first selection.
       // Live previews and same-page edits keep their normal animation loop.
       shouldTick: () => previewTarget.runMode || !roots.canvas.hidden || !paintedFrame
@@ -675,6 +693,7 @@
     }
     requestedFrame = { target: previewTarget, generation, program, delta: rebaseIndexedEdits(program, delta),
       inputSequence, settled: false, failed: false };
+    if (!previewRuntime && wasmEnabled) tryStartWasmPreview();
     resumeWasmProgram();
   }
 
