@@ -9,16 +9,33 @@ import tempfile
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from domain.lvgl_targets import DEFAULT_RELEASE, TARGETS
+from domain.lvgl_targets import TARGETS
 from infrastructure.paths import APP_ROOT, FROZEN, RUNTIME_DIR, runtime_search_roots
 
 SDK_MANIFEST_SCHEMA = 1
 SDK_MANIFEST_NAME = "native-sdk-manifest.json"
 NATIVE_SDK_ARTIFACT_NAME = "LVGLGui-native-sdk"
 NATIVE_SDK_ZIP_NAME = f"{NATIVE_SDK_ARTIFACT_NAME}-windows-x64.zip"
+
+
+def _valid_relative_name(name: str) -> bool:
+    """SDK metadata uses relative slash-separated names on every host."""
+    return bool(name) and "\\" not in name and ":" not in name and "\0" not in name and all(
+        part and not part.endswith((".", " ")) and not PureWindowsPath(part).is_reserved()
+        for part in name.split("/")
+    )
+
+
+def _manifest_targets(manifest: dict[str, Any]) -> tuple[str, ...]:
+    targets = manifest.get("targets")
+    if (not isinstance(targets, list) or not targets or len(targets) > len(TARGETS) or
+            not all(isinstance(target, str) and target in TARGETS for target in targets) or
+            len(set(targets)) != len(targets)):
+        raise ValueError("Native SDK 清单 targets 必须是已注册且不重复的 LVGL 版本列表")
+    return tuple(targets)
 
 
 def _win_long_path(path: Path) -> Path:
@@ -163,10 +180,14 @@ def validate_manifest_at(
         return True, "no_manifest", [], None
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         return False, "corrupted", [f"无法读取 Native SDK 清单 {manifest_path}: {exc}"], None
     if not isinstance(manifest, dict) or manifest.get("schema") != SDK_MANIFEST_SCHEMA:
         return False, "corrupted", [f"Native SDK 清单格式无效（schema={manifest.get('schema') if isinstance(manifest, dict) else None}）"], None
+    try:
+        releases = _manifest_targets(manifest)
+    except ValueError as exc:
+        return False, "corrupted", [str(exc)], manifest
     expected = expected_compat_id or sdk_compat_id()
     actual = str(manifest.get("sdk_compat_id") or "")
     if actual != expected:
@@ -178,8 +199,8 @@ def validate_manifest_at(
         )
     errors: list[str] = []
     critical = manifest.get("critical_sha256")
-    if not isinstance(critical, dict) or not critical:
-        errors.append("Native SDK 清单缺少关键文件校验摘要 critical_sha256")
+    if not isinstance(critical, dict) or set(critical) != set(critical_sdk_relative_paths(releases)):
+        errors.append("Native SDK 清单关键文件校验摘要 critical_sha256 与目标版本不符")
     else:
         for rel, expected_hash in sorted(critical.items()):
             path = (runtime_root / rel).resolve()
@@ -191,13 +212,25 @@ def validate_manifest_at(
                 errors.append(f"Native SDK 关键文件校验失败: {rel}（期望 {expected_hash}，实际 {actual_hash}）")
     if verify_all_files:
         file_map = manifest.get("files")
+        allowed = set(native_sdk_top_entries(releases)) - {SDK_MANIFEST_NAME}
         if not isinstance(file_map, dict) or not file_map:
             errors.append("Native SDK 清单缺少文件列表 files")
+        elif (not set(critical_sdk_relative_paths(releases)).issubset(file_map) or
+              manifest.get("file_count") != len(file_map)):
+            errors.append("Native SDK 清单文件列表不完整")
         else:
             missing_count = 0
             size_mismatch_count = 0
             for rel, expected_size in file_map.items():
-                path = _win_long_path(runtime_root / rel)
+                if (rel.partition("/")[0] not in allowed or not _valid_relative_name(rel) or
+                        type(expected_size) is not int or expected_size < 0):
+                    errors.append(f"Native SDK 清单文件信息无效: {rel}")
+                    break
+                candidate = (runtime_root / rel).resolve()
+                if not candidate.is_relative_to(runtime_root):
+                    errors.append(f"Native SDK 清单文件路径无效: {rel}")
+                    break
+                path = _win_long_path(candidate)
                 if not path.is_file():
                     missing_count += 1
                     if missing_count <= 5:
@@ -208,7 +241,7 @@ def validate_manifest_at(
                 except OSError:
                     missing_count += 1
                     continue
-                if int(actual_size) != int(expected_size):
+                if actual_size != expected_size:
                     size_mismatch_count += 1
                     if size_mismatch_count <= 5:
                         errors.append(f"Native SDK 文件大小不匹配: {rel}（期望 {expected_size}，实际 {actual_size}）")
@@ -400,24 +433,44 @@ def _install_lock(destination: Path) -> Iterator[None]:
 def recover_interrupted_install(destination: Path) -> list[str]:
     """Undo what an install left behind when its process was killed; call under ``_install_lock``.
 
-    A ``.b-*`` folder holds the previous SDK parts that were moved aside: put
-    them back (dropping any half-installed replacement) so the old SDK is whole
-    again. ``.s-*`` folders are extraction scratch and are simply removed.
+    A pending backup is restored only when there is no complete active SDK.
+    A retired backup is part of the extraction scratch and can never be restored.
     Returns the names that were restored.
     """
+    destination = destination.resolve()
+    managed = {*native_sdk_top_entries(), "sdk-licenses"}
     restored: list[str] = []
     for backup in sorted(destination.glob(".b-*")):
-        if not backup.is_dir():
+        if not backup.is_dir() or backup.is_symlink() or backup.resolve() != backup:
             continue
-        for saved in list(backup.iterdir()):
+        saved_items = list(backup.iterdir())
+        if any(item.name not in managed or item.is_symlink() or item.resolve() != item for item in saved_items):
+            raise ValueError(f"Native SDK 备份含未知项目，未自动恢复: {backup}")
+        # Older installers deleted backups in place. If an interruption left
+        # a *partial* backup after a complete install, never roll it back.
+        valid, _, _, active = validate_manifest_at(destination)
+        if valid and active is not None:
+            _, missing = _check_single_root_completeness(destination, _manifest_targets(active))
+            if not missing:
+                shutil.rmtree(_win_long_path(backup))
+                continue
+        for saved in saved_items:
             target = destination / saved.name
+            if target.is_symlink() or target.resolve() != target:
+                raise ValueError(f"Native SDK 目标不能是链接: {target}")
             if target.exists():
-                shutil.rmtree(_win_long_path(target), ignore_errors=True) if target.is_dir() else target.unlink()
+                if target.is_dir():
+                    shutil.rmtree(_win_long_path(target))
+                else:
+                    target.unlink()
             saved.rename(target)
             restored.append(saved.name)
         shutil.rmtree(_win_long_path(backup), ignore_errors=True)
     for stage in destination.glob(".s-*"):
-        if stage.is_dir():
+        if not stage.is_dir() or stage.is_symlink() or stage.resolve() != stage:
+            continue
+        scratch = managed | {"runtime", "licenses", "retired-sdk", "unpacked", NATIVE_SDK_ARTIFACT_NAME}
+        if all(item.name in scratch for item in stage.iterdir()):
             shutil.rmtree(_win_long_path(stage), ignore_errors=True)
     return restored
 
@@ -450,6 +503,8 @@ def _safe_extract_sdk_zip(archive_path: Path, stage_dir: Path) -> Path:
             rel_name = info.filename[len(wrapper_prefix):] if (strip_wrapper and info.filename.startswith(wrapper_prefix)) else info.filename
             if not rel_name or rel_name == NATIVE_SDK_ARTIFACT_NAME:
                 continue
+            if not _valid_relative_name(rel_name.removesuffix("/") if info.is_dir() else rel_name):
+                raise ValueError(f"Native SDK 压缩包包含非法路径: {info.filename}")
             target = (stage_root / rel_name).resolve()
             if not target.is_relative_to(stage_root):
                 raise ValueError(f"Native SDK 压缩包包含非法路径: {info.filename}")
@@ -458,7 +513,7 @@ def _safe_extract_sdk_zip(archive_path: Path, stage_dir: Path) -> Path:
                 continue
             lp_target = _win_long_path(target)
             lp_target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, lp_target.open("wb") as dst:
+            with zf.open(info, "r") as src, lp_target.open("xb") as dst:
                 shutil.copyfileobj(src, dst, length=1024 * 1024)
     candidates = [
         stage_root / "runtime",
@@ -528,20 +583,31 @@ def _install_native_sdk_archive_locked(
 
     with tempfile.TemporaryDirectory(prefix=".s-", dir=destination) as temp:
         stage_dir = Path(temp)
-        staged_runtime = _safe_extract_sdk_zip(archive, stage_dir)
+        unpacked = stage_dir / "unpacked"
+        unpacked.mkdir()
+        staged_runtime = _safe_extract_sdk_zip(archive, unpacked)
         ok_manifest, reason, errors, manifest = validate_manifest_at(
             staged_runtime, expected_compat_id=expected_id, verify_all_files=True,
         )
         if not ok_manifest or manifest is None:
             raise ValueError("; ".join(errors) or f"Native SDK 校验失败 ({reason})")
-        releases = tuple(manifest.get("targets") or sorted(TARGETS.keys()))
+        releases = _manifest_targets(manifest)
         _profiles, missing = _check_single_root_completeness(staged_runtime, releases)
         if missing:
             raise ValueError(f"Native SDK 压缩包内容不完整，缺少: {', '.join(missing)}")
 
         managed_names = [name for name in native_sdk_top_entries(releases) if (staged_runtime / name).exists()]
-        staged_licenses = staged_runtime.parent / "licenses"
-        install_licenses = staged_licenses.is_dir() and staged_licenses != destination / "sdk-licenses"
+        staged_licenses = (unpacked if staged_runtime == unpacked else staged_runtime.parent) / "licenses"
+
+        # Publish the manifest last, after both runtime and license files.
+        managed_names.remove(SDK_MANIFEST_NAME)
+        if staged_licenses.is_dir():
+            managed_names.append("sdk-licenses")
+        managed_names.append(SDK_MANIFEST_NAME)
+        for name in managed_names:
+            target = destination / name
+            if target.is_symlink() or target.resolve() != target:
+                raise ValueError(f"Native SDK 目标不能是链接: {target}")
 
         backup_dir = Path(tempfile.mkdtemp(prefix=".b-", dir=destination))
         backed_up: list[str] = []
@@ -552,16 +618,17 @@ def _install_native_sdk_archive_locked(
                 if existing.exists():
                     existing.rename(backup_dir / name)
                     backed_up.append(name)
-            if install_licenses and (destination / "sdk-licenses").exists():
-                (destination / "sdk-licenses").rename(backup_dir / "sdk-licenses")
-                backed_up.append("sdk-licenses")
             for name in managed_names:
-                (staged_runtime / name).rename(destination / name)
+                source = staged_licenses if name == "sdk-licenses" else staged_runtime / name
+                source.rename(destination / name)
                 installed.append(name)
-            if install_licenses:
-                staged_licenses.rename(destination / "sdk-licenses")
-                installed.append("sdk-licenses")
+            # Commit before recursive cleanup. After this atomic move recovery
+            # sees only scratch, never a partially deleted rollback candidate.
+            backup_dir.rename(stage_dir / "retired-sdk")
         except BaseException:
+            if not backup_dir.exists():
+                # Cancellation landed immediately after the commit rename.
+                raise
             for name in reversed(installed):
                 target = destination / name
                 if target.exists():
@@ -572,7 +639,6 @@ def _install_native_sdk_archive_locked(
                     saved.rename(destination / name)
             shutil.rmtree(backup_dir, ignore_errors=True)
             raise
-        shutil.rmtree(backup_dir, ignore_errors=True)
 
     return {
         "ok": True,

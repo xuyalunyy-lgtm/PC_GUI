@@ -57,6 +57,75 @@ def _pack_sdk_zip(sdk_stage_root: Path, zip_path: Path, *, write_sha256: bool = 
 
 
 class NativeSdkManifestAndInstallTests(unittest.TestCase):
+    def test_completed_install_survives_interrupted_backup_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_fake_sdk(root)
+            partial = root / ".b-leftover" / "toolchain"
+            partial.mkdir(parents=True)
+            (partial / "old.txt").write_text("partial old files")
+            self.assertEqual(native_sdk.recover_interrupted_install(root), [])
+            self.assertTrue(native_sdk.inspect_native_sdk(roots=(root,))["ok"])
+            self.assertFalse(partial.parent.exists())
+            self.assertFalse((root / "toolchain" / "old.txt").exists())
+
+    def test_cancel_after_commit_does_not_uninstall_new_sdk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / native_sdk.NATIVE_SDK_ARTIFACT_NAME
+            _populate_fake_sdk(sdk / "runtime")
+            archive = root / "sdk.zip"
+            _pack_sdk_zip(sdk, archive)
+            target = root / "local"
+            (target / "toolchain").mkdir(parents=True)
+            (target / "toolchain" / "old.txt").write_text("old")
+            rename = Path.rename
+
+            def interrupt_after_commit(source, dest):
+                moved = rename(source, dest)
+                if moved.name == "retired-sdk":
+                    raise KeyboardInterrupt
+                return moved
+
+            with mock.patch.object(Path, "rename", interrupt_after_commit), self.assertRaises(KeyboardInterrupt):
+                native_sdk.install_native_sdk_archive(archive, target)
+            self.assertEqual(native_sdk.recover_interrupted_install(target), [])
+            self.assertTrue(native_sdk.inspect_native_sdk(roots=(target,))["ok"])
+            self.assertFalse((target / "toolchain" / "old.txt").exists())
+
+    def test_archive_targets_are_registered_unique_releases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / native_sdk.NATIVE_SDK_ARTIFACT_NAME
+            manifest = _populate_fake_sdk(sdk / "runtime")
+            archive = root / "sdk.zip"
+            target = root / "local"
+            for invalid in (None, "9.5.0", [], ["9.5.0", "9.5.0"], [123], ["9.5.0/extra"], ["9.6.0"]):
+                with self.subTest(invalid=invalid):
+                    manifest["targets"] = invalid
+                    (sdk / "runtime" / native_sdk.SDK_MANIFEST_NAME).write_text(json.dumps(manifest))
+                    _pack_sdk_zip(sdk, archive)
+                    with self.assertRaisesRegex(ValueError, "targets"):
+                        native_sdk.install_native_sdk_archive(archive, target)
+                    self.assertEqual(native_sdk.has_partial_native_sdk_at(target), [])
+
+    def test_install_stages_licenses_inside_the_archive_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "local"
+            custom = target / "licenses" / "user.txt"
+            custom.parent.mkdir(parents=True)
+            custom.write_text("keep")
+            sdk = root / native_sdk.NATIVE_SDK_ARTIFACT_NAME
+            _populate_fake_sdk(sdk)
+            archive = root / "sdk.zip"
+            _pack_sdk_zip(sdk, archive)
+            for _ in range(2):
+                native_sdk.install_native_sdk_archive(archive, target)
+                self.assertEqual(custom.read_text(), "keep")
+                self.assertFalse((target / "sdk-licenses").exists())
+                self.assertFalse(list(target.glob(".b-*")))
+
     def test_manifest_validation_detects_intact_mismatch_and_corruption(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rt = Path(tmp) / "runtime"
