@@ -20,7 +20,8 @@ static void ui_keyboard_bind_event(lv_event_t *e) {
     lv_obj_t *kb = lv_event_get_user_data(e);
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *ta = lv_event_get_current_target(e);
-    if (!kb || !ta) return;
+    if (code != LV_EVENT_FOCUSED && code != LV_EVENT_DEFOCUSED && code != LV_EVENT_READY && code != LV_EVENT_CANCEL) return;
+    if (!kb || !ta || !lv_obj_is_valid(kb)) return;
     if (code == LV_EVENT_FOCUSED) {
         lv_keyboard_set_textarea(kb, ta);
         lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);

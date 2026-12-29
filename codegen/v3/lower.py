@@ -561,6 +561,16 @@ def lower_project(
     caps = registry or DEFAULT_REGISTRY
     warnings: list[str] = []
     name_registry = CNameRegistry()
+    # Page enum names and generated filenames are case-insensitive. Reject
+    # conflicts before writing any page sources, including through the v2 adapter.
+    for key, label in (("pages", "页面"), ("components", "组件")):
+        seen: dict[str, str] = {}
+        for scope in project.get(key, ()):
+            name = str(scope.get("name"))
+            previous = seen.setdefault(name.upper(), name)
+            if previous != name:
+                token = "UI_PAGE_ID_" if key == "pages" else "UI_COMPONENT_"
+                raise ValueError(f"{label}名折叠后冲突：{previous!r} 与 {name!r} 均生成 {token}{name.upper()}")
     screen_dict = project.get("screen") if isinstance(project.get("screen"), dict) else {}
     project_style = project.get("style") if isinstance(project.get("style"), dict) else {}
     pages: list[PageIR] = []

@@ -1,11 +1,13 @@
 """Shared LVGL widget configuration emitters used by both v2 and v3/v4 codegen."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from codegen.c_support import c_utf8_string
 from codegen.cwriter import CWriter
 from codegen.pipeline import center_in_parent
+from domain.project import validate_widget_range
 
 
 _LITERAL_SETTERS = {
@@ -29,6 +31,7 @@ def emit_range_widget(
     min_value: int,
     max_value: int,
     value: int,
+    lvgl_version: str = "9",
     arc_label_expr: str | None = None,
     arc_label_text: str | None = None,
     arc_label_fail: str | None = None,
@@ -38,6 +41,8 @@ def emit_range_widget(
     An arc without its own text shows its value in the centre label, which then
     follows the user's drags (LV_EVENT_VALUE_CHANGED; see ui_arc_show_value).
     """
+    validate_widget_range({"id": obj, "type": widget_type, "min_value": min_value,
+                           "max_value": max_value, "value": value}, lvgl_version)
     source.line(f"lv_{widget_type}_set_range({obj}, {min_value}, {max_value});")
     if widget_type == "arc":
         source.line(f"lv_arc_set_value({obj}, {value});")
@@ -103,6 +108,17 @@ def emit_keyboard_config(source: CWriter, obj: str, *, height_px: int) -> None:
     source.line(f"lv_obj_align({obj}, LV_ALIGN_BOTTOM_MID, 0, 0);")
     source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_FLOATING);")
     source.line(f"lv_obj_add_flag({obj}, LV_OBJ_FLAG_HIDDEN);")
+
+
+def detach_keyboard(source: CWriter, keyboard: str, textareas: Iterable[str]) -> None:
+    """Remove both directions before LVGL starts deleting the page's children.
+
+    Group removal can focus another textarea during destruction. It must not
+    move or address an already deleted keyboard, regardless of the layer order.
+    """
+    for field in textareas:
+        source.line(f"if ({field}) lv_obj_remove_event_cb({field}, ui_keyboard_bind_event);")
+    source.line(f"if ({keyboard}) lv_keyboard_set_textarea({keyboard}, NULL);")
 
 
 # The LVGL 9 default theme gives these widgets its screen style, whose text_font

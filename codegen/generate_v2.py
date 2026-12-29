@@ -12,6 +12,7 @@ from codegen.v2_widgets import (
 )
 from codegen.widget_content import content_parent, emit_content, emit_initial_state
 from codegen.widget_emit_shared import (
+    detach_keyboard,
     emit_keyboard_config,
     emit_range_widget,
     emit_text_options_widget,
@@ -539,7 +540,7 @@ def emit_page_files(
             val = int(widget.props.get("value", mn))
             emit_range_widget(
                 source, widget.type, f"page->{widget.c_ident}",
-                min_value=mn, max_value=mx, value=val,
+                min_value=mn, max_value=mx, value=val, lvgl_version=project.lvgl_version,
                 arc_label_expr=f"page->{widget.arc_label_ident}" if widget.arc_label_ident else None,
                 arc_label_text=str(widget.props["text"]) if "text" in widget.props else None,
                 arc_label_fail="goto fail;",
@@ -616,6 +617,14 @@ def emit_page_files(
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_HIDE, page->user_data);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_DESTROY, page->user_data);")
     source.end_block()
+    if keyboards and textareas:
+        detach_keyboard(source, f"page->{keyboards[0].c_ident}", (f"page->{ta.c_ident}" for ta in textareas))
+    for widget in page.widgets:
+        if widget.visual_ident and frame_follows_state(widget):
+            # LVGL 8 removes input-group membership in the content destructor.
+            # Its earlier sibling (the visual frame) may already be freed then.
+            obj = f"page->{widget.c_ident}"
+            source.line(f"if ({obj}) lv_obj_remove_event_cb({obj}, ui_frame_follow_state);")
     source.line("if (page->root) lv_obj_delete(page->root);")
     source.line("memset(page, 0, sizeof(*page));")
     source.end_block()
@@ -642,6 +651,8 @@ def emit_page_files(
             token = _enum_token(f"{prefix}_{kind.upper()}", key)
             source.line(f"case {token}:")
             source._indent += 1
+            if kind == "value" and project.lvgl_version == "8" and any(w.type == "arc" for w, _ in entries):
+                source.line("if (value < INT16_MIN || value > INT16_MAX) return false;")
             if kind == "asset" and project.lvgl_version == "8":
                 images = [w for w, _ in entries if w.type == "image"]
                 if len(images) > 1:
@@ -1158,6 +1169,8 @@ def emit_router_files(project: ProjectIR, *, embed_font=False) -> tuple[str, str
             f"ui_control_result_t ui_control_{_control_prefix(page, widget)}_set_{binding.prop}"
             f"(ui_router_t *router, {value_type} value)"
         )
+        if binding.prop == "value" and widget.type == "arc" and project.lvgl_version == "8":
+            source.line("if (value < INT16_MIN || value > INT16_MAX) return UI_CONTROL_INVALID_ARGUMENT;")
         if checked_assets and binding.prop == "asset":
             source.line("if (!router) return UI_CONTROL_INVALID_ARGUMENT;")
             source.line(f"bool active = router->has_page && router->current == UI_PAGE_ID_{page.name.upper()};")

@@ -50,6 +50,7 @@ from domain.project import (
     selected_external_control_properties,
     textarea_for_keyboard,
     validate_project,
+    validate_widget_range,
     validate_spec,
     widget_abs_xy,
     widget_parent_id,
@@ -444,7 +445,8 @@ def _lvgl_code(
     lv_obj_t *kb = lv_event_get_user_data(e);
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *ta = lv_event_get_current_target(e);
-    if (!kb || !ta) return;
+    if (code != LV_EVENT_FOCUSED && code != LV_EVENT_DEFOCUSED && code != LV_EVENT_READY && code != LV_EVENT_CANCEL) return;
+    if (!kb || !ta || !lv_obj_is_valid(kb)) return;
     if (code == LV_EVENT_FOCUSED) {
         lv_keyboard_set_textarea(kb, ta);
         lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
@@ -544,6 +546,8 @@ def _lvgl_code(
                 if lvgl_version == "9":
                     align = {"contain": "LV_IMAGE_ALIGN_CONTAIN", "stretch": "LV_IMAGE_ALIGN_STRETCH", "cover": "LV_IMAGE_ALIGN_COVER", "center": "LV_IMAGE_ALIGN_CENTER"}.get(w.get("image_align", "contain"), "LV_IMAGE_ALIGN_CONTAIN")
                     lines.append(f"    lv_image_set_inner_align({wid}, {align});")
+        if w.get("type") in {"slider", "bar", "arc"}:
+            validate_widget_range(w, lvgl_version)
         if w.get("type") == "slider":
             lines.append(f"    lv_slider_set_range({wid}, {int(w.get('min_value', 0))}, {int(w.get('max_value', 100))});")
             lines.append(f"    lv_slider_set_value({wid}, {int(w.get('value', w.get('min_value', 0)))}, LV_ANIM_OFF);")

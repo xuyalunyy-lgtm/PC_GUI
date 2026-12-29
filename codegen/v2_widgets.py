@@ -21,6 +21,7 @@ from codegen.ir import PercentSize, PixelSize, SizeExpr, WidgetIR
 from codegen.motion import emit_entry
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
 from codegen.widget_emit_shared import (
+    emit_range_widget,
     THEME_FONT_WIDGETS, emit_dropdown_list_font, emit_parent_font_follow, emit_text_options_widget, include_font_helpers,
 )
 from domain.identifiers import image_safe_identifiers, image_symbol
@@ -443,9 +444,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
         if widget.type in {"slider", "bar", "arc"}:
             low, high = int(widget.props.get("min_value", 0)), int(widget.props.get("max_value", 100))
             value = int(widget.props.get("value", low))
-            source.line(f"lv_{widget.type}_set_range({obj}, {low}, {high});")
-            anim = "" if widget.type == "arc" else ", LV_ANIM_OFF"
-            source.line(f"lv_{widget.type}_set_value({obj}, {value}{anim});")
+            emit_range_widget(source, widget.type, obj, min_value=low, max_value=high,
+                              value=value, lvgl_version=version)
         emit_initial_state(source, obj, widget.type, widget.props.get("checked"), widget.props.get("value"))
         _emit_widget_style_rules(source, widget, obj, embed_font, pooled=True, style_pool=comp_pooled, version=version,
                                  default_font_size=default_font_size, named_fonts=named_fonts)
@@ -532,6 +532,8 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                 source.line("lv_obj_add_flag(widget, UI_V2_COMPONENT_TEXT_OVERRIDE_FLAG);")
         elif prop == "value":
             if widget.type in {"arc", "spinbox"}:
+                if widget.type == "arc" and version == "8":
+                    source.line("if (value < INT16_MIN || value > INT16_MAX) return false;")
                 source.line(f"lv_{widget.type}_set_value(widget, value);")
             else:
                 ease = "LV_ANIM_ON" if (widget.props.get("animation") or {}).get("value_ms") else "LV_ANIM_OFF"

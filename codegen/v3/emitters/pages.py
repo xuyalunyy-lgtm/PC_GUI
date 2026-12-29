@@ -8,7 +8,7 @@ from codegen.component_props import instance_assets
 
 from codegen.binding_emit import emit_binding_enums
 from codegen.cwriter import CWriter
-from codegen.widget_emit_shared import include_font_helpers
+from codegen.widget_emit_shared import detach_keyboard, include_font_helpers
 from codegen.pipeline import include_styles_header
 from codegen.i18n import LocaleCatalog, emit_locale_binding_flags
 from codegen.runtime_state import (
@@ -263,6 +263,8 @@ def emit_page_source(
     source.line(f"if (page->visible) ui_page_{page.name}_hide(page);")
     source.line("if (page->hooks && page->hooks->on_lifecycle) page->hooks->on_lifecycle(page, UI_PAGE_LIFECYCLE_DESTROY, page->user_data);")
     source.end_block()
+    if keyboards and textareas:
+        detach_keyboard(source, widget_access(keyboards[0]), (widget_access(ta) for ta in textareas))
     source.line("if (page->root) lv_obj_delete(page->root);")
     source.line("memset(page, 0, sizeof(*page));")
     source.end_block()
