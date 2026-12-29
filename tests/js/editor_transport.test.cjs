@@ -265,6 +265,17 @@ test("a pending clang check neither queues edits nor overwrites a reopened dialo
   assert.equal(h.timers.size, 0);
 });
 
+test("native demo data can be disabled for an exact preview without changing the project", async () => {
+  const calls = [];
+  const ctrl = require(path.join(web, "preview_mode_commands.js")).createPreviewModeController({
+    $: id => id === "native-demo-data" ? { checked: false } : null,
+    flushPendingEdits: async () => ({ ok: true, payload: {} }),
+    commandAsync: async (name, payload) => { calls.push({ name, payload }); return { ok: true }; },
+  });
+  await ctrl.performNativePreviewAction();
+  assert.deepEqual(calls, [{ name: "start_simulator", payload: { demo_data: false } }]);
+});
+
 test("native revision notice survives build and launch, with one guarded retry and no late updates", async () => {
   const elements = { "btn-sim": { dataset: {} }, "preview-operation-status": { dataset: {} },
     "native-validation-version": { dataset: {} }, "btn-revalidate": {} };

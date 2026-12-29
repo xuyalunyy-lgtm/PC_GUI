@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.v3.generate_v3 import generate_v3
+from codegen.preview_hooks import LivePreview
 from domain.data_contract import migrate_project_to_v2
 from infrastructure.project_assets import ProjectAssets
 
@@ -19,7 +20,7 @@ def generate_v4(
     out: Path,
     *,
     preserve_user: bool = True,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
     per_size_fonts: bool = True,

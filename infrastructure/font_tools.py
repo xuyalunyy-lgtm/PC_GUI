@@ -406,7 +406,7 @@ def _export_font_cache(converter: str) -> _FontCache | None:
         return None
 
 
-def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False, export_cache: bool = True, preview_converter: PreviewFontConverter | None = None) -> Path | None:
+def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: dict[str, str], *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None, formats: tuple[str, ...] = ("lvgl",), sizes: list[int] | None = None, resources: ProjectAssets | None = None, per_size: bool = False, export_cache: bool = True, preview_converter: PreviewFontConverter | None = None, extra_default_glyphs: str = "") -> Path | None:
     """Convert DSL characters at every requested pixel size with lv_font_conv.
 
     ``formats`` may include ``\"lvgl\"`` (``.c`` for delivery/simulator) and/or
@@ -434,6 +434,9 @@ def generate_project_font(spec: dict[str, Any], generated_dir: Path, profile: di
     dest_c_files = [font_dir / f"{project_font_symbol(size)}.c" for size in sizes]
     dest_bin_files = [font_dir / f"{project_font_symbol(size)}.bin" for size in sizes]
     by_size = font_text_by_size(spec, sizes) if per_size else None
+    if by_size and extra_default_glyphs:
+        default = project_default_font_size(spec)
+        by_size[default] = "".join(sorted(set(by_size[default] + extra_default_glyphs)))
     manifest = project_font_manifest(spec, sizes, by_size)
     # Cache key includes requested output formats so enabling bin does not reuse a C-only tree.
     cache_manifest = manifest + (f"# formats: {','.join(wanted_formats)}\n# default: {project_default_font_size(spec)}\n"
@@ -579,10 +582,11 @@ def _named_font_jobs(spec, default_font, named_reg, named_pairs, formats, font_d
 
 
 def materialize_display_fonts(spec: dict, out: Path, *, resources: ProjectAssets | None = None,
-                              per_size: bool = True) -> list[Path]:
+                              per_size: bool = True, extra_default_glyphs: str = "") -> list[Path]:
     """Include the same exact bitmap sizes used by interactive preview in a hardware export."""
     sizes = project_font_sizes(spec)
-    if generate_project_font(spec, out, find_font_converter(), sizes=sizes, resources=resources, per_size=per_size) is None:
+    if generate_project_font(spec, out, find_font_converter(), sizes=sizes, resources=resources,
+                             per_size=per_size, extra_default_glyphs=extra_default_glyphs) is None:
         raise ValueError("等比适配导出需要项目字体与 lv_font_conv 转换工具")
     root = out / "dependencies" / "fonts"
     named_files = [

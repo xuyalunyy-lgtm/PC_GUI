@@ -61,6 +61,7 @@ from domain.identifiers import (
     image_safe_identifiers,
     image_symbol,
 )
+from codegen.preview_hooks import LivePreview, PreviewHooks
 from codegen.c_support import (
     BEGIN,
     END,
@@ -273,13 +274,13 @@ def _lvgl_widget_names(widgets: list[dict[str, Any]]) -> dict[str, str]:
     return image_safe_identifiers(names, images)
 
 
-def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: bool = False) -> tuple[str, str]:
+def lvgl_code(spec: dict[str, Any], with_router: bool = False, font_header: str | None = None, live_preview: LivePreview = False) -> tuple[str, str]:
     return _lvgl_code(spec, _lvgl_widget_names(spec["widgets"]), with_router, font_header, live_preview)
 
 
 def _lvgl_code(
     spec: dict[str, Any], object_names: dict[str, str], with_router: bool = False,
-    font_header: str | None = None, live_preview: bool = False, *, widget_root: str = "page",
+    font_header: str | None = None, live_preview: LivePreview = False, *, widget_root: str = "page",
     component_props: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     page = spec["page"]
@@ -480,7 +481,7 @@ def _lvgl_code(
                 lines += [f"    {remove_flag}({wid}, LV_OBJ_FLAG_SCROLLABLE);", f"    lv_obj_set_scrollbar_mode({wid}, LV_SCROLLBAR_MODE_OFF);"]
             lines.extend(style_lines(frame, w))
             lines.extend(layout_lines(wid, w))
-            if live_preview:
+            if live_preview and widget_root == "page":
                 lines += [f"    ui_sim_widget_created({wid});", f"    ui_sim_widget_created({frame});"]
             continue
         if w.get("component"):
@@ -631,8 +632,13 @@ def _lvgl_code(
                 # Tabview/tileview and some LVGL themes pin LV_FONT_DEFAULT on
                 # children; that built-in CJK subset is missing many UI glyphs.
                 lines.append(f"    lv_obj_set_style_text_font({wid}, &ui_project_font, LV_PART_MAIN);")
-        if live_preview:
+        if live_preview and widget_root == "page":
             lines.append(f"    ui_sim_widget_created({wid});")
+        if isinstance(live_preview, PreviewHooks):
+            scope, name = (("pages", page.removeprefix("page_")) if widget_root == "page"
+                           else ("components", page.removeprefix("comp_").removesuffix("_body")))
+            if call := live_preview.demo_call(scope, name, w["id"], wid):
+                lines.append(f"    {call}")
         if w.get("type") == "custom_container":
             lines += [f"    {CUSTOM_BEGIN}", f"    {CUSTOM_END}"]
         events = w.get("events", {}) if isinstance(w.get("events", {}), dict) else {}
@@ -848,7 +854,7 @@ void {page}_register_group({view_type} *view, lv_group_t *group) {{
     return header, source
 
 
-def component_code(spec: dict[str, Any], component: dict[str, Any]) -> tuple[str, str]:
+def component_code(spec: dict[str, Any], component: dict[str, Any], *, live_preview: LivePreview = False) -> tuple[str, str]:
     """Generate an isolated component whose child layout is relative to w/h."""
     name = component["name"]
     width, height = int(component.get("width", 0)), int(component.get("height", 0))
@@ -936,7 +942,7 @@ UI_EXPORT lv_obj_t *comp_{name}_create_with_props(lv_obj_t *parent, int w, int h
     child_body = ""
     if component_widgets:
         child_spec = {"page": f"comp_{name}_body", "framework": "lvgl", "lvgl_version": spec.get("lvgl_version", "8"), "screen": {"width": width or 1, "height": height or 1}, "components": spec.get("components", []), "widgets": component_widgets}
-        _, child_source = _lvgl_code(child_spec, names, widget_root="content", component_props=props)
+        _, child_source = _lvgl_code(child_spec, names, live_preview=live_preview, widget_root="content", component_props=props)
         match = re.search(re.escape(BEGIN) + r"\s*(.*?)\s*" + re.escape(END), child_source, re.S)
         if match:
             child_body = match.group(1)
@@ -1363,7 +1369,7 @@ def _append_board_scaffold(project: dict[str, Any], out: Path, paths: list[Path]
     return merged
 
 
-def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
+def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: LivePreview = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
     from domain.display_profile import project_for_display
     project = normalize_project(spec, copy_data=False)
     api = resolve_generation_target(project, generator_api_version)
@@ -1383,7 +1389,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
     return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
 
-def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, resources: ProjectAssets | None = None) -> list[Path]:
+def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: LivePreview = False, *, resources: ProjectAssets | None = None) -> list[Path]:
     dependencies = materialize_dependencies(project, out, resources=resources)
     out.mkdir(parents=True, exist_ok=True)
     suffixes = ("h", "cpp") if project["framework"] == "qt" else ("h", "c")
@@ -1410,7 +1416,7 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
         _write_if_changed(path, content)
         paths.append(path)
     for component in project.get("components", []):
-        comp_header, comp_source = component_code(project, component)
+        comp_header, comp_source = component_code(project, component, live_preview=live_preview)
         for content, suffix in ((comp_header, suffixes[0]), (comp_source, suffixes[1])):
             path = component_dir / f"comp_{component['name']}.{suffix}"
             if preserve and path.exists():
@@ -1427,7 +1433,7 @@ def _generate_project_v1(project: dict[str, Any], out: Path, preserve: bool = Fa
     return paths + dependencies
 
 
-def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: bool = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
+def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl_font: bool = False, live_preview: LivePreview = False, *, generator_api_version: int | str | None = None, resources: ProjectAssets | None = None, board_target: str | None = None, per_size_fonts: bool = True) -> list[Path]:
     """Generate a project; ``per_size_fonts=False`` keeps every character in every packaged font size (simulator builds)."""
     if is_project_spec(spec) or "display_target" in spec or "image_variants" in spec:
         return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources, board_target=board_target, per_size_fonts=per_size_fonts)

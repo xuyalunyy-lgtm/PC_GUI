@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.cwriter import CWriter
+from codegen.preview_hooks import LivePreview, PreviewHooks
 from codegen.device_requirements import device_manifest
 from codegen.project_files import delivery_files, write_generated, write_user_files
 from domain.display_profile import project_for_display
@@ -311,6 +312,7 @@ def materialize_generation_assets(
     lvgl_version: str,
     lvgl8_gif_playback: bool = False,
     per_size_fonts: bool = True,
+    live_preview: LivePreview = False,
 ) -> tuple[list[Path], list[str]]:
     """Materialize image/asset dependencies and packaged display fonts into ``out``.
 
@@ -327,7 +329,10 @@ def materialize_generation_assets(
     font_sources: list[str] = []
     if prep.package_fonts:
         from infrastructure.font_tools import materialize_display_fonts
-        fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources, per_size=per_size_fonts)
+        # Use the same subset as the simulator's final pass so it can reuse the fonts.
+        extra = live_preview.default_glyphs if isinstance(live_preview, PreviewHooks) else ""
+        fonts = materialize_display_fonts(prep.display_spec, out, resources=prep.resources,
+                                          per_size=per_size_fonts, extra_default_glyphs=extra)
         dep_paths.extend(fonts)
         font_sources = [p.relative_to(out).as_posix() for p in fonts if p.suffix == ".c"]
     prep.dependency_paths = dep_paths

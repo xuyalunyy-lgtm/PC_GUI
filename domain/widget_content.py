@@ -7,6 +7,7 @@ from domain.presentation import HEX, integer
 
 
 DEFAULT_SAMPLES = (24, 38, 32, 56, 47, 72, 64, 81)
+DEFAULT_TABLE = "参数|数值\n温度|24 °C\n转速|1200"
 
 
 def led_is_on(checked: bool | None, value: int | None) -> bool:

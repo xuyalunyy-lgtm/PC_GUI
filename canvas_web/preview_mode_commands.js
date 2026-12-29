@@ -199,6 +199,7 @@
         if (project != null) payload.document_open_revision = project;
         if (sequence != null) payload.simulator_sequence = sequence;
         if (revalidate) payload.revalidate = true;
+        if (!stopping && $("native-demo-data")?.checked === false) payload.demo_data = false;
         const result = await commandAsync(stopping ? "stop_simulator" : "start_simulator", payload);
         if (project !== simulatorProject || result.cancelled) {
           nativeValidationPending = false;

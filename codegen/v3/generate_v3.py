@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from codegen.build_layout import DeviceBuild, device_build, emit_cmake
+from codegen.preview_hooks import LivePreview
 from codegen.cwriter import CWriter
 from codegen.i18n import LocaleCatalog
 from codegen.motion import motion_header, uses_motion
@@ -268,7 +269,7 @@ def generate_v3(
     out: Path,
     *,
     preserve_user: bool = True,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_lvgl_font: bool = False,
     api_version: int = 3,
     resources: ProjectAssets | None = None,
@@ -292,6 +293,7 @@ def generate_v3(
         out,
         lvgl_version=ir.lvgl_version,
         per_size_fonts=per_size_fonts,
+        live_preview=live_preview,
     )
 
     delivery = DeliveryCollector(out, dependency_paths)
@@ -344,7 +346,7 @@ def generate_v3(
 
     for component in ir.components:
         header, source = emit_component_files(ir, component, embed_font=embed_lvgl_font, pool_plan=style_plan,
-                                              catalog=catalog)
+                                              catalog=catalog, live_preview=live_preview)
         delivery.write(f"components/ui_component_{component.name}.h", header)
         delivery.write(f"components/ui_component_{component.name}.c", source, cache_text=True)
 

@@ -13,6 +13,7 @@
     "docs/editor_movement_and_drafts.md",
     "docs/firmware_delivery.md",
     "infrastructure/simulator_mp4.cpp",
+    "infrastructure/simulator_demo.h",
     "LICENSE"
   ],
   "collect_submodules": ["codegen"]

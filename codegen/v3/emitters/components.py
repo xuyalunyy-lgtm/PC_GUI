@@ -2,6 +2,7 @@
 """Full-pipeline component emission for Generator API v3."""
 from __future__ import annotations
 from codegen.component_props import emit_visual_prop, field_type
+from codegen.preview_hooks import LivePreview, emit_demo_call
 
 from typing import Any
 
@@ -187,6 +188,7 @@ def _emit_component_binding_setters(source: CWriter, component: ComponentIR, fak
 
 
 def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_font: bool = False,
+                         live_preview: LivePreview = False,
                          pool_plan: StylePoolPlan | None = None, catalog: LocaleCatalog | None = None) -> tuple[str, str]:
     from codegen.v3.emitters.events import emit_component_event_callbacks, emit_component_event_registrations
     name = component.name
@@ -352,6 +354,7 @@ def emit_component_files(project: ProjectIR, component: ComponentIR, *, embed_fo
         )
         if frame_follows_state(pool_plan, widget):
             source.line(follow_state_registration(obj, visual, project.lvgl_version))
+        emit_demo_call(source, live_preview, "components", name, widget.object_id, obj)
 
     source.line(
         f"if (!ui_component_{name}_apply_props(comp, props)) {{ "

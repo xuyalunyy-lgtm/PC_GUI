@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from codegen.cwriter import CWriter
+from codegen.preview_hooks import LivePreview, emit_demo_call
 from codegen.component_props import instance_fields
 from codegen.widget_content import content_parent, emit_content, emit_initial_state, emit_scroll_policy
 from codegen.widget_emit_shared import (
@@ -55,7 +56,7 @@ def emit_widget_create(
     pool_plan: StylePoolPlan,
     *,
     embed_font: bool,
-    live_preview: bool,
+    live_preview: LivePreview,
 ) -> None:
     source.source_marker(widget.dsl_path, entity="widget", object_id=widget.object_id)
     parent_c = parents.get(widget.parent_id, "page->root")
@@ -142,6 +143,7 @@ def emit_widget_create(
         source.line(f"ui_sim_widget_created({obj});")
         if widget.visual_ident:
             source.line(f"ui_sim_widget_created({internal_access(widget.visual_ident)});")
+        emit_demo_call(source, live_preview, "pages", page.name, widget.object_id, obj)
 
 
 def emit_image_source(source: CWriter, widget: WidgetIR, obj: str) -> None:
@@ -203,7 +205,7 @@ def emit_all_widgets(
     project: ProjectIR,
     *,
     embed_font: bool,
-    live_preview: bool,
+    live_preview: LivePreview,
     pool_plan: StylePoolPlan,
 ) -> None:
     parents: dict[str | None, str] = {None: "page->root"}

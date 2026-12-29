@@ -31,6 +31,7 @@ from infrastructure.paths import APP_ROOT, FONT_DIR, RESOURCE_ROOT, RUNTIME_DIR,
 from infrastructure.processes import consoleless_process_options
 from infrastructure.project_assets import ProjectAssets
 from infrastructure.simulator_video import interlude_dispatch
+from infrastructure.simulator_demo import demo_data_header, demo_hooks
 from codegen.api import generate
 # Moved to focused modules; imported back so existing callers and patches keep working.
 from infrastructure.tool_runner import (  # noqa: F401
@@ -107,6 +108,7 @@ class SimulatorProject:
     generated_dir: Path
     build_dir: Path
     executable_name: str = "ui_lvgl_simulator.exe"
+    demo_data: bool = False
 
 
 def _build_helper_pids(build_dir: Path) -> list[int]:
@@ -761,7 +763,7 @@ def _native_ui_inputs(generated: Path, api: int, emitted: list[Path]) -> tuple[l
 
 def create_project(
     spec: dict[str, Any], output_dir: Path, profile: dict[str, Any], *, resources: ProjectAssets | None = None,
-    document_dir: Path | None = None,
+    document_dir: Path | None = None, demo_data: bool = True,
 ) -> SimulatorProject:
     """Generate a self-contained CMake simulator project under output_dir/.ui_simulator."""
     api = resolve_generation_target(spec)
@@ -784,7 +786,8 @@ def create_project(
     build_dir = root / "build"
     # Like the device, each font size holds only the characters that can render at it.
     # live_preview makes the pages call ui_sim_widget_created (simulator_main.c) for every widget.
-    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=not v8, resources=resources,
+    hooks = demo_hooks(project_spec) if demo_data else None
+    emitted = generate(project_spec, generated_dir, embed_lvgl_font=True, live_preview=hooks or not v8, resources=resources,
                        per_size_fonts=True)
     sources, includes = _native_ui_inputs(generated_dir, api, emitted)
     dependencies = generated_dir / "dependencies"
@@ -792,14 +795,18 @@ def create_project(
     ui_sources = [path for path in sources if dependencies not in path.parents]
     sizes = _generation_font_sizes(project_spec, generated_dir, sources=ui_sources)
     font_profile = {**find_font_converter(), **profile}
+    if hooks:
+        demo = (RESOURCE_ROOT / "infrastructure" / "simulator_demo.h").read_text(encoding="utf-8")
+        _write_text_if_changed(root / "simulator_demo.h", demo)
+        _write_text_if_changed(root / "simulator_demo_data.h", demo_data_header())
     font = generate_project_font(project_spec, generated_dir, font_profile, sizes=sizes, resources=resources,
-                                 per_size=True)
+                                 per_size=True, extra_default_glyphs=hooks.default_glyphs if hooks else "")
     sources = [path for path in sources if path.parent != font_dir]
     if font is not None:
         sources.extend(font_dir / f"{project_font_symbol(size)}.c" for size in sizes)
     if font_dir not in includes:
         includes.append(font_dir)  # Even a preview using LVGL's default font has a generated alias header.
-    project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir)
+    project = SimulatorProject(root=root, generated_dir=generated_dir, build_dir=build_dir, demo_data=bool(hooks))
     delivery_profile = dict(profile)
     delivery_profile["lvgl_major"] = project_target(project_spec).major
     delivery_profile["assets_dir"] = str(dependencies / "lvgl_assets")
@@ -817,6 +824,8 @@ def create_project(
     else:
         config = _lv_conf_text(width, height, delivery_profile["backend"])
         main = _main_text(project_spec, delivery_profile["backend"])
+    if hooks:
+        main += '\n#include "simulator_demo.h"\n'
     _write_text_if_changed(root / "lv_conf.h", config)
     _write_text_if_changed(root / "simulator_main.c", main)
     _write_text_if_changed(root / "profile.json", json.dumps(delivery_profile, ensure_ascii=False, indent=2) + "\n")

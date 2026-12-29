@@ -325,6 +325,7 @@ def _verify_common_editor_files(package_root: Path, source_wasm_sha256: dict[str
         "_internal/desktop/canvas_webview_host.cs",
         "_internal/desktop/check_preview.cjs",
         "_internal/infrastructure/simulator_mp4.cpp",
+        "_internal/infrastructure/simulator_demo.h",
         "runtime/webview2/sdk/CanvasWebViewHost.exe",
     ):
         if not (package_root / relative).is_file():

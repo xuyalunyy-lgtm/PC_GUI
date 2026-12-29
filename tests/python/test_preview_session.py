@@ -24,6 +24,29 @@ def _dummy_sdl_profile(root: Path) -> dict[str, str]:
 
 
 class PreviewSessionTests(unittest.TestCase):
+    def test_native_demo_toggle_reuses_build_without_leaking_data_or_font_glyphs(self):
+        spec = {"page": "page_2", "framework": "lvgl", "lvgl_version": "9",
+                "screen": {"width": 320, "height": 240}, "widgets": [
+                    {"id": "list", "type": "list", "x": 8, "y": 8, "width": 256, "height": 224},
+                    {"id": "back", "type": "button", "text": "返回", "x": 272, "y": 200, "width": 48, "height": 20},
+                ]}
+        with tempfile.TemporaryDirectory() as folder, patch("infrastructure.lvgl_simulator.preflight", return_value=[]), \
+                patch("infrastructure.lvgl_simulator.generate_project_font") as convert:
+            root = Path(folder)
+            profile = {"lvgl_root": str(root), "backend": "windows_legacy"}
+            for enabled in (True, False, True):
+                project = create_project(spec, root, profile, demo_data=enabled)
+                self.assertEqual(project.demo_data, enabled)
+                main = (project.root / "simulator_main.c").read_text(encoding="utf-8")
+                self.assertEqual('#include "simulator_demo.h"' in main, enabled)
+                page = (project.generated_dir / "pages/ui_page_page_2.c").read_text(encoding="utf-8")
+                self.assertEqual("ui_sim_demo_attach" in page, enabled)
+                glyphs = convert.call_args.kwargs["extra_default_glyphs"]
+                if enabled:
+                    self.assertTrue(set("平稳运行高负载异常告警温度转速电流°C%rpm") <= set(glyphs))
+                else:
+                    self.assertEqual(glyphs, "")
+
     def test_simulator_keeps_shared_frame_without_live_edit_ipc(self):
         source = _main_text({"screen": {"width": 320, "height": 240}})
         # Live UDP editing is gone; the per-widget hook only fills fonts.

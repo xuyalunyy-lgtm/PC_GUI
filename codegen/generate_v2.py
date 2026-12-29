@@ -2,6 +2,7 @@
 """LVGL generator API v2: page contexts, hooks, typed bindings, no widget globals."""
 from __future__ import annotations
 from codegen.binding_emit import binding_keys, emit_binding_enums, emit_options_update, group_targets
+from codegen.preview_hooks import LivePreview, emit_demo_call
 from codegen.component_props import instance_assets, instance_fields
 from codegen.framed import emit_follow_state_callback, follow_state_registration, frame_objects
 from codegen.v2_widgets import (
@@ -226,7 +227,7 @@ def emit_page_files(
     project: ProjectIR,
     page: PageIR,
     *,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_font: bool = False,
     catalog: LocaleCatalog | None = None,
     style_pool: dict[str, dict[str, Any]] | None = None,
@@ -325,7 +326,7 @@ def emit_page_files(
     } | {image_symbol(asset) for _, asset in instance_assets(project, page.widgets)})
     for symbol in image_assets:
         source.line(f"LV_IMAGE_DECLARE({symbol});")
-    if live_preview:
+    if live_preview and project.lvgl_version != "8":
         source.line("void ui_sim_widget_created(lv_obj_t *obj);")
     source.blank()
     source.line(BEGIN)
@@ -573,10 +574,11 @@ def emit_page_files(
                           default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids))
         _emit_motion(source, widget, f"page->{widget.c_ident}", project.lvgl_version,
                      f"page->{widget.visual_ident}" if widget.visual_ident else None)
-        if live_preview:
+        if live_preview and project.lvgl_version != "8":
             source.line(f"ui_sim_widget_created(page->{widget.c_ident});")
             if widget.visual_ident:
                 source.line(f"ui_sim_widget_created(page->{widget.visual_ident});")
+        emit_demo_call(source, live_preview, "pages", page.name, widget.user_id, f"page->{widget.c_ident}")
         for event in widget.events:
             code = _event_code(event.name, event.dsl_path)
             source.line(f"lv_obj_add_event_cb(page->{widget.c_ident}, {widget.c_ident}_{event.name}_event_cb, {code}, page);")
@@ -1373,7 +1375,7 @@ def generate_v2(
     out: Path,
     *,
     preserve_user: bool = True,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_lvgl_font: bool = False,
     resources: ProjectAssets | None = None,
     per_size_fonts: bool = True,
@@ -1397,6 +1399,7 @@ def generate_v2(
         lvgl_version=project.lvgl_version,
         lvgl8_gif_playback="LV_USE_GIF" in device["required_lvgl_config"],
         per_size_fonts=per_size_fonts,
+        live_preview=live_preview,
     )
     delivery = DeliveryCollector(out, dependency_paths)
     catalog = LocaleCatalog(project_spec) if project.translations else None
@@ -1424,7 +1427,7 @@ def generate_v2(
 
     for component in project.components:
         header, source = emit_component_files(
-            component, embed_font=embed_lvgl_font, version=project.lvgl_version,
+            component, embed_font=embed_lvgl_font, version=project.lvgl_version, live_preview=live_preview,
             catalog=catalog, style_pool=project_styles,
             default_font_size=project.default_font_size, named_fonts=frozenset(project.named_font_ids),
         )

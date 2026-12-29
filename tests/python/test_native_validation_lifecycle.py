@@ -51,6 +51,17 @@ class NativeValidationLifecycleTests(unittest.TestCase):
 
         self.queued_thread = QueuedThread
 
+    def test_native_demo_default_and_opt_out_are_captured_at_start(self) -> None:
+        self.app._document_open_revision = 1
+        for payload, enabled in (({}, True), ({"demo_data": False}, False)):
+            with self.subTest(enabled=enabled), mock.patch("threading.Thread", self.queued_thread), \
+                    mock.patch.object(self.app, "_prepare_simulator_profile", return_value=({}, [])), \
+                    mock.patch("infrastructure.lvgl_simulator.create_project", side_effect=OperationCancelled) as create:
+                self.app._command_simulator(payload, stop=False)
+                self.workers.pop()()
+                self.assertIs(create.call_args.kwargs["demo_data"], enabled)
+                self.assertNotIn("demo_data", create.call_args.args[0])
+
     def test_busy_start_does_not_replace_request_or_spawn_second_worker(self) -> None:
         with mock.patch("threading.Thread", self.queued_thread):
             self.app.start_lvgl_validation()

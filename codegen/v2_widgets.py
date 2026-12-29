@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from codegen.binding_emit import emit_options_update
+from codegen.preview_hooks import LivePreview, emit_demo_call
 from codegen.c_support import c_utf8_string
 from codegen.component_props import emit_visual_prop, field_type
 from codegen.cwriter import CWriter
@@ -313,6 +314,7 @@ def _emit_layout(source: CWriter, widget: WidgetIR, obj: str, version: str) -> N
 
 
 def emit_component_files(component, *, embed_font: bool = False, version: str = "9",
+                         live_preview: LivePreview = False,
                          catalog: LocaleCatalog | None = None,
                          style_pool: dict[str, dict[str, Any]] | None = None,
                          default_font_size: int = 14, named_fonts: Any = None) -> tuple[str, str]:
@@ -449,6 +451,7 @@ def emit_component_files(component, *, embed_font: bool = False, version: str = 
                                  default_font_size=default_font_size, named_fonts=named_fonts)
         _emit_font_fixups(source, widget, obj, embed_font, version, default_font_size=default_font_size, named_fonts=named_fonts)
         _emit_motion(source, widget, obj, version)
+        emit_demo_call(source, live_preview, "components", name, widget.user_id, obj)
         if widget.type == "image" and widget.props.get("asset"):
             _emit_image_source(source, widget, obj, version, on_failure="goto fail;")
         if widget.type == "label" and "text" in widget.props:

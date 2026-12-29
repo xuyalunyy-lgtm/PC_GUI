@@ -2,6 +2,7 @@
 """Page header/source emission for Generator API v3."""
 from __future__ import annotations
 from codegen.theme_tokens import is_token, mark_style
+from codegen.preview_hooks import LivePreview
 from codegen.presentation import page_timeline_init
 from codegen.component_props import instance_assets
 
@@ -134,7 +135,7 @@ def emit_page_source(
     project: ProjectIR,
     page: PageIR,
     *,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_font: bool = False,
     pool_plan: StylePoolPlan | None = None,
     catalog: LocaleCatalog | None = None,
@@ -313,7 +314,7 @@ def emit_page_files(
     project: ProjectIR,
     page: PageIR,
     *,
-    live_preview: bool = False,
+    live_preview: LivePreview = False,
     embed_font: bool = False,
     pool_plan: StylePoolPlan | None = None,
     catalog: LocaleCatalog | None = None,

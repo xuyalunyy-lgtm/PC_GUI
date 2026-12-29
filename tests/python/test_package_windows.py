@@ -156,6 +156,7 @@ class PortablePackagePlanTests(unittest.TestCase):
         from desktop.package_diagnostics import kernel_hashes
         config = json.loads(package.CONFIG_FILE.read_text(encoding="utf-8"))
         self.assertIn("desktop/check_preview.cjs", config["readonly_data"])
+        self.assertIn("infrastructure/simulator_demo.h", config["readonly_data"])
         self.assertIn("preview_wasm/dist", config["readonly_data"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -47,7 +47,7 @@ from domain.project import (
     widget_parent_id,
     widgets_by_id,
 )
-from domain.widget_content import DEFAULT_SAMPLES
+from domain.widget_content import DEFAULT_SAMPLES, DEFAULT_TABLE
 from infrastructure.project_assets import normalize_asset_name
 
 
@@ -1030,7 +1030,7 @@ class DocumentEditingMixin:
             "bar": ("bar", "", 180, 10), "arc": ("arc", "", 108, 108),
             "dropdown": ("dropdown", "标准模式\n节能模式\n性能模式", 140, 36), "roller": ("roller", "低速\n中速\n高速\n自动", 112, 96),
             "textarea": ("textarea", "输入文本", 160, 44), "keyboard": ("keyboard", "", 240, 120),
-            "list": ("list", "", 180, 120), "table": ("table", "参数|数值\n温度|24 °C\n转速|1200", 200, 112),
+            "list": ("list", "", 180, 120), "table": ("table", DEFAULT_TABLE, 200, 112),
             "tabview": ("tabview", "概览\n参数\n日志", 240, 150),
             "tileview": ("tileview", "", 220, 140), "chart": ("chart", "", 200, 120), "scale": ("scale", "", 160, 40),
             "meter": ("meter", "", 120, 120), "spinner": ("spinner", "", 56, 56), "led": ("led", "", 24, 24),

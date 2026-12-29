@@ -863,9 +863,9 @@ class RuntimePreview(PreviewCompiler):
         if stop:
             self.stop_lvgl_validation()
         else:
-            self.start_lvgl_validation(replace=replace)
+            self.start_lvgl_validation(replace=replace, demo_data=payload.get("demo_data") is not False)
 
-    def start_lvgl_validation(self, *, replace: bool = False) -> None:
+    def start_lvgl_validation(self, *, replace: bool = False, demo_data: bool = True) -> None:
         import subprocess
         import threading
 
@@ -934,7 +934,8 @@ class RuntimePreview(PreviewCompiler):
                         self._emit_ui()
                     output = request.output_dir
                     output.mkdir(parents=True, exist_ok=True)
-                    project = create_project(spec, output, profile, resources=resources, document_dir=document_dir)
+                    project = create_project(spec, output, profile, resources=resources, document_dir=document_dir,
+                                             demo_data=demo_data)
                     if not self._run_controller.is_current(request):
                         return
                     code, log = configure_and_build(
@@ -971,6 +972,8 @@ class RuntimePreview(PreviewCompiler):
                         self._run_controller.complete(request, running=True)
                         self._preview_session.state = "live"
                         version = f"LVGL {request.lvgl_release} · 验证稿 r{request.revision}"
+                        if project.demo_data:
+                            version += " · 模拟数据每 3 秒切换"
                         self._set_status(f"模拟器已启动 · {version}")
                         self._log(f"已启动模拟器 · {version} · {exe}")
                         self._watch_simulator_process(self._simulator_process)
