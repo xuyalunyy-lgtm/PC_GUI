@@ -180,7 +180,7 @@ void Window::setupToolbar(){
     designActions.append(tool("新建",QKeySequence::New,[this]{replaceDesign(blankProject(),175);}));
     designActions.append(tool("打开…",QKeySequence::Open,[this]{
         auto path=QFileDialog::getOpenFileName(this,"打开原生工程",{},"界面工程 (*.lvgs *.json)");
-        if(!path.isEmpty()&&canReplace())openPath(path);
+        if(!path.isEmpty())openPath(path);
     }));
     show(tool("保存",QKeySequence::Save,[this]{save(false);}),Glyph::Save,true);
     fileMenu->addAction("另存为…",QKeySequence::SaveAs,this,[this]{save(true);});
@@ -886,6 +886,7 @@ void Window::stopSimulation(bool stay){
 }
 void Window::status(const QString &text){statusBar()->showMessage(text,6500);}
 bool Window::openPath(const QString &file){
+    if(!canReplace())return false;
     QString err;
     if(!doc.open(file,&err)){QMessageBox::warning(this,"无法打开",err);return false;}
     drafts.clear();pageFilter->clear();loadSamples();refreshSelection();refreshTitle();return true;
@@ -894,7 +895,7 @@ bool Window::canReplace(){
     if(!drafts.isEmpty()&&QMessageBox::question(this,"未应用的配置","仍有绑定或事件草稿。放弃这些草稿？",
         QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return false;
     if(!doc.dirty())return true;
-    auto answer=QMessageBox::question(this,"工程尚未保存","是否先保存设计修改？",
+    auto answer=QMessageBox::question(this,"工程尚未保存","是否先保存当前工程？",
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
     return answer==QMessageBox::Discard||(answer==QMessageBox::Save&&save(false));
 }

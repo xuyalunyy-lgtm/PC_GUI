@@ -172,7 +172,10 @@ bool Document::load(QJsonObject project,QString *error,const QString &file) {
     QJsonObject expanded;
     QString msg=validateAndResolve(project,&expanded);
     if(!msg.isEmpty()){if(error)*error=msg;return false;}
-    state=Design; filename=file;savedDigest.clear();stack.clear(); values={}; undo.clear(); scale=100;
+    state=Design; filename=file;savedDigest.clear();stack.clear(); values={}; scale=100;
+    undo.clear();
+    // clear() can be a no-op for an unedited import with no clean index.
+    undo.setClean();
     reservedIds.clear();
     auto remember=[this](auto &&self,const QJsonArray &items)->void{
         for(auto value:items){

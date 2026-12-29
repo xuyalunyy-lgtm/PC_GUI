@@ -1,7 +1,10 @@
 #include "media.h"
 #include "window.h"
+#include <QApplication>
 #include <QFile>
+#include <QFileDialog>
 #include <QDir>
+#include <QMessageBox>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -101,6 +104,7 @@ class AlbumTests : public QObject {
 private slots:
     void initTestCase(){
         QVERIFY(home.isValid());
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,home.path());
         QCoreApplication::setOrganizationName("StudioQA");QCoreApplication::setApplicationName("AlbumQA");
@@ -112,6 +116,56 @@ private slots:
         QString error;
         QVERIFY(mediaProject(input.path(),&error).isEmpty());
         QVERIFY(error.contains("作品-预告.mp4"));
+    }
+    void importedAlbumNeedsSave(){
+        QTemporaryDir input;QVERIFY(input.isValid());
+        QImage photo(110,160,QImage::Format_RGB32);photo.fill(QColor("#365888"));
+        QVERIFY(photo.save(input.filePath("示例-海报.jpg")));
+        Window window;window.show();
+        auto &doc=window.doc;
+        auto action=[&](const QString &title)->QAction*{
+            for(auto item:window.findChildren<QAction*>())if(item->text()==title)return item;
+            return nullptr;
+        };
+        auto create=action("从素材目录创建四级影集…"),fresh=action("新建");
+        QVERIFY(create&&fresh);
+        auto importAlbum=[&]{
+            QTimer::singleShot(0,&window,[&]{
+                auto picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                if(!picker)return;
+                picker->setDirectory(input.path());
+                picker->QDialog::accept();
+            });
+            create->trigger();
+        };
+        auto answer=[&](QMessageBox::StandardButton choice){
+            QTimer::singleShot(0,&window,[choice]{
+                auto box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if(!box)return;
+                if(auto button=box->button(choice))button->click();
+                else box->reject();
+            });
+        };
+        const auto path=home.filePath("saved.lvgs");
+        QString error;
+        QVERIFY(doc.save(path,&error));
+        importAlbum();
+        QVERIFY(doc.project()["example"]=="album");
+        QVERIFY(doc.path().isEmpty()&&doc.dirty()&&!doc.undo.canUndo());
+        QVERIFY(window.windowTitle().startsWith("* "));
+        const auto album=doc.project();
+        answer(QMessageBox::Cancel);QVERIFY(!window.close());
+        answer(QMessageBox::Cancel);fresh->trigger();QCOMPARE(doc.project(),album);
+        answer(QMessageBox::Cancel);QVERIFY(!window.openPath(path));QCOMPARE(doc.project(),album);
+        answer(QMessageBox::Discard);fresh->trigger();QVERIFY(!doc.dirty());
+        importAlbum();
+        QVERIFY(doc.addPage());doc.undo.undo();
+        QVERIFY(doc.dirty()&&!doc.undo.canUndo());
+        QVERIFY(!doc.save(home.filePath("missing/no.lvgs"),&error));QVERIFY(doc.dirty());
+        QVERIFY2(doc.save(home.filePath("album.lvgs"),&error),qPrintable(error));
+        QVERIFY(!doc.dirty());
+        doc.undo.redo();QVERIFY(doc.dirty());doc.undo.undo();QVERIFY(!doc.dirty());
+        QVERIFY(window.openPath(path));QVERIFY(!doc.dirty());
     }
     void playbackRate(){
         const auto path=qEnvironmentVariable("STUDIO_ALBUM");

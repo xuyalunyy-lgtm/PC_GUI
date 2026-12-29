@@ -82,7 +82,11 @@ bool Window::openAlbum(bool chooseDirectory){
     });
     progress.close();
     if(!error.isEmpty()){QMessageBox::warning(this,"无法创建影集",error);return false;}
-    return !project.isEmpty()&&showAlbum(project);
+    if(project.isEmpty()||!showAlbum(project))return false;
+    // An import has no saved revision, even after undoing its first edit.
+    doc.undo.resetClean();
+    refreshTitle();
+    return true;
 }
 void Window::setupLibrary(QTabWidget *tabs){
     tabs->setObjectName("navigatorTabs");
