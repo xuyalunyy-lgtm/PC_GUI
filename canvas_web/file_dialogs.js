@@ -21,6 +21,8 @@
     let confirmResolver = null;
 
     function askConfirm(title, hint, buttons) {
+      // A second request cannot take ownership of the active modal.
+      if (confirmResolver) return Promise.resolve(null);
       return new Promise((resolve) => {
         const modal = $("confirm-modal");
         const actions = $("confirm-modal-actions");
@@ -38,6 +40,7 @@
           el.textContent = btn.label;
           if (btn.primary) el.className = "primary";
           el.addEventListener("click", () => {
+            if (confirmResolver !== resolve) return;
             modal.hidden = true;
             const resolver = confirmResolver;
             confirmResolver = null;

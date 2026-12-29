@@ -30,7 +30,6 @@
   let propertySequence = 0;
   let summaryCommandInflight = false;
   let summaryNameComposing = false;
-  let propertyFailure = null;
   let pendingPropertyTarget = null;
   let composingProperty = false;
   let pendingPropertyPatch = null;
@@ -78,7 +77,7 @@
   let scenarioReplayPaused = false;
   let scenarioReplayStartedAt = 0;
   const editSession = window.EditSession.create({
-    needsFlush: () => !!(pendingPropertyPatch || propertyInflight.length || propertyFailure || composingProperty || $("props").querySelector('[aria-invalid="true"]')),
+    needsFlush: () => !!(pendingPropertyPatch || propertyInflight.length || composingProperty || $("props").querySelector('[aria-invalid="true"]')),
     validate: () => composingProperty || $("props").querySelector('[aria-invalid="true"]')
       ? { ok: false, error: "请先完成输入并修正无效属性", property_error: true } : null,
     commit: commitPendingProperty,
@@ -1119,30 +1118,38 @@
       (lastUiState?.mixed_fields?.includes(name) || String(lastUiState?.selected_widget?.[name] || "").toUpperCase() !== value.toUpperCase()));
     const sequence = ++propertySequence;
     pendingPropertyTarget = null;
+    let rejected = false;
     const tracked = trackPropertyCommit(
       commandAsync("apply_properties", Object.assign({
         patch: patch,
         interaction_id: propertyInteraction,
         property_sequence: sequence,
-      }, target)).then((result) => {
+      }, target)).catch(error => ({ ok: false, error: String(error?.message || error) })).then((result) => {
         // A reply from an abandoned project must never requeue its values
         // into the next inspector, even when page and widget IDs match.
         if (target.document_open_revision !== lastUiState?.document_open_revision) return result;
         if (!result || result.ok === false || result.error) {
-          propertyFailure = result || { error: "属性提交失败" };
-          pendingPropertyPatch = Object.assign({}, patch, pendingPropertyPatch || {});
-          pendingPropertyTarget = target;
-          $("status").textContent = propertyFailure.error || "属性提交失败";
+          // Never retry a rejected patch on every subsequent save, page
+          // change or close. Keep only edits typed while this request ran.
+          rejected = true;
+          const message = result?.error || "属性提交失败";
+          $("status").textContent = message;
+          showToast(message);
+          window.CanvasBridgeClient.requestFullSync?.();
         } else {
-          propertyFailure = null;
           for (const [, color] of changedColors) rememberProjectColor(colorHistory, color);
         }
         return result;
       })
     );
     if (tracked) tracked.then(() => {
-      if (pendingPropertyPatch && !propertyFailure) window.setTimeout(commitPendingProperty, 0);
-      else if (!propertyFailure && lastUiState) renderProps(lastUiState.selected_widget, lastUiState);
+      if (target.document_open_revision !== lastUiState?.document_open_revision) return;
+      if (pendingPropertyPatch) window.setTimeout(commitPendingProperty, 0);
+      else if (lastUiState && !composingProperty) {
+        // Force even a focused inspector to show the last accepted values.
+        if (rejected) delete $("props").dataset.contextKey;
+        renderProps(lastUiState.selected_widget, lastUiState);
+      }
     });
     return tracked;
   }
@@ -1439,7 +1446,7 @@
       if (propertyCommitTimer) window.clearTimeout(propertyCommitTimer);
       if (propertyPreviewRaf) window.cancelAnimationFrame(propertyPreviewRaf);
       propertyCommitTimer = propertyPreviewRaf = 0;
-      pendingPropertyPatch = pendingPropertyTarget = pendingPreviewPatch = propertyFailure = null;
+      pendingPropertyPatch = pendingPropertyTarget = pendingPreviewPatch = null;
       pendingPreviewId = propertyInteraction = "";
       composingProperty = false;
       propertyInflight = [];
@@ -1733,7 +1740,7 @@
     summaryBusy: () => summaryCommandInflight,
     getFormState: () => ({
       pending: !!(pendingPropertyPatch || propertyInflight.length),
-      unfinished: !!(propertyFailure || composingProperty), desktopFileIo, knownPages,
+      unfinished: !!composingProperty, desktopFileIo, knownPages,
     }),
     queueComponentProperty,
   });

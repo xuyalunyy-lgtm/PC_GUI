@@ -97,6 +97,25 @@ test("locked rows cannot start a tree drag", () => {
   free.handlers.dragend();
 });
 
+test("overlapping confirms settle both promises without replacing the first buttons", async () => {
+  const { createFileDialogs } = require(path.join(web, "file_dialogs.js"));
+  const actions = { appendChild(button) { this.button = button; } };
+  const elements = { "confirm-modal": {}, "confirm-modal-title": {}, "confirm-modal-hint": {},
+    "confirm-modal-actions": actions };
+  const dialogs = createFileDialogs({ $: key => elements[key],
+    document: { createElement() { return fakeRow(); } } });
+  const first = dialogs.askConfirm("first", "", [{ label: "yes", value: "yes" }]);
+  const stale = actions.button;
+  assert.equal(await dialogs.askConfirm("second", "", []), null);
+  assert.equal(elements["confirm-modal-title"].textContent, "first");
+  stale.handlers.click();
+  assert.equal(await first, "yes");
+  const third = dialogs.askConfirm("third", "", []);
+  stale.handlers.click();
+  dialogs.cancelConfirm();
+  assert.equal(await third, null);
+});
+
 test("dropping a tree row on itself or a child never reaches the page root", () => {
   const items = { box: { id: "box" }, child: { id: "child", parent: "box" } };
   for (const item of Object.values(items)) {
