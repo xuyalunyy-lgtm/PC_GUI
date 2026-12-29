@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import io
 import json
 import logging
@@ -36,6 +37,7 @@ StateHandler = Callable[[str, str], None]
 WEBVIEW2_NUGET = {
     "version": "1.0.2903.40",
     "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg",
+    "sha256": "ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74",
 }
 
 DOWNLOAD_HEADERS = {"User-Agent": "UIProductivityTool/1.0"}
@@ -203,7 +205,9 @@ def ensure_webview2_host(
         try:
             request = urllib.request.Request(WEBVIEW2_NUGET["url"], headers=DOWNLOAD_HEADERS)
             with urllib.request.urlopen(request, timeout=180) as response:
-                data = response.read()
+                data = response.read(16 * 1024 * 1024)
+            if hashlib.sha256(data).hexdigest() != WEBVIEW2_NUGET["sha256"]:
+                raise ValueError("WebView2 SDK 包 SHA-256 校验失败，未安装任何 DLL。")
         except Exception as exc:  # noqa: BLE001
             status.append(f"下载 WebView2 SDK 失败: {exc}")
             return None, status

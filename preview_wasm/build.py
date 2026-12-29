@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,19 +74,25 @@ def _sha256(path: Path) -> str:
 
 
 def build(out_dir: Path = OUT_DEFAULT, *, clean: bool = False, release: str = "9.5.0") -> Path:
+    lock = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
+    expected_version = lock["emsdk_version"]
     emsdk = find_emsdk()
     if emsdk is None:
-        raise SystemExit("未找到 emsdk 5.0.0，请先安装到 runtime\\emsdk 或设置 EMSDK")
+        raise SystemExit(f"未找到 emsdk {expected_version}，请先安装到 runtime\\emsdk 或设置 EMSDK")
+    git = ["git", "-C", str(emsdk)]
+    if (not (emsdk / ".git").exists() or
+            subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != lock["emsdk_revision"] or
+            subprocess.run([*git, "diff", "--quiet", "HEAD", "--"]).returncode):
+        raise SystemExit("emsdk 提交与锁文件不符或存在本地修改，请检查后运行 bootstrap_runtime.ps1")
     emcc = emsdk / "upstream" / "emscripten" / "emcc.bat"
     version = subprocess.check_output(
         [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(emcc), "--version"],
         text=True,
         errors="replace",
     ).splitlines()[0]
-    if "5.0.0" not in version:
-        raise SystemExit(f"emsdk 版本不匹配，期望 5.0.0，实际: {version}")
+    if not re.search(rf"(?<![\d.]){re.escape(expected_version)}(?![\d.])", version):
+        raise SystemExit(f"emsdk 版本不匹配，期望 {expected_version}，实际: {version}")
 
-    lock = json.loads(LOCK_FILE.read_text(encoding="utf-8"))
     if release not in lock["lvgl_versions"]:
         raise ValueError(f"不支持的 LVGL 版本 {release}")
     lvgl = find_lvgl(release)

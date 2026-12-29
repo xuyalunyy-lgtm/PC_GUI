@@ -144,7 +144,7 @@ function Test-EmccVersion {
     $comspec = if ($env:COMSPEC) { $env:COMSPEC } else { "cmd.exe" }
     $output = & $comspec /d /s /c ("`"{0}`" --version" -f $EmccBat) 2>&1
     $text = ($output | Out-String)
-    return ($text -like ("*{0}*" -f $ExpectedVersion))
+    return ($LASTEXITCODE -eq 0 -and $text -match ('(?<![\d.])' + [regex]::Escape($ExpectedVersion) + '(?![\d.])'))
 }
 
 function Invoke-CmdBat {
@@ -174,9 +174,35 @@ function Invoke-CmdBat {
     }
 }
 
+function Set-EmsdkRevision {
+    param([string]$Directory, [string]$GitExe, [string]$Revision)
+
+    if ($Revision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid emsdk_revision in toolchain.lock.json' }
+    if (-not (Test-Path -LiteralPath (Join-Path $Directory '.git') -PathType Container)) {
+        if ((Test-Path -LiteralPath $Directory) -and (Get-ChildItem -LiteralPath $Directory -Force)) {
+            throw "Cannot verify existing emsdk directory: $Directory"
+        }
+        & $GitExe init --quiet $Directory
+        if ($LASTEXITCODE) { throw 'git init emsdk failed' }
+    }
+    $head = & $GitExe -C $Directory rev-parse --verify --quiet HEAD
+    if ($head) {
+        & $GitExe -C $Directory diff --quiet HEAD --
+        if ($LASTEXITCODE) { throw "Local emsdk changes detected: $Directory" }
+        if ($head -eq $Revision) { return }
+    }
+    & $GitExe -C $Directory fetch --depth 1 --no-tags https://github.com/emscripten-core/emsdk.git $Revision
+    if ($LASTEXITCODE) { throw "Could not fetch emsdk $Revision" }
+    & $GitExe -C $Directory checkout --quiet --detach $Revision
+    if ($LASTEXITCODE -or (& $GitExe -C $Directory rev-parse HEAD) -ne $Revision) {
+        throw "Could not activate emsdk $Revision"
+    }
+}
+
 function Ensure-Emsdk {
     param(
         [string]$ExpectedVersion,
+        [string]$ExpectedRevision,
         [string]$GitExe,
         [switch]$Force
     )
@@ -184,23 +210,10 @@ function Ensure-Emsdk {
     $emsdkBat = Join-Path $emsdkRoot "emsdk.bat"
     $emccBat = Join-Path $emsdkRoot "upstream\emscripten\emcc.bat"
 
+    Set-EmsdkRevision -Directory $emsdkRoot -GitExe $GitExe -Revision $ExpectedRevision
     if ((-not $Force) -and (Test-EmccVersion -EmccBat $emccBat -ExpectedVersion $ExpectedVersion)) {
         Write-Host ("emsdk {0}: ready ({1})" -f $ExpectedVersion, $emsdkRoot)
         return
-    }
-
-    if (-not (Test-Path -LiteralPath $emsdkBat)) {
-        Write-Host ("Cloning emsdk -> {0}" -f $emsdkRoot)
-        New-Item -ItemType Directory -Force -Path (Split-Path $emsdkRoot) | Out-Null
-        if (Test-Path -LiteralPath $emsdkRoot) {
-            Remove-Item -LiteralPath $emsdkRoot -Recurse -Force
-        }
-        & $GitExe clone --depth 1 https://github.com/emscripten-core/emsdk.git $emsdkRoot
-        if ($LASTEXITCODE -ne 0) {
-            throw ("git clone emsdk failed (exit {0})" -f $LASTEXITCODE)
-        }
-    } else {
-        Write-Host ("Using existing emsdk repo: {0}" -f $emsdkRoot)
     }
 
     Write-Host ("emsdk install {0} ..." -f $ExpectedVersion)
@@ -252,7 +265,7 @@ if ($LASTEXITCODE -ne 0) {
 
 if (-not $SkipEmsdk) {
     Write-Step ("Prepare Emscripten (emsdk {0})" -f $emsdkVersion)
-    Ensure-Emsdk -ExpectedVersion $emsdkVersion -GitExe $Git -Force:$ForceEmsdk
+    Ensure-Emsdk -ExpectedVersion $emsdkVersion -ExpectedRevision $lock.emsdk_revision -GitExe $Git -Force:$ForceEmsdk
 }
 
 if ($SkipBuild) {

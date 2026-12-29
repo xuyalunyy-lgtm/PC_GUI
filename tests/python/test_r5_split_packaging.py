@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -236,6 +237,57 @@ class NativeSdkManifestAndInstallTests(unittest.TestCase):
 
 
 class DownloadHardeningTests(unittest.TestCase):
+    def test_cancelled_lvgl_download_retries_cleanly_and_verifies_both_tags(self) -> None:
+        self.assertEqual(set(simulator.LVGL_SOURCE_SHA256), set(TARGETS))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cancel = threading.Event()
+
+            def download(url, archive, *, expected_sha256, **_kwargs):
+                release = url.rsplit("/v", 1)[1]
+                self.assertEqual(expected_sha256, simulator.LVGL_SOURCE_SHA256[release])
+                with zipfile.ZipFile(archive, "w") as package:
+                    package.writestr(f"lvgl-{release}/lvgl.h", release)
+                if first_attempt:
+                    cancel.set()
+
+            first_attempt = True
+            with mock.patch.object(simulator, "_download_zip", side_effect=download):
+                path = root / "lvgl-9.5.0"
+                with self.assertRaises(simulator.OperationCancelled):
+                    simulator.download_lvgl9(path, cancel_event=cancel)
+                self.assertEqual(list(root.iterdir()), [])
+                cancel.clear()
+                first_attempt = False
+                self.assertEqual(simulator.download_lvgl9(path, cancel_event=cancel), (path.resolve(), "zip"))
+                second = simulator.prepare_target_sdk(root, "8.4.0", reuse_installed=False)
+                self.assertEqual((second / "lvgl.h").read_text(), "8.4.0")
+
+    @unittest.skipUnless(os.name == "nt", "Windows host")
+    def test_webview_package_mismatch_stops_before_extraction(self) -> None:
+        from desktop import webview2_embed as web
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            with mock.patch.object(web, "webview2_sdk_directory", return_value=sdk), \
+                 mock.patch.object(web.urllib.request, "urlopen", return_value=io.BytesIO(b"incomplete")):
+                exe, status = web.ensure_webview2_host()
+            self.assertIsNone(exe)
+            self.assertIn("SHA-256", "".join(status))
+            self.assertEqual(list(sdk.iterdir()), [])
+
+    def test_wasm_build_rejects_unpinned_emsdk_before_running_compiler(self) -> None:
+        from preview_wasm import build
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / ".git").mkdir()
+            with mock.patch.object(build, "find_emsdk", return_value=directory), \
+                 mock.patch.object(build.subprocess, "check_output", return_value="mismatched") as check:
+                with self.assertRaisesRegex(SystemExit, "emsdk 提交"):
+                    build.build()
+            check.assert_called_once_with(["git", "-C", str(directory), "rev-parse", "HEAD"], text=True)
+
     def test_mirror_env_rewrites_github_node_and_npm_urls(self) -> None:
         env = {
             "AGENT_GUI_GITHUB_MIRROR": "https://mirror.local/gh",

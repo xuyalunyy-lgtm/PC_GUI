@@ -152,3 +152,5 @@ python scripts/verify_windows_package.py --exe $base --native-sdk build/windows/
 
 - 仅从源码开发编辑器时，执行 `.\bootstrap_runtime.ps1 -EditorOnly` 和 `python ui_editor.py`。此模式准备 Python 依赖与字体工具，校验仓库内两版 WASM，跳过原生工具链和 emsdk。已有 Python 依赖且只需补充字体工具时，可运行 `python -m scripts.runtime.prepare_runtime --profile editor`。
 - 工具链下载支持断点续传（HTTP `Range` + `.part`）、SHA-256 校验及镜像环境变量：`AGENT_GUI_GITHUB_MIRROR`、`AGENT_GUI_NODE_MIRROR`、`AGENT_GUI_NPM_REGISTRY`。
+- 新下载的 LVGL 8.4.0 和 9.5.0 统一使用官方 GitHub 标签 ZIP，在临时目录校验 SHA-256、解压完成后再移入缓存。WebView2 SDK 按固定 NuGet 包的 SHA-256 验证后才提取 DLL。镜像需原样提供发布包。
+- 构建 WASM 时，`bootstrap_runtime.ps1` 按 `preview_wasm/toolchain.lock.json` 中的 `emsdk_revision` 获取指定提交，再安装 `emsdk_version`。手动设置 `EMSDK` 时也要指向该提交的 Git 工作目录。如有本地源码修改，请先另行保存。

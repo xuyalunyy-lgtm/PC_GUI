@@ -50,7 +50,11 @@ from infrastructure.simulator_sources import (  # noqa: F401
 
 
 LVGL9_SIMULATOR_TAG = f"v{DEFAULT_RELEASE}"
-LVGL_GITHUB_URL = "https://github.com/lvgl/lvgl.git"
+# Official codeload tag ZIPs, including the ZIP comment with the tag's commit.
+LVGL_SOURCE_SHA256 = {
+    "8.4.0": "28ff0b5b1e544f83b670533cd9bdf193df5c2260687af8a8ca48b737c937ca9f",
+    "9.5.0": "ed25a729864e6be6904cb2e5e0c8566366f4798b694c676b62e10f9b54865697",
+}
 DOWNLOAD_HEADERS = {
     "User-Agent": "UI-Productivity-Tool/1.0 (+https://github.com)",
     "Accept": "application/octet-stream,application/zip;q=0.9,*/*;q=0.1",
@@ -298,20 +302,32 @@ def prepare_target_sdk(destination: Path, release: str, *, reuse_installed: bool
     for root in (destination, *(runtime_search_roots() if reuse_installed else ())):
         if (root / name / "lvgl.h").is_file():
             return root / name
-    destination.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".lvgl-sdk-", dir=destination) as temp:
+    return _fetch_lvgl(destination / name, release, cancel_event, progress_callback)
+
+
+def _fetch_lvgl(destination: Path, release: str, cancel_event, progress_callback) -> Path:
+    """Only publish a complete verified SDK. Cancellation disposes of private scratch."""
+    _check_cancel(cancel_event)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists() and any(destination.iterdir()):
+        raise FileExistsError(f"目标目录非空，拒绝覆盖: {destination}")
+    with tempfile.TemporaryDirectory(prefix=".lvgl-sdk-", dir=destination.parent) as temp:
         stage = Path(temp)
-        archive = stage / f"{name}.zip"
+        archive = stage / f"lvgl-{release}.zip"
         _download_zip(f"https://codeload.github.com/lvgl/lvgl/zip/refs/tags/v{release}", archive,
+                      expected_sha256=LVGL_SOURCE_SHA256[release],
                       cancel_event=cancel_event, progress_callback=progress_callback)
-        _extract_zip(archive, stage / name, "lvgl.h")
+        _check_cancel(cancel_event)
+        _extract_zip(archive, stage / "source", "lvgl.h")
         _check_cancel(cancel_event)
         try:
-            (stage / name).rename(destination / name)
-        except FileExistsError:
-            if not (destination / name / "lvgl.h").is_file():
+            if destination.exists():
+                destination.rmdir()  # only an empty directory may be replaced
+            (stage / "source").rename(destination)
+        except OSError:
+            if not (destination / "lvgl.h").is_file():
                 raise
-    return destination / name
+    return destination
 
 
 def _tool_available(command: str) -> bool:
@@ -436,58 +452,28 @@ def _download_zip(
 
 def download_lvgl9(destination: Path, tag: str = LVGL9_SIMULATOR_TAG, *, cancel_event: threading.Event | None = None, progress_callback: ProgressCallback | None = None) -> tuple[Path, str]:
     """Fetch a pinned LVGL 9 release from GitHub without overwriting an existing SDK."""
+    release = tag.removeprefix("v")
+    if release not in TARGETS or TARGETS[release].major != "9":
+        raise ValueError(f"未注册的 LVGL 9 SDK：{tag}")
     destination = destination.resolve()
     if (destination / "lvgl.h").is_file():
         return destination, "reuse"
-    legacy_destination = destination.parent / f"lvgl-{tag.removeprefix('v')}"
+    legacy_destination = destination.parent / f"lvgl-{release}"
     if (legacy_destination / "lvgl.h").is_file():
         return legacy_destination.resolve(), "reuse"
-    if destination.exists() and any(destination.iterdir()):
-        raise FileExistsError(f"目标目录非空，拒绝覆盖: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    git = shutil.which("git")
-    if git:
-        _report(progress_callback, f"下载 LVGL {tag}")
-        result = _run_cancellable([git, "clone", "--depth", "1", "--branch", tag, LVGL_GITHUB_URL, str(destination)], cancel_event=cancel_event)
-        if result.returncode == 0 and (destination / "lvgl.h").is_file():
-            return destination, "git"
-        if destination.exists():
-            shutil.rmtree(destination)
-    archive_url = f"https://github.com/lvgl/lvgl/archive/refs/tags/{tag}.zip"
-    archive = destination.parent / f"{destination.name}-{tag}.zip"
-    try:
-        _download_zip(archive_url, archive, cancel_event=cancel_event, progress_callback=progress_callback)
-        with zipfile.ZipFile(archive) as bundle:
-            extract_root = destination.parent.resolve()
-            for item in bundle.infolist():
-                target = (extract_root / item.filename).resolve()
-                if not str(target).startswith(str(extract_root) + "\\") and target != extract_root:
-                    raise ValueError("GitHub 压缩包包含不安全路径")
-            bundle.extractall(extract_root)
-            top_level = next((Path(item.filename).parts[0] for item in bundle.infolist() if item.filename), None)
-        extracted = destination.parent / str(top_level)
-        if not extracted.is_dir() or not (extracted / "lvgl.h").is_file():
-            raise FileNotFoundError("下载的 LVGL 压缩包中未找到 lvgl.h")
-        if extracted != destination:
-            extracted.rename(destination)
-        return destination, "zip"
-    finally:
-        if archive.exists():
-            archive.unlink()
+    return _fetch_lvgl(destination, release, cancel_event, progress_callback), "zip"
 
 
 def _extract_zip(archive: Path, destination: Path, expected_file: str) -> None:
     """Safely unpack an archive into destination, accepting one top directory."""
-    staging = destination.parent / f".{destination.name}.extracting"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.extracting-", dir=destination.parent))
     try:
         with zipfile.ZipFile(archive) as bundle:
             staging_root = staging.resolve()
             for item in bundle.infolist():
                 target = (staging_root / item.filename).resolve()
-                if not str(target).startswith(str(staging_root) + "\\") and target != staging_root:
+                if not target.is_relative_to(staging_root):
                     raise ValueError("下载的工具链压缩包包含不安全路径")
             bundle.extractall(staging)
         source = staging
