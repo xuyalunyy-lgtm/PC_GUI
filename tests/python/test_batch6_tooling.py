@@ -97,8 +97,10 @@ class LineEndingTests(unittest.TestCase):
 
         if not shutil.which("git") or not (normalize_eol.ROOT / ".git").exists():
             self.skipTest("not a git checkout")
+        # After patch.dict restores os.environ, the Windows process block
+        # can lack empty values still present in Python (e.g. GIT_CONFIG_VALUE_0).
         listing = subprocess.run(["git", "ls-files", "--eol"], cwd=normalize_eol.ROOT,
-                                 capture_output=True, text=True, check=True).stdout
+                                 env=os.environ.copy(), capture_output=True, text=True, check=True).stdout
         offenders = [line.split("\t", 1)[-1] for line in listing.splitlines()
                      if line.split()[0] in ("i/crlf", "i/mixed") and "attr/-text" not in line]
         self.assertEqual(offenders, [], "text files must be committed with LF; see .gitattributes")
