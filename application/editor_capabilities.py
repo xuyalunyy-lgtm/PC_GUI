@@ -70,7 +70,7 @@ class WidgetTypeCapability:
 
 
 # 编辑器元数据：保留但不作为生成错误。
-EDITOR_ONLY_FIELDS = frozenset({"locked", "agent_notes"})
+EDITOR_ONLY_FIELDS = frozenset({"locked", "agent_notes", "simulator_data"})
 
 # 本轮属性面板覆盖的字段（与 WASM∩当前生成器共同支持的交集用于可编辑）。
 _COMMON_GEOMETRY = (

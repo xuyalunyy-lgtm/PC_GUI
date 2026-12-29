@@ -653,6 +653,16 @@ def validate_spec(data: dict[str, Any], _skip_events: bool = False) -> None:
         ids.add(wid)
         if widget.get("type") not in allowed:
             raise ValueError(f"unsupported widget type: {widget.get('type')}")
+        if "simulator_data" in widget:
+            from domain.simulator_data import series_problem
+            sequences = widget["simulator_data"]
+            if not isinstance(sequences, dict) or not sequences:
+                raise ValueError(f"{wid}.simulator_data 需要按属性配置模拟数据")
+            if "text" in sequences and "options" in sequences:
+                raise ValueError(f"{wid} 的文字和选项不能同时轮播")
+            for prop, series in sequences.items():
+                if problem := series_problem(widget, prop, series):
+                    raise ValueError(f"{wid}.simulator_data.{prop} · {problem}")
         if widget.get("type") == "component" and not widget.get("component"):
             raise ValueError(f"{wid} of type component requires a component name")
         if "component" in widget and not isinstance(widget["component"], str):

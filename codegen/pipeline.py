@@ -20,6 +20,7 @@ from codegen.project_files import delivery_files, write_generated, write_user_fi
 from domain.display_profile import project_for_display
 from domain.lvgl_targets import project_target, unsupported_widget_setting
 from domain.project import normalize_project, validate_project, validate_spec
+from domain.simulator_data import without_simulator_data
 from infrastructure.assets import materialize_dependencies
 from infrastructure.project_assets import ProjectAssets
 
@@ -258,6 +259,9 @@ def prepare_generation_target(
     validate_v2_spec: bool = False,
 ) -> PreparedGeneration:
     """Validate, normalize once, scale for display target, and compute device manifest."""
+    # Native previews already captured their series in PreviewHooks. Neither the
+    # device IR/cache keys nor the project's font subsets should see raw samples.
+    spec = without_simulator_data(spec)
     if validate_v2_spec:
         validate_spec(spec)
         design = normalize_project(spec, copy_data=False)

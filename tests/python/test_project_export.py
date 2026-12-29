@@ -50,6 +50,46 @@ class ProjectExportTests(unittest.TestCase):
         path.write_bytes(raw)
         return path
 
+    @patch.dict(os.environ, {"AGENT_GUI_EXPORT_CACHE_DIR": "0"})
+    def test_simulator_series_leave_device_files_fonts_and_receipts_identical(self):
+        from application.firmware_delivery import publish_firmware_delivery
+        from application.project_diagnostics import diagnose_project
+        from application.resource_budget import detailed_resource_report
+        from infrastructure.project_assets import ProjectAssets
+
+        def snapshot(spec, folder):
+            out = self.root / folder / "ui"
+            with prepare_export(out, spec, emit=lambda stage: generate(spec, stage)) as prepared:
+                publish_files(prepared.files, output=out)
+                result = publish_firmware_delivery(out, prepared)
+                self.assertIn("delivery_path", result, result)
+            return {path.relative_to(out.parent): file_digest(path)
+                    for path in out.parent.rglob("*") if path.is_file()}
+
+        for api, release in ((2, "8.4.0"), (4, "9.5.0")):
+            with self.subTest(release=release):
+                plain = _project(api)
+                plain.update(lvgl_version=release[0], lvgl_release=release)
+                plain["pages"][0]["widgets"] = [
+                    {"id": "reading", "type": "label", "text": "Live",
+                     **({"binding": {"text": "device.name"}} if api == 4 else {})},
+                    {"id": "slot", "type": "component", "component": "panel"},
+                ]
+                plain["components"] = [{"name": "panel", "width": 190, "height": 40, "widgets": [
+                    {"id": "body", "type": "table", "text": "Sensor|Online"},
+                ]}]
+                demo = copy.deepcopy(plain)
+                demo["pages"][0]["widgets"][0]["simulator_data"] = {
+                    "text": {"preset": "custom", "values": ["试验一", "试验二"], "interval_ms": 1250}}
+                demo["components"][0]["widgets"][0]["simulator_data"] = {
+                    "display": {"preset": "thermal", "values": ["温度|25", "温度|36"], "interval_ms": 800}}
+                saved = copy.deepcopy(demo)
+                self.assertEqual(diagnose_project(demo), diagnose_project(plain))
+                assets = ProjectAssets()
+                self.assertEqual(detailed_resource_report(demo, assets), detailed_resource_report(plain, assets))
+                self.assertEqual(snapshot(demo, release + "-demo"), snapshot(plain, release + "-plain"))
+                self.assertEqual(demo, saved)
+
     def test_stale_export_cannot_replace_a_newer_delivery(self):
         from application.firmware_delivery import publish_firmware_delivery
         spec = _project()

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from domain.generation import resolve_generation_target
+from domain.simulator_data import without_simulator_data
 from infrastructure.project_assets import ProjectAssets, iter_asset_refs, normalize_asset_name
 
 # Compatibility exports: shared rules live below the CLI/generator entry point.
@@ -1385,6 +1386,7 @@ def generate_project(spec: dict[str, Any], out: Path, preserve: bool = False, em
         from codegen.generate_v2 import generate_v2
         paths = generate_v2(project, out, preserve_user=True, live_preview=live_preview, embed_lvgl_font=embed_lvgl_font, resources=resources, per_size_fonts=per_size_fonts)
         return _append_board_scaffold(project, out, paths, board_target=board_target, api=api)
+    project = without_simulator_data(project)
     validate_project(project)
     return _generate_project_v1(project_for_display(project), out, preserve=preserve, embed_lvgl_font=embed_lvgl_font, live_preview=live_preview, resources=resources)
 
@@ -1437,6 +1439,7 @@ def generate(spec: dict[str, Any], out: Path, preserve: bool = False, embed_lvgl
     """Generate a project; ``per_size_fonts=False`` keeps every character in every packaged font size (simulator builds)."""
     if is_project_spec(spec) or "display_target" in spec or "image_variants" in spec:
         return generate_project(spec, out, preserve, embed_lvgl_font, live_preview, generator_api_version=generator_api_version, resources=resources, board_target=board_target, per_size_fonts=per_size_fonts)
+    spec = without_simulator_data(spec)
     project = normalize_project(spec)
     api = resolve_generation_target(project, generator_api_version)
     if project.get("framework") == "lvgl" and api == 3:

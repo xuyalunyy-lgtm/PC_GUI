@@ -10,6 +10,11 @@ DEFAULT_SAMPLES = (24, 38, 32, 56, 47, 72, 64, 81)
 DEFAULT_TABLE = "参数|数值\n温度|24 °C\n转速|1200"
 
 
+def valid_chart_sample(value: Any) -> bool:
+    # LVGL 8.4 uses INT16_MAX for a missing point.
+    return type(value) is int and -32768 <= value <= 32766
+
+
 def led_is_on(checked: bool | None, value: int | None) -> bool:
     """An explicit checked flag takes precedence over the legacy numeric mirror."""
     return bool(checked) if checked is not None else bool(int(value or 0))
@@ -92,9 +97,8 @@ def widget_content(widget: dict[str, Any]) -> WidgetContent | None:
         return RichText(tuple(result))
     if kind == "chart":
         samples = widget.get("samples", [])
-        # v8 uses uint16_t for the count and reserves INT16_MAX for missing points.
         if (not isinstance(samples, list) or len(samples) == 1 or len(samples) > 65535
-                or any(type(point) is not int or not -32768 <= point <= 32766 for point in samples)):
+                or not all(map(valid_chart_sample, samples))):
             raise ValueError(f"{widget.get('id')}.samples：请输入 2–65535 个 -32768 至 32766 的整数，或留空")
         if not samples:
             return None
