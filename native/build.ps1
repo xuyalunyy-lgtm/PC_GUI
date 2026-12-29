@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 64)]
-    [int]$Jobs = 6
+    [int]$Jobs = 6,
+    # An empty staging directory supplied by package-windows.ps1.
+    [string]$PortableOutput
 )
 
 Set-StrictMode -Version Latest
@@ -20,6 +22,13 @@ $ctest = Join-Path $cmakeBin 'ctest.exe'
 $ninja = Join-Path $root 'runtime/toolchain/ninja-1.13.2/ninja.exe'
 $studio = Join-Path $build 'native-studio'
 $app = Join-Path $build 'native-preview-app'
+if ($PortableOutput) {
+    $app = [IO.Path]::GetFullPath($PortableOutput)
+    if (!$app.StartsWith("$build\windows\", [StringComparison]::OrdinalIgnoreCase) -or
+        (Test-Path -LiteralPath $app)) {
+        throw 'Use a fresh portable staging directory under build/windows.'
+    }
+}
 $previews = [ordered]@{ '84' = '8.4.0'; '95' = '9.5.0' }
 $fonts = @('SourceHanSansSC-Regular.otf', 'LICENSE-SourceHanSansSC.txt')
 
@@ -51,12 +60,12 @@ function Copy-StudioFiles([string]$Source, [string]$Destination, [string[]]$File
     }
 }
 
-function Build-StudioTarget([string]$Source, [string]$Output, [string]$Release) {
+function Build-StudioTarget([string]$Source, [string]$Output, [string]$Release, [switch]$Portable) {
     New-StudioDirectory $Output
     $options = @(
         '-S', $Source, '-B', $Output, '-G', 'Ninja',
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=$ninja", "-DCMAKE_PREFIX_PATH:PATH=$deps",
-        '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=ON'
+        '-DCMAKE_BUILD_TYPE=Release', "-DBUILD_TESTING:BOOL=$(!$Portable)"
     )
     if ($Release) {
         $options += @(
@@ -65,11 +74,13 @@ function Build-StudioTarget([string]$Source, [string]$Output, [string]$Release) 
             '-DPREVIEW_KERNEL_ONLY=OFF'
         )
     } else {
-        $options += "-DCMAKE_CXX_COMPILER:FILEPATH=$mingw/c++.exe"
+        $options += @("-DCMAKE_CXX_COMPILER:FILEPATH=$mingw/c++.exe", "-DSTUDIO_PORTABLE:BOOL=$([bool]$Portable)")
     }
     Invoke-StudioTool $cmake $options
     Invoke-StudioTool $cmake @('--build', $Output, '--parallel', $Jobs)
-    Invoke-StudioTool $ctest @('--test-dir', $Output, '--output-on-failure', '--no-tests=error')
+    if (!$Portable) {
+        Invoke-StudioTool $ctest @('--test-dir', $Output, '--output-on-failure', '--no-tests=error')
+    }
 }
 
 function Test-StudioDeployment([string]$Directory) {
@@ -126,18 +137,23 @@ try {
     }
     Copy-StudioFiles (Join-Path $root 'fonts') (Join-Path $studio 'fonts') $fonts
     Build-StudioTarget $PSScriptRoot $studio ''
+    $editor = $studio
+    if ($PortableOutput) {
+        $editor = Join-Path $build 'native-portable'
+        Build-StudioTarget $PSScriptRoot $editor '' -Portable
+    }
 } finally {
     foreach ($key in $saved.Keys) {
         [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process')
     }
 }
 
-# Only the files needed by this development build. Never touch the release directory.
-Copy-StudioFiles $studio $app @('LVGLStudio.exe', 'preview84.exe', 'preview95.exe')
+Copy-StudioFiles $editor $app @('LVGLStudio.exe')
+Copy-StudioFiles $studio $app @('preview84.exe', 'preview95.exe')
 Copy-StudioFiles (Join-Path $studio 'fonts') (Join-Path $app 'fonts') $fonts
 Copy-StudioFiles $qtBin $app @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll')
 Copy-StudioFiles $mingw $app @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')
 Copy-StudioFiles (Join-Path $plugins 'platforms') (Join-Path $app 'platforms') @('qwindows.dll', 'qoffscreen.dll')
 Copy-StudioFiles (Join-Path $plugins 'imageformats') (Join-Path $app 'imageformats') @('qjpeg.dll','qgif.dll')
 Test-StudioDeployment $app
-Write-Output "Development build verified: $(Join-Path $app 'LVGLStudio.exe')"
+Write-Output "Qt editor and preview workers verified: $(Join-Path $app 'LVGLStudio.exe')"

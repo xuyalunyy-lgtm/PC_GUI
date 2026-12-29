@@ -177,7 +177,7 @@ void SimulatorWindow::compile(){
     message->setText("正在按清单编译并链接 LVGL "+project["lvgl"].toString()+"…");
     auto env=QProcessEnvironment::systemEnvironment();
     env.insert("PATH",QDir::toNativeSeparators(QFileInfo(gcc).absolutePath())+";"+env.value("PATH"));
-    env.insert("TMP",workspace->path());env.insert("TEMP",workspace->path());
+    for(auto key:{"TMP","TEMP","TMPDIR"})env.insert(key,".");
     compiler.setProcessEnvironment(env);compiler.setWorkingDirectory(workspace->path());
 #ifdef Q_OS_WIN
     job=CreateJobObjectW(nullptr,nullptr);

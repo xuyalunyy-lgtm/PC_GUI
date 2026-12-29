@@ -1,6 +1,14 @@
 # LVGL 可视化开发工具
 
-面向 Windows 的 LVGL 界面编辑器，支持 8.4.0 和 9.5.0 的离线预览、JSON 工程编辑与 C 源码生成。默认的 Windows 完整一体版内置 Native SDK，无需另装 SDK、Python 或 Node.js。
+**Qt 新编辑器 LVGLStudio 是本机默认正式版，后续只迭代 [native/](native/README.md)。** 支持 Windows x64 下的 LVGL 8.4.0 和 9.5.0 原生预览、C 代码导出和离线编译验证。
+
+- 本机启动 [LVGLStudio.exe](build/windows/dist/LVGLStudio/LVGLStudio.exe)。
+- 分享时只发 [LVGLStudio-windows-x64.zip](build/windows/LVGLStudio-windows-x64.zip)。完整解压后双击 `LVGLStudio.exe`，无需另装 SDK。ZIP 不含个人影集素材。
+- 在仓库根目录执行 `pwsh -NoProfile -File native/package-windows.ps1` 重新打包。详见[构建与验证](native/README.md#从源码构建)。
+
+## 旧版 LVGLGui 历史参考
+
+以下章节仅适用于旧版 Python 和 WebView2 编辑器。旧版源码保留供查阅。部分旧版功能尚未迁移，详见 [Qt 版当前边界](native/README.md#当前边界)。
 
 产品范围与优先级见[项目大纲与实施路线](docs/project_outline.md)。Windows 主线的改造顺序、验收和回退条件见 [Windows 编辑器重构实施方案](docs/windows_refactor.md)。
 
@@ -8,7 +16,7 @@
 
 ### 选择启动方式
 
-**分享正式版只需发送 `build/windows/LVGLGui-windows-x64.zip`。** 对方完整解压后，双击 `LVGLGui.exe` 即可使用编辑器和原生模拟器。保留 EXE 旁的 `_internal/` 和 `runtime/`，目标电脑需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
+旧版分发包为 `LVGLGui-windows-x64.zip`。完整解压后，双击 `LVGLGui.exe` 即可使用旧版编辑器和原生模拟器。保留 EXE 旁的 `_internal/` 和 `runtime/`，目标电脑需要 Windows x64、.NET Framework 4.6.2+ 和 Microsoft Edge WebView2 Runtime。
 
 | 使用场景 | 操作 | 包含的能力 |
 |---|---|---|
@@ -22,7 +30,7 @@
 
 未配置的空列表、空白或使用初始示例数据的表格、图表、进度条、圆弧、仪表、刻度和指示灯，默认每 3 秒轮播「平稳运行」「高负载」「异常告警」。自动示例会跳过已有子项、绑定、外部控制或事件驱动的控件。取消勾选「设计工具 → 原生模拟器数据轮播」并重新启动原生验证即可对照原值。手动设置随工程保存，轮播仅用于原生模拟器，正式导出不包含模拟数据。
 
-准备好[打包环境](docs/packaging.md)后，执行 `.\build\package-venv\Scripts\python.exe scripts/package_windows.py` 即可生成完整一体版。日常构建省略 `--output`，每次成功发布都在 `build/windows/` 更新同一套程序目录、ZIP 和校验文件，只保留最新正式版。
+旧版 Python 打包流程仅供[历史参考](docs/packaging.md)。
 
 ### 第一次从示例生成 C
 

@@ -2,18 +2,75 @@
 #include "exporter.h"
 #include "media.h"
 #include "qt_chinese.h"
+#include "simulator.h"
 #include <QApplication>
 #include <QAction>
 #include <QFileInfo>
 #include <QDir>
 #include <QDockWidget>
+#include <QEventLoop>
 #include <QStyleFactory>
 #include <QTextStream>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <cstring>
+
+namespace {
+int verifyPackageVersion(const QString &version) {
+    studio::Document doc;
+    auto project=studio::exampleProject();
+    project["lvgl"]=version;
+    QString error;
+    if(!doc.load(project,&error)){
+        QTextStream(stderr)<<"LVGL "<<version<<" 自检工程载入失败。"<<error<<Qt::endl;
+        return 2;
+    }
+    doc.setSample({88,true,false});
+
+    // Verifier exports production sources, builds the entire manifest and
+    // compares the independent runner against the preview on every page.
+    QEventLoop check;
+    studio::Verifier verifier;
+    QObject::connect(&verifier,&studio::Verifier::progress,&check,[](const QString &message){
+        QTextStream(stdout)<<message<<Qt::endl;
+    });
+    QObject::connect(&verifier,&studio::Verifier::completed,&check,[&](bool ok,const QString &message){
+        if(ok)QTextStream(stdout)<<message<<Qt::endl;
+        else QTextStream(stderr)<<"[LVGL "<<version<<"] "<<message<<Qt::endl;
+        check.exit(ok?0:3);
+    });
+    QTimer::singleShot(0,&check,[&]{verifier.start(doc);});
+    if(int status=check.exec())return status;
+
+    // Exercise the interactive simulator's separate export and executable.
+    // Let receive() return before closing the window and reaping the runner.
+    QTextStream(stdout)<<"正在启动 LVGL "<<version<<" 独立模拟器…"<<Qt::endl;
+    QEventLoop firstFrame;
+    studio::SimulatorWindow simulator(doc);
+    QObject::connect(&simulator,&studio::SimulatorWindow::error,&firstFrame,[&](const QString &message){
+        QTextStream(stderr)<<"[LVGL "<<version<<"] 独立模拟器失败。"<<message<<Qt::endl;
+        firstFrame.exit(4);
+    });
+    QObject::connect(&simulator,&studio::SimulatorWindow::presented,&firstFrame,[&]{
+        if(!simulator.ready()||simulator.pageId()!=doc.pageId()||simulator.depth()!=1
+            ||simulator.image().size()!=doc.size()){
+            QTextStream(stderr)<<"[LVGL "<<version<<"] 独立模拟器首帧或页面栈无效。"<<Qt::endl;
+            firstFrame.exit(5);
+        }else firstFrame.quit();
+    });
+    simulator.show();
+    QTimer::singleShot(0,&simulator,&studio::SimulatorWindow::start);
+    const int status=firstFrame.exec();
+    simulator.close();
+    return status;
+}
+}
 
 int main(int argc,char **argv) {
+    const bool packageCheck=argc>1&&std::strcmp(argv[1],"--verify-package")==0;
+    if(packageCheck)qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc,argv);
+    if(packageCheck)qputenv("QT_QPA_FONTDIR",(app.applicationDirPath()+"/fonts").toUtf8());
     studio::ChineseQtTranslator qtChinese;
     app.installTranslator(&qtChinese);
     app.setOrganizationName("LVGLStudio");
@@ -21,6 +78,26 @@ int main(int argc,char **argv) {
     app.setApplicationDisplayName("LVGL 界面设计器");
     app.setStyle(QStyleFactory::create("Fusion"));
     QStringList args=app.arguments();
+    if(packageCheck){
+        if(args.size()!=2){
+            QTextStream(stderr)<<"用法：LVGLStudio.exe --verify-package"<<Qt::endl;
+            return 1;
+        }
+        app.setQuitOnLastWindowClosed(false);
+        QTemporaryDir scratch;
+        if(!scratch.isValid()){
+            QTextStream(stderr)<<"自检临时目录无法创建。"<<scratch.errorString()<<Qt::endl;
+            return 1;
+        }
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,scratch.path());
+        for(const auto &version:QStringList{"8.4.0","9.5.0"}){
+            if(int status=verifyPackageVersion(version))return status;
+            QTextStream(stdout)<<"LVGL "<<version<<" 独立模拟器首帧正常，已关闭。"<<Qt::endl;
+        }
+        QTextStream(stdout)<<"离线包双版本自检通过。"<<Qt::endl;
+        return 0;
+    }
     if(args.size()==4&&args[1]=="--convert-project"){
         QString error;
         if(QFileInfo::exists(args[3])){

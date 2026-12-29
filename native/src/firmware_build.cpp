@@ -1,13 +1,42 @@
 #include "firmware_build.h"
+#include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QtEndian>
+#if defined(Q_OS_WIN) && !defined(STUDIO_DEV_ROOT)
+#include <qt_windows.h>
+#endif
 
 namespace studio {
+#ifndef STUDIO_DEV_ROOT
+// MinGW ld cannot reopen non-ASCII absolute paths passed by collect2.
+// Give it short, relative library names in the private build workspace.
+// The compiler and headers stay in place. No installation or shared cache.
+static bool stageLinkInputs(const QString &sdk, const QString &lvglArchive, const QDir &work)
+{
+    if (!work.mkdir("link")) return false;
+    const auto stage = [&work](const QString &source) {
+        const auto dest = work.filePath("link/" + QFileInfo(source).fileName());
+#ifdef Q_OS_WIN
+        if (CreateHardLinkW(qUtf16Printable(QDir::toNativeSeparators(dest)),
+                            qUtf16Printable(QDir::toNativeSeparators(source)), nullptr))
+            return true;
+#endif
+        // A temporary directory on a different drive needs real copies.
+        return QFile::copy(source, dest);
+    };
+    QDirIterator files(sdk + "/mingw", {"*.a", "*.o"}, QDir::Files | QDir::NoSymLinks,
+                       QDirIterator::Subdirectories);
+    while (files.hasNext()) if (!stage(files.next())) return false;
+    return stage(lvglArchive);
+}
+#endif
+
 bool firmwareBuild(const QString &version, const QString &directory, bool simulator,
                    QString *compiler, QStringList *args, QString *error, QStringList *moduleArgs,
                    qint64 *sourceBytes)
@@ -27,6 +56,7 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
     if (directory.isEmpty() || !QFileInfo(directory).isDir())
         return fail("找不到编译工作目录。请检查临时目录权限。");
 
+#ifdef STUDIO_DEV_ROOT
     const QString root = QString::fromUtf8(STUDIO_DEV_ROOT);
     const QString gcc = root + "/build/native-deps/Tools/mingw1310_64/bin/gcc.exe";
     const QString entry = root + (simulator ? "/native/preview/simulator_main.c" : "/native/export/verify_main.c");
@@ -34,6 +64,15 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
     const QString lvgl = root + "/runtime/lvgl-" + version;
     const QString library = root + "/build/native-preview-qt" +
         (v8 ? "84/lib/liblvgl.a" : "95/lvgl/lib/liblvgl.a");
+#else
+    // Never fall back to the build machine or a compiler from the user's PATH.
+    const QString sdk = QCoreApplication::applicationDirPath() + "/sdk";
+    const QString gcc = sdk + "/mingw/bin/gcc.exe";
+    const QString config = sdk + "/studio";
+    const QString entry = config + (simulator ? "/simulator_main.c" : "/verify_main.c");
+    const QString lvgl = sdk + "/lvgl-" + version;
+    QString library = lvgl + "/liblvgl.a";
+#endif
     const QString firmware = QDir(directory).absoluteFilePath("output/firmware") + '/';
     const auto base = QFileInfo(firmware).canonicalFilePath();
     const auto generated = [&base](const QFileInfo &file) {
@@ -77,7 +116,7 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
         const QFileInfo file(path);
         if (!file.isFile() || !file.isReadable() || file.size() == 0)
             return fail("找不到或无法读取 LVGL " + version +
-                        " 开发版编译依赖。请在源码工程中重新运行 native/build.ps1。\n" +
+                        " 编译依赖。请完整解压一体版，或重新构建开发环境。\n" +
                         QDir::toNativeSeparators(path));
     }
 
@@ -89,6 +128,14 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
                        "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_LVGL_H_INCLUDE_SIMPLE",
                        "-DLV_KCONFIG_IGNORE", "-I" + config, "-isystem", lvgl, "-Ioutput/firmware"};
     if (v8) *args << "-DPREVIEW_LVGL8=1";
+#ifndef STUDIO_DEV_ROOT
+    if (sdk.toUtf8().size() != sdk.size()) {
+        if (!stageLinkInputs(sdk, library, QDir(directory)))
+            return fail("无法在临时编译目录准备链接库，请检查可用空间和写入权限。");
+        *args << "-B./link/" << "-L./link/";
+        library = "link/liblvgl.a";
+    }
+#endif
     QString module = "@studio_sources.rsp";
     if (moduleArgs && !simulator) {
         *moduleArgs = *args;

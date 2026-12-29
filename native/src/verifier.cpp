@@ -83,7 +83,7 @@ void Verifier::start(const Document &source){
     const QString worker=app+(source.version()=="8.4.0"?"/preview84.exe":"/preview95.exe");
     for(const auto &path:{worker,app+"/fonts/SourceHanSansSC-Regular.otf"}){
         if(!QFileInfo(path).isFile()){
-            finish(false,"缺少核对所需的预览程序或字体，请重新构建完整开发版。\n"+QDir::toNativeSeparators(path));return;
+            finish(false,"缺少核对所需的预览程序或字体，请检查应用目录是否完整。\n"+QDir::toNativeSeparators(path));return;
         }
     }
     snapshot=source.verificationSnapshot();
@@ -174,7 +174,8 @@ void Verifier::launch(const QString &program,const QStringList &args,bool compil
     auto child=new QProcess(this);process=child;
     auto env=QProcessEnvironment::systemEnvironment();
     env.insert("PATH",QDir::toNativeSeparators(tools)+QDir::listSeparator()+env.value("PATH"));
-    for(auto key:{"TMP","TEMP","TMPDIR"})env.insert(key,QDir::toNativeSeparators(workspace->path()));
+    // The child works in its own temporary directory. Keep ld inputs relative.
+    for(auto key:{"TMP","TEMP","TMPDIR"})env.insert(key,".");
     child->setProcessEnvironment(env);child->setWorkingDirectory(workspace->path());
 #ifdef Q_OS_WIN
     // Include compiler subprocesses in cancellation, even if the editor closes.

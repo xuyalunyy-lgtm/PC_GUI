@@ -830,7 +830,7 @@ void Window::refreshTitle(){
     const auto title=doc.page()["name"].toString().trimmed();
     activePage->setText(" /  "+activePage->fontMetrics().elidedText(title,Qt::ElideRight,150));
     activePage->setToolTip(title);
-    setWindowTitle((doc.dirty()?"* ":"")+name+"   ·   LVGL 界面设计器   |   原生开发版");
+    setWindowTitle((doc.dirty()?"* ":"")+name+"   ·   LVGL 界面设计器");
     const bool edit=doc.mode()!=Document::Running;
     undoAction->setEnabled(edit&&doc.undo.canUndo());redoAction->setEnabled(edit&&doc.undo.canRedo());
     stateLabel->setText(QString("%1 × %2    %3")

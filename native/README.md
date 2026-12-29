@@ -1,8 +1,8 @@
-# LVGL 界面设计器 · 原生开发版
+# LVGL 界面设计器 · Qt 原生版
 
-这是与原有 LVGLGui 并行开发的 Windows 工作台。新建工程默认保存为单文件 `.lvgs`，也可以继续读写原生版 JSON 工程。旧工程继续用原应用打开。程序、用户设置和开发构建目录均与旧版分开。
+**本机默认启动 [LVGLStudio.exe](../build/windows/dist/LVGLStudio/LVGLStudio.exe)，后续只迭代 Qt 版。** 新建工程默认保存为单文件 `.lvgs`，也可读写原生版 JSON 工程。旧版 LVGLGui 源码保留供查阅，旧版工程仍需用原应用打开。
 
-在本机运行 [LVGLStudio.exe](../build/native-preview-app/LVGLStudio.exe)。桌面程序和两个预览进程使用 C++、Qt 和原生 LVGL。窗口标题显示“原生开发版”。请保留整个开发目录，独立验证还需要本工作区的构建工具和两套 LVGL。
+分享时只需发送 [LVGLStudio-windows-x64.zip](../build/windows/LVGLStudio-windows-x64.zip)。在 Windows x64 上完整解压后双击 `LVGLStudio.exe`，保留同目录下的两个预览程序、DLL、`sdk/`、`fonts/`、`platforms/` 和 `imageformats/`。无需另装 Qt、编译器或 SDK。
 
 ## 工作台与工程文件
 
@@ -49,9 +49,9 @@
 
 选择 **工程 → 国漫影集**，按 **F5** 从首页进入试运行。也可以运行 `LVGLStudio.exe --run-album` 直接开始。先点作品，再点海报、壁纸、动图或视频，最后点缩略图进入详情。每一层的“返回”只退一级。右上角显示当前层级，仿真监视面板显示实际页面栈深度。F5 暂停或继续，Shift+F5 结束。设计时可从左侧页面列表直达任一项，拖动列表与图层之间的分隔线调节高度。
 
-本机的[示例工程](../build/native-preview-app/examples/album.lvgs)为 640 × 480，默认以 100% 显示。可用 `LVGLStudio.exe --simulate-album` 同时打开编辑器和独立模拟器。工程包含 1 个首页、6 个作品页、10 个分类列表和 21 个详情页。首页用三列网格展示作品。带“视频”标记的《明日方舟》和《原神》共收录 3 段视频，另外 4 部作品包含 10 张静图和 8 段动图。每个缩略图和标题共用一个点击区域。从工程菜单加载的是可编辑副本，请另存自己的修改。
+本机的[示例工程](../build/windows/dist/LVGLStudio/examples/album.lvgs)为 640 × 480，默认以 100% 显示。可用 `LVGLStudio.exe --simulate-album` 同时打开编辑器和独立模拟器。工程包含 1 个首页、6 个作品页、10 个分类列表和 21 个详情页。首页用三列网格展示作品。带“视频”标记的《明日方舟》和《原神》共收录 3 段视频，另外 4 部作品包含 10 张静图和 8 段动图。每个缩略图和标题共用一个点击区域。从工程菜单加载的是可编辑副本，请另存自己的修改。
 
-**本地素材与源码分开存放。** 工程内嵌缩放后的图片、动图帧和原始 MP4，关闭程序后可直接重开，无需原目录。源码和默认自动测试不含个人素材。若本机尚无影集，点“国漫影集”会弹出目录选择框。也可用“工程 → 从素材目录创建四级影集…”导入另一组素材。
+**本机保留 `examples/album.lvgs`，分享 ZIP 不含个人素材。** 工程内嵌缩放后的图片、动图帧和原始 MP4，关闭程序后可直接重开，无需原目录。若本机尚无影集，点“国漫影集”会弹出目录选择框。也可用“工程 → 从素材目录创建四级影集…”导入另一组素材。
 
 导入器递归读取文件名形如 `作品名-素材名.jpg` 的 JPG、JPEG、PNG、GIF 或 MP4。MP4 进入“视频”，多帧图进入“动图”，其余按素材名是否含“壁纸”分到壁纸或海报。此模板最多展示 6 部作品，每部 4 类、每类 3 项。MP4 文件合计上限 96 MiB。命令行可用 `LVGLStudio.exe --make-album <素材目录> <新工程.lvgs>`，输出文件必须尚不存在。
 
@@ -98,6 +98,15 @@ pwsh -NoProfile -File .\native\build.ps1 -Jobs 6
 
 脚本按需下载并校验 Qt 6.8.3 和 MinGW 13.1，放入 `build/native-deps`。分别构建两版预览进程、工作台和测试，全部成功后部署到 `build/native-preview-app`。最后仅保留系统 PATH，在离屏模式下启动开发版并检查两版预览。它不修改已发布的目录、ZIP 或系统环境变量。
 
+在仓库根目录依次执行以下命令，打包正式版并验证随包工具链。
+
+```powershell
+pwsh -NoProfile -File native/package-windows.ps1
+.\build\windows\dist\LVGLStudio\LVGLStudio.exe --verify-package
+```
+
+正式版目录为 `build/windows/dist/LVGLStudio/`。分发包 `LVGLStudio-windows-x64.zip` 和校验文件 `LVGLStudio-windows-x64.zip.sha256` 位于 `build/windows/`。`--verify-package` 使用包内 SDK 分别编译验证 LVGL 8.4.0 和 9.5.0。
+
 | 目录 | 主要职责 |
 | --- | --- |
 | [src](src/) | 文档与撤销事务、Qt 编辑器、同画布输入、进程通信与验证任务 |
@@ -124,4 +133,4 @@ pwsh -NoProfile -File .\native\build.ps1 -Jobs 6
 
 布局在编辑和导出时计算，固件接收展开后的坐标和背景框。切换显隐、改变文本不会在固件端触发重新排版。容器不裁切越界子项。父子同时绑定不同显隐信号时会给出诊断。每版独立验证该版的预览和导出首帧，控件在不同 LVGL 版本之间可能有原生样式差异。连续动画、完整输入流程与实际屏幕仍要分别核对。裸机和 RTOS 验证使用主机模拟适配。
 
-多媒体、通用设备数据与场景回放、异常退出后的工程恢复、固件同步回滚、资源试算、离线完整一体包仍需分批实现和验收。开发机离屏测试只用于查回归。按[功能对照清单](validation/PARITY.md)和[六项性能标准](validation/README.md)补齐证据后才能替换旧版。
+多媒体、通用设备数据与场景回放、异常退出后的工程恢复、固件同步回滚、资源试算仍需分批实现和验收。开发机离屏测试只用于查回归，进度见[功能对照清单](validation/PARITY.md)和[六项性能标准](validation/README.md)。
