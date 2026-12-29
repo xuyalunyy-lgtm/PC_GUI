@@ -274,7 +274,7 @@
             <button type="button" id="display-library-open" title="目标屏幕、图片清晰度版本与公共组件" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-frame"/></svg>屏幕适配与组件…</button>
             <button type="button" id="presentation-open" title="浮层、运行主题与时间轴" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-play"/></svg>浮层与动效…</button>
             <button type="button" id="design-review-open" data-cmd="design-review" title="对照参考图检查外观差异" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#icon-review"/></svg>设计校对…</button>
-            <label class="menu-language" title="下次原生验证时，为空白或使用初始数据的展示控件轮播三组模拟数据。关闭可核对工程原值。">原生模拟器数据轮播<input type="checkbox" id="native-demo-data" checked /></label>
+            <label class="menu-language" title="下次原生验证时播放「连接数据」中设置的模拟数据。未配置的空白或默认展示控件自动轮播三组示例。关闭可核对工程原值。">原生模拟器数据轮播<input type="checkbox" id="native-demo-data" checked /></label>
           </div>
         </details>
         <button type="button" id="btn-open-drawer" data-drawer-panel="issues" title="打开问题、代码、DSL和日志"><svg class="ui-icon" aria-hidden="true"><use href="#icon-issues"/></svg>问题 <span id="issue-count-total" class="issue-count">0</span></button>
@@ -626,9 +626,10 @@
                 <label data-field="max_value">最大值 <input name="max_value" type="number" /></label>
                 <label data-field="value">当前值 <input name="value" type="number" /></label>
               </div>
-              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接设备数据…</button>
+              <button type="button" id="btn-binding-wizard" aria-describedby="binding-entry-hint">连接数据…</button>
               <p id="binding-entry-hint" class="panel-hint"></p>
             </details>
+            <button type="button" id="btn-simulator-data" hidden>连接数据 · 仅模拟…</button>
             <details class="prop-group" data-group="event">
               <summary><span>事件</span><small>触发 · 动作</small></summary>
               <p class="panel-hint">例如：让按钮打开设置页，先选「点击」，再选「跳转页面」和目标页。</p>
@@ -1324,20 +1325,51 @@
     <div class="binding-wizard-card" role="dialog" aria-modal="true" aria-labelledby="binding-wizard-title">
       <header><div><small id="binding-wizard-step-label">步骤 1 / 4</small><h3 id="binding-wizard-title">连接数据</h3></div><button type="button" id="binding-wizard-close" aria-label="关闭">×</button></header>
       <ol class="binding-wizard-steps" aria-label="绑定步骤">
-        <li data-step="1" class="active">选择属性</li><li data-step="2">选择数据点</li><li data-step="3">同步方向</li><li data-step="4">预览确认</li>
+        <li data-step="1" class="active">选择属性</li><li data-step="2">选择数据源</li><li data-step="3" id="binding-mode-title">同步方向</li><li data-step="4">预览确认</li>
       </ol>
       <section class="binding-step" data-step="1">
         <p id="binding-target-summary" class="panel-hint"></p>
-        <label>批量操作 <select id="binding-operation"><option value="bind">连接到同一数据点</option><option value="unbind">解绑共同属性</option><option value="set_ownership">修改数据点归属策略</option></select></label>
+        <label id="binding-operation-row">操作 <select id="binding-operation"><option value="bind">连接数据</option><option value="unbind">解绑共同属性</option><option value="set_ownership">修改数据点归属策略</option></select></label>
         <div id="binding-property-options" class="binding-choice-list"></div>
       </section>
       <section class="binding-step" data-step="2" hidden>
-        <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
-        <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
-        <div id="binding-point-options" class="binding-choice-list"></div>
-        <details id="binding-create-point" class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+        <div class="binding-sources" id="binding-sources" role="group" aria-label="数据源">
+          <button type="button" id="binding-source-device" aria-pressed="true">设备数据点</button>
+          <button type="button" id="binding-source-mock" aria-pressed="false">模拟数据</button>
+        </div>
+        <div id="binding-device">
+          <label class="binding-search">搜索数据点 <input id="binding-point-search" type="search" /></label>
+          <label class="binding-check"><input id="binding-show-incompatible" type="checkbox" /> 显示不兼容项和原因</label>
+          <div id="binding-point-options" class="binding-choice-list"></div>
+          <details id="binding-create-point" class="binding-new-point"><summary>新建数据点</summary><div class="prop-grid"><label>ID<input id="binding-new-id" /></label><label>类型<select id="binding-new-type"><option value="number">数值</option><option value="boolean">布尔</option><option value="string">文本</option><option value="color">颜色</option></select></label><label>访问<select id="binding-new-access"><option value="read">只读</option><option value="write">只写</option><option value="read_write">读写</option></select></label><label>模拟值<input id="binding-new-default" /></label></div></details>
+        </div>
+        <div id="binding-mock" hidden>
+          <div class="binding-mock-fields">
+            <label>模拟数据<select id="binding-mock-preset"></select></label>
+            <label>轮播间隔（秒）<input type="number" id="binding-mock-interval" min="0.2" max="3600" step="0.001" value="3" title="每组显示 0.2 至 3600 秒，最多三位小数" /></label>
+          </div>
+          <label class="binding-search"><span id="binding-mock-hint"></span>
+            <textarea id="binding-mock-values" rows="5" maxlength="34000" spellcheck="false" aria-describedby="binding-mock-error"></textarea>
+          </label>
+          <div class="binding-mock-foot">
+            <span id="binding-mock-count"></span>
+            <button type="button" id="binding-mock-remove" hidden>移除模拟数据</button>
+          </div>
+          <div class="binding-issues" id="binding-mock-error" aria-live="polite"></div>
+        </div>
       </section>
       <section class="binding-step" data-step="3" hidden>
+        <div id="binding-playback" hidden>
+          <strong id="binding-playback-title"></strong>
+          <div id="binding-playback-value"></div>
+          <div class="binding-mock-foot">
+            <span id="binding-playback-position"></span>
+            <div>
+              <button type="button" id="binding-playback-toggle">暂停</button>
+              <button type="button" id="binding-playback-next">下一组</button>
+            </div>
+          </div>
+        </div>
         <div id="binding-mode-options" class="binding-choice-list"></div>
         <label id="binding-ownership-row" hidden>归属策略 <select id="binding-ownership"><option value="external">设备优先</option><option value="ui">用户覆盖优先</option><option value="last_write_wins">最新操作优先</option></select></label>
       </section>
@@ -1347,6 +1379,7 @@
         <div id="binding-target-results" class="binding-target-results"></div>
         <div id="binding-issues" class="binding-issues" aria-live="polite"></div>
       </section>
+      <p class="binding-mock-note" id="binding-mock-note" hidden></p>
       <footer><button type="button" id="binding-wizard-back">上一步</button><span></span><button type="button" id="binding-wizard-cancel">取消</button><button type="button" id="binding-wizard-next" class="primary">下一步</button><button type="button" id="binding-wizard-apply" class="primary" hidden>应用绑定</button></footer>
     </div>
   </div>

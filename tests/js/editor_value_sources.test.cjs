@@ -16,13 +16,16 @@ class Element {
   append(...children) { children.forEach((child) => this.appendChild(child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   addEventListener(name, handler) { this.listeners[name] = handler; }
+  setAttribute(name, value) { this[name] = value; }
   querySelector() { return null; }
-  click() { this.listeners.click(); }
+  querySelectorAll() { return []; }
+  closest() { return this.parent || {}; }
+  click() { (this.onclick || this.listeners.click)(); }
   remove() { this.parent.children = this.parent.children.filter((child) => child !== this); }
   getBoundingClientRect() { return { left: 50, bottom: 80 }; }
 }
 
-function valueSourceHarness() {
+function valueSourceHarness(wizardDeps = {}) {
   const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
   const elements = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), (match) => [match[1], new Element()]));
   const box = new Element(); box.dataset.id = "bound";
@@ -30,6 +33,8 @@ function valueSourceHarness() {
     $: (id) => elements.get(id),
     document: {
       createElement: (tag) => new Element(tag),
+      createElementNS: (namespaceURI, tag) => Object.assign(new Element(tag), { namespaceURI }),
+      createTextNode: (text) => ({ textContent: text }),
       querySelectorAll: (selector) => selector === "#selection .sel-box"
         ? [box] : box.children.filter((child) => child.className === "canvas-value-source-badge"),
     },
@@ -50,6 +55,7 @@ function valueSourceHarness() {
     getBindingWizardState: () => sandbox.bindingWizardState,
     setBindingWizardState: (next) => { sandbox.bindingWizardState = next; },
     commandAsync: sandbox.commandAsync || (async () => ({ ok: true })),
+    ...wizardDeps,
   });
   Object.assign(sandbox, valueSourcesMod, vs, bw);
   return { sandbox, elements, box };
@@ -133,6 +139,132 @@ test("multi-selection only offers shared port types and compatible directions", 
   assert.deepEqual([...properties.keys()], ["value"]);
   assert.equal(sandbox.bindingModeCompatible({ access: "read_write" }, "read", properties.get("value")), false);
   assert.equal(sandbox.bindingModeCompatible({ access: "read_write" }, "write", properties.get("value")), true);
+});
+
+test("mock source keeps the device draft separate, previews groups and sends only typed preview data", async (t) => {
+  const requests = [];
+  const { sandbox } = valueSourceHarness({
+    capturePropertyTarget: () => ({ target_page: "home", target_scope: "", target_ids: ["gauge"] }),
+    commandAsync: async (name, request) => {
+      requests.push({ name, request });
+      return { can_apply: true, plan: request, targets: [{ widget_id: "gauge", status: "added" }] };
+    },
+  });
+  const $ = sandbox.$;
+  sandbox.lastUiState = { selected_ids: ["gauge"], selected_widget: { id: "gauge", type: "bar" } };
+  sandbox.latestRevision = 23;
+  await sandbox.openBindingWizard();
+  t.after(() => sandbox.closeBindingWizard());
+  const state = sandbox.bindingWizardState;
+  state.step = 2; sandbox.renderBindingWizard();
+  assert.equal($("binding-sources").hidden, false);
+  $("binding-new-id").value = "device.load";
+  $("binding-source-mock").click();
+  assert.equal($("binding-device").hidden, true);
+  assert.equal($("binding-mock-preset").value, "temperature");
+  $("binding-mock-preset").value = "battery";
+  $("binding-mock-preset").onchange();
+  assert.deepEqual(state.series.values, [96, 58, 12]);
+  $("binding-mock-values").value = "0\n50\n100";
+  $("binding-mock-values").oninput();
+  assert.equal($("binding-mock-preset").value, "custom");
+  $("binding-mock-interval").value = "0.1";
+  $("binding-mock-interval").oninput();
+  assert.equal($("binding-wizard-next").disabled, true);
+  $("binding-source-device").click();
+  assert.equal($("binding-wizard-next").disabled, false);
+  assert.equal($("binding-new-id").value, "device.load");
+  $("binding-source-mock").click();
+  $("binding-mock-interval").value = "1.25";
+  $("binding-mock-interval").oninput();
+  state.step = 3; sandbox.renderBindingWizard();
+  assert.equal($("binding-playback-value").textContent, "0");
+  $("binding-playback-next").click();
+  assert.equal($("binding-playback-value").textContent, "50");
+  state.step = 4; sandbox.renderBindingWizard();
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [{ name: "preflight_data_binding", request: {
+    operation: "simulate", property: "value", target_page: "home", target_scope: "", target_ids: ["gauge"],
+    base_revision: 23, excluded_ids: [], simulator_data: { preset: "custom", interval_ms: 1250, values: [0, 50, 100] },
+  } }]);
+  assert.equal($("binding-wizard-apply").disabled, false);
+});
+
+test("preview-only component wizard restores stored sequences and removes only the chosen property", async () => {
+  const { sandbox } = valueSourceHarness({
+    capturePropertyTarget: () => ({ target_scope: "dashboard", target_ids: ["plot"] }),
+  });
+  const $ = sandbox.$;
+  const display = { preset: "custom", values: [[0, 1], [2, 3, 4]], interval_ms: 700 };
+  sandbox.lastUiState = { lvgl_release: "8.4.0", selected_ids: ["plot"],
+    selected_widget: { id: "plot", type: "chart", simulator_data: { display } } };
+  $("native-demo-data").checked = false;
+  await sandbox.openBindingWizard(true);
+  assert.equal($("binding-operation-row").hidden, true);
+  const state = sandbox.bindingWizardState;
+  state.step = 2; sandbox.renderBindingWizard();
+  assert.equal($("binding-device").hidden, true);
+  assert.equal($("binding-sources").hidden, true);
+  assert.equal($("binding-mock-values").value, "0, 1\n2, 3, 4");
+  assert.equal($("binding-mock-interval").value, "0.7");
+  assert.match($("binding-mock-note").textContent, /已关闭轮播/);
+  assert.deepEqual(sandbox.bindingWizardRequest().simulator_data, display);
+  assert.equal(sandbox.bindingWizardRequest().target_scope, "component:dashboard");
+  $("binding-mock-remove").click();
+  assert.equal(sandbox.bindingWizardRequest().simulator_data, null);
+  $("binding-mock-remove").click();
+  assert.deepEqual(sandbox.bindingWizardRequest().simulator_data, display);
+  state.step = 3; sandbox.renderBindingWizard();
+  try {
+    const [plot, samples] = $("binding-playback-value").children;
+    assert.equal(plot.tagName, "svg");
+    assert.equal(plot.children[0].points.split(" ").length, 2);
+    assert.equal(samples.textContent, "0, 1");
+    $("binding-playback-next").click();
+    assert.equal($("binding-playback-value").children[0].children[0].points.split(" ").length, 3);
+  } finally {
+    sandbox.closeBindingWizard();
+  }
+});
+
+test("simulated values preserve types and enforce group, sample, column and interval limits", () => {
+  const { readMockSeries: read, mockPresets } = valueSourceHarness().sandbox;
+  const parse = (kind, text) => read(kind, "custom", text, "0.2").values;
+  assert.deepEqual(parse("boolean", "开\nfalse\n0\n1"), [true, false, false, true]);
+  assert.deepEqual(parse("table", "甲|32\n乙|22\n\n甲|70\n乙|56"), ["甲|32\n乙|22", "甲|70\n乙|56"]);
+  assert.deepEqual(parse("chart", "0,12，1\n-12,2"), [[0, 12, 1], [-12, 2]]);
+  assert.deepEqual(parse("chart", "-32768,32766\n3,4"), [[-32768, 32766], [3, 4]]);
+  assert.throws(() => parse("chart", "0,32767\n1,2"), /32766/);
+  assert.deepEqual(parse("options", "开\n关\n\n一\n二"), ["开\n关", "一\n二"]);
+  assert.ok(mockPresets("string").some(([key, , values]) => key === "speed" && values[0].endsWith(" rpm")));
+  assert.throws(() => parse("number", "5\n4.4"), /第 2 组/);
+  assert.throws(() => parse("number", "5\n32768"), /第 2 组/);
+  assert.throws(() => parse("boolean", "开\nunknown"), /第 2 组/);
+  assert.throws(() => parse("color", "#888\n#000000"), /第 1 组/);
+  assert.throws(() => parse("list", "a|b|c\n\nfoo"), /2 列/);
+  assert.throws(() => parse("chart", "1\n2"), /采样/);
+  assert.throws(() => parse("string", "x\n".repeat(65)), /64/);
+  assert.throws(() => read("string", "custom", "a\nb", "3.0001"), /轮播间隔/);
+});
+
+test("multi-selection loads stored series from the active document without confusing same-id widgets on other pages", async () => {
+  const rows = [{ id: "a", type: "switch" }, { id: "b", type: "switch" }];
+  const checked = { preset: "switch", values: [true, false], interval_ms: 2000 };
+  const project = { pages: [
+    { name: "other", widgets: rows },
+    { name: "active", widgets: [rows[0], { ...rows[1], simulator_data: { checked } }] },
+  ] };
+  const { sandbox } = valueSourceHarness({ getSnapshot: () => project });
+  const $ = sandbox.$;
+  sandbox.lastUiState = { current_page: "active", selected_ids: ["a", "b"], widgets: rows };
+  await sandbox.openBindingWizard();
+  const state = sandbox.bindingWizardState;
+  state.step = 2; sandbox.renderBindingWizard();
+  assert.match($("binding-mock-note").textContent, /原配置不同/);
+  assert.equal($("binding-mock-remove").hidden, false);
+  $("binding-mock-remove").click();
+  assert.deepEqual(sandbox.bindingWizardRequest().simulator_data, null);
+  assert.deepEqual(project.pages[1].widgets[1].simulator_data, { checked });
 });
 
 test("automation waits for selection projection and the matching deferred source renderer", async () => {

@@ -755,6 +755,65 @@
     }
   }
 
+  async function verifySimulatorData() {
+    const byId = (id) => document.getElementById(id);
+    const next = () => byId("binding-wizard-next").click();
+    for (const release of ["8.4.0", "9.5.0"]) {
+      const table = release === "8.4.0";
+      const project = {
+        project: "playback_" + release[0], framework: "lvgl", lvgl_version: release[0], lvgl_release: release,
+        screen: {width: 320, height: 240}, initial_page: "main",
+        pages: [{name: "main", widgets: [{id: "sample", type: table ? "table" : "slider", width: 220, height: 100}]}],
+      };
+      await command("open_text", {text: JSON.stringify(project), discard: true});
+      await waitFor(() => bridge.snapshot?.project === project.project, "mock data fixture " + release);
+      await selectWidgets(["sample"]);
+      const entry = byId(table ? "btn-simulator-data" : "btn-binding-wizard");
+      const open = async () => {
+        const group = entry.closest("details");
+        if (group) group.open = true;
+        requireWorkflow(!entry.hidden && !entry.disabled, "Cannot connect simulator data on " + release);
+        entry.click();
+        await waitFor(() => !byId("binding-wizard").hidden, "simulator binding wizard");
+        next();
+      };
+      await open();
+      if (!table) byId("binding-source-mock").click();
+      const preset = byId("binding-mock-preset");
+      requireWorkflow(preset.getClientRects().length, "Missing simulator choices");
+      if (table) {
+        inputValue(byId("binding-mock-values"), "温度|23");
+        requireWorkflow(byId("binding-wizard-next").disabled, "Single frame was accepted");
+        inputValue(byId("binding-mock-values"), "温度|23\n\n温度|35\n电量|75%");
+      } else {
+        preset.value = "battery";
+        preset.dispatchEvent(new Event("change", {bubbles: true}));
+      }
+      inputValue(byId("binding-mock-interval"), "1.25");
+      next();
+      const first = byId("binding-playback-value").textContent;
+      byId("binding-playback-next").click();
+      requireWorkflow(first && byId("binding-playback-value").textContent !== first, "Mock frame did not advance");
+      next();
+      await waitFor(() => !byId("binding-wizard-apply").disabled, "simulator preflight " + release);
+      byId("binding-wizard-apply").click();
+      const saved = () => bridge.snapshot.pages[0].widgets[0].simulator_data?.[table ? "display" : "value"];
+      await waitFor(() => byId("binding-wizard").hidden && saved()?.interval_ms === 1250, "saved simulator settings");
+      requireWorkflow(saved().preset === (table ? "custom" : "battery") && !bridge.snapshot.data_contract,
+        "Simulation changed the device contract");
+      await open();
+      requireWorkflow(!byId("binding-mock-remove").hidden && byId("binding-mock-interval").value === "1.25",
+        "Saved simulator values not restored");
+      byId("binding-mock-remove").click();
+      next();
+      next();
+      await waitFor(() => !byId("binding-wizard-apply").disabled, "remove simulator data");
+      byId("binding-wizard-apply").click();
+      await waitFor(() => byId("binding-wizard").hidden && !saved(), "removed simulator data");
+    }
+    return {ok: true};
+  }
+
   async function verifyFeatureDiscovery() {
     const byId = (id) => document.getElementById(id);
     const palette = byId("command-palette");
@@ -1508,6 +1567,7 @@
       await waitFor(function () { return bridge.snapshot && bridge.options && bridge.options.page; }, "workflow initial sync", 30000);
       postAutomationProgress("workflow_preview_kernels");
       checks.preview_kernels = await verifyPreviewKernels();
+      checks.simulator_data = await verifySimulatorData();
       postAutomationProgress("workflow_feature_discovery");
       checks.feature_discovery = await verifyFeatureDiscovery();
       checks.component_inspector = await verifyComponentInspector();

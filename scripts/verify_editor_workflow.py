@@ -38,7 +38,7 @@ EXIT_ENVIRONMENT = 2
 
 REQUIRED_CHECKS = (
     "workbench_chrome", "workbench_colors", "selection_tools", "design_review",
-    "preview_kernels", "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
+    "preview_kernels", "simulator_data", "feature_discovery", "component_inspector", "project_colors", "command_palette", "palette_keyboard", "shortcut_redo", "page_panel",
     "ime_navigation", "starter_canvas", "component_impact", "getting_started",
     "mode_commit", "mode_validation", "preview_mode_switch", "preview_switch_clicks", "dsl_validation", "preview_render", "preview_edit_history", "inspector_layout", "preview_feedback",
 )

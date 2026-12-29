@@ -1334,9 +1334,10 @@
     getLastUiState: () => lastUiState,
     getLatestRevision: () => latestRevision,
     getBindingWizardState: () => bindingWizardState,
+    getSnapshot: () => window.CanvasBridgeClient.snapshot,
     setBindingWizardState: (next) => { bindingWizardState = next; },
     flushPendingEdits: () => flushPendingEdits(),
-    bindingUnavailable: () => bindingUnavailable(),
+    bindingUnavailable,
     capturePropertyTarget: (id) => capturePropertyTarget(id),
     commandAsync,
   });
@@ -2353,11 +2354,15 @@
     return state?.lvgl_release === "8.4.0" ? "设备数据契约需要 LVGL 9.5.0（生成 API v3/v4）。可在「屏幕适配与设备 SDK」查看目标。" : "";
   }
 
-  function bindingUnavailable() {
-    const reason = editUnavailable() || dataSdkReason(lastUiState);
+  function bindingUnavailable(simulatorOnly = false) {
+    const reason = editUnavailable() || (!simulatorOnly && dataSdkReason(lastUiState));
     if (reason) return reason;
-    if (lastUiState.edit_scope) return "组件定义通过公开端口取值。请退出定义，选中页面上的实例接线。";
+    if (!simulatorOnly && lastUiState.edit_scope) return "组件定义通过公开端口取值。请退出定义，选中页面上的实例接线。";
     if (!lastUiState.selected_ids?.length) return "先选中要显示数据的控件，例如进度条或圆弧。";
+    if (simulatorOnly) {
+      return window.EditorValueSources.selectedWidgets(lastUiState).some((widget) => widget.type === "component")
+        ? "请进入组件定义，选中要设置模拟数据的控件。" : "";
+    }
     return selectedBindingProperties(lastUiState).size ? "" : "所选控件没有可连接的共同属性或公开端口。";
   }
 
@@ -2399,8 +2404,11 @@
           (lastUiState.edit_scope && lastUiState.lvgl_release === "8.4.0" ? "LVGL 8 设备目标不生成组件内部事件，请在页面中配置。" : ""),
         run: () => showProperties("event_trigger") },
       { id: "bind-data", label: "显示传感器数值 · 设备数据绑定", keywords: "数据接线 显示温度 设备数据点 读写 同步 双向绑定 传感器数据 sensor binding",
-        description: "把进度条的数值等属性连接到设备数据点，可先用模拟值验证，再接入设备。",
+        description: "连接设备数据点，或选择内置与自定义模拟数据，设置原生模拟器的轮播间隔。",
         unavailable: bindingUnavailable, run: openBindingWizard },
+      { id: "simulate-data", label: "连接模拟数据", keywords: "内置 自定义 轮播 模拟器",
+        description: "为控件设置多组模拟数据和轮播间隔，仅在原生验证时播放。",
+        unavailable: () => bindingUnavailable(true), run: () => openBindingWizard(true) },
       { id: "display-target", label: "屏幕适配与设备 SDK", keywords: "分辨率 屏幕缩放 更换版本 切换版本 LVGL 8.4.0 9.5.0 display target",
         description: "保留设计尺寸，为目标屏幕等比缩放、居中留边，或切换工程使用的 LVGL 版本。",
         unavailable: editUnavailable, run: () => showDisplayLibrary("target-lvgl") },
@@ -2776,6 +2784,7 @@
     "btn-revalidate": "revalidate",
     "btn-add-widget": "add-widget", "btn-command-palette": "palette", "btn-properties": "properties",
     "btn-fit-canvas": "fit", "btn-focus-selection": "focus", "btn-binding-wizard": "bind-data",
+    "btn-simulator-data": "simulate-data",
   };
   const boundActionButtons = new Set();
   const paletteTypes = window.EditorWidgetPalette?.PALETTE_GROUPS.flatMap(group => group.types) || [];
@@ -2794,6 +2803,10 @@
       if (!entry) return;
       if (button.disabled !== !entry.enabled) button.disabled = !entry.enabled;
       if ((entry.id === "add-widget" || entry.id === "focus") && button.hidden !== !!entry.reason) button.hidden = !!entry.reason;
+      if (entry.id === "simulate-data") {
+        const hidden = !!entry.reason || (!lastUiState.edit_scope && !dataSdkReason(lastUiState));
+        if (button.hidden !== hidden) button.hidden = hidden;
+      }
       const busy = String(entry.busy);
       if (button.getAttribute("aria-busy") !== busy) button.setAttribute("aria-busy", busy);
       if (entry.reason || entry.description || entry.shortcut) {
@@ -3252,7 +3265,7 @@
   });
   if ($("binding-wizard-next")) $("binding-wizard-next").addEventListener("click", () => {
     if (!bindingWizardState) return;
-    if (bindingWizardState.step === 2 && !bindingWizardState.point &&
+    if (bindingWizardState.step === 2 && !bindingWizardState.mock && !bindingWizardState.point &&
         !(bindingWizardState.operation === "bind" && $("binding-new-id").value.trim())) {
       $("status").textContent = "请先选择数据点"; return;
     }
@@ -3262,7 +3275,11 @@
   if ($("binding-wizard-apply")) $("binding-wizard-apply").addEventListener("click", async () => {
     if (!bindingWizardState || !bindingWizardState.preflight || !bindingWizardState.preflight.can_apply) return;
     const result = await commandAsync("apply_data_binding_plan", { plan: bindingWizardState.preflight.plan });
-    if (!result || result.ok === false) { $("status").textContent = (result && result.error) || "应用绑定失败"; if (result && result.revision_conflict) refreshBindingPreflight(); return; }
+    if (!result || result.ok === false) {
+      $("binding-issues").textContent = $("status").textContent = result?.error || "应用绑定失败";
+      if (result?.revision_conflict) refreshBindingPreflight();
+      return;
+    }
     closeBindingWizard();
   });
   if ($("binding-point-search")) $("binding-point-search").addEventListener("input", renderBindingWizard);
@@ -3271,7 +3288,7 @@
     refreshBindingPreflight();
   });
   if ($("binding-show-incompatible")) $("binding-show-incompatible").addEventListener("change", renderBindingWizard);
-  if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => { if (!bindingWizardState) return; bindingWizardState.operation = ev.target.value; bindingWizardState.point = ""; renderBindingWizard(); });
+  if ($("binding-operation")) $("binding-operation").addEventListener("change", (ev) => bindingWizard.setOperation(ev.target.value));
   if ($("binding-ownership")) $("binding-ownership").addEventListener("change", (ev) => { if (bindingWizardState) bindingWizardState.ownership = ev.target.value; });
   async function runScenarioCommand(name, payload) {
     const result = await commandAsync(name, payload || {});
